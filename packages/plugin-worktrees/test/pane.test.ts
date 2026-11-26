@@ -92,11 +92,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
 import { apply } from '../src/client/index.tsx'
 import { readRepository, removeCheckout, resolveRepositoryIdentity } from '../src/host/git.ts'
 import { createWorktreeHost, type WorktreeHost } from '../src/host/index.ts'
-import {
-  createWorktreeRoutes,
-  WORKTREE_SWEEP_ROUTE,
-  type FetchRoute,
-} from '../src/host/routes.ts'
+import { createWorktreeRoutes, type FetchRoute, WORKTREE_SWEEP_ROUTE } from '../src/host/routes.ts'
 
 interface Element {
   type: unknown
@@ -133,11 +129,13 @@ let activeHost: WorktreeHost | undefined
 
 afterAll(async () => {
   await Promise.all(
-    temporary.splice(0).map((directory) =>
-      rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }).catch(
-        () => undefined,
+    temporary
+      .splice(0)
+      .map((directory) =>
+        rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }).catch(
+          () => undefined,
+        ),
       ),
-    ),
   )
 })
 
@@ -188,8 +186,7 @@ function hostFor(root: string): WorktreeHost {
     readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
     readRepository: (workspace) => readRepository(workspace),
     liveAgentCount: async () => 0,
-    remove: (primary, path, force, signal) =>
-      removeCheckout(primary, path, force, {}, signal),
+    remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
     startSchedules: false,
   })
 }

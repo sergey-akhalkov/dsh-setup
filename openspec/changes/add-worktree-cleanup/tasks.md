@@ -37,12 +37,14 @@
 
 - [x] 6.1 Run the full gate (`pnpm build`, `git diff --exit-code`, `pnpm gen:check`, `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm validate:repo`, `pnpm validate:composition`) and record the result.
 
-  Gate result (2026-11-26, committed revision): `pnpm build` emitted 23 package projects and 5 client
+  Gate result (2026-11-27, committed revision): `pnpm build` emitted 23 package projects and 5 client
   bundles and left `git diff --exit-code` empty; `pnpm gen:check` matched 736 files; `pnpm typecheck`
   was clean; `pnpm lint` exited 0 with 21 pre-existing warnings elsewhere and none in the new package;
-  `pnpm test` passed 193 files / 3517 tests (one platform-skipped); `pnpm validate:repo` and
-  `pnpm validate:composition` passed. Records: `acceptance.json` (task 6.2), the host fake-clock suite
-  (`test/host-schedule.test.ts`), and the mounted-pane suite (`test/pane.test.ts`).
+  `pnpm test` passed 194 files / 3520 tests (one platform-skipped); `pnpm validate:repo` and
+  `pnpm validate:composition` passed. The 2026-11-26 run had reported a lint error introduced by the
+  serial pre-step fix; this run includes the formatting fix for those two files. Records:
+  `acceptance.json` (task 6.2), the host fake-clock suite (`test/host-schedule.test.ts`), and the
+  mounted-pane suite (`test/pane.test.ts`).
 - [x] 6.2 In a throwaway `DSH_HOME` and a temporary Git repository seeded with a merged-and-clean lane older than `minIdleMinutes` (or with the window configured for the fixture), plus dirty, unmerged, locked, protected, detached, and snapshot-containing worktrees: run a live agent in the workspace and verify it becomes the sweep target while the first sweep keeps the eligible lane; then end that agent's turn, trigger a sweep on the retained target, and verify it removes only the eligible lane, keeps the others with their reason, keeps every branch, and shows the sweep in the Report segment. Then, with `autoRemove: off`, create a new eligible lane and verify the sweep keeps it and the report names the disabled scope. In a separate repository whose primary checkout is detached and has no `main`, verify the rows show `unknown-base` and ancestry deletion is refused. Finally verify a repository with `status.showUntrackedFiles=no` keeps its untracked file, a populated submodule is kept, and the vendored package loads its Host modules and registers the built Client panel; record each report file and the before/after `git worktree list`.
 
   Record: `acceptance.json` (written by `DSH_ACCEPTANCE_RECORD=1 pnpm exec vitest run

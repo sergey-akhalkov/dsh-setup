@@ -392,10 +392,7 @@ function register(
     // chain returns, so a listener that drops `next()` crashes the turn.
     const listenStep = ctx.on.bind(ctx) as unknown as (
       event: string,
-      listener: (
-        payload: { readonly agent?: AgentLike },
-        next: () => unknown,
-      ) => unknown,
+      listener: (payload: { readonly agent?: AgentLike }, next: () => unknown) => unknown,
     ) => void
     listenStep('agent/pre-step', (payload, next) => {
       if (payload.agent !== undefined) identify(payload.agent, true)
