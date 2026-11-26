@@ -558,7 +558,12 @@ window.__ModuleLoader__.load({
           }
         );
       };
-      return { state, refreshing, reload };
+      const update = (mutate) => {
+        setState(
+          (previous) => previous.phase === "ready" ? { phase: "ready", value: mutate(previous.value) } : previous
+        );
+      };
+      return { state, refreshing, reload, update };
     }
     function useTabRefresh(tab, reload) {
       const latest = (0, import_react.useRef)(reload);
@@ -667,6 +672,14 @@ window.__ModuleLoader__.load({
             if (payload === void 0) return;
             setDetail(payload);
             setConfirmation(payload.confirmation);
+            if (payload.worktree.safe) {
+              list.update((value) => ({
+                ...value,
+                worktrees: value.worktrees.map(
+                  (entry) => entry.path === payload.worktree.path ? payload.worktree : entry
+                )
+              }));
+            }
             if (payload.refusal !== void 0) setNotice(payload.refusal);
           },
           (error) => {
@@ -688,6 +701,7 @@ window.__ModuleLoader__.load({
         setNotice(outcome.reason);
         if (outcome.confirmation !== void 0) {
           setExpanded(path);
+          expandedRef.current = path;
           setConfirmation(outcome.confirmation);
           setConfirming(path);
         } else {
@@ -917,11 +931,12 @@ window.__ModuleLoader__.load({
       const now = props.now ?? /* @__PURE__ */ new Date();
       const created = relativeLabelOf(row.created, now);
       const activity = relativeLabelOf(row.lastActivity, now);
+      const label = row.branch ?? t("row.detached");
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "section",
         {
           className: `dsh-worktrees-row${props.open ? " dsh-worktrees-row-open" : ""}`,
-          "aria-label": row.branch ?? t("row.detached"),
+          "aria-label": row.detached ? `${label} ${row.path}` : label,
           children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-row-head", children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
@@ -940,7 +955,8 @@ window.__ModuleLoader__.load({
                       }
                     ),
                     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives2.Tag, { tone: statusTone(row.status), children: t(`status.${row.status}`) }),
-                    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-worktrees-branch", children: row.branch ?? t("row.detached") }),
+                    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-worktrees-branch", children: label }),
+                    row.detached ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-worktrees-meta", children: row.path }) : null,
                     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-meta", children: [
                       created === null ? null : `${t("row.created")} ${created}`,
                       activity === null ? null : ` \xB7 ${t("row.lastActivity")} ${activity}`
@@ -1005,6 +1021,11 @@ window.__ModuleLoader__.load({
         ] }),
         props.confirmation === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-confirm", role: "alertdialog", "aria-label": t("confirm.title"), children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-worktrees-confirm-title", children: t("confirm.title") }),
+          props.row.detached ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "dsh-worktrees-meta", children: [
+            t("row.detached"),
+            " ",
+            props.row.path
+          ] }) : null,
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-worktrees-meta", children: t("confirm.body") }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-worktrees-meta", children: props.confirmation.reason }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-actions", children: [
@@ -1026,7 +1047,8 @@ window.__ModuleLoader__.load({
     }
     function ReportView(props) {
       const { t, value } = props;
-      const reports = props.extra === void 0 || value.reports.some((report) => report.at === props.extra?.at) ? value.reports : [props.extra, ...value.reports];
+      const extra = props.extra;
+      const reports = extra === void 0 || value.reports.some((report) => report.at === extra.at) ? value.reports : [...value.reports, extra].sort((left, right) => Date.parse(right.at) - Date.parse(left.at));
       const failure = value.failure;
       if (reports.length === 0) {
         return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-empty", children: [

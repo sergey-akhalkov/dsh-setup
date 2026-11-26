@@ -25,14 +25,24 @@ function sameDay(left, right) {
 function sameFields(left, right) {
     return sameDay(left, right) && left.hours === right.hours && left.minutes === right.minutes;
 }
+/** The bounded backward scan for the first side of a repeated local time. */
+const REPEAT_SCAN_MINUTES = 12 * 60;
 /**
- * Prefer the earlier of two instants that share one local wall-clock time.
- * shortcut: only a one-hour repeated local time is corrected; a 30-minute
- * repeat (Lord Howe) keeps the platform's choice.
+ * Prefer the earliest instant that shows the candidate's local wall-clock time.
+ * A fall-back repeats the calendar fields at an earlier instant whose distance
+ * is the actual offset change (30, 60, or any other number of minutes), so scan
+ * backward instead of assuming one hour. The window stays below 24 hours so a
+ * previous day's identical fields can never be selected.
  */
 function firstOccurrence(candidate, local) {
-    const earlier = candidate - 3_600_000;
-    return sameFields(local.fields(earlier), local.fields(candidate)) ? earlier : candidate;
+    const wanted = local.fields(candidate);
+    let earliest = candidate;
+    for (let minutes = 1; minutes <= REPEAT_SCAN_MINUTES; minutes += 1) {
+        const earlier = candidate - minutes * 60_000;
+        if (sameFields(local.fields(earlier), wanted))
+            earliest = earlier;
+    }
+    return earliest;
 }
 /** The first valid local minute at or after `hours:minutes` on one local day. */
 function firstValidMinute(day, hours, minutes, local) {
@@ -74,6 +84,7 @@ export class SweepSchedule {
     catchUpDelayMs;
     started = false;
     disposed = false;
+    paused = false;
     caughtUp = false;
     firing = false;
     armed;
@@ -91,9 +102,38 @@ export class SweepSchedule {
         if (this.started || this.disposed)
             return;
         this.started = true;
+        this.armCatchUp();
+    }
+    armCatchUp() {
+        if (this.disposed || this.paused)
+            return;
         this.armed = this.options.clock.setTimeout(() => {
             void this.fire('startup');
         }, this.catchUpDelayMs);
+    }
+    /** Stop the timer without losing whether the catch-up already ran. */
+    pause() {
+        this.paused = true;
+        if (this.armed !== undefined) {
+            this.options.clock.clearTimeout(this.armed);
+            this.armed = undefined;
+        }
+    }
+    /** Resume after `pause`, keeping the catch-up state and re-arming only once. */
+    resume() {
+        if (this.disposed)
+            return;
+        this.paused = false;
+        if (!this.started) {
+            this.start();
+            return;
+        }
+        if (this.firing || this.armed !== undefined)
+            return;
+        if (this.caughtUp)
+            this.armNext();
+        else
+            this.armCatchUp();
     }
     /** Stop the schedule and drop any armed timer. */
     dispose() {
@@ -120,7 +160,7 @@ export class SweepSchedule {
     }
     async fire(trigger) {
         this.armed = undefined;
-        if (this.disposed)
+        if (this.disposed || this.paused)
             return;
         this.firing = true;
         try {
@@ -138,6 +178,8 @@ export class SweepSchedule {
         this.armNext();
     }
     armNext() {
+        if (this.disposed || this.paused)
+            return;
         const now = this.options.clock.now();
         const next = nextOccurrence(this.options.sweepAt, now, this.options.clock.local ?? systemLocal);
         this.nextAt = next;

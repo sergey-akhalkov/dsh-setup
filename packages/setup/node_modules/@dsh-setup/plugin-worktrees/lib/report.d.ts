@@ -38,17 +38,31 @@ export interface ReportFailure {
 }
 /** Derive the stored filename from the sweep timestamp. */
 export declare function reportName(at: Date): string;
+/** Construction options for one retained store. */
+export interface ReportStoreOptions {
+    /** The primary path is a bare repository, so no checkout can hold reports. */
+    readonly noCheckout?: boolean;
+    /** Test seam: runs after the directory check and before a publish or prune step. */
+    readonly beforeStep?: (step: 'publish' | 'prune', name: string) => Promise<void>;
+}
 /** One repository's report directory; constructed once per Git common directory. */
 export declare class ReportStore {
     readonly primary: string;
     /** The latest write failure; cleared by a later successful write. */
     failure: ReportFailure | undefined;
-    constructor(primary: string);
+    private readonly options;
+    /** The canonical primary captured at enrollment; a later identity change refuses. */
+    private readonly boundRoot;
+    constructor(primary: string, options?: ReportStoreOptions);
+    /** Refuse the store once the canonical primary path resolves somewhere else. */
+    private root;
     /** The reports directory when it is provably inside the primary checkout. */
     private directory;
     private fail;
     /** Write one report; returns false and records the failure instead of throwing. */
     write(report: SweepReport): Promise<boolean>;
+    /** Whether the directory still resolves to the identity validated for this write. */
+    private unchanged;
     /** The stored reports, newest first. */
     list(): Promise<SweepReport[]>;
     /** Keep only the newest {@link REPORT_RETENTION} recognized regular files. */

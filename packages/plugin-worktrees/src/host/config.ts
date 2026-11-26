@@ -62,3 +62,26 @@ export function resolveConfig(raw: unknown = {}): WorktreesConfig {
     ),
   }
 }
+
+/**
+ * Cordis's schema hook: a Standard Schema that projects the row config onto the
+ * resolved configuration before `apply` runs. Schemastery is not a dependency of
+ * this package, so the validator is the one synchronous schema Cordis calls.
+ */
+export const Config = {
+  '~standard': {
+    version: 1 as const,
+    vendor: 'dsh-setup-plugin-worktrees',
+    validate(
+      value: unknown,
+    ):
+      | { readonly value: WorktreesConfig }
+      | { readonly issues: readonly { readonly message: string }[] } {
+      try {
+        return { value: resolveConfig(value) }
+      } catch (error) {
+        return { issues: [{ message: error instanceof Error ? error.message : String(error) }] }
+      }
+    },
+  },
+}

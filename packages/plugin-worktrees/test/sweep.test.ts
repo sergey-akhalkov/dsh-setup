@@ -21,6 +21,14 @@ afterAll(async () => {
   )
 })
 
+async function waitUntil(check: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const started = Date.now()
+  while (!check()) {
+    if (Date.now() - started > timeoutMs) throw new Error('waitUntil timed out')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
 function facts(
   path: string,
   overrides: Partial<Omit<WorktreeFacts, 'checkout'>> & {
@@ -51,6 +59,8 @@ function facts(
     flaggedComplete: true,
     submodulePopulated: false,
     contains: [],
+    nestedCheckouts: [],
+    nestedComplete: true,
     ...rest,
   }
 }
@@ -93,7 +103,7 @@ async function sweeper(options: {
   refreshes?: readonly RepositoryFacts[]
   refresh?: (path: string, signal?: AbortSignal) => Promise<CandidateRefresh | undefined>
   config?: PolicyConfig
-  liveAgents?: () => number
+  liveAgents?: () => number | Promise<number>
   remove?: (primary: string, path: string, signal?: AbortSignal) => Promise<void>
   writeReport?: () => Promise<boolean>
   candidateTimeoutMs?: number
@@ -116,7 +126,7 @@ async function sweeper(options: {
     config: options.config ?? CONFIG,
     now: () => NOW,
     readRepository: read,
-    liveAgentCount: () => {
+    liveAgentCount: async () => {
       calls.liveAgentCount += 1
       return options.liveAgents?.() ?? 0
     },
@@ -225,6 +235,14 @@ describe('sweep execution', () => {
           facts('/repo/main/../wt-1', { flagged: [{ path: 'f', tag: 'h', differs: true }] }),
         ]),
       ],
+    })
+    await run.sweep('schedule')
+    expect(calls.removed).toEqual([])
+  })
+
+  it('refuses a checkout containing a nested independent repository', async () => {
+    const { sweeper: run, calls } = await sweeper({
+      reads: [repository([facts('/repo/main/../wt-1', { nestedCheckouts: ['vendor/other'] })])],
     })
     await run.sweep('schedule')
     expect(calls.removed).toEqual([])
@@ -365,6 +383,104 @@ describe('sweep execution', () => {
     if (outcome.status !== 'ran') return
     expect(calls.removed).toEqual([second.checkout.path])
     expect(outcome.report.failed[0]?.error).toContain('timed out')
+  })
+
+  it('abandons a stuck live-agent recheck and still processes the next candidate', {
+    timeout: 10_000,
+  }, async () => {
+    const first = facts('/repo/main/../wt-1')
+    const second = facts('/repo/main/../wt-2', { branch: 'lane-two' })
+    let lookups = 0
+    const { sweeper: run, calls } = await sweeper({
+      reads: [repository([first, second])],
+      candidateTimeoutMs: 40,
+      liveAgents: () => {
+        lookups += 1
+        // The planning count settles; the first candidate's recheck never does.
+        return lookups === 2 ? new Promise<number>(() => undefined) : 0
+      },
+    })
+    const outcome = await run.sweep('schedule')
+    expect(outcome.status).toBe('ran')
+    if (outcome.status !== 'ran') return
+    expect(calls.removed).toEqual([second.checkout.path])
+    expect(outcome.report.failed[0]?.error).toContain('timed out')
+  })
+
+  it('reports a candidate refresh failure instead of a vanished worktree', async () => {
+    const lane = facts('/repo/main/../wt-1')
+    const { sweeper: run } = await sweeper({
+      reads: [repository([lane])],
+      refresh: async () => {
+        throw new Error('fatal: the inventory read was refused')
+      },
+    })
+    const outcome = await run.sweep('manual')
+    if (outcome.status !== 'ran') throw new Error('expected a sweep')
+    expect(outcome.report.kept).toEqual([])
+    expect(outcome.report.failed).toHaveLength(1)
+    expect(outcome.report.failed[0]?.error).toContain('inventory read was refused')
+  })
+
+  it('serializes base as null for an inventory-error report', async () => {
+    const { sweeper: run } = await sweeper({
+      reads: async () => {
+        throw new Error('the inventory was refused')
+      },
+    })
+    const outcome = await run.sweep('manual')
+    if (outcome.status !== 'ran') throw new Error('expected a sweep')
+    expect(outcome.report.error).toContain('inventory was refused')
+    expect(JSON.parse(JSON.stringify(outcome.report))).toHaveProperty('base', null)
+  })
+
+  it('starts no removal when disposed during the initial inventory', async () => {
+    const lane = facts('/repo/main/../wt-1')
+    let inventoryStarted = false
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { sweeper: run, calls } = await sweeper({
+      reads: async () => {
+        inventoryStarted = true
+        await gate
+        return repository([lane])
+      },
+    })
+    const sweeping = run.sweep('manual')
+    await waitUntil(() => inventoryStarted)
+    run.dispose()
+    release()
+    const outcome = await sweeping
+    expect(calls.removed).toEqual([])
+    if (outcome.status !== 'ran') return
+    expect(outcome.report.kept).toHaveLength(1)
+  })
+
+  it('starts no removal when disposed during the candidate refresh', async () => {
+    const lane = facts('/repo/main/../wt-1')
+    let refreshStarted = false
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { sweeper: run, calls } = await sweeper({
+      reads: [repository([lane])],
+      refresh: async () => {
+        refreshStarted = true
+        await gate
+        return candidateOf(repository([lane]), lane.checkout.path)
+      },
+    })
+    const sweeping = run.sweep('schedule')
+    await waitUntil(() => refreshStarted)
+    run.dispose()
+    release()
+    const outcome = await sweeping
+    expect(calls.removed).toEqual([])
+    if (outcome.status !== 'ran') return
+    expect(outcome.report.failed[0]?.error).toContain('disposed')
   })
 
   it('passes --force only when the caller explicitly asks for it', async () => {

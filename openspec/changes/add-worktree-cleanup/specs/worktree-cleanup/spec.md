@@ -117,10 +117,11 @@ protected for the window.
 ### Requirement: Unsafe deletion confirmation
 
 Deleting a worktree that is not safely removable SHALL require explicit confirmation bound to a
-Host-computed fingerprint of its head, commits outside the base branch, and content digests of every
-changed, staged, and untracked file, computed from a complete status read. The confirmation SHALL name
-those commits and files. A confirmed request with a stale fingerprint SHALL be refused with refreshed
-details, and only a confirmed unsafe deletion MAY pass `--force` while the branch MUST remain.
+Host-computed fingerprint of its head, its branch or detached state, its commits outside the base
+branch, and content digests of every changed, staged, and untracked file, computed from a complete
+status read. The confirmation SHALL name those commits and files. A confirmed request with a stale
+fingerprint SHALL be refused with refreshed details, and only a confirmed unsafe deletion MAY pass
+`--force` while the branch MUST remain.
 
 #### Scenario: Unconfirmed unsafe delete refused
 
@@ -139,6 +140,12 @@ details, and only a confirmed unsafe deletion MAY pass `--force` while the branc
 - **THEN** the Host refuses it, refreshes the confirmation payload with the new content digest, and
   removes nothing
 
+#### Scenario: Detached after the confirmation
+
+- **WHEN** a confirmed deletion arrives after the checkout detached at the same commit and its branch
+  was removed
+- **THEN** the Host refuses it, refreshes the confirmation payload, and removes nothing
+
 ### Requirement: Persistent sweep report
 
 Every sweep SHALL attempt one report write under `.dsh/worktrees/reports/` recording its trigger,
@@ -147,7 +154,9 @@ timestamp filename. One report root per Git common directory SHALL be
 `<primary checkout>/.dsh/worktrees/reports/`, independent of session order and without requiring an
 OpenSpec ancestor. The Host SHALL write and prune only when the canonical report directory resolves
 inside that primary checkout, SHALL prune only recognized regular files, and SHALL retain the last 14
-reports across restarts. A failed write SHALL be logged, SHALL NOT change a removal decision, and the
+reports across restarts. When the repository has no checkout-backed primary checkout (a linked
+worktree of a bare repository), the Host SHALL write and prune nothing and SHALL expose the
+report-write failure. A failed write SHALL be logged, SHALL NOT change a removal decision, and the
 Host SHALL keep the latest failure in memory for the Host lifetime and expose it through the
 `reports` route.
 
@@ -161,6 +170,11 @@ Host SHALL keep the latest failure in memory for the Host lifetime and expose it
 - **WHEN** `.dsh/worktrees/reports/` resolves outside the workspace through a junction or symlink
 - **THEN** the Host writes nothing, prunes nothing, and the panel shows the refusal
 
+#### Scenario: Bare repository has no report root
+
+- **WHEN** the session workspace is a linked worktree of a bare repository with no primary checkout
+- **THEN** the Host writes and prunes no report and surfaces the report-write failure
+
 #### Scenario: Report write fails
 
 - **WHEN** a background sweep's report write fails and an eligible worktree exists
@@ -172,10 +186,14 @@ Host SHALL keep the latest failure in memory for the Host lifetime and expose it
 Permanent protections MUST refuse every removal, including a confirmed manual delete: the primary
 checkout, a checkout under `.agents/worktrees/`, a Git-locked worktree, a workflow review snapshot
 under `.dsh/workflows/snapshots/` (detached ones included), and a worktree whose canonical directory
-contains any other registered worktree, protected or not. Advisory protections SHALL block automatic
-removal only, leaving the explicit manual path with its confirmation: an agent running a turn in the
-workspace, a checkout inside the `minIdleMinutes` window, and a detached checkout. The sweep SHALL
-re-evaluate every protection immediately before each removal.
+contains any other registered worktree or any Git checkout of another repository, protected or not,
+including one under an ignored directory. A containment check that cannot finish SHALL keep the
+worktree. Advisory protections SHALL block automatic removal only, leaving the explicit manual path
+with its confirmation: an agent running a turn in the workspace in this Host, a checkout inside the
+`minIdleMinutes` window, and a detached checkout. The sweep SHALL re-evaluate every protection
+immediately before each removal. The live-agent signal is the sweeping Host's own view; a turn that
+runs in a different Host process is not visible, so a multi-Host setup does not coordinate automatic
+removal.
 
 #### Scenario: Live agent protects its workspace
 
@@ -196,6 +214,13 @@ re-evaluate every protection immediately before each removal.
 
 - **WHEN** a merged and clean parent contains an older dirty ordinary linked checkout under an ignored
   directory and `autoRemove` is `all`
+- **THEN** the sweep keeps the parent, the child's edited file survives, and a confirmed delete of the
+  parent is refused
+
+#### Scenario: Another repository nested under an ignored directory
+
+- **WHEN** a merged and clean parent contains an independent repository's dirty working tree under an
+  ignored directory
 - **THEN** the sweep keeps the parent, the child's edited file survives, and a confirmed delete of the
   parent is refused
 
@@ -244,7 +269,8 @@ fresh inventory.
 The plugin SHALL register its routes and schedule when the required Host services become available,
 not only when the row mounts, and SHALL enumerate the live agents once at mount. A workspace becomes a
 sweep target when a live agent first identifies it and SHALL stay a target for the Host lifetime after
-that agent ends; a workspace never identified is not swept. It SHALL sweep at the configured local
+that agent ends; a workspace never identified is not swept, and an on-demand sweep for such a
+workspace SHALL run once without enrolling it in the automatic schedule. It SHALL sweep at the configured local
 time (default 04:00), once shortly after a workspace becomes a target, and on demand from the panel.
 Session directories that share a Git common directory SHALL be one sweep with one report root per Git
 common directory: `<primary checkout>/.dsh/worktrees/reports/`, independent of session order. After

@@ -513,6 +513,59 @@ describe('panel rows and header', () => {
     expect(text).not.toContain('detail.noCommits')
   })
 
+  it('distinguishes two detached checkouts by path on their rows and in the confirmation', () => {
+    const detached = (path: string) =>
+      worktree({
+        path,
+        branch: null,
+        detached: true,
+        status: 'detached',
+        safe: false,
+        eligible: false,
+        reason: 'a detached checkout has no branch that keeps its commits',
+        head: 'b'.repeat(40),
+      })
+    const first = detached('/repo/wt-detached-a')
+    const second = detached('/repo/wt-detached-b')
+    const list = { ...listFixture(), worktrees: [first, second] }
+
+    const collapsed = WorktreesView({ ...props, list })
+    const collapsedText = textOf(collapsed)
+    expect(collapsedText).toContain(first.path)
+    expect(collapsedText).toContain(second.path)
+    const labels = elementsOf(collapsed)
+      .filter((element) => element.type === 'section')
+      .map((element) => element.props['aria-label'])
+    expect(labels).toEqual([`row.detached ${first.path}`, `row.detached ${second.path}`])
+
+    const confirmation: Confirmation = {
+      fingerprint: 'f'.repeat(64),
+      reason: first.reason,
+      commits: [],
+      commitsComplete: true,
+      files: [{ path: 'same.txt', code: '??', untracked: true }],
+      filesComplete: true,
+    }
+    const expandedText = textOf(
+      WorktreesView({
+        ...props,
+        list,
+        expanded: first.path,
+        detail: {
+          worktree: first,
+          commits: [],
+          commitsComplete: true,
+          files: confirmation.files,
+          filesComplete: true,
+          confirmation,
+        },
+        confirming: first.path,
+        confirmation,
+      }),
+    )
+    expect(expandedText.split(first.path).length - 1).toBeGreaterThanOrEqual(2)
+  })
+
   it('renders the confirmation own files, not an older detail payload', () => {
     const detail = detailFixture()
     const confirmation = {
@@ -640,6 +693,37 @@ describe('manual report and incomplete inventories', () => {
     expect(text).toContain('2 commits outside main')
     expect(text).toContain('report.failure')
     expect(text).not.toContain('report.emptyTitle')
+  })
+
+  it('keeps the newest sweep first when the cached manual report is older', () => {
+    const text = textOf(
+      ReportView({
+        t: identity,
+        now: new Date(NOW),
+        value: {
+          reports: [
+            {
+              at: '2026-11-25T23:00:00.000Z',
+              trigger: 'schedule',
+              base: 'main',
+              removed: [{ path: '/repo/newer-lane', status: 'merged', reason: 'merged' }],
+              kept: [],
+              failed: [],
+            },
+          ],
+        },
+        extra: {
+          at: '2026-11-25T22:00:00.000Z',
+          trigger: 'manual',
+          base: null,
+          removed: [{ path: '/repo/older-lane', status: 'merged', reason: 'merged' }],
+          kept: [],
+          failed: [],
+        },
+      }),
+    )
+    expect(text.indexOf('/repo/newer-lane')).toBeGreaterThanOrEqual(0)
+    expect(text.indexOf('/repo/newer-lane')).toBeLessThan(text.indexOf('/repo/older-lane'))
   })
 
   it('shows an unavailable file list instead of an empty one', () => {

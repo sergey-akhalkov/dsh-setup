@@ -91,12 +91,16 @@ decision.
   scope, or `autoRemove: off`): the explicit manual path, which requires the fingerprint-bound
   confirmation below.
 - **Unsafe row**: the Host issues a confirmation naming the commits outside the base branch and the
-  uncommitted files, bound to a fingerprint of the head, those commits, the sha256 content digest of
-  every changed file (a symlink by its target text), and the index entries (mode, blob id, stage) for
-  those paths. The confirmed request carries `confirm: true` and the fingerprint; the Host
-  recomputes it and refuses a mismatch with the refreshed payload. A confirmation presented for a
-  row that has since become safe is refused as stale. Only a matching confirmation passes `--force`,
-  and the branch remains.
+  uncommitted files, bound to a fingerprint of the head, the branch or detached state, those commits,
+  the sha256 content digest of every changed file (a symlink by its raw target bytes), and the index
+  entries (mode, blob id, stage) for those paths. The confirmed request carries `confirm: true` and
+  the fingerprint; the Host recomputes it and refuses a mismatch with the refreshed payload. A
+  confirmation presented for a row that has since become safe is refused as stale. Only a matching
+  confirmation passes `--force`, and the branch remains.
+- **Ignored files**: they are not part of the status read, do not appear in the confirmation and are
+  not fingerprinted; they are removed together with an eligible checkout. The default `managed` scope
+  keeps that exposure to agent-created lane worktrees, while `autoRemove: all` extends it to manual
+  worktrees.
 - **Permanent protection**: applied before any confirmation and refused even with a matching one.
 - An unknown path, a path outside the freshly read inventory, an opaque directory, a populated
   submodule, an unverifiable flagged file, an incomplete status/activity/flagged read, an incomplete

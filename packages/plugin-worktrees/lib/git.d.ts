@@ -95,6 +95,14 @@ export interface WorktreeFacts {
     readonly flaggedIssue?: string;
     readonly submodulePopulated: boolean;
     readonly submoduleIssue?: string;
+    /**
+     * Relative paths of Git checkouts nested below this one, ignored directories
+     * included. A nonempty list is a checkout that removal would erase.
+     */
+    readonly nestedCheckouts: readonly string[];
+    /** The bounded nested-checkout scan finished; false leaves removal unproven. */
+    readonly nestedComplete: boolean;
+    readonly nestedIssue?: string;
     /** Canonical paths of other registered checkouts strictly inside this one. */
     readonly contains: readonly string[];
 }
@@ -120,6 +128,11 @@ export declare function listCheckouts(cwd: string, options?: GitOptions): Promis
 export interface RepositoryIdentity {
     readonly primary: string;
     readonly commonDir: string;
+    /**
+     * True when the inventory has no checkout-backed primary (a bare repository):
+     * `primary` is the bare Git directory, never a report-store root.
+     */
+    readonly bare: boolean;
     readonly base?: string;
     readonly baseCommit?: string;
 }
@@ -135,7 +148,7 @@ export declare function readWorktree(checkout: CheckoutEntry, identity: Reposito
 export declare function readRepository(workspace: string, options?: GitOptions): Promise<RepositoryFacts>;
 /** Run `mapper` over `items` with at most `limit` in flight. */
 export declare function mapLimit<T, R>(items: readonly T[], limit: number, mapper: (item: T) => Promise<R>): Promise<R[]>;
-/** The sha256 of one file's content, symlink target text, or a fixed marker. */
+/** The sha256 of one file's content, its symlink target bytes, or a fixed marker. */
 export declare function contentDigest(path: string): Promise<string>;
 /**
  * The index entries for the given paths, one `mode sha stage\tpath` line per

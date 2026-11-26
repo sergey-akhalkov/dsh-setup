@@ -88,12 +88,18 @@ interface CandidateOutcome {
  */
 export class WorkspaceSweeper {
   private running = false
+  private disposed = false
 
   constructor(private readonly deps: SweepDependencies) {}
 
   /** Whether a sweep currently owns this workspace. */
   get active(): boolean {
     return this.running
+  }
+
+  /** Stop starting removals once the Host is gone; an in-flight read is abandoned. */
+  dispose(): void {
+    this.disposed = true
   }
 
   /** Run one sweep, or report that one is already running. */
@@ -128,6 +134,7 @@ export class WorkspaceSweeper {
       return {
         at,
         trigger,
+        base: null,
         removed: [],
         kept: [],
         failed: [],
@@ -140,12 +147,17 @@ export class WorkspaceSweeper {
     const failed: ReportRow[] = []
 
     for (const row of plan.worktrees) {
+      if (this.disposed) {
+        kept.push(reportRow(row))
+        continue
+      }
       if (!row.eligible) {
         kept.push(reportRow(row))
         continue
       }
       const controller = new AbortController()
       let timedOut = false
+      let removalStarted = false
       let timer: ReturnType<typeof setTimeout> | undefined
       const deadline = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
@@ -154,21 +166,37 @@ export class WorkspaceSweeper {
           reject(new Error('the candidate deadline expired'))
         }, this.deps.candidateTimeoutMs ?? DEFAULT_CANDIDATE_TIMEOUT_MS)
       })
-      const operation = this.removeCandidate(row, controller.signal)
+      const operation = this.removeCandidate(row, controller.signal, () => {
+        removalStarted = true
+      })
       try {
         const outcome = await Promise.race([operation, deadline])
         if (outcome.status === 'removed') removed.push(reportRow(outcome.row))
         else kept.push(reportRow(outcome.row))
       } catch (error) {
-        // Retain this candidate's ownership until the cancelled removal has
-        // actually settled, so the next removal never overlaps it.
-        const settled = await operation.catch(() => undefined)
-        if (settled?.status === 'removed') removed.push(reportRow(settled.row))
-        else if (settled !== undefined) kept.push(reportRow(settled.row))
-        else {
+        if (!removalStarted) {
+          // Only a read was in flight: stop waiting for it, swallow its eventual
+          // rejection, and let the later candidates run.
+          void operation.catch(() => undefined)
           failed.push(
-            reportRow(row, timedOut ? 'the removal timed out and was cancelled' : errorText(error)),
+            reportRow(
+              row,
+              timedOut ? 'the candidate timed out and was cancelled' : errorText(error),
+            ),
           )
+        } else {
+          // A removal started: it must terminate before the next one begins.
+          const settled = await operation.catch(() => undefined)
+          if (settled?.status === 'removed') removed.push(reportRow(settled.row))
+          else if (settled !== undefined) kept.push(reportRow(settled.row))
+          else {
+            failed.push(
+              reportRow(
+                row,
+                timedOut ? 'the removal timed out and was cancelled' : errorText(error),
+              ),
+            )
+          }
         }
       } finally {
         if (timer !== undefined) clearTimeout(timer)
@@ -192,6 +220,7 @@ export class WorkspaceSweeper {
   private async removeCandidate(
     row: PlannedWorktree,
     signal: AbortSignal,
+    startedRemoval: () => void,
   ): Promise<CandidateOutcome> {
     const fresh = await this.deps.refreshCandidate(row.path, signal)
     if (fresh === undefined) {
@@ -211,6 +240,8 @@ export class WorkspaceSweeper {
     )
     if (!freshRow.eligible) return { status: 'kept', row: freshRow }
     if (signal.aborted) throw new Error('the candidate deadline expired')
+    if (this.disposed) throw new Error('the host was disposed during the sweep')
+    startedRemoval()
     await this.deps.remove(fresh.primary, freshRow.path, signal)
     return { status: 'removed', row: freshRow }
   }

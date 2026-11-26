@@ -52,12 +52,26 @@ export class ReportStore {
     primary;
     /** The latest write failure; cleared by a later successful write. */
     failure;
-    constructor(primary) {
+    options;
+    /** The canonical primary captured at enrollment; a later identity change refuses. */
+    boundRoot;
+    constructor(primary, options = {}) {
         this.primary = primary;
+        this.options = options;
+        this.boundRoot = canonical(primary);
+    }
+    /** Refuse the store once the canonical primary path resolves somewhere else. */
+    async root() {
+        const bound = await this.boundRoot;
+        return samePath(await canonical(this.primary), bound) ? bound : undefined;
     }
     /** The reports directory when it is provably inside the primary checkout. */
     async directory(create) {
-        const root = await canonical(this.primary);
+        if (this.options.noCheckout === true)
+            return undefined;
+        const root = await this.root();
+        if (root === undefined)
+            return undefined;
         const target = join(root, '.dsh', 'worktrees', 'reports');
         const existing = await longestExisting(target);
         const resolvedExisting = await canonical(existing);
@@ -97,7 +111,9 @@ export class ReportStore {
         }
         const directory = await this.directory(true);
         if (directory === undefined) {
-            this.fail(at, 'the report directory resolves outside the primary checkout, so nothing was written');
+            this.fail(at, this.options.noCheckout === true
+                ? 'the repository has no checkout to hold the report directory'
+                : 'the report directory resolves outside the primary checkout, so nothing was written');
             return false;
         }
         const target = join(directory, name);
@@ -114,10 +130,23 @@ export class ReportStore {
             finally {
                 await handle.close();
             }
+            await this.options.beforeStep?.('publish', name);
+            // The directory may have been replaced after validation: never publish
+            // through a path that no longer resolves to the verified directory.
+            if (!(await this.unchanged(directory))) {
+                await unlink(temporary).catch(() => undefined);
+                created = false;
+                this.fail(at, 'the report directory changed while the report was written');
+                return false;
+            }
+            // shortcut: a swap between this check and the link (or a prune unlink)
+            // still races by pathname; publish and unlink relative to a directory
+            // handle when the runtime supports it.
             // A hard link publishes without replacing an existing report: two sweeps
             // with the same timestamp keep the first report and fail the second.
             await link(temporary, target);
             await unlink(temporary);
+            created = false;
         }
         catch (error) {
             if (created)
@@ -126,11 +155,6 @@ export class ReportStore {
             return false;
         }
         try {
-            const current = await canonical(directory);
-            if (!samePath(current, directory)) {
-                this.fail(at, 'the report directory changed while the report was written');
-                return false;
-            }
             await this.prune(directory);
         }
         catch (error) {
@@ -138,6 +162,10 @@ export class ReportStore {
             return false;
         }
         return true;
+    }
+    /** Whether the directory still resolves to the identity validated for this write. */
+    async unchanged(directory) {
+        return samePath(await canonical(directory), directory);
     }
     /** The stored reports, newest first. */
     async list() {
@@ -176,6 +204,11 @@ export class ReportStore {
             .sort()
             .reverse();
         for (const name of names.slice(REPORT_RETENTION)) {
+            await this.options.beforeStep?.('prune', name);
+            // Re-verify before every unlink: the enumeration above may be stale.
+            if (!(await this.unchanged(directory))) {
+                throw new Error('the report directory changed while the old reports were pruned');
+            }
             await unlink(join(directory, name));
         }
     }

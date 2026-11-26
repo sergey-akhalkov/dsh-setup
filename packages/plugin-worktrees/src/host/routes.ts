@@ -197,6 +197,23 @@ function wireFile(file: ChangedFile): WireFile {
   return { path: file.path, code: file.code, untracked: file.untracked }
 }
 
+/**
+ * The displayed changed-file list. A verified differing flagged file is hidden
+ * from Git status, so it is added after the ordinary entries; the refusal still
+ * blocks its deletion.
+ */
+function detailFiles(facts: WorktreeFacts): WireFile[] {
+  const files = facts.changed.map(wireFile)
+  const listed = new Set(files.map((file) => file.path))
+  for (const file of facts.flagged) {
+    if (file.differs && !listed.has(file.path)) {
+      files.push({ path: file.path, code: 'M', untracked: false })
+      listed.add(file.path)
+    }
+  }
+  return files
+}
+
 function listPayload(plan: RepositoryPlan, config: WorktreesConfig): ListPayload {
   return {
     repo: {
@@ -223,10 +240,11 @@ async function planWorkspace(
 }
 
 /**
- * The sha256 of the exact head, the full commits outside the base branch, the
- * content of every changed file (a symlink by its target text), and the index
- * entries (mode, blob id, stage) for those paths. A new path, new working
- * content, an index-only change, another commit, or a changed head changes it.
+ * The sha256 of the exact head, its branch ref or detached state, the full
+ * commits outside the base branch, the content of every changed file (a symlink
+ * by its target bytes), and the index entries (mode, blob id, stage) for those
+ * paths. A new path, new working content, an index-only change, another commit,
+ * a changed head, or a detach/rebranch changes it.
  */
 export async function worktreeFingerprint(
   facts: WorktreeFacts,
@@ -254,6 +272,8 @@ export async function worktreeFingerprint(
   const canonical = JSON.stringify({
     path: facts.checkout.path,
     head: facts.checkout.head,
+    branch: facts.checkout.branch ?? null,
+    detached: facts.checkout.detached,
     commits: commits.commits,
     files,
     indexLines,
@@ -316,7 +336,7 @@ async function detailOf(
     commits: facts.unmerged,
     // Without ancestry no commit list is meaningful, so it is not "empty".
     commitsComplete: facts.merged === undefined ? false : facts.unmergedComplete,
-    files: facts.changed.map(wireFile),
+    files: detailFiles(facts),
     filesComplete: facts.statusComplete,
   }
   if (row.safe) return payload
@@ -457,6 +477,9 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
           // The scan only validates the path; the decision and the fingerprint
           // come from a focused read of this candidate alone.
           if (planned.permanent) return errorResponse(409, planned.reason)
+          // Resolve the agent count before the focused read: an await after it
+          // would let a file appear that the fingerprint never hashes.
+          const liveAgents = await host.liveAgentCount(resolved.workspace)
           const fresh = await host.readCandidate(resolved.workspace, planned.path)
           if (fresh === undefined) {
             return errorResponse(409, 'That worktree is no longer registered.')
@@ -469,7 +492,7 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
             },
             host.config,
             host.now(),
-            await host.liveAgentCount(resolved.workspace),
+            liveAgents,
           )
           const worktree = fresh.facts
           if (row.permanent) return errorResponse(409, row.reason)
@@ -513,6 +536,38 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
               409,
               'The worktree changed after the confirmation; review the refreshed details.',
               { confirmation },
+            )
+          }
+          // The fingerprint hashed a snapshot read above; a file created since
+          // then would be force-removed unseen. Re-read the candidate and
+          // require the reviewed state immediately before the removal.
+          const latest = await host.readCandidate(resolved.workspace, planned.path)
+          if (latest === undefined) {
+            return errorResponse(409, 'That worktree is no longer registered.')
+          }
+          const latestRow = planWorktree(
+            latest.facts,
+            {
+              primary: latest.identity.primary,
+              ...(latest.identity.base === undefined ? {} : { base: latest.identity.base }),
+            },
+            host.config,
+            host.now(),
+            liveAgents,
+          )
+          const latestConfirmation =
+            latest.identity.base === fresh.identity.base &&
+            latest.identity.baseCommit !== undefined &&
+            latest.identity.baseCommit === fresh.identity.baseCommit &&
+            !latestRow.permanent &&
+            !latestRow.safe
+              ? await confirmationOf(latestRow, latest.facts, latest.identity.baseCommit)
+              : undefined
+          if (latestConfirmation?.fingerprint !== confirmation.fingerprint) {
+            return errorResponse(
+              409,
+              'The worktree changed after the confirmation; review the refreshed details.',
+              { detail: await detailOf(latestRow, latest.facts, latest.identity.baseCommit) },
             )
           }
           await host.remove(fresh.identity.primary, row.path, true)

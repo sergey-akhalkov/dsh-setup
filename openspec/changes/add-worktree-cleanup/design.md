@@ -81,9 +81,11 @@ deletion is an owner action through the panel.
 Protections split into two classes. Permanent protections refuse every removal, including a confirmed
 manual delete: the primary checkout, DSH-owned `.agents/worktrees/**` checkouts, Git-locked worktrees,
 workflow review snapshots (detached ones included), and a candidate whose canonical directory contains
-any other registered worktree, protected or not. Advisory protections block automatic removal but
-leave the explicit manual path with its confirmation: an agent executing a turn in the workspace, the
-`minIdleMinutes` window, a detached checkout, and the `managed` scope for manual worktrees.
+any other registered worktree or any Git checkout of another repository, protected or not, including
+one under an ignored directory; a containment check that cannot finish keeps the candidate. Advisory
+protections block automatic removal but leave the explicit manual path with its confirmation: an agent
+executing a turn in this Host, the `minIdleMinutes` window, a detached checkout, and the `managed`
+scope for manual worktrees.
 
 ### In-use protection
 
@@ -91,9 +93,13 @@ A lane worker is registered in the parent workspace while it works in a freshly 
 checkout, and a tagged worker start records lane ownership only in Host memory, so no run record is a
 reliable in-use signal. The protection is therefore the running agent itself: a live agent (an agent
 executing a turn in the workspace) keeps every lane checkout of that workspace, while a cataloged but
-idle session does not. A workspace becomes a sweep target when a live agent first identifies it and
-stays a target for the Host lifetime after that agent ends. Further advisory protections: a checkout
-younger than `minIdleMinutes`, and, outside the automatic path, the manual confirmation.
+idle session does not. The signal is the sweeping Host's own `agents` service, so a turn in a
+different Host process is invisible and two Hosts sharing a repository do not coordinate automatic
+removal (see Risks). A workspace becomes a sweep target when a live agent first identifies it and
+stays a target for the Host lifetime after that agent ends; an on-demand sweep for a workspace no
+live agent has identified runs once without enrolling it in the schedule. Further advisory
+protections: a checkout younger than `minIdleMinutes`, and, outside the automatic path, the manual
+confirmation.
 
 ### Detached checkouts are kept by sweeps
 
@@ -117,7 +123,9 @@ timestamp pattern) inside that canonical directory. A report write failure never
 decision: it is logged, the sweep result is still returned to a panel that asked, and the Host keeps
 the latest failure in memory per repository for the Host lifetime and exposes it through the
 `reports` route, so a background sweep's failure reaches the Report segment. The full timestamp is
-kept in `at`, so the filename stays valid on Windows.
+kept in `at`, so the filename stays valid on Windows. When the repository has no checkout-backed
+primary checkout (a linked worktree of a bare repository), the store writes and prunes nothing and
+surfaces the write failure through the existing in-memory path.
 
 ### Route and panel shape
 
@@ -136,8 +144,9 @@ one timer for it, rather than using a fixed 24-hour interval, so a daylight-savi
 move the sweep off the configured local time. A nonexistent local time moves to the first valid local
 minute after it that day, and a repeated local time uses its first occurrence. A startup catch-up
 sweep runs shortly after mount; `Sweep now` calls the same
-sweep. A per-workspace in-flight guard makes concurrent triggers return "already running" instead of
-overlapping. Discovery has no global registry: at mount the plugin enumerates the live agents through
+sweep, and for a workspace no live agent has identified it runs once without enrolling the workspace
+in the schedule. A per-workspace in-flight guard makes concurrent triggers return "already running"
+instead of overlapping. Discovery has no global registry: at mount the plugin enumerates the live agents through
 `agents` and `workingDirectory`, and later agents are watched through the same services. Session
 directories that share a Git common directory are one sweep with a durable report root (see Report
 store); a workspace stays a target for the Host lifetime after its last agent ends. A workspace never
@@ -163,10 +172,13 @@ against the index the worktree is kept and a forced delete is refused.
 A Client delete always re-lists, re-derives the status, and applies the permanent protections before
 it looks at any confirmation: the main checkout, DSH-owned paths, locked worktrees, workflow review
 snapshots (detached ones included), and a worktree containing any other registered worktree are
-refused outright. A confirmed unsafe delete carries a Host-computed fingerprint of the head, the commits
-outside the base branch, and the content digests of every changed, staged, and untracked file; a new
-path or new content changes it. The Host recomputes the fingerprint and refuses a mismatched
-confirmation with the fresh payload instead of force-deleting content the owner never saw.
+refused outright. A confirmed unsafe delete carries a Host-computed fingerprint of the head, the
+branch or detached state, the commits outside the base branch, and the content digests of every
+changed, staged, and untracked file; a new path, new content, another commit, a changed head, or a
+detach invalidates it. The Host recomputes the fingerprint and refuses a mismatched confirmation with
+the fresh payload instead of force-deleting content the owner never saw. Ignored files are not part of
+the status read or the fingerprint: they are removed with the checkout, which the default `managed`
+scope limits to lane worktrees.
 
 ## Risks / Trade-offs
 
@@ -187,8 +199,12 @@ confirmation with the fresh payload instead of force-deleting content the owner 
   owner can delete it manually.
 - Windows can refuse removal while a process holds a file. → Recorded as `failed` with Git's message;
   no retry loop.
+- A turn running in a second Host process is invisible to the sweeping Host's `agents` service, so an
+  automatic sweep can remove an otherwise eligible lane while another Host works in it. → Accepted:
+  the live-agent view is Host-local; run one Host per repository or use the manual path.
 - Ignored files are removed with the checkout. → The default scope limits this to agent-created lane
-  worktrees; the confirmation for manual deletion lists the uncommitted files.
+  worktrees; the confirmation lists the uncommitted files, while ignored files are not part of the
+  status read and are not listed.
 - A missed scheduled sweep while the Host is closed. → The startup catch-up runs one sweep and the
   report shows the actual trigger.
 - Multiple registered workspaces sweep independently; the same repository registered twice is deduped

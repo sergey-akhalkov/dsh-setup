@@ -17,3 +17,21 @@ export interface WorktreesConfig extends PolicyConfig {
  * typo cannot silently disable automatic removal.
  */
 export declare function resolveConfig(raw?: unknown): WorktreesConfig;
+/**
+ * Cordis's schema hook: a Standard Schema that projects the row config onto the
+ * resolved configuration before `apply` runs. Schemastery is not a dependency of
+ * this package, so the validator is the one synchronous schema Cordis calls.
+ */
+export declare const Config: {
+    '~standard': {
+        version: 1;
+        vendor: string;
+        validate(value: unknown): {
+            readonly value: WorktreesConfig;
+        } | {
+            readonly issues: readonly {
+                readonly message: string;
+            }[];
+        };
+    };
+};

@@ -119,10 +119,11 @@ export interface WorktreeRoutesHost {
     remove(primary: string, path: string, force: boolean): Promise<void>;
 }
 /**
- * The sha256 of the exact head, the full commits outside the base branch, the
- * content of every changed file (a symlink by its target text), and the index
- * entries (mode, blob id, stage) for those paths. A new path, new working
- * content, an index-only change, another commit, or a changed head changes it.
+ * The sha256 of the exact head, its branch ref or detached state, the full
+ * commits outside the base branch, the content of every changed file (a symlink
+ * by its target bytes), and the index entries (mode, blob id, stage) for those
+ * paths. A new path, new working content, an index-only change, another commit,
+ * a changed head, or a detach/rebranch changes it.
  */
 export declare function worktreeFingerprint(facts: WorktreeFacts, baseCommit: string): Promise<{
     fingerprint: string;

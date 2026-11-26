@@ -56,6 +56,8 @@ function facts(
     flaggedComplete: true,
     submodulePopulated: false,
     contains: [],
+    nestedCheckouts: [],
+    nestedComplete: true,
     ...rest,
   }
 }
@@ -174,6 +176,37 @@ describe('derived status', () => {
     expect(parent.reason).toContain('contains the registered worktree')
   })
 
+  it('never removes a checkout containing a nested independent repository', () => {
+    const row = plan(facts('/repo/main/../wt-1', { nestedCheckouts: ['vendor/other'] }))
+    expect(row.status).toBe('in use')
+    expect(row.permanent).toBe(true)
+    expect(row.reason).toContain('nested Git checkout')
+    expect(row.reason).toContain('vendor/other')
+  })
+
+  it('keeps a checkout whose nested-checkout scan is incomplete', () => {
+    const row = plan(
+      facts('/repo/main/../wt-1', {
+        nestedComplete: false,
+        nestedIssue: 'the nested scan hit its entry cap',
+      }),
+    )
+    expect(row.status).toBe('in use')
+    expect(row.permanent).toBe(true)
+    expect(row.reason).toBe('the nested scan hit its entry cap')
+  })
+
+  it('keeps the populated-submodule reason when a nested checkout is also present', () => {
+    const row = plan(
+      facts('/repo/main/../wt-1', {
+        submodulePopulated: true,
+        nestedCheckouts: ['libs/sub'],
+      }),
+    )
+    expect(row.status).toBe('modified')
+    expect(row.reason).toContain('populated submodule')
+  })
+
   it('keeps a detached checkout', () => {
     const row = plan(facts('/repo/main/../wt-1', { detached: true }))
     expect(row.status).toBe('detached')
@@ -188,6 +221,20 @@ describe('derived status', () => {
     )
     expect(row.status).toBe('modified')
     expect(row.reason).toContain('differs from the index')
+    expect(row.changedFiles).toBe(1)
+  })
+
+  it('counts every changed path once across status and flagged files', () => {
+    const row = plan(
+      facts('/repo/main/../wt-1', {
+        changed: [
+          { path: 'f.txt', code: ' M', untracked: false },
+          { path: 'g.txt', code: '??', untracked: true },
+        ],
+        flagged: [{ path: 'f.txt', tag: 'h', differs: true }],
+      }),
+    )
+    expect(row.changedFiles).toBe(2)
   })
 
   it('keeps an incomplete flagged-file read', () => {
@@ -297,6 +344,19 @@ describe('derived status', () => {
     expect(row.reason).toContain('commit time')
   })
 
+  it('does not treat an unreadable activity timestamp as inactivity', () => {
+    const row = plan(
+      facts('/repo/main/../wt-1', {
+        activityComplete: false,
+        activityIssue: 'the branch commit time could not be read',
+        lastActivityMs: 0,
+        createdMs: NOW - 8 * DAY,
+      }),
+    )
+    expect(row.status).toBe('modified')
+    expect(row.reason).toContain('commit time')
+  })
+
   it('does not offer the primary checkout for removal', () => {
     const row = plan(facts(PRIMARY))
     expect(row.status).toBe('primary')
@@ -314,6 +374,8 @@ describe('permanent protections', () => {
       facts('/repo/main/.agents/worktrees/session-1'),
       facts('/repo/main/../wt-snapshot-parent', { contains: [SNAPSHOT] }),
       facts(SNAPSHOT),
+      facts('/repo/main/../wt-nested', { nestedCheckouts: ['vendor/other'] }),
+      facts('/repo/main/../wt-nested-scan', { nestedComplete: false }),
       ...(caseInsensitive
         ? [
             facts('/repo/lane/.Agents/Worktrees/session-1'),

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, readFile, readlink, realpath, stat } from 'node:fs/promises';
+import { lstat, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 /** A git invocation exited non-zero. */
 export class GitCommandError extends Error {
@@ -18,11 +18,35 @@ export class GitTimeoutError extends Error {
         this.name = 'GitTimeoutError';
     }
 }
+/**
+ * Inherited variables that select a repository, work tree, index, or object
+ * store. Left in place, they make every read inspect a different checkout.
+ */
+const REPOSITORY_ENV = new Set([
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_COMMON_DIR',
+    'GIT_INDEX_FILE',
+    'GIT_NAMESPACE',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_CEILING_DIRECTORIES',
+]);
+/** The child environment without repository-selection overrides. */
+function gitEnvironment() {
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+        if (REPOSITORY_ENV.has(key.toUpperCase()))
+            delete env[key];
+    }
+    return env;
+}
 /** The production runner: spawn git, stream stdout, enforce the optional byte cap. */
 export function defaultGitRunner(args, cwd, options = {}) {
     return new Promise((done, failed) => {
         const child = spawn('git', [...args], {
             cwd,
+            env: gitEnvironment(),
             windowsHide: true,
             ...(options.signal === undefined ? {} : { signal: options.signal }),
         });
@@ -201,14 +225,32 @@ async function objectFormat(options, cwd) {
         return 'sha1';
     }
 }
-/** Whether a `-`-marked submodule directory actually exists with a `.git` entry. */
-async function populatedSubmodule(cwd, path) {
+/** The on-disk state of one gitlink path. */
+async function gitlinkPathState(cwd, path) {
+    const target = join(cwd, path);
+    let stats;
     try {
-        await lstat(join(cwd, path, '.git'));
-        return true;
+        stats = await lstat(target);
+    }
+    catch (error) {
+        if (error.code === 'ENOENT')
+            return { state: 'absent' };
+        return {
+            state: 'unreadable',
+            issue: `the submodule directory "${path}" could not be inspected`,
+        };
+    }
+    if (!stats.isDirectory())
+        return { state: 'file' };
+    try {
+        const entries = await readdir(target);
+        return { state: entries.length === 0 ? 'empty' : 'content' };
     }
     catch {
-        return false;
+        return {
+            state: 'unreadable',
+            issue: `the submodule directory "${path}" could not be inspected`,
+        };
     }
 }
 async function canonical(path) {
@@ -352,8 +394,14 @@ export async function listCheckouts(cwd, options = {}) {
             throw error;
         if (error.message.includes('truncated') || error.message.includes('UTF-8'))
             throw error;
-        const text = await gitText(resolved, ['worktree', 'list', '--porcelain'], cwd);
-        if (decodeUtf8(Buffer.from(text, 'utf8')) === undefined) {
+        // Validate the original bytes: re-encoding a decoded string always succeeds
+        // and would hide a path that was already replaced.
+        const fallback = await git(resolved, ['worktree', 'list', '--porcelain'], cwd);
+        if (fallback.truncated) {
+            throw new GitCommandError('the worktree list was truncated', null);
+        }
+        const text = decodeUtf8(fallback.stdout);
+        if (text === undefined) {
             throw new GitCommandError('the worktree list is not valid UTF-8', null);
         }
         return parseWorktreeList(text);
@@ -386,15 +434,10 @@ export async function resolveRepositoryIdentity(workspace, options = {}) {
         throw new GitCommandError('the repository reports no primary checkout', null);
     }
     const primary = await canonical(first.path);
-    let commonDir = primary;
-    try {
-        const raw = (await gitText(resolved, ['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd)).trim();
-        commonDir = await canonical(isAbsolute(raw) ? raw : resolve(cwd, raw));
-    }
-    catch {
-        const raw = (await gitText(resolved, ['rev-parse', '--git-common-dir'], cwd)).trim();
-        commonDir = await canonical(isAbsolute(raw) ? raw : resolve(cwd, raw));
-    }
+    // No `--path-format`: an older Git can echo the unknown option and still exit
+    // zero, which would turn the echoed line into a bogus common directory.
+    const raw = (await gitText(resolved, ['rev-parse', '--git-common-dir'], cwd)).trim();
+    const commonDir = await canonical(isAbsolute(raw) ? raw : resolve(cwd, raw));
     let base;
     let baseCommit = await refCommit(resolved, primary, 'refs/heads/main');
     if (baseCommit !== undefined) {
@@ -408,6 +451,7 @@ export async function resolveRepositoryIdentity(workspace, options = {}) {
     return {
         primary,
         commonDir,
+        bare: first.bare === true,
         ...(base === undefined ? {} : { base }),
         ...(baseCommit === undefined ? {} : { baseCommit }),
     };
@@ -595,7 +639,11 @@ async function readFlagged(options, cwd) {
         ...(issue === undefined ? {} : { issue }),
     };
 }
-/** Whether any submodule is checked out; a populated submodule is opaque to the top-level status. */
+/**
+ * Whether any submodule is checked out, including a populated checkout whose
+ * gitlink was removed or replaced in the index but not from disk. A populated
+ * submodule is opaque to the top-level status and the deletion fingerprint.
+ */
 async function readSubmodule(options, cwd) {
     // The index lists every gitlink regardless of its `submodule status` marker,
     // its object-id length (sha1 or sha256), or parentheses in its path.
@@ -613,17 +661,125 @@ async function readSubmodule(options, cwd) {
     if (text === undefined) {
         return { populated: true, issue: 'the index listing is not valid UTF-8' };
     }
+    const indexGitlinks = [];
     for (const entry of splitNul(text)) {
         const tab = entry.indexOf('\t');
         if (tab === -1)
             continue;
-        const mode = entry.slice(0, tab).split(' ')[0];
-        if (mode !== '160000')
+        if (entry.slice(0, tab).split(' ')[0] !== '160000')
             continue;
-        if (await populatedSubmodule(cwd, entry.slice(tab + 1)))
+        indexGitlinks.push(entry.slice(tab + 1));
+    }
+    for (const path of indexGitlinks) {
+        const state = await gitlinkPathState(cwd, path);
+        if (state.state === 'content')
             return { populated: true };
+        if (state.state === 'unreadable') {
+            return { populated: true, ...(state.issue === undefined ? {} : { issue: state.issue }) };
+        }
+        if (state.state === 'file')
+            return { populated: true, issue: `"${path}" is not a directory` };
+    }
+    // A gitlink that HEAD still tracks can be staged away (`git rm --cached`) while
+    // its checkout stays on disk; the status then lists a deletion and the index
+    // no longer proves the directory opaque.
+    let headListing;
+    try {
+        headListing = await git(options, ['ls-tree', '-r', '-d', '-z', 'HEAD'], cwd, {
+            maxBytes: 4 * 1024 * 1024,
+        });
+    }
+    catch (error) {
+        return {
+            populated: true,
+            issue: `the HEAD tree listing could not be read: ${errorText(error)}`,
+        };
+    }
+    if (headListing.truncated) {
+        return { populated: true, issue: 'the HEAD tree listing was truncated' };
+    }
+    const headText = decodeUtf8(headListing.stdout);
+    if (headText === undefined) {
+        return { populated: true, issue: 'the HEAD tree listing is not valid UTF-8' };
+    }
+    const indexed = new Set(indexGitlinks);
+    for (const entry of splitNul(headText)) {
+        const tab = entry.indexOf('\t');
+        if (tab === -1)
+            continue;
+        if (entry.slice(0, tab).split(' ')[0] !== '160000')
+            continue;
+        const path = entry.slice(tab + 1);
+        if (indexed.has(path))
+            continue;
+        const state = await gitlinkPathState(cwd, path);
+        // Only a directory that still holds files can hide an unreviewed checkout;
+        // an absent, empty, or ordinary-file path has nothing left to erase.
+        if (state.state === 'content')
+            return { populated: true };
+        if (state.state === 'unreadable') {
+            return { populated: true, ...(state.issue === undefined ? {} : { issue: state.issue }) };
+        }
     }
     return { populated: false };
+}
+const DEFAULT_MAX_NESTED_DIRECTORIES = 2_000;
+const DEFAULT_MAX_NESTED_DEPTH = 32;
+/**
+ * Find Git checkouts nested below one working tree, ignored directories
+ * included. Bounded: a scan that hits a cap or cannot read a directory proves
+ * nothing about the rest, so it reports incomplete instead of clear.
+ */
+async function readNestedCheckouts(root) {
+    const pending = [
+        { absolute: root, relative: '', depth: 0 },
+    ];
+    let inspected = 0;
+    for (let index = 0; index < pending.length; index += 1) {
+        const current = pending[index];
+        if (inspected >= DEFAULT_MAX_NESTED_DIRECTORIES) {
+            return {
+                checkouts: [],
+                complete: false,
+                issue: `more than ${String(DEFAULT_MAX_NESTED_DIRECTORIES)} directories; the nested-checkout scan is incomplete`,
+            };
+        }
+        inspected += 1;
+        let entries;
+        try {
+            entries = await readdir(current.absolute, { withFileTypes: true });
+        }
+        catch (error) {
+            return {
+                checkouts: [],
+                complete: false,
+                issue: `the nested-checkout scan could not read "${current.relative === '' ? '.' : current.relative}": ${errorText(error)}`,
+            };
+        }
+        // The checkout's own root marker is not a nested checkout; its children
+        // are not scanned either (the walk skips `.git` below).
+        if (current.relative !== '' && entries.some((entry) => entry.name === '.git')) {
+            return { checkouts: [current.relative], complete: true };
+        }
+        for (const entry of entries) {
+            if (!entry.isDirectory() || entry.name === '.git')
+                continue;
+            const depth = current.depth + 1;
+            if (depth > DEFAULT_MAX_NESTED_DEPTH) {
+                return {
+                    checkouts: [],
+                    complete: false,
+                    issue: `the nested-checkout scan is deeper than ${String(DEFAULT_MAX_NESTED_DEPTH)} directories`,
+                };
+            }
+            pending.push({
+                absolute: join(current.absolute, entry.name),
+                relative: current.relative === '' ? entry.name : `${current.relative}/${entry.name}`,
+                depth,
+            });
+        }
+    }
+    return { checkouts: [], complete: true };
 }
 /** One bounded, failure-safe read of one linked checkout. */
 export async function readWorktree(checkout, identity, options = {}, signal) {
@@ -691,7 +847,7 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
         flaggedComplete = false;
         flaggedIssue = `the flagged-file state could not be read: ${errorText(error)}`;
     }
-    const [submodule, activityMs] = await Promise.all([
+    const [submodule, activityMs, nested] = await Promise.all([
         readSubmodule(resolved, cwd),
         activityMsFor(cwd, [
             ...status.changed.map((file) => file.path),
@@ -699,6 +855,7 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
             // unchanged flagged file must not postpone cleanup.
             ...flagged.filter((file) => file.differs).map((file) => file.path),
         ]),
+        readNestedCheckouts(cwd),
     ]);
     return {
         checkout,
@@ -717,6 +874,9 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
         ...(flaggedIssue === undefined ? {} : { flaggedIssue }),
         submodulePopulated: submodule.populated,
         ...(submodule.issue === undefined ? {} : { submoduleIssue: submodule.issue }),
+        nestedCheckouts: nested.checkouts,
+        nestedComplete: nested.complete,
+        ...(nested.issue === undefined ? {} : { nestedIssue: nested.issue }),
         contains: [],
     };
 }
@@ -807,7 +967,8 @@ async function activityMsFor(root, paths) {
     let newest = 0;
     for (const path of paths) {
         try {
-            const stats = await stat(join(root, path));
+            // The changed directory entry's own mtime: a symlink target is not the edit.
+            const stats = await lstat(join(root, path));
             newest = Math.max(newest, stats.mtimeMs);
         }
         catch {
@@ -856,7 +1017,7 @@ export async function mapLimit(items, limit, mapper) {
     await Promise.all(workers);
     return results;
 }
-/** The sha256 of one file's content, symlink target text, or a fixed marker. */
+/** The sha256 of one file's content, its symlink target bytes, or a fixed marker. */
 export async function contentDigest(path) {
     let stats;
     try {
@@ -868,9 +1029,10 @@ export async function contentDigest(path) {
         throw error;
     }
     if (stats.isSymbolicLink()) {
-        // Hash the exact link-target text; no separator normalization, since a
-        // POSIX link target is byte-significant.
-        return `symlink:${await readlink(path)}`;
+        // Hash the raw target bytes: distinct byte sequences can decode to the same
+        // replacement character, so a text digest would conflate them.
+        const target = await readlink(path, { encoding: 'buffer' });
+        return `symlink:${createHash('sha256').update(target).digest('hex')}`;
     }
     if (stats.isDirectory())
         return 'directory';
@@ -887,7 +1049,9 @@ export async function readIndexLines(cwd, paths, options = {}) {
     if (paths.length === 0)
         return [];
     const resolved = optionsWithDefaults(options);
-    const text = await gitText(resolved, ['ls-files', '-s', '-z', '--', ...paths], cwd);
+    // Literal pathspecs: a status filename such as `:README.md` is a name, not
+    // pathspec magic that would select a different file.
+    const text = await gitText(resolved, ['--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...paths], cwd);
     return splitNul(text)
         .filter((entry) => entry !== '')
         .sort();
@@ -918,6 +1082,7 @@ export async function removeCheckout(primary, path, force, options = {}, signal)
  * registered worktree.
  */
 export async function readCandidateWorktree(workspace, wantedPath, options = {}, signal) {
+    const resolved = optionsWithDefaults(options);
     const identity = await resolveRepositoryIdentity(workspace, options);
     const before = await listCheckouts(workspace, options);
     const beforePaths = await Promise.all(before.map(async (entry) => canonical(entry.path)));
@@ -940,5 +1105,16 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
     }
     const own = afterPaths[current];
     const contains = afterPaths.filter((other, otherIndex) => otherIndex !== current && other !== undefined && isInside(own, other));
-    return { identity, facts: { ...facts, contains } };
+    // The final registration owns the lock state: a lock that appeared during
+    // the facts read must still protect the checkout.
+    let freshFacts = { ...facts, checkout: afterEntry, contains };
+    if (identity.base !== undefined) {
+        const currentBase = await refCommit(resolved, identity.primary, `refs/heads/${identity.base}`);
+        if (currentBase !== identity.baseCommit) {
+            // The ancestry was measured against a base that has since moved, so it
+            // cannot prove the candidate merged; drop it to unknown.
+            freshFacts = { ...freshFacts, merged: undefined, unmerged: [], unmergedComplete: false };
+        }
+    }
+    return { identity, facts: freshFacts };
 }

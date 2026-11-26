@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import {
   type CheckoutEntry,
+  contentDigest,
   defaultGitRunner,
   GitCommandError,
   type GitOptions,
@@ -12,11 +13,14 @@ import {
   isInside,
   listCheckouts,
   parseWorktreeListZ,
+  readCandidateWorktree,
+  readIndexLines,
   readRepository,
   readWorktree,
   resolveRepositoryIdentity,
   type WorktreeFacts,
 } from '../src/host/git.ts'
+import { planWorktree } from '../src/host/policy.ts'
 
 const temporary: string[] = []
 
@@ -93,6 +97,12 @@ describe('worktree inventory', () => {
     expect(primary.changed).toEqual([])
     expect(repository.base).toBe('main')
     expect(repository.worktrees.length).toBe(5)
+    // The reader reports the checkout directory's birth time, with the same
+    // ctime fallback when the filesystem has none.
+    const directoryStats = await stat(root)
+    const birthMs =
+      directoryStats.birthtimeMs > 0 ? directoryStats.birthtimeMs : directoryStats.ctimeMs
+    expect(primary.createdMs).toBe(birthMs)
 
     const lane = factsOf(repository.worktrees, 'merged')
     expect(lane.merged).toBe(true)
@@ -194,6 +204,25 @@ describe('worktree inventory', () => {
     // The edit is newer than the 2020 commit, so activity must advance.
     expect(flagged.lastActivityMs).toBeGreaterThan(Date.parse('2021-01-01T00:00:00Z'))
   })
+
+  it('detects an edited skip-worktree file', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'skip-worktree')
+    await writeFile(join(lane, 'skipped.txt'), 'original\n', 'utf8')
+    git(lane, ['add', 'skipped.txt'])
+    git(lane, ['commit', '-qm', 'skip-worktree file'], {
+      GIT_AUTHOR_DATE: '2020-01-01T00:00:00Z',
+      GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z',
+    })
+    git(lane, ['update-index', '--skip-worktree', 'skipped.txt'])
+    await writeFile(join(lane, 'skipped.txt'), 'edited\n', 'utf8')
+    expect(git(lane, ['status', '--porcelain'])).toBe('')
+    const facts = await laneFacts(lane)
+    expect(facts.statusComplete).toBe(true)
+    expect(facts.changed).toEqual([])
+    expect(facts.flaggedComplete).toBe(true)
+    expect(facts.flagged).toContainEqual({ path: 'skipped.txt', tag: 'S', differs: true })
+  })
 })
 
 describe('base resolution', () => {
@@ -220,6 +249,52 @@ describe('base resolution', () => {
     expect(repository.base).toBeUndefined()
     expect(repository.baseCommit).toBeUndefined()
   })
+
+  it('resolves one common directory for the root, a nested workspace, and a linked checkout', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'common-dir')
+    const nested = join(root, 'packages', 'nested')
+    await mkdir(nested, { recursive: true })
+    // An older Git can echo the unknown `--path-format` option and still exit
+    // zero, so the reader must not trust that form.
+    const legacy: GitRunner = async (args, cwd, options) =>
+      args[0] === 'rev-parse' && args.includes('--path-format=absolute')
+        ? {
+            stdout: Buffer.from("error: unknown option `path-format=absolute'\n.git\n"),
+            truncated: false,
+            stderr: '',
+          }
+        : defaultGitRunner(args, cwd, options)
+    const identities = await Promise.all(
+      [root, nested, lane].map((workspace) =>
+        resolveRepositoryIdentity(workspace, { run: legacy }),
+      ),
+    )
+    const commonDirs = identities.map((identity) => identity.commonDir.toLowerCase())
+    expect(new Set(commonDirs).size).toBe(1)
+    expect(commonDirs[0]).toContain('.git')
+    expect(identities.every((identity) => !identity.bare)).toBe(true)
+  })
+})
+
+describe('bare repository', () => {
+  it('reports no checkout-backed primary for a linked worktree', async () => {
+    const seed = await newRepo()
+    const name = seed.split(/[\\/]/u).pop() ?? 'repo'
+    const bare = join(seed, '..', `${name}-bare.git`)
+    temporary.push(bare)
+    git(seed, ['clone', '-q', '--bare', seed, bare])
+    const lane = join(seed, '..', `${name}-bare-lane`)
+    temporary.push(lane)
+    git(bare, ['worktree', 'add', '-q', '-b', 'lane-bare', lane])
+    const checkouts = await listCheckouts(lane)
+    expect(checkouts[0]?.bare).toBe(true)
+    const identity = await resolveRepositoryIdentity(lane)
+    expect(identity.bare).toBe(true)
+    // The primary is the bare Git directory, so it is not a report root.
+    expect(identity.primary.toLowerCase()).toBe(resolve(bare).toLowerCase())
+    expect(identity.commonDir.toLowerCase()).toBe(resolve(bare).toLowerCase())
+  })
 })
 
 describe('populated submodule', () => {
@@ -244,6 +319,54 @@ describe('populated submodule', () => {
     const repository = await readRepository(lane)
     const submodule = factsOf(repository.worktrees, 'sub')
     expect(submodule.submodulePopulated).toBe(true)
+  })
+
+  it('marks a nonempty gitlink directory without a .git marker as populated', async () => {
+    const sub = await newRepo()
+    const root = await newRepo()
+    const sha = git(sub, ['rev-parse', 'HEAD']).trim()
+    git(root, ['update-index', '--add', '--cacheinfo', `160000,${sha},libs/sub`])
+    git(root, ['commit', '-qm', 'gitlink'])
+    const lane = await laneFor(root, 'gitlink-dir')
+    await mkdir(join(lane, 'libs', 'sub'), { recursive: true })
+    await writeFile(join(lane, 'libs', 'sub', 'left-over.txt'), 'left over\n', 'utf8')
+    const facts = await laneFacts(lane)
+    expect(facts.statusComplete).toBe(true)
+    expect(facts.submodulePopulated).toBe(true)
+  })
+
+  it('keeps a populated submodule whose gitlink was staged for removal', async () => {
+    const sub = await newRepo()
+    const root = await newRepo()
+    git(root, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'libs/sub'])
+    git(root, ['commit', '-qm', 'add submodule'])
+    const lane = await laneFor(root, 'staged-submodule')
+    git(lane, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init'])
+    git(lane, ['rm', '-q', '--cached', 'libs/sub'])
+    await writeFile(join(lane, 'libs', 'sub', 'edited.txt'), 'edited\n', 'utf8')
+    const facts = await laneFacts(lane)
+    expect(facts.changed.some((file) => file.path === 'libs/sub')).toBe(true)
+    // The index has no gitlink any more, so only HEAD reveals the checkout.
+    expect(facts.submodulePopulated).toBe(true)
+  })
+})
+
+describe('nested checkouts', () => {
+  it('reports an independent checkout nested under an ignored directory', async () => {
+    const root = await newRepo()
+    await writeFile(join(root, '.gitignore'), '.dsh/\nignored/\n', 'utf8')
+    git(root, ['add', '.gitignore'])
+    git(root, ['commit', '-qm', 'ignore nested checkout'])
+    const lane = await laneFor(root, 'nested-ignored')
+    const nested = join(lane, 'ignored', 'nested')
+    await mkdir(nested, { recursive: true })
+    git(nested, ['init', '-q'])
+    await writeFile(join(nested, 'dirty.txt'), 'dirty\n', 'utf8')
+    // The ignored child is invisible to the parent's ordinary status.
+    expect(git(lane, ['status', '--porcelain'])).toBe('')
+    const facts = await laneFacts(lane)
+    expect(facts.nestedComplete).toBe(true)
+    expect(facts.nestedCheckouts).toEqual(['ignored/nested'])
   })
 })
 
@@ -331,6 +454,28 @@ describe('incomplete and opaque reads', () => {
     expect(facts.statusIssue).toContain('warning')
   })
 
+  it('treats a changed dangling symlink as recent activity', async (ctx) => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'dangling-symlink')
+    await writeFile(join(lane, 'old.txt'), 'old\n', 'utf8')
+    git(lane, ['add', 'old.txt'])
+    git(lane, ['commit', '-qm', 'old work'], {
+      GIT_AUTHOR_DATE: '2020-01-01T00:00:00Z',
+      GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z',
+    })
+    try {
+      await symlink('missing-old-target', join(lane, 'dangling-link'))
+    } catch {
+      ctx.skip('the platform cannot create symlinks')
+      return
+    }
+    const facts = await laneFacts(lane)
+    expect(facts.changed.map((file) => file.path)).toContain('dangling-link')
+    expect(facts.activityComplete).toBe(true)
+    // The link's own mtime is now; the dangling target has none.
+    expect(facts.lastActivityMs).toBeGreaterThan(Date.parse('2021-01-01T00:00:00Z'))
+  })
+
   it('parses a checkout path containing a newline', () => {
     const entries = parseWorktreeListZ(
       'worktree /tmp/a\nb\u0000HEAD abc\u0000branch refs/heads/main\u0000\u0000worktree /tmp/c\u0000HEAD def\u0000detached\u0000\u0000',
@@ -392,6 +537,30 @@ describe('boundary and opaque-content guards', () => {
     await expect(listCheckouts(root, { run: truncated })).rejects.toThrow('truncated')
   })
 
+  it('rejects undecodable bytes on the porcelain fallback path', async () => {
+    const root = await newRepo()
+    const fallback: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args.includes('-z')) {
+        throw new GitCommandError('fatal: unknown switch `z`', 129)
+      }
+      if (args[0] === 'worktree') {
+        return {
+          stdout: Buffer.concat([
+            Buffer.from('worktree /tmp/'),
+            Buffer.from([0xff]),
+            Buffer.from('\u0000HEAD abc\u0000branch refs/heads/main\u0000\u0000'),
+          ]),
+          truncated: false,
+          stderr: '',
+        }
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    // The decoded string would carry U+FFFD and compare equal to itself; only
+    // the original bytes can show that the path is unrecoverable.
+    await expect(listCheckouts(root, { run: fallback })).rejects.toThrow('UTF-8')
+  })
+
   it('ignores an unchanged flagged file when computing activity', async () => {
     const root = await newRepo()
     const lane = await laneFor(root, 'flag-old')
@@ -413,4 +582,134 @@ describe('boundary and opaque-content guards', () => {
     // both must accept a child directly below the root.
     expect(isInside('/', '/.dsh/worktrees')).toBe(true)
   })
+})
+
+describe('inherited Git environment', () => {
+  it('ignores inherited repository-selection overrides', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'environment')
+    const other = await newRepo()
+    await writeFile(join(lane, 'lane-only.txt'), 'lane\n', 'utf8')
+    const overrides = {
+      GIT_DIR: join(other, '.git'),
+      GIT_WORK_TREE: other,
+      GIT_INDEX_FILE: join(other, '.git', 'index'),
+    }
+    const saved = Object.entries(overrides).map(([key, value]) => {
+      const previous = process.env[key]
+      process.env[key] = value
+      return [key, previous] as const
+    })
+    try {
+      const identity = await resolveRepositoryIdentity(lane)
+      expect(identity.primary.toLowerCase()).toBe(resolve(root).toLowerCase())
+      const repository = await readRepository(lane)
+      const facts = factsOf(repository.worktrees, 'environment')
+      expect(facts.changed.map((file) => file.path)).toContain('lane-only.txt')
+    } finally {
+      for (const [key, previous] of saved) {
+        if (previous === undefined) delete process.env[key]
+        else process.env[key] = previous
+      }
+    }
+  })
+})
+
+const candidateConfig = { staleDays: 30, minIdleMinutes: 0, autoRemove: 'all' } as const
+
+/** The removal decision for one candidate, with no live agents. */
+function candidateRow(candidate: {
+  identity: { primary: string; base?: string }
+  facts: WorktreeFacts
+}) {
+  return planWorktree(
+    candidate.facts,
+    {
+      primary: candidate.identity.primary,
+      ...(candidate.identity.base === undefined ? {} : { base: candidate.identity.base }),
+    },
+    candidateConfig,
+    Date.now(),
+    0,
+  )
+}
+
+describe('candidate revalidation', () => {
+  it('does not report a candidate eligible when the base moves during the read', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'base-move')
+    await writeFile(join(lane, 'lane.txt'), 'lane\n', 'utf8')
+    git(lane, ['add', 'lane.txt'])
+    git(lane, ['commit', '-qm', 'lane work'], {
+      GIT_AUTHOR_DATE: '2020-01-01T00:00:00Z',
+      GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z',
+    })
+    git(root, ['merge', '-q', '--no-ff', '-m', 'merge lane', 'lane-base-move'], {
+      GIT_AUTHOR_DATE: '2020-01-02T00:00:00Z',
+      GIT_COMMITTER_DATE: '2020-01-02T00:00:00Z',
+    })
+    const mergedBase = git(root, ['rev-parse', 'HEAD']).trim()
+    const earlierBase = git(root, ['rev-parse', 'HEAD^1']).trim()
+    let lists = 0
+    const moving: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args.includes('-z')) {
+        lists += 1
+        // The third list is the final inventory, after the facts read.
+        if (lists === 3) git(root, ['update-ref', 'refs/heads/main', earlierBase])
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const candidate = await readCandidateWorktree(root, lane, { run: moving })
+    if (candidate === undefined) throw new Error('the candidate was not re-read')
+    expect(candidate.identity.baseCommit).toBe(mergedBase)
+    expect(candidate.facts.merged).toBeUndefined()
+    expect(candidateRow(candidate).eligible).toBe(false)
+  })
+
+  it('does not report a candidate eligible when a lock appears during the read', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'lock-late')
+    let lists = 0
+    const locking: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args.includes('-z')) {
+        lists += 1
+        if (lists === 3) git(root, ['worktree', 'lock', lane])
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const candidate = await readCandidateWorktree(root, lane, { run: locking })
+    if (candidate === undefined) throw new Error('the candidate was not re-read')
+    expect(candidate.facts.checkout.locked).toBeDefined()
+    const row = candidateRow(candidate)
+    expect(row.permanent).toBe(true)
+    expect(row.eligible).toBe(false)
+  })
+})
+
+describe('fingerprint inputs', () => {
+  it.skipIf(process.platform === 'win32')(
+    'reads a colon-prefixed index path literally',
+    async () => {
+      const root = await newRepo()
+      await writeFile(join(root, ':README.md'), 'colon\n', 'utf8')
+      git(root, ['add', '.'])
+      git(root, ['commit', '-qm', 'colon path'])
+      const lines = await readIndexLines(root, [':README.md'])
+      expect(lines.some((line) => line.endsWith('\t:README.md'))).toBe(true)
+      expect(lines.some((line) => line.endsWith('\tREADME.md'))).toBe(false)
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'hashes distinct invalid-byte symlink targets differently',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'worktrees-digest-'))
+      temporary.push(root)
+      await symlink(Buffer.from([0x61, 0xff]), join(root, 'first'))
+      await symlink(Buffer.from([0x61, 0xfe]), join(root, 'second'))
+      expect(await contentDigest(join(root, 'first'))).not.toBe(
+        await contentDigest(join(root, 'second')),
+      )
+    },
+  )
 })

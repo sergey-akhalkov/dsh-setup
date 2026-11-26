@@ -53,6 +53,7 @@ export declare class SweepSchedule {
     private readonly catchUpDelayMs;
     private started;
     private disposed;
+    private paused;
     private caughtUp;
     private firing;
     private armed;
@@ -62,6 +63,11 @@ export declare class SweepSchedule {
     get next(): number | undefined;
     /** Arm the one-time catch-up; the daily timer is armed after it settles. */
     start(): void;
+    private armCatchUp;
+    /** Stop the timer without losing whether the catch-up already ran. */
+    pause(): void;
+    /** Resume after `pause`, keeping the catch-up state and re-arming only once. */
+    resume(): void;
     /** Stop the schedule and drop any armed timer. */
     dispose(): void;
     /**

@@ -69,7 +69,7 @@ export function createWorktreeHost(options) {
         const existing = targets.get(identity.commonDir);
         if (existing !== undefined)
             return existing;
-        const reports = new ReportStore(identity.primary);
+        const reports = new ReportStore(identity.primary, identity.bare ? { noCheckout: true } : {});
         const primary = identity.primary;
         const sweeper = new WorkspaceSweeper({
             config: options.config,
@@ -85,21 +85,19 @@ export function createWorktreeHost(options) {
             },
             liveAgentCount: () => options.liveAgentCount(primary),
             refreshCandidate: async (path, signal) => {
-                try {
-                    const refreshed = await readCandidateWorktree(primary, path, gitOptions, signal);
-                    if (refreshed === undefined)
-                        return undefined;
-                    if (refreshed.identity.commonDir !== identity.commonDir)
-                        return undefined;
-                    return {
-                        primary: refreshed.identity.primary,
-                        ...(refreshed.identity.base === undefined ? {} : { base: refreshed.identity.base }),
-                        facts: refreshed.facts,
-                    };
-                }
-                catch {
+                const refreshed = await readCandidateWorktree(primary, path, gitOptions, signal);
+                // Only a confirmed absent registration is undefined; a failed or
+                // foreign read is a Git failure the sweep reports with its message.
+                if (refreshed === undefined)
                     return undefined;
+                if (refreshed.identity.commonDir !== identity.commonDir) {
+                    throw new Error('the checkout no longer resolves to this repository');
                 }
+                return {
+                    primary: refreshed.identity.primary,
+                    ...(refreshed.identity.base === undefined ? {} : { base: refreshed.identity.base }),
+                    facts: refreshed.facts,
+                };
             },
             remove: (pathPrimary, path, signal) => options.remove(pathPrimary, path, false, signal),
             writeReport: async (report) => {
@@ -113,18 +111,22 @@ export function createWorktreeHost(options) {
         });
         const target = { identity, workspace: primary, reports, sweeper };
         targets.set(identity.commonDir, target);
-        if (options.startSchedules !== false) {
-            const schedule = new SweepSchedule({
+        return target;
+    };
+    /** Arm (or re-arm after a provider loss) the target's catch-up and daily timer. */
+    const startSchedule = (target) => {
+        if (disposed || options.startSchedules === false)
+            return;
+        if (target.schedule === undefined) {
+            target.schedule = new SweepSchedule({
                 sweepAt: options.config.sweepAt,
                 clock: options.clock ?? realClock,
-                run: (trigger) => (disposed ? Promise.resolve() : sweeper.sweep(trigger)),
+                run: (trigger) => (disposed ? Promise.resolve() : target.sweeper.sweep(trigger)),
                 catchUpDelayMs: options.catchUpDelayMs,
                 onError: options.onError,
             });
-            target.schedule = schedule;
-            schedule.start();
         }
-        return target;
+        target.schedule.resume();
     };
     const routes = {
         config: options.config,
@@ -134,6 +136,8 @@ export function createWorktreeHost(options) {
         readCandidate: (workspace, path) => readCandidateWorktree(workspace, path, gitOptions),
         liveAgentCount: options.liveAgentCount,
         sweep: async (workspace, trigger) => {
+            // A request never makes the workspace a target: it uses the repository's
+            // shared sweeper, and only live-agent discovery arms a schedule.
             const target = await targetFor(workspace);
             const outcome = await target.sweeper.sweep(trigger);
             // A manual sweep is not owned by the timer, so recompute its next time —
@@ -147,8 +151,11 @@ export function createWorktreeHost(options) {
             // catch-up sweep for a repository no live agent has identified.
             const identity = await identityFor(workspace);
             const target = targets.get(identity.commonDir);
-            if (target === undefined)
-                return { reports: await new ReportStore(identity.primary).list() };
+            if (target === undefined) {
+                return {
+                    reports: await new ReportStore(identity.primary, identity.bare ? { noCheckout: true } : {}).list(),
+                };
+            }
             const reports = await target.reports.list();
             return {
                 reports,
@@ -162,12 +169,44 @@ export function createWorktreeHost(options) {
         async identify(workspace) {
             if (disposed)
                 return;
-            await targetFor(workspace);
+            startSchedule(await targetFor(workspace));
+        },
+        pause() {
+            for (const target of targets.values())
+                target.schedule?.pause();
+        },
+        async resume() {
+            if (disposed)
+                return;
+            await Promise.all([...targets.values()].map(async (target) => {
+                if (target.schedule === undefined)
+                    return;
+                let current;
+                try {
+                    current = await options.readIdentity(target.identity.primary);
+                }
+                catch {
+                    // A failed re-read leaves the target paused; a later rebind retries.
+                    return;
+                }
+                if (current.commonDir !== target.identity.commonDir) {
+                    // The primary path now resolves to another repository: forget the
+                    // retained target instead of resuming a sweep for the wrong repo.
+                    if (targets.get(target.identity.commonDir) === target) {
+                        target.schedule.dispose();
+                        targets.delete(target.identity.commonDir);
+                    }
+                    return;
+                }
+                target.schedule.resume();
+            }));
         },
         dispose() {
             disposed = true;
-            for (const target of targets.values())
+            for (const target of targets.values()) {
                 target.schedule?.dispose();
+                target.sweeper.dispose();
+            }
             targets.clear();
             identities.clear();
         },
@@ -179,35 +218,78 @@ export function createWorktreeHost(options) {
         },
     };
 }
+/** A stable key for one agent across `agents.list()` calls. */
+function sessionKey(agent) {
+    const session = agent.session;
+    if (typeof session === 'object' && session !== null) {
+        const id = session.id;
+        if (typeof id === 'string')
+            return id;
+    }
+    return session;
+}
 /** The agent whose turn is running in `commonDir`, counted for the policy. */
 async function countRunningAgents(services, workspace, commonDirOf) {
-    const running = services.agents.list().filter((agent) => agent.status === 'running');
-    if (running.length === 0)
+    const running = () => services.agents.list().filter((agent) => agent.status === 'running');
+    const snapshot = running();
+    if (snapshot.length === 0)
         return 0;
     const workspaceCommon = await commonDirOf(workspace).catch(() => undefined);
     // An unresolved identity must keep the checkout, never free it.
     if (workspaceCommon === undefined)
         return 1;
     let count = 0;
-    for (const agent of running) {
+    const here = async (agent) => {
         let directory;
         try {
             directory = services.workingDirectory.get(agent.session);
         }
         catch {
             // A running agent whose directory cannot be read may be here: keep.
-            count += 1;
-            continue;
+            return true;
         }
         const agentCommon = await commonDirOf(directory).catch(() => undefined);
         // A running agent whose repository cannot be resolved may be here.
-        if (agentCommon === undefined || agentCommon === workspaceCommon)
+        return agentCommon === undefined || agentCommon === workspaceCommon;
+    };
+    for (const agent of snapshot) {
+        if (await here(agent))
+            count += 1;
+    }
+    // The snapshot was taken before those lookups awaited. A turn that started
+    // meanwhile must still keep the checkout, so revalidate the live set.
+    const known = new Set(snapshot.map(sessionKey));
+    for (const agent of running()) {
+        if (known.has(sessionKey(agent)))
+            continue;
+        if (await here(agent))
             count += 1;
     }
     return count;
 }
-/** Register the routes and the schedules once the Host services exist. */
-function register(ctx, services, config, discovered) {
+/** The workspace of a live session, or undefined when the session is not live. */
+function sessionWorkspace(services, sessionId) {
+    if (services === undefined)
+        return undefined;
+    const agent = services.agents.get(sessionId);
+    if (agent === undefined)
+        return undefined;
+    try {
+        return services.workingDirectory.get(agent.session);
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
+ * Register the Worktrees routes and schedule. The plain Web profile provides
+ * `connection`, `agents`, and `workingDirectory` after this row mounts, so an
+ * absent probe waits through cordis `inject` instead of silently registering
+ * nothing. A host without those services registers nothing and stays inert.
+ */
+export function apply(ctx, rawConfig) {
+    const config = resolveConfig(rawConfig ?? {});
+    let services;
     const commonDirs = new Map();
     const commonDirOf = (directory) => {
         // In-flight only: a reused directory can point at another repository.
@@ -220,114 +302,111 @@ function register(ctx, services, config, discovered) {
         commonDirs.set(directory, pending);
         return pending;
     };
+    // One Host per plugin fiber: a replaced service provider pauses and rebinds
+    // the retained targets instead of restoring them from session directories.
     const host = createWorktreeHost({
         config,
-        workspaceOf: (sessionId) => {
-            const agent = services.agents.get(sessionId);
-            if (agent === undefined)
-                return undefined;
-            try {
-                return services.workingDirectory.get(agent.session);
-            }
-            catch {
-                return undefined;
-            }
-        },
+        workspaceOf: (sessionId) => sessionWorkspace(services, sessionId),
         readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
         readRepository: (workspace) => readRepository(workspace),
-        liveAgentCount: (workspace) => countRunningAgents(services, workspace, commonDirOf),
+        liveAgentCount: (workspace) => services === undefined
+            ? Promise.resolve(1)
+            : countRunningAgents(services, workspace, commonDirOf),
         remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
         onError: (error) => {
             console.error(`[${name}] a sweep failed: ${errorText(error)}`);
         },
     });
-    for (const route of createWorktreeRoutes(host.routes)) {
-        if (typeof ctx.effect === 'function') {
-            ctx.effect(() => services.connection.fetch.register(route));
-        }
-        else {
-            services.connection.fetch.register(route);
-        }
-    }
+    if (typeof ctx.effect === 'function')
+        ctx.effect(() => () => host.dispose());
     const identify = (agent, force = false) => {
+        const bound = services;
+        if (bound === undefined)
+            return;
         const session = typeof agent.session === 'object' && agent.session !== null
             ? agent.session
             : undefined;
         const id = typeof session?.id === 'string' ? session.id : undefined;
-        const current = id === undefined ? agent : (services.agents.get(id) ?? agent);
+        const current = id === undefined ? agent : (bound.agents.get(id) ?? agent);
         // A cataloged but idle session does not identify a sweep target; only an
         // agent executing a turn (or a turn step, which forces) does.
         if (!force && current.status !== 'running')
             return;
         let directory;
         try {
-            directory = services.workingDirectory.get(current.session);
+            directory = bound.workingDirectory.get(current.session);
         }
         catch {
             return;
         }
-        discovered.add(directory);
         void host.identify(directory).catch((error) => {
             console.error(`[${name}] a workspace could not be read: ${errorText(error)}`);
         });
     };
-    // A provider restart recreates the target registry; every workspace ever
-    // identified by a live agent keeps its schedule for the Host lifetime.
-    for (const directory of discovered) {
-        void host.identify(directory).catch((error) => {
-            console.error(`[${name}] a discovered workspace could not be restored: ${errorText(error)}`);
+    const register = (serviceCtx) => {
+        const bound = services;
+        if (bound === undefined)
+            return;
+        for (const route of createWorktreeRoutes(host.routes)) {
+            if (typeof serviceCtx.effect === 'function') {
+                serviceCtx.effect(() => bound.connection.fetch.register(route));
+            }
+            else {
+                bound.connection.fetch.register(route);
+            }
+        }
+        if (typeof serviceCtx.effect === 'function') {
+            // Losing the provider stops the timers but keeps the targets; a
+            // replacement re-verifies each identity before resuming its schedule.
+            serviceCtx.effect(() => () => {
+                if (services === bound)
+                    host.pause();
+            });
+        }
+        void host.resume().catch((error) => {
+            console.error(`[${name}] a retained workspace could not be verified: ${errorText(error)}`);
         });
-    }
-    for (const agent of services.agents.list()) {
-        if (agent.status === 'running')
-            identify(agent);
-    }
-    if (typeof ctx.on === 'function') {
-        // `agent/created` and `agent/pre-step` are augmented by
-        // @deepseek-ai/dsh-agent, which this package does not depend on; the event
-        // names are cast for the isolated build.
-        const listen = ctx.on.bind(ctx);
-        listen('agent/created', (payload) => {
-            if (payload.agent !== undefined)
-                identify(payload.agent);
-            return undefined;
-        });
-        // `agent/pre-step` is a serial hook: the agent loop reads the decision this
-        // chain returns, so a listener that drops `next()` crashes the turn.
-        const listenStep = ctx.on.bind(ctx);
-        listenStep('agent/pre-step', (payload, next) => {
-            if (payload.agent !== undefined)
-                identify(payload.agent, true);
-            return next();
-        });
-    }
-    if (typeof ctx.effect === 'function') {
-        ctx.effect(() => () => host.dispose());
-    }
-}
-/**
- * Register the Worktrees routes and schedule. The plain Web profile provides
- * `connection`, `agents`, and `workingDirectory` after this row mounts, so an
- * absent probe waits through cordis `inject` instead of silently registering
- * nothing. A host without those services registers nothing and stays inert.
- */
-export function apply(ctx, rawConfig) {
-    const config = resolveConfig(rawConfig ?? {});
-    const discovered = new Set();
+        for (const agent of bound.agents.list()) {
+            if (agent.status === 'running')
+                identify(agent);
+        }
+        if (typeof serviceCtx.on === 'function') {
+            // `agent/created` and `agent/pre-step` are augmented by
+            // @deepseek-ai/dsh-agent, which this package does not depend on; the event
+            // names are cast for the isolated build.
+            const listen = serviceCtx.on.bind(serviceCtx);
+            listen('agent/created', (payload) => {
+                if (payload.agent !== undefined)
+                    identify(payload.agent);
+                return undefined;
+            });
+            // `agent/pre-step` is a serial hook: the agent loop reads the decision this
+            // chain returns, so a listener that drops `next()` crashes the turn.
+            const listenStep = serviceCtx.on.bind(serviceCtx);
+            listenStep('agent/pre-step', (payload, next) => {
+                if (payload.agent !== undefined)
+                    identify(payload.agent, true);
+                return next();
+            });
+        }
+    };
     if (typeof ctx.inject !== 'function') {
-        const services = hostServices(ctx);
-        if (services !== undefined)
-            register(ctx, services, config, discovered);
+        const bound = hostServices(ctx);
+        if (bound !== undefined) {
+            services = bound;
+            register(ctx);
+        }
         return;
     }
     // Registration goes through the dependency lifecycle even when the services
-    // already exist, so a replaced provider gets the routes and schedules.
+    // already exist, so a replaced provider gets the routes back.
     ctx.inject([...SERVICE_NAMES], (serviceCtx) => {
-        const services = hostServices(serviceCtx);
-        if (services !== undefined)
-            register(serviceCtx, services, config, discovered);
+        const bound = hostServices(serviceCtx);
+        if (bound === undefined)
+            return;
+        services = bound;
+        register(serviceCtx);
     });
 }
-// A `Config` export is Cordis's schema hook; the plugin must not declare one
-// unless it is a Standard Schema, or mounting fails before `apply` runs.
-export { DEFAULT_CONFIG, resolveConfig } from './config.js';
+// A `Config` export is Cordis's schema hook, so it is a Standard Schema.
+export { Config, DEFAULT_CONFIG, resolveConfig } from './config.js';

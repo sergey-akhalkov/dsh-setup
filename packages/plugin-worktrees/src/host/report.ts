@@ -81,19 +81,40 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** Construction options for one retained store. */
+export interface ReportStoreOptions {
+  /** The primary path is a bare repository, so no checkout can hold reports. */
+  readonly noCheckout?: boolean
+  /** Test seam: runs after the directory check and before a publish or prune step. */
+  readonly beforeStep?: (step: 'publish' | 'prune', name: string) => Promise<void>
+}
+
 /** One repository's report directory; constructed once per Git common directory. */
 export class ReportStore {
   readonly primary: string
   /** The latest write failure; cleared by a later successful write. */
   failure: ReportFailure | undefined
+  private readonly options: ReportStoreOptions
+  /** The canonical primary captured at enrollment; a later identity change refuses. */
+  private readonly boundRoot: Promise<string>
 
-  constructor(primary: string) {
+  constructor(primary: string, options: ReportStoreOptions = {}) {
     this.primary = primary
+    this.options = options
+    this.boundRoot = canonical(primary)
+  }
+
+  /** Refuse the store once the canonical primary path resolves somewhere else. */
+  private async root(): Promise<string | undefined> {
+    const bound = await this.boundRoot
+    return samePath(await canonical(this.primary), bound) ? bound : undefined
   }
 
   /** The reports directory when it is provably inside the primary checkout. */
   private async directory(create: boolean): Promise<string | undefined> {
-    const root = await canonical(this.primary)
+    if (this.options.noCheckout === true) return undefined
+    const root = await this.root()
+    if (root === undefined) return undefined
     const target = join(root, '.dsh', 'worktrees', 'reports')
     const existing = await longestExisting(target)
     const resolvedExisting = await canonical(existing)
@@ -132,7 +153,9 @@ export class ReportStore {
     if (directory === undefined) {
       this.fail(
         at,
-        'the report directory resolves outside the primary checkout, so nothing was written',
+        this.options.noCheckout === true
+          ? 'the repository has no checkout to hold the report directory'
+          : 'the report directory resolves outside the primary checkout, so nothing was written',
       )
       return false
     }
@@ -149,27 +172,40 @@ export class ReportStore {
       } finally {
         await handle.close()
       }
+      await this.options.beforeStep?.('publish', name)
+      // The directory may have been replaced after validation: never publish
+      // through a path that no longer resolves to the verified directory.
+      if (!(await this.unchanged(directory))) {
+        await unlink(temporary).catch(() => undefined)
+        created = false
+        this.fail(at, 'the report directory changed while the report was written')
+        return false
+      }
+      // shortcut: a swap between this check and the link (or a prune unlink)
+      // still races by pathname; publish and unlink relative to a directory
+      // handle when the runtime supports it.
       // A hard link publishes without replacing an existing report: two sweeps
       // with the same timestamp keep the first report and fail the second.
       await link(temporary, target)
       await unlink(temporary)
+      created = false
     } catch (error) {
       if (created) await unlink(temporary).catch(() => undefined)
       this.fail(at, `the report could not be written: ${errorText(error)}`)
       return false
     }
     try {
-      const current = await canonical(directory)
-      if (!samePath(current, directory)) {
-        this.fail(at, 'the report directory changed while the report was written')
-        return false
-      }
       await this.prune(directory)
     } catch (error) {
       this.fail(at, `the old reports could not be pruned: ${errorText(error)}`)
       return false
     }
     return true
+  }
+
+  /** Whether the directory still resolves to the identity validated for this write. */
+  private async unchanged(directory: string): Promise<boolean> {
+    return samePath(await canonical(directory), directory)
   }
 
   /** The stored reports, newest first. */
@@ -206,6 +242,11 @@ export class ReportStore {
       .sort()
       .reverse()
     for (const name of names.slice(REPORT_RETENTION)) {
+      await this.options.beforeStep?.('prune', name)
+      // Re-verify before every unlink: the enumeration above may be stale.
+      if (!(await this.unchanged(directory))) {
+        throw new Error('the report directory changed while the old reports were pruned')
+      }
       await unlink(join(directory, name))
     }
   }

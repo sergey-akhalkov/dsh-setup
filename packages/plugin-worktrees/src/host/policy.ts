@@ -169,6 +169,10 @@ export function planWorktree(
 ): PlannedWorktree {
   const path = facts.checkout.path
   const branch = facts.checkout.branch
+  // A verified differing flagged file is changed content too, even when Git's
+  // ordinary status hides it; count each path once.
+  const changedPaths = new Set(facts.changed.map((file) => file.path))
+  for (const file of facts.flagged) if (file.differs) changedPaths.add(file.path)
   const row = (
     status: WorktreeStatus,
     reason: string,
@@ -187,7 +191,7 @@ export function planWorktree(
     createdMs: facts.createdMs,
     lastActivityMs: facts.lastActivityMs,
     merged: facts.merged ?? null,
-    changedFiles: facts.changed.length,
+    changedFiles: changedPaths.size,
     unmergedCommits: facts.unmerged.length,
   })
 
@@ -213,6 +217,21 @@ export function planWorktree(
       status: 'in use',
       reason: `contains the registered worktree ${first}${more}`,
     }
+  } else if (!facts.submodulePopulated && facts.nestedCheckouts.length > 0) {
+    const first = facts.nestedCheckouts[0] ?? ''
+    const more =
+      facts.nestedCheckouts.length > 1
+        ? ` and ${plural(facts.nestedCheckouts.length - 1, 'more')}`
+        : ''
+    permanent = {
+      status: 'in use',
+      reason: `contains the nested Git checkout ${first}${more}`,
+    }
+  } else if (!facts.submodulePopulated && !facts.nestedComplete) {
+    permanent = {
+      status: 'in use',
+      reason: facts.nestedIssue ?? 'the nested-checkout scan is incomplete',
+    }
   }
 
   // With no base branch, every row displays `unknown-base`, but a protected row
@@ -235,7 +254,10 @@ export function planWorktree(
 
   const unsafe = unsafeReason(facts)
   if (unsafe !== undefined) {
-    return row(isStale(facts, now, config.staleDays) ? 'stalled' : 'modified', unsafe)
+    // A zero timestamp from a failed activity read is not proof of idleness, so
+    // only a complete read may escalate the row to `stalled`.
+    const stalled = facts.activityComplete && isStale(facts, now, config.staleDays)
+    return row(stalled ? 'stalled' : 'modified', unsafe)
   }
 
   if (facts.merged === undefined) {

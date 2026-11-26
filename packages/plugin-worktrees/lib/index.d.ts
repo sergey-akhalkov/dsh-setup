@@ -39,8 +39,12 @@ export interface WorktreeHostOptions {
 /** The concrete Host wiring: routes, targets, schedules, and their disposal. */
 export interface WorktreeHost {
     readonly routes: WorktreeRoutesHost;
-    /** Make one workspace a sweep target (idempotent per Git common directory). */
+    /** Make one workspace a sweep target and arm its schedule (idempotent per Git common directory). */
     identify(workspace: string): Promise<void>;
+    /** Stop every timer for a lost provider; targets and catch-up progress stay. */
+    pause(): void;
+    /** Verify each retained repository identity, then resume its schedule. */
+    resume(): Promise<void>;
     dispose(): void;
     targetCount(): number;
     scheduleCount(): number;
@@ -54,4 +58,4 @@ export declare function createWorktreeHost(options: WorktreeHostOptions): Worktr
  * nothing. A host without those services registers nothing and stays inert.
  */
 export declare function apply(ctx: Context, rawConfig?: unknown): void;
-export { DEFAULT_CONFIG, resolveConfig } from './config.js';
+export { Config, DEFAULT_CONFIG, resolveConfig } from './config.js';

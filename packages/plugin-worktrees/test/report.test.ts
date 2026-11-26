@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -149,5 +149,88 @@ describe('report store', () => {
     expect(await store.write(report(AT))).toBe(false)
     expect(store.failure).toBeDefined()
     expect(await store.list()).toEqual([])
+  })
+
+  it('writes and prunes nothing for a bare repository with no checkout', async () => {
+    const primary = await newDirectory()
+    const store = new ReportStore(primary, { noCheckout: true })
+    expect(await store.write(report(AT))).toBe(false)
+    expect(store.failure?.message).toContain('no checkout')
+    expect(await store.list()).toEqual([])
+    expect(await readdir(primary)).toEqual([])
+  })
+
+  it('refuses to publish into a reports directory replaced after validation', async () => {
+    const primary = await newDirectory()
+    const outside = await newDirectory()
+    await writeFile(join(outside, 'keep.txt'), 'keep\n', 'utf8')
+    const directory = reportsDirectory(primary)
+    const moved = `${directory}.moved`
+    const store = new ReportStore(primary, {
+      beforeStep: async (step) => {
+        if (step !== 'publish') return
+        await rename(directory, moved)
+        await symlink(outside, directory, process.platform === 'win32' ? 'junction' : 'dir')
+      },
+    })
+    expect(await store.write(report(AT))).toBe(false)
+    expect(store.failure?.message).toContain('changed')
+    expect((await readdir(outside)).sort()).toEqual(['keep.txt'])
+  })
+
+  it('refuses to prune after the reports directory is replaced', async () => {
+    const primary = await newDirectory()
+    const directory = reportsDirectory(primary)
+    for (let index = 0; index < REPORT_RETENTION; index += 1) {
+      expect(await new ReportStore(primary).write(report(AT + index))).toBe(true)
+    }
+    const outside = await newDirectory()
+    const outsideFile = reportName(new Date(AT - 86_400_000))
+    await writeFile(join(outside, outsideFile), '{}\n', 'utf8')
+    const moved = `${directory}.moved`
+    let replaced = false
+    const store = new ReportStore(primary, {
+      beforeStep: async (step) => {
+        if (step !== 'prune' || replaced) return
+        replaced = true
+        await rename(directory, moved)
+        await symlink(outside, directory, process.platform === 'win32' ? 'junction' : 'dir')
+      },
+    })
+    expect(await store.write(report(AT + REPORT_RETENTION))).toBe(false)
+    expect(store.failure?.message).toContain('could not be pruned')
+    expect((await readdir(outside)).sort()).toEqual([outsideFile])
+  })
+
+  it('refuses writes when the primary checkout path resolves to another repository', async () => {
+    const primary = await newDirectory()
+    const store = new ReportStore(primary)
+    expect(await store.write(report(AT))).toBe(true)
+    const outside = await newDirectory()
+    await writeFile(join(outside, 'keep.txt'), 'keep\n', 'utf8')
+    const moved = `${primary}-moved`
+    temporary.push(moved)
+    await rename(primary, moved)
+    await symlink(outside, primary, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(await store.write(report(AT + 1))).toBe(false)
+    expect(store.failure?.message).toContain('outside the primary checkout')
+    expect((await readdir(outside)).sort()).toEqual(['keep.txt'])
+  })
+
+  it('still reads an older report without a base field', async () => {
+    const primary = await newDirectory()
+    const directory = reportsDirectory(primary)
+    await mkdir(directory, { recursive: true })
+    const legacy = {
+      at: new Date(AT).toISOString(),
+      trigger: 'schedule',
+      removed: [],
+      kept: [],
+      failed: [],
+    }
+    await writeFile(join(directory, reportName(new Date(AT))), JSON.stringify(legacy), 'utf8')
+    const listed = await new ReportStore(primary).list()
+    expect(listed).toHaveLength(1)
+    expect(listed[0]?.base).toBeUndefined()
   })
 })

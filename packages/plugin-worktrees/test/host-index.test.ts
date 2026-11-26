@@ -1,0 +1,546 @@
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, describe, expect, it } from 'vitest'
+import type {
+  GitRunner,
+  RepositoryFacts,
+  RepositoryIdentity,
+  WorktreeFacts,
+} from '../src/host/git.ts'
+import * as entry from '../src/host/index.ts'
+import { createWorktreeHost, type WorktreeHost } from '../src/host/index.ts'
+import type { SweepReport } from '../src/host/report.ts'
+import { type FetchRoute, WORKTREE_SWEEP_ROUTE } from '../src/host/routes.ts'
+import type { ScheduleClock } from '../src/host/schedule.ts'
+
+/**
+ * Host-entry behavior: the published Config schema, manual-sweep enrollment,
+ * bare report roots, refresh failures, disposal, and target retention across a
+ * provider replacement.
+ */
+
+const temporary: string[] = []
+
+afterAll(async () => {
+  await Promise.all(
+    temporary.splice(0).map(async (directory) => {
+      await rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    }),
+  )
+})
+
+interface Timer {
+  readonly id: number
+  readonly at: number
+  readonly callback: () => void
+}
+
+class FakeClock implements ScheduleClock {
+  time: number
+  readonly timers: Timer[] = []
+  private nextId = 0
+
+  constructor(time: number) {
+    this.time = time
+  }
+
+  now(): number {
+    return this.time
+  }
+
+  setTimeout(callback: () => void, delayMs: number): unknown {
+    this.nextId += 1
+    const timer: Timer = { id: this.nextId, at: this.time + delayMs, callback }
+    this.timers.push(timer)
+    return timer.id
+  }
+
+  clearTimeout(handle: unknown): void {
+    const index = this.timers.findIndex((timer) => timer.id === handle)
+    if (index !== -1) this.timers.splice(index, 1)
+  }
+
+  async advance(ms: number): Promise<void> {
+    const target = this.time + ms
+    for (;;) {
+      const due = [...this.timers]
+        .filter((timer) => timer.at <= target)
+        .sort((left, right) => left.at - right.at)[0]
+      if (due === undefined) break
+      this.clearTimeout(due.id)
+      this.time = due.at
+      due.callback()
+      await flush()
+    }
+    this.time = Math.max(this.time, target)
+  }
+}
+
+async function flush(): Promise<void> {
+  for (let index = 0; index < 10; index += 1) await Promise.resolve()
+}
+
+async function waitFor(check: () => boolean | Promise<boolean>, label: string): Promise<void> {
+  const started = Date.now()
+  while (!(await check())) {
+    if (Date.now() - started > 20_000) throw new Error(`timed out waiting for ${label}`)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
+async function newDirectory(prefix = 'worktrees-host-index-'): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), prefix))
+  temporary.push(directory)
+  return directory
+}
+
+function git(cwd: string, args: readonly string[]): string {
+  return execFileSync('git', [...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  })
+}
+
+/** A repository with a merged-and-clean lane worktree checkout. */
+async function newRepositoryWithLane(): Promise<{ root: string; lane: string }> {
+  const container = await newDirectory()
+  const root = join(container, 'repo')
+  await mkdir(root, { recursive: true })
+  git(root, ['init', '-q', '-b', 'main'])
+  git(root, ['config', 'user.email', 'test@example.invalid'])
+  git(root, ['config', 'user.name', 'worktree host index'])
+  execFileSync('git', ['commit', '-qm', 'fixture', '--allow-empty'], {
+    cwd: root,
+    stdio: 'ignore',
+  })
+  const lane = join(container, 'lane-one')
+  git(root, ['worktree', 'add', '-q', '-b', 'lane-one', lane])
+  return { root, lane }
+}
+
+interface MockAgentServices {
+  readonly agents: {
+    list(): ReadonlyArray<{ readonly session: unknown; readonly status: string }>
+    get(id: string): { readonly session: unknown; readonly status: string } | undefined
+  }
+  readonly workingDirectory: { get(session: unknown): string }
+}
+
+/** Mount the published entry over fake Host services, as Cordis inject would. */
+function mountPlugin(services: MockAgentServices): {
+  readonly routes: FetchRoute[]
+  dispose(): void
+} {
+  const rootDisposers: Array<() => void> = []
+  let injected: ((ctx: unknown) => void) | undefined
+  const root = {
+    get: () => undefined,
+    effect: (callback: () => () => void) => {
+      rootDisposers.push(callback())
+      return () => undefined
+    },
+    inject: (_deps: readonly string[], callback: (ctx: unknown) => void) => {
+      injected = callback
+      return () => undefined
+    },
+  }
+  entry.apply(root as never, {
+    staleDays: 7,
+    sweepAt: '04:00',
+    autoRemove: 'managed',
+    minIdleMinutes: 0,
+  })
+  if (injected === undefined) throw new Error('the plugin did not inject')
+  const routes: FetchRoute[] = []
+  const childDisposers: Array<() => void> = []
+  const child = {
+    get: (name: string) =>
+      name === 'agents'
+        ? services.agents
+        : name === 'workingDirectory'
+          ? services.workingDirectory
+          : name === 'connection'
+            ? {
+                fetch: {
+                  register: (route: FetchRoute) => {
+                    routes.push(route)
+                    return () => {
+                      const index = routes.indexOf(route)
+                      if (index !== -1) routes.splice(index, 1)
+                    }
+                  },
+                },
+              }
+            : undefined,
+    effect: (callback: () => () => void) => {
+      const disposer = callback()
+      childDisposers.push(disposer)
+      return disposer
+    },
+    on: () => undefined,
+  }
+  injected(child)
+  return {
+    routes,
+    dispose: () => {
+      for (const disposer of childDisposers.splice(0)) disposer()
+      for (const disposer of rootDisposers.splice(0)) disposer()
+    },
+  }
+}
+
+async function reports(primary: string): Promise<SweepReport[]> {
+  try {
+    const directory = join(primary, '.dsh', 'worktrees', 'reports')
+    const names = (await readdir(directory)).sort()
+    const parsed: SweepReport[] = []
+    for (const name of names) {
+      parsed.push(JSON.parse(await readFile(join(directory, name), 'utf8')) as SweepReport)
+    }
+    return parsed
+  } catch {
+    return []
+  }
+}
+
+function checkout(path: string): WorktreeFacts['checkout'] {
+  return {
+    path,
+    head: 'a'.repeat(40),
+    branch: 'lane-test',
+    detached: false,
+    bare: false,
+  }
+}
+
+function worktree(path: string): WorktreeFacts {
+  return {
+    checkout: checkout(path),
+    createdMs: Date.now() - 86_400_000,
+    lastActivityMs: Date.now() - 86_400_000,
+    activityComplete: true,
+    changed: [],
+    statusComplete: true,
+    merged: true,
+    unmerged: [],
+    unmergedComplete: true,
+    flagged: [],
+    flaggedComplete: true,
+    submodulePopulated: false,
+    contains: [],
+    nestedCheckouts: [],
+    nestedComplete: true,
+  }
+}
+
+function repository(
+  primary: string,
+  commonDir: string,
+  worktrees: readonly WorktreeFacts[],
+): RepositoryFacts {
+  return {
+    primary,
+    commonDir,
+    base: 'main',
+    baseCommit: 'b'.repeat(40),
+    worktrees,
+  }
+}
+
+function identityOf(primary: string, bare = false): RepositoryIdentity {
+  return { primary, commonDir: join(primary, '.git'), bare }
+}
+
+function repositoryHost(
+  identity: RepositoryIdentity,
+  facts: RepositoryFacts,
+  extra: Partial<Parameters<typeof createWorktreeHost>[0]> = {},
+): WorktreeHost {
+  return createWorktreeHost({
+    config: { staleDays: 7, sweepAt: '04:00', autoRemove: 'managed', minIdleMinutes: 0 },
+    workspaceOf: () => identity.primary,
+    readIdentity: async () => identity,
+    readRepository: async () => facts,
+    liveAgentCount: async () => 0,
+    remove: async () => undefined,
+    startSchedules: false,
+    ...extra,
+  })
+}
+
+describe('published Host entry', () => {
+  it('projects the Config schema with defaults and rejects an unknown autoRemove', () => {
+    const defaults = entry.Config['~standard'].validate({})
+    expect('value' in defaults ? defaults.value : undefined).toEqual(entry.DEFAULT_CONFIG)
+    const projected = entry.Config['~standard'].validate({
+      staleDays: 3,
+      autoRemove: 'all',
+    })
+    expect('value' in projected ? projected.value : undefined).toEqual({
+      staleDays: 3,
+      sweepAt: '04:00',
+      autoRemove: 'all',
+      minIdleMinutes: 15,
+    })
+    const invalid = entry.Config['~standard'].validate({ autoRemove: 'sometimes' })
+    expect('issues' in invalid ? invalid.issues?.[0]?.message : undefined).toContain('autoRemove')
+  })
+})
+
+describe('manual sweep enrollment', () => {
+  it('uses the shared sweeper without arming a schedule until a live agent identifies', async () => {
+    const primary = await newDirectory()
+    const identity = identityOf(primary)
+    const clock = new FakeClock(Date.UTC(2026, 10, 26, 0, 0))
+    const host = repositoryHost(identity, repository(primary, identity.commonDir, []), {
+      now: () => clock.now(),
+      clock,
+      catchUpDelayMs: 1_000,
+      startSchedules: true,
+    })
+    try {
+      const outcome = await host.routes.sweep(primary, 'manual')
+      expect(outcome.status).toBe('ran')
+      // The repository's shared sweeper is retained, but it is not a target for
+      // automatic cleanup until an agent identifies it.
+      expect(host.targetCount()).toBe(1)
+      expect(host.scheduleCount()).toBe(0)
+      expect(await reports(primary)).toHaveLength(1)
+      await clock.advance(60_000)
+      expect(await reports(primary)).toHaveLength(1)
+
+      await host.identify(primary)
+      expect(host.scheduleCount()).toBe(1)
+      await clock.advance(1_000)
+      await waitFor(async () => (await reports(primary)).length === 2, 'the catch-up report')
+      expect((await reports(primary))[1]?.trigger).toBe('startup')
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('runs one manual sweep per repository while it is in flight', async () => {
+    const primary = await newDirectory()
+    const identity = identityOf(primary)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let first = true
+    const host = repositoryHost(identity, repository(primary, identity.commonDir, []), {
+      readRepository: async () => {
+        if (first) {
+          first = false
+          await gate
+        }
+        return repository(primary, identity.commonDir, [])
+      },
+    })
+    try {
+      const running = host.routes.sweep(primary, 'manual')
+      await waitFor(() => !first, 'the first manual sweep to start')
+      const repeated = await host.routes.sweep(primary, 'manual')
+      expect(repeated.status).toBe('already-running')
+      release()
+      expect((await running).status).toBe('ran')
+    } finally {
+      host.dispose()
+    }
+  })
+})
+
+describe('report root', () => {
+  it('writes and prunes nothing for a bare repository and surfaces the failure', async () => {
+    const primary = await newDirectory()
+    const identity = identityOf(primary, true)
+    const host = repositoryHost(identity, {
+      primary,
+      commonDir: primary,
+      worktrees: [],
+    })
+    try {
+      const outcome = await host.routes.sweep(primary, 'manual')
+      expect(outcome.status).toBe('ran')
+      if (outcome.status === 'ran') expect(outcome.reportError).toBeTruthy()
+      expect(await readdir(primary)).toEqual([])
+      const payload = await host.routes.reports(primary)
+      expect(payload.reports).toEqual([])
+      expect(payload.failure?.message).toContain('no checkout')
+    } finally {
+      host.dispose()
+    }
+  })
+})
+
+describe('candidate refresh', () => {
+  it('reports a Git failure instead of a vanished worktree', async () => {
+    const primary = await newDirectory()
+    const identity = identityOf(primary)
+    const lane = join(primary, '..', 'lane-one')
+    const refusing: GitRunner = async () => {
+      throw new Error('fatal: the inventory read was refused')
+    }
+    const host = repositoryHost(
+      identity,
+      repository(primary, identity.commonDir, [worktree(lane)]),
+      { runGit: refusing },
+    )
+    try {
+      const outcome = await host.routes.sweep(primary, 'manual')
+      if (outcome.status !== 'ran') throw new Error('expected a sweep')
+      expect(outcome.report.failed).toHaveLength(1)
+      expect(outcome.report.failed[0]?.error).toContain('inventory read was refused')
+      expect(outcome.report.kept).toEqual([])
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('starts no removal when the host is disposed during the inventory', async () => {
+    const primary = await newDirectory()
+    const identity = identityOf(primary)
+    const lane = join(primary, '..', 'lane-one')
+    const removals: string[] = []
+    let inventoryStarted = false
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = repositoryHost(identity, repository(primary, identity.commonDir, []), {
+      readRepository: async () => {
+        inventoryStarted = true
+        await gate
+        return repository(primary, identity.commonDir, [worktree(lane)])
+      },
+      remove: async (_primary, path) => {
+        removals.push(path)
+      },
+    })
+    const sweeping = host.routes.sweep(primary, 'manual')
+    await waitFor(() => inventoryStarted, 'the inventory read')
+    host.dispose()
+    release()
+    const outcome = await sweeping
+    expect(outcome.status).toBe('ran')
+    expect(removals).toEqual([])
+  })
+})
+
+describe('live-agent revalidation', () => {
+  it('keeps a lane when a turn starts during an unrelated workspace lookup', async () => {
+    const { root, lane } = await newRepositoryWithLane()
+    const unrelated = (await newRepositoryWithLane()).root
+    let lists = 0
+    const services: MockAgentServices = {
+      agents: {
+        list: () => {
+          lists += 1
+          // Call 1 is discovery at mount and call 2 is the sweep's planning read.
+          if (lists <= 2) return []
+          const unrelatedAgent = { session: { id: 'unrelated' }, status: 'running' }
+          if (lists === 3) return [unrelatedAgent]
+          return [unrelatedAgent, { session: { id: 'local' }, status: 'running' }]
+        },
+        get: (id) => (id === 's1' ? { session: { id: 's1' }, status: 'idle' } : undefined),
+      },
+      workingDirectory: {
+        get: (session) => {
+          const id = (session as { id?: string }).id
+          if (id === 's1' || id === 'local') return root
+          if (id === 'unrelated') return unrelated
+          throw new Error('the session is not known')
+        },
+      },
+    }
+    const plugin = mountPlugin(services)
+    try {
+      const route = plugin.routes.find((candidate) => candidate.path === WORKTREE_SWEEP_ROUTE)
+      if (route === undefined) throw new Error('the sweep route is missing')
+      const response = await route.fetch(
+        new Request('http://host/sweep', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session: 's1' }),
+        }),
+      )
+      expect(response.status).toBe(200)
+      const payload = (await response.json()) as { report: SweepReport }
+      expect(payload.report.removed).toEqual([])
+      expect(payload.report.kept.some((row) => row.status === 'in use')).toBe(true)
+      expect(git(root, ['worktree', 'list', '--porcelain'])).toContain(lane.replaceAll('\\', '/'))
+    } finally {
+      plugin.dispose()
+    }
+  })
+})
+
+describe('retained target', () => {
+  it('verifies the primary identity before resuming a schedule', async () => {
+    const primary = await newDirectory()
+    let identity = identityOf(primary)
+    const clock = new FakeClock(Date.UTC(2026, 10, 26, 0, 0))
+    const host = repositoryHost(identity, repository(primary, identity.commonDir, []), {
+      readIdentity: async () => identity,
+      now: () => clock.now(),
+      clock,
+      catchUpDelayMs: 1_000,
+      startSchedules: true,
+    })
+    try {
+      await host.identify(primary)
+      expect(host.scheduleCount()).toBe(1)
+      host.pause()
+      identity = { ...identityOf(primary), commonDir: join(primary, '.other') }
+      await host.resume()
+      expect(host.targetCount()).toBe(0)
+      expect(host.scheduleCount()).toBe(0)
+      await clock.advance(2_000)
+      expect(await reports(primary)).toEqual([])
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('keeps a target and its catch-up state when the identifying checkout is gone', async () => {
+    const primary = await newDirectory()
+    const identity = identityOf(primary)
+    const sessionDirectory = join(primary, '..', 'lane-one')
+    const clock = new FakeClock(Date.UTC(2026, 10, 26, 0, 0))
+    let sessionResolvable = true
+    const host = repositoryHost(identity, repository(primary, identity.commonDir, []), {
+      readIdentity: async (workspace) => {
+        if (!sessionResolvable && workspace !== primary) {
+          throw new Error('the session checkout is gone')
+        }
+        return identity
+      },
+      now: () => clock.now(),
+      clock,
+      catchUpDelayMs: 1_000,
+      startSchedules: true,
+    })
+    try {
+      await host.identify(sessionDirectory)
+      expect(host.targetCount()).toBe(1)
+      await clock.advance(1_000)
+      await waitFor(async () => (await reports(primary)).length === 1, 'the startup report')
+      expect((await reports(primary))[0]?.trigger).toBe('startup')
+      // The provider replacement cannot resolve the original session path.
+      sessionResolvable = false
+      host.pause()
+      expect(clock.timers).toEqual([])
+      await host.resume()
+      expect(host.targetCount()).toBe(1)
+      expect(host.scheduleCount()).toBe(1)
+      expect(clock.timers).toHaveLength(1)
+      // The completed catch-up is not repeated; only the daily timer is armed.
+      await clock.advance(2_000)
+      expect(await reports(primary)).toHaveLength(1)
+    } finally {
+      host.dispose()
+    }
+  })
+})

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -24,6 +24,7 @@ import {
   WORKTREE_SWEEP_ROUTE,
   WORKTREES_ROUTE,
 } from '../src/host/routes.ts'
+import type { ScheduleClock } from '../src/host/schedule.ts'
 
 const temporary: string[] = []
 
@@ -138,6 +139,18 @@ async function fixture(): Promise<FixturePaths> {
   return paths
 }
 
+/** One isolated repository with a lane whose modified file earns a confirmation. */
+async function confirmableLane(prefix: string): Promise<{ root: string; lane: string }> {
+  const container = await mkdtemp(join(tmpdir(), prefix))
+  temporary.push(container)
+  const root = join(container, 'repo')
+  await initRepo(root)
+  const lane = join(container, 'lane')
+  git(root, ['worktree', 'add', '-q', '-b', 'lane-confirm', lane])
+  await writeFile(join(lane, 'README.md'), 'edited\n', 'utf8')
+  return { root, lane }
+}
+
 const CONFIG: WorktreesConfig = {
   staleDays: 7,
   sweepAt: '04:00',
@@ -145,10 +158,19 @@ const CONFIG: WorktreesConfig = {
   minIdleMinutes: 0,
 }
 
+interface HostForOptions {
+  readonly runGit?: GitRunner
+  readonly liveAgentCount?: () => Promise<number>
+  readonly startSchedules?: boolean
+  readonly catchUpDelayMs?: number
+  readonly clock?: ScheduleClock
+  readonly now?: () => number
+}
+
 function hostFor(
-  paths: FixturePaths,
+  paths: { readonly root: string },
   config: WorktreesConfig = CONFIG,
-  runGit?: GitRunner,
+  options: HostForOptions = {},
 ): WorktreeHost {
   return createWorktreeHost({
     config,
@@ -159,11 +181,20 @@ function hostFor(
     },
     readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
     readRepository: (workspace) => readRepository(workspace),
-    liveAgentCount: async () => 0,
+    liveAgentCount: options.liveAgentCount ?? (async () => 0),
     remove: (primary, path, force, signal) =>
-      removeCheckout(primary, path, force, runGit === undefined ? {} : { run: runGit }, signal),
-    ...(runGit === undefined ? {} : { runGit }),
-    startSchedules: false,
+      removeCheckout(
+        primary,
+        path,
+        force,
+        options.runGit === undefined ? {} : { run: options.runGit },
+        signal,
+      ),
+    ...(options.runGit === undefined ? {} : { runGit: options.runGit }),
+    ...(options.clock === undefined ? {} : { clock: options.clock }),
+    ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.catchUpDelayMs === undefined ? {} : { catchUpDelayMs: options.catchUpDelayMs }),
+    startSchedules: options.startSchedules ?? false,
   })
 }
 
@@ -208,6 +239,52 @@ function expectPaths(list: readonly string[], wanted: string): void {
 
 function expectNoPath(list: readonly string[], wanted: string): void {
   expect(samePathList(list, wanted)).toBe(false)
+}
+
+interface FakeTimer {
+  readonly callback: () => void
+  readonly at: number
+}
+
+/** A Host clock whose timers fire only when the test calls them. */
+class FakeClock implements ScheduleClock {
+  private readonly instant: number
+  readonly timers: FakeTimer[] = []
+
+  constructor(instant: number = Date.now()) {
+    this.instant = instant
+  }
+
+  now(): number {
+    return this.instant
+  }
+
+  setTimeout(callback: () => void, delayMs: number): unknown {
+    const timer: FakeTimer = { callback, at: this.instant + delayMs }
+    this.timers.push(timer)
+    return timer
+  }
+
+  clearTimeout(handle: unknown): void {
+    const index = this.timers.indexOf(handle as FakeTimer)
+    if (index !== -1) this.timers.splice(index, 1)
+  }
+}
+
+async function waitFor(check: () => boolean, label: string, timeoutMs = 20_000): Promise<void> {
+  const started = Date.now()
+  while (!check()) {
+    if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${label}`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+}
+
+/** Fire the one-time catch-up; resolves once the schedule arms its next timer. */
+async function runCatchUp(clock: FakeClock): Promise<void> {
+  const timer = clock.timers.shift()
+  if (timer === undefined) throw new Error('the catch-up timer was not armed')
+  timer.callback()
+  await waitFor(() => clock.timers.length > 0, 'the catch-up sweep to finish')
 }
 
 describe('worktree routes', { retry: 0 }, () => {
@@ -428,7 +505,7 @@ describe('worktree routes', { retry: 0 }, () => {
       if (args[0] === 'worktree' && args[1] === 'remove') calls.push([...args])
       return defaultGitRunner(args, cwd, options)
     }
-    const recordingHost = hostFor(paths, CONFIG, recording)
+    const recordingHost = hostFor(paths, CONFIG, { runGit: recording })
     const recordingRoutes = createWorktreeRoutes(recordingHost.routes)
     try {
       const response = await post(recordingRoutes, WORKTREE_REMOVE_ROUTE, {
@@ -482,6 +559,138 @@ describe('worktree routes', { retry: 0 }, () => {
     expectNoPath(worktreePaths(paths.root), paths.staged)
   })
 
+  it('refuses a confirmation when a file appears during the agent lookup', {
+    timeout: 120_000,
+  }, async () => {
+    const { root, lane } = await confirmableLane('worktrees-late-lookup-')
+    const calls: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') calls.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    let lookups = 0
+    const lateHost = hostFor({ root }, CONFIG, {
+      runGit: recording,
+      liveAgentCount: async () => {
+        lookups += 1
+        // The detail route used the first lookup, the removal's repository scan
+        // the second; the third is the one the removal decision reads.
+        if (lookups === 3) await writeFile(join(lane, 'late.txt'), 'late\n', 'utf8')
+        return 0
+      },
+    })
+    try {
+      const lateRoutes = createWorktreeRoutes(lateHost.routes)
+      const detail = await get(lateRoutes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const payload = (await detail.json()) as DetailPayload
+      expect(payload.confirmation?.fingerprint).toBeDefined()
+      const stale = await post(lateRoutes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: payload.confirmation?.fingerprint,
+      })
+      expect(stale.status).toBe(409)
+      const refreshed = (await stale.json()) as {
+        readonly error?: string
+        readonly confirmation?: { readonly fingerprint: string }
+      }
+      expect(refreshed.error).toContain('changed after the confirmation')
+      expect(refreshed.confirmation?.fingerprint).not.toBe(payload.confirmation?.fingerprint)
+      expect(calls).toHaveLength(0)
+      expect(await readFile(join(lane, 'late.txt'), 'utf8')).toBe('late\n')
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      lateHost.dispose()
+    }
+  })
+
+  it('refuses a confirmation when a file appears after the candidate was read', {
+    timeout: 120_000,
+  }, async () => {
+    const { root, lane } = await confirmableLane('worktrees-late-reread-')
+    const calls: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') calls.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const baseHost = hostFor({ root }, CONFIG, { runGit: recording })
+    let reads = 0
+    const lateRoutes = createWorktreeRoutes({
+      ...baseHost.routes,
+      readCandidate: async (workspace: string, path: string) => {
+        const read = await baseHost.routes.readCandidate(workspace, path)
+        reads += 1
+        // The file appears only after the first focused read, so only the
+        // pre-removal re-read can see it.
+        if (reads === 1) await writeFile(join(lane, 'late.txt'), 'late\n', 'utf8')
+        return read
+      },
+    })
+    try {
+      const detail = await get(lateRoutes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const payload = (await detail.json()) as DetailPayload
+      expect(payload.confirmation?.fingerprint).toBeDefined()
+      const stale = await post(lateRoutes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: payload.confirmation?.fingerprint,
+      })
+      expect(stale.status).toBe(409)
+      const refreshed = (await stale.json()) as {
+        readonly error?: string
+        readonly confirmation?: { readonly fingerprint: string }
+      }
+      expect(refreshed.error).toContain('changed after the confirmation')
+      expect(refreshed.confirmation?.fingerprint).not.toBe(payload.confirmation?.fingerprint)
+      expect(calls).toHaveLength(0)
+      expect(await readFile(join(lane, 'late.txt'), 'utf8')).toBe('late\n')
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      baseHost.dispose()
+    }
+  })
+
+  it('refuses a confirmation after the checkout is detached from its branch', {
+    timeout: 120_000,
+  }, async () => {
+    const { root, lane } = await confirmableLane('worktrees-detached-confirm-')
+    const calls: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') calls.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const detachedHost = hostFor({ root }, CONFIG, { runGit: recording })
+    try {
+      const detachedRoutes = createWorktreeRoutes(detachedHost.routes)
+      const detail = await get(detachedRoutes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const payload = (await detail.json()) as DetailPayload
+      expect(payload.confirmation?.fingerprint).toBeDefined()
+      // Same head and file content; only the branch ref disappears.
+      git(lane, ['checkout', '-q', '--detach'])
+      git(root, ['branch', '-D', 'lane-confirm'])
+      const stale = await post(detachedRoutes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: payload.confirmation?.fingerprint,
+      })
+      expect(stale.status).toBe(409)
+      const refreshed = (await stale.json()) as {
+        readonly error?: string
+        readonly confirmation?: { readonly fingerprint: string }
+      }
+      expect(refreshed.error).toContain('changed after the confirmation')
+      expect(refreshed.confirmation?.fingerprint).not.toBe(payload.confirmation?.fingerprint)
+      expect(calls).toHaveLength(0)
+      expect(await readFile(join(lane, 'README.md'), 'utf8')).toBe('edited\n')
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      detachedHost.dispose()
+    }
+  })
+
   it('makes a fingerprint unusable when the flagged file is no longer verifiable', {
     timeout: 120_000,
   }, async () => {
@@ -489,18 +698,70 @@ describe('worktree routes', { retry: 0 }, () => {
     const payload = (await detail.json()) as DetailPayload
     expect(payload.confirmation).toBeDefined()
     expect(payload.worktree.status).toBe('unmerged')
-    // The assume-unchanged file disappears: its content can no longer be verified.
-    await rm(join(paths.flagged, 'flagged.txt'), { force: true })
-    const stale = await post(routes, WORKTREE_REMOVE_ROUTE, {
-      session: 's1',
-      path: paths.flagged,
-      confirm: true,
-      fingerprint: payload.confirmation?.fingerprint,
-    })
-    expect(stale.status).toBe(409)
-    const body = (await stale.json()) as { error?: string }
-    expect(body.error).toContain('flagged file')
-    expectPaths(worktreePaths(paths.root), paths.flagged)
+    const calls: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') calls.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const recordingHost = hostFor(paths, CONFIG, { runGit: recording })
+    try {
+      const recordingRoutes = createWorktreeRoutes(recordingHost.routes)
+      // The assume-unchanged file disappears: its content can no longer be verified.
+      await rm(join(paths.flagged, 'flagged.txt'), { force: true })
+      const stale = await post(recordingRoutes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: paths.flagged,
+        confirm: true,
+        fingerprint: payload.confirmation?.fingerprint,
+      })
+      expect(stale.status).toBe(409)
+      const body = (await stale.json()) as { error?: string }
+      expect(body.error).toContain('flagged file')
+      expect(calls).toHaveLength(0)
+      expectPaths(worktreePaths(paths.root), paths.flagged)
+    } finally {
+      recordingHost.dispose()
+    }
+  })
+
+  it('lists a verified differing flagged file in the detail', {
+    timeout: 120_000,
+  }, async () => {
+    const container = await mkdtemp(join(tmpdir(), 'worktrees-flagged-detail-'))
+    temporary.push(container)
+    const root = join(container, 'repo')
+    await initRepo(root)
+    const lane = join(container, 'lane-hidden')
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-hidden', lane])
+    await writeFile(join(lane, 'hidden.txt'), 'committed\n', 'utf8')
+    git(lane, ['add', 'hidden.txt'])
+    git(lane, ['commit', '-qm', 'hidden file'])
+    git(lane, ['update-index', '--assume-unchanged', 'hidden.txt'])
+    // The edit is invisible to Git status, so only the flagged check sees it.
+    await writeFile(join(lane, 'hidden.txt'), 'edited while hidden\n', 'utf8')
+    const hiddenHost = hostFor({ root })
+    try {
+      const hiddenRoutes = createWorktreeRoutes(hiddenHost.routes)
+      const detail = await get(hiddenRoutes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const payload = (await detail.json()) as DetailPayload
+      expect(payload.worktree.status).toBe('modified')
+      expect(payload.files.map((file) => file.path)).toEqual(['hidden.txt'])
+      expect(payload.files[0]?.untracked).toBe(false)
+      expect(payload.confirmation).toBeUndefined()
+      expect(payload.refusal).toContain('flagged file')
+      const refused = await post(hiddenRoutes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: 'c'.repeat(64),
+      })
+      expect(refused.status).toBe(409)
+      const body = (await refused.json()) as { error?: string }
+      expect(body.error).toContain('flagged file')
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      hiddenHost.dispose()
+    }
   })
 
   it('creates one schedule for two directories of one common directory', async () => {
@@ -610,32 +871,90 @@ describe('worktree routes', { retry: 0 }, () => {
     git(root, ['worktree', 'add', '-q', '-b', 'lane-report', lane])
     await mkdir(join(root, '.dsh', 'worktrees'), { recursive: true })
     await writeFile(join(root, '.dsh', 'worktrees', 'reports'), 'not a directory\n', 'utf8')
-    const failingHost = createWorktreeHost({
-      config: CONFIG,
-      workspaceOf: (sessionId) => (sessionId === 's1' ? root : undefined),
-      readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
-      readRepository: (workspace) => readRepository(workspace),
-      liveAgentCount: async () => 0,
-      remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
-      startSchedules: false,
+    // Start after the fixture exists so the fake policy clock sees a settled checkout.
+    const base = new Date(Date.now() + 5 * 60_000)
+    const clock = new FakeClock(base.getTime())
+    const failingHost = hostFor({ root }, CONFIG, {
+      startSchedules: true,
+      catchUpDelayMs: 1_000,
+      clock,
+      now: () => clock.now(),
     })
     try {
-      const failingRoutes = createWorktreeRoutes(failingHost.routes)
-      const sweep = await post(failingRoutes, WORKTREE_SWEEP_ROUTE, { session: 's1' })
-      const swept = (await sweep.json()) as {
-        report: { removed: Array<{ path: string }> }
-        reportError?: string
-      }
-      // The removal decision is independent of the failed write.
-      expect(swept.report.removed).toHaveLength(1)
-      expect(swept.reportError).toBeTruthy()
+      await failingHost.identify(root)
+      // Only the discovery catch-up runs; no sweep route is called.
+      await runCatchUp(clock)
       expectNoPath(worktreePaths(root), lane)
+      const failingRoutes = createWorktreeRoutes(failingHost.routes)
       const reports = await get(failingRoutes, WORKTREE_REPORTS_ROUTE, { session: 's1' })
       const payload = (await reports.json()) as ReportsPayload
       expect(payload.reports).toEqual([])
       expect(payload.failure?.message).toBeTruthy()
     } finally {
       failingHost.dispose()
+    }
+  })
+
+  it('shares one in-flight sweep between the timer and another session', {
+    timeout: 120_000,
+  }, async () => {
+    const container = await mkdtemp(join(tmpdir(), 'worktrees-shared-sweep-'))
+    temporary.push(container)
+    const root = join(container, 'repo')
+    await initRepo(root)
+    const lane = join(container, 'lane-shared')
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-shared', lane])
+    await mkdir(join(root, 'packages', 'nested'), { recursive: true })
+    const base = new Date(Date.now() + 5 * 60_000)
+    const clock = new FakeClock(base.getTime())
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let caughtUp = false
+    let gateHit = false
+    const sharedHost = hostFor({ root }, CONFIG, {
+      startSchedules: true,
+      catchUpDelayMs: 1_000,
+      clock,
+      now: () => clock.now(),
+      liveAgentCount: async () => {
+        // Hold only the catch-up sweep, so the timer counts as in flight.
+        if (!caughtUp) {
+          caughtUp = true
+          gateHit = true
+          await held
+        }
+        return 0
+      },
+    })
+    try {
+      await sharedHost.identify(root)
+      await sharedHost.identify(join(root, 'packages', 'nested'))
+      expect(sharedHost.targetCount()).toBe(1)
+      expect(sharedHost.scheduleCount()).toBe(1)
+      const catchUp = clock.timers.shift()
+      if (catchUp === undefined) throw new Error('the catch-up timer was not armed')
+      catchUp.callback()
+      await waitFor(() => gateHit, 'the catch-up sweep to start')
+      const sharedRoutes = createWorktreeRoutes(sharedHost.routes)
+      const manual = await post(sharedRoutes, WORKTREE_SWEEP_ROUTE, { session: 's2' })
+      expect(manual.status).toBe(409)
+      const body = (await manual.json()) as { error?: string }
+      expect(body.error).toContain('already running')
+      release()
+      await waitFor(() => clock.timers.length > 0, 'the catch-up sweep to finish')
+      const reports = await get(sharedRoutes, WORKTREE_REPORTS_ROUTE, { session: 's2' })
+      const payload = (await reports.json()) as ReportsPayload
+      expect(payload.reports).toHaveLength(1)
+      expect(payload.reports[0]?.trigger).toBe('startup')
+      expect(samePathList(payload.reports[0]?.removed.map((row) => row.path) ?? [], lane)).toBe(
+        true,
+      )
+      expect(await readdir(join(root, '.dsh', 'worktrees', 'reports'))).toHaveLength(1)
+      expectNoPath(worktreePaths(root), lane)
+    } finally {
+      sharedHost.dispose()
     }
   })
 })

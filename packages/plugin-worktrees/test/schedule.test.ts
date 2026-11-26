@@ -135,6 +135,45 @@ function repeatedLocal(): LocalTime {
   }
 }
 
+/** A 30-minute fall-back: 01:30–01:59 repeats, and `make` reports the later side. */
+function repeatedHalfHourLocal(): LocalTime {
+  const day = { year: 2026, month: 10, day: 1 }
+  const onDay = (date: Date): boolean =>
+    date.getUTCFullYear() === day.year &&
+    date.getUTCMonth() === day.month &&
+    date.getUTCDate() === day.day
+  return {
+    make(year, month, date, hours, minutes) {
+      if (
+        year === day.year &&
+        month === day.month &&
+        date === day.day &&
+        hours === 1 &&
+        minutes >= 30
+      ) {
+        // The later occurrence of the repeated half hour: 01:30–01:59 is 02:00–02:29 UTC.
+        return Date.UTC(year, month, date, 2, minutes - 30)
+      }
+      return Date.UTC(year, month, date, hours, minutes)
+    },
+    fields(ms) {
+      const instant = new Date(ms)
+      const hours = instant.getUTCHours()
+      const minutes = instant.getUTCMinutes()
+      if (onDay(instant) && hours === 2 && minutes < 30) {
+        return { year: day.year, month: day.month, day: day.day, hours: 1, minutes: minutes + 30 }
+      }
+      return {
+        year: instant.getUTCFullYear(),
+        month: instant.getUTCMonth(),
+        day: instant.getUTCDate(),
+        hours,
+        minutes,
+      }
+    },
+  }
+}
+
 describe('next occurrence', () => {
   it('crosses the local day boundary', () => {
     const now = new Date(2026, 10, 26, 5, 0, 0).getTime()
@@ -155,6 +194,13 @@ describe('next occurrence', () => {
     const next = nextOccurrence('01:30', now, local)
     // The later occurrence is 02:30; the first is 01:30.
     expect(next).toBe(Date.UTC(2026, 10, 1, 1, 30))
+  })
+
+  it('uses the first occurrence when the rollback is only 30 minutes', () => {
+    const local = repeatedHalfHourLocal()
+    const now = Date.UTC(2026, 10, 1, 0, 10)
+    // The clock constructor reports 02:15Z; the first 01:45 is 01:45Z.
+    expect(nextOccurrence('01:45', now, local)).toBe(Date.UTC(2026, 10, 1, 1, 45))
   })
 
   it('rejects an invalid sweep time', () => {
@@ -223,6 +269,35 @@ describe('sweep schedule', () => {
     expect(schedule.next).toBe(Date.UTC(2026, 10, 27, 4, 0))
     schedule.dispose()
   })
+
+  it('pauses without repeating the catch-up and resumes the daily timer', async () => {
+    const clock = new FakeClock(Date.UTC(2026, 10, 26, 0, 0), utcLocal())
+    const run = vi.fn(async (_trigger: SweepTrigger) => 'ran')
+    const schedule = new SweepSchedule({ sweepAt: '04:00', clock, run, catchUpDelayMs: 1_000 })
+    schedule.start()
+    await advance(clock, 1_000)
+    expect(run).toHaveBeenCalledTimes(1)
+    schedule.pause()
+    expect(clock.timers).toEqual([])
+    schedule.resume()
+    await advance(clock, 4 * 60 * 60 * 1_000)
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(run).toHaveBeenLastCalledWith('schedule')
+    schedule.dispose()
+  })
+
+  it('re-arms the catch-up if paused before it ran', async () => {
+    const clock = new FakeClock(Date.UTC(2026, 10, 26, 0, 0), utcLocal())
+    const run = vi.fn(async (_trigger: SweepTrigger) => 'ran')
+    const schedule = new SweepSchedule({ sweepAt: '04:00', clock, run, catchUpDelayMs: 1_000 })
+    schedule.start()
+    schedule.pause()
+    schedule.resume()
+    await advance(clock, 1_000)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(run).toHaveBeenCalledWith('startup')
+    schedule.dispose()
+  })
 })
 
 describe('config schema', () => {
@@ -232,8 +307,7 @@ describe('config schema', () => {
   })
 
   it('exposes the projected schema from the published Host entry', () => {
-    // The Host entry re-exports the validator under a non-`Config` name so
-    // Cordis never treats it as its schema hook.
+    // The entry's Config Standard Schema is exercised in host-index.test.ts.
     expect(resolveConfig(DEFAULT_CONFIG)).toEqual(DEFAULT_CONFIG)
     expect(() => resolveConfig({ autoRemove: 'sometimes' })).toThrow(/autoRemove/)
   })

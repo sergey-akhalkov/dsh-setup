@@ -897,7 +897,10 @@ there is no uncommitted or untracked file, no populated submodule, and no `assum
 `skip-worktree` file that differs from the index. It re-reads every condition immediately before each
 `git worktree remove`, never passes `--force`, and leaves the branch and its commits in place. A
 timed-out or truncated read, a populated submodule, and an unverified flagged file are unsafe: the
-checkout is kept, never treated as clean.
+checkout is kept, never treated as clean. Ignored files (for example a local `.env` or database) are
+not part of the status read and are not fingerprinted; they are removed together with an eligible
+checkout. The default `managed` scope limits that exposure to agent-created lane worktrees, while
+`autoRemove: all` extends it to manual worktrees.
 
 **Permanent versus advisory protection.** Permanent protections refuse every removal, including a
 confirmed manual delete: the primary checkout, a checkout under `.agents/worktrees/`, a Git-locked
@@ -915,12 +918,15 @@ junction or symlink that escapes it writes nothing. A failed write is logged, ne
 decision, and stays in memory for the Host lifetime; the Report segment shows it even when no report
 file exists.
 
-**Delete.** A merged-and-clean row is deleted in one click. An unsafe row opens a confirmation naming
-its commits outside the base branch and its uncommitted files, bound to the Host's fingerprint of the
-head, those commits, and the content digest of every changed, staged, and untracked file. The Host
-recomputes the fingerprint on confirmation and refuses a mismatch with refreshed details, so content
-the owner never saw is not force-deleted. A permanent protection is applied before the confirmation
-and refuses even a matching one.
+**Delete.** A row marked safe — merged, clean, and outside every advisory protection — is deleted in
+one click. Any other non-permanent row opens a confirmation even when merged and clean (for example a
+non-`lane-` branch under `managed`, a detached checkout, or a checkout inside the `minIdleMinutes`
+window); the confirmation names its commits outside the base branch and its uncommitted files, bound
+to the Host's fingerprint of the head, the branch or detached state, those commits, and the content
+digest of every changed, staged, and untracked file. Ignored files are omitted from the confirmation
+and are deleted with the checkout. The Host recomputes the fingerprint on confirmation and refuses a
+mismatch with refreshed details, so content the owner was shown is not force-deleted. A permanent
+protection is applied before the confirmation and refuses even a matching one.
 
 ## Adding a package
 

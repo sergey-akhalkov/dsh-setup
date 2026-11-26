@@ -234,6 +234,8 @@ function useRead<T>(read: () => Promise<T>): {
   state: ReadState<T>
   refreshing: boolean
   reload: () => void
+  /** Replace the loaded value in place, invalidating no in-flight read. */
+  update: (mutate: (value: T) => T) => void
 } {
   const [state, setState] = useState<ReadState<T>>(LOADING)
   const [refreshing, setRefreshing] = useState(false)
@@ -259,7 +261,12 @@ function useRead<T>(read: () => Promise<T>): {
       },
     )
   }
-  return { state, refreshing, reload }
+  const update = (mutate: (value: T) => T): void => {
+    setState((previous) =>
+      previous.phase === 'ready' ? { phase: 'ready', value: mutate(previous.value) } : previous,
+    )
+  }
+  return { state, refreshing, reload, update }
 }
 
 /** Publish the tab's refresh command. */
@@ -395,6 +402,16 @@ export function RootBody(props: RootBodyProps): ReactNode {
         if (payload === undefined) return
         setDetail(payload)
         setConfirmation(payload.confirmation)
+        // The Host may report the row safe now: reconcile the stale row so the
+        // next Delete click takes the one-click safe path.
+        if (payload.worktree.safe) {
+          list.update((value) => ({
+            ...value,
+            worktrees: value.worktrees.map((entry) =>
+              entry.path === payload.worktree.path ? payload.worktree : entry,
+            ),
+          }))
+        }
         if (payload.refusal !== undefined) setNotice(payload.refusal)
       },
       (error: unknown) => {
@@ -419,6 +436,8 @@ export function RootBody(props: RootBodyProps): ReactNode {
       // A changed fingerprint refreshes the confirmation and keeps it open,
       // expanding the row it belongs to even when the click started collapsed.
       setExpanded(path)
+      // load() must read the refused path, not the previously expanded one.
+      expandedRef.current = path
       setConfirmation(outcome.confirmation)
       setConfirming(path)
     } else {
@@ -753,10 +772,12 @@ export function WorktreeRowView(props: RowProps): ReactNode {
   const now = props.now ?? new Date()
   const created = relativeLabelOf(row.created, now)
   const activity = relativeLabelOf(row.lastActivity, now)
+  // Two detached checkouts can share every fact but the path, so the row shows it.
+  const label = row.branch ?? t('row.detached')
   return (
     <section
       className={`dsh-worktrees-row${props.open ? ' dsh-worktrees-row-open' : ''}`}
-      aria-label={row.branch ?? t('row.detached')}
+      aria-label={row.detached ? `${label} ${row.path}` : label}
     >
       <div className="dsh-worktrees-row-head">
         <button
@@ -778,7 +799,8 @@ export function WorktreeRowView(props: RowProps): ReactNode {
             size={10}
           />
           <Tag tone={statusTone(row.status)}>{t(`status.${row.status}`)}</Tag>
-          <span className="dsh-worktrees-branch">{row.branch ?? t('row.detached')}</span>
+          <span className="dsh-worktrees-branch">{label}</span>
+          {row.detached ? <span className="dsh-worktrees-meta">{row.path}</span> : null}
           <span className="dsh-worktrees-meta">
             {created === null ? null : `${t('row.created')} ${created}`}
             {activity === null ? null : ` · ${t('row.lastActivity')} ${activity}`}
@@ -872,6 +894,11 @@ function detailView(props: RowProps): ReactNode {
       {props.confirmation === undefined ? null : (
         <div className="dsh-worktrees-confirm" role="alertdialog" aria-label={t('confirm.title')}>
           <p className="dsh-worktrees-confirm-title">{t('confirm.title')}</p>
+          {props.row.detached ? (
+            <p className="dsh-worktrees-meta">
+              {t('row.detached')} {props.row.path}
+            </p>
+          ) : null}
           <p className="dsh-worktrees-meta">{t('confirm.body')}</p>
           <p className="dsh-worktrees-meta">{props.confirmation.reason}</p>
           <span className="dsh-worktrees-actions">
@@ -905,10 +932,12 @@ export interface ReportViewProps {
 /** The Report segment: the latest report-write failure and the recent sweeps. */
 export function ReportView(props: ReportViewProps): ReactNode {
   const { t, value } = props
+  const extra = props.extra
+  // Merge by time: an unpersisted manual sweep can be older than a persisted one.
   const reports =
-    props.extra === undefined || value.reports.some((report) => report.at === props.extra?.at)
+    extra === undefined || value.reports.some((report) => report.at === extra.at)
       ? value.reports
-      : [props.extra, ...value.reports]
+      : [...value.reports, extra].sort((left, right) => Date.parse(right.at) - Date.parse(left.at))
   const failure = value.failure
   if (reports.length === 0) {
     return (

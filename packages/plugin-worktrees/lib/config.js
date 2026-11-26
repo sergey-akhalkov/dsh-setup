@@ -48,3 +48,22 @@ export function resolveConfig(raw = {}) {
         minIdleMinutes: nonNegativeInteger(raw.minIdleMinutes, 'minIdleMinutes', DEFAULT_CONFIG.minIdleMinutes),
     };
 }
+/**
+ * Cordis's schema hook: a Standard Schema that projects the row config onto the
+ * resolved configuration before `apply` runs. Schemastery is not a dependency of
+ * this package, so the validator is the one synchronous schema Cordis calls.
+ */
+export const Config = {
+    '~standard': {
+        version: 1,
+        vendor: 'dsh-setup-plugin-worktrees',
+        validate(value) {
+            try {
+                return { value: resolveConfig(value) };
+            }
+            catch (error) {
+                return { issues: [{ message: error instanceof Error ? error.message : String(error) }] };
+            }
+        },
+    },
+};

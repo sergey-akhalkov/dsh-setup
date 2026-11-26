@@ -54,9 +54,12 @@ export declare function reportRow(row: PlannedWorktree, error?: string): ReportR
 export declare class WorkspaceSweeper {
     private readonly deps;
     private running;
+    private disposed;
     constructor(deps: SweepDependencies);
     /** Whether a sweep currently owns this workspace. */
     get active(): boolean;
+    /** Stop starting removals once the Host is gone; an in-flight read is abandoned. */
+    dispose(): void;
     /** Run one sweep, or report that one is already running. */
     sweep(trigger: SweepTrigger): Promise<SweepOutcome>;
     private run;
