@@ -160,20 +160,30 @@ export interface MirrorPlan {
 /**
  * Mirror the desktop profile's selection so the web host mounts the same
  * bundles: keep every desktop bundle except the setup and the plugin names the
- * command manages itself, record the requested package last, and carry the
- * desktop's external dependencies over. Reading is read-only; the desktop
- * profile is never written. `undefined` means the machine has no desktop
- * profile to mirror.
+ * command manages itself, carry over bundles the development profile enabled
+ * on its own (for example the Experimental toggles), record the requested
+ * package last, and carry the desktop's external dependencies over. Reading is
+ * read-only; the desktop profile is never written. `undefined` means the
+ * machine has no desktop profile to mirror.
  */
 export function mirrorPlan(
   desktop: MirrorManifest | undefined,
   requested: string,
   managed: readonly string[],
+  local: readonly string[] = [],
 ): MirrorPlan | undefined {
   if (desktop === undefined) return undefined
-  const bundles = (desktop.dsh?.profile?.bundles ?? []).filter(
+  const desktopBundles = desktop.dsh?.profile?.bundles ?? []
+  const bundles = desktopBundles.filter(
     (name) => name !== SETUP_PACKAGE_NAME && name !== requested && !managed.includes(name),
   )
+  // A selection the development profile added itself is user state, not drift:
+  // the desktop mirror must not erase it on the next launch.
+  for (const name of local) {
+    if (name === SETUP_PACKAGE_NAME || name === requested || managed.includes(name)) continue
+    if (desktopBundles.includes(name) || bundles.includes(name)) continue
+    bundles.push(name)
+  }
   bundles.push(requested)
   const installs = Object.entries(desktop.dependencies ?? {})
     .filter(([name]) => name !== SETUP_PACKAGE_NAME && !managed.includes(name))

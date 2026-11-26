@@ -151,6 +151,19 @@ describe('mirrorPlan', () => {
     expect(plan?.installs.map((entry) => entry.name)).toEqual(['huashu-design'])
   })
 
+  it('keeps bundles the development profile enabled on its own', () => {
+    const plan = mirrorPlan(DESKTOP, SETUP_PACKAGE_NAME, managedNames(PLUGINS), [
+      '@deepseek-ai/dsh-experimental-forge-bundle',
+      '@deepseek-ai/dsh-web-app',
+      '@dsh-setup/plugin-alpha',
+      SETUP_PACKAGE_NAME,
+    ])
+    expect(plan?.bundles).toContain('@deepseek-ai/dsh-experimental-forge-bundle')
+    expect(plan?.bundles.filter((name) => name === '@deepseek-ai/dsh-web-app')).toHaveLength(1)
+    expect(plan?.bundles).not.toContain('@dsh-setup/plugin-alpha')
+    expect(plan?.bundles.at(-1)).toBe(SETUP_PACKAGE_NAME)
+  })
+
   it('returns undefined without a desktop profile', () => {
     expect(mirrorPlan(undefined, SETUP_PACKAGE_NAME, managedNames(PLUGINS))).toBeUndefined()
   })

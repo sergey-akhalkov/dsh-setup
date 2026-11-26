@@ -248,13 +248,18 @@ export async function runDev(options: DevRunOptions): Promise<number> {
         dsh?: { profile?: { bundles?: string[] } }
       }>(desktopManifestPath)
     : undefined
-  const mirror = mirrorPlan(desktop, target.name, managedNames(plugins))
+  const current = readJson<{
+    dependencies?: Record<string, string>
+    dsh?: { profile?: { bundles?: string[] } }
+  }>(paths.manifestPath)
+  const mirror = mirrorPlan(
+    desktop,
+    target.name,
+    managedNames(plugins),
+    current.dsh?.profile?.bundles,
+  )
   if (mirror !== undefined) {
     log(`mirroring the desktop profile selection (${String(mirror.bundles.length)} bundles)`)
-    const current = readJson<{
-      dependencies?: Record<string, string>
-      dsh?: { profile?: { bundles?: string[] } }
-    }>(paths.manifestPath)
     current.dsh = current.dsh ?? {}
     current.dsh.profile = current.dsh.profile ?? {}
     current.dsh.profile.bundles = mirror.bundles
