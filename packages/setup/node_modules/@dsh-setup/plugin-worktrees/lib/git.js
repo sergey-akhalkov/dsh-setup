@@ -1,0 +1,929 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstat, readFile, readlink, realpath, stat } from 'node:fs/promises';
+import { isAbsolute, join, resolve, sep } from 'node:path';
+/** A git invocation exited non-zero. */
+export class GitCommandError extends Error {
+    exitCode;
+    constructor(message, exitCode) {
+        super(message);
+        this.name = 'GitCommandError';
+        this.exitCode = exitCode;
+    }
+}
+/** A git invocation exceeded its per-command timeout. */
+export class GitTimeoutError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'GitTimeoutError';
+    }
+}
+/** The production runner: spawn git, stream stdout, enforce the optional byte cap. */
+export function defaultGitRunner(args, cwd, options = {}) {
+    return new Promise((done, failed) => {
+        const child = spawn('git', [...args], {
+            cwd,
+            windowsHide: true,
+            ...(options.signal === undefined ? {} : { signal: options.signal }),
+        });
+        const chunks = [];
+        const cap = options.maxBytes;
+        let bytes = 0;
+        let truncated = false;
+        let stderr = '';
+        let settled = false;
+        child.stdout.on('data', (chunk) => {
+            if (truncated)
+                return;
+            const room = cap === undefined ? chunk.length : cap - bytes;
+            if (cap !== undefined && chunk.length > room) {
+                if (room > 0)
+                    chunks.push(chunk.subarray(0, room));
+                bytes += Math.max(0, room);
+                truncated = true;
+                child.kill();
+                return;
+            }
+            chunks.push(chunk);
+            bytes += chunk.length;
+        });
+        child.stderr.on('data', (chunk) => {
+            if (stderr.length < 2_000)
+                stderr += chunk.toString('utf8');
+        });
+        child.on('error', (error) => {
+            if (settled)
+                return;
+            settled = true;
+            failed(new GitCommandError(`git ${args[0] ?? 'command'} failed: ${error.message}`, null));
+        });
+        child.on('close', (code) => {
+            if (settled)
+                return;
+            settled = true;
+            // A read that used its whole cap proves nothing about the tail.
+            if (cap !== undefined && bytes >= cap)
+                truncated = true;
+            if (truncated) {
+                done({ stdout: Buffer.concat(chunks), truncated: true, stderr });
+                return;
+            }
+            if (code === 0) {
+                done({ stdout: Buffer.concat(chunks), truncated: false, stderr });
+                return;
+            }
+            const detail = stderr.trim().replace(/\s+/gu, ' ').slice(0, 300);
+            failed(new GitCommandError(`git ${args[0] ?? 'command'} failed (exit ${String(code ?? 'unknown')})${detail === '' ? '' : `: ${detail}`}`, code));
+        });
+    });
+}
+const DEFAULT_TIMEOUT_MS = 20_000;
+const DEFAULT_STATUS_MAX_BYTES = 1 << 20;
+const DEFAULT_MAX_CHANGED_FILES = 5_000;
+const DEFAULT_MAX_FLAGGED_FILES = 500;
+const DEFAULT_MAX_UNMERGED_COMMITS = 500;
+const DEFAULT_WORKTREE_CONCURRENCY = 4;
+function optionsWithDefaults(options) {
+    return {
+        run: options.run ?? defaultGitRunner,
+        timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        statusMaxBytes: options.statusMaxBytes ?? DEFAULT_STATUS_MAX_BYTES,
+        maxChangedFiles: options.maxChangedFiles ?? DEFAULT_MAX_CHANGED_FILES,
+        maxFlaggedFiles: options.maxFlaggedFiles ?? DEFAULT_MAX_FLAGGED_FILES,
+        maxUnmergedCommits: options.maxUnmergedCommits ?? DEFAULT_MAX_UNMERGED_COMMITS,
+        worktreeConcurrency: options.worktreeConcurrency ?? DEFAULT_WORKTREE_CONCURRENCY,
+    };
+}
+/** Run one git command with the per-command timeout; truncation is reported, not thrown. */
+async function git(options, args, cwd, extra = {}) {
+    const controller = new AbortController();
+    const abort = (error) => {
+        if (!controller.signal.aborted)
+            controller.abort(error);
+    };
+    const onOuterAbort = () => abort(new Error('the worktree read was cancelled'));
+    if (extra.signal !== undefined) {
+        if (extra.signal.aborted)
+            onOuterAbort();
+        else
+            extra.signal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    let timer;
+    const timeout = new Promise((_, failed) => {
+        timer = setTimeout(() => {
+            const error = new GitTimeoutError(`git ${args[0] ?? 'command'} exceeded ${String(options.timeoutMs)} ms`);
+            abort(error);
+            failed(error);
+        }, options.timeoutMs);
+    });
+    const call = options.run(args, cwd, {
+        signal: controller.signal,
+        ...(extra.maxBytes === undefined ? {} : { maxBytes: extra.maxBytes }),
+    });
+    try {
+        const result = await Promise.race([call, timeout]);
+        if (controller.signal.aborted) {
+            // A runner that observes the abort may resolve before the timeout rejection.
+            const reason = controller.signal.reason;
+            throw reason instanceof GitTimeoutError
+                ? reason
+                : new GitTimeoutError(`git ${args[0] ?? 'command'} was cancelled`);
+        }
+        return result;
+    }
+    finally {
+        if (timer !== undefined)
+            clearTimeout(timer);
+        extra.signal?.removeEventListener('abort', onOuterAbort);
+    }
+}
+/** Run one git command whose zero exit is required. */
+async function gitText(options, args, cwd, extra = {}) {
+    const result = await git(options, args, cwd, extra);
+    if (result.truncated) {
+        throw new GitCommandError(`git ${args[0] ?? 'command'} output was truncated`, null);
+    }
+    return result.stdout.toString('utf8');
+}
+async function gitExit(options, args, cwd) {
+    try {
+        await gitText(options, args, cwd);
+        return 0;
+    }
+    catch (error) {
+        if (error instanceof GitCommandError && error.exitCode !== null)
+            return error.exitCode;
+        throw error;
+    }
+}
+function splitNul(text) {
+    if (text === '')
+        return [];
+    return text.split('\u0000');
+}
+/** Path comparison on the host filesystem: case-insensitive on Windows. */
+export function samePath(left, right) {
+    const a = resolve(left);
+    const b = resolve(right);
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+/** Whether `child` is strictly inside `parent` (never equal). */
+export function isInside(parent, child) {
+    const base = resolve(parent);
+    const target = resolve(child);
+    const normalize = (value) => process.platform === 'win32' ? value.toLowerCase() : value;
+    const normalizedBase = normalize(base);
+    const prefix = normalizedBase.endsWith(sep) ? normalizedBase : `${normalizedBase}${sep}`;
+    return normalize(target).startsWith(prefix);
+}
+/** Decode UTF-8 losslessly; undefined when the bytes are not valid UTF-8. */
+function decodeUtf8(bytes) {
+    const text = bytes.toString('utf8');
+    return Buffer.from(text, 'utf8').equals(bytes) ? text : undefined;
+}
+/** The git blob id of raw bytes (used for a symlink's target text). */
+function gitBlobSha(content) {
+    return createHash('sha1')
+        .update(`blob ${String(content.length)}\u0000`)
+        .update(content)
+        .digest('hex');
+}
+/** Whether a `-`-marked submodule directory actually exists with a `.git` entry. */
+async function populatedSubmodule(cwd, path) {
+    try {
+        await lstat(join(cwd, path, '.git'));
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+/** The path of a `-<sha> <path> (<describe>)` submodule status line. */
+function inactiveSubmodulePath(line) {
+    const body = line.slice(1).trimStart();
+    if (body.length <= 40)
+        return undefined;
+    let path = body.slice(40).trimStart();
+    const describe = path.lastIndexOf(' (');
+    if (describe !== -1)
+        path = path.slice(0, describe).trimEnd();
+    return path === '' ? undefined : path;
+}
+async function canonical(path) {
+    try {
+        return await realpath(path);
+    }
+    catch {
+        return resolve(path);
+    }
+}
+/** Parse one `git worktree list --porcelain` document. */
+export function parseWorktreeList(text) {
+    const entries = [];
+    let current = {};
+    const flush = () => {
+        if (current.path === undefined)
+            return;
+        entries.push({
+            path: current.path,
+            head: current.head ?? '',
+            ...(current.branch === undefined ? {} : { branch: current.branch }),
+            detached: current.detached === true || current.branch === undefined,
+            bare: current.bare === true,
+            ...(current.locked === undefined ? {} : { locked: current.locked }),
+            ...(current.prunable === undefined ? {} : { prunable: current.prunable }),
+        });
+        current = {};
+    };
+    for (const line of text.split('\n')) {
+        if (line === '') {
+            flush();
+            continue;
+        }
+        const space = line.indexOf(' ');
+        const key = space === -1 ? line : line.slice(0, space);
+        const value = space === -1 ? '' : line.slice(space + 1);
+        switch (key) {
+            case 'worktree':
+                current.path = value;
+                break;
+            case 'HEAD':
+                current.head = value;
+                break;
+            case 'branch':
+                current.branch = value.replace(/^refs\/heads\//u, '');
+                break;
+            case 'detached':
+                current.detached = true;
+                break;
+            case 'bare':
+                current.bare = true;
+                break;
+            case 'locked':
+                current.locked = value === '' ? 'locked' : value;
+                break;
+            case 'prunable':
+                current.prunable = value === '' ? 'prunable' : value;
+                break;
+            default:
+                break;
+        }
+    }
+    flush();
+    return entries;
+}
+/** Parse one `git worktree list --porcelain -z` document; NUL fields, empty field ends a block. */
+export function parseWorktreeListZ(text) {
+    const entries = [];
+    let current = {};
+    const flush = () => {
+        if (current.path === undefined)
+            return;
+        entries.push({
+            path: current.path,
+            head: current.head ?? '',
+            ...(current.branch === undefined ? {} : { branch: current.branch }),
+            detached: current.detached === true || current.branch === undefined,
+            bare: current.bare === true,
+            ...(current.locked === undefined ? {} : { locked: current.locked }),
+            ...(current.prunable === undefined ? {} : { prunable: current.prunable }),
+        });
+        current = {};
+    };
+    for (const field of text.split('\u0000')) {
+        if (field === '') {
+            flush();
+            continue;
+        }
+        const space = field.indexOf(' ');
+        const key = space === -1 ? field : field.slice(0, space);
+        const value = space === -1 ? '' : field.slice(space + 1);
+        switch (key) {
+            case 'worktree':
+                current.path = value;
+                break;
+            case 'HEAD':
+                current.head = value;
+                break;
+            case 'branch':
+                current.branch = value.replace(/^refs\/heads\//u, '');
+                break;
+            case 'detached':
+                current.detached = true;
+                break;
+            case 'bare':
+                current.bare = true;
+                break;
+            case 'locked':
+                current.locked = value === '' ? 'locked' : value;
+                break;
+            case 'prunable':
+                current.prunable = value === '' ? 'prunable' : value;
+                break;
+            default:
+                break;
+        }
+    }
+    flush();
+    return entries;
+}
+/** List every linked checkout of the repository containing `cwd`. */
+export async function listCheckouts(cwd, options = {}) {
+    const resolved = optionsWithDefaults(options);
+    const decode = (bytes, truncated) => {
+        if (truncated)
+            throw new GitCommandError('the worktree list was truncated', null);
+        const text = decodeUtf8(bytes);
+        if (text === undefined) {
+            throw new GitCommandError('the worktree list contains a path that is not valid UTF-8', null);
+        }
+        return text;
+    };
+    try {
+        const result = await git(resolved, ['worktree', 'list', '--porcelain', '-z'], cwd);
+        return parseWorktreeListZ(decode(result.stdout, result.truncated));
+    }
+    catch (error) {
+        // A compatibility failure (an older git without `-z`) may fall back; a
+        // truncated or undecodable inventory is a hard refusal.
+        if (!(error instanceof GitCommandError))
+            throw error;
+        if (error.message.includes('truncated') || error.message.includes('UTF-8'))
+            throw error;
+        const text = await gitText(resolved, ['worktree', 'list', '--porcelain'], cwd);
+        if (decodeUtf8(Buffer.from(text, 'utf8')) === undefined) {
+            throw new GitCommandError('the worktree list is not valid UTF-8', null);
+        }
+        return parseWorktreeList(text);
+    }
+}
+/** Resolve one ref to a commit sha, or undefined only when Git says it is absent. */
+async function refCommit(options, cwd, ref) {
+    try {
+        return (await gitText(options, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd)).trim();
+    }
+    catch (error) {
+        // Exit 1 is "no such ref"; anything else (a fatal repository error) must
+        // not silently select a different ancestry base.
+        if (error instanceof GitCommandError && error.exitCode === 1)
+            return undefined;
+        throw error;
+    }
+}
+/**
+ * Resolve the primary checkout, the Git common directory, and the base branch.
+ * The base is `main` when it exists, else the primary checkout's branch; when
+ * neither resolves the repository has no ancestry to measure against.
+ */
+export async function resolveRepositoryIdentity(workspace, options = {}) {
+    const resolved = optionsWithDefaults(options);
+    const cwd = await canonical(workspace);
+    const checkouts = await listCheckouts(cwd, options);
+    const first = checkouts[0];
+    if (first === undefined) {
+        throw new GitCommandError('the repository reports no primary checkout', null);
+    }
+    const primary = await canonical(first.path);
+    let commonDir = primary;
+    try {
+        const raw = (await gitText(resolved, ['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd)).trim();
+        commonDir = await canonical(isAbsolute(raw) ? raw : resolve(cwd, raw));
+    }
+    catch {
+        const raw = (await gitText(resolved, ['rev-parse', '--git-common-dir'], cwd)).trim();
+        commonDir = await canonical(isAbsolute(raw) ? raw : resolve(cwd, raw));
+    }
+    let base;
+    let baseCommit = await refCommit(resolved, primary, 'refs/heads/main');
+    if (baseCommit !== undefined) {
+        base = 'main';
+    }
+    else if (first.branch !== undefined) {
+        baseCommit = await refCommit(resolved, primary, `refs/heads/${first.branch}`);
+        if (baseCommit !== undefined)
+            base = first.branch;
+    }
+    return {
+        primary,
+        commonDir,
+        ...(base === undefined ? {} : { base }),
+        ...(baseCommit === undefined ? {} : { baseCommit }),
+    };
+}
+function parseStatus(text, truncated) {
+    if (text === '') {
+        return truncated
+            ? { changed: [], complete: false, issue: 'the status read was truncated at its byte cap' }
+            : { changed: [], complete: true };
+    }
+    const parts = splitNul(text);
+    const ended = text.endsWith('\u0000');
+    // A fragment after the last NUL is a cut-off entry, not a real one.
+    const entries = parts.slice(0, -1);
+    const changed = [];
+    for (const entry of entries) {
+        if (entry.length < 4)
+            continue;
+        const code = entry.slice(0, 2);
+        const path = entry.slice(3);
+        if (path === '')
+            continue;
+        changed.push({ path, code, untracked: code === '??' });
+    }
+    if (truncated) {
+        return {
+            changed,
+            complete: false,
+            issue: 'the status read was truncated at its byte cap',
+        };
+    }
+    if (!ended) {
+        return {
+            changed,
+            complete: false,
+            issue: 'the status read ended mid-entry',
+        };
+    }
+    return { changed, complete: true };
+}
+/** Read `git ls-files -v` and verify every flagged path's content against the index. */
+async function readFlagged(options, cwd) {
+    const listed = await git(options, ['ls-files', '-v', '-z'], cwd);
+    const text = decodeUtf8(listed.stdout);
+    if (text === undefined) {
+        return {
+            flagged: [],
+            complete: false,
+            issue: 'the flagged-file list contains a path that is not valid UTF-8',
+        };
+    }
+    const tags = splitNul(text)
+        .filter((entry) => entry.length > 2)
+        .map((entry) => ({ tag: entry.slice(0, 1), path: entry.slice(2) }));
+    const flaggedPaths = tags.filter((entry) => entry.tag === 'S' || (entry.tag >= 'a' && entry.tag <= 'z'));
+    if (flaggedPaths.length === 0)
+        return { flagged: [], complete: true };
+    if (flaggedPaths.length > options.maxFlaggedFiles) {
+        return {
+            flagged: flaggedPaths.map((entry) => ({ path: entry.path, tag: entry.tag, differs: false })),
+            complete: false,
+            issue: `more than ${String(options.maxFlaggedFiles)} flagged files; their contents were not verified`,
+        };
+    }
+    const indexListing = await git(options, ['ls-files', '-s', '-z', '--', ...flaggedPaths.map((e) => e.path)], cwd);
+    const indexText = decodeUtf8(indexListing.stdout);
+    if (indexText === undefined) {
+        return {
+            flagged: flaggedPaths.map((entry) => ({ path: entry.path, tag: entry.tag, differs: false })),
+            complete: false,
+            issue: 'the index listing is not valid UTF-8',
+        };
+    }
+    const indexEntries = new Map();
+    for (const entry of splitNul(indexText)) {
+        if (entry === '')
+            continue;
+        const tab = entry.indexOf('\t');
+        if (tab === -1)
+            continue;
+        const meta = entry.slice(0, tab).split(' ');
+        const sha = meta[1];
+        const mode = meta[0];
+        const path = entry.slice(tab + 1);
+        if (sha !== undefined && mode !== undefined)
+            indexEntries.set(path, { sha, mode });
+    }
+    // hash-object follows a symlink, so link entries are hashed from their
+    // target bytes instead; everything else takes the batch.
+    const regular = flaggedPaths.filter((entry) => (indexEntries.get(entry.path)?.mode ?? '') !== '120000');
+    let hashes = [];
+    if (regular.length > 0) {
+        try {
+            const raw = await gitText(options, ['hash-object', '--', ...regular.map((e) => e.path)], cwd);
+            hashes = raw
+                .split('\n')
+                .map((line) => line.trim())
+                .filter((line) => line !== '');
+        }
+        catch (error) {
+            return {
+                flagged: flaggedPaths.map((entry) => ({
+                    path: entry.path,
+                    tag: entry.tag,
+                    differs: false,
+                })),
+                complete: false,
+                issue: `a flagged file's content could not be hashed: ${errorText(error)}`,
+            };
+        }
+    }
+    const hashByPath = new Map(regular.map((entry, index) => [entry.path, hashes[index]]));
+    const flagged = [];
+    let complete = true;
+    let issue;
+    for (const entry of flaggedPaths) {
+        const indexed = indexEntries.get(entry.path);
+        if (indexed === undefined) {
+            complete = false;
+            issue = `flagged file "${entry.path}" is missing from the index`;
+            flagged.push({ path: entry.path, tag: entry.tag, differs: false });
+            continue;
+        }
+        let sameContent;
+        if (indexed.mode === '120000') {
+            try {
+                sameContent = gitBlobSha(Buffer.from(await readlink(join(cwd, entry.path)))) === indexed.sha;
+            }
+            catch {
+                sameContent = false;
+                complete = false;
+                issue = `flagged symlink "${entry.path}" could not be read`;
+            }
+        }
+        else {
+            const hash = hashByPath.get(entry.path);
+            sameContent = hash === indexed.sha;
+            if (hash === undefined) {
+                complete = false;
+                issue = `flagged file "${entry.path}" could not be hashed`;
+            }
+        }
+        let differs = !sameContent;
+        try {
+            const stats = await lstat(join(cwd, entry.path));
+            if (indexed.mode === '120000') {
+                if (!stats.isSymbolicLink())
+                    differs = true;
+            }
+            else {
+                if (stats.isSymbolicLink())
+                    differs = true;
+                if (process.platform !== 'win32') {
+                    // Git tracks the owner executable bit.
+                    const indexExecutable = (Number.parseInt(indexed.mode, 8) & 0o100) !== 0;
+                    const worktreeExecutable = (stats.mode & 0o100) !== 0;
+                    if (indexExecutable !== worktreeExecutable)
+                        differs = true;
+                }
+            }
+        }
+        catch {
+            complete = false;
+            issue = `flagged file "${entry.path}" could not be inspected`;
+        }
+        flagged.push({ path: entry.path, tag: entry.tag, differs });
+    }
+    return {
+        flagged,
+        complete,
+        ...(issue === undefined ? {} : { issue }),
+    };
+}
+/** Whether any submodule is checked out; a populated submodule is opaque to the top-level status. */
+async function readSubmodule(options, cwd) {
+    let text;
+    try {
+        text = await gitText(options, ['submodule', 'status', '--recursive'], cwd, {
+            maxBytes: 64 * 1024,
+        });
+    }
+    catch (error) {
+        // Any failed inspection is incomplete, never "no submodule": Git's
+        // "no submodule mapping found" diagnostic means an indexed gitlink has no
+        // mapping, which is exactly the opaque case this check exists for.
+        return { populated: true, issue: `the submodule state could not be read: ${errorText(error)}` };
+    }
+    for (const line of text.split('\n')) {
+        if (line === '')
+            continue;
+        const marker = line.slice(0, 1);
+        if (marker === ' ' || marker === '+' || marker === 'U')
+            return { populated: true };
+        // `-` means uninitialized *or* merely inactive; a populated checkout stays
+        // opaque, so inspect its on-disk `.git` before clearing the protection.
+        if (marker === '-') {
+            const path = inactiveSubmodulePath(line);
+            if (path !== undefined && (await populatedSubmodule(cwd, path))) {
+                return { populated: true };
+            }
+        }
+    }
+    return { populated: false };
+}
+/** One bounded, failure-safe read of one linked checkout. */
+export async function readWorktree(checkout, identity, options = {}, signal) {
+    const resolved = optionsWithDefaults(options);
+    const cwd = checkout.path;
+    const [createdMs, status, commit] = await Promise.all([
+        creationMs(cwd),
+        readStatus(resolved, cwd, signal),
+        readCommitTime(resolved, cwd, checkout.head),
+    ]);
+    const commitMs = commit.ms;
+    let merged;
+    let unmerged = [];
+    let unmergedComplete = true;
+    if (identity.baseCommit !== undefined) {
+        try {
+            const exit = await gitExit(resolved, ['merge-base', '--is-ancestor', checkout.head, identity.baseCommit], cwd);
+            if (exit === 0)
+                merged = true;
+            else if (exit === 1)
+                merged = false;
+        }
+        catch {
+            // An ancestry read that could not finish stays unknown: kept, never removed.
+            merged = undefined;
+        }
+        if (merged === false) {
+            try {
+                const raw = await gitText(resolved, [
+                    'log',
+                    '--oneline',
+                    `--max-count=${String(resolved.maxUnmergedCommits + 1)}`,
+                    `${identity.baseCommit}..${checkout.head}`,
+                ], cwd);
+                const lines = raw
+                    .split('\n')
+                    .map((line) => line.trim())
+                    .filter((line) => line !== '');
+                if (lines.length > resolved.maxUnmergedCommits) {
+                    unmerged = lines.slice(0, resolved.maxUnmergedCommits);
+                    unmergedComplete = false;
+                }
+                else {
+                    unmerged = lines;
+                }
+            }
+            catch {
+                unmergedComplete = false;
+            }
+        }
+        // An ancestry read that could not finish cannot prove an empty commit list.
+        if (merged === undefined)
+            unmergedComplete = false;
+    }
+    let flagged = [];
+    let flaggedComplete = true;
+    let flaggedIssue;
+    try {
+        const read = await readFlagged(resolved, cwd);
+        flagged = read.flagged;
+        flaggedComplete = read.complete;
+        flaggedIssue = read.issue;
+    }
+    catch (error) {
+        flaggedComplete = false;
+        flaggedIssue = `the flagged-file state could not be read: ${errorText(error)}`;
+    }
+    const [submodule, activityMs] = await Promise.all([
+        readSubmodule(resolved, cwd),
+        activityMsFor(cwd, [
+            ...status.changed.map((file) => file.path),
+            // Only a verified differing flagged file is activity; touching an
+            // unchanged flagged file must not postpone cleanup.
+            ...flagged.filter((file) => file.differs).map((file) => file.path),
+        ]),
+    ]);
+    return {
+        checkout,
+        createdMs,
+        lastActivityMs: Math.max(commitMs, activityMs),
+        activityComplete: commit.complete,
+        ...(commit.issue === undefined ? {} : { activityIssue: commit.issue }),
+        changed: status.changed,
+        statusComplete: status.complete,
+        ...(status.issue === undefined ? {} : { statusIssue: status.issue }),
+        ...(merged === undefined ? {} : { merged }),
+        unmerged,
+        unmergedComplete,
+        flagged,
+        flaggedComplete,
+        ...(flaggedIssue === undefined ? {} : { flaggedIssue }),
+        submodulePopulated: submodule.populated,
+        ...(submodule.issue === undefined ? {} : { submoduleIssue: submodule.issue }),
+        contains: [],
+    };
+}
+async function readStatus(options, cwd, signal) {
+    try {
+        const result = await git(options, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'], cwd, { ...(signal === undefined ? {} : { signal }), maxBytes: options.statusMaxBytes });
+        const decoded = decodeUtf8(result.stdout);
+        if (decoded === undefined) {
+            return {
+                changed: [],
+                complete: false,
+                issue: 'the status output contains a path that is not valid UTF-8',
+            };
+        }
+        const parsed = parseStatus(decoded, result.truncated);
+        if (!parsed.complete)
+            return parsed;
+        // Any status diagnostic is unclassified here: fail closed rather than
+        // trusting a localized warning that a path could not be enumerated.
+        const diagnostic = (result.stderr ?? '').trim().replace(/\s+/gu, ' ').slice(0, 300);
+        if (diagnostic !== '') {
+            return {
+                changed: parsed.changed,
+                complete: false,
+                issue: `git reported a diagnostic while listing the checkout: ${diagnostic}`,
+            };
+        }
+        // Git reports an embedded repository as one `directory/` entry; its
+        // contents are not in the status, so the checkout cannot be called clean.
+        const opaque = parsed.changed.find((file) => file.path.endsWith('/'));
+        if (opaque !== undefined) {
+            return {
+                changed: parsed.changed,
+                complete: false,
+                issue: `the directory "${opaque.path}" was not inventoried`,
+            };
+        }
+        if (parsed.changed.length > options.maxChangedFiles) {
+            return {
+                changed: parsed.changed.slice(0, options.maxChangedFiles),
+                complete: false,
+                issue: `more than ${String(options.maxChangedFiles)} changed files; the read is incomplete`,
+            };
+        }
+        return parsed;
+    }
+    catch (error) {
+        if (error instanceof GitTimeoutError) {
+            return { changed: [], complete: false, issue: 'the status read timed out' };
+        }
+        return {
+            changed: [],
+            complete: false,
+            issue: `the status read failed: ${errorText(error)}`,
+        };
+    }
+}
+async function creationMs(path) {
+    try {
+        const stats = await stat(path);
+        return stats.birthtimeMs > 0 ? stats.birthtimeMs : stats.ctimeMs;
+    }
+    catch {
+        return 0;
+    }
+}
+async function readCommitTime(options, cwd, head) {
+    if (head === '')
+        return { ms: 0, complete: true };
+    try {
+        const raw = (await gitText(options, ['log', '-1', '--format=%ct', head], cwd)).trim();
+        const seconds = Number.parseInt(raw, 10);
+        if (!Number.isFinite(seconds)) {
+            return { ms: 0, complete: false, issue: 'the branch commit time was not readable' };
+        }
+        return { ms: seconds * 1000, complete: true };
+    }
+    catch (error) {
+        // A missing timestamp must never turn an active checkout into an idle one.
+        return {
+            ms: 0,
+            complete: false,
+            issue: `the branch commit time could not be read: ${errorText(error)}`,
+        };
+    }
+}
+async function activityMsFor(root, paths) {
+    let newest = 0;
+    for (const path of paths) {
+        try {
+            const stats = await stat(join(root, path));
+            newest = Math.max(newest, stats.mtimeMs);
+        }
+        catch {
+            // A deleted path has no mtime; the commit time still bounds activity.
+        }
+    }
+    return newest;
+}
+function errorText(error) {
+    return error instanceof Error ? error.message : String(error);
+}
+/** Read every linked worktree of the workspace's repository. */
+export async function readRepository(workspace, options = {}) {
+    const resolved = optionsWithDefaults(options);
+    const identity = await resolveRepositoryIdentity(workspace, options);
+    const checkouts = await listCheckouts(workspace, options);
+    const facts = await mapLimit(checkouts, resolved.worktreeConcurrency, async (checkout) => readWorktree(checkout, identity, options));
+    const canonicalPaths = await Promise.all(facts.map(async (entry) => canonical(entry.checkout.path)));
+    const worktrees = facts.map((entry, index) => {
+        const own = canonicalPaths[index] ?? entry.checkout.path;
+        const contains = canonicalPaths.filter((other, otherIndex) => otherIndex !== index && isInside(own, other));
+        return { ...entry, contains };
+    });
+    return {
+        primary: identity.primary,
+        commonDir: identity.commonDir,
+        ...(identity.base === undefined ? {} : { base: identity.base }),
+        ...(identity.baseCommit === undefined ? {} : { baseCommit: identity.baseCommit }),
+        worktrees,
+    };
+}
+/** Run `mapper` over `items` with at most `limit` in flight. */
+export async function mapLimit(items, limit, mapper) {
+    const results = new Array(items.length);
+    let next = 0;
+    const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+        for (;;) {
+            const index = next;
+            next += 1;
+            if (index >= items.length)
+                return;
+            const item = items[index];
+            results[index] = await mapper(item);
+        }
+    });
+    await Promise.all(workers);
+    return results;
+}
+/** The sha256 of one file's content, symlink target text, or a fixed marker. */
+export async function contentDigest(path) {
+    let stats;
+    try {
+        stats = await lstat(path);
+    }
+    catch (error) {
+        if (error.code === 'ENOENT')
+            return 'deleted';
+        throw error;
+    }
+    if (stats.isSymbolicLink()) {
+        // Hash the exact link-target text; no separator normalization, since a
+        // POSIX link target is byte-significant.
+        return `symlink:${await readlink(path)}`;
+    }
+    if (stats.isDirectory())
+        return 'directory';
+    return createHash('sha256')
+        .update(await readFile(path))
+        .digest('hex');
+}
+/**
+ * The index entries for the given paths, one `mode sha stage\tpath` line per
+ * stage, sorted. A partially staged file keeps the same worktree bytes while
+ * its staged blob changes, so this belongs in the deletion fingerprint.
+ */
+export async function readIndexLines(cwd, paths, options = {}) {
+    if (paths.length === 0)
+        return [];
+    const resolved = optionsWithDefaults(options);
+    const text = await gitText(resolved, ['ls-files', '-s', '-z', '--', ...paths], cwd);
+    return splitNul(text)
+        .filter((entry) => entry !== '')
+        .sort();
+}
+/** The full list of commits reachable from `head` but not from `base`. */
+export async function commitsOutsideBase(cwd, baseCommit, head, options = {}) {
+    const resolved = optionsWithDefaults(options);
+    const limit = options.limit ?? 500;
+    const raw = await gitText(resolved, ['log', '--format=%H', `--max-count=${String(limit + 1)}`, `${baseCommit}..${head}`], cwd);
+    const commits = raw
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line !== '');
+    if (commits.length > limit)
+        return { commits: commits.slice(0, limit), complete: false };
+    return { commits, complete: true };
+}
+/** Remove one checkout; `--force` is passed only by a matching confirmed request. */
+export async function removeCheckout(primary, path, force, options = {}, signal) {
+    const resolved = optionsWithDefaults(options);
+    const args = force ? ['worktree', 'remove', '--force', path] : ['worktree', 'remove', path];
+    await git(resolved, args, primary, signal === undefined ? {} : { signal });
+}
+/**
+ * Re-read one worktree only, without waiting for unrelated checkouts: Git
+ * registration, the candidate's own safety facts, and containment of every
+ * other registered checkout. Returns undefined when the path is no longer a
+ * registered worktree.
+ */
+export async function readCandidateWorktree(workspace, wantedPath, options = {}, signal) {
+    const identity = await resolveRepositoryIdentity(workspace, options);
+    const before = await listCheckouts(workspace, options);
+    const beforePaths = await Promise.all(before.map(async (entry) => canonical(entry.path)));
+    const entry = before.find((_entry, index) => beforePaths[index] !== undefined && samePath(beforePaths[index], wantedPath));
+    if (entry === undefined)
+        return undefined;
+    const facts = await readWorktree(entry, identity, options, signal);
+    // Re-list registrations *after* the facts read: a child registered during
+    // that read must invalidate containment, and a changed head invalidates the
+    // facts we just collected.
+    const after = await listCheckouts(workspace, options);
+    const afterPaths = await Promise.all(after.map(async (checkout) => canonical(checkout.path)));
+    const current = afterPaths.findIndex((path) => path !== undefined && samePath(path, wantedPath));
+    if (current === -1)
+        return undefined;
+    const afterEntry = after[current];
+    if (afterEntry.head !== facts.checkout.head ||
+        (afterEntry.branch ?? '') !== (facts.checkout.branch ?? '')) {
+        return undefined;
+    }
+    const own = afterPaths[current];
+    const contains = afterPaths.filter((other, otherIndex) => otherIndex !== current && other !== undefined && isInside(own, other));
+    return { identity, facts: { ...facts, contains } };
+}

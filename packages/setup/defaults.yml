@@ -265,6 +265,15 @@
 - id: dsh-setup-verification-gate
   disabled: true
 
+# Worktree cleanup: a safe daily sweep over merged and clean lane worktrees.
+# A configuration patch replaces the whole object, so every key is restated.
+- id: dsh-setup-worktrees
+  config:
+    staleDays: 7
+    sweepAt: "04:00"
+    autoRemove: managed
+    minIdleMinutes: 15
+
 # The retired gates are switched off only for the setup bundle; standalone
 # plugin installs keep their legacy enforcement. The notice-only `periodic`
 # switch keeps the bounded mid-turn request under the workflows close gate.

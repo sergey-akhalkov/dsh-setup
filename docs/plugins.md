@@ -872,6 +872,56 @@ picker, panel and six skills keep working. The assets are read-only: editing the
 workspace-local copy through the engine's editor and approval flow, the plugin asset stays unchanged,
 and the plugin never writes `.dsh/workflows/`.
 
+## Worktrees panel
+
+[`packages/plugin-worktrees`](../packages/plugin-worktrees) contributes one right-sidebar tab type
+(`sidebar://worktrees`) with a Start-page guide card, a `Worktrees` segment, and a `Report` segment.
+The Host reads `git worktree list --porcelain` plus each checkout's status, merge-base, log, birth
+time, and `git ls-files -v`; no plugin-owned registry is authoritative, so a checkout changed outside
+DSH is reflected on the next read. It never modifies the existing workflow or OpenSpec plugins.
+
+The short version is here; the exact configuration, protection matrix, report format, delete
+contract, and routes are in [DETAIL.md](DETAIL.md).
+
+| Key              | Default   | Meaning                                                        |
+| ---------------- | --------- | -------------------------------------------------------------- |
+| `staleDays`      | `7`       | Days without activity after which unfinished work is `stalled` |
+| `sweepAt`        | `"04:00"` | Local wall-clock time of the daily sweep                       |
+| `autoRemove`     | `managed` | `managed` (lane worktrees), `all`, or `off`                    |
+| `minIdleMinutes` | `15`      | Coupling window after creation or last activity                |
+
+**Safe automatic removal.** A sweep removes a checkout only when every commit of its branch is
+reachable from the base branch (`main`, else the primary checkout's branch), the status read is
+complete (`--untracked-files=all`, a bounded read that proves exhaustion, a per-command timeout),
+there is no uncommitted or untracked file, no populated submodule, and no `assume-unchanged` or
+`skip-worktree` file that differs from the index. It re-reads every condition immediately before each
+`git worktree remove`, never passes `--force`, and leaves the branch and its commits in place. A
+timed-out or truncated read, a populated submodule, and an unverified flagged file are unsafe: the
+checkout is kept, never treated as clean.
+
+**Permanent versus advisory protection.** Permanent protections refuse every removal, including a
+confirmed manual delete: the primary checkout, a checkout under `.agents/worktrees/`, a Git-locked
+checkout, a workflow review snapshot under `.dsh/workflows/snapshots/` (detached ones included), and
+a checkout whose directory contains another registered worktree. Advisory protections block only the
+automatic sweep and leave the explicit manual path: an agent executing a turn in the workspace, the
+`minIdleMinutes` window, a detached checkout, and the `managed` scope for a non-`lane-` branch.
+
+**Report path.** Every sweep attempts one report at
+`<primary checkout>/.dsh/worktrees/reports/<YYYYMMDDTHHMMSSmmmZ>.json` (the full local timestamp is
+in `at`, so the name is valid on Windows) with the trigger, base, and the removed, kept, and failed
+worktrees with the reason for each. The last 14 recognized regular files are retained; the Host
+writes and prunes only when the canonical directory resolves inside the primary checkout, so a
+junction or symlink that escapes it writes nothing. A failed write is logged, never changes a removal
+decision, and stays in memory for the Host lifetime; the Report segment shows it even when no report
+file exists.
+
+**Delete.** A merged-and-clean row is deleted in one click. An unsafe row opens a confirmation naming
+its commits outside the base branch and its uncommitted files, bound to the Host's fingerprint of the
+head, those commits, and the content digest of every changed, staged, and untracked file. The Host
+recomputes the fingerprint on confirmation and refuses a mismatch with refreshed details, so content
+the owner never saw is not force-deleted. A permanent protection is applied before the confirmation
+and refuses even a matching one.
+
 ## Adding a package
 
 1. Copy the closest existing package shape (`packages/plugin-rust` for a Host-only bundle,

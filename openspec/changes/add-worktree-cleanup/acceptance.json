@@ -1,0 +1,279 @@
+{
+  "change": "add-worktree-cleanup",
+  "gate": {
+    "environment": "throwaway DSH_HOME; real Git repositories; built Host and Client",
+    "command": "DSH_ACCEPTANCE_RECORD=1 pnpm exec vitest run packages/plugin-worktrees/test/acceptance.test.ts"
+  },
+  "scenarios": [
+    {
+      "scenario": "live agent discovery keeps the lane; its ended turn removes only that lane on the retained target",
+      "status": "pass",
+      "reports": [
+        "20261126T184638718Z.json",
+        "20261126T184648953Z.json"
+      ],
+      "removed": [
+        "<fixture>/lane-merged"
+      ],
+      "kept": [
+        {
+          "path": "<fixture>/repo",
+          "status": "primary",
+          "reason": "the primary checkout is never removed"
+        },
+        {
+          "path": "<fixture>/lane-locked",
+          "status": "locked",
+          "reason": "locked by Git: locked"
+        },
+        {
+          "path": "<fixture>/lane-modified",
+          "status": "modified",
+          "reason": "1 uncommitted or untracked file"
+        },
+        {
+          "path": "<fixture>/lane-parent",
+          "status": "in use",
+          "reason": "contains the registered worktree <fixture>\\lane-parent\\.dsh\\child"
+        },
+        {
+          "path": "<fixture>/lane-parent/.dsh/child",
+          "status": "detached",
+          "reason": "a detached checkout has no branch that keeps its commits"
+        },
+        {
+          "path": "<fixture>/lane-snapshot",
+          "status": "in use",
+          "reason": "contains the registered worktree <fixture>\\lane-snapshot\\.dsh\\workflows\\snapshots\\s-1"
+        },
+        {
+          "path": "<fixture>/lane-snapshot/.dsh/workflows/snapshots/s-1",
+          "status": "snapshot",
+          "reason": "workflow review snapshot under .dsh/workflows/snapshots"
+        },
+        {
+          "path": "<fixture>/lane-unmerged",
+          "status": "unmerged",
+          "reason": "1 commit outside main"
+        },
+        {
+          "path": "<fixture>/wt-detached",
+          "status": "detached",
+          "reason": "a detached checkout has no branch that keeps its commits"
+        }
+      ],
+      "before": [
+        "<fixture>/lane-locked",
+        "<fixture>/lane-merged",
+        "<fixture>/lane-modified",
+        "<fixture>/lane-parent",
+        "<fixture>/lane-parent/.dsh/child",
+        "<fixture>/lane-snapshot",
+        "<fixture>/lane-snapshot/.dsh/workflows/snapshots/s-1",
+        "<fixture>/lane-unmerged",
+        "<fixture>/repo",
+        "<fixture>/wt-detached"
+      ],
+      "after": [
+        "<fixture>/lane-locked",
+        "<fixture>/lane-modified",
+        "<fixture>/lane-parent",
+        "<fixture>/lane-parent/.dsh/child",
+        "<fixture>/lane-snapshot",
+        "<fixture>/lane-snapshot/.dsh/workflows/snapshots/s-1",
+        "<fixture>/lane-unmerged",
+        "<fixture>/repo",
+        "<fixture>/wt-detached"
+      ],
+      "branchesBefore": [
+        "refs/heads/lane-locked",
+        "refs/heads/lane-merged",
+        "refs/heads/lane-modified",
+        "refs/heads/lane-parent",
+        "refs/heads/lane-snapshot",
+        "refs/heads/lane-unmerged",
+        "refs/heads/main"
+      ],
+      "branchesAfter": [
+        "refs/heads/lane-locked",
+        "refs/heads/lane-merged",
+        "refs/heads/lane-modified",
+        "refs/heads/lane-parent",
+        "refs/heads/lane-snapshot",
+        "refs/heads/lane-unmerged",
+        "refs/heads/main"
+      ]
+    },
+    {
+      "scenario": "a workspace identified after mount gets its own scheduled catch-up",
+      "status": "pass",
+      "reports": [
+        "20261126T184706477Z.json"
+      ],
+      "before": [
+        "<fixture>/repo"
+      ],
+      "after": [
+        "<fixture>/repo"
+      ]
+    },
+    {
+      "scenario": "autoRemove: off keeps the eligible lane",
+      "status": "pass",
+      "reports": [
+        "20261126T184719003Z.json"
+      ],
+      "removed": [],
+      "kept": [
+        {
+          "path": "<fixture>/repo",
+          "status": "primary",
+          "reason": "the primary checkout is never removed"
+        },
+        {
+          "path": "<fixture>/lane-locked",
+          "status": "locked",
+          "reason": "locked by Git: locked"
+        },
+        {
+          "path": "<fixture>/lane-merged",
+          "status": "manual",
+          "reason": "automatic removal is disabled (autoRemove: off)"
+        },
+        {
+          "path": "<fixture>/lane-modified",
+          "status": "modified",
+          "reason": "1 uncommitted or untracked file"
+        },
+        {
+          "path": "<fixture>/lane-parent",
+          "status": "in use",
+          "reason": "contains the registered worktree <fixture>\\lane-parent\\.dsh\\child"
+        },
+        {
+          "path": "<fixture>/lane-parent/.dsh/child",
+          "status": "detached",
+          "reason": "a detached checkout has no branch that keeps its commits"
+        },
+        {
+          "path": "<fixture>/lane-snapshot",
+          "status": "in use",
+          "reason": "contains the registered worktree <fixture>\\lane-snapshot\\.dsh\\workflows\\snapshots\\s-1"
+        },
+        {
+          "path": "<fixture>/lane-snapshot/.dsh/workflows/snapshots/s-1",
+          "status": "snapshot",
+          "reason": "workflow review snapshot under .dsh/workflows/snapshots"
+        },
+        {
+          "path": "<fixture>/lane-unmerged",
+          "status": "unmerged",
+          "reason": "1 commit outside main"
+        },
+        {
+          "path": "<fixture>/wt-detached",
+          "status": "detached",
+          "reason": "a detached checkout has no branch that keeps its commits"
+        }
+      ],
+      "before": [
+        "<fixture>/lane-locked",
+        "<fixture>/lane-merged",
+        "<fixture>/lane-modified",
+        "<fixture>/lane-parent",
+        "<fixture>/lane-parent/.dsh/child",
+        "<fixture>/lane-snapshot",
+        "<fixture>/lane-snapshot/.dsh/workflows/snapshots/s-1",
+        "<fixture>/lane-unmerged",
+        "<fixture>/repo",
+        "<fixture>/wt-detached"
+      ],
+      "after": [
+        "<fixture>/lane-locked",
+        "<fixture>/lane-merged",
+        "<fixture>/lane-modified",
+        "<fixture>/lane-parent",
+        "<fixture>/lane-parent/.dsh/child",
+        "<fixture>/lane-snapshot",
+        "<fixture>/lane-snapshot/.dsh/workflows/snapshots/s-1",
+        "<fixture>/lane-unmerged",
+        "<fixture>/repo",
+        "<fixture>/wt-detached"
+      ]
+    },
+    {
+      "scenario": "detached primary without main is unknown-base and refuses ancestry deletion",
+      "status": "pass",
+      "reports": [],
+      "before": [
+        "<fixture>/lane-trunk",
+        "<fixture>/repo"
+      ],
+      "after": [
+        "<fixture>/lane-trunk",
+        "<fixture>/repo"
+      ]
+    },
+    {
+      "scenario": "hidden untracked file keeps the worktree",
+      "status": "pass",
+      "reports": [
+        "20261126T184728514Z.json"
+      ],
+      "kept": [
+        {
+          "path": "<fixture>/repo",
+          "status": "primary",
+          "reason": "the primary checkout is never removed"
+        },
+        {
+          "path": "<fixture>/lane-hidden",
+          "status": "modified",
+          "reason": "1 uncommitted or untracked file"
+        }
+      ],
+      "removed": [],
+      "before": [
+        "<fixture>/lane-hidden",
+        "<fixture>/repo"
+      ],
+      "after": [
+        "<fixture>/lane-hidden",
+        "<fixture>/repo"
+      ]
+    },
+    {
+      "scenario": "populated submodule is kept and its forced deletion is refused",
+      "status": "pass",
+      "reports": [
+        "20261126T184733416Z.json"
+      ],
+      "kept": [
+        {
+          "path": "<fixture>/repo",
+          "status": "primary",
+          "reason": "the primary checkout is never removed"
+        },
+        {
+          "path": "<fixture>/lane-sub",
+          "status": "modified",
+          "reason": "the checkout contains a populated submodule"
+        }
+      ],
+      "removed": [],
+      "before": [
+        "<fixture>/lane-sub",
+        "<fixture>/repo"
+      ],
+      "after": [
+        "<fixture>/lane-sub",
+        "<fixture>/repo"
+      ]
+    },
+    {
+      "scenario": "built vendored Client registers the panel and renders the real sweep in Report",
+      "status": "pass",
+      "note": "rendered reports for fixture worktrees-acceptance-lj0s61; live browser walkthrough not run"
+    }
+  ]
+}

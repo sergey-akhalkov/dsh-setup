@@ -36,6 +36,7 @@
     "@dsh-setup/plugin-verification-gate": "0.62.2",
     "@dsh-setup/plugin-workflows": "0.62.2",
     "@dsh-setup/plugin-working-principles": "0.62.2",
+    "@dsh-setup/plugin-worktrees": "0.62.2",
     "@deepseek-ai/dsh-brand": "0.2.2-rc.2",
     "@deepseek-ai/dsh-sdk-protocol": "0.2.2-rc.2",
     "@deepseek-ai/schemastery": "~3.18.5",
@@ -67,7 +68,8 @@
     "@dsh-setup/plugin-serena",
     "@dsh-setup/plugin-verification-gate",
     "@dsh-setup/plugin-workflows",
-    "@dsh-setup/plugin-working-principles"
+    "@dsh-setup/plugin-working-principles",
+    "@dsh-setup/plugin-worktrees"
   ],
   "dsh": {
     "manifestVersion": 1,

@@ -21,6 +21,7 @@
     { "path": "./packages/plugin-serena" },
     { "path": "./packages/plugin-verification-gate" },
     { "path": "./packages/plugin-workflows" },
+    { "path": "./packages/plugin-worktrees" },
     { "path": "./packages/plugin-working-principles" }
   ]
 }

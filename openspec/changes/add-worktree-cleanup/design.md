@@ -46,12 +46,21 @@ plugin-owned registry is authoritative: lane creation bypasses the host, and exi
 predate the plugin. A registry could exist only as a cache and would add invalidation risk for no
 benefit.
 
+The status read is `git status --porcelain=v1 --untracked-files=all` with bounded output, because a
+repository setting such as `status.showUntrackedFiles=no` otherwise hides untracked files from both
+the removal decision and the confirmation fingerprint. A timeout or a truncated read makes the
+worktree unsafe: it is kept and reported, never removed. The inventory also lists detached checkouts.
+
 ### Derived status, not stored state
 
-Every read recomputes `merged`, `clean`, `unmergedCommits`, `uncommittedFiles`, `idleDays`, and the
-derived status. Nothing but sweep reports is persisted, so a worktree changed outside DSH is reflected
-on the next read. The statuses are `merged`, `unmerged`, `modified`, `stalled`, `in use`, `locked`,
-`dsh-owned`, and `manual`; `merged` means the auto path would remove it now.
+Every read recomputes `merged`, `clean`, `unmergedCommits`, `uncommittedFiles`, `lastActivity`, and
+the derived status. Nothing but sweep reports is persisted, so a worktree changed outside DSH is
+reflected on the next read. The statuses are `merged`, `unmerged`, `modified`, `stalled`, `in use`,
+`locked`, `dsh-owned`, `detached`, `unknown-base`, and `manual`; `merged` means the auto path would
+remove it now. Last activity is the newest of the branch's last commit time and the modification times
+of the checkout's changed paths; the panel and `staleDays` read that value. The `minIdleMinutes`
+window compares that value with the checkout's creation time, so a freshly created checkout at an old
+commit stays protected for the window.
 
 ### Default scope is lane worktrees
 
@@ -67,20 +76,58 @@ keeps it and the panel offers an explicit delete with a confirmation that lists 
 No configuration makes an automatic sweep remove an unmerged or dirty worktree; the only path to that
 deletion is an owner action through the panel.
 
+### Protection is permanent or advisory
+
+Protections split into two classes. Permanent protections refuse every removal, including a confirmed
+manual delete: the primary checkout, DSH-owned `.agents/worktrees/**` checkouts, Git-locked worktrees,
+workflow review snapshots (detached ones included), and a candidate whose canonical directory contains
+any other registered worktree, protected or not. Advisory protections block automatic removal but
+leave the explicit manual path with its confirmation: an agent executing a turn in the workspace, the
+`minIdleMinutes` window, a detached checkout, and the `managed` scope for manual worktrees.
+
+### In-use protection
+
+A lane worker is registered in the parent workspace while it works in a freshly created sibling
+checkout, and a tagged worker start records lane ownership only in Host memory, so no run record is a
+reliable in-use signal. The protection is therefore the running agent itself: a live agent (an agent
+executing a turn in the workspace) keeps every lane checkout of that workspace, while a cataloged but
+idle session does not. A workspace becomes a sweep target when a live agent first identifies it and
+stays a target for the Host lifetime after that agent ends. Further advisory protections: a checkout
+younger than `minIdleMinutes`, and, outside the automatic path, the manual confirmation.
+
+### Detached checkouts are kept by sweeps
+
+Git lists detached worktrees, and this repository creates them (`worktree add --detach` for review
+snapshots). A detached checkout has no branch that preserves its commits after `worktree remove`, so
+the inventory reports it as `detached` with its commits. A sweep never removes it; a manual delete
+requires the unsafe confirmation, except for a workflow review snapshot, which is permanently
+protected.
+
 ### Report store
 
-Each sweep writes `.dsh/worktrees/reports/<ISO>.json` with `at`, `trigger`, `base`, and the `removed`,
-`kept`, and `failed` arrays. The last 14 are retained by pruning older files after a successful write.
-A report write failure never changes a removal decision; it is logged and the sweep result is still
-returned to the panel.
+Each sweep attempts one report write to `.dsh/worktrees/reports/<YYYYMMDDTHHMMSSmmmZ>.json` with `at`,
+`trigger`, `base`, and the `removed`, `kept`, and `failed` arrays. One report root per Git common
+directory is `<primary checkout>/.dsh/worktrees/reports/`, directly under the canonical primary
+checkout, so no OpenSpec ancestor is required and two independent repositories below one OpenSpec
+project never share a report root. It is independent of session registration order, so a restart
+cannot move the history. Before writing or pruning, the Host resolves the canonical report directory
+and refuses to touch it unless it stays inside that primary checkout; a junction or symlink that
+escapes it is not followed. Pruning removes only regular files it recognizes as reports (the
+timestamp pattern) inside that canonical directory. A report write failure never changes a removal
+decision: it is logged, the sweep result is still returned to a panel that asked, and the Host keeps
+the latest failure in memory per repository for the Host lifetime and exposes it through the
+`reports` route, so a background sweep's failure reaches the Report segment. The full timestamp is
+kept in `at`, so the filename stays valid on Windows.
 
 ### Route and panel shape
 
-Four Host routes resolve the workspace from a live session id exactly as the OpenSpec routes do:
+Five Host routes resolve the workspace from a live session id exactly as the OpenSpec routes do:
 `list`, `detail`, `reports`, `sweep`, and `remove`. A path received from the Client is matched against
 a freshly read inventory before any worktree command runs; the Client never supplies a path that is
-used directly. The panel registers one tab type with a guide entry and two segments; it follows the
-OpenSpec panel's locale, slot, and primitive-component pattern.
+used directly. Registration is deferred through `ctx.inject`, so a Web host that provides
+`connection`, `agents`, or `workingDirectory` after the row mounts still registers the routes once.
+The panel registers one tab type with a guide entry and two segments; it follows the OpenSpec panel's
+locale, slot, and primitive-component pattern.
 
 ### Triggers
 
@@ -90,26 +137,52 @@ move the sweep off the configured local time. A nonexistent local time moves to 
 minute after it that day, and a repeated local time uses its first occurrence. A startup catch-up
 sweep runs shortly after mount; `Sweep now` calls the same
 sweep. A per-workspace in-flight guard makes concurrent triggers return "already running" instead of
-overlapping. A turn-end trigger was considered and deferred: it makes removal timing less predictable,
-and the daily sweep plus the manual action cover merges within a day.
+overlapping. Discovery has no global registry: at mount the plugin enumerates the live agents through
+`agents` and `workingDirectory`, and later agents are watched through the same services. Session
+directories that share a Git common directory are one sweep with a durable report root (see Report
+store); a workspace stays a target for the Host lifetime after its last agent ends. A workspace never
+identified by a live agent is not swept. A turn-end trigger was considered and deferred: it makes
+removal timing less predictable, and the daily sweep plus the manual action cover merges within a day.
 
 ### Deletion re-check
 
 The sweep plans from a snapshot but re-evaluates every eligibility condition immediately before each
-`git worktree remove`: merge state, cleanliness, the live-session working directories, lock state, and
-the protected paths. A worktree that changed in any of those dimensions between planning and removal
-fails safe. A Client delete always re-lists, re-derives the status, and refuses the main checkout,
-DSH-owned paths, live-session paths, and locked worktrees before running Git. A confirmed unsafe
-delete also carries a Host-computed fingerprint of the head, the commits outside the base branch, and
-the content digests of every changed, staged, and untracked file; a new path or new content changes
-it. The Host recomputes the fingerprint and refuses a mismatched confirmation with the fresh payload
-instead of force-deleting content the owner never saw.
+`git worktree remove`: merge state, a complete status read (including `assume-unchanged` and
+`skip-worktree` verification), the live agent, the `minIdleMinutes` window, lock state, the protected
+paths, detached checkouts, base availability, and containment (a candidate whose canonical directory
+contains any other registered worktree, protected or not, is kept). A worktree that changed in any of
+those dimensions between planning and removal fails safe. When neither `main` nor a branch of the primary checkout
+resolves (a detached primary), ancestry is unavailable: the inventory stays visible with
+`unknown-base`, and every ancestry-dependent removal is refused. A populated submodule is opaque to
+the top-level status, so an automatic removal refuses it and a forced manual delete is refused unless
+the submodule's files are recursively inventoried and fingerprinted. A tracked file marked
+`assume-unchanged` or `skip-worktree` can also differ from the index without appearing in
+`git status`; the reader checks `git ls-files -v`, and when such a path's content cannot be verified
+against the index the worktree is kept and a forced delete is refused.
+
+A Client delete always re-lists, re-derives the status, and applies the permanent protections before
+it looks at any confirmation: the main checkout, DSH-owned paths, locked worktrees, workflow review
+snapshots (detached ones included), and a worktree containing any other registered worktree are
+refused outright. A confirmed unsafe delete carries a Host-computed fingerprint of the head, the commits
+outside the base branch, and the content digests of every changed, staged, and untracked file; a new
+path or new content changes it. The Host recomputes the fingerprint and refuses a mismatched
+confirmation with the fresh payload instead of force-deleting content the owner never saw.
 
 ## Risks / Trade-offs
 
 - A cold (non-live) Session whose old working directory is a lane worktree loses that directory after
   removal. → Accepted for lane worktrees: commits are in the base branch, the branch remains, and the
-  report records the removal. Live Agents are always protected.
+  report records the removal. A live agent keeps every lane checkout of its workspace.
+- Automatic lane removal waits until no agent is running a turn in the workspace, so a machine that
+  keeps a long worker busy may delay a lane sweep. → Accepted: the worker keeps its lanes, its branch
+  and commits survive either way, and the manual delete path stays available.
+- A lane worker between turns is protected only by the `minIdleMinutes` window. → The branch and its
+  commits remain; the report names the removal.
+- A populated submodule is never removed automatically and refuses a forced manual delete until it is
+  recursively inventoried. → Accepted: the top-level status cannot prove the submodule's contents.
+- A report write failure leaves no record of a removal that still happened. → The Host keeps the
+  latest failure in memory for the Host lifetime, and the panel shows it; a restart has no report for
+  that sweep.
 - A squash or rebase merge makes a branch look unmerged. → It becomes `stalled`, not deleted; the
   owner can delete it manually.
 - Windows can refuse removal while a process holds a file. → Recorded as `failed` with Git's message;

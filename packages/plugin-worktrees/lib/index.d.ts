@@ -1,0 +1,66 @@
+import type { Context } from '@deepseek-ai/cordis';
+import { resolveConfig, type WorktreesConfig } from './config.js';
+import { type GitRunner, type RepositoryFacts, type RepositoryIdentity } from './git.js';
+import { type WorktreeRoutesHost } from './routes.js';
+import { type ScheduleClock } from './schedule.js';
+/**
+ * Worktrees: a safe scheduled sweep over the workspace's linked Git worktrees
+ * and the right-sidebar panel routes.
+ *
+ * A workspace becomes a sweep target when a live agent identifies it and stays
+ * one for the Host lifetime. Targets are deduplicated by Git common directory,
+ * so two session directories of one repository share one sweep, one schedule,
+ * and one durable report root under the primary checkout.
+ */
+/** Cordis plugin name, equal to the package name. */
+export declare const name = "@dsh-setup/plugin-worktrees";
+/** Everything one Host wiring needs; tests inject fakes. */
+export interface WorktreeHostOptions {
+    readonly config: WorktreesConfig;
+    readonly now?: () => number;
+    /** The workspace of a live session, or undefined when the session is not live. */
+    readonly workspaceOf: (sessionId: string) => string | undefined;
+    readonly readIdentity: (workspace: string) => Promise<RepositoryIdentity>;
+    readonly readRepository: (workspace: string) => Promise<RepositoryFacts>;
+    /** Agents executing a turn in the workspace right now. */
+    readonly liveAgentCount: (workspace: string) => Promise<number>;
+    readonly remove: (primary: string, path: string, force: boolean, signal?: AbortSignal) => Promise<void>;
+    /** Git seam for removals, so a test can record the exact arguments. */
+    readonly runGit?: GitRunner;
+    /** Per-candidate deadline covering revalidation and removal. */
+    readonly candidateTimeoutMs?: number;
+    /** Start one schedule per repository; tests turn this off. */
+    readonly startSchedules?: boolean;
+    readonly catchUpDelayMs?: number;
+    /** Timer seam for the schedules; tests inject a fake clock. */
+    readonly clock?: ScheduleClock;
+    readonly onError?: (error: unknown) => void;
+}
+/** The concrete Host wiring: routes, targets, schedules, and their disposal. */
+export interface WorktreeHost {
+    readonly routes: WorktreeRoutesHost;
+    /** Make one workspace a sweep target (idempotent per Git common directory). */
+    identify(workspace: string): Promise<void>;
+    dispose(): void;
+    targetCount(): number;
+    scheduleCount(): number;
+}
+/** Build the routes and the per-repository targets over injected Host seams. */
+export declare function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost;
+/**
+ * Register the Worktrees routes and schedule. The plain Web profile provides
+ * `connection`, `agents`, and `workingDirectory` after this row mounts, so an
+ * absent probe waits through cordis `inject` instead of silently registering
+ * nothing. A host without those services registers nothing and stays inert.
+ */
+export declare function apply(ctx: Context, rawConfig?: unknown): void;
+/** The projected configuration: the owner defaults plus the validating parse. */
+export declare const Config: {
+    readonly defaults: {
+        readonly staleDays: 7;
+        readonly sweepAt: "04:00";
+        readonly autoRemove: "managed";
+        readonly minIdleMinutes: 15;
+    };
+    readonly parse: typeof resolveConfig;
+};

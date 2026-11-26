@@ -144,6 +144,8 @@
           maxBlocks: 8
     - id: dsh-setup-working-principles
       name: "@dsh-setup/plugin-working-principles"
+    - id: dsh-setup-worktrees
+      name: "@dsh-setup/plugin-worktrees"
 - id: agent-default-model
   config:
     provider: deepseek-account
@@ -370,6 +372,12 @@
       maxDelayMs: 60000
     timeouts:
       review: 1800000
+- id: dsh-setup-worktrees
+  config:
+    staleDays: 7
+    sweepAt: 04:00
+    autoRemove: managed
+    minIdleMinutes: 15
 - id: dsh-setup-goal-continuity
   config:
     enabled: true

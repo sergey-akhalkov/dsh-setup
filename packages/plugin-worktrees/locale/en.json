@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Worktrees",
+    "description": "Git worktree cleanup: a safe scheduled sweep that removes only merged and clean lane worktrees without --force and keeps every branch, a persistent report of what each sweep removed, kept, or failed, and a right-sidebar Worktrees panel with per-worktree status, commits and files outside the base branch, and a fingerprint-bound confirmation before deleting unfinished work"
+  }
+}

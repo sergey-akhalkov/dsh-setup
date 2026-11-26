@@ -1,0 +1,8 @@
+# Composition fragment for @dsh-setup/plugin-worktrees.
+#
+# One row mounts this package's Host module (inventory, sweep, report, routes,
+# schedule) and its right-sidebar Client panel. Owner defaults live in
+# `packages/setup/defaults.yml`; a profile patch replaces the whole `config`
+# object, so it restates every key.
+rows:
+  - id: dsh-setup-worktrees

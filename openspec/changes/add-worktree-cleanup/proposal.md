@@ -16,8 +16,11 @@ bookkeeping, and it is easy to forget which checkout still has unmerged work.
   DSH core change and no modification to the existing workflow or OpenSpec plugins.
 - **Safe automatic cleanup.** A scheduled sweep (configurable local time, default 04:00) plus a
   startup catch-up plus a `Sweep now` action removes a worktree only when every commit of its branch is
-  in the base branch and the checkout has no uncommitted or untracked files. Automatic removal never
-  uses `--force`, and the branch and its commits remain.
+  in the base branch and the checkout has no uncommitted or untracked files. The status read requests
+  every untracked path explicitly (`--untracked-files=all`), so a repository setting such as
+  `status.showUntrackedFiles=no` cannot hide a file from the decision or from the confirmation
+  fingerprint; a timed-out or truncated status read keeps the worktree. Automatic removal never uses
+  `--force`, and the branch and its commits remain.
 - **Bounded automatic scope.** By default only lane worktrees (branch prefix `lane-`) are removed
   automatically; manual worktrees are listed and deletable but never removed automatically. Config
   values `managed` | `all` | `off` change that scope.
@@ -25,18 +28,24 @@ bookkeeping, and it is easy to forget which checkout still has unmerged work.
   never removed automatically. After a configurable idle period (`staleDays`, default 7) it is shown as
   stalled; deleting it requires an explicit click and a confirmation that lists the commits not in the
   base branch and the uncommitted files.
-- **Persistent daily report.** Each sweep writes `.dsh/worktrees/reports/<time>.json` with the removed,
-  kept, and failed worktrees and the reason for each. The last 14 reports are kept and survive Host
-  restarts.
+- **Persistent daily report.** Each sweep attempts one report write to
+  `.dsh/worktrees/reports/<YYYYMMDDTHHMMSSmmmZ>.json` with the removed, kept, and failed worktrees and
+  the reason for each, but only after the canonical report directory resolves inside the workspace; a
+  failed write is logged and never changes a removal decision. The last 14 recognized reports are kept
+  and survive Host restarts.
 - **Worktrees panel.** A new right-sidebar tab type, opened from a Start-page guide card, with two
   segments: `Worktrees` (every linked worktree with branch, creation time, last activity, status and
   reason; opening a row shows its unmerged commits and uncommitted files) and `Report` (the recent
   sweeps). A row offers `Delete`; unsafe rows require the confirmation above.
-- **Protection.** The main checkout, worktrees used by a live session, Git-locked worktrees,
-  DSH-owned `.agents/worktrees/**` checkouts, and workflow review snapshot directories are never
-  removed.
-- New plugin config row with `staleDays`, `sweepAt`, and `autoRemove` defaults; the setup bundle gains
-  the package dependency, the fragment row, owner defaults, docs, and regenerated artifacts.
+- **Protection.** The main checkout, DSH-owned `.agents/worktrees/**` checkouts, Git-locked
+  worktrees, workflow review snapshots (also when detached), and a worktree containing another
+  protected checkout are never removed, even by a confirmed delete. Automatic removal also keeps every
+  lane checkout while an agent is running a turn in the workspace and while the checkout is inside the
+  `minIdleMinutes` window; detached checkouts are kept by sweeps and removed only through the unsafe
+  confirmation.
+- New plugin config row with `staleDays`, `sweepAt`, `autoRemove`, and `minIdleMinutes` defaults; the
+  setup bundle gains the package dependency, the fragment row, owner defaults, docs, and regenerated
+  artifacts.
 
 ## Capabilities
 
