@@ -1,6 +1,7 @@
 {
   "change": "add-worktree-cleanup",
   "task": "6.2",
+  "revision": "4cf8cb43fe6dbfc197a2d332ca90aef0feb68596",
   "result": "pass",
   "environment": {
     "dshVersion": "0.2.2-rc.5",
@@ -20,14 +21,14 @@
     "provider": "deepseek-official",
     "model": "deepseek-flash",
     "task": "run Start-Sleep -Seconds 40 in the workspace, then reply DONE",
-    "startedAt": "2026-11-26T21:55:55.500Z",
-    "endedAt": "2026-11-26T21:56:39.631Z",
+    "startedAt": "2026-11-26T22:17:55.930Z",
+    "endedAt": "2026-11-26T22:18:40.695Z",
     "statusAtStart": "running",
     "statusAtEnd": "idle"
   },
   "startupSweep": {
-    "report": "20261126T215605693Z.json",
-    "at": "2026-11-26T21:56:05.693Z",
+    "report": "20261126T221806254Z.json",
+    "at": "2026-11-26T22:18:06.254Z",
     "trigger": "startup",
     "observedDuringTurn": true,
     "agentStatusWhenReportAppeared": "running",
@@ -83,8 +84,8 @@
     "failed": []
   },
   "retainedTargetSweep": {
-    "report": "20261126T215639835Z.json",
-    "at": "2026-11-26T21:56:39.835Z",
+    "report": "20261126T221842428Z.json",
+    "at": "2026-11-26T22:18:42.428Z",
     "trigger": "manual",
     "route": "POST /api/plugins/dsh-setup-worktrees/sweep with the still-registered idle session",
     "httpStatus": 200,
@@ -181,7 +182,7 @@
   },
   "reportsRoute": {
     "status": 200,
-    "reportFiles": ["20261126T215639835Z.json", "20261126T215605693Z.json"],
+    "reportFiles": ["20261126T221842428Z.json", "20261126T221806254Z.json"],
     "order": "newest first",
     "failure": null,
     "note": "The Report segment consumes this payload; test/pane.test.ts mounts the registered segment from the same wire shape and shows the removed lane and kept reasons."
@@ -203,7 +204,8 @@
     "browser walk of the Report panel"
   ],
   "notes": [
-    "The live run used the committed vendored build at revision c4059c1; the fake-service acceptance.json and the fake-clock host suite cover the remaining scenarios.",
-    "The live host ran on 127.0.0.1:3987 with a throwaway DSH_HOME; the live Web GUI on 127.0.0.1:3080 was never touched."
+    "This record is the final-build re-run at revision 4cf8cb43 (the vendored plugin-worktrees lib was rebuilt and the worktree was clean before and after); an earlier run at c4059c1 produced identical behavior.",
+    "The live host ran on 127.0.0.1:3987 with a throwaway DSH_HOME; the live Web GUI on 127.0.0.1:3080 was never touched.",
+    "The fake-service acceptance.json and the fake-clock host suite cover the remaining scenarios."
   ]
 }
