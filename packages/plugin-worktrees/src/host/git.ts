@@ -313,8 +313,10 @@ export function isInside(parent: string, child: string): boolean {
   const normalize = (value: string): string =>
     process.platform === 'win32' ? value.toLowerCase() : value
   const normalizedBase = normalize(base)
+  const normalizedTarget = normalize(target)
+  if (normalizedTarget === normalizedBase) return false
   const prefix = normalizedBase.endsWith(sep) ? normalizedBase : `${normalizedBase}${sep}`
-  return normalize(target).startsWith(prefix)
+  return normalizedTarget.startsWith(prefix)
 }
 
 /** Decode UTF-8 losslessly; undefined when the bytes are not valid UTF-8. */
@@ -323,12 +325,22 @@ function decodeUtf8(bytes: Buffer): string | undefined {
   return Buffer.from(text, 'utf8').equals(bytes) ? text : undefined
 }
 
-/** The git blob id of raw bytes (used for a symlink's target text). */
-function gitBlobSha(content: Buffer): string {
-  return createHash('sha1')
+/** The git blob id of raw bytes in the repository's object format. */
+function blobSha(content: Buffer, format: 'sha1' | 'sha256'): string {
+  return createHash(format)
     .update(`blob ${String(content.length)}\u0000`)
     .update(content)
     .digest('hex')
+}
+
+/** The repository's object format, defaulting to sha1 when git cannot say. */
+async function objectFormat(options: ResolvedGitOptions, cwd: string): Promise<'sha1' | 'sha256'> {
+  try {
+    const raw = (await gitText(options, ['rev-parse', '--show-object-format'], cwd)).trim()
+    return raw === 'sha256' ? 'sha256' : 'sha1'
+  } catch {
+    return 'sha1'
+  }
 }
 
 /** Whether a `-`-marked submodule directory actually exists with a `.git` entry. */
@@ -339,16 +351,6 @@ async function populatedSubmodule(cwd: string, path: string): Promise<boolean> {
   } catch {
     return false
   }
-}
-
-/** The path of a `-<sha> <path> (<describe>)` submodule status line. */
-function inactiveSubmodulePath(line: string): string | undefined {
-  const body = line.slice(1).trimStart()
-  if (body.length <= 40) return undefined
-  let path = body.slice(40).trimStart()
-  const describe = path.lastIndexOf(' (')
-  if (describe !== -1) path = path.slice(0, describe).trimEnd()
-  return path === '' ? undefined : path
 }
 
 async function canonical(path: string): Promise<string> {
@@ -631,7 +633,12 @@ async function readFlagged(
   options: ResolvedGitOptions,
   cwd: string,
 ): Promise<{ flagged: FlaggedFile[]; complete: boolean; issue?: string }> {
-  const listed = await git(options, ['ls-files', '-v', '-z'], cwd)
+  const listed = await git(options, ['ls-files', '-v', '-z'], cwd, {
+    maxBytes: 4 * 1024 * 1024,
+  })
+  if (listed.truncated) {
+    return { flagged: [], complete: false, issue: 'the flagged-file listing was truncated' }
+  }
   const text = decodeUtf8(listed.stdout)
   if (text === undefined) {
     return {
@@ -658,7 +665,15 @@ async function readFlagged(
     options,
     ['ls-files', '-s', '-z', '--', ...flaggedPaths.map((e) => e.path)],
     cwd,
+    { maxBytes: 4 * 1024 * 1024 },
   )
+  if (indexListing.truncated) {
+    return {
+      flagged: flaggedPaths.map((entry) => ({ path: entry.path, tag: entry.tag, differs: false })),
+      complete: false,
+      issue: 'the flagged-file index listing was truncated',
+    }
+  }
   const indexText = decodeUtf8(indexListing.stdout)
   if (indexText === undefined) {
     return {
@@ -704,6 +719,7 @@ async function readFlagged(
     }
   }
   const hashByPath = new Map(regular.map((entry, index) => [entry.path, hashes[index]] as const))
+  const format = await objectFormat(options, cwd)
   const flagged: FlaggedFile[] = []
   let complete = true
   let issue: string | undefined
@@ -718,7 +734,8 @@ async function readFlagged(
     let sameContent: boolean
     if (indexed.mode === '120000') {
       try {
-        sameContent = gitBlobSha(Buffer.from(await readlink(join(cwd, entry.path)))) === indexed.sha
+        const target = await readlink(join(cwd, entry.path), { encoding: 'buffer' })
+        sameContent = blobSha(target, format) === indexed.sha
       } catch {
         sameContent = false
         complete = false
@@ -764,29 +781,27 @@ async function readSubmodule(
   options: ResolvedGitOptions,
   cwd: string,
 ): Promise<{ populated: boolean; issue?: string }> {
-  let text: string
+  // The index lists every gitlink regardless of its `submodule status` marker,
+  // its object-id length (sha1 or sha256), or parentheses in its path.
+  let listing: GitResult
   try {
-    text = await gitText(options, ['submodule', 'status', '--recursive'], cwd, {
-      maxBytes: 64 * 1024,
-    })
+    listing = await git(options, ['ls-files', '-s', '-z'], cwd, { maxBytes: 4 * 1024 * 1024 })
   } catch (error) {
-    // Any failed inspection is incomplete, never "no submodule": Git's
-    // "no submodule mapping found" diagnostic means an indexed gitlink has no
-    // mapping, which is exactly the opaque case this check exists for.
-    return { populated: true, issue: `the submodule state could not be read: ${errorText(error)}` }
+    return { populated: true, issue: `the index listing could not be read: ${errorText(error)}` }
   }
-  for (const line of text.split('\n')) {
-    if (line === '') continue
-    const marker = line.slice(0, 1)
-    if (marker === ' ' || marker === '+' || marker === 'U') return { populated: true }
-    // `-` means uninitialized *or* merely inactive; a populated checkout stays
-    // opaque, so inspect its on-disk `.git` before clearing the protection.
-    if (marker === '-') {
-      const path = inactiveSubmodulePath(line)
-      if (path !== undefined && (await populatedSubmodule(cwd, path))) {
-        return { populated: true }
-      }
-    }
+  if (listing.truncated) {
+    return { populated: true, issue: 'the index listing was truncated' }
+  }
+  const text = decodeUtf8(listing.stdout)
+  if (text === undefined) {
+    return { populated: true, issue: 'the index listing is not valid UTF-8' }
+  }
+  for (const entry of splitNul(text)) {
+    const tab = entry.indexOf('\t')
+    if (tab === -1) continue
+    const mode = entry.slice(0, tab).split(' ')[0]
+    if (mode !== '160000') continue
+    if (await populatedSubmodule(cwd, entry.slice(tab + 1))) return { populated: true }
   }
   return { populated: false }
 }

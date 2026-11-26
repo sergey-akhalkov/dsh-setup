@@ -289,6 +289,19 @@ describe('worktree routes', { retry: 0 }, () => {
     quiet.dispose()
   })
 
+  it('reads reports without enrolling a workspace', async () => {
+    const quiet = hostFor(paths)
+    const quietRoutes = createWorktreeRoutes(quiet.routes)
+    try {
+      const response = await get(quietRoutes, WORKTREE_REPORTS_ROUTE, { session: 's1' })
+      expect(response.status).toBe(200)
+      expect(quiet.targetCount()).toBe(0)
+      expect(quiet.scheduleCount()).toBe(0)
+    } finally {
+      quiet.dispose()
+    }
+  })
+
   it('refuses a request without a live session', async () => {
     expect((await get(routes, WORKTREES_ROUTE, {})).status).toBe(400)
     expect((await get(routes, WORKTREE_DETAIL_ROUTE, { path: 'x' })).status).toBe(400)

@@ -266,15 +266,16 @@ async function laneFor(root: string, name: string): Promise<string> {
 }
 
 describe('incomplete and opaque reads', () => {
-  it('treats a failed submodule inspection as populated', async () => {
+  it('treats a failed index inspection as an opaque checkout', async () => {
     const root = await newRepo()
-    const lane = await laneFor(root, 'gitlink')
-    const head = git(lane, ['rev-parse', 'HEAD']).trim()
-    git(lane, ['update-index', '--add', '--cacheinfo', `160000,${head},libs/missing`])
-    git(lane, ['commit', '-qm', 'gitlink without a mapping'])
-    const facts = await laneFacts(lane)
+    const lane = await laneFor(root, 'index-fail')
+    const failing: GitRunner = (args, cwd, options) =>
+      args[0] === 'ls-files'
+        ? Promise.reject(new GitCommandError('fatal: index unreadable', 128))
+        : defaultGitRunner(args, cwd, options)
+    const facts = await laneFacts(lane, { run: failing })
     expect(facts.submodulePopulated).toBe(true)
-    expect(facts.submoduleIssue).toContain('submodule')
+    expect(facts.submoduleIssue).toContain('index')
   })
 
   it('marks an embedded repository as an incomplete status read', async () => {

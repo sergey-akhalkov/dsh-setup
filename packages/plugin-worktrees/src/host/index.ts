@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { DEFAULT_CONFIG, resolveConfig, type WorktreesConfig } from './config.js'
+import { resolveConfig, type WorktreesConfig } from './config.js'
 import {
   type GitRunner,
   type RepositoryFacts,
@@ -234,7 +234,11 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       return outcome
     },
     reports: async (workspace: string): Promise<ReportsPayload> => {
-      const target = await targetFor(workspace)
+      // Reading history never enrolls a workspace: a new target would start a
+      // catch-up sweep for a repository no live agent has identified.
+      const identity = await identityFor(workspace)
+      const target = targets.get(identity.commonDir)
+      if (target === undefined) return { reports: await new ReportStore(identity.primary).list() }
       const reports = await target.reports.list()
       return {
         reports,
@@ -340,10 +344,19 @@ function register(
     }
   }
 
-  const identify = (agent: AgentLike): void => {
+  const identify = (agent: AgentLike, force = false): void => {
+    const session =
+      typeof agent.session === 'object' && agent.session !== null
+        ? (agent.session as { id?: unknown })
+        : undefined
+    const id = typeof session?.id === 'string' ? session.id : undefined
+    const current = id === undefined ? agent : (services.agents.get(id) ?? agent)
+    // A cataloged but idle session does not identify a sweep target; only an
+    // agent executing a turn (or a turn step, which forces) does.
+    if (!force && current.status !== 'running') return
     let directory: string
     try {
-      directory = services.workingDirectory.get(agent.session)
+      directory = services.workingDirectory.get(current.session)
     } catch {
       return
     }
@@ -360,10 +373,13 @@ function register(
       console.error(`[${name}] a discovered workspace could not be restored: ${errorText(error)}`)
     })
   }
-  for (const agent of services.agents.list()) identify(agent)
+  for (const agent of services.agents.list()) {
+    if (agent.status === 'running') identify(agent)
+  }
   if (typeof ctx.on === 'function') {
-    // `agent/created` is augmented by @deepseek-ai/dsh-agent, which this
-    // package does not depend on; the event name is cast for the isolated build.
+    // `agent/created` and `agent/pre-step` are augmented by
+    // @deepseek-ai/dsh-agent, which this package does not depend on; the event
+    // names are cast for the isolated build.
     const listen = ctx.on.bind(ctx) as unknown as (
       event: string,
       listener: (payload: { readonly agent?: AgentLike }) => undefined,
@@ -371,6 +387,19 @@ function register(
     listen('agent/created', (payload) => {
       if (payload.agent !== undefined) identify(payload.agent)
       return undefined
+    })
+    // `agent/pre-step` is a serial hook: the agent loop reads the decision this
+    // chain returns, so a listener that drops `next()` crashes the turn.
+    const listenStep = ctx.on.bind(ctx) as unknown as (
+      event: string,
+      listener: (
+        payload: { readonly agent?: AgentLike },
+        next: () => unknown,
+      ) => unknown,
+    ) => void
+    listenStep('agent/pre-step', (payload, next) => {
+      if (payload.agent !== undefined) identify(payload.agent, true)
+      return next()
     })
   }
   if (typeof ctx.effect === 'function') {
@@ -400,8 +429,6 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   })
 }
 
-/** The projected configuration: the owner defaults plus the validating parse. */
-export const Config = {
-  defaults: DEFAULT_CONFIG,
-  parse: resolveConfig,
-} as const
+// A `Config` export is Cordis's schema hook; the plugin must not declare one
+// unless it is a Standard Schema, or mounting fails before `apply` runs.
+export { DEFAULT_CONFIG, resolveConfig } from './config.js'

@@ -1,4 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * Mounts the registered right-sidebar pane and drives it to its Report segment
@@ -86,8 +90,13 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
 }))
 
 import { apply } from '../src/client/index.tsx'
-
-const NOW = '2026-11-26T00:00:00.000Z'
+import { readRepository, removeCheckout, resolveRepositoryIdentity } from '../src/host/git.ts'
+import { createWorktreeHost, type WorktreeHost } from '../src/host/index.ts'
+import {
+  createWorktreeRoutes,
+  WORKTREE_SWEEP_ROUTE,
+  type FetchRoute,
+} from '../src/host/routes.ts'
 
 interface Element {
   type: unknown
@@ -119,83 +128,98 @@ function walk(node: unknown, rendered: { elements: Element[]; text: string[] }):
 }
 
 const fetchCalls: string[] = []
-const listPayload = {
-  repo: {
-    primary: '/repo/main',
-    base: 'main',
-    scope: 'managed',
-    sweepAt: '04:00',
-    staleDays: 7,
-    minIdleMinutes: 15,
-  },
-  worktrees: [
-    {
-      path: '/repo/main',
-      branch: 'main',
-      head: 'a'.repeat(40),
-      primary: true,
-      status: 'primary',
-      reason: 'the primary checkout is never removed',
-      permanent: true,
-      safe: false,
-      eligible: false,
-      detached: false,
-      created: NOW,
-      lastActivity: NOW,
-      merged: true,
-      changedFiles: 0,
-      unmergedCommits: 0,
-    },
-    {
-      path: '/repo/main/../wt-1',
-      branch: 'lane-one',
-      head: 'b'.repeat(40),
-      primary: false,
-      status: 'merged',
-      reason: 'merged into the base branch and clean; the branch is kept',
-      permanent: false,
-      safe: true,
-      eligible: true,
-      detached: false,
-      created: NOW,
-      lastActivity: NOW,
-      merged: true,
-      changedFiles: 0,
-      unmergedCommits: 0,
-    },
-  ],
-}
-const reportsPayload = {
-  reports: [
-    {
-      at: NOW,
-      trigger: 'schedule',
-      base: 'main',
-      removed: [{ path: '/repo/main/../wt-removed', status: 'merged', reason: 'merged' }],
-      kept: [{ path: '/repo/main/../wt-2', status: 'unmerged', reason: '2 commits outside main' }],
-      failed: [],
-    },
-  ],
-}
+const temporary: string[] = []
+let activeHost: WorktreeHost | undefined
 
-function json(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
+afterAll(async () => {
+  await Promise.all(
+    temporary.splice(0).map((directory) =>
+      rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }).catch(
+        () => undefined,
+      ),
+    ),
+  )
+})
+
+function git(cwd: string, args: readonly string[]): string {
+  return execFileSync('git', [...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
   })
 }
 
-function stubFetch(): void {
+interface Fixture {
+  readonly root: string
+  readonly merged: string
+  readonly kept: string
+}
+
+/** A seeded repository whose sweep removes one lane and keeps an unmerged one. */
+async function createRepository(): Promise<Fixture> {
+  const container = await mkdtemp(join(tmpdir(), 'worktrees-pane-'))
+  temporary.push(container)
+  const root = join(container, 'repo')
+  await mkdir(root, { recursive: true })
+  git(root, ['init', '-q', '-b', 'main'])
+  git(root, ['config', 'user.email', 'test@example.invalid'])
+  git(root, ['config', 'user.name', 'pane test'])
+  await writeFile(join(root, 'README.md'), '# fixture\n', 'utf8')
+  git(root, ['add', '.'])
+  git(root, ['commit', '-qm', 'fixture'])
+  const merged = join(container, 'lane-real')
+  git(root, ['worktree', 'add', '-q', '-b', 'lane-real', merged])
+  await writeFile(join(merged, 'done.txt'), 'done\n', 'utf8')
+  git(merged, ['add', '.'])
+  git(merged, ['commit', '-qm', 'lane work'])
+  git(root, ['merge', '-q', '--ff-only', 'lane-real'])
+  const kept = join(container, 'lane-kept')
+  git(root, ['worktree', 'add', '-q', '-b', 'lane-kept', kept])
+  await writeFile(join(kept, 'kept.txt'), 'kept\n', 'utf8')
+  git(kept, ['add', '.'])
+  git(kept, ['commit', '-qm', 'unmerged work'])
+  return { root, merged, kept }
+}
+
+function hostFor(root: string): WorktreeHost {
+  return createWorktreeHost({
+    config: { staleDays: 7, sweepAt: '04:00', autoRemove: 'managed', minIdleMinutes: 0 },
+    workspaceOf: (sessionId) => (sessionId === 'session-1' ? root : undefined),
+    readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
+    readRepository: (workspace) => readRepository(workspace),
+    liveAgentCount: async () => 0,
+    remove: (primary, path, force, signal) =>
+      removeCheckout(primary, path, force, {}, signal),
+    startSchedules: false,
+  })
+}
+
+/** Dispatch the pane's relative URLs to the real Host routes. */
+function stubRoutes(routes: readonly FetchRoute[]): void {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
-      fetchCalls.push(url)
-      if (url.includes('/list')) return json(listPayload)
-      if (url.includes('/reports')) return json(reportsPayload)
-      if (url.includes('/sweep')) return json({ report: reportsPayload.reports[0] })
-      return json({ ok: true, path: 'x', forced: false })
+      fetchCalls.push(String(url))
+      const parsed = new URL(String(url), 'http://host')
+      const route = routes.find((entry) => entry.path === parsed.pathname)
+      if (route === undefined) return new Response('{}', { status: 404 })
+      return route.fetch(new Request(parsed.href))
     }),
   )
+}
+
+/** Run one manual sweep through the real route and return its report. */
+async function runSweep(routes: readonly FetchRoute[]): Promise<void> {
+  const route = routes.find((entry) => entry.path === WORKTREE_SWEEP_ROUTE)
+  if (route === undefined) throw new Error('no sweep route')
+  const response = await route.fetch(
+    new Request(`http://host${WORKTREE_SWEEP_ROUTE}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session: 'session-1' }),
+    }),
+  )
+  if (response.status !== 200) throw new Error(`sweep failed with ${String(response.status)}`)
 }
 
 function beginRender(): void {
@@ -217,7 +241,7 @@ async function render(
     const pending = runtime.pending.splice(0)
     for (const effect of pending) {
       const cleanup = effect.run()
-      if (typeof cleanup === 'function') runtime.cleanups.push(cleanup)
+      if (typeof cleanup === 'function') runtime.cleanups.push(cleanup as () => void)
     }
     if (options.clicks !== undefined && options.clicks.length > 0) {
       const click = options.clicks.shift()
@@ -252,6 +276,8 @@ describe('registered pane', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     fetchCalls.length = 0
+    activeHost?.dispose()
+    activeHost = undefined
     runtime.states.length = 0
     runtime.deps.length = 0
     runtime.cleanups.splice(0).forEach((cleanup) => {
@@ -260,7 +286,13 @@ describe('registered pane', () => {
   })
 
   it('fetches the real sweep and shows it in the Report segment', async () => {
-    stubFetch()
+    const fixture = await createRepository()
+    const host = hostFor(fixture.root)
+    activeHost = host
+    const routes = createWorktreeRoutes(host.routes)
+    // A real sweep removes the merged lane and persists the report the pane reads.
+    await runSweep(routes)
+    stubRoutes(routes)
     const tabs: Array<Record<string, unknown>> = []
     const slots: Array<Record<string, unknown>> = []
     let body: ((props: Record<string, unknown>) => unknown) | undefined
@@ -317,7 +349,7 @@ describe('registered pane', () => {
     const first = await render(root)
     expect(fetchCalls.some((url) => url.includes('/list'))).toBe(true)
     expect(fetchCalls.some((url) => url.includes('/reports'))).toBe(true)
-    expect(first.rendered.text).toContain('lane-one')
+    expect(first.rendered.text).toContain('lane-kept')
 
     // Click the Report tab and verify the segment displays the real sweep.
     const reportTab = tabButton('segment.report', first.rendered.elements)
@@ -332,8 +364,8 @@ describe('registered pane', () => {
     })
     // One more pass lets the click's state commit and the Report body render.
     const settled = await render(root)
-    expect(settled.rendered.text).toContain('/repo/main/../wt-removed')
-    expect(settled.rendered.text).toContain('2 commits outside main')
+    expect(settled.rendered.text).toContain('lane-real')
+    expect(settled.rendered.text).toContain('outside main')
     expect(settled.rendered.text).toContain('report.kept')
   })
 })

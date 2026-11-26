@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
-import { resolveConfig, type WorktreesConfig } from './config.js';
+import { type WorktreesConfig } from './config.js';
 import { type GitRunner, type RepositoryFacts, type RepositoryIdentity } from './git.js';
 import { type WorktreeRoutesHost } from './routes.js';
 import { type ScheduleClock } from './schedule.js';
@@ -54,13 +54,4 @@ export declare function createWorktreeHost(options: WorktreeHostOptions): Worktr
  * nothing. A host without those services registers nothing and stays inert.
  */
 export declare function apply(ctx: Context, rawConfig?: unknown): void;
-/** The projected configuration: the owner defaults plus the validating parse. */
-export declare const Config: {
-    readonly defaults: {
-        readonly staleDays: 7;
-        readonly sweepAt: "04:00";
-        readonly autoRemove: "managed";
-        readonly minIdleMinutes: 15;
-    };
-    readonly parse: typeof resolveConfig;
-};
+export { DEFAULT_CONFIG, resolveConfig } from './config.js';

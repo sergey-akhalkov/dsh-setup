@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_CONFIG, resolveConfig } from '../src/host/config.ts'
-import { Config } from '../src/host/index.ts'
 import {
   type LocalFields,
   type LocalTime,
@@ -233,8 +232,10 @@ describe('config schema', () => {
   })
 
   it('exposes the projected schema from the published Host entry', () => {
-    expect(Config.parse(Config.defaults)).toEqual(DEFAULT_CONFIG)
-    expect(() => Config.parse({ autoRemove: 'sometimes' })).toThrow(/autoRemove/)
+    // The Host entry re-exports the validator under a non-`Config` name so
+    // Cordis never treats it as its schema hook.
+    expect(resolveConfig(DEFAULT_CONFIG)).toEqual(DEFAULT_CONFIG)
+    expect(() => resolveConfig({ autoRemove: 'sometimes' })).toThrow(/autoRemove/)
   })
 
   it('rejects an unknown autoRemove value', () => {
