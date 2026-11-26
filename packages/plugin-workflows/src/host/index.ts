@@ -2172,6 +2172,43 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   }
   /** The last turn whose user message was classified, one classification per turn. */
   const intentTurns = new Map<string, number>()
+  /** The turn whose early lane evaluation already ran per session. */
+  const laneEarlyTurns = new Map<string, number>()
+  /**
+   * The lane-assignment refusal for one change, shared by the turn close and the
+   * early pre-step evaluation. It fails open on an uncertified parity report (the
+   * close refuses that report up front) and never prunes lane decisions: a note
+   * that decides a completed lane is still evidence the close's progress gate reads.
+   */
+  const ownedLaneRefusal = async (
+    workspace: string,
+    session: string,
+    change: string,
+    turn: number,
+    calls: readonly ToolCallObservation[],
+    codeChanged: boolean,
+    retainedTicks: ReadonlySet<string> | undefined,
+  ): Promise<string | undefined> => {
+    const parity = readParityReport()
+    const issue = retiredGateIssue(
+      parity.report,
+      parity.error,
+      shippedParityReportPath(),
+      'lane-assignment',
+    )
+    if (issue !== undefined) return undefined
+    const decision = await evaluateOwnedLaneGate({
+      workspace,
+      change,
+      calls,
+      turn,
+      codeChanged,
+      session,
+      decisions: laneDecisionsFor(session, change),
+      ...(retainedTicks === undefined ? {} : { retainedTicks: [...retainedTicks] }),
+    })
+    return decision.decision === 'refuse' ? decision.steer : undefined
+  }
   const metricsFor = (session: string, turn: number): TurnMetrics => {
     const existing = turnMetrics.get(session)
     if (existing !== undefined && existing.turn === turn) return existing
@@ -2964,6 +3001,54 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 )
               } finally {
                 releaseIntentAdmission()
+              }
+            }
+          }
+          // The first retained task tick evaluates the owned lane gate before the
+          // close: the close stays the backstop, and this non-blocking steer
+          // arrives while the turn still runs. One evaluation per turn, and it
+          // never prunes: a note for a completed lane is still close-time
+          // progress evidence.
+          if (origin === 'root' && laneEarlyTurns.get(sessionId) !== payload.turn) {
+            const metrics = turnMetrics.get(sessionId)
+            if (metrics !== undefined && metrics.turn === payload.turn && metrics.ticked.size > 0) {
+              laneEarlyTurns.set(sessionId, payload.turn)
+              const calls = sessionToolCalls.get(sessionId) ?? []
+              const codeChanged =
+                codeChangedThisTurn(calls, activeWorkspace, payload.turn) ||
+                metrics.lastWriteAt !== undefined
+              const texts: string[] = []
+              for (const change of [...metrics.ticked.keys()].sort()) {
+                const text = await ownedLaneRefusal(
+                  activeWorkspace,
+                  sessionId,
+                  change,
+                  payload.turn,
+                  calls,
+                  codeChanged,
+                  metrics.ticked.get(change),
+                )
+                if (text !== undefined) texts.push(text)
+              }
+              const signal = payload.signal
+              if (texts.length > 0 && signal.aborted !== true) {
+                const message = {
+                  id: randomUUID(),
+                  role: 'user' as const,
+                  content: [{ type: 'text', text: texts.join('\n') }],
+                  source: { kind: 'workflows-gate' },
+                }
+                payload.agent.steer(message as never)
+                // The turn may abort before the step claims this message.
+                const remove = (): void => {
+                  try {
+                    payload.agent.inbox.remove(message.id as never)
+                  } catch {
+                    // A disposed agent owns no inbox any more.
+                  }
+                }
+                if (signal.aborted) remove()
+                else signal.addEventListener('abort', remove, { once: true })
               }
             }
           }
@@ -5590,19 +5675,16 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         }
         const decisions = laneDecisionsFor(session, change)
         await pruneLaneDecisions(workspace, change, decisions, { session })
-        const laneDecision = await evaluateOwnedLaneGate({
+        const laneText = await ownedLaneRefusal(
           workspace,
-          change,
-          calls,
-          turn,
-          codeChanged,
           session,
-          decisions,
-          ...(retainedTicks === undefined ? {} : { retainedTicks: [...retainedTicks] }),
-        })
-        if (laneDecision.decision === 'refuse' && laneDecision.steer !== undefined) {
-          texts.push(laneDecision.steer)
-        }
+          change,
+          turn,
+          calls,
+          codeChanged,
+          retainedTicks,
+        )
+        if (laneText !== undefined) texts.push(laneText)
       } catch (error) {
         // A gate that cannot evaluate its evidence fails open like the legacy
         // gate: the failure is visible, and the turn is not trapped.

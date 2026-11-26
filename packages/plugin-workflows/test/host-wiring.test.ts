@@ -11533,6 +11533,370 @@ describe('engine-owned gates', () => {
     }
   })
 
+  describe('the early lane steer', () => {
+    const messages = (host: ReturnType<typeof fakeHost>): string[] =>
+      host.steers.map((message) =>
+        ((message as { content?: Array<{ text?: string }> }).content ?? [])
+          .map((block) => block.text ?? '')
+          .join(''),
+      )
+    const laneSteers = (host: ReturnType<typeof fakeHost>): string[] =>
+      messages(host).filter((text) => text.includes('lane assignment is missing in change "auth"'))
+
+    async function tick(
+      host: ReturnType<typeof fakeHost>,
+      plan: string,
+      from: string,
+      to: string,
+      callId = 'tick-1',
+      agent: Record<string, unknown> = host.agent,
+    ): Promise<void> {
+      await host.emit(
+        'tools/result',
+        {
+          agent,
+          callId,
+          name: 'edit',
+          arguments: { file_path: 'openspec/changes/auth/tasks.md' },
+        },
+        {
+          isError: false,
+          content: [{ type: 'text', text: 'ok' }],
+          value: { before: plan, after: plan.replace(from, to) },
+        },
+      )
+    }
+
+    async function step(
+      host: ReturnType<typeof fakeHost>,
+      turn: number,
+      number: number,
+      signal = new AbortController().signal,
+      agent: Record<string, unknown> = host.agent,
+    ): Promise<number> {
+      let nextCalls = 0
+      await host.emit(
+        'agent/pre-step',
+        {
+          agent,
+          turn,
+          step: number,
+          messages: [],
+          signal,
+          modelSelection: { provider: 'p', model: 'm' },
+        },
+        async () => {
+          nextCalls += 1
+          return { kind: 'continue' }
+        },
+      )
+      return nextCalls
+    }
+
+    it('steers an unassigned lane at the first retained tick before the close', async () => {
+      const workspace = await gitGateWorkspace()
+      await mkdir(join(workspace, 'src'), { recursive: true })
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      expect(await step(host, 1, 2)).toBe(1)
+      const texts = laneSteers(host)
+      expect(texts).toHaveLength(1)
+      expect(texts[0]).toContain('lane-tag: auth#2')
+      expect(texts[0]).not.toContain('lane-tag: auth#1')
+      expect((host.steers[0] as { source?: { kind?: string } }).source?.kind).toBe('workflows-gate')
+    })
+
+    it('keeps the retained tick after the observation buffer forgets it', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      for (let index = 0; index < 120; index += 1) {
+        await host.emit(
+          'tools/result',
+          { agent: host.agent, callId: `read-${String(index)}`, name: 'read', arguments: {} },
+          { isError: false, content: [{ type: 'text', text: 'ok' }] },
+        )
+      }
+      expect(await step(host, 1, 2)).toBe(1)
+      expect(laneSteers(host)).toHaveLength(1)
+    })
+
+    it('stays silent when a tagged worker covers the lane', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      await host.emit(
+        'tools/result',
+        {
+          agent: host.agent,
+          callId: 'worker-1',
+          name: 'subagent',
+          arguments: { prompt: 'lane-tag: auth#2. Implement lane 2.' },
+        },
+        { isError: false, content: [{ type: 'text', text: 'started' }] },
+      )
+      expect(await step(host, 1, 2)).toBe(1)
+      expect(host.steers).toHaveLength(0)
+    })
+
+    it('stays silent when a serial note covers the lane', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
+        | { execute: (args: unknown, exec: { agent: unknown }) => Promise<{ text: string }> }
+        | undefined
+      const output = await tool?.execute(
+        {
+          action: 'note',
+          change: 'auth',
+          task: '2.1 Doc task',
+          status: 'in-progress',
+          reason: 'docs stay serial',
+        },
+        { agent: host.agent },
+      )
+      expect(output?.text).toContain('progress note written')
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      expect(await step(host, 1, 2)).toBe(1)
+      expect(host.steers).toHaveLength(0)
+    })
+
+    it('sends no second steer after a later tick', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      expect(await step(host, 1, 2)).toBe(1)
+      expect(laneSteers(host)).toHaveLength(1)
+      await tick(host, GATE_PLAN, '- [ ] 2.1', '- [x] 2.1', 'tick-2')
+      expect(await step(host, 1, 3)).toBe(1)
+      expect(laneSteers(host)).toHaveLength(1)
+    })
+
+    it('sends no steer without a tick', async () => {
+      const workspace = await gitGateWorkspace()
+      await mkdir(join(workspace, 'src'), { recursive: true })
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      await gateWrite(host, 'src/app.ts')
+      expect(await step(host, 1, 2)).toBe(1)
+      expect(host.steers).toHaveLength(0)
+    })
+
+    it('sends no steer on a subagent turn', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      const child = {
+        ...host.agent,
+        id: 'child-1',
+        session: {
+          id: 'child-1',
+          header: { origin: 'subagent', delegationDepth: 1, parentSession: 'session-1' },
+        },
+      }
+      await host.emit('agent/created', { agent: child })
+      expect(await step(host, 1, 1, new AbortController().signal, child)).toBe(1)
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1', 'child-tick', child)
+      expect(await step(host, 1, 2, new AbortController().signal, child)).toBe(1)
+      expect(host.steers).toHaveLength(0)
+    })
+
+    it('removes the steered message when the turn aborts before the step claims it', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      const controller = new AbortController()
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      expect(await step(host, 1, 2, controller.signal)).toBe(1)
+      expect(laneSteers(host)).toHaveLength(1)
+      const id = (host.steers[0] as { id?: string }).id
+      expect(id).toBeDefined()
+      controller.abort()
+      expect(host.removed).toContain(id)
+      expect(await step(host, 1, 3, controller.signal)).toBe(1)
+      expect(laneSteers(host)).toHaveLength(1)
+    })
+
+    it('fails open when the plan is unreadable', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      await rm(join(workspace, 'openspec', 'changes', 'auth', 'tasks.md'))
+      expect(await step(host, 1, 2)).toBe(1)
+      expect(host.steers).toHaveLength(0)
+    })
+
+    it('records a rejecting evaluation and still continues the step once', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      parityMock.active = true
+      parityMock.report = {}
+      try {
+        expect(await step(host, 1, 2)).toBe(1)
+        expect(host.steers).toHaveLength(0)
+        await waitFor(async () => {
+          const health = JSON.parse(
+            await readFile(join(workspace, '.dsh', 'workflows', 'health.json'), 'utf8'),
+          ) as { lastError?: string }
+          return health.lastError?.includes('lane-assignment') === true
+        })
+      } finally {
+        parityMock.active = false
+        parityMock.report = undefined
+      }
+    })
+
+    it('lets an ignored early steer keep the full close allowance', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      expect(await step(host, 1, 2)).toBe(1)
+      expect(laneSteers(host)).toHaveLength(1)
+      const bound = definitionsRegistry.installed('task-review')?.definition.settings.maxBlocks ?? 3
+      for (let close = 0; close < bound; close += 1) {
+        await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      }
+      expect(laneSteers(host)).toHaveLength(bound + 1)
+      // The close past the shared bound submits nothing; the early steer does
+      // not consume the close budget.
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      expect(laneSteers(host)).toHaveLength(bound + 1)
+    })
+
+    it('stays silent at the pre-step and refuses the close when the lane report is uncertified', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      const real = JSON.parse(
+        readFileSync(
+          fileURLToPath(new URL('../assets/parity/retire-legacy-gates.json', import.meta.url)),
+          'utf8',
+        ),
+      ) as { retained: Record<string, unknown> }
+      parityMock.active = true
+      parityMock.report = {
+        ...real,
+        retained: {
+          ...real.retained,
+          'lane-assignment': { cases: 4, replayed: 3, status: 'failed' },
+        },
+      }
+      try {
+        await gateWrite(host, 'openspec/changes/auth/proposal.md')
+        await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+        expect(await step(host, 1, 2)).toBe(1)
+        expect(host.steers).toHaveLength(0)
+        await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+        const texts = messages(host)
+        expect(texts).toHaveLength(1)
+        expect(texts[0]).toContain('rule "lane-assignment"')
+        expect(texts[0]).toContain('did not replay')
+      } finally {
+        parityMock.active = false
+        parityMock.report = undefined
+      }
+    })
+
+    it('stays silent when an unassigned lane has no owned paths', async () => {
+      const plan = `# Tasks
+
+## 1. Engine (lane 1, owns \`src/engine/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Docs (lane 2)
+
+- [ ] 2.1 Doc task
+`
+      const workspace = await gitGateWorkspace(plan)
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      await tick(host, plan, '- [ ] 1.1', '- [x] 1.1')
+      expect(await step(host, 1, 2)).toBe(1)
+      expect(host.steers).toHaveLength(0)
+    })
+
+    it('keeps a current note for a completed lane through the early evaluation', async () => {
+      const plan = `# Tasks
+
+## 1. Engine (lane 1, owns \`src/engine/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Docs (lane 2, owns \`docs/**\`)
+
+- [ ] 2.1 Doc task
+`
+      const workspace = await gitGateWorkspace(plan)
+      await mkdir(join(workspace, 'src'), { recursive: true })
+      const host = await engineGateHost(
+        workspace,
+        { taskProgress: false, laneFanout: false },
+        { checkpointApplicability: { minToolCalls: 1000 } },
+      )
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      // The tick is retained but the live plan keeps lane 1's task unchecked, so
+      // only the completed lane 2 can carry the progress evidence.
+      await tick(host, plan, '- [ ] 1.1', '- [x] 1.1')
+      await writeFile(
+        join(workspace, 'openspec', 'changes', 'auth', 'tasks.md'),
+        plan.replace('- [ ] 2.1', '- [x] 2.1'),
+        'utf8',
+      )
+      await writeFile(join(workspace, 'src', 'app.ts'), 'export const app = 1\n', 'utf8')
+      await gateWrite(host, 'src/app.ts')
+      const taskId = createHash('sha256').update('Doc task').digest('hex').slice(0, 16)
+      const record = join(workspace, '.dsh', 'workflows', 'records', 'task-review', 'auth', 'tasks')
+      await mkdir(record, { recursive: true })
+      await writeFile(
+        join(record, `${taskId}.json`),
+        JSON.stringify({
+          rule: 'task-review',
+          change: 'auth',
+          phase: 'task',
+          scope: 'task',
+          taskId,
+          digest: 'a'.repeat(64),
+          verdict: 'PASS',
+          findings: [],
+          target: { provider: 'codex-subagent' },
+          time: '2026-11-16T00:00:00.000Z',
+        }),
+        'utf8',
+      )
+      const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
+        | { execute: (args: unknown, exec: { agent: unknown }) => Promise<{ text: string }> }
+        | undefined
+      const output = await tool?.execute(
+        {
+          action: 'note',
+          change: 'auth',
+          task: '2.1 Doc task',
+          status: 'in-progress',
+          reason: 'docs lane completed',
+        },
+        { agent: host.agent },
+      )
+      expect(output?.text).toContain('progress note written')
+      const notePath = join(workspace, '.dsh', 'workflows', 'notes', 'auth.json')
+      // The early evaluation triggers on the retained tick and must not prune:
+      // the note is the close's only progress evidence for the completed lane.
+      expect(await step(host, 1, 2)).toBe(1)
+      expect(JSON.parse(await readFile(notePath, 'utf8'))).toMatchObject({
+        lane: '2. Docs (lane 2, owns `docs/**`)',
+      })
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      expect(host.steers).toHaveLength(0)
+    })
+  })
+
   it('refuses goal completion without a portable PASS and allows it with one', async () => {
     const workspace = await tempWorkspace()
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY

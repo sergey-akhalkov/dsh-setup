@@ -31,3 +31,7 @@ operations:
       - "Run `pnpm reviews:check --change <name>` before archiving: every checked task needs a committed `reviews/<taskId>.json` task-review PASS."
       - "The delegation-rules archive gate refuses `openspec archive` and `mv`/`Move-Item`/`git mv` into `openspec/changes/archive/` until every checked task is approved; the change stays active."
       - "`pnpm reviews:check --all` reports the v0.12.0 exception and the pre-cutoff historical baseline; a post-cutoff archive or a later modification of any archive must satisfy the normal rule."
+  apply:
+    guidance:
+      - "Freeze the shared contracts (types, wire shapes, fixtures) in one short serial step and commit the change directory plus those contract files before dispatch: a tagged lane worker's checkout only sees commits, so a lane whose input contract is already in that commit may start immediately, and a contract that exists only in the lead's working tree is invisible to the worker."
+      - "Needing another lane's interface (a type, a wire shape, or a fixture) is not a dependency; only needing the lane's implementation is. Start one tagged worker per lane whose input contract is in the commit the worker checks out."

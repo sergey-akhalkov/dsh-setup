@@ -1264,3 +1264,18 @@ CLI), the missing `gh repo view` preflight read, a drift proof replaced by the r
 a clean tree, the duplicate close reason, and the unsupported `--paginate` inventory. The change is
 filed as `2026-11-25-add-issue-triage-skill`; the new `issue-triage` capability (8 requirements) is
 synced.
+
+## add-early-lane-dispatch (2026-11-27)
+
+**The owned lane-assignment gate steers at the first task tick.** The workflows engine evaluates the
+owned lane gate at the first retained task tick of a root turn, before the close, and steers at most
+once for that turn: the message is non-blocking, uses the same `workflows-gate` source and payload as
+the close, and is removed from the inbox when the turn aborts. The evaluation reuses the close's
+parity guard, session lane decisions, and retained ticks but never prunes lane decisions or the
+progress note; the close keeps its behavior, ordering, and shared per-turn delivery bound as the
+backstop. The delta adds the `Early lane-assignment steer` requirement to `workflows`, and
+`openspec/config.yaml` gains `operations.apply.guidance` with the contract-first fan-out rule: commit
+the change directory and the shared contract files before dispatch, and treat needing another lane's
+interface as no dependency at all. The change carries 7 tasks and ships inside
+`@dsh-setup/plugin-workflows` with no composition change. Implementation is complete; task reviews
+and the archive are the follow-up.
