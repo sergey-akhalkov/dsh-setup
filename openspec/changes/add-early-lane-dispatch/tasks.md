@@ -12,9 +12,9 @@
 
 ## 3. Generated artifacts, history, and gate (serial, owns `packages/plugin-workflows/lib/**`, `packages/setup/node_modules/@dsh-setup/plugin-workflows/**`, `docs/openspec-status.md`)
 
-- [ ] 3.1 Record the change in `docs/openspec-status.md`: the capability, the task count, and that it ships inside `@dsh-setup/plugin-workflows` with no composition change. Verify `pnpm lint` passes.
-- [ ] 3.2 Run `pnpm build` and `pnpm gen`, commit the regenerated `lib/**` and vendored setup copy, and verify `pnpm gen:check` exits 0 and `git diff --exit-code` is clean after the commit.
-- [ ] 3.3 Run the full release gate (`pnpm build && git diff --exit-code`, `pnpm gen:check`, `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm validate`, `pnpm workflows:parity --check`, `pnpm reviews:check --all`) and record the result.
+- [x] 3.1 Record the change in `docs/openspec-status.md`: the capability, the task count, and that it ships inside `@dsh-setup/plugin-workflows` with no composition change. Verify `pnpm lint` passes.
+- [x] 3.2 Run `pnpm build` and `pnpm gen`, commit the regenerated `lib/**` and vendored setup copy, and verify `pnpm gen:check` exits 0 and `git diff --exit-code` is clean after the commit.
+- [x] 3.3 Run the full release gate (`pnpm build && git diff --exit-code`, `pnpm gen:check`, `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm validate`, `pnpm workflows:parity --check`, `pnpm reviews:check --all`) and record the result.
 
 ## Workflow follow-up
 
