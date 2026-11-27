@@ -108,8 +108,10 @@ is resolved and staged at its commit; a packed source — a local `.tgz`, an arc
 registry spec resolved to its tarball — is staged from its exact bytes and its manifest read from
 the archive. A manifest that does not declare `@dsh-studio/setup` at the resolved version is
 refused before any target-profile write, in normal and dry-run modes, and only the verified
-directory, commit, or staged archive bytes are installed; the staging location is removed
-afterwards. The post-install name and version check stays as the final assertion.
+directory, commit, or retained archive is installed. A packed source is copied to a durable
+content-addressed location under the target profile and installed from that retained copy; only
+the temporary staging location is removed, so the profile's recorded dependency survives a clean
+reinstall. The post-install name and version check stays as the final assertion.
 
 `pnpm dogfood` shares the guard and the throwaway-copy boundary. When its copied Desktop profile
 still selects the legacy identity, it stops before composing or installing, names the legacy
@@ -147,6 +149,12 @@ The new index lists only `@dsh-studio` entries, so a 0.x installation is not off
 market matches installed bundles to listed package names, and the legacy names are absent. The
 migration is the documented manual removal followed by the new install; after that, same-scope
 updates follow the ordinary rerun path and the update-visibility requirement.
+
+The v1.0.0 GitHub Release body SHALL append the tracked `docs/release-notes/v1.0.0.md` migration
+note to the generated notes, because the old install URL is a 404 and any owner with a 0.x profile
+needs the recovery path. The publication change applies only when the Release is created, so the
+accepted rerun behavior — an existing Release and its notes stay unchanged — is preserved. Later
+releases use the generated notes alone.
 
 The rebrand lands after the currently open changes archive, because their delta specs name the old
 package scope; an old-scope delta synced later would reintroduce the old name into the main specs.
@@ -189,7 +197,8 @@ only these matches:
 - the legacy-detection, migration, and source-verification literals `@dsh-setup/setup`,
   `@dsh-setup/plugin-*`, and the stale `dsh-setup-…` row-id examples in `install.ps1`, its
   diagnostics and tests, the migration and dogfood sections of `docs/install.md` (including the
-  four `dsh-setup:` section names in the migration instructions), the release note, and the synced
+  four `dsh-setup:` section names in the migration instructions), the tracked
+  `docs/release-notes/v1.0.0.md` migration note, and the synced
   requirements that intentionally name the old identity:
   `portable-setup` `Project identity and row namespace`, `Legacy setup migration`, `Legacy
   detection precedence`, `Legacy migration documentation`, `Counterpart-bound retargeting`, `Retired
@@ -256,6 +265,17 @@ name's limit and the upgrade path.
 - Old market source and one-line installer stop working → users must re-add the source and rerun the
   new command. Mitigation: documented in the install guide and release notes; the old index 404 is
   intentional.
+- A packed `-SetupSpec` is installed from a temporary staging path → the profile records a `file:`
+  dependency that a clean reinstall cannot resolve after staging cleanup. Mitigation: retain the
+  verified archive at a durable content-addressed location under the profile, install from that
+  copy, and prove a manifest-and-lockfile reinstall with an empty package store in the exercise.
+- The v1.0.0 Release body omits the migration note → owners with the old install URL cannot find
+  the recovery path. Mitigation: the tracked `docs/release-notes/v1.0.0.md` note is appended at
+  Release creation and the published body is checked by task 6.9.
+- The installer fixtures use a fabricated index commit → the source-manifest preflight fails before
+  the post-install version assertion. Mitigation: back the local index with a fetchable fixture
+  repository that carries a real setup manifest and commit per advertised version, and have the CLI
+  stub report a stale installed version only after source verification succeeds.
 - A correctly named index entry or a tag fallback resolves to a legacy manifest → the old identity
   is installed after the name/version checks pass. Mitigation: verify the `packages/setup` manifest
   at the resolved commit and subdirectory, refuse a legacy or version-mismatched manifest before
@@ -341,7 +361,8 @@ name's limit and the upgrade path.
    plugin test added in task 2.5, and `pnpm dogfood` is run against the live Desktop copy to confirm
    its documented legacy refusal.
 4. Owner renames the GitHub repository; verify Actions, Pages, and the `raw` URLs.
-5. Tag `v1.0.0`; verify the new index lists `@dsh-studio/setup` `1.0.0` with a commit pin.
+5. Tag `v1.0.0`; verify the new index lists `@dsh-studio/setup` `1.0.0` with a commit pin, and the
+   published Release body carries the generated notes plus the tracked migration note.
 6. Owner machine, with the Harness closed: copy the profile manifest and patch aside, remove the
    legacy setup and any standalone legacy plugin, retarget only the stale overrides that have a
    current counterpart (including the four copied `mounted.section` values), leave retired ids in
@@ -359,8 +380,9 @@ name's limit and the upgrade path.
 None that change the specs or the task breakdown. The distribution audience beyond the owner is
 unknown; if third-party profiles exist, the documented manual migration covers them. Every Git
 source — the index commit, the tag fallback, or an explicit spec — is staged once outside the target
-profile and its manifest read at the resolved commit; a packed archive is staged from its exact
-bytes and installed from them. The cost is one preflight fetch or staging write per run, never a
-target-profile write. The screenshot is recaptured after the new index is published, so D10 carries
-a time-bound exception for the old image and alt text; task 6.11 removes it and the final tree
-satisfies the Discover requirement.
+profile and its manifest read at the resolved commit. A packed archive is staged from its exact
+bytes, then retained in the profile's content-addressed cache and installed from that copy; the
+cache holds one file per version and cleanup is manual for now. The cost is one preflight fetch or
+staging write per run, never a target-profile write. The screenshot is recaptured after the new
+index is published, so D10 carries a time-bound exception for the old image and alt text; task 6.11
+removes it and the final tree satisfies the Discover requirement.

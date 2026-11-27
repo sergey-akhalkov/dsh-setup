@@ -29,8 +29,9 @@ major release with an explicit migration.
   `@dsh-studio/setup` and no legacy bundle remains, a rerun is the normal same-scope update. Before
   any target-profile write the installer resolves the source and verifies the `packages/setup`
   manifest at the resolved commit and subdirectory, refusing a legacy or version-mismatched
-  manifest; an explicit `-SetupSpec` is verified as a directory, a Git commit, or the exact staged
-  bytes of a packed archive, and only the verified form is installed.
+  manifest; an explicit `-SetupSpec` is verified as a directory, a Git commit, or a packed archive
+  whose verified bytes are retained at a durable content-addressed location under the profile and
+  installed from that retained copy. Only the verified form is installed.
 - `pnpm dogfood` refuses a copied Desktop profile that still selects the legacy identity, names the
   legacy bundles, and points to the copy-only migration rehearsal instead of migrating the copy; a
   migrated profile's inert `dsh-setup-delegation-rules` entry is accepted as retired while a
@@ -44,7 +45,9 @@ major release with an explicit migration.
   carries a stale first-party row target that has a current counterpart, instead of silently
   dropping an owner's disabled row or mounting the retired review runtime; retired ids stay no-ops.
 - The first release under the new identity is `1.0.0`, tagged `v1.0.0`, after the repository
-  rename and the new Pages check; later releases keep the normal `v<version>` tag rule.
+  rename and the new Pages check; its GitHub Release body carries the generated notes plus the
+  tracked `docs/release-notes/v1.0.0.md` migration note, and later releases keep the normal
+  `v<version>` tag rule.
 - Historical artifacts keep their old spelling: archived changes, historical status notes,
   review records, links to preserved archive directories, and the retired adapter row ids that
   old profile patches target.
@@ -73,8 +76,9 @@ guard.
   observability section replacements, and the retired ids; adds the dogfood legacy-copy refusal and
   the orphaned delegation-row allowance to the owner-profile verification requirement; and renames
   the lazy MCP row in the defaults requirement.
-- `plugin-market`: the update-visibility requirement covers only the new package identity, and the
-  Discover route documentation, its shared screenshot, and both alt texts move to the new market.
+- `plugin-market`: the update-visibility requirement covers only the new package identity, the
+  Discover route documentation, its shared screenshot, and both alt texts move to the new market,
+  and the first Release body carries the tracked migration note beside the generated notes.
 - `dev-loop`: the development command treats the retired delegation plugin as managed and refuses a
   stale first-party row target that has a current counterpart before starting the host, while
   keeping the existing reconciliation and mirror behavior.
@@ -97,10 +101,12 @@ guard.
 - 24 package manifests (23 plugin bundles plus the setup bundle), 23 composition fragments,
   `packages/setup/defaults.yml`, and the generator constants in `scripts/lib`.
 - `install.ps1` defaults, examples, setup marker, installed-package path, a new legacy setup and
-  legacy plugin detection guard with precedence in a mixed profile, and source verification of the
+  legacy plugin detection guard with precedence in a mixed profile, source verification of the
   manifest at the resolved commit/subdirectory and of explicit directory, Git, or packed-archive
-  sources; `setup-hindsight.ps1` URLs; `scripts/dogfood.ts` legacy-copy refusal and retired
-  delegation-row allowance.
+  sources, and a durable content-addressed cache for a verified packed archive;
+  `setup-hindsight.ps1` URLs; `scripts/dogfood.ts` legacy-copy refusal and retired delegation-row
+  allowance; `.github/workflows/release.yml` and the tracked `docs/release-notes/v1.0.0.md`
+  migration note for the first Release body.
 - `dsh.json` repository; README and the install, release, contributing, plugin, setup-composition,
   autonomy, worktrees detail, session-safety, Hindsight, Serena, Ponytail, RTK, principles,
   verification-gate, answer-page, Rust, and OpenSpec documentation; the Discover screenshot

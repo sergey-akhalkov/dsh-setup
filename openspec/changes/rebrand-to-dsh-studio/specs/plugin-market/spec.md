@@ -26,6 +26,40 @@ the manual removal and reinstall migration.
 - **WHEN** a profile has `@dsh-setup/setup` installed and the index lists `@dsh-studio/setup`
 - **THEN** the market reports no available update for the legacy bundle, the legacy package is not listed, and the installation guide names the removal-and-rerun migration
 
+### Requirement: GitHub Release publication
+
+A release tag `v<version>` that passes the release gate SHALL publish a GitHub Release for that tag
+whose notes GitHub generates from repository history. For the first release under the
+`dsh-studio` identity, the body SHALL also include the tracked
+`docs/release-notes/v1.0.0.md` migration note. A tag whose validation or Pages deployment fails
+MUST publish no Release, and a workflow rerun for a tag whose Release already exists MUST leave
+that Release and its notes unchanged.
+
+#### Scenario: Successful release
+
+- **WHEN** validation and the Pages deployment succeed for tag `v<version>`
+- **THEN** a GitHub Release for `v<version>` exists with generated notes
+
+#### Scenario: First release includes the migration note
+
+- **WHEN** tag `v1.0.0` passes validation and the Pages deployment
+- **THEN** the Release body contains the generated notes and the tracked `docs/release-notes/v1.0.0.md` migration note
+
+#### Scenario: Failed validation
+
+- **WHEN** validation fails for a tagged commit
+- **THEN** no GitHub Release is created for that tag
+
+#### Scenario: Failed Pages deployment
+
+- **WHEN** validation passes but the Pages deployment fails
+- **THEN** no GitHub Release is created for that tag and the previously published index remains in place
+
+#### Scenario: Rerun with an existing Release
+
+- **WHEN** the release workflow runs again for a tag whose GitHub Release already exists
+- **THEN** the run leaves that Release and its notes unchanged and does not fail on its existence
+
 ### Requirement: Discover route documentation
 
 The installation guide SHALL show the Discover route for installing the setup market: enable the

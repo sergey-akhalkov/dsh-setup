@@ -219,18 +219,24 @@ target-profile write. The verified directory or commit is installed.
 
 A packed source — a local `.tgz`, an archive URL, or a registry spec resolved to its tarball —
 SHALL be staged from its exact bytes and its manifest read from the archive. A legacy or
-version-mismatched manifest MUST be refused before a target-profile write, and the exact staged
-archive bytes are installed.
+version-mismatched manifest MUST be refused before a target-profile write. The verified archive
+SHALL be retained at a durable content-addressed location under the profile and installed from
+that retained copy; only the temporary staging location is removed.
 
 #### Scenario: Packed archive override installed
 
 - **WHEN** a packed archive's manifest declares `@dsh-studio/setup` at the resolved version
-- **THEN** the exact staged archive bytes are installed and the run verifies the installed package name and version
+- **THEN** the exact archive is retained, installed from the retained copy, and the run verifies the installed package name and version
 
 #### Scenario: Legacy packed archive refused
 
 - **WHEN** a packed archive's manifest declares the legacy package or a mismatched version
 - **THEN** the run refuses before changing the target profile
+
+#### Scenario: Packed install survives staging cleanup
+
+- **WHEN** the packed source is installed and the temporary staging location is removed
+- **THEN** the profile records the retained content-addressed archive, and a reinstall from the saved manifest and lockfile resolves it with an empty package store
 
 ## MODIFIED Requirements
 
@@ -269,7 +275,7 @@ The repository SHALL provide a dogfood command that verifies the installer again
 
 #### Scenario: Dogfood on the owner's machine
 
-- **WHEN** a developer runs the documented dogfood command from a shell hosted by the running Harness
+- **WHEN** a developer runs the documented dogfood command from a shell hosted by the running Harness and the copied profile depends on or selects no legacy bundle
 - **THEN** the installer runs against a throwaway copy of the profile, the composed copy shows the setup rows and defaults effective, every owner-patched row except the retired rows (the retired adapters and the removed delegation row) keeps its effective config, the retired rows may be absent, and the live profile's files are byte-identical afterwards
 
 #### Scenario: Live install from a hosted shell
@@ -280,12 +286,17 @@ The repository SHALL provide a dogfood command that verifies the installer again
 #### Scenario: Retired adapter row override
 
 - **WHEN** the owner's profile patch still targets `dsh-setup-nuphus-mcp` or `dsh-setup-serena` and the installed composition omits that row
-- **THEN** the dogfood preservation check reports the intended retirement, does not fail for the missing retired row, and still fails when any other owner-patched row disappears
+- **THEN** the dogfood preservation check reports the intended retirement, does not fail for the missing retired row, and still fails when an active owner-patched row disappears
 
 #### Scenario: Migrated profile keeps the orphaned delegation row
 
 - **WHEN** the migrated owner profile's patch retains the inert `dsh-setup-delegation-rules` entry and an active owner-patched row is missing from the composed copy
 - **THEN** the run accepts the orphaned entry as intended retirement and still fails for the missing active row
+
+#### Scenario: Both retired overrides accepted
+
+- **WHEN** the migrated owner profile's patch retains a retired adapter override and the orphaned `dsh-setup-delegation-rules` entry while every active owner-patched row keeps its effective config
+- **THEN** the run accepts both retired overrides and reports no failure for either
 
 #### Scenario: Legacy owner profile refused
 
