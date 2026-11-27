@@ -4,7 +4,7 @@
 
 ### Requirement: Early lane-assignment steer
 
-The engine SHALL evaluate the owned lane-assignment gate at the first task tick of a root implementation turn, before the turn close, and SHALL steer at most once for that turn. The turn-close evaluation SHALL remain unchanged. The early evaluation SHALL reuse the close gate's evidence, payload, and session assignments but MUST NOT prune lane decisions or the persisted note, SHALL NOT run for a subagent turn, and SHALL NOT hold or block the turn.
+The engine SHALL evaluate the owned lane-assignment gate at the first task tick of a root implementation turn that a successful `write`/`edit` observation attributes to the turn and the host retains beyond its bounded buffer, before the turn close, and SHALL steer at most once for that turn. A task checked only through a shell command retains no such tick, so it is not this trigger and the close gate keeps its existing evidence. The turn-close evaluation SHALL remain unchanged. The early evaluation SHALL reuse the close gate's evidence, payload, and session assignments but MUST NOT prune lane decisions or the persisted note, SHALL NOT run for a subagent turn, and SHALL NOT hold or block the turn.
 
 #### Scenario: Early steer before the close
 
@@ -35,6 +35,11 @@ The engine SHALL evaluate the owned lane-assignment gate at the first task tick 
 
 - **WHEN** a turn changes implementation files but checks no task
 - **THEN** the early steer is not sent, and the close gate keeps its existing evidence
+
+#### Scenario: A shell-only tick stays silent
+
+- **WHEN** a root turn checks a task only through a shell command, so the turn retains no `write`/`edit` tick
+- **THEN** no early steer is sent, and the close gate keeps its existing evidence
 
 #### Scenario: Subagent turn is silent
 

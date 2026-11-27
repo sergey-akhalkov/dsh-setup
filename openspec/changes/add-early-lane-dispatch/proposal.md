@@ -6,8 +6,8 @@ The owned lane-assignment gate already asks a session to fan out independent lan
 
 ## What Changes
 
-- Evaluate the owned lane-assignment gate at the first task tick of a root implementation turn and steer once per turn, before the turn close. The turn-close evaluation stays as the backstop with its existing bound.
-- Add repo-local `operations.apply.guidance` in `openspec/config.yaml`: freeze the shared contracts first, then start one tagged worker per lane whose input contract already exists. Needing another lane's interface is not a dependency; only needing its implementation is.
+- Evaluate the owned lane-assignment gate at the first task tick of a root implementation turn that the turn's `write`/`edit` evidence retains, and steer once per turn, before the turn close. A task checked only through a shell retains no tick: it is close-time evidence, not this trigger. The turn-close evaluation stays as the backstop with its existing bound.
+- Add repo-local `operations.apply.guidance` in `openspec/config.yaml`: freeze the shared contracts first, then start one tagged worker per unassigned, non-serial lane with owned paths and unchecked work whose input contract already exists (a serial note or an already-started worker settles its lane). Needing another lane's interface is not a dependency; only needing its implementation is.
 - No new tool, gate, or always-on prompt section.
 
 ## Capabilities

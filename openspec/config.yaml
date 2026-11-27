@@ -34,4 +34,4 @@ operations:
   apply:
     guidance:
       - "Freeze the shared contracts (types, wire shapes, fixtures) in one short serial step and commit the change directory plus those contract files before dispatch: a tagged lane worker's checkout only sees commits, so a lane whose input contract is already in that commit may start immediately, and a contract that exists only in the lead's working tree is invisible to the worker."
-      - "Needing another lane's interface (a type, a wire shape, or a fixture) is not a dependency; only needing the lane's implementation is. Start one tagged worker per lane whose input contract is in the commit the worker checks out."
+      - "Dispatch only unassigned, non-serial lanes with owned paths and unchecked work, excluding the lead's current lane: a serial note or an already-started tagged worker settles its lane, and needing another lane's interface (a type, a wire shape, or a fixture) is not a dependency; only needing the lane's implementation is. Start one tagged worker per dispatched lane whose input contract is in the commit the worker checks out."

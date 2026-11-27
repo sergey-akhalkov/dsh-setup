@@ -10977,16 +10977,16 @@ async function gitGateWorkspace(plan = GATE_PLAN): Promise<string> {
   return directory
 }
 
-/** A current whole-spec PASS record for the `auth` fixture change. */
-async function seedSpecPass(workspace: string): Promise<void> {
+/** A current whole-spec PASS record for a fixture change (default `auth`). */
+async function seedSpecPass(workspace: string, change = 'auth'): Promise<void> {
   const { currentSpecDigest, reviewDigest } = await import('../src/host/evidence.ts')
-  const specDigest = await currentSpecDigest(workspace, 'auth')
+  const specDigest = await currentSpecDigest(workspace, change)
   if (specDigest === undefined) return
-  const dir = join(workspace, '.dsh', 'workflows', 'records', 'spec-review', 'auth')
+  const dir = join(workspace, '.dsh', 'workflows', 'records', 'spec-review', change)
   await mkdir(dir, { recursive: true })
   await writeFile(
     join(dir, 'spec.json'),
-    `${JSON.stringify({ rule: 'spec-review', change: 'auth', phase: 'spec', scope: 'whole', verdict: 'PASS', digest: reviewDigest({ scope: 'whole', specDigest }), findings: [], time: '2026-11-08T00:00:00.000Z', target: { provider: 'codex-subagent' } })}\n`,
+    `${JSON.stringify({ rule: 'spec-review', change, phase: 'spec', scope: 'whole', verdict: 'PASS', digest: reviewDigest({ scope: 'whole', specDigest }), findings: [], time: '2026-11-08T00:00:00.000Z', target: { provider: 'codex-subagent' } })}\n`,
     'utf8',
   )
 }
@@ -11550,6 +11550,7 @@ describe('engine-owned gates', () => {
       to: string,
       callId = 'tick-1',
       agent: Record<string, unknown> = host.agent,
+      change = 'auth',
     ): Promise<void> {
       await host.emit(
         'tools/result',
@@ -11557,7 +11558,7 @@ describe('engine-owned gates', () => {
           agent,
           callId,
           name: 'edit',
-          arguments: { file_path: 'openspec/changes/auth/tasks.md' },
+          arguments: { file_path: `openspec/changes/${change}/tasks.md` },
         },
         {
           isError: false,
@@ -11666,13 +11667,27 @@ describe('engine-owned gates', () => {
     })
 
     it('sends no second steer after a later tick', async () => {
-      const workspace = await gitGateWorkspace()
+      // Lane 1 has a second task: a repeated evaluation on the second tick would
+      // still see the unassigned lane 2 and steer, so the once-per-turn guard is
+      // what keeps the count at one.
+      const plan = `# Tasks
+
+## 1. Engine (lane 1, owns \`src/engine/**\`)
+
+- [ ] 1.1 Engine task
+- [ ] 1.2 Second engine task
+
+## 2. Docs (lane 2, owns \`docs/**\`)
+
+- [ ] 2.1 Doc task
+`
+      const workspace = await gitGateWorkspace(plan)
       const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
       await gateWrite(host, 'openspec/changes/auth/proposal.md')
-      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      await tick(host, plan, '- [ ] 1.1', '- [x] 1.1')
       expect(await step(host, 1, 2)).toBe(1)
       expect(laneSteers(host)).toHaveLength(1)
-      await tick(host, GATE_PLAN, '- [ ] 2.1', '- [x] 2.1', 'tick-2')
+      await tick(host, plan, '- [ ] 1.2', '- [x] 1.2', 'tick-2')
       expect(await step(host, 1, 3)).toBe(1)
       expect(laneSteers(host)).toHaveLength(1)
     })
@@ -11745,7 +11760,7 @@ describe('engine-owned gates', () => {
           const health = JSON.parse(
             await readFile(join(workspace, '.dsh', 'workflows', 'health.json'), 'utf8'),
           ) as { lastError?: string }
-          return health.lastError?.includes('lane-assignment') === true
+          return health.lastError?.includes('task-progress') === true
         })
       } finally {
         parityMock.active = false
@@ -11805,6 +11820,8 @@ describe('engine-owned gates', () => {
     })
 
     it('stays silent when an unassigned lane has no owned paths', async () => {
+      // The pathless lane 2 suppresses the steer for its actionable owned
+      // sibling lane 3; dropping pathless lanes instead would steer lane 3.
       const plan = `# Tasks
 
 ## 1. Engine (lane 1, owns \`src/engine/**\`)
@@ -11814,6 +11831,10 @@ describe('engine-owned gates', () => {
 ## 2. Docs (lane 2)
 
 - [ ] 2.1 Doc task
+
+## 3. Tests (lane 3, owns \`test/**\`)
+
+- [ ] 3.1 Test task
 `
       const workspace = await gitGateWorkspace(plan)
       const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
@@ -11894,6 +11915,187 @@ describe('engine-owned gates', () => {
       })
       await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
       expect(host.steers).toHaveLength(0)
+    })
+
+    it('sends no early steer for a shell-only tick and keeps the close gate', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(
+        workspace,
+        { taskProgress: true, laneFanout: false },
+        { checkpointApplicability: { minToolCalls: 1000 } },
+      )
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      // A shell edit of tasks.md leaves no write/edit observation with an after
+      // value, so the turn retains no tick id.
+      await host.emit(
+        'tools/result',
+        {
+          agent: host.agent,
+          callId: 'shell-tick',
+          name: 'pwsh',
+          arguments: {
+            command: "Set-Content -Path openspec/changes/auth/tasks.md -Value '- [x] 1.1'",
+          },
+        },
+        gateShellResult(workspace),
+      )
+      expect(await step(host, 1, 2)).toBe(1)
+      expect(host.steers).toHaveLength(0)
+      // The close gate keeps its existing evidence: the implementation change
+      // still needs fan-out even though the shell tick was not retained.
+      await mkdir(join(workspace, 'src'), { recursive: true })
+      await writeFile(join(workspace, 'src', 'app.ts'), 'export const app = 1\n', 'utf8')
+      await gateWrite(host, 'src/app.ts')
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      const texts = laneSteers(host)
+      expect(texts).toHaveLength(1)
+      expect(texts[0]).toContain('lane-tag: auth#1')
+      expect(texts[0]).toContain('lane-tag: auth#2')
+    })
+
+    it('stays silent when only the task-progress replay is uncertified', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      const real = JSON.parse(
+        readFileSync(
+          fileURLToPath(new URL('../assets/parity/retire-legacy-gates.json', import.meta.url)),
+          'utf8',
+        ),
+      ) as { retained: Record<string, unknown> }
+      parityMock.active = true
+      parityMock.report = {
+        ...real,
+        retained: {
+          ...real.retained,
+          'task-progress': { cases: 4, replayed: 3, status: 'failed' },
+        },
+      }
+      try {
+        await gateWrite(host, 'openspec/changes/auth/proposal.md')
+        await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+        expect(await step(host, 1, 2)).toBe(1)
+        expect(host.steers).toHaveLength(0)
+        await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+        const texts = messages(host)
+        expect(texts).toHaveLength(1)
+        expect(texts[0]).toContain('rule "task-progress"')
+        expect(texts[0]).toContain('did not replay')
+      } finally {
+        parityMock.active = false
+        parityMock.report = undefined
+      }
+    })
+
+    it('does not let an invalid-directory tick consume the turn evaluation', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      // A tick under a directory that is not an active change is retained in the
+      // metrics but must not settle the turn's one early evaluation.
+      await tick(
+        host,
+        GATE_PLAN,
+        '- [ ] 1.1',
+        '- [x] 1.1',
+        'invalid-tick',
+        host.agent,
+        'draft copy',
+      )
+      expect(await step(host, 1, 2)).toBe(1)
+      expect(host.steers).toHaveLength(0)
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1', 'tick-1')
+      expect(await step(host, 1, 3)).toBe(1)
+      expect(laneSteers(host)).toHaveLength(1)
+    })
+
+    it('sends no steer on a forked session with a parentSession', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      const fork = {
+        ...host.agent,
+        id: 'fork-1',
+        session: {
+          id: 'fork-1',
+          header: { origin: 'root', parentSession: 'session-1' },
+        },
+      }
+      await host.emit('agent/created', { agent: fork })
+      expect(await step(host, 1, 1, new AbortController().signal, fork)).toBe(1)
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1', 'fork-tick', fork)
+      expect(await step(host, 1, 2, new AbortController().signal, fork)).toBe(1)
+      expect(host.steers).toHaveLength(0)
+    })
+
+    it('evaluates an involved sibling change edited only through the shell', async () => {
+      const authPlan = `# Tasks
+
+## 1. Engine (lane 1, owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+`
+      const billingPlan = `# Tasks
+
+## 1. Api (lane 1, owns \`src/api/**\`)
+
+- [ ] 1.1 Api task
+
+## 2. Docs (lane 2, owns \`docs/api/**\`)
+
+- [ ] 2.1 Doc task
+`
+      const workspace = await gitGateWorkspace(authPlan)
+      const billing = join(workspace, 'openspec', 'changes', 'billing')
+      await mkdir(billing, { recursive: true })
+      await writeFile(join(billing, 'tasks.md'), billingPlan, 'utf8')
+      await writeFile(join(billing, 'proposal.md'), '# Proposal\n', 'utf8')
+      const host = await engineGateHost(
+        workspace,
+        { taskProgress: true, laneFanout: false },
+        { checkpointApplicability: { minToolCalls: 1000 } },
+      )
+      await seedSpecPass(workspace, 'billing')
+      await gateWrite(host, 'openspec/changes/billing/proposal.md')
+      await tick(host, authPlan, '- [ ] 1.1', '- [x] 1.1')
+      // The sibling change's implementation edit is shell-only: no write
+      // observation, so only the fingerprint proves this turn changed code.
+      await mkdir(join(workspace, 'billing', 'src'), { recursive: true })
+      await writeFile(join(workspace, 'billing', 'src', 'api.ts'), 'export const api = 1\n', 'utf8')
+      const billingSteers = (): string[] =>
+        messages(host).filter((text) =>
+          text.includes('lane assignment is missing in change "billing"'),
+        )
+      expect(await step(host, 1, 2)).toBe(1)
+      expect(billingSteers()).toHaveLength(1)
+      expect(billingSteers()[0]).toContain('lane-tag: billing#1')
+      expect(billingSteers()[0]).toContain('lane-tag: billing#2')
+      // The close evaluates the same worktree and still refuses.
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      expect(billingSteers()).toHaveLength(2)
+    })
+
+    it('keeps the close implementation evidence for a removed retained tick', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(
+        workspace,
+        { taskProgress: true, laneFanout: false },
+        { checkpointApplicability: { minToolCalls: 1000 } },
+      )
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      // The ticked task id no longer resolves in the live plan; only the
+      // shell-only implementation change can make the lanes actionable.
+      await writeFile(
+        join(workspace, 'openspec', 'changes', 'auth', 'tasks.md'),
+        GATE_PLAN.replace('- [ ] 1.1 Engine task', '- [ ] 1.2 Replacement task'),
+        'utf8',
+      )
+      await mkdir(join(workspace, 'src'), { recursive: true })
+      await writeFile(join(workspace, 'src', 'app.ts'), 'export const app = 1\n', 'utf8')
+      expect(await step(host, 1, 2)).toBe(1)
+      const texts = laneSteers(host)
+      expect(texts).toHaveLength(1)
+      expect(texts[0]).toContain('lane-tag: auth#1')
+      expect(texts[0]).toContain('lane-tag: auth#2')
     })
   })
 

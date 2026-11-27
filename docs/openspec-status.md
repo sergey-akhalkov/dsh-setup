@@ -1278,7 +1278,14 @@ backstop. The delta adds the `Early lane-assignment steer` requirement to `workf
 the change directory and the shared contract files before dispatch, and treat needing another lane's
 interface as no dependency at all. The change carries 7 tasks and ships inside
 `@dsh-setup/plugin-workflows` with no composition change. Implementation is complete and the full
-gate is green. The whole-spec review run `run-mwy4j78u-afe31683` was started on 2026-11-27 and is
-live at attempt 2 (expected reviewed digest `eea8e498d904dc990bf7862ed57be21b94a71b5da4c5218ea55e0f5a881dbf80`);
-task 2.1 already carries a portable `PASS`, and the remaining task reviews, the spec sync, and the
-archive are the follow-up.
+gate on the committed tree is green: 3589 tests in 195 files (3 skipped), typecheck, lint, build with
+`git diff --exit-code`, `gen:check` 736 generated files, `validate:repo` 1531 files,
+`validate:composition`, `validate:installer`, `workflows:parity --check`, and `reviews:check --all`
+(104 archived changes, every post-cutoff archive approved) all exit 0. The whole-spec review returned
+two P1 findings (the shell-only tick trigger and the apply-guidance dispatch scope); a second
+whole-change round and the section-1 task review returned the parity guard, the forked-session
+predicate, the close's active-change and fingerprint evidence, the invalid-directory tick, the
+missing gate-result record, and three tests that could not fail. All were fixed with regression
+tests, an amended delta/proposal, scoped guidance, and a re-opened task 2.1 verification. The task
+approvals for 3.1-3.3 are recorded; a fresh review round on the new digest, the remaining task
+approvals, the spec sync, and the archive are the follow-up.

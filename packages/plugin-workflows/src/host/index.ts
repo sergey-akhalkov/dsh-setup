@@ -2176,9 +2176,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   const laneEarlyTurns = new Map<string, number>()
   /**
    * The lane-assignment refusal for one change, shared by the turn close and the
-   * early pre-step evaluation. It fails open on an uncertified parity report (the
-   * close refuses that report up front) and never prunes lane decisions: a note
-   * that decides a completed lane is still evidence the close's progress gate reads.
+   * early pre-step evaluation. It fails open on an uncertified parity report for
+   * either owned gate — the close delivers that certification refusal — and never
+   * prunes lane decisions: a note that decides a completed lane is still evidence
+   * the close's progress gate reads.
    */
   const ownedLaneRefusal = async (
     workspace: string,
@@ -2190,13 +2191,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     retainedTicks: ReadonlySet<string> | undefined,
   ): Promise<string | undefined> => {
     const parity = readParityReport()
-    const issue = retiredGateIssue(
-      parity.report,
-      parity.error,
-      shippedParityReportPath(),
-      'lane-assignment',
+    const uncertified = (['task-progress', 'lane-assignment'] as const).some(
+      (group) =>
+        retiredGateIssue(parity.report, parity.error, shippedParityReportPath(), group) !==
+        undefined,
     )
-    if (issue !== undefined) return undefined
+    if (uncertified) return undefined
     const decision = await evaluateOwnedLaneGate({
       workspace,
       change,
@@ -3009,46 +3009,73 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           // arrives while the turn still runs. One evaluation per turn, and it
           // never prunes: a note for a completed lane is still close-time
           // progress evidence.
-          if (origin === 'root' && laneEarlyTurns.get(sessionId) !== payload.turn) {
+          if (
+            rootSessions.get(sessionId) === true &&
+            laneEarlyTurns.get(sessionId) !== payload.turn
+          ) {
             const metrics = turnMetrics.get(sessionId)
             if (metrics !== undefined && metrics.turn === payload.turn && metrics.ticked.size > 0) {
-              laneEarlyTurns.set(sessionId, payload.turn)
-              const calls = sessionToolCalls.get(sessionId) ?? []
-              const codeChanged =
-                codeChangedThisTurn(calls, activeWorkspace, payload.turn) ||
-                metrics.lastWriteAt !== undefined
-              const texts: string[] = []
-              for (const change of [...metrics.ticked.keys()].sort()) {
-                const text = await ownedLaneRefusal(
-                  activeWorkspace,
-                  sessionId,
-                  change,
-                  payload.turn,
-                  calls,
-                  codeChanged,
-                  metrics.ticked.get(change),
-                )
-                if (text !== undefined) texts.push(text)
-              }
-              const signal = payload.signal
-              if (texts.length > 0 && signal.aborted !== true) {
-                const message = {
-                  id: randomUUID(),
-                  role: 'user' as const,
-                  content: [{ type: 'text', text: texts.join('\n') }],
-                  source: { kind: 'workflows-gate' },
+              // A tick outside an active change is not the trigger and must not
+              // consume the turn's one evaluation.
+              const active = await activeChangeNames(activeWorkspace)
+              const tickedChanges = [...metrics.ticked.keys()].filter((change) =>
+                active.has(change),
+              )
+              if (tickedChanges.length > 0) {
+                laneEarlyTurns.set(sessionId, payload.turn)
+                const calls = sessionToolCalls.get(sessionId) ?? []
+                const baseline = implementationBaseline.get(sessionId)
+                const baselineFingerprint =
+                  baseline !== undefined && baseline.turn === payload.turn
+                    ? baseline.fingerprint
+                    : undefined
+                const currentFingerprint =
+                  baselineFingerprint === undefined
+                    ? undefined
+                    : await implementationFingerprint(activeWorkspace, defaultGit)
+                const implementationChanged =
+                  currentFingerprint !== undefined && currentFingerprint !== baselineFingerprint
+                const codeChanged =
+                  implementationChanged ||
+                  codeChangedThisTurn(calls, activeWorkspace, payload.turn) ||
+                  metrics.lastWriteAt !== undefined
+                // Share the close's read-only collection: an involved sibling
+                // change with a shell-only implementation edit is evaluated too.
+                const changes = await involvedChangesOf(activeWorkspace, sessionId, payload.turn)
+                for (const change of tickedChanges) changes.add(change)
+                const texts: string[] = []
+                for (const change of [...changes].sort()) {
+                  const text = await ownedLaneRefusal(
+                    activeWorkspace,
+                    sessionId,
+                    change,
+                    payload.turn,
+                    calls,
+                    codeChanged,
+                    metrics.ticked.get(change),
+                  )
+                  if (text !== undefined) texts.push(text)
                 }
-                payload.agent.steer(message as never)
-                // The turn may abort before the step claims this message.
-                const remove = (): void => {
-                  try {
-                    payload.agent.inbox.remove(message.id as never)
-                  } catch {
-                    // A disposed agent owns no inbox any more.
+                const signal = payload.signal
+                if (texts.length > 0 && signal.aborted !== true) {
+                  const message = {
+                    id: randomUUID(),
+                    role: 'user' as const,
+                    content: [{ type: 'text', text: texts.join('\n') }],
+                    source: { kind: 'workflows-gate' },
                   }
+                  payload.agent.steer(message as never)
+                  // The turn may abort before the step claims this message.
+                  const remove = (): void => {
+                    try {
+                      payload.agent.inbox.remove(message.id as never)
+                    } catch {
+                      // A disposed agent owns no inbox any more.
+                    }
+                  }
+                  if (signal.aborted) remove()
+                  else signal.addEventListener('abort', remove, { once: true })
                 }
-                if (signal.aborted) remove()
-                else signal.addEventListener('abort', remove, { once: true })
               }
             }
           }
