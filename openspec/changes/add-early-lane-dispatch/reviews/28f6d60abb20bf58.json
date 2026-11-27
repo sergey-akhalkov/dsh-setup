@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "add-early-lane-dispatch",
+  "scope": "task",
+  "taskId": "28f6d60abb20bf58",
+  "digest": "05b488d3b44dfad8c4a3fc887c4f5b5944d56f515e2dc332e8d2f050a7dd1b92",
+  "worktreeDigest": "34b9a559bda51fd4924f64d08cfc6d14e9349588c326d89c65d85e19d998e8cc",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-11-27T11:36:40.163Z"
+}

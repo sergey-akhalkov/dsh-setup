@@ -1289,9 +1289,9 @@ missing gate-result record, and three tests that could not fail. All were fixed 
 tests, an amended delta/proposal, scoped guidance, and a re-opened task 2.1 verification. The fresh
 whole-spec review PASSed on the fixed digest
 `109423044c50408177d90d927efa8052fa939524296bd7c58ecc9b40bd1aafd6` with no findings (run
-`run-mwywc2cm-f11759d9`), and the amended 2.1 plus the 3.1-3.3 task approvals are recorded
-(`pnpm reviews:check --change add-early-lane-dispatch` reports 4/7 PASS with 1.1-1.3 missing); the
-reviews for 1.1-1.3, the integration review, the spec sync, and the archive are the follow-up. The
+`run-mwywc2cm-f11759d9`). After the section-1 rounds below, every checked task carries a task-review
+PASS (`pnpm reviews:check --change add-early-lane-dispatch` reports 7/7, archive-ready); the
+integration review, the spec sync, and the archive are the follow-up. The
 section-1 review returned two P1 findings — the early evaluation awaited the implementation
 fingerprint without the turn signal, and the shell-only-tick regression left task 1.1 unchecked on
 disk — both fixed with a stopped-turn test and a corrected fixture. A further section-1 round added
@@ -1302,5 +1302,5 @@ without a write observation, and an existing invalid-directory plan. The whole-t
 again. A full-gate rerun on this revision stopped at typecheck on the concurrent
 `add-worktree-cleanup` test (`plugin-worktrees/test/git.test.ts`), not on this change; the workflows
 package typecheck, build, and 22/22 early-lane tests are green. The last complete full green gate
-remains the prior revision (3589 tests, 3 skipped). A fresh section-1 review of the fixed revision runs as
-`run-mwywizgo-8c6e90ab`; its verdict is pending.
+remains the prior revision (3589 tests, 3 skipped). The final section-1 round PASSed as
+`run-mwywopux-1f36ec47` with no findings.
