@@ -29,3 +29,20 @@ Desktop patch or remove user entries; a retired id with no counterpart stays a n
 
 - **WHEN** the effective patch carries no stale first-party row id
 - **THEN** the command keeps the existing reconcile, mirror, and page-written-settings behavior
+
+### Requirement: Retired first-party packages are managed
+
+The development command SHALL treat the retired standalone `@dsh-setup/plugin-delegation-rules`
+package as managed: reconciling a reused development profile removes its dependency and selection,
+and the read-only Desktop mirror omits it. Unrelated user bundles and dependencies MUST be
+preserved, and the retired plugin's review runtime MUST NOT be mounted.
+
+#### Scenario: Reused dev profile with the retired plugin
+
+- **WHEN** a reused development profile selects or depends on `@dsh-setup/plugin-delegation-rules`
+- **THEN** the command removes it, keeps the unrelated user bundles, and links the requested development selection
+
+#### Scenario: Legacy Desktop with the retired plugin
+
+- **WHEN** the Desktop mirror contains `@dsh-setup/plugin-delegation-rules` and unrelated user bundles
+- **THEN** the mirrored selection omits the retired plugin and keeps the unrelated bundles

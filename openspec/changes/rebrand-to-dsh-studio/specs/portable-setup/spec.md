@@ -52,12 +52,11 @@ Later releases MUST keep the existing `v<version>` tag rule and are not pinned t
 
 ### Requirement: Legacy setup migration
 
-The installer SHALL detect a target profile that depends on or selects `@dsh-setup/setup` or a
-standalone `@dsh-setup/plugin-*` bundle before writing anything, refuse the run, and name the
-offending bundle, its removal, and the rerun command. It MUST NOT install the new setup beside a
-legacy bundle, remove the dependency, or rewrite the profile patch. The refusal is the one-time
-cross-scope migration; a profile that already selects `@dsh-studio/setup` reruns as the update
-requirement describes.
+The installer SHALL detect a profile that depends on or selects `@dsh-setup/setup` or a standalone
+`@dsh-setup/plugin-*` bundle before writing anything, refuse, and name the offending bundle, its
+removal, and the rerun command. The refusal makes no installation or removal and leaves the
+selection and patch unchanged; it does not rewrite the patch. A profile with no legacy bundle that
+selects `@dsh-studio/setup` reruns as the update requirement describes.
 
 #### Scenario: Legacy profile refused
 
@@ -69,15 +68,32 @@ requirement describes.
 - **WHEN** the target profile depends on or selects a standalone `@dsh-setup/plugin-*` bundle and no legacy setup bundle
 - **THEN** the installer stops before changing any file, names that bundle and the replacement choice, and installs nothing
 
-#### Scenario: Both setups never compose
+#### Scenario: Only one setup after refusal
 
-- **WHEN** the installer refuses a legacy profile
-- **THEN** the profile's bundle selection and patch are unchanged and `@dsh-studio/setup` is not installed
+- **WHEN** the installer refuses a legacy profile that does not yet select `@dsh-studio/setup`
+- **THEN** the run installs nothing, and the selection and patch are unchanged, so no second setup is added
 
 #### Scenario: Fresh profile unaffected
 
 - **WHEN** the target profile has no legacy setup and no standalone legacy first-party plugin bundle
 - **THEN** the installer proceeds with its normal install and verification
+
+### Requirement: Legacy detection precedence
+
+The migration detection MUST take precedence whenever any legacy dependency or selection remains,
+even when the target profile also selects `@dsh-studio/setup`. A mixed profile MUST be treated as
+legacy: the run refuses before writing and installs or removes nothing, so its pre-existing
+packages, selection, and files remain as they were.
+
+#### Scenario: Mixed profile refused
+
+- **WHEN** the target profile selects both `@dsh-setup/setup` and `@dsh-studio/setup`, or a legacy plugin bundle beside the new setup
+- **THEN** the installer stops before writing, performs no installation or removal, and leaves the pre-existing packages, selection, and patch unchanged
+
+#### Scenario: Legacy wins over update
+
+- **WHEN** a mixed profile also satisfies the update requirement's precondition
+- **THEN** the migration requirement applies, no update is attempted, and the refusal names the legacy bundle and the removal-and-rerun action
 
 ### Requirement: Legacy migration documentation
 
@@ -135,10 +151,12 @@ adapter row.
 
 ### Requirement: Resolved setup source
 
-Before changing the target profile, the installer SHALL verify that the source it resolved is the
-`@dsh-studio/setup` package: the selected index entry names it, a local checkout declares it, and
-an explicit `-SetupVersion` or release-tag fallback is at or above `1.0.0`. A legacy source MUST be
-refused before any target-profile write, including in a dry run.
+Before changing the target profile, the installer SHALL verify that the index entry names
+`@dsh-studio/setup`, that an explicit version or tag fallback is at or above `1.0.0`, that the
+package manifest at the resolved commit and subdirectory declares `@dsh-studio/setup` with the
+resolved version, and that a local checkout's manifest does the same. Any mismatch MUST be refused
+before a target-profile write, including in a dry run, and the same commit or directory is
+installed.
 
 #### Scenario: Explicit legacy version refused
 
@@ -150,6 +168,16 @@ refused before any target-profile write, including in a dry run.
 - **WHEN** the index offers no `@dsh-studio/setup` entry and every release tag predates `1.0.0`
 - **THEN** the tag fallback is refused before any profile write and names the new identity
 
+#### Scenario: Correctly named entry with a legacy manifest refused
+
+- **WHEN** an index entry named `@dsh-studio/setup` points at a commit whose `packages/setup` manifest is a legacy package or a different version
+- **THEN** the installer refuses before changing the target profile and installs nothing
+
+#### Scenario: Fallback tag with a mismatched manifest refused
+
+- **WHEN** the tag fallback resolves a tag whose `packages/setup` manifest is not `@dsh-studio/setup` at the resolved version
+- **THEN** the installer refuses before changing the target profile and installs nothing
+
 #### Scenario: Legacy local checkout refused
 
 - **WHEN** a local setup source declares the legacy package name
@@ -157,36 +185,52 @@ refused before any target-profile write, including in a dry run.
 
 #### Scenario: New identity resolved
 
-- **WHEN** the index, an explicit version, the tag fallback, or a local checkout resolves `@dsh-studio/setup` at or above `1.0.0`
+- **WHEN** the index, an explicit version, the tag fallback, or a local checkout resolves `@dsh-studio/setup` at or above `1.0.0` with a matching manifest
 - **THEN** the install proceeds with its normal verification
+
+#### Scenario: Verified source installed
+
+- **WHEN** the manifest at the resolved commit and subdirectory matches
+- **THEN** the installer installs that same commit and subdirectory, not a re-resolved alternative
 
 #### Scenario: Dry run reports the same refusal
 
-- **WHEN** the installer runs with its dry-run option and a legacy source would be resolved
+- **WHEN** the installer runs with its dry-run option and a legacy or mismatched source would be resolved
 - **THEN** the run reports the refusal and changes no file
 
 ### Requirement: Explicit setup spec verification
 
-Before changing the target profile, the installer SHALL resolve an explicit `-SetupSpec` source's
-package name and version outside that profile: a local path is read directly, and a remote spec is
-staged in an isolated throwaway location. A source that does not resolve to `@dsh-studio/setup`
-MUST be refused before any target-profile write, including a dry run; only the verified source is
-installed, a remote spec at the commit its staged manifest came from.
+An explicit `-SetupSpec` SHALL be verified outside the target profile before use: a directory's
+manifest is read directly, and a Git spec is resolved and staged at its commit. The manifest MUST
+declare `@dsh-studio/setup` at the resolved version; otherwise the run refuses before a
+target-profile write. The verified directory or commit is installed.
 
 #### Scenario: Legacy local override refused
 
 - **WHEN** an already-migrated profile is given a legacy local checkout through `-SetupSpec`, in normal or dry-run mode
 - **THEN** the installer stops before changing the target profile, names the new identity, and the profile's files are unchanged
 
-#### Scenario: Remote legacy spec refused
+#### Scenario: Git override pinned to its commit
 
-- **WHEN** the explicit spec is staged in an isolated location and resolves to the legacy package
-- **THEN** the installer refuses before changing the target profile
+- **WHEN** the explicit spec is a Git spec
+- **THEN** the resolved commit is staged, its manifest verified, and that same commit installed
 
-#### Scenario: Verified override installed
+### Requirement: Packed source verification
 
-- **WHEN** the explicit spec resolves to `@dsh-studio/setup`
-- **THEN** that same source is installed and the installed package name and version are verified
+A packed source — a local `.tgz`, an archive URL, or a registry spec resolved to its tarball —
+SHALL be staged from its exact bytes and its manifest read from the archive. A legacy or
+version-mismatched manifest MUST be refused before a target-profile write, and the exact staged
+archive bytes are installed.
+
+#### Scenario: Packed archive override installed
+
+- **WHEN** a packed archive's manifest declares `@dsh-studio/setup` at the resolved version
+- **THEN** the exact staged archive bytes are installed and the run verifies the installed package name and version
+
+#### Scenario: Legacy packed archive refused
+
+- **WHEN** a packed archive's manifest declares the legacy package or a mismatched version
+- **THEN** the run refuses before changing the target profile
 
 ## MODIFIED Requirements
 
@@ -221,12 +265,12 @@ The setup patch SHALL carry owner defaults: default model and reasoning effort, 
 
 ### Requirement: Non-destructive owner-profile verification
 
-The repository SHALL provide a dogfood command that verifies the installer against a copy of the current machine's Desktop profile. The command MUST NOT write that profile, stop or restart the running Harness, or disturb any Harness home outside the throwaway copy. The installer MUST refuse to close the Harness whose process tree hosts the calling shell. The command's owner-row preservation check SHALL treat `dsh-setup-nuphus-mcp` and `dsh-setup-serena` as explicitly retired adapter rows that may disappear from the composed copy, while every other owner-patched row MUST keep its effective config. When the copied profile still depends on or selects the legacy setup or a standalone `@dsh-setup/plugin-*` bundle, the command MUST stop before composing or installing, name the legacy bundles, and direct the user to the copy-only migration rehearsal; it MUST NOT remove the legacy bundle, edit the copied patch, or migrate the profile.
+The repository SHALL provide a dogfood command that verifies the installer against a copy of the current machine's Desktop profile. The command MUST NOT write that profile, stop or restart the running Harness, or disturb any Harness home outside the throwaway copy. The installer MUST refuse to close the Harness whose process tree hosts the calling shell. The command's owner-row preservation check SHALL treat `dsh-setup-nuphus-mcp`, `dsh-setup-serena`, and the removed `dsh-setup-delegation-rules` as explicitly retired rows that may disappear from the composed copy, while every other owner-patched row MUST keep its effective config. When the copied profile still depends on or selects the legacy setup or a standalone `@dsh-setup/plugin-*` bundle, the command MUST stop before composing or installing, name the legacy bundles, and direct the user to the copy-only migration rehearsal; it MUST NOT remove the legacy bundle, edit the copied patch, or migrate the profile.
 
 #### Scenario: Dogfood on the owner's machine
 
 - **WHEN** a developer runs the documented dogfood command from a shell hosted by the running Harness
-- **THEN** the installer runs against a throwaway copy of the profile, the composed copy shows the setup rows and defaults effective, every owner-patched row except the retired adapter rows keeps its effective config, the retired adapter rows may be absent, and the live profile's files are byte-identical afterwards
+- **THEN** the installer runs against a throwaway copy of the profile, the composed copy shows the setup rows and defaults effective, every owner-patched row except the retired rows (the retired adapters and the removed delegation row) keeps its effective config, the retired rows may be absent, and the live profile's files are byte-identical afterwards
 
 #### Scenario: Live install from a hosted shell
 
@@ -238,6 +282,11 @@ The repository SHALL provide a dogfood command that verifies the installer again
 - **WHEN** the owner's profile patch still targets `dsh-setup-nuphus-mcp` or `dsh-setup-serena` and the installed composition omits that row
 - **THEN** the dogfood preservation check reports the intended retirement, does not fail for the missing retired row, and still fails when any other owner-patched row disappears
 
+#### Scenario: Migrated profile keeps the orphaned delegation row
+
+- **WHEN** the migrated owner profile's patch retains the inert `dsh-setup-delegation-rules` entry and an active owner-patched row is missing from the composed copy
+- **THEN** the run accepts the orphaned entry as intended retirement and still fails for the missing active row
+
 #### Scenario: Legacy owner profile refused
 
 - **WHEN** the copied Desktop profile still depends on or selects the legacy setup or a standalone `@dsh-setup/plugin-*` bundle
@@ -248,9 +297,10 @@ The repository SHALL provide a dogfood command that verifies the installer again
 Rerunning the documented install command on an installation that already selects `@dsh-studio/setup`
 SHALL update it to the newest released setup version of the same package identity. The installer MUST
 verify that the installed version is the version it resolved, and MUST fail the run when they
-differ. A rerun on a profile that still selects the legacy `@dsh-setup/setup` identity is the
-one-time cross-scope migration, not an update: the installer MUST refuse it as the legacy migration
-requirement defines and MUST NOT install `@dsh-studio/setup` beside it.
+differ. A rerun on a profile that still depends on or selects any legacy `@dsh-setup` bundle is the
+one-time cross-scope migration, not an update: legacy detection takes precedence even when the
+profile also selects `@dsh-studio/setup`, and the installer MUST refuse it as the legacy migration
+requirement defines, installing or removing nothing during the run.
 
 #### Scenario: Newer release available
 

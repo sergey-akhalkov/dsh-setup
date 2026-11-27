@@ -53,7 +53,7 @@ the same descriptive alt text SHALL appear in `README.md` and the installation g
 #### Scenario: Renamed market shown
 
 - **WHEN** the tracked image and both alt texts are inspected
-- **THEN** the image shows the `dsh-studio` market title and setup card, and neither the image nor either alt text carries the legacy `dsh-setup` spelling
+- **THEN** the image shows the `dsh-studio` market title and setup card, and neither the image nor either alt text carries the previous identity's name
 
 #### Scenario: Both descriptions agree
 

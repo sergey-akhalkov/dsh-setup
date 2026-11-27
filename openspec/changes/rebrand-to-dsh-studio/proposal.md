@@ -22,22 +22,27 @@ major release with an explicit migration.
   slot ids, command definition ids) follow the package rename.
 - The installer detects a profile that still depends on or selects `@dsh-setup/setup` or a
   standalone `@dsh-setup/plugin-*` bundle, refuses before writing, and names the
-  removal-and-rerun action. It never installs the new setup beside a legacy bundle and never
-  rewrites the profile patch. This refusal is the one-time cross-scope migration: once a profile
-  selects `@dsh-studio/setup`, a rerun is the normal same-scope update. Before any target-profile
-  write the installer also verifies that the source it resolved is `@dsh-studio/setup`, including
-  an explicit `-SetupSpec`: a local manifest is read directly, a remote spec is staged outside the
-  target profile, and only the source that passed verification is installed, so an explicit legacy
-  version, tag fallback, or checkout cannot install the old identity.
+  removal-and-rerun action. Legacy detection takes precedence whenever any legacy bundle remains,
+  even in a profile that already selects `@dsh-studio/setup`; a refusal installs or removes
+  nothing. It never installs the new setup beside a legacy bundle and never rewrites the profile
+  patch. The refusal is the one-time cross-scope migration: once a profile selects
+  `@dsh-studio/setup` and no legacy bundle remains, a rerun is the normal same-scope update. Before
+  any target-profile write the installer resolves the source and verifies the `packages/setup`
+  manifest at the resolved commit and subdirectory, refusing a legacy or version-mismatched
+  manifest; an explicit `-SetupSpec` is verified as a directory, a Git commit, or the exact staged
+  bytes of a packed archive, and only the verified form is installed.
 - `pnpm dogfood` refuses a copied Desktop profile that still selects the legacy identity, names the
-  legacy bundles, and points to the copy-only migration rehearsal instead of migrating the copy.
+  legacy bundles, and points to the copy-only migration rehearsal instead of migrating the copy; a
+  migrated profile's inert `dsh-setup-delegation-rules` entry is accepted as retired while a
+  missing active row still fails.
 - The migration substitutes only row ids and packages that have a current `@dsh-studio`
   counterpart: owners also replace the four copied observability `mounted.section` values, move a
   removed delegation-rules intent to the workflows reviewers and definitions, and keep the retired
   adapter row ids as documented no-ops controlled by the lazy-server list.
-- The development command stops before starting the host when the effective development profile
+- The development command recognizes the retired standalone `@dsh-setup/plugin-delegation-rules`
+  package as managed and stops before starting the host when the effective development profile
   carries a stale first-party row target that has a current counterpart, instead of silently
-  dropping an owner's disabled row; retired ids stay no-ops.
+  dropping an owner's disabled row or mounting the retired review runtime; retired ids stay no-ops.
 - The first release under the new identity is `1.0.0`, tagged `v1.0.0`, after the repository
   rename and the new Pages check; later releases keep the normal `v<version>` tag rule.
 - Historical artifacts keep their old spelling: archived changes, historical status notes,
@@ -60,17 +65,19 @@ guard.
 ### Modified Capabilities
 
 - `portable-setup`: adds the project identity and row-namespace requirement, the resolved setup
-  source and explicit-spec verification requirements, and the legacy installation migration
-  requirement for the setup bundle and standalone legacy plugins; amends the update requirement to
-  distinguish the cross-scope migration from same-scope updates; documents counterpart-bound
-  retargeting, the four observability section replacements, and the retired ids; adds the
-  dogfood legacy-copy refusal to the owner-profile verification requirement; and renames the lazy
-  MCP row in the defaults requirement.
+  source requirement with manifest verification at the resolved commit, the explicit-spec
+  verification for directories, Git specs, and packed archives, and the legacy installation
+  migration requirement for the setup bundle and standalone legacy plugins; gives legacy detection
+  precedence in a mixed profile; amends the update requirement to distinguish the cross-scope
+  migration from same-scope updates; documents counterpart-bound retargeting, the four
+  observability section replacements, and the retired ids; adds the dogfood legacy-copy refusal and
+  the orphaned delegation-row allowance to the owner-profile verification requirement; and renames
+  the lazy MCP row in the defaults requirement.
 - `plugin-market`: the update-visibility requirement covers only the new package identity, and the
   Discover route documentation, its shared screenshot, and both alt texts move to the new market.
-- `dev-loop`: the development command refuses a stale first-party row target that has a current
-  counterpart before starting the host, while keeping the existing reconciliation and mirror
-  behavior.
+- `dev-loop`: the development command treats the retired delegation plugin as managed and refuses a
+  stale first-party row target that has a current counterpart before starting the host, while
+  keeping the existing reconciliation and mirror behavior.
 - `refactoring`: the portability requirement no longer assumes `dsh-setup` paths.
 - `exploratory-testing`: the portability requirement no longer assumes `dsh-setup` paths.
 - `codex-subagent`: the setup delivery scenario names the renamed row id.
@@ -90,17 +97,21 @@ guard.
 - 24 package manifests (23 plugin bundles plus the setup bundle), 23 composition fragments,
   `packages/setup/defaults.yml`, and the generator constants in `scripts/lib`.
 - `install.ps1` defaults, examples, setup marker, installed-package path, a new legacy setup and
-  legacy plugin detection guard, and a resolved-source identity check including an explicit
-  `-SetupSpec`; `setup-hindsight.ps1` URLs; `scripts/dogfood.ts` legacy-copy refusal.
+  legacy plugin detection guard with precedence in a mixed profile, and source verification of the
+  manifest at the resolved commit/subdirectory and of explicit directory, Git, or packed-archive
+  sources; `setup-hindsight.ps1` URLs; `scripts/dogfood.ts` legacy-copy refusal and retired
+  delegation-row allowance.
 - `dsh.json` repository; README and the install, release, contributing, plugin, setup-composition,
   autonomy, worktrees detail, session-safety, Hindsight, Serena, Ponytail, RTK, principles,
   verification-gate, answer-page, Rust, and OpenSpec documentation; the Discover screenshot
   `docs/images/discover-market.png` and its alt text in README and the install guide; the
   issue-triage marker documentation.
 - Repository tests and validators for generation, fragments, market, installer identity and
-  migration (including an explicit legacy spec on an already-migrated profile), composition,
-  dogfood legacy refusal, dev-loop reconciliation and stale row targets, GitHub comment markers,
-  question-timeout settings, plugin wiring, and the shared screenshot.
+  migration (including a mixed profile, a mislabeled index entry, a mismatched fallback tag, an
+  explicit legacy spec on an already-migrated profile, and a packed-archive override), composition,
+  dogfood legacy refusal and the orphaned delegation entry, dev-loop reconciliation, retired-package
+  mirroring, and stale row targets, GitHub comment markers, question-timeout settings, plugin
+  wiring, and the shared screenshot.
 - Installed profiles: one reinstall after removing the legacy setup or standalone legacy plugin
   bundles; stale overrides are retargeted only where a current counterpart exists, copied
   observability maps also replace the four `mounted.section` values, and the retired adapter and
