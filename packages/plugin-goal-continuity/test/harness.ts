@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { GoalBlockReason, GoalOperation, GoalRef, GoalView } from '@deepseek-ai/dsh-goal'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
-import { apply, type Config } from '../lib/index.js'
+import { apply, type Config, goalContinuityStateDirectory } from '../lib/index.js'
 
 /**
  * Test doubles for the supervisor: a fake live agent, a fake goal service that
@@ -103,6 +106,18 @@ export class FakeGoals {
     this.#assertAgent(agent)
     this.reads.push(agent)
     return this.#view()
+  }
+
+  create(agent: Agent, request: { objective: string; maxGoalRounds?: number }): GoalView {
+    this.#assertAgent(agent)
+    this.calls.push('create')
+    if (this.goal !== undefined) throw goalError('GOAL_EXISTS')
+    this.goal = makeGoal({
+      objective: request.objective,
+      ...(request.maxGoalRounds === undefined ? {} : { maxGoalRounds: request.maxGoalRounds }),
+    })
+    this.#change('create')
+    return this.#view(this.goal) as GoalView
   }
 
   disarm(agent: Agent): GoalView | undefined {
@@ -257,6 +272,7 @@ export interface Harness {
   readonly followups: UserMessage[]
   readonly steers: UserMessage[]
   readonly mountedAt: number
+  readonly workspace: string
   emitSession(event: unknown): void
   emitStatus(status: 'idle' | 'running'): void
   emitError(): void
@@ -274,6 +290,16 @@ export interface HarnessOptions {
   readonly throwOnInject?: boolean
   /** Omit the session creation time to exercise the first-observation fallback. */
   readonly missingCreatedAt?: boolean
+  /** The workspace directory; a fresh temp directory by default. */
+  readonly workspace?: string
+  /** Seed the versioned known-clear record before the first observation. */
+  readonly knownClear?: boolean
+  /** Seed durable consumed-resume counters before the first observation. */
+  readonly consumed?: { readonly resumes: number; readonly extensions?: Record<string, number> }
+  /** A fake compaction service; absent means compaction is unavailable. */
+  readonly compaction?: {
+    compactNow(agent: unknown, signal: AbortSignal): Promise<unknown>
+  }
 }
 
 export async function flush(): Promise<void> {
@@ -283,9 +309,11 @@ export async function flush(): Promise<void> {
 export function createHarness(options: HarnessOptions = {}): Harness {
   const ctx = new Context()
   const sessionId = `session-${randomUUID()}`
+  const workspace = options.workspace ?? mkdtempSync(join(tmpdir(), 'dsh-goal-continuity-'))
   // The supervisor and the checkpoint gate read the committed log; the harness
   // keeps every emitted event so those reads see the history the host would.
   const events: unknown[] = []
+  let eventSeq = 0
   const session = {
     id: sessionId,
     header: {
@@ -293,10 +321,24 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       id: sessionId,
       createdAt: Date.now(),
       isSeeded: false,
+      cwd: workspace,
       ...options.header,
     },
     snapshotEvents: () => events,
   } as unknown as Session
+  const stateDirectory = goalContinuityStateDirectory(workspace, sessionId)
+  const writeState = (name: string, value: unknown): void => {
+    mkdirSync(stateDirectory, { recursive: true })
+    writeFileSync(join(stateDirectory, name), `${JSON.stringify(value)}\n`, 'utf8')
+  }
+  if (options.knownClear === true) writeState('known-clear.json', { version: 1, at: 'seeded' })
+  if (options.consumed !== undefined) {
+    writeState('consumed.json', {
+      version: 1,
+      resumes: options.consumed.resumes,
+      extensions: options.consumed.extensions ?? {},
+    })
+  }
   const injected: UserMessage[] = []
   const followups: UserMessage[] = []
   const steers: UserMessage[] = []
@@ -318,12 +360,14 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const goals = new FakeGoals(ctx, agent)
   if (options.initialGoal !== undefined) goals.goal = makeGoal(options.initialGoal)
   const existing = options.existing ?? false
+  let published = existing
   const agents = new Map<string, Agent>([[sessionId, agent]])
   ctx.provide('agents', {
-    list: () => (existing ? [agent] : []),
+    list: () => (published ? [agent] : []),
     get: (id: string) => agents.get(id),
   } as never)
   ctx.provide('goals', goals as never)
+  if (options.compaction !== undefined) ctx.provide('compaction', options.compaction as never)
   const mountedAt = Date.now()
   apply(ctx, options.config)
   if (!existing) {
@@ -331,6 +375,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     if (options.missingCreatedAt === true) header.createdAt = undefined
     else header.createdAt = options.restart === true ? mountedAt - 1000 : mountedAt + 1000
     ctx.emit('agent/created', { agent, source: options.restart === true ? 'resume' : 'startup' })
+    published = true
   }
   return {
     ctx,
@@ -341,11 +386,18 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     followups,
     steers,
     mountedAt,
+    workspace,
     emitSession(event: unknown): void {
-      events.push(event)
-      ctx.emit('session/event', session, event as SessionEvent)
+      eventSeq += 1
+      const stored =
+        typeof event === 'object' && event !== null && !Array.isArray(event)
+          ? { ...(event as Record<string, unknown>), seq: eventSeq }
+          : event
+      events.push(stored)
+      ctx.emit('session/event', session, stored as SessionEvent)
     },
     emitStatus(status: 'idle' | 'running'): void {
+      ;(agent as { status: string }).status = status
       ctx.emit('agent/status', { agent, status } as never)
     },
     emitError(): void {
@@ -380,7 +432,7 @@ export function goalMessage(harness: Harness, goal: FakeGoal, round = 1): void {
 }
 
 /** A late answer to a timed question: a user message whose source names the answered call. */
-export function lateAnswer(harness: Harness, callId = 'call-pending'): void {
+export function lateAnswer(harness: Harness, callId = 'call-pending', text = 'the answer'): void {
   harness.emitSession({
     type: 'user/message',
     seq: 1,
@@ -388,8 +440,8 @@ export function lateAnswer(harness: Harness, callId = 'call-pending'): void {
     data: {
       id: randomUUID(),
       role: 'user',
-      content: [{ type: 'text', text: 'the answer' }],
-      source: { kind: 'user-question-reply', callId },
+      content: [{ type: 'text', text }],
+      source: { kind: 'user-question-reply', callId, outcome: 'answered' },
     },
   } as never)
 }
@@ -437,13 +489,13 @@ export function countCalls(harness: Harness, name: string): number {
   return harness.goals.calls.filter((call) => call === name).length
 }
 
-/** Append one tool call and its result to the session log. */
+/** Append one tool call and its result to the session log; returns the call id. */
 export function toolCall(
   harness: Harness,
   name: string,
   args: Record<string, unknown>,
   options: { isError?: boolean; turn?: number; result?: string } = {},
-): void {
+): string {
   const callId = `call-${randomUUID()}`
   const turn = options.turn ?? 1
   harness.emitSession({
@@ -469,6 +521,34 @@ export function toolCall(
         isError: options.isError === true,
       },
     },
+  })
+  return callId
+}
+
+/** Append one `todo_write` snapshot event. */
+export function todoWrite(
+  harness: Harness,
+  todos: readonly { content: string; status: 'pending' | 'in_progress' | 'completed' }[],
+  turn = 1,
+): void {
+  harness.emitSession({
+    type: 'todo/write',
+    seq: 1,
+    time: Date.now(),
+    data: { turn, todos },
+  })
+}
+
+/** Append one timed `ask_user_question` call and its structured result. */
+export function askCall(
+  harness: Harness,
+  args: Record<string, unknown>,
+  result: Record<string, unknown>,
+  options: { isError?: boolean; turn?: number } = {},
+): string {
+  return toolCall(harness, 'ask_user_question', args, {
+    ...options,
+    result: JSON.stringify(result),
   })
 }
 

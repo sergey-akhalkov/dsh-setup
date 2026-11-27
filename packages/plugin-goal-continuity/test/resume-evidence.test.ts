@@ -211,12 +211,12 @@ describe('checkpoint-evidenced continuation', () => {
     harness.emitStatus('idle')
     await harness.flush()
 
-    // A pending result settles the ask without deciding it, so the plan that
-    // asked cannot replay as a stop.
-    expect(countCalls(harness, 'resume')).toBe(1)
-    expect(notices(harness)).not.toContain('first-night')
+    // A pending result settles the ask without deciding it: the supervisor withholds the
+    // next round instead of replaying the plan or treating the timeout as an answer.
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(notices(harness)).toContain('pending with no recorded outcome')
     expect(harness.goals.goal?.phase).toBe('active')
-    expect(harness.goals.goal?.activation).toBe('armed')
+    expect(harness.goals.goal?.activation).toBe('disarmed')
   })
 
   it('treats a late question answer as a user signal', async () => {

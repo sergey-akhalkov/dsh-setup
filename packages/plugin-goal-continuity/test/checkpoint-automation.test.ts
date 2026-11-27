@@ -82,14 +82,14 @@ describe('checkpoint.automation: false', () => {
     for (let step = 0; step < 5; step += 1) await harness.preStep()
     expect(harness.steers).toHaveLength(1)
     expect(noticeText(harness.steers[0] as never)).toContain('Work checkpoint required')
-    expect(harness.ctx.get('goalContinuityStatus')).toEqual({ automation: false })
+    expect(harness.ctx.get('goalContinuityStatus')).toMatchObject({ automation: false })
   })
 
   it('reports the disabled automation to the workflow engine', async () => {
     const harness = await create({ config: { checkpoint: { automation: false } } })
-    expect(harness.ctx.get('goalContinuityStatus')).toEqual({ automation: false })
+    expect(harness.ctx.get('goalContinuityStatus')).toMatchObject({ automation: false })
     const enabled = await create()
-    expect(enabled.ctx.get('goalContinuityStatus')).toEqual({ automation: true })
+    expect(enabled.ctx.get('goalContinuityStatus')).toMatchObject({ automation: true })
   })
 })
 

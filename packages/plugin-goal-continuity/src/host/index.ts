@@ -1,5 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { mkdir, readdir, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -63,6 +70,12 @@ export interface BlockReviewConfig {
   onExhausted?: 'deny' | 'allow'
 }
 
+/** Compaction-recovery policy nested under `recovery`. */
+export interface RecoveryConfig {
+  /** Recover a terminal agent stop with one compaction and resume (default true). */
+  enabled?: boolean
+}
+
 /** Work-checkpoint policy nested under `checkpoint`. */
 export interface CheckpointConfig {
   /** Gate-only retirement switch: false keeps the tool and record, disables every checkpoint gate (default true). */
@@ -93,10 +106,25 @@ export interface CheckpointConfig {
 export interface Config {
   /** Supervise goals at all (default true). */
   enabled?: boolean
-  /** Resume an active goal observed after process start (default false). */
-  resumeAfterRestart?: boolean
-  /** Re-arm after a user abort of a turn that is not a goal round (default `non-goal`). */
+  /**
+   * Resume an active goal observed after process start (default `unattended`):
+   * `false` never resumes, `true` and `unattended` resume under the restart table.
+   */
+  resumeAfterRestart?: boolean | 'unattended'
+  /** Re-arm after a user abort of a turn that is not a goal round (default `never`). */
   resumeAfterUserStop?: 'non-goal' | 'never'
+  /** Create a goal for an eligible turn that has none (default `substantial`). */
+  autoGoal?: 'checkpoint' | 'substantial' | 'off'
+  /** Tool calls a substantial auto-goal turn needs (default 20). */
+  autoGoalMinToolCalls?: number
+  /** Idle watchdog period in seconds; 0 disables it (default 30). */
+  watchdogSeconds?: number
+  /** Idle time after a settled round before the watchdog may resume (default 60). */
+  watchdogGraceSeconds?: number
+  /** Allow an authenticated assumed default on a timed `pending` result (default true). */
+  defaultOnPending?: boolean
+  /** Compaction recovery of terminal agent stops (default enabled). */
+  recovery?: RecoveryConfig
   /** Automatic resumes allowed per session (default 20). */
   maxSessionResumes?: number
   /** Rounds added by one cap extension (default 1000). */
@@ -146,11 +174,22 @@ export interface ResolvedCheckpointConfig {
   readonly laneStaleCheckpoints: number
 }
 
+/** Fully resolved compaction-recovery policy. */
+export interface ResolvedRecoveryConfig {
+  readonly enabled: boolean
+}
+
 /** Fully resolved configuration; the plugin never runs on partial values. */
 export interface ResolvedConfig {
   readonly enabled: boolean
-  readonly resumeAfterRestart: boolean
+  readonly resumeAfterRestart: boolean | 'unattended'
   readonly resumeAfterUserStop: 'non-goal' | 'never'
+  readonly autoGoal: 'checkpoint' | 'substantial' | 'off'
+  readonly autoGoalMinToolCalls: number
+  readonly watchdogSeconds: number
+  readonly watchdogGraceSeconds: number
+  readonly defaultOnPending: boolean
+  readonly recovery: ResolvedRecoveryConfig
   readonly maxSessionResumes: number
   readonly roundExtension: number
   readonly maxRoundExtensions: number
@@ -196,8 +235,14 @@ export const DEFAULT_CHECKPOINT_CONFIG: ResolvedCheckpointConfig = Object.freeze
 /** Documented defaults; the composition fragment repeats them for the generated patch. */
 export const DEFAULT_CONFIG: ResolvedConfig = Object.freeze({
   enabled: true,
-  resumeAfterRestart: false,
+  resumeAfterRestart: 'unattended',
   resumeAfterUserStop: 'never',
+  autoGoal: 'substantial',
+  autoGoalMinToolCalls: 20,
+  watchdogSeconds: 30,
+  watchdogGraceSeconds: 60,
+  defaultOnPending: true,
+  recovery: Object.freeze({ enabled: true }),
   maxSessionResumes: 20,
   roundExtension: 1000,
   maxRoundExtensions: 2,
@@ -217,6 +262,9 @@ const BLOCK_MESSAGE_MAX_CHARS = 400
 
 /** Integer fields and their accepted inclusive range. */
 const INTEGER_RANGES = {
+  autoGoalMinToolCalls: [1, 1000],
+  watchdogSeconds: [0, 86_400],
+  watchdogGraceSeconds: [0, 86_400],
   maxSessionResumes: [0, 1000],
   roundExtension: [1, 1_000_000],
   maxRoundExtensions: [0, 100],
@@ -364,6 +412,24 @@ function resolveCheckpoint(raw: unknown): ResolvedCheckpointConfig {
   })
 }
 
+/** Validate the compaction-recovery policy and apply its default. */
+function resolveRecovery(raw: unknown): ResolvedRecoveryConfig {
+  const input = raw === undefined ? {} : raw
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw fieldError('recovery', 'must be an object')
+  }
+  const record = input as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (key !== 'enabled')
+      throw new Error(`goal-continuity: unknown config field "recovery.${key}"`)
+  }
+  const enabled = record.enabled
+  if (enabled !== undefined && typeof enabled !== 'boolean') {
+    throw fieldError('recovery.enabled', 'must be a boolean')
+  }
+  return Object.freeze({ enabled: enabled ?? true })
+}
+
 /**
  * Validate the row configuration fail-loud and apply the documented defaults.
  * @param raw - the loader-supplied config object, or undefined when the row has none.
@@ -389,7 +455,7 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     warnLegacySpeedReview()
   }
 
-  const boolean = (field: 'enabled' | 'resumeAfterRestart'): boolean => {
+  const boolean = (field: 'enabled' | 'defaultOnPending'): boolean => {
     const value = record[field]
     if (value === undefined) return DEFAULT_CONFIG[field]
     if (typeof value !== 'boolean') throw fieldError(field, 'must be a boolean')
@@ -405,6 +471,23 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     return value
   }
 
+  const rawResumeAfterRestart = record.resumeAfterRestart
+  const resumeAfterRestart =
+    rawResumeAfterRestart === undefined ? DEFAULT_CONFIG.resumeAfterRestart : rawResumeAfterRestart
+  if (
+    resumeAfterRestart !== false &&
+    resumeAfterRestart !== true &&
+    resumeAfterRestart !== 'unattended'
+  ) {
+    throw fieldError('resumeAfterRestart', 'must be false, true, or "unattended"')
+  }
+
+  const rawAutoGoal = record.autoGoal
+  const autoGoal = rawAutoGoal === undefined ? DEFAULT_CONFIG.autoGoal : rawAutoGoal
+  if (autoGoal !== 'checkpoint' && autoGoal !== 'substantial' && autoGoal !== 'off') {
+    throw fieldError('autoGoal', 'must be "checkpoint", "substantial", or "off"')
+  }
+
   const rawResumeAfterUserStop = record.resumeAfterUserStop
   const resumeAfterUserStop =
     rawResumeAfterUserStop === undefined
@@ -416,8 +499,14 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
 
   return Object.freeze({
     enabled: boolean('enabled'),
-    resumeAfterRestart: boolean('resumeAfterRestart'),
+    resumeAfterRestart,
     resumeAfterUserStop,
+    autoGoal,
+    autoGoalMinToolCalls: integer('autoGoalMinToolCalls'),
+    watchdogSeconds: integer('watchdogSeconds'),
+    watchdogGraceSeconds: integer('watchdogGraceSeconds'),
+    defaultOnPending: boolean('defaultOnPending'),
+    recovery: resolveRecovery(record.recovery),
     maxSessionResumes: integer('maxSessionResumes'),
     roundExtension: integer('roundExtension'),
     maxRoundExtensions: integer('maxRoundExtensions'),
@@ -455,7 +544,10 @@ type StopCause =
   | 'round-limit'
   | 'checkpoint-done'
   | 'checkpoint-user-decision'
+  | 'pending-decision'
   | 'no-effect-rounds'
+  | 'watchdog'
+  | 'setup'
 
 /** Outcome of one attempted automatic resume. */
 type ResumeResult = 'resumed' | 'exhausted' | 'failed'
@@ -505,6 +597,14 @@ interface AgentState {
   steerStep: number
   /** The last structured outcome of each shell call in this session, by call id. */
   shellOutcomes: Map<string, ShellOutcome>
+  /** Epoch ms of the latest settled turn, for the idle watchdog grace. */
+  lastSettledAt: number
+  /** The restart policy left the goal ineligible until a direct user message. */
+  restartHold: boolean
+  /** The latest direct user message, kept for adoption objectives. */
+  lastDirect: string | undefined
+  /** The turn the loop guard reset, whose automatic follow-up owns the recovery. */
+  resetFollowupTurn: number | null
 }
 
 /** What a shell tool's structured result proves about the command's exit. */
@@ -595,8 +695,14 @@ function causeLabel(cause: StopCause): string {
       return 'the last work checkpoint declaring the objective done'
     case 'checkpoint-user-decision':
       return 'the last work checkpoint naming a user decision'
+    case 'pending-decision':
+      return 'a question waiting for the user'
     case 'no-effect-rounds':
       return 'two consecutive goal rounds without effect'
+    case 'watchdog':
+      return 'the idle watchdog'
+    case 'setup':
+      return 'goal setup'
   }
 }
 
@@ -2734,6 +2840,56 @@ function planStop(plan: ContinuationPlan): { cause: StopCause; detail: string } 
   }
 }
 
+/** The question ids one `ask_user_question` argument string carries. */
+function askQuestionIds(argumentsText: string): string[] | undefined {
+  try {
+    const value: unknown = JSON.parse(argumentsText)
+    if (!isRecord(value) || !Array.isArray(value.questions)) return undefined
+    return value.questions
+      .filter(isRecord)
+      .map((question) => question.id)
+      .filter((id): id is string => typeof id === 'string' && id !== '')
+  } catch {
+    return undefined
+  }
+}
+
+/** Whether one recorded `ask_user_question` result is the timed `pending` shape. */
+function askResultIsPending(resultText: string): boolean {
+  try {
+    const value: unknown = JSON.parse(resultText)
+    return isRecord(value) && value.pending === true
+  } catch {
+    return false
+  }
+}
+
+/** The ask call ids a checkpoint argument string records as decisions. */
+function checkpointDecisionAskIds(argumentsText: string): string[] {
+  try {
+    const value: unknown = JSON.parse(argumentsText)
+    if (!isRecord(value) || !Array.isArray(value.decisions)) return []
+    return value.decisions
+      .filter(isRecord)
+      .map((decision) => decision.askCallId)
+      .filter((id): id is string => typeof id === 'string' && id !== '')
+  } catch {
+    return []
+  }
+}
+
+/** Release the withholdings a fresh resumable plan answers. */
+function releaseForPlan(ctx: Context, agent: Agent, state: AgentState): void {
+  if (state.turn === null) return
+  const plan = latestCheckpointPlan(agent, state.turn)
+  if (plan === undefined || plan.outcome !== 'continue') return
+  const workspace = workspaceFor(ctx, agent)
+  const sessionId = agent.session.id
+  if (planStop(plan) === undefined) {
+    clearWithholding(workspace, sessionId, ['no-effect', 'fault'])
+  }
+}
+
 /**
  * One bounded notice naming the stop and the recovery action. The evidence is
  * bounded to the room the recovery sentence leaves, so truncation can never cut
@@ -2747,6 +2903,308 @@ function stopNotice(
   const tail = '. The goal stays active and unchanged. '
   const room = NOTICE_TEXT_MAX_CHARS - header.length - tail.length - recovery.length
   return `${header}${bound(stop.detail, Math.max(80, room))}${tail}${recovery}`
+}
+
+/** Why a local withholding stops automatic continuation until its own release event. */
+type WithholdingReason =
+  | 'done'
+  | 'user_decision'
+  | 'pending-decision'
+  | 'no-effect'
+  | 'budget'
+  | 'fault'
+
+/** A user Stop, pause, or clear: cleared only by a later direct user message. */
+interface StopMarker {
+  readonly version: 1
+  readonly goalId: string
+  readonly revision: number
+  readonly seq: number
+  readonly at: string
+}
+
+/** One local withholding and the decision subject it belongs to. */
+interface Withholding {
+  readonly version: 1
+  readonly reason: WithholdingReason
+  readonly detail: string
+  readonly goalId?: string
+  readonly revision?: number
+  /** An ask call id or bottleneck id, so a release names only its own decision. */
+  readonly subject?: string
+  readonly at: string
+}
+
+/** Durable counters: reserved before the mutation so a crash never refunds. */
+interface ConsumedRecord {
+  readonly version: 1
+  resumes: number
+  extensions: Record<string, number>
+}
+
+/** The versioned healthy record; its absence on a restored agent withholds. */
+interface KnownClearRecord {
+  readonly version: 1
+  readonly at: string
+}
+
+/** One claimed compaction recovery, written before compaction starts. */
+interface RecoveryClaimRecord {
+  readonly version: 1
+  readonly goalId: string
+  readonly revision: number
+  readonly turn: number
+  readonly cause: StopCause
+  readonly phase: 'claimed' | 'compacted'
+  readonly at: string
+}
+
+/** Bounded per-session status line. */
+interface StatusEntry {
+  readonly at: string
+  readonly text: string
+}
+
+/** Local autonomy state; machine-local scratch under the ignored `.dsh/` root. */
+const AUTONOMY_STATE_DIR = join('.dsh', 'goal-continuity', 'state')
+const MAX_STATUS_ENTRIES = 40
+const MAX_STATUS_TEXT_CHARS = 300
+const MAX_STATE_TEXT_CHARS = 400
+
+/** The one state directory for a session under the workspace. */
+export function goalContinuityStateDirectory(workspace: string, sessionId: string): string {
+  return join(
+    workspace,
+    AUTONOMY_STATE_DIR,
+    createHash('sha256').update(sessionId).digest('hex').slice(0, 16),
+  )
+}
+
+function stopMarkerPath(workspace: string, sessionId: string): string {
+  return join(goalContinuityStateDirectory(workspace, sessionId), 'stop-marker.json')
+}
+
+function withholdingPath(workspace: string, sessionId: string): string {
+  return join(goalContinuityStateDirectory(workspace, sessionId), 'withholding.json')
+}
+
+function consumedPath(workspace: string, sessionId: string): string {
+  return join(goalContinuityStateDirectory(workspace, sessionId), 'consumed.json')
+}
+
+function knownClearPath(workspace: string, sessionId: string): string {
+  return join(goalContinuityStateDirectory(workspace, sessionId), 'known-clear.json')
+}
+
+function recoveryClaimPath(workspace: string, sessionId: string): string {
+  return join(goalContinuityStateDirectory(workspace, sessionId), 'recovery.json')
+}
+
+function statusPath(workspace: string, sessionId: string): string {
+  return join(goalContinuityStateDirectory(workspace, sessionId), 'status.json')
+}
+
+/** Read one versioned state record; a missing or malformed file is no record. */
+function readStateRecord<T extends { readonly version: number }>(path: string): T | undefined {
+  try {
+    const value: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    if (!isRecord(value) || value.version !== 1) return undefined
+    return value as unknown as T
+  } catch {
+    return undefined
+  }
+}
+
+/** Write one state record atomically; false means the record did not land. */
+function writeStateRecord(path: string, record: object): boolean {
+  try {
+    mkdirSync(dirname(path), { recursive: true })
+    const temporary = `${path}.${randomUUID()}.tmp`
+    writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
+    renameSync(temporary, path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Remove one state record; an absent file is already clear. */
+function removeStateRecord(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch {
+    // An absent or locked file has no release to undo.
+  }
+}
+
+/** The session's last committed sequence, or 0 before the first event. */
+function sessionSequence(agent: Agent): number {
+  const events = sessionEvents(agent)
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const seq = events[index]?.seq
+    if (typeof seq === 'number' && Number.isSafeInteger(seq)) return seq
+  }
+  return 0
+}
+
+/** Read the durable user-stop marker. */
+function readStopMarker(workspace: string, sessionId: string): StopMarker | undefined {
+  const marker = readStateRecord<StopMarker>(stopMarkerPath(workspace, sessionId))
+  return marker !== undefined &&
+    typeof marker.goalId === 'string' &&
+    typeof marker.revision === 'number' &&
+    typeof marker.seq === 'number'
+    ? marker
+    : undefined
+}
+
+/** Write the durable user-stop marker; false when the known-clear record must be invalidated. */
+function writeStopMarker(
+  agent: Agent,
+  workspace: string,
+  goalId: string,
+  revision: number,
+): boolean {
+  const written = writeStateRecord(stopMarkerPath(workspace, agent.session.id), {
+    version: 1,
+    goalId,
+    revision,
+    seq: sessionSequence(agent),
+    at: new Date().toISOString(),
+  } satisfies StopMarker)
+  if (!written) invalidateKnownClear(workspace, agent.session.id)
+  return written
+}
+
+/** Clear the marker only on a later direct user message. */
+function clearStopMarkerLaterThan(workspace: string, sessionId: string, seq: number): void {
+  const marker = readStopMarker(workspace, sessionId)
+  if (marker === undefined || seq < marker.seq) return
+  removeStateRecord(stopMarkerPath(workspace, sessionId))
+}
+
+/** Read the durable withholding. */
+function readWithholding(workspace: string, sessionId: string): Withholding | undefined {
+  const value = readStateRecord<Withholding>(withholdingPath(workspace, sessionId))
+  return value !== undefined && typeof value.reason === 'string' && typeof value.detail === 'string'
+    ? value
+    : undefined
+}
+
+/** Write the durable withholding; false fails open and is visible in the status line. */
+function writeWithholding(
+  workspace: string,
+  sessionId: string,
+  reason: WithholdingReason,
+  detail: string,
+  subject?: { readonly goalId?: string; readonly revision?: number; readonly subject?: string },
+): boolean {
+  return writeStateRecord(withholdingPath(workspace, sessionId), {
+    version: 1,
+    reason,
+    detail: bound(detail, MAX_STATE_TEXT_CHARS),
+    ...(subject?.goalId === undefined ? {} : { goalId: subject.goalId }),
+    ...(subject?.revision === undefined ? {} : { revision: subject.revision }),
+    ...(subject?.subject === undefined ? {} : { subject: subject.subject }),
+    at: new Date().toISOString(),
+  } satisfies Withholding)
+}
+
+/** Release a withholding by reason and, when named, by its own subject. */
+function clearWithholding(
+  workspace: string,
+  sessionId: string,
+  reasons: readonly WithholdingReason[],
+  subject?: string,
+): boolean {
+  const current = readWithholding(workspace, sessionId)
+  if (current === undefined || !reasons.includes(current.reason)) return false
+  if (subject !== undefined && current.subject !== undefined && current.subject !== subject) {
+    return false
+  }
+  removeStateRecord(withholdingPath(workspace, sessionId))
+  return true
+}
+
+/** Read the consumed-resume counters. */
+function readConsumed(workspace: string, sessionId: string): ConsumedRecord | undefined {
+  const value = readStateRecord<ConsumedRecord>(consumedPath(workspace, sessionId))
+  if (value === undefined || typeof value.resumes !== 'number') return undefined
+  return {
+    version: 1,
+    resumes: Math.max(0, Math.trunc(value.resumes)),
+    extensions: isRecord(value.extensions)
+      ? Object.fromEntries(
+          Object.entries(value.extensions).filter(
+            (entry): entry is [string, number] =>
+              typeof entry[1] === 'number' && Number.isSafeInteger(entry[1]) && entry[1] >= 0,
+          ),
+        )
+      : {},
+  }
+}
+
+/** Persist the consumed-resume counters before a resume or extension mutates the goal. */
+function writeConsumed(
+  workspace: string,
+  sessionId: string,
+  resumes: number,
+  extensions: ReadonlyMap<string, number>,
+): boolean {
+  return writeStateRecord(consumedPath(workspace, sessionId), {
+    version: 1,
+    resumes,
+    extensions: Object.fromEntries(extensions),
+  } satisfies ConsumedRecord)
+}
+
+/** Read the versioned known-clear record. */
+function readKnownClear(workspace: string, sessionId: string): KnownClearRecord | undefined {
+  return readStateRecord<KnownClearRecord>(knownClearPath(workspace, sessionId))
+}
+
+/** Initialize the known-clear record on a fresh agent or a create/adopt. */
+function writeKnownClear(workspace: string, sessionId: string): boolean {
+  return writeStateRecord(knownClearPath(workspace, sessionId), {
+    version: 1,
+    at: new Date().toISOString(),
+  } satisfies KnownClearRecord)
+}
+
+/** A failed Stop-marker write invalidates the clear record so restart withholds. */
+function invalidateKnownClear(workspace: string, sessionId: string): void {
+  removeStateRecord(knownClearPath(workspace, sessionId))
+}
+
+/** Read the open compaction-recovery claim. */
+function readRecoveryClaim(workspace: string, sessionId: string): RecoveryClaimRecord | undefined {
+  const value = readStateRecord<RecoveryClaimRecord>(recoveryClaimPath(workspace, sessionId))
+  return value !== undefined &&
+    typeof value.goalId === 'string' &&
+    typeof value.revision === 'number' &&
+    typeof value.turn === 'number'
+    ? value
+    : undefined
+}
+
+/** Append one bounded status line; local status is best-effort and never fails a turn. */
+function appendStatus(workspace: string, sessionId: string, kind: string, text: string): void {
+  const path = statusPath(workspace, sessionId)
+  const current = readStateRecord<{ version: 1; entries?: unknown }>(path)
+  const entries: StatusEntry[] = Array.isArray(current?.entries)
+    ? current.entries.filter(
+        (entry): entry is StatusEntry =>
+          isRecord(entry) && typeof entry.text === 'string' && typeof entry.at === 'string',
+      )
+    : []
+  entries.push({
+    at: new Date().toISOString(),
+    text: bound(`${kind}: ${text}`, MAX_STATUS_TEXT_CHARS),
+  })
+  writeStateRecord(path, {
+    version: 1,
+    entries: entries.slice(-MAX_STATUS_ENTRIES),
+  })
 }
 
 /** Every decoded string value in one tool call's serialized arguments. */
@@ -3276,9 +3734,13 @@ interface ToolRegistrar {
 }
 
 /** Register the checkpoint tool; a host without a tool registry keeps running. */
-function installCheckpointTool(ctx: Context, stateFor: (agent: Agent) => AgentState): void {
+function installCheckpointTool(
+  ctx: Context,
+  stateFor: (agent: Agent) => AgentState,
+  _config: ResolvedConfig,
+): boolean {
   const tools = optionalService<ToolRegistrar>(ctx, 'tools')
-  if (tools === undefined || typeof tools.register !== 'function') return
+  if (tools === undefined || typeof tools.register !== 'function') return false
   tools.register({
     name: CHECKPOINT_TOOL,
     description:
@@ -3443,6 +3905,7 @@ function installCheckpointTool(ctx: Context, stateFor: (agent: Agent) => AgentSt
       return output
     },
   })
+  return true
 }
 
 /** Install the periodic mid-turn checkpoint trigger and the turn-close gates. */
@@ -3787,15 +4250,25 @@ function provideStatus(ctx: Context, name: string, value: unknown): void {
  */
 export function apply(ctx: Context, config?: Config): void {
   const resolved = resolveConfig(config)
+  const states = new WeakMap<Agent, AgentState>()
+  let checkpointToolInstalled = false
+  /** The assumption policy is effective only when both authenticating tools exist. */
+  function effectiveDefaultOnPending(): boolean {
+    if (!resolved.enabled || !resolved.defaultOnPending) return false
+    if (!checkpointToolInstalled) return false
+    if (!resolved.blockReview.enabled || !resolved.blockReview.reviewQuestions) return false
+    return optionalService<SubagentRuntime>(ctx, 'subagents') !== undefined
+  }
   // The workflow engine resolves per-signal legacy ownership from this status:
   // `automation: false` means the checkpoint gates will not steer.
-  provideStatus(
-    ctx,
-    'goalContinuityStatus',
-    Object.freeze({
-      automation: resolved.enabled && resolved.checkpoint.enabled && resolved.checkpoint.automation,
-    }),
-  )
+  provideStatus(ctx, 'goalContinuityStatus', {
+    get automation(): boolean {
+      return resolved.enabled && resolved.checkpoint.enabled && resolved.checkpoint.automation
+    },
+    get defaultOnPending(): boolean {
+      return effectiveDefaultOnPending()
+    },
+  })
   if (!resolved.enabled) return
   if (resolved.blockReview.enabled) {
     installReviewerScope(ctx, resolved.blockReview.reviewerPreset)
@@ -3804,9 +4277,8 @@ export function apply(ctx: Context, config?: Config): void {
   installReviewerPresetHiding(ctx)
   const mountedAt = Date.now()
 
-  const states = new WeakMap<Agent, AgentState>()
   if (resolved.checkpoint.enabled) {
-    installCheckpointTool(ctx, stateFor)
+    checkpointToolInstalled = installCheckpointTool(ctx, stateFor, resolved)
     installCheckpointGate(ctx, resolved.checkpoint, stateFor)
   }
 
@@ -3832,6 +4304,10 @@ export function apply(ctx: Context, config?: Config): void {
         checkpointRevision: undefined,
         steerStep: 0,
         shellOutcomes: new Map(),
+        lastSettledAt: 0,
+        restartHold: false,
+        lastDirect: undefined,
+        resetFollowupTurn: null,
       }
       states.set(agent, state)
     }
@@ -3844,6 +4320,258 @@ export function apply(ctx: Context, config?: Config): void {
       return ctx.goals.get(agent)
     } catch {
       return undefined
+    }
+  }
+
+  /** Restore the durable counters a restart must keep: no refill, no double charge. */
+  function restoreConsumed(agent: Agent, state: AgentState): void {
+    const consumed = readConsumed(workspaceFor(ctx, agent), agent.session.id)
+    state.resumes = consumed?.resumes ?? 0
+    state.extensions = new Map(Object.entries(consumed?.extensions ?? {}))
+  }
+
+  /** The latest direct user message text, or undefined before one arrives. */
+  function latestDirectMessage(agent: Agent): string | undefined {
+    const tracked = states.get(agent)?.lastDirect
+    if (tracked !== undefined) return tracked
+    const events = sessionEvents(agent)
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]
+      if (event?.type !== 'user/message') continue
+      if (event.data.source.kind === 'user') {
+        return bound(messageText(event.data), MAX_USER_MESSAGE_CHARS)
+      }
+    }
+    return undefined
+  }
+
+  /** The adoption objective: a slash command falls back to its task text or the plan. */
+  function adoptionObjective(agent: Agent, planNext: string | undefined): string | undefined {
+    const message = latestDirectMessage(agent)
+    if (message === undefined) return undefined
+    const trimmed = message.trim()
+    if (!trimmed.startsWith('/')) return bound(trimmed, MAX_CHECKPOINT_NEXT_CHARS)
+    const task = trimmed.replace(/^\/\S+\s*/u, '').trim()
+    if (task !== '') return bound(task, MAX_CHECKPOINT_NEXT_CHARS)
+    return planNext ?? 'Continue the current work.'
+  }
+
+  /** Whether the turn's latest todo list still has an item that is not completed. */
+  function hasOpenTodo(agent: Agent, turn: number): boolean {
+    const events = sessionEvents(agent)
+    let start = 0
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]
+      if (event?.type === 'turn/start' && event.data.turn === turn) {
+        start = index
+        break
+      }
+    }
+    let latest: unknown
+    for (let index = start; index < events.length; index += 1) {
+      const event = events[index] as unknown as { type?: string; data?: unknown }
+      if (event.type !== 'todo/write') continue
+      latest = isRecord(event.data) ? event.data.todos : undefined
+    }
+    if (!Array.isArray(latest)) return false
+    return latest.some((item) => !isRecord(item) || item.status !== 'completed')
+  }
+
+  /** Whether the settled turn recorded a successful `done` checkpoint. */
+  function hasDoneCheckpoint(evidence: CheckpointEvidence): boolean {
+    for (const call of evidence.calls.values()) {
+      if (call.name !== CHECKPOINT_TOOL || call.result !== 'success') continue
+      try {
+        if (parseCheckpointInput(JSON.parse(call.arguments)).outcome === 'done') return true
+      } catch {
+        // An unreadable checkpoint proves no done outcome.
+      }
+    }
+    return false
+  }
+
+  /**
+   * Adopt a goal for an eligible goal-less turn: the continue checkpoint stands
+   * on its own, and the substantial route needs the threshold, two written path
+   * groups, and an open todo. A worker start alone never qualifies.
+   */
+  function maybeAdoptGoal(
+    agent: Agent,
+    state: AgentState,
+    turn: number,
+    reason: TurnEndReason,
+  ): void {
+    if (resolved.autoGoal === 'off' || readGoal(agent) !== undefined) return
+    if (reason.kind !== 'completed') return
+    const workspace = workspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    if (readStopMarker(workspace, sessionId) !== undefined) return
+    if (readWithholding(workspace, sessionId) !== undefined) return
+    if (readRecoveryClaim(workspace, sessionId) !== undefined) return
+    if (readKnownClear(workspace, sessionId) === undefined) return
+    const evidence = checkpointEvidence(agent, turn, workspace, state.shellOutcomes)
+    if (hasDoneCheckpoint(evidence)) return
+    const plan = latestCheckpointPlan(agent, turn)
+    const continueTrigger = plan?.outcome === 'continue'
+    const thresholdTrigger =
+      evidence.toolCalls >= resolved.autoGoalMinToolCalls &&
+      evidence.groups.length >= 2 &&
+      hasOpenTodo(agent, turn)
+    if (!continueTrigger && !(resolved.autoGoal === 'substantial' && thresholdTrigger)) return
+    const objective = adoptionObjective(agent, plan?.next)
+    if (objective === undefined) return
+    try {
+      ctx.goals.create(agent, { objective })
+    } catch {
+      // A goal-service refusal leaves the turn a normal answer.
+      return
+    }
+    writeKnownClear(workspace, sessionId)
+    const trigger = continueTrigger ? 'a continue checkpoint' : 'a substantial turn'
+    appendStatus(workspace, sessionId, 'adopted', `${trigger}: ${objective}`)
+    deliverNotice(
+      agent,
+      `Goal continuity adopted a goal from ${trigger}. The driver may start the next round.`,
+      'goal-continuity: goal adopted',
+    )
+  }
+
+  /** Count an extension as consumed before its mutation and refund a clean failure. */
+  function reserveExtension(agent: Agent, state: AgentState, goalId: string): boolean {
+    const used = (state.extensions.get(goalId) ?? 0) + 1
+    const next = new Map(state.extensions)
+    next.set(goalId, used)
+    if (!writeConsumed(workspaceFor(ctx, agent), agent.session.id, state.resumes, next)) {
+      return false
+    }
+    state.extensions = next
+    return true
+  }
+
+  /** Refund an extension reservation that mutated nothing. */
+  function refundExtension(agent: Agent, state: AgentState, goalId: string): void {
+    const used = state.extensions.get(goalId) ?? 0
+    if (used <= 0) return
+    const next = new Map(state.extensions)
+    next.set(goalId, used - 1)
+    if (writeConsumed(workspaceFor(ctx, agent), agent.session.id, state.resumes, next)) {
+      state.extensions = next
+    }
+  }
+
+  /** Apply the restart table once per process start; false means no resume follows. */
+  function restartAllowsResume(agent: Agent, state: AgentState, goal: GoalView): boolean {
+    const workspace = workspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    const claim = readRecoveryClaim(workspace, sessionId)
+    if (claim !== undefined && claim.goalId === goal.id) {
+      appendStatus(
+        workspace,
+        sessionId,
+        'recovery',
+        'an interrupted recovery claim cannot be verified',
+      )
+      terminate(
+        agent,
+        state,
+        goal,
+        'agent-error',
+        'an interrupted compaction recovery could not be verified after the restart',
+        'review the goal and resume with /goal resume',
+      )
+      removeStateRecord(recoveryClaimPath(workspace, sessionId))
+      return false
+    }
+    if (readStopMarker(workspace, sessionId) !== undefined) return false
+    const withholding = readWithholding(workspace, sessionId)
+    if (withholding !== undefined) {
+      if (withholding.reason === 'budget' && state.resumes < resolved.maxSessionResumes) {
+        clearWithholding(workspace, sessionId, ['budget'])
+        appendStatus(
+          workspace,
+          sessionId,
+          'withholding',
+          'released the budget withholding after a raise',
+        )
+      } else {
+        return false
+      }
+    }
+    if (readKnownClear(workspace, sessionId) === undefined) {
+      writeWithholding(
+        workspace,
+        sessionId,
+        'fault',
+        'a restored session had no known-clear state',
+        {
+          goalId: goal.id,
+          revision: goal.revision,
+        },
+      )
+      appendStatus(workspace, sessionId, 'withholding', 'missing state on restart')
+      return false
+    }
+    if (resolved.resumeAfterRestart === false) {
+      state.restartHold = true
+      appendStatus(
+        workspace,
+        sessionId,
+        'restart',
+        'resumeAfterRestart is false; waiting for a user event',
+      )
+      return false
+    }
+    return true
+  }
+
+  /** The idle watchdog: re-arm one known-clear, idle, active, disarmed goal. */
+  function watchdogTick(): void {
+    for (const agent of ctx.agents.list()) {
+      try {
+        evaluateWatchdog(agent)
+      } catch {
+        // The timer never fails a session.
+      }
+    }
+  }
+
+  function evaluateWatchdog(agent: Agent): void {
+    if (!isRootAgent(agent)) return
+    const state = states.get(agent)
+    if (state === undefined || !state.observed || state.restartPending) return
+    if ((agent as { status?: string }).status === 'running') return
+    const goal = readGoal(agent)
+    if (goal === undefined || goal.phase !== 'active' || goal.activation !== 'disarmed') return
+    if (state.suppression !== null || state.restartHold) return
+    const workspace = workspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    if (readStopMarker(workspace, sessionId) !== undefined) return
+    if (readWithholding(workspace, sessionId) !== undefined) return
+    if (readRecoveryClaim(workspace, sessionId) !== undefined) return
+    if (readKnownClear(workspace, sessionId) === undefined) return
+    const idleSince = state.lastSettledAt === 0 ? mountedAt : state.lastSettledAt
+    if (Date.now() - idleSince < resolved.watchdogGraceSeconds * 1000) return
+    appendStatus(workspace, sessionId, 'watchdog', 'idle goal is past the grace period')
+    if (state.resumes >= resolved.maxSessionResumes) {
+      stopForBudget(agent, state, goal, 'watchdog')
+      return
+    }
+    if (goal.roundsStarted >= goal.maxGoalRounds) {
+      continueAtCap(agent, state, goal, 'watchdog')
+      return
+    }
+    const result = resumeAndNotify(agent, state, goal, 'watchdog')
+    if (result === 'exhausted') stopForBudget(agent, state, goal, 'watchdog')
+    else if (result === 'failed') notifyResumeFailure(agent, goal)
+  }
+
+  if (resolved.watchdogSeconds > 0) {
+    const timer = setInterval(watchdogTick, resolved.watchdogSeconds * 1000)
+    ;(timer as { unref?: () => void }).unref?.()
+    try {
+      ctx.effect(() => () => clearInterval(timer))
+    } catch {
+      // A test context without effect still owns the timer for its lifetime.
     }
   }
 
@@ -3909,9 +4637,23 @@ export function apply(ctx: Context, config?: Config): void {
     extension?: { readonly from: number; readonly to: number; readonly used: number },
   ): ResumeResult {
     if (state.resumes >= resolved.maxSessionResumes) return 'exhausted'
+    const workspace = workspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    // Reserve before the mutation: a crash between the two stores must not refund.
+    if (!writeConsumed(workspace, sessionId, state.resumes + 1, state.extensions)) return 'failed'
     const resumed = resumeWithRetry(agent, goal)
-    if (resumed === undefined) return 'failed'
+    if (resumed === undefined) {
+      // A clean failure mutated nothing, so the reservation is released.
+      writeConsumed(workspace, sessionId, state.resumes, state.extensions)
+      return 'failed'
+    }
     state.resumes += 1
+    appendStatus(
+      workspace,
+      sessionId,
+      'resume',
+      `resumed after ${causeLabel(cause)} (${state.resumes} of ${resolved.maxSessionResumes})`,
+    )
     const remaining = resolved.maxSessionResumes - state.resumes
     const next = state.turn === null ? undefined : latestCheckpointPlan(agent, state.turn)?.next
     const recommendation =
@@ -4017,6 +4759,15 @@ export function apply(ctx: Context, config?: Config): void {
 
   /** Refuse an automatic resume whose session budget is spent. */
   function stopForBudget(agent: Agent, state: AgentState, goal: GoalView, cause: StopCause): void {
+    const workspace = workspaceFor(ctx, agent)
+    writeWithholding(
+      workspace,
+      agent.session.id,
+      'budget',
+      `the automatic resume budget is exhausted after ${causeLabel(cause)}`,
+      { goalId: goal.id, revision: goal.revision },
+    )
+    appendStatus(workspace, agent.session.id, 'stop', 'resume budget exhausted')
     terminate(
       agent,
       state,
@@ -4051,7 +4802,24 @@ export function apply(ctx: Context, config?: Config): void {
         )
         return undefined
       }
+      // The reservation precedes the edit, so a crash cannot charge it twice.
+      if (!reserveExtension(agent, state, goal.id)) {
+        terminate(
+          agent,
+          state,
+          current,
+          cause,
+          'the extension reservation could not be written to local state',
+          'review the goal and resume with /goal resume',
+        )
+        return undefined
+      }
+      used = state.extensions.get(goal.id) ?? used
       const cap = editCap(agent, current, expected)
+      if (cap.kind !== 'edited') {
+        refundExtension(agent, state, goal.id)
+        used = state.extensions.get(goal.id) ?? used
+      }
       if (cap.kind === 'failed') {
         if (extended > 0) {
           terminate(
@@ -4082,9 +4850,7 @@ export function apply(ctx: Context, config?: Config): void {
         current = cap.goal
         break
       }
-      used += 1
       extended += 1
-      state.extensions.set(goal.id, used)
       current = cap.goal
     }
     return { goal: current, from, used, extended }
@@ -4208,8 +4974,18 @@ export function apply(ctx: Context, config?: Config): void {
       return
     }
     if (goal.activation !== 'disarmed') return
-    if (restart && !resolved.resumeAfterRestart) return
+    if (restart && !restartAllowsResume(agent, state, goal)) return
     if (state.suppression !== null) return
+    releaseForPlan(ctx, agent, state)
+    const workspace = workspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    if (
+      readStopMarker(workspace, sessionId) !== undefined ||
+      readWithholding(workspace, sessionId) !== undefined ||
+      readRecoveryClaim(workspace, sessionId) !== undefined
+    ) {
+      return
+    }
     if (state.turn !== null && stopForEvidence(agent, state, state.turn)) return
     const named = cause ?? 'in-process-disarm'
     if (state.resumes >= resolved.maxSessionResumes) {
@@ -4228,26 +5004,121 @@ export function apply(ctx: Context, config?: Config): void {
     if (!isRootAgent(agent)) return
     const state = stateFor(agent)
     const createdAt = agent.session.header.createdAt
-    state.restartPending = Number.isSafeInteger(createdAt) ? createdAt < mountedAt : !state.observed
+    const restored = Number.isSafeInteger(createdAt) ? createdAt < mountedAt : !state.observed
+    state.restartPending = restored
+    state.lastSettledAt = Date.now()
     state.observed = true
+    restoreConsumed(agent, state)
+    const workspace = workspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    if (!restored) {
+      // A fresh in-process agent initializes known-clear so its first adoption is eligible.
+      if (readKnownClear(workspace, sessionId) === undefined) writeKnownClear(workspace, sessionId)
+    } else if (
+      readKnownClear(workspace, sessionId) === undefined &&
+      readStopMarker(workspace, sessionId) === undefined &&
+      readWithholding(workspace, sessionId) === undefined
+    ) {
+      // A pre-upgrade or unreadable session must not be revived by the first observation.
+      writeWithholding(
+        workspace,
+        sessionId,
+        'fault',
+        'a restored session had no local continuity state',
+      )
+      appendStatus(workspace, sessionId, 'withholding', 'missing state on restart')
+    }
     schedule(agent, state, 'restart')
+  }
+
+  /** A timed ask that returned `pending` and no later checkpoint recorded its outcome. */
+  function pendingTimedAsk(
+    agent: Agent,
+    turn: number,
+  ): { readonly askCallId: string; readonly questions: readonly string[] } | undefined {
+    const events = sessionEvents(agent)
+    let start = 0
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]
+      if (event?.type === 'turn/start' && event.data.turn === turn) {
+        start = index
+        break
+      }
+    }
+    const asks = new Map<string, readonly string[]>()
+    const pending = new Map<string, string>()
+    const recorded = new Set<string>()
+    for (let index = start; index < events.length; index += 1) {
+      const event = events[index]
+      if (event?.type === 'tool/call') {
+        const callId = String(event.data.callId)
+        if (event.data.name === ASK_USER_QUESTION_TOOL) {
+          const questions = askQuestionIds(event.data.arguments)
+          if (questions !== undefined) asks.set(callId, questions)
+        } else if (event.data.name === CHECKPOINT_TOOL) {
+          for (const id of checkpointDecisionAskIds(event.data.arguments)) recorded.add(id)
+        }
+        continue
+      }
+      if (event?.type !== 'tool/result') continue
+      const callId = String(event.data.message.toolCallId)
+      if (!asks.has(callId) || event.data.message.isError === true) continue
+      if (askResultIsPending(toolResultText(event))) pending.set(callId, callId)
+      else pending.delete(callId)
+    }
+    for (const [callId] of pending) {
+      if (recorded.has(callId)) continue
+      return { askCallId: callId, questions: asks.get(callId) ?? [] }
+    }
+    return undefined
   }
 
   /** Apply the evidence stop for one settled turn; true when continuation stopped. */
   function stopForEvidence(agent: Agent, state: AgentState, turn: number): boolean {
+    const pendingAsk = pendingTimedAsk(agent, turn)
     const plan = latestCheckpointPlan(agent, turn)
     const stop =
-      (plan === undefined ? undefined : planStop(plan)) ??
-      (state.noEffect >= NO_EFFECT_ROUND_LIMIT
+      pendingAsk !== undefined
         ? {
-            cause: 'no-effect-rounds' as const,
-            detail: 'two consecutive goal rounds made no write, no worker start, and no checkpoint',
+            cause: 'pending-decision' as const,
+            detail: `a timed question (${bound(pendingAsk.questions.join(', ') || 'unnamed', 120)}) is pending with no recorded outcome`,
           }
-        : undefined)
+        : ((plan === undefined ? undefined : planStop(plan)) ??
+          (state.noEffect >= NO_EFFECT_ROUND_LIMIT
+            ? {
+                cause: 'no-effect-rounds' as const,
+                detail:
+                  'two consecutive goal rounds made no write, no worker start, and no checkpoint',
+              }
+            : undefined))
     // Reading the goal is a service call; evidence that stops nothing reads nothing.
     if (stop === undefined) return false
     const goal = readGoal(agent)
     if (goal === undefined || goal.phase !== 'active') return false
+    const workspace = workspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    const reason: WithholdingReason =
+      stop.cause === 'checkpoint-done'
+        ? 'done'
+        : stop.cause === 'checkpoint-user-decision'
+          ? 'user_decision'
+          : stop.cause === 'pending-decision'
+            ? 'pending-decision'
+            : stop.cause === 'no-effect-rounds'
+              ? 'no-effect'
+              : 'fault'
+    const subject =
+      stop.cause === 'pending-decision'
+        ? pendingAsk?.askCallId
+        : stop.cause === 'checkpoint-user-decision'
+          ? plan?.bottleneckId
+          : undefined
+    writeWithholding(workspace, sessionId, reason, stop.detail, {
+      goalId: goal.id,
+      revision: goal.revision,
+      ...(subject === undefined ? {} : { subject }),
+    })
+    appendStatus(workspace, sessionId, 'stop', `${causeLabel(stop.cause)}: ${stop.detail}`)
     state.suppression = { cause: stop.cause, terminal: false, detail: stop.detail }
     // Disarming is what reaches a goal that needs no resume: the driver admits
     // its next round by itself. The phase stays active, so a message continues.
@@ -4317,6 +5188,7 @@ export function apply(ctx: Context, config?: Config): void {
     const cause = 'loop-guard-reset'
     const detail = 'the loop guard stopped a repeated reasoning line'
     state.suppression = { cause, terminal: false, detail }
+    state.resetFollowupTurn = state.turn
     const goal = readGoal(agent)
     if (goal === undefined || goal.phase !== 'active') return
     const atCap = goal.roundsStarted >= goal.maxGoalRounds
@@ -4335,11 +5207,61 @@ export function apply(ctx: Context, config?: Config): void {
     })
   }
 
+  /**
+   * The guard's follow-up owns a reset recovery. A resumable settlement releases
+   * the reset suppression; terminal evidence lets the ordinary rule stop it; a
+   * settlement with no fresh checkpoint records one visible stop.
+   */
+  function settleResetFollowup(
+    agent: Agent,
+    state: AgentState,
+    turn: number,
+    reason: TurnEndReason,
+  ): void {
+    const resetTurn = state.resetFollowupTurn
+    if (resetTurn === null || turn <= resetTurn) return
+    state.resetFollowupTurn = null
+    if (reason.kind !== 'completed') return
+    const plan = latestCheckpointPlan(agent, turn)
+    if (plan !== undefined) {
+      // Let the ordinary evidence rule own a done or unresolved decision stop.
+      state.suppression = null
+      state.cause = null
+      return
+    }
+    const workspace = workspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    writeWithholding(
+      workspace,
+      sessionId,
+      'fault',
+      'the loop guard follow-up settled without a checkpoint',
+    )
+    state.suppression = {
+      cause: 'loop-guard-reset',
+      terminal: false,
+      detail: 'the loop guard follow-up settled without a resumable checkpoint',
+    }
+    appendStatus(workspace, sessionId, 'stop', 'the loop guard follow-up left no checkpoint')
+    queueMicrotask(() => {
+      deliverNotice(
+        agent,
+        'Goal continuity stopped automatic continuation after the loop guard follow-up settled without a work_checkpoint. The goal stays active. Next: record a work_checkpoint with a resumable plan, or send what to do next.',
+        'goal-continuity: loop guard follow-up left no checkpoint',
+      )
+    })
+  }
+
   function handleTurnEnd(agent: Agent, state: AgentState, reason: TurnEndReason): void {
     const goalRound = state.goalRound
     state.goalRound = false
     state.checkpointTurn = undefined
+    state.lastSettledAt = Date.now()
+    if (state.turn !== null) settleResetFollowup(agent, state, state.turn, reason)
     applyContinuationDecision(agent, state, goalRound, reason)
+    if (reason.kind === 'completed' && state.turn !== null) {
+      maybeAdoptGoal(agent, state, state.turn, reason)
+    }
     const hook = hookCause(reason)
     if (hook !== undefined) {
       if (hook === 'reset') {
@@ -4360,6 +5282,29 @@ export function apply(ctx: Context, config?: Config): void {
     }
     if (reason.kind === 'aborted') {
       if (reason.reason.kind === 'user') {
+        const goal = readGoal(agent)
+        const workspace = workspaceFor(ctx, agent)
+        const writesMarker =
+          goal !== undefined &&
+          goal.phase === 'active' &&
+          (goalRound || resolved.resumeAfterUserStop === 'never')
+        if (writesMarker && goal !== undefined) {
+          if (!writeStopMarker(agent, workspace, goal.id, goal.revision)) {
+            writeWithholding(
+              workspace,
+              agent.session.id,
+              'fault',
+              'the Stop marker could not be written',
+              {
+                goalId: goal.id,
+                revision: goal.revision,
+              },
+            )
+            appendStatus(workspace, agent.session.id, 'stop', 'the Stop marker write failed')
+          } else {
+            appendStatus(workspace, agent.session.id, 'stop', 'user Stop recorded')
+          }
+        }
         if (goalRound) {
           state.suppression = {
             cause: 'goal-round-stop',
@@ -4445,6 +5390,17 @@ export function apply(ctx: Context, config?: Config): void {
           state.suppression = null
           state.cause = null
           state.noEffect = 0
+          state.restartHold = false
+          state.resetFollowupTurn = null
+          if (kind === 'user') {
+            state.lastDirect = bound(messageText(event.data), MAX_USER_MESSAGE_CHARS)
+            // Only a later direct user message clears the durable Stop marker.
+            clearStopMarkerLaterThan(
+              workspaceFor(ctx, agent),
+              agent.session.id,
+              typeof event.seq === 'number' ? event.seq : Number.MAX_SAFE_INTEGER,
+            )
+          }
         }
         return
       }
@@ -4484,6 +5440,19 @@ export function apply(ctx: Context, config?: Config): void {
       if (state === undefined) return
       if (change.operation === 'pause') {
         state.suppression = { cause: 'user-pause', terminal: false, detail: 'the goal is paused' }
+        const workspace = workspaceFor(ctx, agent)
+        if (!writeStopMarker(agent, workspace, change.ref.id, change.ref.revision)) {
+          writeWithholding(
+            workspace,
+            agent.session.id,
+            'fault',
+            'the pause marker could not be written',
+            {
+              goalId: change.ref.id,
+              revision: change.ref.revision,
+            },
+          )
+        }
         return
       }
       if (change.operation === 'complete') {
@@ -4497,6 +5466,26 @@ export function apply(ctx: Context, config?: Config): void {
       if (change.operation === 'clear') {
         state.suppression = { cause: 'user-clear', terminal: false, detail: 'the goal was cleared' }
         state.extensions.clear()
+        const workspace = workspaceFor(ctx, agent)
+        if (!writeStopMarker(agent, workspace, change.ref.id, change.ref.revision)) {
+          writeWithholding(
+            workspace,
+            agent.session.id,
+            'fault',
+            'the clear marker could not be written',
+            {
+              goalId: change.ref.id,
+              revision: change.ref.revision,
+            },
+          )
+        }
+        return
+      }
+      if (change.operation === 'create') {
+        const workspace = workspaceFor(ctx, agent)
+        writeKnownClear(workspace, agent.session.id)
+        clearWithholding(workspace, agent.session.id, ['done'])
+        appendStatus(workspace, agent.session.id, 'setup', 'goal created')
         return
       }
       if (change.operation === 'block') {
