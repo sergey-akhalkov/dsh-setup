@@ -1313,5 +1313,6 @@ positive found while committing the approvals was filed as issue #22. The final 
 `run-mwywopux-1f36ec47` with no findings. The integration review returned one P1 finding — the lane-1
 heading omitted `packages/plugin-workflows/src/host/git.ts`, the file task 1.2 now changes — fixed in
 the heading; fresh whole-spec and integration rounds follow on the moved digest. The change is
-archived as `2026-11-27-add-early-lane-dispatch`, and `Early lane-assignment steer` is synced into the
-`workflows` main spec. The release waits for a combined green gate.
+archived as `2026-11-27-add-early-lane-dispatch` by commit `2208ef8`; `Early lane-assignment steer` is
+synced into the `workflows` main spec. The owner chose to wait for a combined green gate before the
+release; no tag or push was made.
