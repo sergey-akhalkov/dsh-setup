@@ -823,7 +823,7 @@ async function loadBuiltClient(
   return exported as Record<string, unknown> & {
     apply: unknown
     inject: unknown
-    ReportView: unknown
+    HistoryView: unknown
   }
 }
 
