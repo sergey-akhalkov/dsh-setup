@@ -61,9 +61,12 @@ stay in the dogfood allowance and the migration requirement. Alternatives: keepi
 
 ### D4: Prompt-section ids are internal and rename with the bundle
 
-`dsh-setup:ponytail`, `:working-principles`, `:rtk`, `:serena` have no user configuration; the
-observability defaults name the same sections. Renaming them keeps the assembled prompt and the
-readiness check consistent.
+`dsh-setup:ponytail`, `:working-principles`, `:rtk`, `:serena` have no direct user configuration,
+but `docs/plugins.md` invites owners who extend the observability signal map to copy the shipped
+map rows into their profile patch, including `mounted.section`. Renaming the sections keeps the
+assembled prompt and the readiness check consistent; the migration documentation SHALL name the
+four replacements, because the profile's complete config overrides the renamed defaults and
+`guidanceReadiness()` matches the section name exactly.
 
 ### D5: Server-derived identifiers follow the package name
 
@@ -86,13 +89,30 @@ contract, so it is deferred to a separate decision.
 
 The refusal is the one-time cross-scope migration, not a new update rule: after the profile selects
 `@dsh-studio/setup`, a rerun is the normal same-scope update that D9 and the update requirement
-describe. Before the first write the installer also verifies the source it resolved in
-`Resolve-SetupSpec` is `@dsh-studio/setup`: the selected index entry must carry the new name, a
+describe. Before the first target-profile write the installer also verifies the source it resolved
+in `Resolve-SetupSpec` is `@dsh-studio/setup`: the selected index entry must carry the new name, a
 local checkout must declare it, and an explicit `-SetupVersion` or the release-tag fallback must be
 at or above `1.0.0`, the first release under the identity. A 0.x version or a tag set that predates
-the identity is refused before any write, including in `-DryRun`. The explicit `-SetupSpec`
-override stays the documented escape hatch; the run verifies the installed package name and version
-before it reports success.
+the identity is refused before any write, including in `-DryRun`.
+
+The explicit `-SetupSpec` override is resolved before it can change the target profile: a local
+package path is read directly, and a remote spec is staged in an isolated throwaway location
+outside that profile and its manifest read there; the staging location is removed afterwards. A
+source that does not resolve to `@dsh-studio/setup` is refused before any target-profile write, in
+normal and dry-run modes, and only the verified source is installed — a remote spec at the commit
+its staged manifest came from. The post-install name and version check stays as the final
+assertion.
+
+`pnpm dogfood` shares the guard and the throwaway-copy boundary. When its copied Desktop profile
+still selects the legacy identity, it stops before composing or installing, names the legacy
+bundles, and points to the copy-only migration rehearsal documented in `docs/install.md`; it never
+removes the legacy bundle, edits the copied patch, or migrates the owner's profile.
+
+The migration instructions SHALL substitute only a package or row that has a current `@dsh-studio`
+counterpart. `dsh-setup-delegation-rules` has no plugin package after its removal, so its intent
+moves to the workflows `reviewers` map and definitions, not to a renamed row. The retired adapter
+rows `dsh-setup-nuphus-mcp` and `dsh-setup-serena` keep their old ids as documented no-ops whose
+server control is the lazy-server list or a static adapter row.
 
 ### D7: Keep the workflow host-key path and the checkout directory name
 
@@ -131,11 +151,15 @@ The replacement is reviewed against an explicit keep-list. The post-sync scan in
 only these matches:
 
 - archived changes, historical status notes (`docs/openspec-status.md`), review records, and
-  recorded acceptance evidence (`docs/issue-triage-acceptance.md`);
+  recorded acceptance evidence (`docs/issue-triage-acceptance.md`,
+  `docs/refactoring-method-acceptance.md`);
 - the retired-row compatibility literals (`dsh-setup-nuphus-mcp`, `dsh-setup-serena`) where they
   appear as old-profile fixtures: `scripts/lib/dogfood.ts`, `scripts/validate-composition.ts`,
   `scripts/test/dogfood.test.ts`, `scripts/test/adapter-guidance.test.ts`,
-  `openspec/specs/portable-setup/spec.md`, `docs/install.md`, and `docs/lazy-mcp.md`;
+  `openspec/specs/portable-setup/spec.md`, `docs/install.md`, `docs/lazy-mcp.md`, and
+  `docs/workflows.md`;
+- the removed `dsh-setup-delegation-rules` row id where the migration instructions keep it as an
+  inert old-profile entry: `docs/workflows.md` and the migration section of `docs/install.md`;
 - the preserved host-key path `~/.dsh-setup/workflows-host.key` in
   `packages/plugin-workflows/src/host/host-auth.ts`, its generated
   `packages/plugin-workflows/lib/host-auth.js`, the first-party vendored copy under
@@ -143,21 +167,26 @@ only these matches:
   `openspec/specs/workflow-observability/spec.md`;
 - the persisted question-timeout settings filename `.dsh-setup-question-timeout.json` in
   `packages/plugin-question-timeout/src/host/index.ts`, its generated `lib/index.js`, the vendored
-  copy, and the test that pins the name;
+  copy, the test that pins the name, `docs/autonomy.md`, and the synced `session-guidance`
+  requirement `Configurable question wait`;
 - the legacy GitHub comment markers read for compatibility: `<!-- dsh-setup:change=… -->` in
   `packages/plugin-issue-triage/assets/issue-triage/SKILL.md`, its vendored copy, and
   `docs/plugins.md`, and `<!-- dsh-setup:closed-by=… -->` in `scripts/close-issues.ts`, plus the
   test and acceptance fixtures that seed an existing comment with them;
 - the legacy first-party names recognized by `scripts/lib/dev-loop.ts` (`@dsh-setup/setup` and the
-  `@dsh-setup/plugin-*` spelling of every workspace plugin) and the dev-loop fixtures that reuse a
-  legacy dev profile or a legacy Desktop profile;
-- the legacy-detection, migration, and resolved-source literals `@dsh-setup/setup`,
+  `@dsh-setup/plugin-*` spelling of every workspace plugin), the stale `dsh-setup-*` row ids its
+  refusal names, and the dev-loop fixtures that reuse a legacy dev profile or a legacy Desktop
+  profile;
+- the legacy-detection, migration, and source-verification literals `@dsh-setup/setup`,
   `@dsh-setup/plugin-*`, and the stale `dsh-setup-…` row-id examples in `install.ps1`, its
-  diagnostics and tests, the migration section of `docs/install.md`, the release note, and the
-  synced `portable-setup` requirements that define the migration — `Project identity and row
-  namespace`, `Legacy setup migration`, `Legacy migration documentation`, `Resolved setup source`,
-  `Update by rerunning the installer`, and the retired-row clauses of `Non-destructive
-  owner-profile verification` and `Nuphus migration reconciliation`;
+  diagnostics and tests, the migration and dogfood sections of `docs/install.md`, the release
+  note, and the synced requirements that intentionally name the old identity:
+  `portable-setup` `Project identity and row namespace`, `Legacy setup migration`, `Legacy
+  migration documentation`, `Counterpart-bound retargeting`, `Retired identity ids`, `Resolved
+  setup source`, `Explicit setup spec verification`, `Update by rerunning the installer`,
+  `Non-destructive owner-profile verification`, and `Nuphus migration reconciliation`;
+  `plugin-market` `Update visibility`; `session-guidance` `Configurable question wait`;
+  `dev-loop` `Legacy row targets refused in the development profile`;
 - live links whose target is a preserved archive directory: the
   `2026-10-26-add-portable-dsh-setup` links in `AGENTS.md` and `docs/contributing.md`, where only
   the link path keeps the spelling;
@@ -193,7 +222,12 @@ instead of migrating it:
 - The development command derives the legacy first-party name of every workspace plugin and of the
   setup bundle, and treats both spellings as managed. A reused dev profile drops the legacy setup
   or plugin selection before linking the new one, and the read-only Desktop mirror filters the
-  legacy setup and plugin bundles out while preserving the user's unrelated bundles.
+  legacy setup and plugin bundles out while preserving the user's unrelated bundles. The command
+  also refuses to start when the effective development patch — its own patch, or the Desktop patch
+  it would seed from — carries a `dsh-setup-*` row id that has a current `dsh-studio-*` counterpart,
+  naming each stale id and the retarget action. It leaves the Desktop files and the user's
+  development entries untouched; a retired id with no counterpart stays a documented no-op and
+  does not block the start.
 
 Alternatives: recreating the dev profile with `--refresh` loses page-written settings and user
 entries; a settings or marker migration writes user state the release does not otherwise own. Both
@@ -212,10 +246,31 @@ name's limit and the upgrade path.
   instead of the new one. Mitigation: the resolved-source identity check before any write, the
   `1.0.0` floor for explicit versions and tag fallback, and installer cases for an explicit legacy
   version and a legacy-tag-only index.
+- An explicit `-SetupSpec` source is installed without preflight → a legacy checkout changes an
+  already-migrated profile and the previous new package masks it in the post-install check.
+  Mitigation: resolve the local manifest directly or stage the remote spec outside the target
+  profile, refuse a non-`@dsh-studio/setup` source before any target-profile write, install only
+  the verified source, and test an already-migrated profile in normal and dry-run modes.
 - A profile with a standalone legacy plugin passes a setup-only guard → two rows register the same
   providers and tools. Mitigation: the guard covers both legacy bundle kinds, the migration guide
   documents removal and replacement, and the installer exercise includes one standalone legacy
   plugin.
+- An owner who copied the observability map retargets only the row id → the profile's complete
+  config keeps the old `mounted.section` values and readiness reports `not mounted`. Mitigation: the
+  migration docs name the four section replacements, and the rehearsal copies an override, keeps
+  its custom config, and checks the renamed section reports mounted.
+- A stale first-party row target in the development profile or its Desktop seed is silently ignored
+  → the dev host re-enables a plugin the owner disabled, including Hindsight and its default-on
+  export. Mitigation: the development command refuses before starting the host when a stale id has
+  a current counterpart, preserving Desktop files and user entries; tests cover the seeded and
+  reused profiles.
+- The documented dogfood command cannot verify a legacy Desktop profile → users may read the
+  refusal as a broken command. Mitigation: dogfood stops with a named refusal that points to the
+  copy-only rehearsal, the install guide states it, and a test covers the legacy copy.
+- A one-for-one retarget invents replacements for removed plugins or retired adapter rows →
+  nonexistent or ineffective targets. Mitigation: prefix substitution is limited to current
+  counterparts; the docs keep the removed `dsh-setup-delegation-rules` and retired adapter ids and
+  route their intent to the workflows/lazy configuration; the rehearsal exercises an opt-out.
 - The first real migration is attempted on the owner profile → the first run is also the first test.
   Mitigation: a rehearsal on a throwaway copy with a real row-id retarget, an untouched source
   profile hash, and the owner procedure repeating the retarget.
@@ -250,15 +305,21 @@ name's limit and the upgrade path.
 3. Rehearse the migration on a throwaway copy of the owner's legacy profile, using the checkout's
    setup as the source and never touching the source profile: confirm the refusal, copy the
    manifest and patch aside, remove the legacy setup and any standalone legacy plugin, retarget one
-   real `dsh-setup-…` row-id override to `dsh-studio-…`, rerun the installer, and verify the
-   retargeted override's effective value, exactly one `dsh-studio-*` row set, the preserved
-   question-timeout settings file and values, and unchanged source profile hashes. The later
-   timeout-edit and managed-preset behavior is proven by the plugin test added in task 2.5.
+   real `dsh-setup-…` row-id override to `dsh-studio-…`, add a copied observability override whose
+   four `mounted.section` values are retargeted, keep a retired-row opt-out such as a disabled
+   `dsh-setup-nuphus-mcp` entry, rerun the installer, and verify the retargeted override's
+   effective value, the observability override's custom config with the renamed section reporting
+   mounted, the retired row staying a no-op under the lazy configuration, exactly one
+   `dsh-studio-*` row set, the preserved question-timeout settings file and values, and unchanged
+   source profile hashes. The later timeout-edit and managed-preset behavior is proven by the
+   plugin test added in task 2.5, and `pnpm dogfood` is run against the live Desktop copy to confirm
+   its documented legacy refusal.
 4. Owner renames the GitHub repository; verify Actions, Pages, and the `raw` URLs.
 5. Tag `v1.0.0`; verify the new index lists `@dsh-studio/setup` `1.0.0` with a commit pin.
 6. Owner machine, with the Harness closed: copy the profile manifest and patch aside, remove the
-   legacy setup and any standalone legacy plugin, retarget every real stale row-id override as
-   rehearsed, run the new installer, and re-add the market source. Keep the checkout directory name
+   legacy setup and any standalone legacy plugin, retarget only the stale overrides that have a
+   current counterpart (including the four copied `mounted.section` values), leave retired ids in
+   place, run the new installer, and re-add the market source. Keep the checkout directory name
    and the workflow host key.
 7. Recapture `docs/images/discover-market.png` from the live `dsh-studio` index and update both alt
    texts.
@@ -271,8 +332,7 @@ name's limit and the upgrade path.
 
 None that change the specs or the task breakdown. The distribution audience beyond the owner is
 unknown; if third-party profiles exist, the documented manual migration covers them. The explicit
-`-SetupSpec` source is the one path the installer cannot verify before writing, because a git ref's
-manifest is only readable after fetch; the run verifies the installed package name and version
-before success, and the documented default paths are checked up front. The screenshot is recaptured
-after the new index is published, so D10 carries a time-bound exception for the old image and alt
-text; task 6.11 removes it and the final tree satisfies the Discover requirement.
+`-SetupSpec` source is resolved in an isolated staging location before the target profile changes,
+so its cost is one throwaway fetch and manifest read, not a profile write. The screenshot is
+recaptured after the new index is published, so D10 carries a time-bound exception for the old
+image and alt text; task 6.11 removes it and the final tree satisfies the Discover requirement.

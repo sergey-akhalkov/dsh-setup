@@ -82,26 +82,63 @@ requirement describes.
 ### Requirement: Legacy migration documentation
 
 The installation documentation SHALL name the pre-migration snapshot, the removal steps for the
-legacy setup and standalone plugin bundles, the replacement choice (the full new setup or the
-matching `@dsh-studio/plugin-*` bundle, never both), the stale row-id retarget with its
-verification, and the fact that a market or direct install bypasses the installer guard.
-
-#### Scenario: Stale row overrides documented
-
-- **WHEN** the installation documentation is read
-- **THEN** it names the `dsh-setup-…` profile-patch row ids that stop applying, their `dsh-studio-…` spelling, and how to verify the retargeted override after installation
+legacy setup and standalone plugin bundles, and the replacement choice: the full new setup or the
+matching `@dsh-studio/plugin-*` bundle, never both. It SHALL state that a market or direct install
+bypasses the installer guard, so the legacy bundles are removed first, and that `pnpm dogfood`
+refuses a legacy Desktop copy and points to the copy-only rehearsal.
 
 #### Scenario: Market install bypass documented
 
 - **WHEN** the installation documentation is read
 - **THEN** it states that a market or direct `dsh plugin add` installation bypasses the installer guard, so the legacy bundles must be removed first
 
+#### Scenario: Dogfood legacy copy documented
+
+- **WHEN** the installation documentation is read
+- **THEN** it states that the dogfood command refuses a copied legacy profile and points to the copy-only migration rehearsal
+
+### Requirement: Counterpart-bound retargeting
+
+Prefix substitution SHALL apply only to a package or row that has a current `@dsh-studio`
+counterpart. The migration documentation SHALL name each `dsh-setup-…` row id to retarget, how to
+verify its effective value, and the four `mounted.section` replacements (`dsh-setup:ponytail`,
+`dsh-setup:working-principles`, `dsh-setup:rtk`, `dsh-setup:serena` to `dsh-studio:`) for an
+observability override copied from the shipped map.
+
+#### Scenario: Stale row overrides documented
+
+- **WHEN** the installation documentation is read
+- **THEN** it names the `dsh-setup-…` profile-patch row ids that stop applying, their `dsh-studio-…` spelling, and how to verify the retargeted override after installation
+
+#### Scenario: Observability sections documented
+
+- **WHEN** the installation documentation is read
+- **THEN** it names the four `mounted.section` replacements and states that a copied observability map must use them or report `not mounted`
+
+### Requirement: Retired identity ids
+
+An id with no current counterpart MUST keep its old spelling in the migration instructions. The
+documentation SHALL route the removed `dsh-setup-delegation-rules` intent to the workflows
+`reviewers` map and shipped definitions, and SHALL state that the retired `dsh-setup-nuphus-mcp`
+and `dsh-setup-serena` rows stay no-ops whose server control is the lazy-server list or a static
+adapter row.
+
+#### Scenario: Delegation-rules migration documented
+
+- **WHEN** the installation documentation is read
+- **THEN** it names the workflows `reviewers` map and definitions as the removed row's replacement and offers no renamed plugin package
+
+#### Scenario: Retired adapter opt-out documented
+
+- **WHEN** the installation documentation is read
+- **THEN** it keeps the retired row ids and names the lazy-server list or a static adapter row as the server control
+
 ### Requirement: Resolved setup source
 
-Before writing to any profile, the installer SHALL verify that the source it resolved is the
+Before changing the target profile, the installer SHALL verify that the source it resolved is the
 `@dsh-studio/setup` package: the selected index entry names it, a local checkout declares it, and
 an explicit `-SetupVersion` or release-tag fallback is at or above `1.0.0`. A legacy source MUST be
-refused before any write, including in a dry run.
+refused before any target-profile write, including in a dry run.
 
 #### Scenario: Explicit legacy version refused
 
@@ -130,14 +167,26 @@ refused before any write, including in a dry run.
 
 ### Requirement: Explicit setup spec verification
 
-An explicit `-SetupSpec` SHALL remain the documented user-chosen source. Before reporting success,
-the run MUST verify that the installed package name is `@dsh-studio/setup` and that the installed
-version equals the resolved version.
+Before changing the target profile, the installer SHALL resolve an explicit `-SetupSpec` source's
+package name and version outside that profile: a local path is read directly, and a remote spec is
+staged in an isolated throwaway location. A source that does not resolve to `@dsh-studio/setup`
+MUST be refused before any target-profile write, including a dry run; only the verified source is
+installed, a remote spec at the commit its staged manifest came from.
 
-#### Scenario: Explicit spec verified after install
+#### Scenario: Legacy local override refused
 
-- **WHEN** the run uses an explicit `-SetupSpec`
-- **THEN** the installed package name and version are verified before the run reports success
+- **WHEN** an already-migrated profile is given a legacy local checkout through `-SetupSpec`, in normal or dry-run mode
+- **THEN** the installer stops before changing the target profile, names the new identity, and the profile's files are unchanged
+
+#### Scenario: Remote legacy spec refused
+
+- **WHEN** the explicit spec is staged in an isolated location and resolves to the legacy package
+- **THEN** the installer refuses before changing the target profile
+
+#### Scenario: Verified override installed
+
+- **WHEN** the explicit spec resolves to `@dsh-studio/setup`
+- **THEN** that same source is installed and the installed package name and version are verified
 
 ## MODIFIED Requirements
 
@@ -169,6 +218,30 @@ The setup patch SHALL carry owner defaults: default model and reasoning effort, 
 
 - **WHEN** the setup is installed with no observability override in the profile patch
 - **THEN** the composed observability row carries the shipped signal map, and the Observability view attributes a mapped tool to its plugin row
+
+### Requirement: Non-destructive owner-profile verification
+
+The repository SHALL provide a dogfood command that verifies the installer against a copy of the current machine's Desktop profile. The command MUST NOT write that profile, stop or restart the running Harness, or disturb any Harness home outside the throwaway copy. The installer MUST refuse to close the Harness whose process tree hosts the calling shell. The command's owner-row preservation check SHALL treat `dsh-setup-nuphus-mcp` and `dsh-setup-serena` as explicitly retired adapter rows that may disappear from the composed copy, while every other owner-patched row MUST keep its effective config. When the copied profile still depends on or selects the legacy setup or a standalone `@dsh-setup/plugin-*` bundle, the command MUST stop before composing or installing, name the legacy bundles, and direct the user to the copy-only migration rehearsal; it MUST NOT remove the legacy bundle, edit the copied patch, or migrate the profile.
+
+#### Scenario: Dogfood on the owner's machine
+
+- **WHEN** a developer runs the documented dogfood command from a shell hosted by the running Harness
+- **THEN** the installer runs against a throwaway copy of the profile, the composed copy shows the setup rows and defaults effective, every owner-patched row except the retired adapter rows keeps its effective config, the retired adapter rows may be absent, and the live profile's files are byte-identical afterwards
+
+#### Scenario: Live install from a hosted shell
+
+- **WHEN** the installer is asked to target the `desktop` profile from a shell hosted by the running Harness
+- **THEN** it stops before changing anything and points to the external-PowerShell and dogfood alternatives
+
+#### Scenario: Retired adapter row override
+
+- **WHEN** the owner's profile patch still targets `dsh-setup-nuphus-mcp` or `dsh-setup-serena` and the installed composition omits that row
+- **THEN** the dogfood preservation check reports the intended retirement, does not fail for the missing retired row, and still fails when any other owner-patched row disappears
+
+#### Scenario: Legacy owner profile refused
+
+- **WHEN** the copied Desktop profile still depends on or selects the legacy setup or a standalone `@dsh-setup/plugin-*` bundle
+- **THEN** the command stops before composing or installing, names the legacy bundles, points to the copy-only migration rehearsal, and leaves the copied and live profile files unchanged
 
 ### Requirement: Update by rerunning the installer
 
