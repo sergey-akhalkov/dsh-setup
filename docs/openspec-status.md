@@ -1286,6 +1286,8 @@ two P1 findings (the shell-only tick trigger and the apply-guidance dispatch sco
 whole-change round and the section-1 task review returned the parity guard, the forked-session
 predicate, the close's active-change and fingerprint evidence, the invalid-directory tick, the
 missing gate-result record, and three tests that could not fail. All were fixed with regression
-tests, an amended delta/proposal, scoped guidance, and a re-opened task 2.1 verification. The task
-approvals for 3.1-3.3 are recorded; a fresh review round on the new digest, the remaining task
-approvals, the spec sync, and the archive are the follow-up.
+tests, an amended delta/proposal, scoped guidance, and a re-opened task 2.1 verification. The fresh
+whole-spec review PASSed on the fixed digest
+`109423044c50408177d90d927efa8052fa939524296bd7c58ecc9b40bd1aafd6` with no findings (run
+`run-mwywc2cm-f11759d9`), and the amended 2.1 plus the 3.1-3.3 task approvals are recorded; the
+reviews for 1.1-1.3, the integration review, the spec sync, and the archive are the follow-up.
