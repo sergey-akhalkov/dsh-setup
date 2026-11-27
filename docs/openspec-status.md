@@ -1277,5 +1277,8 @@ backstop. The delta adds the `Early lane-assignment steer` requirement to `workf
 `openspec/config.yaml` gains `operations.apply.guidance` with the contract-first fan-out rule: commit
 the change directory and the shared contract files before dispatch, and treat needing another lane's
 interface as no dependency at all. The change carries 7 tasks and ships inside
-`@dsh-setup/plugin-workflows` with no composition change. Implementation is complete; task reviews
-and the archive are the follow-up.
+`@dsh-setup/plugin-workflows` with no composition change. Implementation is complete and the full
+gate is green. The whole-spec review run `run-mwy4j78u-afe31683` was started on 2026-11-27 and is
+live at attempt 2 (expected reviewed digest `eea8e498d904dc990bf7862ed57be21b94a71b5da4c5218ea55e0f5a881dbf80`);
+task 2.1 already carries a portable `PASS`, and the remaining task reviews, the spec sync, and the
+archive are the follow-up.
