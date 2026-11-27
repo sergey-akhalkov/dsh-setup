@@ -3009,7 +3009,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           // arrives while the turn still runs. One evaluation per turn, and it
           // never prunes: a note for a completed lane is still close-time
           // progress evidence.
+          const seededFork = (session.header as { isSeeded?: unknown }).isSeeded === true
           if (
+            !seededFork &&
             rootSessions.get(sessionId) === true &&
             laneEarlyTurns.get(sessionId) !== payload.turn
           ) {

@@ -2413,7 +2413,9 @@ export function apply(ctx, config = {}) {
                 // arrives while the turn still runs. One evaluation per turn, and it
                 // never prunes: a note for a completed lane is still close-time
                 // progress evidence.
-                if (rootSessions.get(sessionId) === true &&
+                const seededFork = session.header.isSeeded === true;
+                if (!seededFork &&
+                    rootSessions.get(sessionId) === true &&
                     laneEarlyTurns.get(sessionId) !== payload.turn) {
                     const metrics = turnMetrics.get(sessionId);
                     if (metrics !== undefined && metrics.turn === payload.turn && metrics.ticked.size > 0) {

@@ -142,7 +142,30 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         const wait = runStoreFaults.pauseNextRead
         runStoreFaults.pauseNextRead = undefined
         runStoreFaults.onReadPaused?.()
-        await wait
+        const options =
+          typeof args[1] === 'object' && args[1] !== null
+            ? (args[1] as { signal?: AbortSignal })
+            : undefined
+        const signal = options?.signal
+        if (signal === undefined) {
+          await wait
+        } else {
+          // A controlled read observes a turn stop the way fs.readFile does.
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = (): void => {
+              reject(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }))
+            }
+            if (signal.aborted) {
+              onAbort()
+              return
+            }
+            signal.addEventListener('abort', onAbort, { once: true })
+            void wait.then(() => {
+              signal.removeEventListener('abort', onAbort)
+              resolve()
+            })
+          })
+        }
       }
       return actual.readFile(...args)
     }) as typeof actual.readFile,
@@ -11919,9 +11942,9 @@ describe('engine-owned gates', () => {
 
     it('sends no early steer for a shell-only tick and keeps the close gate', async () => {
       // The shell tick is real on disk (task 1.1 checked) but leaves no
-      // write/edit observation, so the turn retains no tick id.
-      const plan = GATE_PLAN.replace('- [ ] 1.1', '- [x] 1.1')
-      const workspace = await gitGateWorkspace(plan)
+      // The turn starts with task 1.1 unchecked and a shell edit checks it on
+      // disk mid-turn without a write/edit observation, so no tick is retained.
+      const workspace = await gitGateWorkspace()
       const host = await engineGateHost(
         workspace,
         { taskProgress: true, laneFanout: false },
@@ -11947,6 +11970,11 @@ describe('engine-owned gates', () => {
           target: { provider: 'codex-subagent' },
           time: '2026-11-16T00:00:00.000Z',
         }),
+        'utf8',
+      )
+      await writeFile(
+        join(workspace, 'openspec', 'changes', 'auth', 'tasks.md'),
+        GATE_PLAN.replace('- [ ] 1.1', '- [x] 1.1'),
         'utf8',
       )
       await host.emit(
@@ -11975,16 +12003,34 @@ describe('engine-owned gates', () => {
       expect(texts[0]).not.toContain('lane-tag: auth#1')
     })
 
-    it('releases the pre-step once and sends nothing when the turn is stopped', async () => {
+    it('releases the pre-step when a stop lands during the dirty-file read', async () => {
       const workspace = await gitGateWorkspace()
+      await mkdir(join(workspace, 'src'), { recursive: true })
       const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
       await gateWrite(host, 'openspec/changes/auth/proposal.md')
       await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      // The dirty implementation file is created after the turn-start baseline.
+      await writeFile(join(workspace, 'src', 'app.ts'), 'export const app = 1\n', 'utf8')
+      let releaseRead!: () => void
+      const readStarted = new Promise<void>((resolve) => {
+        runStoreFaults.onReadPaused = resolve
+      })
+      runStoreFaults.pauseReadFor = (path) => path.endsWith('/src/app.ts')
+      runStoreFaults.pauseNextRead = new Promise<void>((resolve) => {
+        releaseRead = resolve
+      })
       const controller = new AbortController()
-      // The stop lands while the early evaluation is still doing its reads.
-      setTimeout(() => controller.abort(), 0)
-      expect(await step(host, 1, 2, controller.signal)).toBe(1)
-      expect(host.steers).toHaveLength(0)
+      try {
+        const pending = step(host, 1, 2, controller.signal)
+        await readStarted
+        controller.abort()
+        expect(await pending).toBe(1)
+        expect(host.steers).toHaveLength(0)
+      } finally {
+        releaseRead()
+        runStoreFaults.onReadPaused = undefined
+        runStoreFaults.pauseReadFor = undefined
+      }
     })
 
     it('stays silent when only the task-progress replay is uncertified', async () => {
@@ -12024,8 +12070,11 @@ describe('engine-owned gates', () => {
       const workspace = await gitGateWorkspace()
       const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
       await gateWrite(host, 'openspec/changes/auth/proposal.md')
-      // A tick under a directory that is not an active change is retained in the
-      // metrics but must not settle the turn's one early evaluation.
+      // The invalid directory exists with an actionable plan: a guard that
+      // accepts any existing directory would steer from its tick.
+      const draft = join(workspace, 'openspec', 'changes', 'draft copy')
+      await mkdir(draft, { recursive: true })
+      await writeFile(join(draft, 'tasks.md'), GATE_PLAN, 'utf8')
       await tick(
         host,
         GATE_PLAN,
@@ -12056,6 +12105,21 @@ describe('engine-owned gates', () => {
       await host.emit('agent/created', { agent: fork })
       expect(await step(host, 1, 1, new AbortController().signal, fork)).toBe(1)
       await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1', 'fork-tick', fork)
+      expect(await step(host, 1, 2, new AbortController().signal, fork)).toBe(1)
+      expect(host.steers).toHaveLength(0)
+    })
+
+    it('sends no steer on an ordinary seeded fork', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      const fork = {
+        ...host.agent,
+        id: 'fork-2',
+        session: { id: 'fork-2', header: { isSeeded: true } },
+      }
+      await host.emit('agent/created', { agent: fork })
+      expect(await step(host, 1, 1, new AbortController().signal, fork)).toBe(1)
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1', 'seeded-fork-tick', fork)
       expect(await step(host, 1, 2, new AbortController().signal, fork)).toBe(1)
       expect(host.steers).toHaveLength(0)
     })

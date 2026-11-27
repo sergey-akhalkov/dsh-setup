@@ -142,11 +142,15 @@ export async function implementationFingerprint(cwd, runGit, signal) {
     const entries = parseStatus(status).filter((entry) => isImplementationPath(entry.path));
     const parts = ['implementation-v1'];
     for (const entry of entries.sort((left, right) => left.path.localeCompare(right.path))) {
+        signal?.throwIfAborted();
         parts.push(`${entry.code} ${entry.path}`);
         try {
-            parts.push(await readFile(resolve(root, entry.path)));
+            parts.push(await readFile(resolve(root, entry.path), signal === undefined ? undefined : { signal }));
         }
-        catch {
+        catch (error) {
+            // A user stop rejects the read instead of counting as a deleted file.
+            if (signal?.aborted)
+                throw error;
             parts.push('[deleted]');
         }
     }

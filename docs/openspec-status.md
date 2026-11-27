@@ -1294,8 +1294,11 @@ whole-spec review PASSed on the fixed digest
 reviews for 1.1-1.3, the integration review, the spec sync, and the archive are the follow-up. The
 section-1 review returned two P1 findings — the early evaluation awaited the implementation
 fingerprint without the turn signal, and the shell-only-tick regression left task 1.1 unchecked on
-disk — both fixed with a stopped-turn test and a corrected fixture. The last full green gate was on
-the prior revision (3589 tests, 3 skipped); the whole-tree build is temporarily blocked by the
-concurrent `add-worktree-cleanup` sources, so the new delta is covered by typecheck and the focused
-280-test suite until that change commits. A fresh section-1 review of the fixed revision runs as
+disk — both fixed with a stopped-turn test and a corrected fixture. A further section-1 round added
+four P1s: ordinary seeded forks could receive the steer, the fingerprint's dirty-file reads ignored
+the turn signal, and the shell-tick and invalid-directory fixtures did not prove their negative. They
+are fixed with a seeded-fork exclusion and test, an abortable controlled read, an in-turn disk tick
+without a write observation, and an existing invalid-directory plan. The whole-tree build is green
+again; the full gate is rerun on this revision. The last recorded full green gate was the prior
+revision (3589 tests, 3 skipped). A fresh section-1 review of the fixed revision runs as
 `run-mwywizgo-8c6e90ab`; its verdict is pending.
