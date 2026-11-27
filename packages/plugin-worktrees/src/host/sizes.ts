@@ -1,3 +1,4 @@
+import type { Dirent } from 'node:fs'
 import { lstat, opendir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { samePath } from './git.js'
@@ -64,7 +65,7 @@ export async function measureCheckout(options: SizeScanOptions): Promise<SizeMea
       break
     }
     const current = pending.pop() as string
-    let directory
+    let directory: AsyncIterable<Dirent>
     try {
       directory = await opendir(current)
     } catch (error) {
@@ -92,7 +93,7 @@ export async function measureCheckout(options: SizeScanOptions): Promise<SizeMea
         // A symlink or junction is not followed and contributes nothing; the
         // scan must never read or count content outside the checkout.
         if (!entry.isFile()) continue
-        let stats
+        let stats: Awaited<ReturnType<typeof lstat>>
         try {
           stats = await lstat(absolute)
         } catch (error) {

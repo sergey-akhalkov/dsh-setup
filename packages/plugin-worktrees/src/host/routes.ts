@@ -5,8 +5,8 @@ import type { WorktreesConfig } from './config.js'
 import {
   type DiffReview,
   FINGERPRINT_MAX_INPUT_BYTES,
-  readDiffReview,
   type ReviewedFile,
+  readDiffReview,
 } from './diff.js'
 import {
   type CandidateRead,
@@ -109,6 +109,8 @@ export interface ListPayload {
     readonly sweepAt: string
     readonly staleDays: number
     readonly minIdleMinutes: number
+    /** Agents running a turn in this workspace right now. */
+    readonly liveAgents: number
   }
   readonly worktrees: readonly WireWorktree[]
 }
@@ -385,6 +387,7 @@ function listPayload(
       sweepAt: config.sweepAt,
       staleDays: config.staleDays,
       minIdleMinutes: config.minIdleMinutes,
+      liveAgents: plan.liveAgents,
     },
     worktrees: plan.worktrees.map((row) => wireRow(row, cached.get(row.path) ?? null)),
   }
@@ -624,8 +627,7 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
         if ('response' in resolved) return resolved.response
         try {
           const { plan } = await planWorkspace(host, resolved.workspace)
-          const cached =
-            host.views?.cachedSizes(plan.worktrees.map((row) => row.path)) ?? new Map()
+          const cached = host.views?.cachedSizes(plan.worktrees.map((row) => row.path)) ?? new Map()
           return jsonResponse(200, listPayload(plan, host.config, cached))
         } catch (error) {
           return errorResponse(500, errorText(error))
@@ -654,13 +656,7 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
           const size = host.views?.cachedSizes([row.path]).get(row.path) ?? null
           return jsonResponse(
             200,
-            await detailOf(
-              row,
-              worktree,
-              facts.baseCommit,
-              size,
-              liveTurnRefusal(plan.liveAgents),
-            ),
+            await detailOf(row, worktree, facts.baseCommit, size, liveTurnRefusal(plan.liveAgents)),
           )
         } catch (error) {
           return errorResponse(500, errorText(error))

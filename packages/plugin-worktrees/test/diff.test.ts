@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
+import { decodeDiff } from '../src/client/panel.ts'
 import { readRepository, removeCheckout, resolveRepositoryIdentity } from '../src/host/git.ts'
 import { createWorktreeHost, type WorktreeHost } from '../src/host/index.ts'
 import {
@@ -11,7 +12,6 @@ import {
   type FetchRoute,
   WORKTREE_DIFF_ROUTE,
 } from '../src/host/routes.ts'
-import { decodeDiff } from '../src/client/panel.ts'
 
 const temporary: string[] = []
 
@@ -59,10 +59,7 @@ async function fixture(branch = 'main'): Promise<Fixture> {
   return { container, root }
 }
 
-function hostFor(
-  root: string,
-  options: { liveAgents?: number } = {},
-): WorktreeHost {
+function hostFor(root: string, options: { liveAgents?: number } = {}): WorktreeHost {
   return createWorktreeHost({
     config: { staleDays: 7, sweepAt: '04:00', autoRemove: 'managed', minIdleMinutes: 0 },
     workspaceOf: (sessionId) => (sessionId === 's1' ? root : undefined),
@@ -82,9 +79,7 @@ async function diff(
   const route = routes.find((entry) => entry.path === WORKTREE_DIFF_ROUTE)
   if (route === undefined) throw new Error('no diff route')
   const response = await route.fetch(
-    new Request(
-      `http://host${WORKTREE_DIFF_ROUTE}?session=s1&path=${encodeURIComponent(path)}`,
-    ),
+    new Request(`http://host${WORKTREE_DIFF_ROUTE}?session=s1&path=${encodeURIComponent(path)}`),
   )
   return { status: response.status, payload: (await response.json()) as DiffPayload }
 }
@@ -269,7 +264,9 @@ describe('bounded change review', { timeout: 240_000 }, () => {
       expect(reviewed.status).toBe(200)
       expect(reviewed.payload.confirmation).toBeUndefined()
       expect(reviewed.payload.refusal).toContain('removal is refused')
-      expect(reviewed.payload.workingFiles.find((entry) => entry.path === 'README.md')).toBeDefined()
+      expect(
+        reviewed.payload.workingFiles.find((entry) => entry.path === 'README.md'),
+      ).toBeDefined()
     } finally {
       host.dispose()
     }

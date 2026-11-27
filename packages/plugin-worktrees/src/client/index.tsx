@@ -1,38 +1,40 @@
 /**
- * Worktrees panel: a right-sidebar tab with a `Worktrees` segment (the linked
- * checkouts, their status, and the delete action) and a `Report` segment (the
- * recent sweeps). It registers one tab type with a Start-page guide entry and
- * the `sidebar.right.pane.tab` body, gated on the right-sidebar services.
+ * Worktrees panel: a cleanup-first right-sidebar tab. The current workspace
+ * opens on a measured-size hero, selectable rows, and a bulk bar; `All
+ * workspaces` is a vertical overview; `History` holds the sweep log and
+ * `Sweep now`; `View changes` opens a bounded read-only review whose
+ * acknowledgement enables a fingerprint-bound force delete.
  */
 
-import {
-  Button,
-  IconBranchOutlineRegular,
-  StateDot,
-  Tag,
-  TextShimmer,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconBranchOutlineRegular, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import {
-  type Confirmation,
   type DeleteOutcome,
-  DetailLoader,
-  type DetailResponse,
+  type DiffFile,
+  type DiffResponse,
   deleteWorktree,
   type ListResponse,
+  type OverviewResponse,
   type RepoFacts,
   type ReportFailure,
   type ReportRow,
   type ReportsResponse,
+  type RequestTarget,
   ROOT_ADDRESS,
+  requestDiff,
   requestList,
+  requestOverview,
+  requestRemove,
   requestReports,
+  requestSizes,
   requestSweep,
+  type SizeMeasurement,
+  type SizesResponse,
   type SweepReport,
-  statusTone,
   WORKTREES_ID,
   WORKTREES_KIND,
+  type WorkspaceRow,
   type WorktreeRow,
 } from './panel.ts'
 
@@ -43,50 +45,129 @@ const EN: Record<string, string> = {
   title: 'Worktrees',
   'guide.title': 'Worktrees',
   'guide.description': 'Review and reclaim finished Git worktrees',
-  'segment.label': 'Worktrees view',
-  'segment.worktrees': 'Worktrees',
-  'segment.report': 'Report',
-  'actions.sweep': 'Sweep now',
+  'nav.workspaces': 'All workspaces',
+  'nav.history': 'History',
   'actions.refresh': 'Refresh',
-  'actions.delete': 'Delete',
-  'actions.confirmDelete': 'Delete anyway',
+  'actions.back': 'Back to the current workspace',
+  'actions.sweep': 'Sweep now',
+  'actions.clearSelection': 'Clear selection',
+  'actions.viewChanges': 'View changes',
+  'actions.rescan': 'Rescan sizes',
+  'actions.open': 'Open',
+  'actions.cleanup': 'Clean up…',
+  'actions.reviewAll': 'Review all…',
   'actions.cancel': 'Cancel',
+  'actions.close': 'Close',
+  'actions.remove': 'Remove',
+  'actions.forceDelete': 'Force delete',
   'state.loading': 'Loading…',
   'state.refreshing': 'Updating…',
   'state.retry': 'Retry',
-  'repo.base': 'base',
-  'repo.scope': 'scope',
-  'repo.sweepAt': 'sweep',
-  'repo.primary': 'repository',
+  'hero.linkedSpace': 'linked space',
+  'hero.linked': 'linked worktrees',
+  'hero.safe': 'safe',
+  'hero.review': 'review',
+  'hero.inUse': 'in use',
+  'hero.primaryExcluded': 'Primary checkout excluded',
+  'hero.notMeasured': 'Sizes not measured yet',
+  'label.worktrees': 'Worktrees',
+  'label.primary': 'Primary checkout',
+  'label.primaryReason': 'never removed',
+  'label.created': 'created',
+  'label.active': 'active',
+  'label.size': 'size',
+  'label.partial': 'partial scan',
+  'row.commitsNotMerged': 'commit(s) not merged',
+  'row.changedFiles': 'changed file(s)',
+  'row.mergedInto': 'merged into',
+  'row.clean': 'clean',
+  'row.inUse': 'in use',
+  'row.detached': 'detached',
+  'row.stalled': 'stalled',
+  'row.primary': 'primary checkout',
+  'row.reason': 'reason',
   'empty.title': 'No linked worktrees',
   'empty.body': 'Create one with git worktree add to see it here.',
-  'report.emptyTitle': 'No sweeps yet',
-  'report.emptyBody': 'A sweep runs at the configured time and on Sweep now.',
-  'report.removed': 'Removed',
-  'report.kept': 'Kept',
-  'report.failed': 'Failed',
-  'report.failure': 'The last report could not be written',
-  'report.trigger': 'trigger',
-  'row.created': 'created',
-  'row.lastActivity': 'active',
-  'row.branch': 'branch',
-  'row.detached': 'detached',
-  'row.reason': 'reason',
-  'detail.commits': 'Commits outside the base branch',
-  'detail.files': 'Uncommitted and untracked files',
-  'detail.noCommits': 'No commits outside the base branch.',
-  'detail.commitsIncomplete': 'The commits outside the base branch could not be listed.',
-  'detail.noFiles': 'No uncommitted or untracked files.',
-  'detail.filesIncomplete': 'The uncommitted files could not be listed.',
-  'detail.truncated': 'The list is truncated.',
-  'detail.refusal': 'Cannot be deleted',
-  'confirm.title': 'This worktree is not safely removable',
-  'confirm.body': 'Review the commits and files below; they are not preserved by the branch.',
+  'bulk.selected': 'selected',
+  'bulk.warning': 'Includes unmerged commits and changed files · branches stay',
+  'bulk.locked': 'In-use rows are locked until the agent turn ends',
+  'sizes.at': 'sizes',
+  'sizes.never': 'sizes not measured',
+  'workspaces.title': 'Workspaces',
+  'workspaces.back': 'Back to the current workspace',
+  'workspaces.summary': 'All workspaces',
+  'workspaces.count': 'workspaces',
+  'workspaces.linked': 'linked worktrees',
+  'workspaces.filter': 'Find workspace',
+  'workspaces.current': 'current',
+  'workspaces.emptyTitle': 'No workspaces yet',
+  'workspaces.emptyBody': 'A workspace appears here once a live session identifies it.',
+  'workspaces.reviewAll': 'Review all…',
+  'workspaces.open': 'Open',
+  'workspaces.cleanup': 'Clean up…',
+  'workspaces.sort': 'Current first · sorted by size',
+  'workspaces.ready': 'ready',
+  'history.title': 'History',
+  'history.emptyTitle': 'No sweeps yet',
+  'history.emptyBody': 'A sweep runs at the configured time and on Sweep now.',
+  'history.failure': 'The last report could not be written',
+  'history.trigger': 'trigger',
+  'history.removed': 'Removed',
+  'history.kept': 'Kept',
+  'history.failed': 'Failed',
+  'review.title': 'Review changes',
+  'review.commits': 'Unmerged commits',
+  'review.working': 'Working tree',
+  'review.noCommits': 'No commits outside the base branch.',
+  'review.commitsIncomplete': 'The commits outside the base branch could not be listed.',
+  'review.noFiles': 'No uncommitted or untracked files.',
+  'review.binary': 'Binary file; no text diff.',
+  'review.truncated': 'The review is truncated.',
+  'review.notReviewable': 'Not reviewable',
+  'review.otherView': 'The other view holds changes; switch tabs to review them.',
+  'review.forceTitle': 'Force delete this worktree?',
+  'review.lossCommits': 'commit(s) not merged stay on the branch',
+  'review.lossFiles': 'changed file(s) are not in any commit and will be deleted forever',
+  'review.branchStays': 'The branch stays.',
+  'review.detachedWarning': 'No branch preserves these commits; they are lost.',
+  'review.ignored': 'Ignored files are not listed by Git status and will also be deleted.',
+  'review.acknowledge': 'I understand the uncommitted file will be lost',
+  'review.acknowledgeDetached': 'I understand the detached commits will be lost',
+  'review.force': 'Force delete worktree',
+  'review.unavailable': 'Force delete is unavailable',
+  'review.branch': 'branch',
+  'review.created': 'created',
+  'review.stats': 'stats',
+  'review.noSelection': 'Select a file to see its diff.',
+  'cleanup.title': 'Clean up',
+  'cleanup.reviewAllTitle': 'Clean up all workspaces',
+  'cleanup.sub':
+    'The primary checkout and every branch stay. Files in removed worktrees are deleted.',
+  'cleanup.safe': 'Safe to remove',
+  'cleanup.review': 'Needs review',
+  'cleanup.inUse': 'In use — cannot remove',
+  'cleanup.noteReview':
+    'The branch keeps its commits, but changed files are not in any commit and are removed. Use “View changes” on the row to inspect the diff before selecting.',
+  'cleanup.selected': 'selected',
+  'cleanup.selectAll': 'Select all removable',
+  'cleanup.remove': 'Remove worktree',
+  'cleanup.removeMany': 'Remove worktrees',
+  'cleanup.force': 'Force delete',
+  'cleanup.forceMany': 'Force delete worktrees',
+  'cleanup.loss': 'Selected review rows include changed files that are not in any commit.',
+  'cleanup.ignored': 'Ignored files are not listed and are deleted with the checkout.',
+  'cleanup.primaryExcluded': 'primary excluded',
+  'cleanup.linked': 'linked',
+  'cleanup.empty': 'No removable worktrees in this selection.',
+  'cleanup.removed': 'removed',
+  'cleanup.kept': 'kept',
+  'cleanup.failed': 'failed',
+  'cleanup.skipped': 'skipped',
+  'cleanup.outcomes': 'Outcomes',
+  'notice.deleted': 'Worktree removed; its branch remains.',
   'notice.sweepRunning': 'Sweeping…',
   'notice.sweepDone': 'Sweep finished. The report shows every decision.',
-  'notice.sweepFailed': 'The sweep failed',
   'notice.alreadyRunning': 'A sweep is already running.',
-  'notice.deleted': 'Worktree removed; its branch remains.',
   'status.primary': 'primary',
   'status.snapshot': 'snapshot',
   'status.locked': 'locked',
@@ -99,7 +180,6 @@ const EN: Record<string, string> = {
   'status.modified': 'modified',
   'status.manual': 'manual',
   'status.merged': 'merged',
-  'status.failed': 'failed',
 }
 
 type Translate = (key: string) => string
@@ -234,7 +314,6 @@ function useRead<T>(read: () => Promise<T>): {
   state: ReadState<T>
   refreshing: boolean
   reload: () => void
-  /** Replace the loaded value in place, invalidating no in-flight read. */
   update: (mutate: (value: T) => T) => void
 } {
   const [state, setState] = useState<ReadState<T>>(LOADING)
@@ -276,6 +355,206 @@ function useTabRefresh(tab: TabFace, reload: () => void): void {
   useEffect(() => tab.actions.bindCommands({ refresh: () => latest.current() }), [tab.actions])
 }
 
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+// ---------------------------------------------------------------------------
+// Pure formatting and classification helpers
+// ---------------------------------------------------------------------------
+
+/** Format a byte count for the hero, rows, and the bulk bar. */
+export function formatBytes(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  const digits = unit === 0 || value >= 100 ? 0 : 1
+  return `${value.toFixed(digits)} ${units[unit] ?? 'B'}`
+}
+
+/** A measured size, or null when no scan ran. */
+export function sizeLabel(size: SizeMeasurement | null | undefined): string | null {
+  return size === null || size === undefined ? null : formatBytes(size.bytes)
+}
+
+/** Relative age wording, e.g. `2h ago`; null when the instant is missing. */
+export function ageLabel(iso: string | null, now: Date): string | null {
+  if (iso === null) return null
+  const at = new Date(iso).getTime()
+  if (Number.isNaN(at)) return null
+  const minutes = Math.max(0, Math.round((now.getTime() - at) / 60_000))
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${String(minutes)}m ago`
+  const hours = Math.round(minutes / 60)
+  if (hours < 24) return `${String(hours)}h ago`
+  const days = Math.round(hours / 24)
+  if (days < 30) return `${String(days)}d ago`
+  return `${String(Math.round(days / 30))}mo ago`
+}
+
+/** The newest measurement time among the rows, for the sizes note. */
+export function newestMeasuredAt(rows: readonly WorktreeRow[]): string | null {
+  let newest: string | null = null
+  for (const row of rows) {
+    if (row.size === null) continue
+    if (newest === null || Date.parse(row.size.measuredAt) > Date.parse(newest)) {
+      newest = row.size.measuredAt
+    }
+  }
+  return newest
+}
+
+/** Why a measured total is partial, or undefined when it is complete. */
+export function partialReason(rows: readonly WorktreeRow[]): string | null {
+  const reasons: string[] = []
+  for (const row of rows) {
+    if (row.size?.partial === true) reasons.push(row.size.reason ?? 'a scan stopped early')
+  }
+  return reasons.length === 0 ? null : reasons.join('; ')
+}
+
+export type CleanupBucket = 'safe' | 'review' | 'inUse'
+
+/**
+ * Client classification mirrors the Host: a live turn or a permanent
+ * protection locks the row; a row without ancestry cannot be reviewed.
+ */
+export function cleanupBucket(row: WorktreeRow, liveAgents: number): CleanupBucket {
+  if (liveAgents > 0 || row.permanent) return 'inUse'
+  if (row.safe) return 'safe'
+  if (row.status === 'unknown-base') return 'inUse'
+  return 'review'
+}
+
+/** Whether a row can be selected for removal at all. */
+export function rowLocked(row: WorktreeRow, liveAgents: number): boolean {
+  return cleanupBucket(row, liveAgents) === 'inUse'
+}
+
+/** Whether a row has something to review. */
+export function rowHasChanges(row: WorktreeRow): boolean {
+  return row.changedFiles > 0 || row.unmergedCommits > 0
+}
+
+/** The linked rows of a workspace; the primary checkout is never one of them. */
+export function linkedRows(worktrees: readonly WorktreeRow[]): WorktreeRow[] {
+  return worktrees.filter((row) => !row.primary)
+}
+
+/** Sum the measured sizes of a row set; missing measurements are not zero. */
+export function measuredTotal(rows: readonly WorktreeRow[]): {
+  bytes: number
+  measured: boolean
+  partial: boolean
+} {
+  let bytes = 0
+  let measured = false
+  let partial = false
+  for (const row of rows) {
+    if (row.size === null) continue
+    measured = true
+    bytes += row.size.bytes
+    if (row.size.partial) partial = true
+  }
+  return { bytes, measured, partial }
+}
+
+/** The category facts of the current workspace's linked rows. */
+export function categorize(
+  rows: readonly WorktreeRow[],
+  liveAgents: number,
+): Record<CleanupBucket, { rows: WorktreeRow[]; bytes: number; partial: boolean }> {
+  const buckets: Record<CleanupBucket, { rows: WorktreeRow[]; bytes: number; partial: boolean }> = {
+    safe: { rows: [], bytes: 0, partial: false },
+    review: { rows: [], bytes: 0, partial: false },
+    inUse: { rows: [], bytes: 0, partial: false },
+  }
+  for (const row of rows) {
+    const bucket = buckets[cleanupBucket(row, liveAgents)]
+    bucket.rows.push(row)
+    if (row.size !== null) {
+      bucket.bytes += row.size.bytes
+      if (row.size.partial) bucket.partial = true
+    }
+  }
+  return buckets
+}
+
+function scopeLabel(scope: string, t: Translate): string {
+  return scope === 'managed' ? 'lane only' : scope === 'all' ? 'all worktrees' : t('status.manual')
+}
+
+/** One source of cleanup rows: a workspace target and its inventory. */
+export interface CleanupSource {
+  readonly target: RequestTarget
+  readonly list: ListResponse
+}
+
+/** One cleanup row with the identity the preview selects it by. */
+export interface CleanupItem {
+  readonly key: string
+  readonly target: RequestTarget
+  readonly list: ListResponse
+  readonly row: WorktreeRow
+}
+
+/** A stable key for a request target, so two workspaces cannot collide. */
+export function targetKey(target: RequestTarget): string {
+  return target.workspace !== undefined ? `w:${target.workspace}` : `s:${target.session ?? ''}`
+}
+
+/** A stable selection key for one cleanup row. */
+export function cleanupKey(target: RequestTarget, path: string): string {
+  return `${targetKey(target)}|${path}`
+}
+
+/** Every non-primary row of every cleanup source, in display order. */
+export function cleanupItems(sources: readonly CleanupSource[]): CleanupItem[] {
+  const items: CleanupItem[] = []
+  for (const source of sources) {
+    for (const row of source.list.worktrees) {
+      if (row.primary) continue
+      items.push({
+        key: cleanupKey(source.target, row.path),
+        target: source.target,
+        list: source.list,
+        row,
+      })
+    }
+  }
+  return items
+}
+
+/** The clearable keys of a set of cleanup sources. */
+export function removableKeys(sources: readonly CleanupSource[]): string[] {
+  return cleanupItems(sources)
+    .filter((item) => !rowLocked(item.row, item.list.repo.liveAgents))
+    .map((item) => item.key)
+}
+
+/** The safe keys that are selected by default. */
+export function safeKeys(sources: readonly CleanupSource[]): string[] {
+  return cleanupItems(sources)
+    .filter((item) => cleanupBucket(item.row, item.list.repo.liveAgents) === 'safe')
+    .map((item) => item.key)
+}
+
+/** One cleanup outcome, shown per row after a partial bulk removal. */
+export interface CleanupOutcome {
+  readonly key: string
+  readonly label: string
+  readonly status: 'removed' | 'kept' | 'failed' | 'skipped'
+  readonly reason?: string
+}
+
+// ---------------------------------------------------------------------------
+// Tab shell
+// ---------------------------------------------------------------------------
+
 /** Dispatch the tab body; owns the one style block. */
 export function WorktreesTab(props: TabBodyProps): ReactNode {
   const { tab } = props.useTabInfo()
@@ -301,7 +580,7 @@ export function WorktreesTab(props: TabBodyProps): ReactNode {
   )
 }
 
-type Segment = 'worktrees' | 'report'
+type View = 'current' | 'workspaces' | 'history'
 
 interface RootBodyProps {
   readonly tab: TabFace
@@ -309,337 +588,1647 @@ interface RootBodyProps {
   readonly t: Translate
 }
 
-/** Root container: one list read and one reports read. */
+/** Root container: the list and reports read, and every panel action. */
 export function RootBody(props: RootBodyProps): ReactNode {
   const { tab, sessionId, t } = props
-  const [segment, setSegment] = useState<Segment>('worktrees')
-  const [expanded, setExpanded] = useState<string | undefined>(undefined)
-  const [detail, setDetail] = useState<DetailResponse | undefined>(undefined)
-  const [detailError, setDetailError] = useState<string | undefined>(undefined)
-  const [confirmation, setConfirmation] = useState<Confirmation | undefined>(undefined)
-  const [confirming, setConfirming] = useState<string | undefined>(undefined)
+  const [choice, setChoice] = useState<RequestTarget>({ session: sessionId })
+  const [view, setView] = useState<View>('current')
+  const [selection, setSelection] = useState<string[] | undefined>(undefined)
+  const [filter, setFilter] = useState('')
+  const [review, setReview] = useState<{ readonly data: DiffResponse } | undefined>(undefined)
+  const [reviewTab, setReviewTab] = useState<'commits' | 'working'>('commits')
+  const [reviewFile, setReviewFile] = useState<string | undefined>(undefined)
+  const [acknowledged, setAcknowledged] = useState(false)
+  const [cleanup, setCleanup] = useState<CleanupSource[] | undefined>(undefined)
+  const [cleanupSelected, setCleanupSelected] = useState<string[]>([])
+  const [outcomes, setOutcomes] = useState<CleanupOutcome[] | undefined>(undefined)
   const [notice, setNotice] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
+  const [sizesBusy, setSizesBusy] = useState(false)
   const [manualReport, setManualReport] = useState<SweepReport | undefined>(undefined)
-  const list = useRead<ListResponse>(() => requestList(sessionId))
-  const reports = useRead<ReportsResponse>(() => requestReports(sessionId))
-  const detailLoader = useRef<DetailLoader | undefined>(undefined)
-  if (detailLoader.current === undefined) detailLoader.current = new DetailLoader(sessionId)
-  // A sweep completion reads the path that is current when it completes, not
-  // the one that was open when the sweep began.
-  const expandedRef = useRef<string | undefined>(expanded)
-  expandedRef.current = expanded
-  const loadDetail = (path: string): void => {
-    detailLoader.current?.load(path).then(
+
+  const list = useRead<ListResponse>(() => requestList(choice))
+  const reports = useRead<ReportsResponse>(() => requestReports(choice))
+  const overview = useRead<OverviewResponse>(() => requestOverview(choice))
+  const sized = useRef(new Set<string>())
+  const choiceKey = `${choice.workspace ?? ''}|${choice.session ?? ''}`
+
+  const applySizes = (payload: SizesResponse): void => {
+    list.update((value) => ({
+      ...value,
+      worktrees: value.worktrees.map((row) => {
+        const match = payload.sizes.find((entry) => entry.path === row.path)
+        return match === undefined ? row : { ...row, size: match.size }
+      }),
+    }))
+  }
+
+  const runSizes = (rescan: boolean): void => {
+    setSizesBusy(true)
+    requestSizes(choice, rescan).then(
       (payload) => {
-        if (payload === undefined) return
-        setDetail(payload)
-        setDetailError(undefined)
+        applySizes(payload)
+        setSizesBusy(false)
       },
       (error: unknown) => {
-        setDetailError(error instanceof Error ? error.message : String(error))
+        setSizesBusy(false)
+        setNotice(messageOf(error))
       },
     )
   }
-  const load = (): void => {
+
+  const refresh = (): void => {
     list.reload()
     reports.reload()
-    // Refresh keeps an expanded row's files in step with the reloaded list.
-    const current = expandedRef.current
-    if (current !== undefined) loadDetail(current)
+    if (view === 'workspaces') overview.reload()
+    if (view === 'current') runSizes(false)
   }
+
   useEffect(() => {
     list.reload()
     reports.reload()
-    // The session id and tab are fixed for the body's lifetime.
-  }, [])
-  useTabRefresh(tab, load)
+    setSelection(undefined)
+    runSizes(false)
+    // A new target starts a fresh read; the session id is fixed for the body.
+  }, [choiceKey])
 
-  const toggle = (path: string): void => {
-    if (expanded === path) {
-      detailLoader.current?.cancel()
-      setExpanded(undefined)
-      setDetail(undefined)
-      setConfirmation(undefined)
-      setConfirming(undefined)
-      return
-    }
-    setExpanded(path)
-    setDetail(undefined)
-    setDetailError(undefined)
-    setConfirmation(undefined)
-    setConfirming(undefined)
-    loadDetail(path)
-  }
+  useEffect(() => {
+    if (view !== 'workspaces') return
+    overview.reload()
+  }, [view, choiceKey])
 
-  const startDelete = (row: WorktreeRow): void => {
-    if (row.safe) {
-      setBusy(true)
-      setNotice(undefined)
-      deleteWorktree(sessionId, row.path).then(
-        (outcome) => {
-          setBusy(false)
-          finishDelete(outcome, row.path)
-        },
-        (error: unknown) => {
-          setBusy(false)
-          setNotice(error instanceof Error ? error.message : String(error))
-        },
-      )
-      return
-    }
-    // An unsafe row shows the Host confirmation payload before any request.
-    setExpanded(row.path)
-    setNotice(undefined)
-    setDetailError(undefined)
-    setDetail(undefined)
-    setConfirmation(undefined)
-    setConfirming(row.path)
-    const loader = detailLoader.current
-    loader?.cancel()
-    loader?.load(row.path).then(
-      (payload) => {
-        if (payload === undefined) return
-        setDetail(payload)
-        setConfirmation(payload.confirmation)
-        // The Host may report the row safe now: reconcile the stale row so the
-        // next Delete click takes the one-click safe path.
-        if (payload.worktree.safe) {
-          list.update((value) => ({
-            ...value,
-            worktrees: value.worktrees.map((entry) =>
-              entry.path === payload.worktree.path ? payload.worktree : entry,
-            ),
-          }))
-        }
-        if (payload.refusal !== undefined) setNotice(payload.refusal)
-      },
-      (error: unknown) => {
-        setConfirming(undefined)
-        setDetailError(error instanceof Error ? error.message : String(error))
-      },
+  // A workspace row without a measurement gets one when the overview opens;
+  // the last value stays visible until the scan replaces it.
+  useEffect(() => {
+    if (view !== 'workspaces' || overview.state.phase !== 'ready') return
+    const pending = overview.state.value.workspaces.filter(
+      (row) => row.total === null && !sized.current.has(row.id),
     )
+    if (pending.length === 0) return
+    for (const row of pending) sized.current.add(row.id)
+    void Promise.all(
+      pending.map((row) => requestSizes({ workspace: row.id }, false).catch(() => undefined)),
+    ).then(() => overview.reload())
+  }, [view, overview.state])
+
+  // Safe rows are selected by default; a reload keeps only selectable rows.
+  useEffect(() => {
+    if (list.state.phase !== 'ready') return
+    const value = list.state.value
+    const rows = linkedRows(value.worktrees)
+    const selectable = new Set(
+      rows.filter((row) => !rowLocked(row, value.repo.liveAgents)).map((row) => row.path),
+    )
+    const safe = new Set(
+      rows
+        .filter((row) => cleanupBucket(row, value.repo.liveAgents) === 'safe')
+        .map((row) => row.path),
+    )
+    setSelection((previous) =>
+      previous === undefined ? [...safe] : previous.filter((path) => selectable.has(path)),
+    )
+  }, [list.state])
+
+  useTabRefresh(tab, refresh)
+
+  const switchTarget = (target: RequestTarget): void => {
+    setChoice(target)
+    setView('current')
+    setReview(undefined)
+    setCleanup(undefined)
+    setCleanupSelected([])
+    setOutcomes(undefined)
   }
 
-  const finishDelete = (outcome: DeleteOutcome, path: string): void => {
-    if (outcome.status === 'removed') {
-      setNotice(t('notice.deleted'))
-      setExpanded(undefined)
-      setDetail(undefined)
-      setConfirmation(undefined)
-      setConfirming(undefined)
-      load()
-      return
-    }
-    setNotice(outcome.reason)
-    if (outcome.confirmation !== undefined) {
-      // A changed fingerprint refreshes the confirmation and keeps it open,
-      // expanding the row it belongs to even when the click started collapsed.
-      setExpanded(path)
-      // load() must read the refused path, not the previously expanded one.
-      expandedRef.current = path
-      setConfirmation(outcome.confirmation)
-      setConfirming(path)
-    } else {
-      setConfirmation(undefined)
-      setConfirming(undefined)
-    }
-    load()
-  }
-
-  const confirmDelete = (): void => {
-    if (busy || confirming === undefined || confirmation === undefined) return
+  const openReview = (row: WorktreeRow): void => {
     setBusy(true)
-    deleteWorktree(sessionId, confirming, confirmation).then(
-      (outcome) => {
+    setNotice(undefined)
+    requestDiff(choice, row.path).then(
+      (data) => {
         setBusy(false)
-        finishDelete(outcome, confirming)
+        setReview({ data })
+        setReviewTab(data.commits.length > 0 ? 'commits' : 'working')
+        setReviewFile(undefined)
+        setAcknowledged(false)
       },
       (error: unknown) => {
         setBusy(false)
-        setNotice(error instanceof Error ? error.message : String(error))
+        setNotice(messageOf(error))
       },
     )
+  }
+
+  const forceDelete = (): void => {
+    if (review === undefined || review.data.confirmation === undefined || !acknowledged) return
+    setBusy(true)
+    setNotice(undefined)
+    deleteWorktree(choice, review.data.worktree.path, review.data.confirmation).then(
+      (outcome: DeleteOutcome) => {
+        setBusy(false)
+        if (outcome.status === 'removed') {
+          setReview(undefined)
+          setNotice(t('notice.deleted'))
+          refresh()
+          return
+        }
+        setNotice(outcome.reason)
+        setAcknowledged(false)
+        if (outcome.confirmation !== undefined) {
+          setReview({ data: { ...review.data, confirmation: outcome.confirmation } })
+          // The acknowledgement is bound to what was displayed. Re-read the
+          // review so a changed file or commit appears with the fresh payload.
+          requestDiff(choice, review.data.worktree.path).then(
+            (refreshed) => setReview({ data: refreshed }),
+            () => undefined,
+          )
+        }
+      },
+      (error: unknown) => {
+        setBusy(false)
+        setNotice(messageOf(error))
+      },
+    )
+  }
+
+  const openCurrentCleanup = (): void => {
+    if (list.state.phase !== 'ready') return
+    const sources = [{ target: choice, list: list.state.value }]
+    setCleanup(sources)
+    setCleanupSelected(
+      selection === undefined
+        ? safeKeys(sources)
+        : selection.map((path) => cleanupKey(choice, path)),
+    )
+    setOutcomes(undefined)
+  }
+
+  const openWorkspaceCleanup = (id: string): void => {
+    setBusy(true)
+    const target: RequestTarget = { workspace: id }
+    requestList(target).then(
+      (value) => {
+        setBusy(false)
+        const sources = [{ target, list: value }]
+        setCleanup(sources)
+        setCleanupSelected(safeKeys(sources))
+        setOutcomes(undefined)
+      },
+      (error: unknown) => {
+        setBusy(false)
+        setNotice(messageOf(error))
+      },
+    )
+  }
+
+  const reviewAll = (): void => {
+    if (overview.state.phase !== 'ready') return
+    setBusy(true)
+    const rows = overview.state.value.workspaces
+    const current = overview.state.value.current
+    void Promise.all(
+      rows.map(async (row) => {
+        if (row.id === current && list.state.phase === 'ready') {
+          return { target: choice, list: list.state.value } satisfies CleanupSource
+        }
+        return requestList({ workspace: row.id }).then(
+          (value) => ({ target: { workspace: row.id }, list: value }) satisfies CleanupSource,
+          () => undefined,
+        )
+      }),
+    ).then((sources) => {
+      setBusy(false)
+      const ready = sources.filter((source): source is CleanupSource => source !== undefined)
+      if (ready.length === 0) return
+      setCleanup(ready)
+      setCleanupSelected(safeKeys(ready))
+      setOutcomes(undefined)
+    })
+  }
+
+  const removeSelected = (): void => {
+    if (cleanup === undefined) return
+    const items = cleanupItems(cleanup).filter((item) => cleanupSelected.includes(item.key))
+    if (items.length === 0) return
+    setBusy(true)
+    setNotice(undefined)
+    const results: CleanupOutcome[] = []
+    const next = async (): Promise<void> => {
+      for (const item of items) {
+        const label = item.row.branch ?? item.row.path
+        if (rowLocked(item.row, item.list.repo.liveAgents)) {
+          results.push({ key: item.key, label, status: 'skipped', reason: item.row.reason })
+          continue
+        }
+        try {
+          if (item.row.safe) {
+            await requestRemove(item.target, item.row.path)
+            results.push({ key: item.key, label, status: 'removed' })
+            continue
+          }
+          const reviewData = await requestDiff(item.target, item.row.path)
+          if (reviewData.confirmation === undefined) {
+            results.push({
+              key: item.key,
+              label,
+              status: 'failed',
+              reason: reviewData.refusal ?? t('review.unavailable'),
+            })
+            continue
+          }
+          await requestRemove(item.target, item.row.path, reviewData.confirmation)
+          results.push({ key: item.key, label, status: 'removed' })
+        } catch (error) {
+          results.push({ key: item.key, label, status: 'failed', reason: messageOf(error) })
+        }
+      }
+      setBusy(false)
+      setOutcomes(results)
+      refresh()
+    }
+    void next()
   }
 
   const sweep = (): void => {
     setBusy(true)
     setNotice(t('notice.sweepRunning'))
-    requestSweep(sessionId).then(
+    requestSweep(choice).then(
       (swept) => {
         setBusy(false)
         setNotice(swept.reportError === undefined ? t('notice.sweepDone') : swept.reportError)
         setManualReport(swept.report)
-        setSegment('report')
-        load()
+        reports.reload()
+        list.reload()
       },
       (error: unknown) => {
         setBusy(false)
-        setNotice(error instanceof Error ? error.message : String(error))
+        setNotice(messageOf(error))
       },
     )
   }
 
   const repo = list.state.phase === 'ready' ? list.state.value.repo : undefined
+  const reportsCount =
+    reports.state.phase === 'ready' ? reports.state.value.reports.length : undefined
+  const workspaceName =
+    (list.state.phase === 'ready'
+      ? list.state.value.repo.primary.split(/[\\/]/u).pop()
+      : undefined) ??
+    (overview.state.phase === 'ready'
+      ? overview.state.value.workspaces.find((row) => row.current)?.name
+      : undefined) ??
+    t('title')
+  const selected = selection ?? []
+  const body =
+    view === 'workspaces'
+      ? workspacesContent()
+      : view === 'history'
+        ? historyContent()
+        : currentContent()
+
+  function currentContent(): ReactNode {
+    return listContent(
+      list.state,
+      list.refreshing,
+      t,
+      () => list.reload(),
+      (value) => (
+        <CurrentView
+          list={value}
+          t={t}
+          selection={selected}
+          busy={busy}
+          sizesBusy={sizesBusy}
+          onToggle={(path) => {
+            const row = value.worktrees.find((entry) => entry.path === path)
+            if (row === undefined || rowLocked(row, value.repo.liveAgents)) return
+            setSelection((previous) =>
+              (previous ?? []).includes(path)
+                ? (previous ?? []).filter((entry) => entry !== path)
+                : [...(previous ?? []), path],
+            )
+          }}
+          onClear={() => setSelection([])}
+          onReview={openReview}
+          onOpenCleanup={openCurrentCleanup}
+          onRescan={() => runSizes(true)}
+        />
+      ),
+    )
+  }
+
+  function workspacesContent(): ReactNode {
+    return listContent(
+      overview.state,
+      overview.refreshing,
+      t,
+      () => overview.reload(),
+      (value) => (
+        <WorkspacesView
+          overview={value}
+          t={t}
+          filter={filter}
+          busy={busy}
+          sizesBusy={sizesBusy}
+          onFilter={setFilter}
+          onBack={() => setView('current')}
+          onOpen={(id) => switchTarget({ workspace: id })}
+          onCleanUp={openWorkspaceCleanup}
+          onReviewAll={reviewAll}
+          onRescan={() => {
+            sized.current.clear()
+            overview.reload()
+          }}
+        />
+      ),
+    )
+  }
+
+  function historyContent(): ReactNode {
+    return reportContent(
+      reports.state,
+      reports.refreshing,
+      t,
+      () => reports.reload(),
+      (value) => (
+        <HistoryView
+          value={value}
+          t={t}
+          busy={busy}
+          {...(manualReport === undefined ? {} : { extra: manualReport })}
+          onBack={() => setView('current')}
+          onSweep={sweep}
+        />
+      ),
+    )
+  }
+
   return (
     <div className="dsh-worktrees-panel">
-      <PanelHeader repo={repo} t={t} busy={busy} onSweep={sweep} onRefresh={load} />
-      <SegmentedControl
-        segment={segment}
+      <PanelHeader
         t={t}
-        onSegment={setSegment}
-        counts={{
-          worktrees:
-            list.state.phase === 'ready'
-              ? list.state.value.worktrees.filter((row) => !row.primary).length
-              : undefined,
-          report: reports.state.phase === 'ready' ? reports.state.value.reports.length : undefined,
-        }}
+        view={view}
+        {...(repo === undefined ? {} : { repo })}
+        {...(reportsCount === undefined ? {} : { reportsCount })}
+        busy={busy}
+        onNavigate={(next) => setView(next)}
+        onRefresh={refresh}
       />
       {notice === undefined ? null : (
         <p className="dsh-worktrees-notice" role="status">
           {notice}
         </p>
       )}
-      <div className="dsh-worktrees-scroll">
-        {segment === 'worktrees'
-          ? listContent(
-              list.state,
-              list.refreshing,
-              t,
-              () => list.reload(),
-              (value) => (
-                <WorktreesView
-                  list={value}
-                  t={t}
-                  expanded={expanded}
-                  detail={detail}
-                  detailError={detailError}
-                  confirmation={confirmation}
-                  confirming={confirming}
-                  busy={busy}
-                  onToggle={toggle}
-                  onDelete={startDelete}
-                  onConfirmDelete={confirmDelete}
-                  onCancelDelete={() => {
-                    setConfirming(undefined)
-                    setConfirmation(undefined)
-                  }}
-                />
-              ),
+      <div className="dsh-worktrees-scroll">{body}</div>
+      {review === undefined ? null : (
+        <ReviewDialog
+          data={review.data}
+          t={t}
+          tab={reviewTab}
+          activeFile={
+            reviewFile ??
+            (reviewTab === 'commits'
+              ? review.data.commitFiles[0]?.path
+              : review.data.workingFiles[0]?.path)
+          }
+          acknowledged={acknowledged}
+          busy={busy}
+          onTab={(next) => {
+            setReviewTab(next)
+            setReviewFile(undefined)
+          }}
+          onFile={setReviewFile}
+          onAcknowledge={setAcknowledged}
+          onForce={forceDelete}
+          onCancel={() => {
+            setReview(undefined)
+            setAcknowledged(false)
+          }}
+        />
+      )}
+      {cleanup === undefined ? null : (
+        <CleanupDialog
+          sources={cleanup}
+          t={t}
+          selected={cleanupSelected}
+          busy={busy}
+          {...(outcomes === undefined ? {} : { outcomes })}
+          workspaceName={workspaceName}
+          onToggle={(key) =>
+            setCleanupSelected((previous) =>
+              previous.includes(key)
+                ? previous.filter((entry) => entry !== key)
+                : [...previous, key],
             )
-          : reportContent(
-              reports.state,
-              reports.refreshing,
-              t,
-              () => reports.reload(),
-              (value) => (
-                <ReportView
-                  value={value}
-                  t={t}
-                  {...(manualReport === undefined ? {} : { extra: manualReport })}
-                />
-              ),
-            )}
-      </div>
+          }
+          onSelectAll={() => setCleanupSelected(removableKeys(cleanup))}
+          onRemove={removeSelected}
+          onCancel={() => {
+            setCleanup(undefined)
+            setOutcomes(undefined)
+          }}
+        />
+      )}
     </div>
   )
 }
 
+// ---------------------------------------------------------------------------
+// Header
+// ---------------------------------------------------------------------------
+
 export interface PanelHeaderProps {
-  readonly repo?: RepoFacts
   readonly t: Translate
+  readonly view: View
+  readonly repo?: RepoFacts
+  readonly reportsCount?: number
   readonly busy: boolean
-  onSweep(): void
+  onNavigate(view: View): void
   onRefresh(): void
 }
 
-/** The panel header: repository facts and the two actions (pure, testable). */
+/** The panel header: title, `All workspaces`, `History N`, and refresh. */
 export function PanelHeader(props: PanelHeaderProps): ReactNode {
-  const { repo, t } = props
+  const { t } = props
   return (
     <header className="dsh-worktrees-header">
       <span className="dsh-worktrees-title">
         <IconBranchOutlineRegular size={14} />
         <span>{t('title')}</span>
       </span>
-      {repo === undefined ? null : repoLine(repo, t)}
-      <span className="dsh-worktrees-actions">
-        <Button
+      <span className="dsh-worktrees-head-actions">
+        <button
           type="button"
-          variant="outline"
-          size="sm"
-          disabled={props.busy}
-          onClick={props.onSweep}
+          className="dsh-worktrees-nav"
+          aria-current={props.view === 'workspaces' ? 'page' : undefined}
+          onClick={() => props.onNavigate('workspaces')}
         >
-          {t('actions.sweep')}
-        </Button>
-        <Button
+          {t('nav.workspaces')}
+        </button>
+        <button
           type="button"
-          variant="ghost"
-          size="sm"
+          className="dsh-worktrees-nav"
+          aria-current={props.view === 'history' ? 'page' : undefined}
+          onClick={() => props.onNavigate('history')}
+        >
+          {t('nav.history')}
+          {props.reportsCount === undefined ? null : (
+            <span className="dsh-worktrees-count">{props.reportsCount}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          className="dsh-worktrees-icon-action"
+          aria-label={t('actions.refresh')}
+          title={t('actions.refresh')}
           disabled={props.busy}
           onClick={props.onRefresh}
         >
-          {t('actions.refresh')}
-        </Button>
+          ⟳
+        </button>
       </span>
     </header>
   )
 }
 
-function repoLine(repo: RepoFacts, t: Translate): ReactNode {
-  return (
-    <span className="dsh-worktrees-meta">
-      <span title={repo.primary}>{basename(repo.primary)}</span>
-      <span>
-        {t('repo.base')} {repo.base ?? '—'}
-      </span>
-      <span>
-        {t('repo.sweepAt')} {repo.sweepAt}
-      </span>
-      <span>
-        {t('repo.scope')} {repo.scope}
-      </span>
-    </span>
-  )
-}
+// ---------------------------------------------------------------------------
+// Current workspace
+// ---------------------------------------------------------------------------
 
-function basename(path: string): string {
-  const parts = path.split(/[\\/]/u).filter((part) => part !== '')
-  return parts[parts.length - 1] ?? path
-}
-
-interface SegmentedControlProps {
-  readonly segment: Segment
+export interface CurrentViewProps {
+  readonly list: ListResponse
   readonly t: Translate
-  readonly counts: { readonly worktrees?: number; readonly report?: number }
-  onSegment(segment: Segment): void
+  readonly now?: Date
+  readonly selection: readonly string[]
+  readonly busy?: boolean
+  readonly sizesBusy?: boolean
+  onToggle(path: string): void
+  onClear(): void
+  onReview(row: WorktreeRow): void
+  onOpenCleanup(): void
+  onRescan(): void
 }
 
-function SegmentedControl(props: SegmentedControlProps): ReactNode {
-  const { t } = props
+/** The cleanup-first current workspace: hero, primary strip, rows, bulk bar. */
+export function CurrentView(props: CurrentViewProps): ReactNode {
+  const { list, t } = props
+  const now = props.now ?? new Date()
+  const rows = linkedRows(list.worktrees)
+  const live = list.repo.liveAgents
+  const buckets = categorize(rows, live)
+  const total = measuredTotal(rows)
+  const primary = list.worktrees.find((row) => row.primary)
+  const workspaceName = list.repo.primary.split(/[\\/]/u).pop() ?? t('title')
+  const selectedRows = rows.filter((row) => props.selection.includes(row.path))
+  const selectedSize = measuredTotal(selectedRows)
+  const selectedReview = selectedRows.some((row) => cleanupBucket(row, live) === 'review')
+  const measuredAt = newestMeasuredAt(rows)
+  const partial = partialReason(rows)
   return (
-    <div className="dsh-worktrees-segments" role="tablist" aria-label={t('segment.label')}>
-      {(['worktrees', 'report'] as const).map((segment) => {
-        const label = t(`segment.${segment}`)
-        const total = props.counts[segment]
-        return (
-          <button
-            key={segment}
-            type="button"
-            role="tab"
-            aria-selected={props.segment === segment}
-            className={`dsh-worktrees-segment${props.segment === segment ? ' dsh-worktrees-segment-active' : ''}`}
-            onClick={() => props.onSegment(segment)}
-          >
-            {total === undefined ? label : `${label} ${String(total)}`}
+    <div className="dsh-worktrees-view">
+      <WorkspaceSubline list={list} t={t} />
+      <Hero
+        t={t}
+        name={workspaceName}
+        linked={rows.length}
+        total={total}
+        measuredAt={measuredAt}
+        partial={partial}
+        now={now}
+        buckets={buckets}
+      />
+      <div className="dsh-worktrees-pick-head">
+        <span className="dsh-worktrees-group-label">{t('label.worktrees')}</span>
+        <span className="dsh-worktrees-push" />
+        {selectedRows.length === 0 ? null : (
+          <button type="button" className="dsh-worktrees-text-action" onClick={props.onClear}>
+            {t('actions.clearSelection')}
           </button>
-        )
-      })}
+        )}
+      </div>
+      {primary === undefined ? null : <PrimaryStrip row={primary} t={t} now={now} />}
+      {rows.length === 0 ? (
+        <div className="dsh-worktrees-empty">
+          <p className="dsh-worktrees-empty-title">{t('empty.title')}</p>
+          <p className="dsh-worktrees-meta">{t('empty.body')}</p>
+        </div>
+      ) : (
+        <div className="dsh-worktrees-rows">
+          {rows.map((row) => (
+            <WorktreeRowView
+              key={row.path}
+              row={row}
+              t={t}
+              now={now}
+              liveAgents={live}
+              checked={props.selection.includes(row.path)}
+              busy={props.busy === true}
+              onToggle={() => props.onToggle(row.path)}
+              onReview={() => props.onReview(row)}
+            />
+          ))}
+        </div>
+      )}
+      {selectedRows.length === 0 ? null : (
+        <section className="dsh-worktrees-bulk" aria-label={t('bulk.selected')}>
+          <span className="dsh-worktrees-bulk-info">
+            <b>
+              {selectedRows.length} {t('bulk.selected')}
+            </b>
+            {selectedSize.measured ? ` · ${formatBytes(selectedSize.bytes)}` : ''}
+          </span>
+          {selectedReview ? (
+            <span className="dsh-worktrees-bulk-warn">{t('bulk.warning')}</span>
+          ) : (
+            <span className="dsh-worktrees-push" />
+          )}
+          <button
+            type="button"
+            className="dsh-worktrees-btn dsh-worktrees-btn-danger"
+            disabled={props.busy === true}
+            onClick={props.onOpenCleanup}
+          >
+            {`${t('actions.remove')} ${String(selectedRows.length)}…`}
+          </button>
+        </section>
+      )}
+      <div className="dsh-worktrees-foot">
+        <span className="dsh-worktrees-meta">{t('bulk.locked')}</span>
+        <button
+          type="button"
+          className="dsh-worktrees-text-action"
+          title={t('actions.rescan')}
+          disabled={props.sizesBusy === true}
+          onClick={props.onRescan}
+        >
+          {t('actions.rescan')}
+        </button>
+      </div>
     </div>
   )
 }
+
+function WorkspaceSubline(props: {
+  readonly list: ListResponse
+  readonly t: Translate
+}): ReactNode {
+  const { repo } = props.list
+  return (
+    <p className="dsh-worktrees-subline">
+      <span className="dsh-worktrees-repo">{repo.primary.split(/[\\/]/u).pop()}</span>
+      <span className="dsh-worktrees-sep">·</span>
+      <span>
+        {props.t('review.branch')} <b>{repo.base ?? '—'}</b>
+      </span>
+      <span className="dsh-worktrees-sep">·</span>
+      <span title={props.t('bulk.locked')}>
+        auto-clean {repo.sweepAt} · {scopeLabel(repo.scope, props.t)}
+      </span>
+    </p>
+  )
+}
+
+interface HeroProps {
+  readonly t: Translate
+  readonly name: string
+  readonly linked: number
+  readonly total: { bytes: number; measured: boolean; partial: boolean }
+  readonly measuredAt: string | null
+  readonly partial: string | null
+  readonly now: Date
+  readonly buckets: ReturnType<typeof categorize>
+}
+
+function Hero(props: HeroProps): ReactNode {
+  const { t } = props
+  const size = props.total.measured ? formatBytes(props.total.bytes) : null
+  const measured = props.measuredAt === null ? null : ageLabel(props.measuredAt, props.now)
+  const counts = (bucket: keyof typeof props.buckets): { count: number; bytes: string | null } => {
+    const value = props.buckets[bucket]
+    const measuredBytes = value.rows.some((row) => row.size !== null)
+    return {
+      count: value.rows.length,
+      bytes: measuredBytes ? formatBytes(value.bytes) : null,
+    }
+  }
+  const facts = (['safe', 'review', 'inUse'] as const).map((bucket) => ({
+    bucket,
+    ...counts(bucket),
+  }))
+  const totalCounts = facts.reduce((sum, fact) => sum + fact.count, 0)
+  const width = (count: number): string =>
+    totalCounts === 0 ? '0%' : `${String(Math.round((count / totalCounts) * 1000) / 10)}%`
+  return (
+    <section className="dsh-worktrees-hero" aria-label={t('hero.linkedSpace')}>
+      <div className="dsh-worktrees-hero-num">
+        <span className="dsh-worktrees-hero-size">{size ?? '—'}</span>
+        <span className="dsh-worktrees-meta">{t('hero.linkedSpace')}</span>
+      </div>
+      <div className="dsh-worktrees-hero-main">
+        <div className="dsh-worktrees-hero-top">
+          <b>{props.name}</b>
+          <span className="dsh-worktrees-meta">
+            {props.linked} {t('hero.linked')}
+          </span>
+        </div>
+        <div className="dsh-worktrees-hero-facts">
+          {facts.map((fact) => (
+            <span key={fact.bucket} className={`dsh-worktrees-fact is-${fact.bucket}`}>
+              <i className={`dsh-worktrees-dot is-${fact.bucket}`} />
+              <b>{fact.count}</b> {t(`hero.${fact.bucket}`)}
+              {fact.bytes === null ? '' : ` · ${fact.bytes}`}
+            </span>
+          ))}
+        </div>
+        <div className="dsh-worktrees-bar" aria-hidden="true">
+          <i className="is-safe" style={{ width: width(facts[0]?.count ?? 0) }} />
+          <i className="is-review" style={{ width: width(facts[1]?.count ?? 0) }} />
+          <i className="is-inUse" style={{ width: width(facts[2]?.count ?? 0) }} />
+        </div>
+        <div className="dsh-worktrees-meta dsh-worktrees-hero-note">
+          {t('hero.primaryExcluded')} ·{' '}
+          {measured === null ? t('sizes.never') : `${t('sizes.at')} ${measured}`}
+          {props.partial === null ? '' : ` · ${t('label.partial')}: ${props.partial}`}
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function PrimaryStrip(props: {
+  readonly row: WorktreeRow
+  readonly t: Translate
+  readonly now: Date
+}): ReactNode {
+  const { row, t } = props
+  const size = sizeLabel(row.size)
+  return (
+    <div className="dsh-worktrees-primary" title={row.reason}>
+      <span className="dsh-worktrees-lock" aria-hidden="true">
+        ⌂
+      </span>
+      <span className="dsh-worktrees-primary-main">
+        <span className="dsh-worktrees-row-top">
+          <b>{row.branch ?? t('row.primary')}</b>
+          <span className="dsh-worktrees-chip">{t('row.primaryReason')}</span>
+          <span className="dsh-worktrees-meta">
+            {t('label.active')} {ageLabel(row.lastActivity, props.now) ?? '—'}
+          </span>
+        </span>
+        <span className="dsh-worktrees-meta dsh-worktrees-path">{row.path}</span>
+      </span>
+      <span className="dsh-worktrees-row-size">{size ?? ''}</span>
+    </div>
+  )
+}
+
+export interface WorktreeRowViewProps {
+  readonly row: WorktreeRow
+  readonly t: Translate
+  readonly now: Date
+  readonly liveAgents: number
+  readonly checked: boolean
+  readonly busy: boolean
+  onToggle(): void
+  onReview(): void
+}
+
+/** One linked row: selectable unless locked, facts, and `View changes`. */
+export function WorktreeRowView(props: WorktreeRowViewProps): ReactNode {
+  const { row, t } = props
+  const locked = rowLocked(row, props.liveAgents)
+  const inUseByTurn = props.liveAgents > 0
+  const age = ageLabel(row.created, props.now)
+  const size = sizeLabel(row.size)
+  const facts: ReactNode[] = []
+  if (row.unmergedCommits > 0) {
+    facts.push(
+      <span key="commits" className="dsh-worktrees-fact is-review">
+        <i className="dsh-worktrees-dot is-review" />
+        {`${String(row.unmergedCommits)} ${t('row.commitsNotMerged')}`}
+      </span>,
+    )
+  }
+  if (row.merged === true) {
+    facts.push(
+      <span key="merged" className="dsh-worktrees-fact is-safe">
+        <i className="dsh-worktrees-dot is-safe" />
+        {`${t('row.mergedInto')} ${t('review.branch')}`}
+      </span>,
+    )
+  }
+  if (row.changedFiles > 0) {
+    facts.push(
+      <span key="files" className="dsh-worktrees-fact is-review">
+        <i className="dsh-worktrees-dot is-review" />
+        {`${String(row.changedFiles)} ${t('row.changedFiles')}`}
+      </span>,
+    )
+  } else if (row.merged === true && row.unmergedCommits === 0) {
+    facts.push(
+      <span key="clean" className="dsh-worktrees-fact is-safe">
+        <i className="dsh-worktrees-dot is-safe" />
+        {t('row.clean')}
+      </span>,
+    )
+  }
+  if (row.status === 'stalled') {
+    facts.push(
+      <span key="stalled" className="dsh-worktrees-fact is-review">
+        <i className="dsh-worktrees-dot is-review" />
+        {t('row.stalled')}
+      </span>,
+    )
+  }
+  if (row.detached) {
+    facts.push(
+      <span key="detached" className="dsh-worktrees-fact">
+        <i className="dsh-worktrees-dot" />
+        {t('row.detached')}
+      </span>,
+    )
+  }
+  if (locked) {
+    facts.push(
+      <span key="inuse" className="dsh-worktrees-fact is-inUse">
+        <i className="dsh-worktrees-dot is-inUse" />
+        {t('row.inUse')}
+      </span>,
+    )
+  }
+  return (
+    <div
+      className={`dsh-worktrees-row${locked ? ' is-blocked' : ''}${props.checked ? ' is-selected' : ''}`}
+      title={row.reason}
+    >
+      {locked ? (
+        <span
+          className="dsh-worktrees-lock"
+          role="img"
+          aria-label={t('row.inUse')}
+          title={t('row.inUse')}
+        >
+          🔒
+        </span>
+      ) : (
+        <input
+          type="checkbox"
+          checked={props.checked}
+          aria-label={row.branch ?? row.path}
+          disabled={props.busy}
+          onChange={props.onToggle}
+        />
+      )}
+      <span className="dsh-worktrees-row-main">
+        <span className="dsh-worktrees-row-top">
+          <b className="dsh-worktrees-row-name">{row.branch ?? row.path}</b>
+          {inUseByTurn ? (
+            <span className="dsh-worktrees-chip is-inUse">{t('row.inUse')}</span>
+          ) : null}
+          <span
+            className="dsh-worktrees-meta"
+            title={`${t('label.created')} ${row.created ?? '—'}`}
+          >
+            {t('label.created')} {age ?? '—'}
+          </span>
+        </span>
+        <span className="dsh-worktrees-facts">
+          {facts.length === 0 ? <span className="dsh-worktrees-meta">{row.reason}</span> : facts}
+          {rowHasChanges(row) ? (
+            <button
+              type="button"
+              className="dsh-worktrees-row-link"
+              disabled={props.busy}
+              onClick={props.onReview}
+            >
+              {t('actions.viewChanges')}
+            </button>
+          ) : null}
+        </span>
+        <span className="dsh-worktrees-meta dsh-worktrees-path">{row.path}</span>
+      </span>
+      <span className="dsh-worktrees-row-size">{size ?? '—'}</span>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Workspaces overview
+// ---------------------------------------------------------------------------
+
+export interface WorkspacesViewProps {
+  readonly overview: OverviewResponse
+  readonly t: Translate
+  readonly now?: Date
+  readonly filter: string
+  readonly busy?: boolean
+  readonly sizesBusy?: boolean
+  onFilter(value: string): void
+  onBack(): void
+  onOpen(id: string): void
+  onCleanUp(id: string): void
+  onReviewAll(): void
+  onRescan(): void
+}
+
+/** Filter rows by name; the current workspace always stays visible and first. */
+export function filterWorkspaces(rows: readonly WorkspaceRow[], query: string): WorkspaceRow[] {
+  const trimmed = query.trim().toLowerCase()
+  if (trimmed === '') return [...rows]
+  return rows.filter(
+    (row) =>
+      row.current ||
+      row.name.toLowerCase().includes(trimmed) ||
+      row.primary.toLowerCase().includes(trimmed),
+  )
+}
+
+/** The vertical workspaces overview with per-workspace sizes and cleanup. */
+export function WorkspacesView(props: WorkspacesViewProps): ReactNode {
+  const { t, overview } = props
+  const now = props.now ?? new Date()
+  const rows = filterWorkspaces(overview.workspaces, props.filter)
+  const linked = overview.workspaces.reduce((sum, row) => sum + row.linked, 0)
+  const safe = overview.workspaces.reduce((sum, row) => sum + row.safe.count, 0)
+  const review = overview.workspaces.reduce((sum, row) => sum + row.review.count, 0)
+  const inUse = overview.workspaces.reduce((sum, row) => sum + row.inUse.count, 0)
+  const measured = overview.workspaces.filter((row) => row.total !== null)
+  const totalBytes = measured.reduce((sum, row) => sum + (row.total?.bytes ?? 0), 0)
+  const partial = measured.some((row) => row.total?.partial === true)
+  const newest = measured.reduce<string | null>((latest, row) => {
+    const at = row.total?.measuredAt ?? null
+    return at !== null && (latest === null || Date.parse(at) > Date.parse(latest)) ? at : latest
+  }, null)
+  const counts = [safe, review, inUse]
+  const width = (count: number): string =>
+    safe + review + inUse === 0
+      ? '0%'
+      : `${String(Math.round((count / (safe + review + inUse)) * 1000) / 10)}%`
+  return (
+    <div className="dsh-worktrees-view">
+      <div className="dsh-worktrees-subline">
+        <span>{t('workspaces.summary')}</span>
+        <span className="dsh-worktrees-sep">·</span>
+        <span>
+          {overview.workspaces.length} {t('workspaces.count')}
+        </span>
+        <span className="dsh-worktrees-sep">·</span>
+        <span>
+          {newest === null ? t('sizes.never') : `${t('sizes.at')} ${ageLabel(newest, now)}`}
+        </span>
+      </div>
+      <section className="dsh-worktrees-hero" aria-label={t('workspaces.summary')}>
+        <div className="dsh-worktrees-hero-num">
+          <span className="dsh-worktrees-hero-size">
+            {measured.length === 0 ? '—' : formatBytes(totalBytes)}
+          </span>
+          <span className="dsh-worktrees-meta">{t('hero.linkedSpace')}</span>
+        </div>
+        <div className="dsh-worktrees-hero-main">
+          <div className="dsh-worktrees-hero-top">
+            <b>{t('workspaces.summary')}</b>
+            <span className="dsh-worktrees-meta">
+              {linked} {t('workspaces.linked')}
+            </span>
+          </div>
+          <div className="dsh-worktrees-hero-facts">
+            <span className="dsh-worktrees-fact is-safe">
+              <i className="dsh-worktrees-dot is-safe" />
+              <b>{safe}</b> {t('hero.safe')}
+            </span>
+            <span className="dsh-worktrees-fact is-review">
+              <i className="dsh-worktrees-dot is-review" />
+              <b>{review}</b> {t('hero.review')}
+            </span>
+            <span className="dsh-worktrees-fact is-inUse">
+              <i className="dsh-worktrees-dot is-inUse" />
+              <b>{inUse}</b> {t('hero.inUse')}
+            </span>
+          </div>
+          <div className="dsh-worktrees-bar" aria-hidden="true">
+            <i className="is-safe" style={{ width: width(counts[0] ?? 0) }} />
+            <i className="is-review" style={{ width: width(counts[1] ?? 0) }} />
+            <i className="is-inUse" style={{ width: width(counts[2] ?? 0) }} />
+          </div>
+          <div className="dsh-worktrees-meta dsh-worktrees-hero-note">
+            {t('hero.primaryExcluded')}
+            {partial ? ` · ${t('label.partial')}` : ''}
+          </div>
+        </div>
+      </section>
+      <div className="dsh-worktrees-list-bar">
+        <span className="dsh-worktrees-meta">
+          <b>{overview.workspaces.length}</b> {t('workspaces.count')} · <b>{safe}</b>{' '}
+          {t('hero.safe')} · <b>{formatBytes(totalBytes)}</b> {t('workspaces.ready')}
+        </span>
+        <button
+          type="button"
+          className="dsh-worktrees-text-action is-primary"
+          disabled={props.busy === true}
+          title={t('actions.reviewAll')}
+          onClick={props.onReviewAll}
+        >
+          {t('actions.reviewAll')}
+        </button>
+      </div>
+      {overview.workspaces.length > 8 ? (
+        <div className="dsh-worktrees-ws-tools">
+          <input
+            type="search"
+            className="dsh-worktrees-search"
+            placeholder={t('workspaces.filter')}
+            aria-label={t('workspaces.filter')}
+            value={props.filter}
+            onChange={(event) => props.onFilter(event.target.value)}
+          />
+          <span className="dsh-worktrees-meta">{t('workspaces.sort')}</span>
+        </div>
+      ) : null}
+      {rows.length === 0 ? (
+        <div className="dsh-worktrees-empty">
+          <p className="dsh-worktrees-empty-title">{t('workspaces.emptyTitle')}</p>
+          <p className="dsh-worktrees-meta">{t('workspaces.emptyBody')}</p>
+        </div>
+      ) : (
+        <div className="dsh-worktrees-ws-list">
+          {rows.map((row) => (
+            <WorkspaceCard
+              key={row.id}
+              row={row}
+              t={t}
+              now={now}
+              busy={props.busy === true}
+              onOpen={() => props.onOpen(row.id)}
+              onCleanUp={() => props.onCleanUp(row.id)}
+            />
+          ))}
+        </div>
+      )}
+      <div className="dsh-worktrees-foot">
+        <span className="dsh-worktrees-meta">{t('hero.primaryExcluded')}</span>
+        <button
+          type="button"
+          className="dsh-worktrees-text-action"
+          disabled={props.sizesBusy === true}
+          onClick={props.onRescan}
+        >
+          {t('actions.rescan')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function WorkspaceCard(props: {
+  readonly row: WorkspaceRow
+  readonly t: Translate
+  readonly now: Date
+  readonly busy: boolean
+  onOpen(): void
+  onCleanUp(): void
+}): ReactNode {
+  const { row, t } = props
+  const total = row.safe.count + row.review.count + row.inUse.count
+  const width = (count: number): string =>
+    total === 0 ? '0%' : `${String(Math.round((count / total) * 1000) / 10)}%`
+  return (
+    <div className={`dsh-worktrees-ws-card${row.current ? ' is-current' : ''}`}>
+      <div className="dsh-worktrees-ws-main">
+        <div className="dsh-worktrees-ws-top">
+          <span className="dsh-worktrees-row-name">{row.name}</span>
+          {row.current ? (
+            <span className="dsh-worktrees-chip">{t('workspaces.current')}</span>
+          ) : null}
+          {row.liveAgents > 0 ? (
+            <span className="dsh-worktrees-chip is-inUse">{t('row.inUse')}</span>
+          ) : null}
+        </div>
+        <div className="dsh-worktrees-meta">
+          {row.linked} linked · {row.safe.count} {t('hero.safe')} · {row.review.count}{' '}
+          {t('hero.review')} · {row.inUse.count} {t('hero.inUse')}
+        </div>
+        <div className="dsh-worktrees-bar is-small" aria-hidden="true">
+          <i className="is-safe" style={{ width: width(row.safe.count) }} />
+          <i className="is-review" style={{ width: width(row.review.count) }} />
+          <i className="is-inUse" style={{ width: width(row.inUse.count) }} />
+        </div>
+      </div>
+      <div className="dsh-worktrees-ws-side">
+        <span className="dsh-worktrees-row-size">{sizeLabel(row.total) ?? t('sizes.never')}</span>
+        <span className="dsh-worktrees-ws-actions">
+          <button type="button" className="dsh-worktrees-text-action" onClick={props.onOpen}>
+            {t('workspaces.open')}
+          </button>
+          <button
+            type="button"
+            className="dsh-worktrees-text-action is-primary"
+            disabled={props.busy}
+            onClick={props.onCleanUp}
+          >
+            {t('workspaces.cleanup')}
+          </button>
+        </span>
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// History
+// ---------------------------------------------------------------------------
+
+export interface HistoryViewProps {
+  readonly value: ReportsResponse
+  readonly t: Translate
+  readonly now?: Date
+  readonly busy?: boolean
+  readonly extra?: SweepReport
+  onBack(): void
+  onSweep(): void
+}
+
+/** The sweep log behind the header's History link, with `Sweep now`. */
+export function HistoryView(props: HistoryViewProps): ReactNode {
+  const { t, value } = props
+  const extra = props.extra
+  const reports =
+    extra === undefined || value.reports.some((report) => report.at === extra.at)
+      ? value.reports
+      : [...value.reports, extra].sort((left, right) => Date.parse(right.at) - Date.parse(left.at))
+  return (
+    <div className="dsh-worktrees-view">
+      <div className="dsh-worktrees-subline">
+        <span>{t('history.title')}</span>
+        <span className="dsh-worktrees-sep">·</span>
+        <span>{reports.length} recent</span>
+      </div>
+      <div className="dsh-worktrees-list-bar">
+        <span className="dsh-worktrees-meta">{t('history.emptyBody')}</span>
+        <button
+          type="button"
+          className="dsh-worktrees-btn"
+          disabled={props.busy === true}
+          onClick={props.onSweep}
+        >
+          {t('actions.sweep')}
+        </button>
+      </div>
+      {value.failure === undefined ? null : <FailureLine failure={value.failure} t={t} />}
+      {reports.length === 0 ? (
+        <div className="dsh-worktrees-empty">
+          <p className="dsh-worktrees-empty-title">{t('history.emptyTitle')}</p>
+          <p className="dsh-worktrees-meta">{t('history.emptyBody')}</p>
+        </div>
+      ) : (
+        <div className="dsh-worktrees-history">
+          {reports.map((report) => (
+            <ReportCard key={report.at} report={report} t={t} now={props.now ?? new Date()} />
+          ))}
+        </div>
+      )}
+      <div className="dsh-worktrees-foot">
+        <button type="button" className="dsh-worktrees-text-action" onClick={props.onBack}>
+          ← {t('title')}
+        </button>
+        <span className="dsh-worktrees-meta">{t('history.title')}</span>
+      </div>
+    </div>
+  )
+}
+
+function FailureLine(props: { readonly failure: ReportFailure; readonly t: Translate }): ReactNode {
+  return (
+    <p className="dsh-worktrees-error-text" role="alert">
+      {props.t('history.failure')}: {props.failure.message}
+    </p>
+  )
+}
+
+function ReportCard(props: {
+  readonly report: SweepReport
+  readonly t: Translate
+  readonly now: Date
+}): ReactNode {
+  const { t, report } = props
+  const at = ageLabel(report.at, props.now) ?? report.at
+  return (
+    <section className="dsh-worktrees-history-card">
+      <header className="dsh-worktrees-row-top">
+        <b>{at}</b>
+        <span className="dsh-worktrees-meta">
+          {t('history.trigger')} {report.trigger}
+          {report.base === undefined || report.base === null
+            ? ''
+            : ` · ${t('review.branch')} ${report.base}`}
+        </span>
+      </header>
+      {report.error === undefined ? null : (
+        <p className="dsh-worktrees-error-text">{report.error}</p>
+      )}
+      {reportSection(t('history.removed'), report.removed, 'is-safe')}
+      {reportSection(t('history.kept'), report.kept, 'is-review')}
+      {reportSection(t('history.failed'), report.failed, 'is-inUse')}
+    </section>
+  )
+}
+
+function reportSection(label: string, rows: readonly ReportRow[], tone: string): ReactNode {
+  if (rows.length === 0) return null
+  return (
+    <div className="dsh-worktrees-report-section">
+      <span className="dsh-worktrees-group-label">
+        {label} {rows.length}
+      </span>
+      <ul className="dsh-worktrees-report-list">
+        {rows.map((row) => (
+          <li key={`${row.path}-${row.status}`} className="dsh-worktrees-report-row">
+            <i className={`dsh-worktrees-dot ${tone}`} />
+            <span className="dsh-worktrees-row-name">{row.branch ?? row.path}</span>
+            <span className="dsh-worktrees-meta">{row.error ?? row.reason}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Review dialog
+// ---------------------------------------------------------------------------
+
+export interface ReviewDialogProps {
+  readonly data: DiffResponse
+  readonly t: Translate
+  readonly now?: Date
+  readonly tab: 'commits' | 'working'
+  readonly activeFile?: string
+  readonly acknowledged: boolean
+  readonly busy?: boolean
+  onTab(tab: 'commits' | 'working'): void
+  onFile(path: string): void
+  onAcknowledge(value: boolean): void
+  onForce(): void
+  onCancel(): void
+}
+
+/** The read-only bounded review with the acknowledgement-gated force delete. */
+export function ReviewDialog(props: ReviewDialogProps): ReactNode {
+  const { data, t } = props
+  const now = props.now ?? new Date()
+  const row = data.worktree
+  const files = props.tab === 'commits' ? data.commitFiles : data.workingFiles
+  const active = files.find((file) => file.path === props.activeFile) ?? files[0]
+  const confirmation = data.confirmation
+  const forceAvailable =
+    confirmation !== undefined && data.refusal === undefined && !rowLocked(row, 0)
+  return (
+    <>
+      <div className="dsh-worktrees-scrim" aria-hidden="true" />
+      <section
+        className="dsh-worktrees-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('review.title')}
+      >
+        <header className="dsh-worktrees-sheet-head">
+          <div>
+            <h2 className="dsh-worktrees-sheet-title">{t('review.title')}</h2>
+            <p className="dsh-worktrees-meta">
+              {row.branch ?? row.path} · {sizeLabel(row.size) ?? t('sizes.never')} ·{' '}
+              {t('label.created')} {ageLabel(row.created, now) ?? '—'}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="dsh-worktrees-icon-action"
+            aria-label={t('actions.close')}
+            onClick={props.onCancel}
+          >
+            ✕
+          </button>
+        </header>
+        <div className="dsh-worktrees-review-summary">
+          <span className="dsh-worktrees-fact is-review">
+            <i className="dsh-worktrees-dot is-review" />
+            <b>{row.unmergedCommits}</b> {t('row.commitsNotMerged')}
+          </span>
+          <span className="dsh-worktrees-fact is-review">
+            <i className="dsh-worktrees-dot is-review" />
+            <b>{row.changedFiles}</b> {t('row.changedFiles')}
+          </span>
+          {row.detached ? (
+            <span className="dsh-worktrees-chip is-review">{t('review.detachedWarning')}</span>
+          ) : (
+            <span className="dsh-worktrees-meta">{t('review.branchStays')}</span>
+          )}
+        </div>
+        <div className="dsh-worktrees-tabs" role="tablist" aria-label={t('review.title')}>
+          {(['commits', 'working'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              aria-selected={props.tab === tab}
+              className={`dsh-worktrees-tab${props.tab === tab ? ' is-active' : ''}`}
+              onClick={() => props.onTab(tab)}
+            >
+              {t(tab === 'commits' ? 'review.commits' : 'review.working')}{' '}
+              <span className="dsh-worktrees-count">
+                {tab === 'commits' ? data.commits.length : data.workingFiles.length}
+              </span>
+            </button>
+          ))}
+        </div>
+        {props.tab === 'commits' ? (
+          data.commits.length === 0 ? (
+            <p className="dsh-worktrees-meta">
+              {data.commitsComplete ? t('review.noCommits') : t('review.commitsIncomplete')}
+            </p>
+          ) : (
+            <ul className="dsh-worktrees-commit-list">
+              {data.commits.map((commit) => (
+                <li key={commit.hash} className="dsh-worktrees-commit">
+                  <code>{commit.hash.slice(0, 7)}</code>
+                  <b>{commit.subject}</b>
+                  <span className="dsh-worktrees-meta">
+                    {commit.at === null ? '' : (ageLabel(commit.at, now) ?? '')}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )
+        ) : null}
+        {files.length === 0 ? (
+          <p className="dsh-worktrees-meta">{t('review.noFiles')}</p>
+        ) : (
+          <div className="dsh-worktrees-diff">
+            <ul className="dsh-worktrees-diff-files">
+              {files.map((file) => (
+                <li key={file.path}>
+                  <button
+                    type="button"
+                    className={`dsh-worktrees-diff-file${active?.path === file.path ? ' is-selected' : ''}`}
+                    onClick={() => props.onFile(file.path)}
+                  >
+                    <span className="dsh-worktrees-status-code">{file.code}</span>
+                    <span className="dsh-worktrees-path">{file.path}</span>
+                    <span className="dsh-worktrees-stats">
+                      {file.binary ? (
+                        <span className="dsh-worktrees-meta">{t('review.binary')}</span>
+                      ) : file.additions === null ? null : (
+                        <>
+                          <span className="is-add">{`+${String(file.additions)}`}</span>
+                          <span className="is-del">{`−${String(file.deletions ?? 0)}`}</span>
+                        </>
+                      )}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <DiffBlock file={active} t={t} />
+          </div>
+        )}
+        {data.truncated ? (
+          <p className="dsh-worktrees-error-text">
+            {t('review.truncated')} {data.truncatedReason ?? ''}
+          </p>
+        ) : null}
+        {forceAvailable ? (
+          <div className="dsh-worktrees-force">
+            <div className="dsh-worktrees-group-label">{t('review.forceTitle')}</div>
+            <p className="dsh-worktrees-loss">
+              <b>
+                {row.unmergedCommits} {t('review.lossCommits')}
+              </b>
+              {': '}
+              {row.detached ? t('review.detachedWarning') : t('review.branchStays')}{' '}
+              <b>
+                {row.changedFiles} {t('review.lossFiles')}
+              </b>
+              . {t('review.ignored')}
+            </p>
+            <label className="dsh-worktrees-ack">
+              <input
+                type="checkbox"
+                aria-label={t('review.force')}
+                checked={props.acknowledged}
+                onChange={(event) => props.onAcknowledge(event.target.checked)}
+              />
+              {row.detached ? t('review.acknowledgeDetached') : t('review.acknowledge')}
+            </label>
+            <div className="dsh-worktrees-sheet-actions">
+              <button type="button" className="dsh-worktrees-btn" onClick={props.onCancel}>
+                {t('actions.cancel')}
+              </button>
+              <button
+                type="button"
+                className="dsh-worktrees-btn is-danger"
+                disabled={!props.acknowledged || props.busy === true}
+                onClick={props.onForce}
+              >
+                {t('review.force')}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <p className="dsh-worktrees-error-text">
+            {t('review.unavailable')}: {data.refusal ?? data.worktree.reason}
+          </p>
+        )}
+      </section>
+    </>
+  )
+}
+
+function DiffBlock(props: {
+  readonly file: DiffFile | undefined
+  readonly t: Translate
+}): ReactNode {
+  const { file, t } = props
+  if (file === undefined) return <p className="dsh-worktrees-meta">{t('review.noSelection')}</p>
+  if (file.notReviewable !== undefined) {
+    return (
+      <p className="dsh-worktrees-error-text">
+        {t('review.notReviewable')}: {file.notReviewable}
+      </p>
+    )
+  }
+  if (file.binary) return <p className="dsh-worktrees-meta">{t('review.binary')}</p>
+  return (
+    <pre className="dsh-worktrees-diff-block">
+      {file.diff === '' ? t('review.noSelection') : renderDiffLines(file.diff)}
+    </pre>
+  )
+}
+
+/** One diff line with the add/remove sign and a distance from the file. */
+export function renderDiffLines(text: string): ReactNode {
+  return text.split('\n').map((line, index) => {
+    const sign = line.startsWith('+')
+      ? 'is-add'
+      : line.startsWith('-')
+        ? 'is-del'
+        : line.startsWith('@@')
+          ? 'is-hunk'
+          : ''
+    return (
+      <span
+        key={`${String(index)}:${line.slice(0, 24)}`}
+        className={`dsh-worktrees-diff-line ${sign}`}
+      >
+        {line}
+      </span>
+    )
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Cleanup preview
+// ---------------------------------------------------------------------------
+
+export interface CleanupDialogProps {
+  readonly sources: readonly CleanupSource[]
+  readonly t: Translate
+  readonly selected: readonly string[]
+  readonly busy?: boolean
+  readonly outcomes?: readonly CleanupOutcome[]
+  readonly workspaceName?: string
+  onToggle(key: string): void
+  onSelectAll(): void
+  onRemove(): void
+  onCancel(): void
+}
+
+/** The cleanup preview: safe selected, review explicit, in-use disabled. */
+export function CleanupDialog(props: CleanupDialogProps): ReactNode {
+  const { t } = props
+  const items = cleanupItems(props.sources)
+  const selected = items.filter((item) => props.selected.includes(item.key))
+  const removable = items.filter((item) => !rowLocked(item.row, item.list.repo.liveAgents))
+  const selectedBytes = selected.reduce((sum, item) => sum + (item.row.size?.bytes ?? 0), 0)
+  const selectedMeasured = selected.some((item) => item.row.size !== null)
+  const includesReview = selected.some(
+    (item) => cleanupBucket(item.row, item.list.repo.liveAgents) === 'review',
+  )
+  const groups = (['safe', 'review', 'inUse'] as const).map((bucket) => ({
+    bucket,
+    items: items.filter((item) => cleanupBucket(item.row, item.list.repo.liveAgents) === bucket),
+  }))
+  const multiple = props.sources.length > 1
+  const title = multiple
+    ? t('cleanup.reviewAllTitle')
+    : `${t('cleanup.title')} ${props.workspaceName ?? ''}`.trim()
+  return (
+    <>
+      <div className="dsh-worktrees-scrim" aria-hidden="true" />
+      <section className="dsh-worktrees-sheet" role="dialog" aria-modal="true" aria-label={title}>
+        <header className="dsh-worktrees-sheet-head">
+          <div>
+            <h2 className="dsh-worktrees-sheet-title">{title}</h2>
+            <p className="dsh-worktrees-meta">{t('cleanup.sub')}</p>
+          </div>
+          <button
+            type="button"
+            className="dsh-worktrees-icon-action"
+            aria-label={t('actions.close')}
+            onClick={props.onCancel}
+          >
+            ✕
+          </button>
+        </header>
+        <div className="dsh-worktrees-review-summary">
+          <span>
+            <b>{items.length}</b> {t('cleanup.linked')}
+          </span>
+          {(['safe', 'review', 'inUse'] as const).map((bucket) => {
+            const group = groups.find((entry) => entry.bucket === bucket)
+            return (
+              <span key={bucket} className={`dsh-worktrees-fact is-${bucket}`}>
+                <i className={`dsh-worktrees-dot is-${bucket}`} />
+                <b>{group?.items.length ?? 0}</b>{' '}
+                {t(bucket === 'inUse' ? 'hero.inUse' : `hero.${bucket}`)}
+              </span>
+            )
+          })}
+          <span className="dsh-worktrees-meta">{t('cleanup.primaryExcluded')}</span>
+        </div>
+        <div className="dsh-worktrees-sheet-body">
+          {groups.map((group) =>
+            group.items.length === 0 ? null : (
+              <div key={group.bucket} className="dsh-worktrees-sheet-group">
+                <div className="dsh-worktrees-group-label">
+                  {t(`cleanup.${group.bucket}`)}
+                  <span className="dsh-worktrees-push" />
+                  {group.items.length}
+                </div>
+                {group.items.map((item) => {
+                  const locked = rowLocked(item.row, item.list.repo.liveAgents)
+                  return (
+                    <div
+                      key={item.key}
+                      className={`dsh-worktrees-sheet-row${locked ? ' is-blocked' : ''}`}
+                      title={item.row.reason}
+                    >
+                      {locked ? (
+                        <span className="dsh-worktrees-lock" role="img" aria-label={t('row.inUse')}>
+                          🔒
+                        </span>
+                      ) : (
+                        <input
+                          type="checkbox"
+                          checked={props.selected.includes(item.key)}
+                          aria-label={item.row.branch ?? item.row.path}
+                          disabled={props.busy === true}
+                          onChange={() => props.onToggle(item.key)}
+                        />
+                      )}
+                      <span className="dsh-worktrees-row-main">
+                        <span className="dsh-worktrees-row-top">
+                          <b>{item.row.branch ?? item.row.path}</b>
+                          <span className="dsh-worktrees-meta">
+                            {t('label.created')} {ageLabel(item.row.created, new Date()) ?? '—'}
+                          </span>
+                        </span>
+                        <span className="dsh-worktrees-facts">
+                          {item.row.unmergedCommits > 0 ? (
+                            <span className="dsh-worktrees-fact is-review">
+                              <i className="dsh-worktrees-dot is-review" />
+                              {`${String(item.row.unmergedCommits)} ${t('row.commitsNotMerged')}`}
+                            </span>
+                          ) : null}
+                          {item.row.changedFiles > 0 ? (
+                            <span className="dsh-worktrees-fact is-review">
+                              <i className="dsh-worktrees-dot is-review" />
+                              {`${String(item.row.changedFiles)} ${t('row.changedFiles')}`}
+                            </span>
+                          ) : null}
+                          {item.row.merged === true && item.row.changedFiles === 0 ? (
+                            <span className="dsh-worktrees-fact is-safe">
+                              <i className="dsh-worktrees-dot is-safe" />
+                              {t('row.clean')}
+                            </span>
+                          ) : null}
+                          {locked ? (
+                            <span className="dsh-worktrees-fact is-inUse">
+                              <i className="dsh-worktrees-dot is-inUse" />
+                              {t('row.inUse')}
+                            </span>
+                          ) : null}
+                        </span>
+                      </span>
+                      <span className="dsh-worktrees-row-size">
+                        {sizeLabel(item.row.size) ?? '—'}
+                      </span>
+                    </div>
+                  )
+                })}
+                {group.bucket === 'review' ? (
+                  <p className="dsh-worktrees-meta">{t('cleanup.noteReview')}</p>
+                ) : null}
+              </div>
+            ),
+          )}
+          {items.length === 0 ? <p className="dsh-worktrees-meta">{t('cleanup.empty')}</p> : null}
+          {props.outcomes === undefined ? null : (
+            <div className="dsh-worktrees-outcomes">
+              <div className="dsh-worktrees-group-label">{t('cleanup.outcomes')}</div>
+              <ul className="dsh-worktrees-report-list">
+                {props.outcomes.map((outcome) => (
+                  <li key={`${outcome.key}-${outcome.status}`} className="dsh-worktrees-report-row">
+                    <i
+                      className={`dsh-worktrees-dot is-${outcome.status === 'removed' ? 'safe' : 'review'}`}
+                    />
+                    <span className="dsh-worktrees-row-name">{outcome.label}</span>
+                    <span className="dsh-worktrees-meta">
+                      {t(`cleanup.${outcome.status}`)}
+                      {outcome.reason === undefined ? '' : `: ${outcome.reason}`}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+        {includesReview ? <p className="dsh-worktrees-loss">{t('cleanup.loss')}</p> : null}
+        <p className="dsh-worktrees-meta dsh-worktrees-sheet-hint">{t('cleanup.ignored')}</p>
+        <div className="dsh-worktrees-sheet-foot">
+          <span className="dsh-worktrees-bulk-info">
+            <b>{selected.length}</b> {t('cleanup.selected')}
+            {selectedMeasured ? ` · ${formatBytes(selectedBytes)}` : ''}
+          </span>
+          <button
+            type="button"
+            className="dsh-worktrees-text-action"
+            disabled={
+              props.busy === true || removable.length === 0 || selected.length === removable.length
+            }
+            onClick={props.onSelectAll}
+          >
+            {t('cleanup.selectAll')} ({removable.length})
+          </button>
+          <span className="dsh-worktrees-push" />
+          <button type="button" className="dsh-worktrees-btn" onClick={props.onCancel}>
+            {t('actions.cancel')}
+          </button>
+          <button
+            type="button"
+            className={`dsh-worktrees-btn${includesReview ? ' is-danger' : ' is-primary'}`}
+            disabled={props.busy === true || selected.length === 0}
+            onClick={props.onRemove}
+          >
+            {includesReview
+              ? `${selected.length === 1 ? t('cleanup.force') : t('cleanup.forceMany')} ${String(selected.length)}`
+              : `${selected.length === 1 ? t('cleanup.remove') : t('cleanup.removeMany')} ${String(selected.length)}`}
+          </button>
+        </div>
+      </section>
+    </>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Shared content states
+// ---------------------------------------------------------------------------
 
 function listContent<T>(
   state: ReadState<T>,
@@ -658,7 +2247,6 @@ function listContent<T>(
   )
 }
 
-/** The same shape for the reports read. */
 function reportContent<T>(
   state: ReadState<T>,
   refreshing: boolean,
@@ -689,338 +2277,9 @@ function errorState(message: string, t: Translate, retry: () => void): ReactNode
   return (
     <div className="dsh-worktrees-error">
       <p role="alert">{message}</p>
-      <Button type="button" variant="outline" size="sm" onClick={retry}>
+      <button type="button" className="dsh-worktrees-btn" onClick={retry}>
         {t('state.retry')}
-      </Button>
-    </div>
-  )
-}
-
-export interface WorktreesViewProps {
-  readonly list: ListResponse
-  readonly t: Translate
-  readonly now?: Date
-  readonly expanded?: string
-  readonly detail?: DetailResponse
-  readonly detailError?: string
-  readonly confirmation?: Confirmation
-  readonly confirming?: string
-  readonly busy?: boolean
-  onToggle(path: string): void
-  onDelete(row: WorktreeRow): void
-  onConfirmDelete(): void
-  onCancelDelete(): void
-}
-
-/** The Worktrees segment: one row per linked checkout, with its detail. */
-export function WorktreesView(props: WorktreesViewProps): ReactNode {
-  const { t } = props
-  // The primary checkout is not a linked worktree: a primary-only repository
-  // reaches the empty state instead of showing one unusable row.
-  const linked = props.list.worktrees.filter((row) => !row.primary)
-  if (linked.length === 0) {
-    return (
-      <div className="dsh-worktrees-empty">
-        <p className="dsh-worktrees-empty-title">{t('empty.title')}</p>
-        <p className="dsh-worktrees-meta">{t('empty.body')}</p>
-      </div>
-    )
-  }
-  return (
-    <div className="dsh-worktrees-list">
-      {props.list.worktrees.map((row) => (
-        <WorktreeRowView
-          key={row.path}
-          row={row}
-          t={t}
-          {...(props.now === undefined ? {} : { now: props.now })}
-          open={props.expanded === row.path}
-          {...(props.expanded === row.path && props.detail !== undefined
-            ? { detail: props.detail }
-            : {})}
-          {...(props.detailError === undefined ? {} : { detailError: props.detailError })}
-          confirmation={props.confirming === row.path ? props.confirmation : undefined}
-          busy={props.busy === true}
-          onToggle={() => props.onToggle(row.path)}
-          onDelete={() => props.onDelete(row)}
-          onConfirmDelete={props.onConfirmDelete}
-          onCancelDelete={props.onCancelDelete}
-        />
-      ))}
-    </div>
-  )
-}
-
-interface RowProps {
-  readonly row: WorktreeRow
-  readonly t: Translate
-  readonly now?: Date
-  readonly open: boolean
-  readonly detail?: DetailResponse
-  readonly detailError?: string
-  readonly confirmation?: Confirmation
-  readonly busy: boolean
-  onToggle(): void
-  onDelete(): void
-  onConfirmDelete(): void
-  onCancelDelete(): void
-}
-
-/** One worktree row: status, branch, times, reason, detail, and the delete action. */
-export function WorktreeRowView(props: RowProps): ReactNode {
-  const { row, t } = props
-  const now = props.now ?? new Date()
-  const created = relativeLabelOf(row.created, now)
-  const activity = relativeLabelOf(row.lastActivity, now)
-  // Two detached checkouts can share every fact but the path, so the row shows it.
-  const label = row.branch ?? t('row.detached')
-  return (
-    <section
-      className={`dsh-worktrees-row${props.open ? ' dsh-worktrees-row-open' : ''}`}
-      aria-label={row.detached ? `${label} ${row.path}` : label}
-    >
-      <div className="dsh-worktrees-row-head">
-        <button
-          type="button"
-          className="dsh-worktrees-row-toggle"
-          aria-expanded={props.open}
-          onClick={props.onToggle}
-        >
-          <StateDot
-            state={
-              row.status === 'merged'
-                ? 'done'
-                : row.status === 'unknown-base'
-                  ? 'error'
-                  : row.permanent
-                    ? 'idle'
-                    : 'warning'
-            }
-            size={10}
-          />
-          <Tag tone={statusTone(row.status)}>{t(`status.${row.status}`)}</Tag>
-          <span className="dsh-worktrees-branch">{label}</span>
-          {row.detached ? <span className="dsh-worktrees-meta">{row.path}</span> : null}
-          <span className="dsh-worktrees-meta">
-            {created === null ? null : `${t('row.created')} ${created}`}
-            {activity === null ? null : ` · ${t('row.lastActivity')} ${activity}`}
-          </span>
-          <span className="dsh-worktrees-reason">{row.reason}</span>
-        </button>
-        {row.permanent ? null : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={props.busy}
-            onClick={props.onDelete}
-          >
-            {t('actions.delete')}
-          </Button>
-        )}
-      </div>
-      {props.open ? detailView(props) : null}
-    </section>
-  )
-}
-
-function relativeLabelOf(iso: string | null, now: Date): string | null {
-  if (iso === null) return null
-  const at = new Date(iso).getTime()
-  if (Number.isNaN(at)) return null
-  const minutes = Math.max(0, Math.round((now.getTime() - at) / 60_000))
-  if (minutes < 1) return 'just now'
-  if (minutes < 60) return `${String(minutes)}m ago`
-  const hours = Math.round(minutes / 60)
-  if (hours < 24) return `${String(hours)}h ago`
-  return `${String(Math.round(hours / 24))}d ago`
-}
-
-function detailView(props: RowProps): ReactNode {
-  const { t } = props
-  if (props.detailError !== undefined) {
-    return <p className="dsh-worktrees-error-text">{props.detailError}</p>
-  }
-  const detail = props.detail
-  if (detail === undefined) return loadingLine(t)
-  // The confirmation is bound to its own fingerprint; show exactly the
-  // commits and files that fingerprint covers, never an older detail payload.
-  const commits = props.confirmation?.commits ?? detail.commits
-  const commitsComplete = props.confirmation?.commitsComplete ?? detail.commitsComplete
-  const files = props.confirmation?.files ?? detail.files
-  const filesComplete = props.confirmation?.filesComplete ?? detail.filesComplete
-  return (
-    <div className="dsh-worktrees-detail">
-      <span className="dsh-worktrees-group-label">{t('detail.commits')}</span>
-      {commits.length === 0 ? (
-        <p className="dsh-worktrees-meta">
-          {commitsComplete ? t('detail.noCommits') : t('detail.commitsIncomplete')}
-        </p>
-      ) : (
-        <ul className="dsh-worktrees-file-list">
-          {commits.map((commit) => (
-            <li key={commit} className="dsh-worktrees-commit">
-              {commit}
-            </li>
-          ))}
-        </ul>
-      )}
-      {commitsComplete || commits.length === 0 ? null : (
-        <p className="dsh-worktrees-meta">{t('detail.truncated')}</p>
-      )}
-      <span className="dsh-worktrees-group-label">{t('detail.files')}</span>
-      {files.length === 0 ? (
-        <p className="dsh-worktrees-meta">
-          {filesComplete ? t('detail.noFiles') : t('detail.filesIncomplete')}
-        </p>
-      ) : (
-        <ul className="dsh-worktrees-file-list">
-          {files.map((file) => (
-            <li key={file.path} className="dsh-worktrees-file">
-              <code>{file.code}</code>
-              <span>{file.path}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {filesComplete || files.length === 0 ? null : (
-        <p className="dsh-worktrees-meta">{t('detail.filesIncomplete')}</p>
-      )}
-      {detail.refusal === undefined ? null : (
-        <p className="dsh-worktrees-error-text">
-          {t('detail.refusal')}: {detail.refusal}
-        </p>
-      )}
-      {props.confirmation === undefined ? null : (
-        <div className="dsh-worktrees-confirm" role="alertdialog" aria-label={t('confirm.title')}>
-          <p className="dsh-worktrees-confirm-title">{t('confirm.title')}</p>
-          {props.row.detached ? (
-            <p className="dsh-worktrees-meta">
-              {t('row.detached')} {props.row.path}
-            </p>
-          ) : null}
-          <p className="dsh-worktrees-meta">{t('confirm.body')}</p>
-          <p className="dsh-worktrees-meta">{props.confirmation.reason}</p>
-          <span className="dsh-worktrees-actions">
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              disabled={props.busy}
-              onClick={props.onConfirmDelete}
-            >
-              {t('actions.confirmDelete')}
-            </Button>
-            <Button type="button" variant="ghost" size="sm" onClick={props.onCancelDelete}>
-              {t('actions.cancel')}
-            </Button>
-          </span>
-        </div>
-      )}
-    </div>
-  )
-}
-
-export interface ReportViewProps {
-  readonly value: ReportsResponse
-  readonly t: Translate
-  readonly now?: Date
-  /** The just-completed manual sweep, shown even when its write failed. */
-  readonly extra?: SweepReport
-}
-
-/** The Report segment: the latest report-write failure and the recent sweeps. */
-export function ReportView(props: ReportViewProps): ReactNode {
-  const { t, value } = props
-  const extra = props.extra
-  // Merge by time: an unpersisted manual sweep can be older than a persisted one.
-  const reports =
-    extra === undefined || value.reports.some((report) => report.at === extra.at)
-      ? value.reports
-      : [...value.reports, extra].sort((left, right) => Date.parse(right.at) - Date.parse(left.at))
-  const failure = value.failure
-  if (reports.length === 0) {
-    return (
-      <div className="dsh-worktrees-empty">
-        {failure === undefined ? null : failureLine(failure, t)}
-        <p className="dsh-worktrees-empty-title">{t('report.emptyTitle')}</p>
-        <p className="dsh-worktrees-meta">{t('report.emptyBody')}</p>
-      </div>
-    )
-  }
-  return (
-    <div className="dsh-worktrees-report">
-      {failure === undefined ? null : failureLine(failure, t)}
-      {reports.map((report) => (
-        <ReportCard
-          key={report.at}
-          report={report}
-          t={t}
-          {...(props.now === undefined ? {} : { now: props.now })}
-        />
-      ))}
-    </div>
-  )
-}
-
-function failureLine(failure: ReportFailure, t: Translate): ReactNode {
-  return (
-    <p className="dsh-worktrees-error-text" role="alert">
-      {t('report.failure')}: {failure.message}
-    </p>
-  )
-}
-
-function ReportCard(props: {
-  readonly report: SweepReport
-  readonly t: Translate
-  readonly now?: Date
-}): ReactNode {
-  const { t, report } = props
-  const at = relativeLabelOf(report.at, props.now ?? new Date()) ?? report.at
-  return (
-    <section className="dsh-worktrees-report-card">
-      <header className="dsh-worktrees-row-head">
-        <span className="dsh-worktrees-group-label">{at}</span>
-        <span className="dsh-worktrees-meta">
-          {t('report.trigger')} {report.trigger}
-          {report.base === undefined || report.base === null
-            ? ''
-            : ` · ${t('repo.base')} ${report.base}`}
-        </span>
-      </header>
-      {report.error === undefined ? null : (
-        <p className="dsh-worktrees-error-text">{report.error}</p>
-      )}
-      {reportSection(t('report.removed'), report.removed, t, 'done')}
-      {reportSection(t('report.kept'), report.kept, t, 'idle')}
-      {reportSection(t('report.failed'), report.failed, t, 'error')}
-    </section>
-  )
-}
-
-function reportSection(
-  label: string,
-  rows: readonly ReportRow[],
-  t: Translate,
-  dot: 'done' | 'idle' | 'error',
-): ReactNode {
-  if (rows.length === 0) return null
-  return (
-    <div className="dsh-worktrees-report-section">
-      <span className="dsh-worktrees-group-label">
-        {label} {rows.length}
-      </span>
-      <ul className="dsh-worktrees-file-list">
-        {rows.map((row) => (
-          <li key={`${row.path}-${row.status}`} className="dsh-worktrees-report-row">
-            <StateDot state={dot} size={10} />
-            <Tag tone={statusTone(row.status)}>{t(`status.${row.status}`)}</Tag>
-            <span className="dsh-worktrees-branch">{row.branch ?? row.path}</span>
-            <span className="dsh-worktrees-reason">{row.error ?? row.reason}</span>
-          </li>
-        ))}
-      </ul>
+      </button>
     </div>
   )
 }
@@ -1028,6 +2287,7 @@ function reportSection(
 /** The panel's one style block. */
 export const PANEL_CSS = `
 .dsh-worktrees-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1038,7 +2298,7 @@ export const PANEL_CSS = `
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 8px 12px 0;
 }
 .dsh-worktrees-title {
@@ -1047,139 +2307,369 @@ export const PANEL_CSS = `
   gap: 6px;
   font-weight: 600;
 }
-.dsh-worktrees-meta {
-  color: var(--dsw-alias-text-tertiary, #6b7280);
-  font-size: 11px;
-}
-.dsh-worktrees-actions {
+.dsh-worktrees-head-actions {
   display: inline-flex;
-  gap: 6px;
+  align-items: center;
+  gap: 4px;
   margin-left: auto;
 }
-.dsh-worktrees-segments {
-  display: flex;
-  gap: 4px;
-  padding: 8px 12px 0;
-}
-.dsh-worktrees-segment {
+.dsh-worktrees-nav {
   border: 0;
   background: transparent;
   color: var(--dsw-alias-text-secondary, #4b5563);
   cursor: pointer;
   font: inherit;
-  padding: 4px 8px;
-  border-radius: 6px;
+  padding: 2px 4px;
+  border-radius: 4px;
 }
-.dsh-worktrees-segment-active {
-  background: var(--dsw-alias-surface-secondary, rgba(127, 127, 127, 0.12));
+.dsh-worktrees-nav:hover { text-decoration: underline; }
+.dsh-worktrees-nav[aria-current='page'] {
   color: var(--dsw-alias-text-primary, #111827);
+  font-weight: 600;
+}
+.dsh-worktrees-count {
+  display: inline-block;
+  min-width: 14px;
+  padding: 0 4px;
+  margin-left: 3px;
+  border-radius: 8px;
+  background: var(--dsw-alias-surface-secondary, rgba(127, 127, 127, 0.16));
+  font-size: 10px;
+  text-align: center;
+}
+.dsh-worktrees-icon-action {
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-text-secondary, #4b5563);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 3px 5px;
+  border-radius: 4px;
 }
 .dsh-worktrees-scroll {
   min-height: 0;
   overflow: auto;
-  padding: 8px 12px 16px;
+  padding: 4px 12px 16px;
 }
-.dsh-worktrees-notice {
-  margin: 8px 12px 0;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--dsw-alias-surface-secondary, rgba(127, 127, 127, 0.12));
-}
-.dsh-worktrees-state,
-.dsh-worktrees-refreshing,
-.dsh-worktrees-error,
-.dsh-worktrees-empty {
-  padding: 8px 0;
-}
-.dsh-worktrees-error-text {
-  color: var(--dsw-alias-text-danger, #b91c1c);
-  margin: 6px 0;
-}
-.dsh-worktrees-empty-title {
-  margin: 0 0 4px;
-  font-weight: 600;
-}
-.dsh-worktrees-list,
-.dsh-worktrees-report {
+.dsh-worktrees-subline {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 2px 0 8px;
+  color: var(--dsw-alias-text-tertiary, #6b7280);
+  font-size: 11px;
 }
-.dsh-worktrees-row,
-.dsh-worktrees-report-card {
+.dsh-worktrees-sep { opacity: 0.5; }
+.dsh-worktrees-repo { font-weight: 600; }
+.dsh-worktrees-meta {
+  color: var(--dsw-alias-text-tertiary, #6b7280);
+  font-size: 11px;
+}
+.dsh-worktrees-hero {
+  display: flex;
+  gap: 10px;
+  padding: 10px;
   border: 1px solid var(--dsw-alias-border-subtle, rgba(127, 127, 127, 0.24));
   border-radius: 8px;
-  padding: 6px 8px;
+  background: var(--dsw-alias-surface-secondary, rgba(127, 127, 127, 0.06));
 }
-.dsh-worktrees-row-open {
-  border-color: var(--dsw-alias-border-strong, rgba(127, 127, 127, 0.48));
+.dsh-worktrees-hero-num {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 74px;
 }
-.dsh-worktrees-row-head {
+.dsh-worktrees-hero-size { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.dsh-worktrees-hero-main { flex: 1; min-width: 0; }
+.dsh-worktrees-hero-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.dsh-worktrees-hero-facts { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0; }
+.dsh-worktrees-fact { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.dsh-worktrees-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-text-tertiary, #9ca3af);
+}
+.dsh-worktrees-dot.is-safe { background: #22a06b; }
+.dsh-worktrees-dot.is-review { background: #d97706; }
+.dsh-worktrees-dot.is-inUse { background: #2563eb; }
+.dsh-worktrees-bar {
+  display: flex;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--dsw-alias-surface-secondary, rgba(127, 127, 127, 0.16));
+}
+.dsh-worktrees-bar.is-small { height: 4px; margin-top: 4px; }
+.dsh-worktrees-bar > i { display: block; height: 100%; }
+.dsh-worktrees-bar > i.is-safe { background: #22a06b; }
+.dsh-worktrees-bar > i.is-review { background: #d97706; }
+.dsh-worktrees-bar > i.is-inUse { background: #2563eb; }
+.dsh-worktrees-hero-note { margin-top: 4px; }
+.dsh-worktrees-pick-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 4px;
+}
+.dsh-worktrees-group-label { font-weight: 600; }
+.dsh-worktrees-push { flex: 1; }
+.dsh-worktrees-text-action {
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-text-secondary, #4b5563);
+  cursor: pointer;
+  font: inherit;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.dsh-worktrees-text-action:hover { text-decoration: underline; }
+.dsh-worktrees-text-action.is-primary { color: var(--dsw-alias-text-accent, #2563eb); }
+.dsh-worktrees-primary {
   display: flex;
   align-items: flex-start;
   gap: 6px;
+  padding: 6px 8px;
+  border: 1px dashed var(--dsw-alias-border-subtle, rgba(127, 127, 127, 0.32));
+  border-radius: 6px;
+  margin-bottom: 6px;
 }
-.dsh-worktrees-row-toggle {
+.dsh-worktrees-primary-main { flex: 1; min-width: 0; }
+.dsh-worktrees-lock { opacity: 0.7; width: 14px; text-align: center; }
+.dsh-worktrees-chip {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--dsw-alias-surface-secondary, rgba(127, 127, 127, 0.16));
+  font-size: 10px;
+}
+.dsh-worktrees-chip.is-inUse { background: rgba(37, 99, 235, 0.16); color: #1d4ed8; }
+.dsh-worktrees-chip.is-review { background: rgba(217, 119, 6, 0.16); color: #92400e; }
+.dsh-worktrees-row, .dsh-worktrees-ws-card, .dsh-worktrees-history-card, .dsh-worktrees-sheet-row {
   display: flex;
-  flex: 1;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--dsw-alias-border-subtle, rgba(127, 127, 127, 0.24));
+  border-radius: 6px;
+}
+.dsh-worktrees-rows, .dsh-worktrees-ws-list, .dsh-worktrees-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dsh-worktrees-row.is-selected {
+  border-color: var(--dsw-alias-border-strong, rgba(127, 127, 127, 0.5));
+  background: var(--dsw-alias-surface-secondary, rgba(127, 127, 127, 0.08));
+}
+.dsh-worktrees-row.is-blocked { background: var(--dsw-alias-surface-secondary, rgba(127, 127, 127, 0.05)); }
+.dsh-worktrees-row-main { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.dsh-worktrees-row-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.dsh-worktrees-row-name { overflow-wrap: anywhere; }
+.dsh-worktrees-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dsh-worktrees-row-size { font-weight: 600; white-space: nowrap; }
+.dsh-worktrees-path { overflow-wrap: anywhere; font-family: var(--dsw-alias-font-mono, monospace); font-size: 10px; }
+.dsh-worktrees-row-link {
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-text-accent, #2563eb);
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+  text-decoration: underline;
+}
+.dsh-worktrees-row-link:disabled { opacity: 0.5; cursor: default; }
+.dsh-worktrees-bulk {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px;
+  border: 1px solid var(--dsw-alias-border-strong, rgba(127, 127, 127, 0.4));
+  border-radius: 8px;
+  position: sticky;
+  bottom: 0;
+  background: var(--dsw-alias-surface-primary, #ffffff);
+}
+.dsh-worktrees-bulk-info { font-weight: 600; }
+.dsh-worktrees-bulk-warn { color: #92400e; font-size: 11px; }
+.dsh-worktrees-btn {
+  border: 1px solid var(--dsw-alias-border-subtle, rgba(127, 127, 127, 0.32));
+  border-radius: 6px;
+  background: var(--dsw-alias-surface-primary, #ffffff);
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: 4px 10px;
+}
+.dsh-worktrees-btn.is-primary,
+.dsh-worktrees-btn-danger {
+  border-color: transparent;
+  background: var(--dsw-alias-surface-accent, #2563eb);
+  color: #ffffff;
+}
+.dsh-worktrees-btn-danger { background: #b91c1c; }
+.dsh-worktrees-btn.is-danger,
+.dsh-worktrees-btn.is-danger:disabled {
+  border-color: transparent;
+  background: #b91c1c;
+  color: #ffffff;
+}
+.dsh-worktrees-btn:disabled { opacity: 0.55; cursor: default; }
+.dsh-worktrees-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+}
+.dsh-worktrees-empty { padding: 10px 0; }
+.dsh-worktrees-empty-title { margin: 0 0 4px; font-weight: 600; }
+.dsh-worktrees-error-text { color: var(--dsw-alias-text-danger, #b91c1c); margin: 6px 0; }
+.dsh-worktrees-state, .dsh-worktrees-refreshing, .dsh-worktrees-error { padding: 8px 0; }
+.dsh-worktrees-list-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.dsh-worktrees-ws-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.dsh-worktrees-search {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-subtle, rgba(127, 127, 127, 0.32));
+  background: transparent;
+  color: inherit;
+}
+.dsh-worktrees-ws-card { align-items: center; }
+.dsh-worktrees-ws-card.is-current { border-color: var(--dsw-alias-border-strong, rgba(127, 127, 127, 0.48)); }
+.dsh-worktrees-ws-main { flex: 1; min-width: 0; }
+.dsh-worktrees-ws-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.dsh-worktrees-ws-actions { display: flex; gap: 2px; }
+.dsh-worktrees-history-card { flex-direction: column; }
+.dsh-worktrees-report-section { margin-top: 4px; }
+.dsh-worktrees-report-list { list-style: none; margin: 0; padding: 0; }
+.dsh-worktrees-report-row { display: flex; align-items: baseline; gap: 6px; padding: 1px 0; }
+.dsh-worktrees-notice {
+  margin: 6px 12px 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--dsw-alias-surface-secondary, rgba(127, 127, 127, 0.12));
+}
+.dsh-worktrees-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(17, 24, 39, 0.28);
+  z-index: 2;
+}
+.dsh-worktrees-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px 12px;
+  background: var(--dsw-alias-surface-primary, #ffffff);
+}
+.dsh-worktrees-sheet-head { display: flex; align-items: flex-start; gap: 8px; }
+.dsh-worktrees-sheet-title { margin: 0 0 2px; font-size: 14px; }
+.dsh-worktrees-sheet-head .dsh-worktrees-icon-action { margin-left: auto; }
+.dsh-worktrees-review-summary { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.dsh-worktrees-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--dsw-alias-border-subtle, rgba(127, 127, 127, 0.24)); margin-bottom: 8px; }
+.dsh-worktrees-tab {
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-text-secondary, #4b5563);
+  cursor: pointer;
+  font: inherit;
+  padding: 5px 6px;
+  border-bottom: 2px solid transparent;
+}
+.dsh-worktrees-tab.is-active { border-bottom-color: var(--dsw-alias-text-accent, #2563eb); color: var(--dsw-alias-text-primary, #111827); font-weight: 600; }
+.dsh-worktrees-commit-list { list-style: none; margin: 0 0 8px; padding: 0; }
+.dsh-worktrees-commit { display: flex; gap: 6px; padding: 2px 0; }
+.dsh-worktrees-commit code { color: var(--dsw-alias-text-tertiary, #6b7280); }
+.dsh-worktrees-diff-files { list-style: none; margin: 0 0 6px; padding: 0; }
+.dsh-worktrees-diff-file {
+  display: flex;
+  align-items: baseline;
   gap: 6px;
+  width: 100%;
   border: 0;
   background: transparent;
   color: inherit;
   cursor: pointer;
   font: inherit;
-  padding: 0;
+  padding: 3px 4px;
+  border-radius: 4px;
   text-align: left;
 }
-.dsh-worktrees-branch {
-  font-weight: 600;
-}
-.dsh-worktrees-reason {
-  color: var(--dsw-alias-text-secondary, #4b5563);
-  flex-basis: 100%;
-}
-.dsh-worktrees-detail {
-  padding: 6px 0 0 16px;
-}
-.dsh-worktrees-group-label {
-  display: block;
-  font-weight: 600;
-  margin: 6px 0 2px;
-}
-.dsh-worktrees-file-list {
-  list-style: none;
+.dsh-worktrees-diff-file.is-selected { background: var(--dsw-alias-surface-secondary, rgba(127, 127, 127, 0.12)); }
+.dsh-worktrees-diff-file .dsh-worktrees-path { flex: 1; }
+.dsh-worktrees-status-code { font-family: var(--dsw-alias-font-mono, monospace); font-weight: 600; }
+.dsh-worktrees-stats { display: inline-flex; gap: 5px; }
+.dsh-worktrees-stats .is-add { color: #15803d; }
+.dsh-worktrees-stats .is-del { color: #b91c1c; }
+.dsh-worktrees-diff-block {
   margin: 0;
-  padding: 0;
-}
-.dsh-worktrees-commit,
-.dsh-worktrees-file {
+  max-height: 260px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--dsw-alias-surface-secondary, rgba(127, 127, 127, 0.08));
   font-family: var(--dsw-alias-font-mono, monospace);
-  font-size: 11px;
-  overflow-wrap: anywhere;
-  padding: 1px 0;
+  font-size: 10px;
+  line-height: 1.45;
 }
-.dsh-worktrees-file code {
-  margin-right: 6px;
-}
-.dsh-worktrees-confirm {
+.dsh-worktrees-diff-line { display: block; white-space: pre; }
+.dsh-worktrees-diff-line.is-add { color: #15803d; background: rgba(21, 128, 61, 0.08); }
+.dsh-worktrees-diff-line.is-del { color: #b91c1c; background: rgba(185, 28, 28, 0.08); }
+.dsh-worktrees-diff-line.is-hunk { color: #1d4ed8; }
+.dsh-worktrees-force {
   border: 1px solid var(--dsw-alias-border-warning, #b45309);
   border-radius: 8px;
-  margin-top: 8px;
+  margin-top: 10px;
   padding: 8px;
 }
-.dsh-worktrees-confirm-title {
-  font-weight: 600;
-  margin: 0 0 4px;
-}
-.dsh-worktrees-report-section {
-  margin-top: 4px;
-}
-.dsh-worktrees-report-row {
+.dsh-worktrees-loss { color: #92400e; font-size: 11px; }
+.dsh-worktrees-ack { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+.dsh-worktrees-sheet-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.dsh-worktrees-sheet-body { display: flex; flex-direction: column; gap: 8px; }
+.dsh-worktrees-sheet-group { display: flex; flex-direction: column; gap: 4px; }
+.dsh-worktrees-sheet-group .dsh-worktrees-group-label { display: flex; align-items: center; gap: 6px; }
+.dsh-worktrees-sheet-row { align-items: center; }
+.dsh-worktrees-sheet-row.is-blocked { opacity: 0.7; }
+.dsh-worktrees-sheet-hint { margin: 6px 0; }
+.dsh-worktrees-sheet-foot {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
-  padding: 2px 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--dsw-alias-border-subtle, rgba(127, 127, 127, 0.24));
+}
+.dsh-worktrees-outcomes { border-top: 1px dashed var(--dsw-alias-border-subtle, rgba(127, 127, 127, 0.24)); padding-top: 6px; }
+@media (max-width: 520px) {
+  .dsh-worktrees-hero { flex-direction: column; }
+  .dsh-worktrees-hero-num { flex-direction: row; align-items: baseline; gap: 6px; }
+  .dsh-worktrees-ws-card { flex-wrap: wrap; }
+  .dsh-worktrees-ws-side { flex-direction: row; align-items: center; justify-content: space-between; width: 100%; }
+  .dsh-worktrees-bulk { align-items: flex-start; }
+  .dsh-worktrees-bulk-warn { flex-basis: 100%; }
 }
 `

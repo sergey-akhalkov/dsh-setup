@@ -102,25 +102,25 @@
 - [x] 7.5 Make a live turn a permanent Host removal refusal independently of displayed status: evaluate the current live-agent count before dirty/unmerged/detached/manual classification and again before a direct removal. A fingerprint issued while idle must not remove once a turn starts; a minIdleMinutes-only row must still receive its documented confirmation. Verify a direct route test for a dirty checkout with a turn starting after confirmation (zero Git removal calls) and a zero-agent idle-window confirmation.
 ## 8. Client: C panel, overview, review, and force delete (lane 8, owns `packages/plugin-worktrees/src/client/index.tsx`, `packages/plugin-worktrees/src/client/panel.ts` consumers, `packages/plugin-worktrees/test/client.test.ts`, `packages/plugin-worktrees/test/pane.test.ts`, `packages/plugin-worktrees/locale/en.json`)
 
-- [ ] 8.1 Replace the old segments/table with the cleanup-first current-workspace panel matching
+- [x] 8.1 Replace the old segments/table with the cleanup-first current-workspace panel matching
   `mockups/worktrees-c-cleanup.png`: `All workspaces` and `History` in the header, size hero with the
   safe/review/in-use bar, primary strip, selectable rows with `View changes`, and the bulk bar. No
   `Report` segment and no horizontal tabs. Verify `test/client.test.ts` renders the default current
   workspace and the narrow-width layout.
-- [ ] 8.2 Implement the vertical workspaces overview matching `mockups/worktrees-c-workspaces.png`:
+- [x] 8.2 Implement the vertical workspaces overview matching `mockups/worktrees-c-workspaces.png`:
   current first, per-workspace size and counts, mini bars, filter above eight workspaces, `Open`,
   per-workspace `Clean up…`, and global `Review all…`. Verify a render test covers the current row,
   filter, and empty state.
-- [ ] 8.3 Implement the changes review and force delete matching `mockups/worktrees-d-diff.png`:
+- [x] 8.3 Implement the changes review and force delete matching `mockups/worktrees-d-diff.png`:
   unmerged-commit and working-tree tabs, files/stats/diff with truncation, required acknowledgement,
   force request carrying the fingerprint only after the acknowledgement, detached warning, and the
   in-use lock. Verify tests assert no request before confirmation and refusal on a changed
   fingerprint.
-- [ ] 8.4 Implement the cleanup preview and bulk outcome matching `mockups/worktrees-review-sheet.png`:
+- [x] 8.4 Implement the cleanup preview and bulk outcome matching `mockups/worktrees-review-sheet.png`:
   safe rows selected by default, review rows explicit, in-use disabled, `Select all removable`, total
   count/size, loss copy, and per-row partial outcomes. Verify tests cover the default, select-all,
   in-use skip, and a partial failure.
-- [ ] 8.5 Move the report UI behind `History`: the header link with the report count, the History view
+- [x] 8.5 Move the report UI behind `History`: the header link with the report count, the History view
   with trigger/time/base and removed/kept/failed reasons, `Sweep now`, and the empty/write-failure
   states. Verify `test/client.test.ts` proves no `Report` segment remains and History renders the
   fixture failure.

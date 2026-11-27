@@ -3,13 +3,18 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
+import { decodeOverview, decodeSizes } from '../src/client/panel.ts'
 import {
   readRepository,
   removeCheckout,
   resolveRepositoryIdentity,
   samePath,
 } from '../src/host/git.ts'
-import { createWorktreeHost, type WorktreeHost, type WorktreeHostOptions } from '../src/host/index.ts'
+import {
+  createWorktreeHost,
+  type WorktreeHost,
+  type WorktreeHostOptions,
+} from '../src/host/index.ts'
 import {
   createWorktreeRoutes,
   type FetchRoute,
@@ -19,7 +24,6 @@ import {
   WORKTREE_SIZES_ROUTE,
   WORKTREES_ROUTE,
 } from '../src/host/routes.ts'
-import { decodeOverview, decodeSizes } from '../src/client/panel.ts'
 import { measureCheckout } from '../src/host/sizes.ts'
 
 const temporary: string[] = []
@@ -265,9 +269,7 @@ describe('workspaces overview', { timeout: 120_000 }, () => {
       const id = overview.workspaces[0]?.id
       expect(id).toBeDefined()
       live = false
-      expect(
-        (await get(routes, WORKTREE_OVERVIEW_ROUTE, { session: 's1' })).status,
-      ).toBe(400)
+      expect((await get(routes, WORKTREE_OVERVIEW_ROUTE, { session: 's1' })).status).toBe(400)
       const retained = await get(routes, WORKTREES_ROUTE, { workspace: id ?? '' })
       expect(retained.status).toBe(200)
       const list = (await retained.json()) as ListPayload

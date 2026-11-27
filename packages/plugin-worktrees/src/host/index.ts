@@ -21,7 +21,7 @@ import {
   type WorktreeViews,
 } from './routes.js'
 import { type ScheduleClock, SweepSchedule } from './schedule.js'
-import { SizeCache, type SizeMeasurement, measureWorkspace } from './sizes.js'
+import { measureWorkspace, SizeCache, type SizeMeasurement } from './sizes.js'
 import { type SweepOutcome, type SweepTrigger, WorkspaceSweeper } from './sweep.js'
 
 /**

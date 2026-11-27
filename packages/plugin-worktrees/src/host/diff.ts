@@ -71,15 +71,12 @@ class ReviewBudget {
   addFile(scope: string): boolean {
     const count = this.fileCounts.get(scope) ?? 0
     if (count >= DIFF_MAX_FILES) {
-      this.reasons.add(
-        `more than ${String(DIFF_MAX_FILES)} files; the ${scope} list is truncated`,
-      )
+      this.reasons.add(`more than ${String(DIFF_MAX_FILES)} files; the ${scope} list is truncated`)
       return false
     }
     this.fileCounts.set(scope, count + 1)
     return true
   }
-
 
   /** Mark the response truncated with a reason. */
   mark(reason: string): void {
@@ -128,9 +125,7 @@ function errorText(error: unknown): string {
 
 /** Relative-path comparison on this host's case rules (never resolve against cwd). */
 function sameRelative(left: string, right: string): boolean {
-  return process.platform === 'win32'
-    ? left.toLowerCase() === right.toLowerCase()
-    : left === right
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
 }
 
 /** A status code with the leading worktree column dropped. */
@@ -158,7 +153,7 @@ async function readTextFile(
   path: string,
   limit: number,
 ): Promise<{ text: string; truncated: boolean; binary: boolean } | undefined> {
-  let handle
+  let handle: Awaited<ReturnType<typeof open>>
   try {
     handle = await open(path, 'r')
   } catch {
@@ -194,7 +189,12 @@ async function readInsideCheckout(
   relative: string,
   limit: number,
 ): Promise<
-  | { readonly kind: 'text'; readonly text: string; readonly truncated: boolean; readonly binary: boolean }
+  | {
+      readonly kind: 'text'
+      readonly text: string
+      readonly truncated: boolean
+      readonly binary: boolean
+    }
   | { readonly kind: 'external' }
   | { readonly kind: 'missing' }
   | { readonly kind: 'unreadable'; readonly reason: string }
@@ -211,7 +211,7 @@ async function readInsideCheckout(
   if (!isInside(canonicalRoot, target) && !samePath(canonicalRoot, target)) {
     return { kind: 'external' }
   }
-  let stats
+  let stats: Awaited<ReturnType<typeof lstat>>
   try {
     stats = await lstat(target)
   } catch (error) {
@@ -345,7 +345,8 @@ async function reviewCommits(
       })
     complete = !truncated && rows.length <= DIFF_MAX_COMMITS
     commits = rows.slice(0, DIFF_MAX_COMMITS)
-    if (!complete) budget.mark(`more than ${String(DIFF_MAX_COMMITS)} commits; the list is truncated`)
+    if (!complete)
+      budget.mark(`more than ${String(DIFF_MAX_COMMITS)} commits; the list is truncated`)
   } catch (error) {
     budget.mark(`the commits could not be listed: ${errorText(error)}`)
     return { commits: [], complete: false, files: [] }
@@ -496,7 +497,8 @@ async function reviewWorkingTree(
         continue
       }
       const contentLines = read.text.split('\n')
-      if (contentLines.length > 0 && contentLines[contentLines.length - 1] === '') contentLines.pop()
+      if (contentLines.length > 0 && contentLines[contentLines.length - 1] === '')
+        contentLines.pop()
       const cut = budget.take(addedDiff(file.path, read.text, read.truncated))
       files.push({
         path: file.path,

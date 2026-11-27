@@ -68,6 +68,8 @@ export interface RepoFacts {
   readonly sweepAt: string
   readonly staleDays: number
   readonly minIdleMinutes: number
+  /** Agents running a turn in this workspace right now. */
+  readonly liveAgents: number
 }
 
 export interface ListResponse {
@@ -284,8 +286,7 @@ function decodeRow(value: unknown): WorktreeRow | undefined {
   const primary = flag(value.primary) ?? status === 'primary'
   const changedFiles = countOf(value.changedFiles)
   const unmergedCommits = countOf(value.unmergedCommits)
-  const merged =
-    value.merged === undefined || value.merged === null ? null : flag(value.merged)
+  const merged = value.merged === undefined || value.merged === null ? null : flag(value.merged)
   const size = value.size === undefined ? null : value.size === null ? null : decodeSize(value.size)
   if (
     path === undefined ||
@@ -334,6 +335,7 @@ function decodeRepo(value: unknown): RepoFacts | undefined {
   const sweepAt = text(value.sweepAt)
   const staleDays = count(value.staleDays)
   const minIdleMinutes = count(value.minIdleMinutes)
+  const liveAgents = countOf(value.liveAgents) ?? 0
   if (
     primary === undefined ||
     base === undefined ||
@@ -344,7 +346,7 @@ function decodeRepo(value: unknown): RepoFacts | undefined {
   ) {
     return undefined
   }
-  return { primary, base, scope, sweepAt, staleDays, minIdleMinutes }
+  return { primary, base, scope, sweepAt, staleDays, minIdleMinutes, liveAgents }
 }
 
 function decodeFile(value: unknown): WireFile | undefined {
@@ -800,10 +802,7 @@ export async function requestList(target: RequestTarget): Promise<ListResponse> 
 }
 
 /** Read one worktree's commits and files, plus its confirmation when unsafe. */
-export async function requestDetail(
-  target: RequestTarget,
-  path: string,
-): Promise<DetailResponse> {
+export async function requestDetail(target: RequestTarget, path: string): Promise<DetailResponse> {
   const response = await fetch(
     `${DETAIL_PATH}?${targetQuery(target)}&path=${encodeURIComponent(path)}`,
     { headers: { accept: 'application/json' }, credentials: 'same-origin' },
@@ -851,10 +850,7 @@ export async function requestOverview(target: RequestTarget): Promise<OverviewRe
 }
 
 /** Measure (or rescan) one workspace's linked checkouts. */
-export async function requestSizes(
-  target: RequestTarget,
-  rescan: boolean,
-): Promise<SizesResponse> {
+export async function requestSizes(target: RequestTarget, rescan: boolean): Promise<SizesResponse> {
   const response = await fetch(SIZES_PATH, {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json' },
