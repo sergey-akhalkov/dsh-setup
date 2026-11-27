@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstat, open, opendir, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
+import { lstat, open, opendir, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 
 /**
@@ -640,7 +640,9 @@ function stripLineEnd(text: string): string {
   if (!text.endsWith('\n')) return text
   const withoutLf = text.slice(0, -1)
   // On POSIX a final CR can be part of the path; on Windows Git emits CRLF.
-  return process.platform === 'win32' && withoutLf.endsWith('\r') ? withoutLf.slice(0, -1) : withoutLf
+  return process.platform === 'win32' && withoutLf.endsWith('\r')
+    ? withoutLf.slice(0, -1)
+    : withoutLf
 }
 
 /** Gitfile contents use trailing CR/LF as terminators; embedded bytes stay. */
@@ -1003,9 +1005,7 @@ export interface NestedDirectoryEntry {
  */
 export async function readNestedCheckouts(
   root: string,
-  openDirectory: (
-    path: string,
-  ) => Promise<AsyncIterable<NestedDirectoryEntry>> = opendir,
+  openDirectory: (path: string) => Promise<AsyncIterable<NestedDirectoryEntry>> = opendir,
   markerExists: (path: string) => Promise<boolean> = async (path) => {
     try {
       await lstat(join(path, '.git'))

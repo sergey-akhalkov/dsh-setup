@@ -2502,11 +2502,11 @@ function composeCheckpointRequest(evidence, workspace, max, steps, history) {
  * lane. When the full ids exceed the bound, every missing lane is named by its
  * position in the checkpoint instead, so the refusal never loses one.
  */
-function composeParallelRequest(id, missing, max) {
+function composeParallelRequest(id, missing, max, lanes) {
     const full = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned: ${missing.map((lane) => lane.id).join(', ')}. Start each in its own call and keep the lead lane for integration (goal-continuity).`;
     if (full.length <= max)
         return full;
-    const positions = missing.map((_lane, index) => String(index + 1)).join(', ');
+    const positions = missing.map((lane) => String(lanes.indexOf(lane) + 1)).join(', ');
     return bound(`Work checkpoint ${id}: runnable non-lead lanes at positions ${positions} are unassigned (goal-continuity). Start one tagged worker per lane.`, max);
 }
 /**
@@ -3328,7 +3328,7 @@ function installCheckpointGate(ctx, config, stateFor) {
             }
             const missing = missingWorkerLanes(plan.lanes, workspace, state.laneAssignments);
             if (missing.length > 0) {
-                refuse(agent, budget, composeParallelRequest(id, missing, config.maxMessageChars), `goal-continuity: work checkpoint ${id} needs a tagged worker per lane`, `this turn closed without a live tagged worker for ${String(missing.length)} runnable lane(s) of ${id} after the refusal cap`, signal);
+                refuse(agent, budget, composeParallelRequest(id, missing, config.maxMessageChars, plan.lanes), `goal-continuity: work checkpoint ${id} needs a tagged worker per lane`, `this turn closed without a live tagged worker for ${String(missing.length)} runnable lane(s) of ${id} after the refusal cap`, signal);
                 return;
             }
         }

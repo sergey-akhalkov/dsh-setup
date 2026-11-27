@@ -3505,7 +3505,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             // bypassed guard from recording an unusable assignment.
             if (pending.mode === 'write') {
               const reused = [
-                ...(laneAssignments.get(session) ?? new Map<string, Map<string, LaneAssignment>>()).values(),
+                ...(
+                  laneAssignments.get(session) ?? new Map<string, Map<string, LaneAssignment>>()
+                ).values(),
               ].some((lanes) =>
                 [...lanes.values()].some(
                   (entry) =>

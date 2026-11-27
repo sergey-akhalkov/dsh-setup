@@ -11,7 +11,7 @@ import { runWorkflowCommand } from './commands.js';
 import { buildConditionContext, conditionNeedsWorktree, evaluateConditions } from './condition.js';
 import { KNOWN_LEGACY_SOURCES, resolveOwnership, reviewIdentityOf, workspaceDefinitionsDirectory, } from './definitions.js';
 import { listEditorDefinitions, readEditorDefinitionDocument, registerEditorRoutes, } from './editor-api.js';
-import { activeChangeNames, archivedChangeNames, codeChangedThisTurn, evaluateOwnedLaneGate, evaluateOwnedProgressGate, goalCompletionRefusal, pruneLaneDecisions, reviewRunSteer, reviewUnitSummary, reviewUnits, reviewUnitText, taskTicksOf, workerLaneTag, } from './engine-gates.js';
+import { activeChangeNames, adHocLaneFingerprint, archivedChangeNames, canonicalLaneRoot, codeChangedThisTurn, evaluateOwnedLaneGate, evaluateOwnedProgressGate, goalCompletionRefusal, laneFingerprint, pruneLaneDecisions, reviewRunSteer, reviewUnitSummary, reviewUnits, reviewUnitText, startTagsOf, taskTicksOf, writeRootIssue, } from './engine-gates.js';
 import { evaluateEvent } from './evaluate.js';
 import { commandMatches, currentSpecDigest, ignoredWrite, lastCodeWriteAt, sameCheckDirectory, verifyEvidence, } from './evidence.js';
 import { adaptUserQuestions, OwnedCalls, requestMainStep, } from './executors.js';
@@ -23,6 +23,7 @@ import { HostAuth } from './host-auth.js';
 import { advanceIntake } from './intake.js';
 import { readInvolvement, writeInvolvement } from './involvement.js';
 import { Journal, MAX_RECORD_BYTES, toolResultText, workflowsDirectory, } from './journal.js';
+import { markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
 import { writeProgressNote } from './notes.js';
 import { checkpointGateIssue, parityLoadIssues, portableTaskReview, readParityReport, readPortableApproval, resolveVerifySettings, retiredGateIssue, reviewerBinding, shippedParityReportPath, taskReviewCompletion, withVerifySettings, } from './parity.js';
 import { registerActiveRunsContext } from './prompt.js';
@@ -1569,13 +1570,13 @@ export function apply(ctx, config = {}) {
     const sessionShellResults = new Map();
     /** The turn-start implementation fingerprint, so a shell-only code edit still counts. */
     const implementationBaseline = new Map();
-    /** Session-scoped satisfied lanes per change; a decision outlives the tool buffer. */
-    const laneDecisions = new Map();
-    const laneDecisionsFor = (session, change) => {
-        let changes = laneDecisions.get(session);
+    /** Session-scoped live lane assignments per change; an exit removes its entry. */
+    const laneAssignments = new Map();
+    const laneAssignmentsFor = (session, change) => {
+        let changes = laneAssignments.get(session);
         if (changes === undefined) {
             changes = new Map();
-            laneDecisions.set(session, changes);
+            laneAssignments.set(session, changes);
         }
         let lanes = changes.get(change);
         if (lanes === undefined) {
@@ -1583,6 +1584,97 @@ export function apply(ctx, config = {}) {
             changes.set(change, lanes);
         }
         return lanes;
+    };
+    const pendingLaneStarts = new Map();
+    /** One ad-hoc lane of the session's newest checkpoint record, as the guard sees it. */
+    const goalCheckpointLane = (workspace, session, turn, laneId) => {
+        const directory = join(workspace, '.dsh', 'work-checkpoints', sessionHash(session));
+        let names;
+        try {
+            names = readdirSync(directory);
+        }
+        catch {
+            return undefined;
+        }
+        const candidates = names
+            .map((name) => Number(/^(\d+)\.json$/u.exec(name)?.[1] ?? Number.NaN))
+            .filter((value) => Number.isSafeInteger(value) && (turn === undefined || value <= turn))
+            .sort((left, right) => right - left);
+        const candidate = candidates[0];
+        if (candidate === undefined)
+            return undefined;
+        try {
+            const raw = JSON.parse(readFileSync(join(directory, `${String(candidate)}.json`), 'utf8'));
+            if (typeof raw !== 'object' ||
+                raw === null ||
+                !Array.isArray(raw.lanes)) {
+                return undefined;
+            }
+            for (const entry of raw.lanes) {
+                if (typeof entry !== 'object' || entry === null)
+                    continue;
+                const lane = entry;
+                if (lane.id !== laneId || typeof lane.owner !== 'string')
+                    continue;
+                const scope = Array.isArray(lane.scope)
+                    ? lane.scope.filter((item) => typeof item === 'string')
+                    : [];
+                return {
+                    id: laneId,
+                    owner: lane.owner,
+                    scope,
+                    mode: lane.mode === 'read' ? 'read' : 'write',
+                };
+            }
+        }
+        catch {
+            return undefined;
+        }
+        return undefined;
+    };
+    /** The lane one tagged worker start names, resolved before dispatch. */
+    const laneStartTarget = (workspace, session, turn, args) => {
+        const tags = startTagsOf(args);
+        if (tags.length !== 1)
+            return undefined;
+        const tag = tags[0];
+        const cwd = typeof args.cwd === 'string'
+            ? args.cwd
+            : typeof args.workdir === 'string'
+                ? args.workdir
+                : undefined;
+        if (tag.kind === 'plan') {
+            const change = tag.change ?? '';
+            let plan;
+            try {
+                plan = readFileSync(join(workspace, 'openspec', 'changes', change, 'tasks.md'), 'utf8');
+            }
+            catch {
+                return undefined;
+            }
+            const lane = taskLanes(plan).find((entry) => entry.n === tag.n);
+            if (lane === undefined || lane.title === '')
+                return undefined;
+            return {
+                callId: '',
+                change,
+                laneKey: lane.title,
+                fingerprint: laneFingerprint(change, lane),
+                mode: lane.mode,
+                ...(cwd === undefined ? {} : { cwd }),
+            };
+        }
+        const lane = goalCheckpointLane(workspace, session, turn, tag.laneId ?? '');
+        if (lane === undefined)
+            return undefined;
+        return {
+            callId: '',
+            change: '',
+            laneKey: lane.id,
+            fingerprint: adHocLaneFingerprint(lane),
+            mode: lane.mode,
+            ...(cwd === undefined ? {} : { cwd }),
+        };
     };
     /** The current pre-step index per session, for checkpoint freshness. */
     const turnSteps = new Map();
@@ -1714,7 +1806,7 @@ export function apply(ctx, config = {}) {
             turn,
             codeChanged,
             session,
-            decisions: laneDecisionsFor(session, change),
+            assignments: [...laneAssignmentsFor(session, change).values()],
             ...(retainedTicks === undefined ? {} : { retainedTicks: [...retainedTicks] }),
         });
         return decision.decision === 'refuse' ? decision.steer : undefined;
@@ -2563,19 +2655,23 @@ export function apply(ctx, config = {}) {
             const summary = toolSummary(exec.name, result.isError, text);
             const bytes = Buffer.byteLength(text, 'utf8');
             const sessionId = String(session.id);
-            // Keep the lane a successful tagged worker start covered: the observation
-            // buffer is bounded, and the next note may decide another lane.
-            const laneTag = workerLaneTag(exec.name, !result.isError, args);
-            if (laneTag !== undefined) {
-                try {
-                    const plan = readFileSync(join(workspace, 'openspec', 'changes', laneTag.change, 'tasks.md'), 'utf8');
-                    const lane = taskLanes(plan).find((entry) => entry.n === laneTag.n);
-                    if (lane !== undefined && lane.title !== '') {
-                        laneDecisionsFor(sessionId, laneTag.change).set(lane.title, 'assigned');
+            // A failed tagged start assigns nothing and releases the pending
+            // reservation; a successful one is bound on its scoped subagent/start.
+            if (result.isError) {
+                const callId = String(exec.callId);
+                const queue = pendingLaneStarts.get(sessionId) ?? [];
+                const pending = queue.find((entry) => entry.callId === callId);
+                if (pending !== undefined) {
+                    pendingLaneStarts.set(sessionId, queue.filter((entry) => entry.callId !== callId));
+                    for (const [change, lanes] of laneAssignments.get(sessionId) ?? []) {
+                        for (const [key, assignment] of [...lanes]) {
+                            if (assignment.callId === callId)
+                                lanes.delete(key);
+                        }
+                        if (lanes.size === 0)
+                            laneAssignments.get(sessionId)?.delete(change);
                     }
-                }
-                catch {
-                    // An unreadable plan assigns nothing; the observation still records the call.
+                    void releaseLaneRoot(workspace, callId).catch(() => undefined);
                 }
             }
             const shellOutcome = shellOutcomeOf(result);
@@ -2739,6 +2835,48 @@ export function apply(ctx, config = {}) {
             bindings.push(agent.ctx.on('subagent/start', (info) => {
                 try {
                     recordSubagent(agent, 'subagent/start', info);
+                    // Bind the pending tagged call to this live child. The pre-execute
+                    // order is the queue order, so the oldest pending start owns it.
+                    const session = String(agent.session.id);
+                    const workspace = workspaceFor(services, agent.session);
+                    const queue = pendingLaneStarts.get(session) ?? [];
+                    const pending = queue.shift();
+                    if (pending === undefined)
+                        return;
+                    if (queue.length === 0)
+                        pendingLaneStarts.delete(session);
+                    else
+                        pendingLaneStarts.set(session, queue);
+                    if (workspace === undefined)
+                        return;
+                    const handle = String(info.id);
+                    const root = pending.mode === 'write' && pending.cwd !== undefined
+                        ? canonicalLaneRoot(workspace, pending.cwd)
+                        : undefined;
+                    // A write lane is assigned only with its own valid root; the guard
+                    // denies a reused root before the launch, and this check keeps a
+                    // bypassed guard from recording an unusable assignment.
+                    if (pending.mode === 'write') {
+                        const reused = [
+                            ...(laneAssignments.get(session) ?? new Map()).values(),
+                        ].some((lanes) => [...lanes.values()].some((entry) => entry.root !== undefined &&
+                            entry.root === root &&
+                            entry.laneKey !== pending.laneKey));
+                        if (root === undefined || writeRootIssue(workspace, root) !== undefined || reused) {
+                            return;
+                        }
+                    }
+                    laneAssignmentsFor(session, pending.change).set(pending.laneKey, {
+                        laneKey: pending.laneKey,
+                        fingerprint: pending.fingerprint,
+                        handle,
+                        callId: pending.callId,
+                        mode: pending.mode,
+                        ...(root === undefined ? {} : { root }),
+                    });
+                    if (pending.mode === 'write') {
+                        void markLaneRootLive(workspace, pending.callId, handle).catch(() => undefined);
+                    }
                 }
                 catch (error) {
                     publishListenerError(workspaceFor(services, agent.session), error);
@@ -2752,6 +2890,25 @@ export function apply(ctx, config = {}) {
             bindings.push(agent.ctx.on('subagent/end', (info) => {
                 try {
                     recordSubagent(agent, 'subagent/end', info);
+                    // An exited child no longer assigns its lane, and its root is free.
+                    const session = String(agent.session.id);
+                    const workspace = workspaceFor(services, agent.session);
+                    const handle = String(info.id);
+                    for (const [change, lanes] of [...(laneAssignments.get(session) ?? [])]) {
+                        for (const [key, assignment] of [...lanes]) {
+                            if (assignment.handle !== handle)
+                                continue;
+                            lanes.delete(key);
+                            if (workspace !== undefined) {
+                                void releaseLaneRoot(workspace, assignment.callId).catch(() => undefined);
+                            }
+                        }
+                        if (lanes.size === 0)
+                            laneAssignments.get(session)?.delete(change);
+                    }
+                    if (workspace !== undefined) {
+                        void releaseLaneRootByChild(workspace, handle).catch(() => undefined);
+                    }
                 }
                 catch (error) {
                     publishListenerError(workspaceFor(services, agent.session), error);
@@ -2904,9 +3061,8 @@ export function apply(ctx, config = {}) {
             now: journal.time(),
             session,
         });
-        if (written.lane !== undefined) {
-            laneDecisionsFor(session, input.change).set(written.lane, 'serial');
-        }
+        // The gate reads the persisted note's resource directly; no separate serial
+        // decision is kept, so a later note cannot resurrect a completed lane.
         await rememberInvolvement(workspace, session, input.change);
         return written;
     };
@@ -4735,6 +4891,77 @@ export function apply(ctx, config = {}) {
             };
         }
     }));
+    // The lane write-root guard: a tagged write lane must name its own sibling
+    // checkout, and the first pending start reserves that canonical root. The
+    // reservation record is the one goal-continuity reads too, so the same call
+    // is accepted by both installed guards.
+    listenEngine(() => ctx.on('tools/pre-execute', async (exec, next) => {
+        try {
+            const agent = exec.agent;
+            if (agent === undefined || !WORKER_TOOL_NAMES.has(exec.name))
+                return await next();
+            if (typeof exec.arguments !== 'object' || exec.arguments === null)
+                return await next();
+            const workspace = workspaceFor(services, agent.session);
+            if (workspace === undefined)
+                return await next();
+            const session = String(agent.session.id);
+            const target = laneStartTarget(workspace, session, turns.get(session), exec.arguments);
+            if (target === undefined)
+                return await next();
+            const callId = String(exec.callId);
+            const queue = pendingLaneStarts.get(session) ?? [];
+            const pending = { ...target, callId };
+            pendingLaneStarts.set(session, [
+                ...queue.filter((entry) => entry.callId !== callId),
+                pending,
+            ]);
+            const release = () => {
+                const current = pendingLaneStarts.get(session) ?? [];
+                const left = current.filter((entry) => entry.callId !== callId);
+                if (left.length === 0)
+                    pendingLaneStarts.delete(session);
+                else
+                    pendingLaneStarts.set(session, left);
+            };
+            if (target.mode !== 'write')
+                return await next();
+            if (target.cwd === undefined) {
+                release();
+                return {
+                    kind: 'deny',
+                    reason: `lane root guard: lane "${target.laneKey}" runs in write mode and needs a cwd that resolves to its own sibling checkout; the lead root stays reserved for read lanes. Nothing was started.`,
+                };
+            }
+            const root = canonicalLaneRoot(workspace, target.cwd);
+            const issue = root === undefined ? 'does not resolve' : writeRootIssue(workspace, root);
+            if (issue !== undefined || root === undefined) {
+                release();
+                return {
+                    kind: 'deny',
+                    reason: `lane root guard: lane "${target.laneKey}" runs in write mode but its cwd ${issue}. Nothing was started.`,
+                };
+            }
+            const reserved = await reserveLaneRoot(workspace, {
+                root,
+                callId,
+                laneKey: target.laneKey,
+                session,
+            });
+            if (!reserved.ok) {
+                release();
+                return {
+                    kind: 'deny',
+                    reason: `lane root guard: lane "${target.laneKey}" cannot start in that root: ${reserved.reason}. Nothing was started.`,
+                };
+            }
+            return await next();
+        }
+        catch {
+            // The guard fails open; the close gate still checks the assignment.
+            return await next();
+        }
+    }));
     /**
      * The active changes a session is involved in at one close: its tracked
      * writes, the persisted involvement, and the changes its observed writes
@@ -4804,7 +5031,7 @@ export function apply(ctx, config = {}) {
                 if (decision.decision === 'refuse' && decision.steer !== undefined) {
                     texts.push(decision.steer);
                 }
-                const decisions = laneDecisionsFor(session, change);
+                const decisions = new Map();
                 await pruneLaneDecisions(workspace, change, decisions, { session });
                 const laneText = await ownedLaneRefusal(workspace, session, change, turn, calls, codeChanged, retainedTicks);
                 if (laneText !== undefined)

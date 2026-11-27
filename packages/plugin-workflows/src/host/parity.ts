@@ -1209,6 +1209,11 @@ export function missingWorkerLanes(
   const runnable = runnableLanes(lanesOf(record))
   return runnable.filter(
     (lane) =>
+      // An unnamed or scoped-less lane is part of an unreadable plan: the close
+      // fails open on it instead of demanding a worker it cannot match.
+      lane.id !== '' &&
+      lane.owner !== '' &&
+      lane.scope.length > 0 &&
       lane.owner !== 'lead' &&
       !resourceSerial(lane, runnable) &&
       !later.some(

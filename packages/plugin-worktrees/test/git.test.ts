@@ -24,9 +24,9 @@ import {
   isInside,
   listCheckouts,
   parseWorktreeListZ,
+  readBoundedMarker,
   readCandidateWorktree,
   readIndexLines,
-  readBoundedMarker,
   readNestedCheckouts,
   readRepository,
   readWorktree,
@@ -644,9 +644,9 @@ describe('creation time', () => {
         return { bytesRead: take.length, buffer }
       },
     }
-    expect(await readBoundedMarker(short as unknown as Parameters<typeof readBoundedMarker>[0])).toBe(
-      'gitdir: /xyz',
-    )
+    expect(
+      await readBoundedMarker(short as unknown as Parameters<typeof readBoundedMarker>[0]),
+    ).toBe('gitdir: /xyz')
     expect(index).toBeGreaterThan(1)
 
     const oversized = Buffer.alloc(1024 * 1024 + 1, 0x61)
@@ -701,33 +701,30 @@ describe('creation time', () => {
     },
   )
 
-  it.skipIf(process.platform === 'win32')(
-    'reads a CRLF-terminated gitfile on POSIX',
-    async () => {
-      const root = await newRepo()
-      const lane = await laneFor(root, 'crlf-gitfile')
-      const marker = join(lane, '.git')
-      const original = await readFile(marker, 'utf8')
-      const admin = original.replace(/^gitdir: /u, '').replace(/\r?\n$/u, '')
-      await writeFile(marker, `gitdir: ${admin}\r\n`, 'utf8')
-      const adminPath = resolve(lane, admin)
-      const identity = await resolveRepositoryIdentity(root)
-      const checkouts = await listCheckouts(root)
-      const entry = checkouts.find(
-        (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
-      )
-      if (entry === undefined) throw new Error(`no checkout at ${lane}`)
-      const facts = await readWorktree(entry, identity)
-      const adminBirth = (await stat(adminPath)).birthtimeMs
-      const gitdirBirth = (await stat(join(adminPath, 'gitdir'))).birthtimeMs
-      if (adminBirth === 0 && gitdirBirth === 0) {
-        expect(facts.createdComplete).toBe(false)
-        expect(facts.createdIssue).toContain('not available')
-      } else {
-        expect(facts.createdComplete).toBe(true)
-      }
-    },
-  )
+  it.skipIf(process.platform === 'win32')('reads a CRLF-terminated gitfile on POSIX', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'crlf-gitfile')
+    const marker = join(lane, '.git')
+    const original = await readFile(marker, 'utf8')
+    const admin = original.replace(/^gitdir: /u, '').replace(/\r?\n$/u, '')
+    await writeFile(marker, `gitdir: ${admin}\r\n`, 'utf8')
+    const adminPath = resolve(lane, admin)
+    const identity = await resolveRepositoryIdentity(root)
+    const checkouts = await listCheckouts(root)
+    const entry = checkouts.find(
+      (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
+    )
+    if (entry === undefined) throw new Error(`no checkout at ${lane}`)
+    const facts = await readWorktree(entry, identity)
+    const adminBirth = (await stat(adminPath)).birthtimeMs
+    const gitdirBirth = (await stat(join(adminPath, 'gitdir'))).birthtimeMs
+    if (adminBirth === 0 && gitdirBirth === 0) {
+      expect(facts.createdComplete).toBe(false)
+      expect(facts.createdIssue).toContain('not available')
+    } else {
+      expect(facts.createdComplete).toBe(true)
+    }
+  })
 })
 
 /** Read one lane checkout directly, with an injectable Git seam. */
