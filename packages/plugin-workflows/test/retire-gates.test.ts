@@ -746,11 +746,15 @@ describe('owned checkpoint decisions', () => {
       enforceParallel: true,
     })
     expect(parallel).toContain('parallel runnable lanes')
+    const digest = 'a'.repeat(64)
     expect(
       checkpointCloseIssue({
         record: {
           outcome: 'continue',
+          callId: 'call-cp',
+          digest,
           lanes,
+          decisions: [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }],
           bottleneck: {
             id: 'guard',
             owner: 'lead',
@@ -760,13 +764,22 @@ describe('owned checkpoint decisions', () => {
         },
         checkpointId: 'checkpoint-1-aaaaaaaa',
         observations: [
+          {
+            toolName: 'work_checkpoint',
+            arguments: {},
+            ok: true,
+            seq: 1,
+            callId: 'call-cp',
+            detail: `Decision digest ${digest}; call call-cp.`,
+          },
           { toolName: 'subagent', arguments: { checkpoint: 'checkpoint-1-aaaaaaaa' }, ok: true },
-          { toolName: 'ask_user_question', arguments: {}, ok: true },
         ],
         bottleneckAge: 2,
         fresh: true,
         workerVisible: true,
         enforceParallel: true,
+        checkpointOrder: 2,
+        questionReplies: [{ askCallId: 'ask-1', order: 1 }],
       }),
     ).toBeUndefined()
     const sameOwner = lanes.map((lane) => ({ ...lane, owner: 'lead' }))
@@ -829,6 +842,7 @@ describe('owned checkpoint decisions', () => {
       ...record,
       bottleneck: { ...record.bottleneck, action: 'user_decision' as const, targets: [] },
     }
+    // A question alone does not satisfy a user_decision; it needs the recorded outcome.
     expect(
       checkpointCloseIssue({
         record: userDecision,
@@ -839,7 +853,148 @@ describe('owned checkpoint decisions', () => {
         workerVisible: true,
         enforceParallel: true,
       }),
+    ).toContain('authenticated answer or assumption')
+    // An authenticated answer with a matching call/digest escapes the age rule.
+    const digest = 'b'.repeat(64)
+    expect(
+      checkpointCloseIssue({
+        record: {
+          ...userDecision,
+          callId: 'call-cp',
+          digest,
+          decisions: [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }],
+        },
+        checkpointId: 'checkpoint-1-aaaaaaaa',
+        observations: [
+          {
+            toolName: 'work_checkpoint',
+            arguments: {},
+            ok: true,
+            seq: 1,
+            callId: 'call-cp',
+            detail: `Decision digest ${digest}; call call-cp.`,
+          },
+        ],
+        bottleneckAge: 2,
+        fresh: true,
+        workerVisible: true,
+        enforceParallel: true,
+        checkpointOrder: 2,
+        questionReplies: [{ askCallId: 'ask-1', order: 1 }],
+        defaultOnPending: true,
+      }),
     ).toBeUndefined()
+  })
+
+  it('verifies an answered decision, an assumption, a late reply, and a stale record', () => {
+    const digest = 'c'.repeat(64)
+    const base = {
+      outcome: 'continue' as const,
+      lanes: [],
+      callId: 'call-cp',
+      digest,
+      bottleneck: {
+        id: 'guard',
+        owner: 'lead',
+        action: 'user_decision' as const,
+        blockingLanes: [],
+      },
+      bottleneckAge: 2,
+    }
+    const observation = {
+      toolName: 'work_checkpoint',
+      arguments: {},
+      ok: true,
+      seq: 1,
+      callId: 'call-cp',
+      detail: `Decision digest ${digest}; call call-cp.`,
+    }
+    const answered = checkpointCloseIssue({
+      record: {
+        ...base,
+        decisions: [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }],
+      },
+      checkpointId: 'checkpoint-1-aaaaaaaa',
+      observations: [observation],
+      bottleneckAge: 2,
+      checkpointOrder: 2,
+      questionReplies: [{ askCallId: 'ask-1', order: 1 }],
+      defaultOnPending: true,
+    })
+    expect(answered).toBeUndefined()
+
+    const assumed = checkpointCloseIssue({
+      record: {
+        ...base,
+        decisions: [{ id: 'guard', askCallId: 'ask-1', kind: 'assumed', reversible: true }],
+      },
+      checkpointId: 'checkpoint-1-aaaaaaaa',
+      observations: [observation],
+      bottleneckAge: 2,
+      checkpointOrder: 2,
+      questionReplies: [],
+      defaultOnPending: true,
+    })
+    expect(assumed).toBeUndefined()
+
+    expect(
+      checkpointCloseIssue({
+        record: {
+          ...base,
+          decisions: [{ id: 'guard', askCallId: 'ask-1', kind: 'assumed', reversible: true }],
+        },
+        checkpointId: 'checkpoint-1-aaaaaaaa',
+        observations: [observation],
+        bottleneckAge: 2,
+        checkpointOrder: 2,
+        defaultOnPending: false,
+      }),
+    ).toContain('defaultOnPending')
+
+    expect(
+      checkpointCloseIssue({
+        record: {
+          ...base,
+          decisions: [{ id: 'guard', askCallId: 'ask-1', kind: 'assumed', reversible: true }],
+        },
+        checkpointId: 'checkpoint-1-aaaaaaaa',
+        observations: [observation],
+        bottleneckAge: 2,
+        checkpointOrder: 2,
+        questionReplies: [{ askCallId: 'ask-1', order: 3 }],
+        defaultOnPending: true,
+      }),
+    ).toContain('late answer')
+
+    expect(
+      checkpointCloseIssue({
+        record: {
+          ...base,
+          callId: 'call-old',
+          decisions: [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }],
+        },
+        checkpointId: 'checkpoint-1-aaaaaaaa',
+        observations: [observation],
+        bottleneckAge: 2,
+        checkpointOrder: 2,
+        defaultOnPending: true,
+      }),
+    ).toContain('stale checkpoint decision')
+
+    expect(
+      checkpointCloseIssue({
+        record: {
+          ...base,
+          decisions: [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }],
+        },
+        checkpointId: 'checkpoint-1-aaaaaaaa',
+        observations: [observation],
+        bottleneckAge: 2,
+        checkpointOrder: 1,
+        questionReplies: [{ askCallId: 'ask-1', order: 2 }],
+        defaultOnPending: true,
+      }),
+    ).toContain('arrived after the checkpoint')
   })
 
   it('refuses the turn close while a checkpoint issue is present', () => {

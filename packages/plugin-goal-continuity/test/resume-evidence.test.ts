@@ -273,8 +273,9 @@ describe('checkpoint-evidenced continuation', () => {
     harness.emitStatus('idle')
     await harness.flush()
 
-    // The token limit owns the outcome: one stop, one notice, and its own record.
-    expect(notices(harness)).not.toContain('declares the objective done')
+    // The token limit owns the outcome: one stop, one notice naming the veto,
+    // and its own record; no second evidence notice is queued.
+    expect(notices(harness)).toContain('declares the objective done')
     expect(harness.injected).toHaveLength(1)
     expect(notices(harness)).toContain('token limit')
     expect(harness.goals.goal?.phase).toBe('blocked')

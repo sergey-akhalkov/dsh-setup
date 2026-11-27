@@ -1,11 +1,13 @@
 # Goal continuity, user-decision review, and work checkpoints
 
 `@dsh-setup/plugin-goal-continuity` keeps an active goal alive across recoverable harness stops,
-reviews every model-proposed goal block and every goal-round user question with one independent,
-bounded, read-only model call before either can end or hold the run, and requires one structured work
-checkpoint before a substantial root turn closes and at each configured step interval. The supervisor
-is deterministic; the user-decision review is that one model call; the checkpoint gate steers but
-never starts, continues, or cancels a turn, and never changes the goal.
+adopts a goal for an eligible substantial root turn that has none, re-arms an idle goal from a
+watchdog, reviews every model-proposed goal block and every goal-round user question with one
+independent, bounded, read-only model call before either can end or hold the run, and requires one
+structured work checkpoint before a substantial root turn closes and at each configured step interval.
+The supervisor is deterministic except for that review call and one bounded compaction recovery; it
+never starts a turn. The checkpoint gate steers but never starts, continues, or cancels a turn, and
+never changes the goal.
 
 ## Blocker definition
 
@@ -55,8 +57,19 @@ reviewer judges the proposed question and its options without a typed question s
 `not-blocker` verdict denies the call with the reviewer's concrete next action and the
 `GOAL_QUESTION_REVIEW_REJECTED` code; the goal stays active and the turn continues in place, so the
 model can take that next step and record the assumption in its next `work_checkpoint`. A `blocker`
-verdict lets the question proceed to the user. The gate never starts, continues, or cancels a turn
-and never blocks, pauses, resumes, or completes the goal.
+verdict lets the question proceed to the user. An allowed operational question carries the reviewer's
+`classification` (`kind: operational`, the declared default, `reversible: true`); the review record
+and its cache key include the complete decision digest, and the classification is persisted by ask
+call id under `.dsh/goal-continuity/block-review/<goal-id>/questions/` for the checkpoint tool's
+write-time authentication. A user-only classification carries no default, so its pending result can
+never become an assumption. The gate never starts, continues, or cancels a turn and never blocks,
+pauses, resumes, or completes the goal.
+
+The same gate keeps the duplicate-ask guard: a goal-round question reserves a provisional decision at
+pre-execute, keyed by the complete canonical decision fields plus the current bottleneck id. A
+successful timed ask promotes it; a denial, cancellation, failure, or a restart without dispatch
+evidence releases it. A second ask for the same decision is denied while the reservation or recorded
+outcome is current, including a new goal round after a restart; a different decision is allowed.
 
 Question and block reviews share the digest-bound cache, the per-goal `maxReviewsPerGoal` bound, the
 `onReviewError`, `onUnavailable`, and `onExhausted` policies, and the reviewer preset and allowlist.
@@ -109,13 +122,15 @@ One review receives a bounded, redacted bundle:
 - the workspace path with a read-only instruction.
 
 The reviewer prompt defaults to `not-blocker`, names the user-only definition and the non-blocker
-examples, rejects a menu, distinguishes a test-only route from a production behavior change, and
-requires exactly one fenced JSON verdict. Its question section answers whether the agent can answer
-the question itself: scope-narrowing, partial acceptance, deferring, and avoiding difficulty are
-`not-blocker`, the model's own `(Recommended)` label is not evidence, and a reversible choice the
-agent records is not user-only. `blocker` requires `userAction`; `not-blocker` requires `nextStep`;
-prose, several verdicts, missing fields, or unknown fields are a review error, never a blocker.
-Machine paths and obvious credentials are redacted before the evidence leaves the process.
+examples, rejects a menu without a declared reversible default, distinguishes a test-only route from
+a production behavior change, and requires exactly one fenced JSON verdict. Its question section
+answers whether the agent can answer the question itself: scope-narrowing, partial acceptance,
+deferring, and avoiding difficulty are `not-blocker`; the model's own `(Recommended)` label is not
+evidence of necessity; a question that declares a reversible operational default is allowed with the
+`operational` classification so its timed `pending` can become an authenticated assumption. `blocker`
+requires `userAction` unless it carries an operational classification; `not-blocker` requires
+`nextStep`; prose, several verdicts, missing fields, or unknown fields are a review error, never a
+blocker. Machine paths and obvious credentials are redacted before the evidence leaves the process.
 
 ## Standing-grant ledger
 
@@ -149,33 +164,56 @@ question can take effect.
 Automatic continuation is a decision, not a reflex. Before it resumes a goal, the supervisor reads
 the session's latest successful `work_checkpoint` plan and requires three things.
 
-- **A user Stop ends continuation.** The shipped `resumeAfterUserStop` default is `never`: a user
-  abort suppresses automatic resumes until the next direct user message, and it disarms an armed goal
-  so the driver cannot admit another round on its own. `non-goal` stays available as an opt-in that
-  submits the same Stop to the evidence rules instead of stopping unconditionally.
+- **A user Stop ends continuation.** A Stop, pause, or clear of a current goal writes a durable
+  marker; only a later direct user message clears it, so a stale checkpoint completion cannot. The
+  shipped `resumeAfterUserStop` default is `never`: a user abort suppresses automatic resumes until
+  the next direct user message, and it disarms an armed goal so the driver cannot admit another
+  round. `non-goal` stays available as an opt-in that submits a Stop on a non-goal turn to the
+  evidence rules instead of stopping unconditionally.
 - **Evidence decides.** A fresh plan (recorded in the settled turn or the turn before it, and after
-  the most recent direct user message) with `outcome: done`, or with a `user_decision` bottleneck,
-  stops continuation: an armed goal is disarmed, a disarmed one is not resumed, and one bounded
-  notice names the plan. Any other fresh plan supplies the resume notice's next action. A stale,
-  absent, or unreadable plan is no evidence. The goal phase never changes, so a direct message or
-  `/goal resume` continues the work.
+  the most recent direct user message) with `outcome: done` stops continuation. A plan naming a
+  `user_decision` bottleneck continues only when the checkpoint carries an authenticated `answered`
+  decision or an eligible `assumed` decision for that bottleneck; otherwise it stops with the
+  `user_decision` withholding. A timed ask that is still pending, or an answer without its amended
+  checkpoint, withholds with `pending-decision` or `user_decision` and starts no round. The goal
+  phase never changes, so a direct message or `/goal resume` continues the work.
 - **Two no-effect rounds end continuation.** A goal round that made no successful write, no worker
   start, and no successful checkpoint is a no-effect round; every settled goal round counts whatever
-  its end reason. The second one in a row stops continuation the same way. An effective round or a
-  direct user message resets the count.
+  its end reason. The second one in a row stops continuation the same way. An effective round, a
+  fresh resumable checkpoint, or a direct user message resets the count.
+- **A loop-guard reset belongs to the guard's follow-up.** The supervisor resumes nothing, records
+  one notice, and leaves the goal active and disarmed. A follow-up that settles with a resumable
+  checkpoint releases the reset suppression and the ordinary rules resume; a done plan or a user Stop
+  withholds; a follow-up with no checkpoint records one visible stop instead of leaving the goal
+  disarmed without a settlement.
+- **A terminal agent stop gets one recovery.** A `loop-guard` final stop, an unrecognized hook
+  cancellation, `max-tokens`, an agent error, or an exhausted transport claims recovery for the goal
+  revision and settled turn before one compaction. A done plan, an unresolved or pending decision, a
+  user Stop, a spent session budget or round cap, an unavailable or failed compaction, or
+  `recovery.enabled: false` blocks with `continuity-stopped` instead. A restart that finds an
+  unverified open claim blocks visibly; a verified compacted claim resumes without a second charge.
 - **A user abort outranks the evidence stop.** A user-aborted goal round already ends through the
   driver's durable pause, so the plugin never disarms it; the evidence and the count are still
   recorded and the stop applies from the next settled round.
-- **A terminal end reason keeps its own stop.** A token limit, an agent error, or a final or
-  unrecognized hook cancellation is not a continuation question: it keeps its own single notice and
-  visible record, and it may block the goal. The evidence stop and the no-effect stop yield to it, so
-  no second notice contradicts the first, and the round still counts with its plan still evidence for
-  the next settled round.
 
 With no fresh plan at all, the one resume names the decision instead of pushing: the notice requires
 the next round to make a concrete step or record a `work_checkpoint` declaring `done` or a
 `user_decision` bottleneck. The generic instruction to "continue the current objective" is gone,
 because a notice that names no next action is what produced invented work.
+
+### Adoption, restart, and the watchdog
+
+A root turn with no goal is adopted only when it was not stopped, has no `done` or one-line outcome,
+and records either a `continue` checkpoint or the substantial threshold: at least
+`autoGoalMinToolCalls` calls (default 20), writes under two path groups, and an open todo. A worker
+start alone never qualifies; `autoGoal: off` disables adoption entirely. The local known-clear record
+is written on a fresh agent and on every create/adopt. The idle watchdog re-arms an active, disarmed
+goal after `watchdogGraceSeconds` only when the known-clear state is present and no suppression,
+marker, withholding, or recovery claim applies; it never starts a turn or calls the model. A missing
+or unreadable state on restart withholds. `resumeAfterRestart` is `false`, `true`, or `unattended`
+(the shipped default); origin does not change the decision, and `false` keeps the restored goal out
+of the watchdog until a later direct user event. A resume or extension is reserved in the consumed
+counter before the goal mutation, so a crash between the stores neither refunds nor double-charges.
 
 ## Work checkpoints
 
@@ -213,8 +251,10 @@ substantial pause requires one checkpoint when all of these hold:
 - the turn has at least `minToolCalls` tool calls (default 4);
 - when `requireWrite` is true (the default), at least one successful `edit`/`write` or worker start
   (one of `subagent`, `subagent_fork`, `spawn_teammate`, `workflow`, `delegate`) occurred;
-- the last tool call of the turn is not `ask_user_question`;
-- the latest checkpoint is `stepInterval` steps old or older.
+- the last tool call of the turn is not a `pending` `ask_user_question`; a final **answered** ask still
+  triggers, because the answer needs its amended checkpoint;
+- the latest checkpoint is `stepInterval` steps old or older, unless a final answered ask is newer
+  than it, which requires one amendment even within the interval.
 
 No checkpoint is required for a subagent turn, an aborted turn, or a turn whose session state cannot
 be read. A turn whose latest checkpoint is younger than `stepInterval` steps needs no new one; a
@@ -228,9 +268,10 @@ The plugin also evaluates the `agent/pre-step` boundary. It counts model steps i
 turn and steers the same bounded request when the turn reaches `stepInterval` steps (default 40)
 since the turn start, the latest checkpoint, or the previous request. The mid-turn request requires a
 successful `edit`/`write` or worker start unless `requireWrite` is false, and is skipped while the
-last tool call is `ask_user_question`. It never starts or wakes an idle agent; an ignored request is
-repeated at the next interval, not at every step. It reads the turn's abort signal: a stopped turn
-submits no request, and a request still queued in the agent's inbox is removed when the turn aborts.
+last tool call is a `pending` `ask_user_question`. It never starts or wakes an idle agent; an ignored
+request is repeated at the next interval, not at every step. It reads the turn's abort signal: a
+stopped turn submits no request, and a request still queued in the agent's inbox is removed when the
+turn aborts.
 
 ### Checkpoint request
 
@@ -262,6 +303,14 @@ The Host registers one `work_checkpoint` tool with these fields:
   `worker_start`, `lead_action`, or `user_decision`, the `blockingLanes` ids, and, for `lead_action`,
   the `targets` it edits. When `owner` is not `lead`, the tool refuses `lead_action` while a
   worker-start tool is visible and names `worker_start` and `user_decision` in the field diagnostic;
+- `decisions`: optional authenticated outcomes. Each has a unique `id`, the dispatched `askCallId`,
+  and `kind: answered` (with the selected option, custom text, or multi-selection) or `kind: assumed`
+  (the declared default option, `reversible: true`); the tool authenticates an answer against the
+  actual result or late reply and an assumption against a still-pending ask, its declared default, and
+  the question review's operational classification. A duplicate id, a missing ask, a contradicted
+  answer, another offered option, `reversible: false`, or a missing operational classification is
+  rejected with a field diagnostic. The user-only classification still accepts an authenticated human
+  answer;
 - `next`: the next action (required).
 
 A call and its record look like this (the record is written by the tool; the model only sends the
@@ -296,10 +345,13 @@ arguments):
 {
   "version": 2,
   "checkpoint": "checkpoint-3-1a2b3c4d",
+  "callId": "call-abc123",
+  "digest": "<64-hex decision digest>",
   "revision": 1,
   "turn": 3,
   "outcome": "continue",
   "verified": ["the parser test fails on the empty input"],
+  "decisions": [],
   "lanes": [
     {
       "id": "guard",
@@ -348,20 +400,22 @@ call writes one atomic local record:
 ```
 
 The session key is the SHA-256 prefix of the session id, matching the delegation session ledger; the
-record carries the decision, a stable checkpoint id (`checkpoint-<turn>-<hash>`), a session-wide
-`revision` that identifies the persisted checkpoint (the age gate trusts only the revision the current
-call attempted), the turn, the time, and the session. It also carries the lane plan with each lane's consecutive unchanged-checkpoint
-count (`laneAges`, used to name a stalled lane), the bottleneck plus a `bottleneckKey` hashing its
-owner and blocking lane set (stable across the redaction that bounds the displayed values), the
-`derivedRemaining` lane ids, the computed `parallelComputed` flag, and the `bottleneckAge` of a
-`continue` checkpoint plus a `bottleneckChanged` flag recording whether a route change reset it
-(record version 2). A version 1 record from an earlier release stays readable
+record carries the decision, a stable checkpoint id (`checkpoint-<turn>-<hash>`), the host tool
+`callId`, a write-time `digest` over the checkpoint id, revision, and stored decisions, a
+session-wide `revision` that identifies the persisted checkpoint (the age gate and the `retro`
+verifier trust only the revision and call the current write attempted), the turn, the time, and the
+session. It also carries the authenticated `decisions`, the lane plan with each lane's consecutive
+unchanged-checkpoint count (`laneAges`, used to name a stalled lane), the bottleneck plus a
+`bottleneckKey` hashing its owner and blocking lane set (stable across the redaction that bounds the
+displayed values), the `derivedRemaining` lane ids, the computed `parallelComputed` flag, and the
+`bottleneckAge` of a `continue` checkpoint plus a `bottleneckChanged` flag recording whether a route
+change reset it (record version 2). A version 1 record from an earlier release stays readable
 and is never treated as a satisfied plan: its lanes and bottleneck are absent, so the age count
 starts again. Each field is bounded and redacted, and the record is replaced rather than duplicated
 when the same turn calls the tool again. The record is machine-local scratch under `.dsh/` and is
-never a tracked file. The tool result is a short summary with the checkpoint id, the
-workspace-relative record path, the lane count, the derived remainder, the computed parallel flag,
-and the bottleneck.
+never a tracked file. The tool result is a short summary that starts with the decision digest and the
+tool call id, followed by the checkpoint id, the workspace-relative record path, the lane count, the
+derived remainder, the computed parallel flag, the bottleneck, and the decision count.
 
 A write failure still counts as a successful checkpoint for the close gate: the tool returns the
 decision with a bounded warning naming the record failure, and never claims that a record exists.
@@ -418,13 +472,15 @@ the action with a later tool call, never with prose:
   `src2/file.ts` does not match `src`, both sides resolve against the workspace so a relative target
   matches its absolute form, a failed or pending call is not evidence, and a target mentioned only in
   written content or a shell command does not match;
-- `user_decision`: an `ask_user_question` call; the independent question review still applies.
+- `user_decision`: an amended checkpoint with an authenticated `answered` decision or an eligible
+  `assumed` decision for the bottleneck; a dispatched or pending question alone does not satisfy it.
+  The independent question review still applies.
 
 The owner rule binds the remedy to who can execute it. When the bottleneck owner is not `lead`, the
 action must be `worker_start` or `user_decision`: the close gate accepts a worker start carrying both
-ids or a question to the user, and refuses a lead write. When no worker-start tool is visible the rule
-fails open and accepts a targeted `lead_action` edit or write, so a profile without workers is never
-trapped; the close gate applies the same owner rule when it re-reads a checkpoint record.
+ids or the authenticated decision, and refuses a lead write. When no worker-start tool is visible the
+rule fails open and accepts a targeted `lead_action` edit or write, so a profile without workers is
+never trapped; the close gate applies the same owner rule when it re-reads a checkpoint record.
 
 No match refuses the close with a steer naming the checkpoint id, the bottleneck id and owner, its
 action, its blocking lanes, and the missing evidence; for a worker-owned `lead_action` the steer names
@@ -437,9 +493,10 @@ remedy obligation.
 The plugin reads the previous checkpoint record of the same session and counts consecutive
 checkpoints whose bottleneck keeps the same owner and the same set of blocking lane ids while none of
 those lanes changes state. At `bottleneckAge` (default 2) the close is refused with a steer that
-requires a route change: a new owner, a changed blocking lane set, a blocking lane that moved on, or a
-`user_decision` question to the user. Renaming the bottleneck id does not reset the count; a new
-owner, a changed set, or a lane state change does. A record from another session, a record without a
+requires a route change: a new owner, a changed blocking lane set, a blocking lane that moved on, or
+an authenticated `answered` or eligible `assumed` user decision. Renaming the bottleneck id does not
+reset the count; a new owner, a changed set, a lane state change, or the authenticated outcome does.
+A pending question does not escape the age rule. A record from another session, a record without a
 bottleneck object (a legacy v1 record), an unreadable record, and a failed checkpoint call do not
 count.
 
@@ -462,7 +519,20 @@ separate log or storage surface is written.
 ```yaml
 - id: dsh-setup-goal-continuity
   config:
+    enabled: true
+    resumeAfterRestart: unattended
     resumeAfterUserStop: never
+    autoGoal: substantial
+    autoGoalMinToolCalls: 20
+    watchdogSeconds: 30
+    watchdogGraceSeconds: 60
+    defaultOnPending: true
+    recovery:
+      enabled: true
+    maxSessionResumes: 20
+    roundExtension: 1000
+    maxRoundExtensions: 2
+    hardMaxGoalRounds: 5000
     blockReview:
       enabled: true
       reviewQuestions: true
@@ -488,6 +558,21 @@ separate log or storage surface is written.
       laneStaleCheckpoints: 2
 ```
 
+- `autoGoal: substantial` (default) adopts an eligible turn; `checkpoint` adopts only on a `continue`
+  checkpoint; `off` disables adoption while still supervising a user-created goal.
+  `autoGoalMinToolCalls` (default 20) is the substantial threshold, always with writes under two path
+  groups and a `continue` checkpoint or an open todo; a worker start alone never qualifies.
+- `watchdogSeconds` (default 30; 0 disables the timer) and `watchdogGraceSeconds` (default 60) bound
+  the idle re-arm. The timer re-arms only a known-clear, active, disarmed goal with no suppression,
+  marker, withholding, or recovery claim.
+- `defaultOnPending` (default true) allows an authenticated assumption for a reversible operational
+  question. The effective policy rendered into the prompt is false when the row, the question review,
+  the checkpoint tool, or the reviewer service is unavailable.
+- `recovery.enabled` (default true) allows the one claimed compaction resume for a terminal agent
+  stop. `false` blocks with `continuity-stopped` and leaves a loop-guard reset to its follow-up.
+- `resumeAfterRestart` is `false` (never), `true`, or `unattended` (the shipped default). `false`
+  keeps a restored goal disarmed and out of the watchdog until a later direct user event; missing or
+  unreadable local state withholds for every value.
 - `checkpoint.enabled: false` disables only the checkpoint tool, the trigger, and the close and
   parallel gates; continuity supervision and the review gate still run.
 - `resumeAfterUserStop: never` (default) ends automatic continuation on any user Stop;

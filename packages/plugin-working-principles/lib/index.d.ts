@@ -10,6 +10,8 @@ import type { Context } from '@deepseek-ai/cordis';
 export declare const name = "@dsh-setup/plugin-working-principles";
 /** Services both registrations depend on. */
 export declare const inject: string[];
+/** Prompt variable carrying the effective assumption policy. */
+export declare const DEFAULT_ON_PENDING_VARIABLE = "goal_default_on_pending";
 /** Row configuration; only an explicit false disables the always-on contract. */
 interface BundleConfig {
     alwaysOn?: boolean;

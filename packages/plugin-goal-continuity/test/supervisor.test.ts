@@ -636,7 +636,7 @@ describe('terminal stops', () => {
     expect(harness.injected).toHaveLength(0)
   })
 
-  it('does not let a goal-service resume clear a terminal suppression', async () => {
+  it('lets a manual resume clear the terminal block', async () => {
     const harness = createHarness()
     setGoal(harness)
     await goalRoundAbort(harness, FINAL)
@@ -650,11 +650,8 @@ describe('terminal stops', () => {
     })
     await harness.flush()
     expect(harness.goals.goal?.phase).toBe('active')
-
-    driverDisarm(harness)
-    await harness.flush()
-    expect(countCalls(harness, 'resume')).toBe(1)
-    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(harness.goals.goal?.activation).toBe('armed')
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
   })
 
   it('does not resume after a user clear or complete', async () => {

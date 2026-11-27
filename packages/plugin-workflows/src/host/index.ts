@@ -198,6 +198,7 @@ import {
 } from './tasks.js'
 import { executeWorkflowsTool, type ReviewLiveness, type WorkflowsToolHost } from './tools.js'
 import {
+  askResultOutcome,
   checkpointRequired,
   classifyIntent,
   type DefinitionEvent,
@@ -2011,6 +2012,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     turn: number
     toolCalls: number
     lastTool?: string
+    /** The final ask's outcome, so a still-pending question does not demand a checkpoint. */
+    lastAskOutcome?: 'pending' | 'answered'
     written: number
     workers: number
     /** Latest successful code write, independent of observation eviction. */
@@ -2660,6 +2663,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 return checkpointRequired({
                   toolCalls: current?.toolCalls ?? 0,
                   ...(current?.lastTool === undefined ? {} : { lastTool: current.lastTool }),
+                  ...(current?.lastAskOutcome === undefined
+                    ? {}
+                    : { lastAskOutcome: current.lastAskOutcome }),
                   written: current?.written ?? 0,
                   workers: current?.workers ?? 0,
                   minToolCalls: checkpointApplicability.minToolCalls,
@@ -3147,6 +3153,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         metrics.toolCalls += 1
         metrics.lastTool = exec.name
         const text = toolResultText(result)
+        if (exec.name === 'ask_user_question') {
+          metrics.lastAskOutcome = askResultOutcome(text, result.isError)
+        }
         const args =
           typeof exec.arguments === 'object' && exec.arguments !== null
             ? (exec.arguments as Record<string, unknown>)
@@ -4173,6 +4182,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       const applicable = checkpointRequired({
         toolCalls: current?.toolCalls ?? 0,
         ...(current?.lastTool === undefined ? {} : { lastTool: current.lastTool }),
+        ...(current?.lastAskOutcome === undefined
+          ? {}
+          : { lastAskOutcome: current.lastAskOutcome }),
         written: current?.written ?? 0,
         workers: current?.workers ?? 0,
         minToolCalls: checkpointApplicability.minToolCalls,
@@ -5235,6 +5247,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     ...(currentMetrics?.lastTool === undefined
                       ? {}
                       : { lastTool: currentMetrics.lastTool }),
+                    ...(currentMetrics?.lastAskOutcome === undefined
+                      ? {}
+                      : { lastAskOutcome: currentMetrics.lastAskOutcome }),
                     written: currentMetrics?.written ?? 0,
                     workers: currentMetrics?.workers ?? 0,
                   })
@@ -5903,6 +5918,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             ...(call.at === undefined ? {} : { at: call.at }),
             ...(call.detail === undefined ? {} : { detail: call.detail }),
             ...(call.seq === undefined ? {} : { seq: call.seq }),
+            ...(call.callId === undefined ? {} : { callId: call.callId }),
           }))
         const checkpointFreshness = (
           session: string,
@@ -5931,10 +5947,66 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             return true
           }
         }
+        const replyEvidence = ((): {
+          checkpointOrder?: number
+          replies: Array<{ askCallId: string; order: number }>
+        } => {
+          let events: readonly { type?: string; data?: unknown }[]
+          try {
+            events = payload.agent.session.snapshotEvents() as never
+          } catch {
+            return { replies: [] }
+          }
+          if (!Array.isArray(events)) return { replies: [] }
+          const checkpointCalls = new Set<string>()
+          const replies: Array<{ askCallId: string; order: number }> = []
+          let checkpointOrder: number | undefined
+          for (let index = 0; index < events.length; index += 1) {
+            const event = events[index] as
+              | {
+                  type?: string
+                  data?: {
+                    name?: string
+                    callId?: unknown
+                    message?: { toolCallId?: unknown; isError?: boolean }
+                    source?: { kind?: string; callId?: string }
+                  }
+                }
+              | undefined
+            if (event?.type === 'tool/call' && event.data?.name === 'work_checkpoint') {
+              checkpointCalls.add(String(event.data.callId))
+              continue
+            }
+            if (
+              event?.type === 'tool/result' &&
+              checkpointCalls.has(String(event.data?.message?.toolCallId)) &&
+              event.data?.message?.isError !== true
+            ) {
+              checkpointOrder = index
+              continue
+            }
+            if (event?.type !== 'user/message') continue
+            const source = event.data?.source
+            if (source?.kind !== 'user-question-reply' || source.callId === undefined) continue
+            replies.push({ askCallId: source.callId, order: index })
+          }
+          return {
+            ...(checkpointOrder === undefined ? {} : { checkpointOrder }),
+            replies,
+          }
+        })()
+        const effectiveDefaultOnPending =
+          optionalService<{ defaultOnPending?: boolean }>('goalContinuityStatus')
+            ?.defaultOnPending === true
         const checkpointOptions = (turn: number) => ({
           ...checkpointFreshness(sessionId, turn),
           workerVisible: workerToolVisible(payload.agent),
           enforceParallel: checkpointApplicability.enforceParallel,
+          questionReplies: replyEvidence.replies,
+          ...(replyEvidence.checkpointOrder === undefined
+            ? {}
+            : { checkpointOrder: replyEvidence.checkpointOrder }),
+          defaultOnPending: effectiveDefaultOnPending,
         })
         const checkpointTurnOf = (path: string): number | undefined => {
           const name = path.replaceAll('\\', '/').split('/').at(-1) ?? ''

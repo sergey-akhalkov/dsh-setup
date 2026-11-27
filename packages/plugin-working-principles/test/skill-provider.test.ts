@@ -51,7 +51,11 @@ interface PromptSectionShape {
 
 interface FakeContext {
   skills: { registerProvider: (create: () => SkillProviderShape) => void }
-  systemPrompt: { section: (section: PromptSectionShape) => void }
+  systemPrompt: {
+    section: (section: PromptSectionShape) => void
+    variable: (name: string, provider: () => string | undefined) => void
+  }
+  get?: (name: string) => unknown
 }
 
 interface PluginModule {
@@ -84,6 +88,9 @@ function createContext(): ContextHarness {
     systemPrompt: {
       section(section: PromptSectionShape): void {
         sections.push(section)
+      },
+      variable(): void {
+        // The policy variable is exercised by the prompt test.
       },
     },
   }
@@ -168,7 +175,7 @@ describe('working-principles plugin', () => {
     const section = sections[0]
     expect(section?.name).toBe('dsh-setup:working-principles')
     expect(section?.order).toBe(110)
-    expect(section?.interpolate).toBe(false)
+    expect(section?.interpolate).not.toBe(false)
     expect(section?.text.startsWith(contractAsset)).toBe(true)
     const footer = section?.text.slice(contractAsset.length) ?? ''
     expect(footer).toContain('stop working principles')

@@ -842,9 +842,7 @@ function readDecisionGuard(workspace, goalId) {
             typeof entry.key === 'string' &&
             typeof entry.decisionDigest === 'string' &&
             typeof entry.askCallId === 'string' &&
-            (entry.phase === 'reserved' ||
-                entry.phase === 'pending' ||
-                entry.phase === 'outcome'))
+            (entry.phase === 'reserved' || entry.phase === 'pending' || entry.phase === 'outcome'))
         : [];
     return { version: 1, entries };
 }
@@ -1580,12 +1578,7 @@ function installBlockReview(ctx, config) {
                 return next();
             subject = questionSubject(exec.arguments, workspace);
             decisionDigest = decisionDigestOf(exec.arguments);
-            const turnNumber = openTurnNumber(agent);
-            const plan = turnNumber === undefined
-                ? undefined
-                : checkpointPlan(checkpointEvidence(agent, turnNumber, workspace, undefined), workspace);
-            const bottleneckId = plan?.bottleneck?.id ??
-                (turnNumber === undefined ? undefined : latestCheckpointPlan(agent, turnNumber)?.bottleneckId);
+            const bottleneckId = currentBottleneckId(agent);
             reconcileDecisionGuard(workspace, goal.id, sessionEvents(agent));
             const reserved = reserveDecisionGuard(workspace, goal.id, {
                 key: decisionGuardKey(decisionDigest, bottleneckId),
@@ -2462,6 +2455,23 @@ function askResultIsPending(resultText) {
         return false;
     }
 }
+/** The bottleneck id of the latest successful checkpoint plan in this session. */
+function currentBottleneckId(agent) {
+    let latest;
+    for (const event of sessionEvents(agent)) {
+        if (event.type !== 'tool/call' || event.data.name !== CHECKPOINT_TOOL)
+            continue;
+        try {
+            const input = parseCheckpointInput(JSON.parse(event.data.arguments));
+            if (input.bottleneck !== undefined)
+                latest = input.bottleneck.id;
+        }
+        catch {
+            // An unreadable checkpoint names no bottleneck.
+        }
+    }
+    return latest;
+}
 /** The ask call ids a checkpoint argument string records as decisions. */
 function checkpointDecisionAskIds(argumentsText) {
     try {
@@ -2487,7 +2497,10 @@ function releaseForPlan(ctx, agent, state) {
     const workspace = workspaceFor(ctx, agent);
     const sessionId = agent.session.id;
     if (planStop(plan) === undefined) {
+        state.noEffect = 0;
         clearWithholding(workspace, sessionId, ['no-effect', 'fault']);
+        if (state.suppression?.cause === 'no-effect-rounds')
+            state.suppression = null;
     }
     // Only the decision its own outcome names is released; unrelated waits stay.
     for (const decision of plan.decisions ?? []) {
@@ -3085,7 +3098,15 @@ function checkpointDecisions(raw) {
         const field = `decisions[${index}]`;
         if (!isRecord(item))
             throw new Error(`work_checkpoint.${field} must be an object`);
-        const allowed = new Set(['id', 'askCallId', 'kind', 'option', 'answer', 'selected', 'reversible']);
+        const allowed = new Set([
+            'id',
+            'askCallId',
+            'kind',
+            'option',
+            'answer',
+            'selected',
+            'reversible',
+        ]);
         for (const key of Object.keys(item)) {
             if (!allowed.has(key))
                 throw new Error(`work_checkpoint.${field}: unknown field "${key}"`);
@@ -3286,7 +3307,8 @@ function askOutcomeFor(agent, callId) {
                 continue;
             const text = toolResultText(event);
             const answers = answerItems(text);
-            result = answers === undefined ? { kind: 'pending', index } : { kind: 'answers', index, answers };
+            result =
+                answers === undefined ? { kind: 'pending', index } : { kind: 'answers', index, answers };
             continue;
         }
         if (event?.type !== 'user/message')
@@ -3608,11 +3630,11 @@ function installCheckpointTool(ctx, stateFor, config) {
                 : `${storedText(input.bottleneck.id, workspace, MAX_CHECKPOINT_PATH_CHARS)} (${input.bottleneck.action})`;
             const decision = `${input.outcome}; ${storedPlan.length} lanes, ${remaining.length} remaining; ${parallelComputed ? 'parallel' : 'serial'}; bottleneck: ${bottleneck}; decisions: ${decisionRecord.length}; next: ${storedText(input.next, workspace, MAX_CHECKPOINT_NEXT_CHARS)}`;
             const identity = written
-                ? ` Decision digest ${digest}; call ${callId}.`
-                : ' No decision digest: the record did not land.';
+                ? `Decision digest ${digest}; call ${callId}.`
+                : 'No decision digest: the record did not land.';
             const text = written
-                ? `Work checkpoint ${id} recorded at ${display}. ${decision}${identity}`
-                : `Work checkpoint ${id} could not write its local record at ${display}; the close gate still counts this checkpoint. ${decision}${identity}`;
+                ? `${identity} Work checkpoint ${id} recorded at ${display}. ${decision}`
+                : `Work checkpoint ${id} could not write its local record at ${display}; the close gate still counts this checkpoint. ${decision} ${identity}`;
             if (goal !== undefined) {
                 for (const decisionItem of authenticated) {
                     promoteDecisionGuard(workspace, goal.id, decisionItem.askCallId, 'outcome');
@@ -3915,6 +3937,7 @@ export function apply(ctx, config) {
                 restartHold: false,
                 lastDirect: undefined,
                 resetFollowupTurn: null,
+                recovering: false,
             };
             states.set(agent, state);
         }
@@ -4073,14 +4096,32 @@ export function apply(ctx, config) {
         const workspace = workspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         const claim = readRecoveryClaim(workspace, sessionId);
-        if (claim !== undefined && claim.goalId === goal.id) {
-            appendStatus(workspace, sessionId, 'recovery', 'an interrupted recovery claim cannot be verified');
-            terminate(agent, state, goal, 'agent-error', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume');
+        // A user Stop during the crash window wins over any claim.
+        if (readStopMarker(workspace, sessionId) !== undefined) {
+            if (claim !== undefined)
+                removeStateRecord(recoveryClaimPath(workspace, sessionId));
+            return false;
+        }
+        if (claim !== undefined && claim.goalId === goal.id && claim.revision === goal.revision) {
+            if (claim.phase === 'compacted' && resolved.resumeAfterRestart !== false) {
+                const resumed = resumeWithRetry(agent, goal);
+                if (resumed !== undefined) {
+                    appendStatus(workspace, sessionId, 'recovery', 'resumed a verified compaction after restart');
+                    deliverNotice(agent, `Goal continuity resumed the goal after a verified compaction recovery. Automatic resume ${state.resumes} of ${resolved.maxSessionResumes} for this session.`, 'goal-continuity: recovered after restart');
+                }
+                else {
+                    terminate(agent, state, goal, 'agent-error', 'a verified compaction recovery could not resume the goal after the restart', 'review the goal and resume with /goal resume');
+                }
+            }
+            else {
+                appendStatus(workspace, sessionId, 'recovery', 'an interrupted recovery claim cannot be verified');
+                terminate(agent, state, goal, 'agent-error', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume');
+            }
             removeStateRecord(recoveryClaimPath(workspace, sessionId));
             return false;
         }
-        if (readStopMarker(workspace, sessionId) !== undefined)
-            return false;
+        if (claim !== undefined)
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
         const withholding = readWithholding(workspace, sessionId);
         if (withholding !== undefined) {
             if (withholding.reason === 'budget' && state.resumes < resolved.maxSessionResumes) {
@@ -4106,6 +4147,148 @@ export function apply(ctx, config) {
         }
         return true;
     }
+    /** Schedule the one claimed compaction recovery for a terminal agent stop. */
+    function scheduleRecovery(agent, state, cause) {
+        if (!isRootAgent(agent) || state.recovering)
+            return;
+        state.recovering = true;
+        queueMicrotask(() => {
+            void runRecovery(agent, state, cause)
+                .catch(() => undefined)
+                .finally(() => {
+                state.recovering = false;
+            });
+        });
+    }
+    /** One failed recovery: release the claim, write the fault, and block visibly. */
+    function recoveryFailure(agent, state, goal, cause, detail) {
+        const workspace = workspaceFor(ctx, agent);
+        const sessionId = agent.session.id;
+        removeStateRecord(recoveryClaimPath(workspace, sessionId));
+        writeWithholding(workspace, sessionId, 'fault', detail, {
+            goalId: goal.id,
+            revision: goal.revision,
+        });
+        appendStatus(workspace, sessionId, 'recovery', detail);
+        terminate(agent, state, goal, cause, detail, 'review the goal and resume with /goal resume');
+    }
+    /** A terminal stop vetoed by its own settled evidence: one notice, no evidence notice. */
+    function recoveryVeto(agent, state, goal, cause, veto) {
+        const workspace = workspaceFor(ctx, agent);
+        const sessionId = agent.session.id;
+        removeStateRecord(recoveryClaimPath(workspace, sessionId));
+        writeWithholding(workspace, sessionId, veto.reason, veto.detail, {
+            goalId: goal.id,
+            revision: goal.revision,
+            ...(veto.subject === undefined ? {} : { subject: veto.subject }),
+        });
+        appendStatus(workspace, sessionId, 'recovery', `vetoed: ${veto.detail}`);
+        terminate(agent, state, goal, cause, `the terminal stop cannot resume because ${veto.detail}`, 'answer or withdraw the decision, or record a resumable work_checkpoint, then resume with /goal resume');
+    }
+    async function runRecovery(agent, state, cause) {
+        const goal = readGoal(agent);
+        if (goal === undefined || goal.phase !== 'active')
+            return;
+        const workspace = workspaceFor(ctx, agent);
+        const sessionId = agent.session.id;
+        // A user Stop owns this turn; it also releases any crash-window claim.
+        if (readStopMarker(workspace, sessionId) !== undefined) {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
+            return;
+        }
+        if (!resolved.recovery.enabled) {
+            recoveryFailure(agent, state, goal, cause, 'compaction recovery is disabled');
+            return;
+        }
+        if (state.resumes >= resolved.maxSessionResumes) {
+            stopForBudget(agent, state, goal, cause);
+            return;
+        }
+        if (goal.roundsStarted >= goal.maxGoalRounds) {
+            recoveryFailure(agent, state, goal, cause, `the round cap (${goal.maxGoalRounds}) is exhausted and recovery does not bypass it`);
+            return;
+        }
+        preventPause(agent);
+        // Terminal evidence vetoes the resume even when the terminal policy owns the notice.
+        const veto = state.turn === null ? undefined : evidenceStop(agent, state, state.turn);
+        if (veto !== undefined) {
+            recoveryVeto(agent, state, goal, cause, veto);
+            return;
+        }
+        const turn = state.turn ?? 0;
+        const claim = {
+            version: 1,
+            goalId: goal.id,
+            revision: goal.revision,
+            turn,
+            cause,
+            phase: 'claimed',
+            at: new Date().toISOString(),
+        };
+        if (!writeStateRecord(recoveryClaimPath(workspace, sessionId), claim)) {
+            recoveryFailure(agent, state, goal, cause, 'the recovery claim could not be written');
+            return;
+        }
+        const compaction = optionalService(ctx, 'compaction');
+        if (compaction === undefined || typeof compaction.compactNow !== 'function') {
+            recoveryFailure(agent, state, goal, cause, 'compaction is unavailable, so the context cannot be repaired before the resume');
+            return;
+        }
+        let result;
+        try {
+            result = await compaction.compactNow(agent, new AbortController().signal);
+        }
+        catch (error) {
+            recoveryFailure(agent, state, goal, cause, `compaction failed: ${bound(errorMessage(error), 300)}`);
+            return;
+        }
+        // A user Stop or pause during compaction wins and releases the claim.
+        if (readStopMarker(workspace, sessionId) !== undefined) {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
+            return;
+        }
+        const current = readGoal(agent);
+        if (current === undefined || current.phase !== 'active') {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
+            return;
+        }
+        if (result === null || result === undefined) {
+            recoveryFailure(agent, state, goal, cause, 'compaction found no safe range, so the context cannot be repaired');
+            return;
+        }
+        const afterVeto = state.turn === null ? undefined : evidenceStop(agent, state, state.turn);
+        if (afterVeto !== undefined) {
+            recoveryVeto(agent, state, current, cause, afterVeto);
+            return;
+        }
+        if (state.resumes >= resolved.maxSessionResumes) {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
+            stopForBudget(agent, state, goal, cause);
+            return;
+        }
+        // Reserve the resume before the goal mutation so a crash cannot refund it.
+        const reserved = state.resumes + 1;
+        if (!writeConsumed(workspace, sessionId, reserved, state.extensions)) {
+            recoveryFailure(agent, state, goal, cause, 'the recovery resume reservation could not be written');
+            return;
+        }
+        state.resumes = reserved;
+        const compacted = { ...claim, phase: 'compacted' };
+        if (!writeStateRecord(recoveryClaimPath(workspace, sessionId), compacted)) {
+            state.resumes = reserved - 1;
+            writeConsumed(workspace, sessionId, state.resumes, state.extensions);
+            recoveryFailure(agent, state, goal, cause, 'the compacted recovery claim could not be recorded');
+            return;
+        }
+        const resumed = resumeWithRetry(agent, current);
+        removeStateRecord(recoveryClaimPath(workspace, sessionId));
+        if (resumed === undefined) {
+            terminate(agent, state, goal, cause, 'compaction succeeded but the goal could not be resumed', 'review the goal and resume with /goal resume');
+            return;
+        }
+        appendStatus(workspace, sessionId, 'recovery', `compacted and resumed after ${causeLabel(cause)}`);
+        deliverNotice(agent, `Goal continuity recovered after ${causeLabel(cause)}: compacted the context and resumed the goal. Automatic resume ${state.resumes} of ${resolved.maxSessionResumes} for this session; ${resolved.maxSessionResumes - state.resumes} remain.`, `goal-continuity: recovered after ${causeLabel(cause)}`);
+    }
     /** The idle watchdog: re-arm one known-clear, idle, active, disarmed goal. */
     function watchdogTick() {
         for (const agent of ctx.agents.list()) {
@@ -4121,7 +4304,7 @@ export function apply(ctx, config) {
         if (!isRootAgent(agent))
             return;
         const state = states.get(agent);
-        if (state === undefined || !state.observed || state.restartPending)
+        if (state === undefined || !state.observed || state.restartPending || state.recovering)
             return;
         if (agent.status === 'running')
             return;
@@ -4463,7 +4646,7 @@ export function apply(ctx, config) {
     }
     /** One deferred decision for one settled agent. */
     function reconcile(agent, state, cause) {
-        if (!isRootAgent(agent))
+        if (!isRootAgent(agent) || state.recovering)
             return;
         const restart = state.restartPending;
         state.restartPending = false;
@@ -4614,8 +4797,7 @@ export function apply(ctx, config) {
         }
         return undefined;
     }
-    /** Apply the evidence stop for one settled turn; true when continuation stopped. */
-    function stopForEvidence(agent, state, turn) {
+    function evidenceStop(agent, state, turn) {
         const ask = unsettledAsk(agent, turn);
         const plan = latestCheckpointPlan(agent, turn);
         const stop = ask !== undefined
@@ -4634,14 +4816,8 @@ export function apply(ctx, config) {
                         detail: 'two consecutive goal rounds made no write, no worker start, and no checkpoint',
                     }
                     : undefined));
-        // Reading the goal is a service call; evidence that stops nothing reads nothing.
         if (stop === undefined)
-            return false;
-        const goal = readGoal(agent);
-        if (goal === undefined || goal.phase !== 'active')
-            return false;
-        const workspace = workspaceFor(ctx, agent);
-        const sessionId = agent.session.id;
+            return undefined;
         const reason = stop.cause === 'checkpoint-done'
             ? 'done'
             : stop.cause === 'checkpoint-user-decision'
@@ -4656,17 +4832,35 @@ export function apply(ctx, config) {
             : stop.cause === 'checkpoint-user-decision'
                 ? plan?.bottleneckId
                 : undefined;
-        writeWithholding(workspace, sessionId, reason, stop.detail, {
+        return {
+            cause: stop.cause,
+            detail: stop.detail,
+            reason,
+            ...(subject === undefined ? {} : { subject }),
+        };
+    }
+    /** Apply the evidence stop for one settled turn; true when continuation stopped. */
+    function stopForEvidence(agent, state, turn) {
+        const stop = evidenceStop(agent, state, turn);
+        // Reading the goal is a service call; evidence that stops nothing reads nothing.
+        if (stop === undefined)
+            return false;
+        const goal = readGoal(agent);
+        if (goal === undefined || goal.phase !== 'active')
+            return false;
+        const workspace = workspaceFor(ctx, agent);
+        const sessionId = agent.session.id;
+        writeWithholding(workspace, sessionId, stop.reason, stop.detail, {
             goalId: goal.id,
             revision: goal.revision,
-            ...(subject === undefined ? {} : { subject }),
+            ...(stop.subject === undefined ? {} : { subject: stop.subject }),
         });
         appendStatus(workspace, sessionId, 'stop', `${causeLabel(stop.cause)}: ${stop.detail}`);
         state.suppression = {
             cause: stop.cause,
             terminal: false,
             detail: stop.detail,
-            ...(subject === undefined ? {} : { subject }),
+            ...(stop.subject === undefined ? {} : { subject: stop.subject }),
         };
         // Disarming is what reaches a goal that needs no resume: the driver admits
         // its next round by itself. The phase stays active, so a message continues.
@@ -4702,8 +4896,8 @@ export function apply(ctx, config) {
         // through the driver's durable pause, so the evidence never pre-empts it.
         if (userAbort && (goalRound || resolved.resumeAfterUserStop === 'never'))
             return;
-        // A terminal end reason owns its own stop and visible record; a second one
-        // here would deliver two notices and contradict the first one's phase.
+        // A terminal end reason owns its own stop and visible record; a reset keeps
+        // its own handoff but its round still counts toward the no-effect evidence.
         const hook = hookCause(reason);
         const terminal = reason.kind === 'max-tokens' ||
             reason.kind === 'error' ||
@@ -4749,6 +4943,9 @@ export function apply(ctx, config) {
             return;
         const plan = latestCheckpointPlan(agent, turn);
         if (plan !== undefined) {
+            // A resumable checkpoint is effect; it resets the no-effect streak.
+            if (planStop(plan) === undefined)
+                state.noEffect = 0;
             // Let the ordinary evidence rule own a done or unresolved decision stop.
             state.suppression = null;
             state.cause = null;
@@ -4787,14 +4984,8 @@ export function apply(ctx, config) {
                 stopForReset(agent, state);
                 return;
             }
-            state.suppression = {
-                cause: hook === 'final' ? 'final-hook' : 'unknown-hook',
-                terminal: true,
-                detail: hook === 'final' ? 'the loop guard final stop' : 'an unrecognized hook cancellation',
-            };
-            if (goalRound)
-                preventPause(agent);
-            schedule(agent, state, hook === 'final' ? 'final-hook' : 'unknown-hook');
+            preventPause(agent);
+            scheduleRecovery(agent, state, hook === 'final' ? 'final-hook' : 'unknown-hook');
             return;
         }
         if (reason.kind === 'aborted') {
@@ -4862,21 +5053,13 @@ export function apply(ctx, config) {
             return;
         }
         if (reason.kind === 'max-tokens') {
-            state.suppression = {
-                cause: 'max-tokens',
-                terminal: true,
-                detail: 'the turn reached the token limit',
-            };
-            schedule(agent, state, 'max-tokens');
+            preventPause(agent);
+            scheduleRecovery(agent, state, 'max-tokens');
             return;
         }
         if (reason.kind === 'error') {
-            state.suppression = {
-                cause: 'agent-error',
-                terminal: true,
-                detail: 'the turn failed with an error',
-            };
-            schedule(agent, state, 'agent-error');
+            preventPause(agent);
+            scheduleRecovery(agent, state, 'agent-error');
         }
     }
     function handleSessionEvent(session, event) {
@@ -5014,12 +5197,8 @@ export function apply(ctx, config) {
             const state = states.get(agent);
             if (state === undefined)
                 return;
-            state.suppression = {
-                cause: 'agent-error',
-                terminal: true,
-                detail: 'an agent error stopped the session',
-            };
-            schedule(agent, state, 'agent-error');
+            preventPause(agent);
+            scheduleRecovery(agent, state, 'agent-error');
         }
         catch {
             // Fail open.

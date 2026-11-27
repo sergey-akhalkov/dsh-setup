@@ -188,8 +188,11 @@ export declare function portableTaskReview(workspace: string, change: string, ta
 export declare function taskReviewCoverage(workspace: string, change: string, rule?: string, options?: ReviewUnitTextOptions): TaskReviewCoverage;
 export interface CheckpointCloseRecord {
     readonly checkpoint?: unknown;
+    readonly callId?: unknown;
+    readonly digest?: unknown;
     readonly outcome?: unknown;
     readonly lanes?: unknown;
+    readonly decisions?: unknown;
     readonly bottleneck?: {
         readonly id?: unknown;
         readonly owner?: unknown;
@@ -209,6 +212,8 @@ export interface CheckpointObservation {
     readonly detail?: string;
     /** Observation order, so calls after the checkpoint are unambiguous. */
     readonly seq?: number;
+    /** The host tool-call id, so the verifier can bind the record to the latest call. */
+    readonly callId?: string;
 }
 /**
  * The owned checkpoint rules beyond the tool's own validation: freshness, a
@@ -235,6 +240,15 @@ export declare function checkpointCloseIssue(input: {
     readonly checkpointArguments?: Readonly<Record<string, unknown>>;
     /** Observation order of the successful checkpoint, for exact later-call ordering. */
     readonly checkpointSeq?: number;
+    /** Ordered late replies to pending questions, by event order. */
+    readonly questionReplies?: readonly {
+        readonly askCallId: string;
+        readonly order: number;
+    }[];
+    /** Event order of the latest successful checkpoint result, for reply ordering. */
+    readonly checkpointOrder?: number;
+    /** The effective assumption policy; absent means unknown, so an assumption is not eligible. */
+    readonly defaultOnPending?: boolean;
 }): string | undefined;
 /** The completion branch: applies only when the task list is fully checked. */
 export declare function taskReviewCompletion(workspace: string, change: string, options?: ReviewUnitTextOptions): {
@@ -249,6 +263,12 @@ export declare function checkpointGateIssue(workspace: string, checkpointPath: s
     readonly checkpointAt?: number;
     readonly workerVisible?: boolean;
     readonly enforceParallel?: boolean;
+    readonly questionReplies?: readonly {
+        readonly askCallId: string;
+        readonly order: number;
+    }[];
+    readonly checkpointOrder?: number;
+    readonly defaultOnPending?: boolean;
 }): {
     readonly text: string;
 } | undefined;

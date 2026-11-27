@@ -7,6 +7,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { GoalBlockReason, GoalOperation, GoalRef, GoalView } from '@deepseek-ai/dsh-goal'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import { vi } from 'vitest'
 import { apply, type Config, goalContinuityStateDirectory } from '../lib/index.js'
 
 /**
@@ -276,6 +277,12 @@ export interface Harness {
   emitSession(event: unknown): void
   emitStatus(status: 'idle' | 'running'): void
   emitError(): void
+  executeCheckpoint(args: Record<string, unknown>): Promise<{ callId: string; text: string }>
+  questionGate(
+    args: Record<string, unknown>,
+    result: Record<string, unknown>,
+    callId?: string,
+  ): Promise<{ decision: unknown; callId: string; allowed: boolean }>
   flush(): Promise<void>
 }
 
@@ -300,6 +307,8 @@ export interface HarnessOptions {
   readonly compaction?: {
     compactNow(agent: unknown, signal: AbortSignal): Promise<unknown>
   }
+  /** Provide a subagent service, as the question review requires. */
+  readonly subagents?: boolean
 }
 
 export async function flush(): Promise<void> {
@@ -367,7 +376,16 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     get: (id: string) => agents.get(id),
   } as never)
   ctx.provide('goals', goals as never)
+  const toolDefinitions = new Map<string, unknown>()
+  ctx.provide('tools', {
+    register: (definition: { name: string }) => {
+      toolDefinitions.set(definition.name, definition)
+      return () => undefined
+    },
+    get: (name: string) => toolDefinitions.get(name),
+  } as never)
   if (options.compaction !== undefined) ctx.provide('compaction', options.compaction as never)
+  if (options.subagents === true) ctx.provide('subagents', {} as never)
   const mountedAt = Date.now()
   apply(ctx, options.config)
   if (!existing) {
@@ -376,6 +394,104 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     else header.createdAt = options.restart === true ? mountedAt - 1000 : mountedAt + 1000
     ctx.emit('agent/created', { agent, source: options.restart === true ? 'resume' : 'startup' })
     published = true
+  }
+  const emitSession = (event: unknown): void => {
+    eventSeq += 1
+    const stored =
+      typeof event === 'object' && event !== null && !Array.isArray(event)
+        ? { ...(event as Record<string, unknown>), seq: eventSeq }
+        : event
+    events.push(stored)
+    ctx.emit('session/event', session, stored as SessionEvent)
+  }
+  let checkpointCallSeq = 0
+  let questionCallSeq = 0
+  const executeCheckpoint = async (
+    args: Record<string, unknown>,
+  ): Promise<{ callId: string; text: string }> => {
+    const definition = toolDefinitions.get('work_checkpoint') as
+      | {
+          execute(value: unknown, exec: unknown): Promise<unknown>
+        }
+      | undefined
+    if (definition === undefined) throw new Error('the checkpoint tool is not registered')
+    const callId = `call-cp-${++checkpointCallSeq}`
+    emitSession({
+      type: 'tool/call',
+      time: Date.now(),
+      data: { turn: 1, step: 1, callId, name: 'work_checkpoint', arguments: JSON.stringify(args) },
+    })
+    const value = (await definition.execute(args, { agent, callId })) as { text: string }
+    emitSession({
+      type: 'tool/result',
+      time: Date.now(),
+      data: {
+        turn: 1,
+        step: 1,
+        message: {
+          role: 'tool',
+          source: { kind: 'tool', callId },
+          toolCallId: callId,
+          content: [{ type: 'text', text: value.text }],
+          isError: false,
+        },
+      },
+    })
+    return { callId, text: value.text }
+  }
+  const questionGate = async (
+    args: Record<string, unknown>,
+    result: Record<string, unknown>,
+    callId = `call-q-${++questionCallSeq}`,
+  ): Promise<{ decision: unknown; callId: string; allowed: boolean }> => {
+    const next = vi.fn(async () => ({ kind: 'allow' }))
+    const waterfall = ctx.waterfall as unknown as (
+      name: string,
+      exec: unknown,
+      next: unknown,
+    ) => Promise<unknown>
+    const decision = await waterfall(
+      'tools/pre-execute',
+      {
+        agent,
+        name: 'ask_user_question',
+        arguments: args,
+        signal: new AbortController().signal,
+        callId,
+        rootCallId: callId,
+      },
+      next,
+    )
+    const allowed = (decision as { kind?: string }).kind !== 'deny'
+    if (allowed) {
+      emitSession({
+        type: 'tool/call',
+        time: Date.now(),
+        data: {
+          turn: 1,
+          step: 1,
+          callId,
+          name: 'ask_user_question',
+          arguments: JSON.stringify(args),
+        },
+      })
+      emitSession({
+        type: 'tool/result',
+        time: Date.now(),
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: 'tool',
+            source: { kind: 'tool', callId },
+            toolCallId: callId,
+            content: [{ type: 'text', text: JSON.stringify(result) }],
+            isError: false,
+          },
+        },
+      })
+    }
+    return { decision, callId, allowed }
   }
   return {
     ctx,
@@ -387,15 +503,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     steers,
     mountedAt,
     workspace,
-    emitSession(event: unknown): void {
-      eventSeq += 1
-      const stored =
-        typeof event === 'object' && event !== null && !Array.isArray(event)
-          ? { ...(event as Record<string, unknown>), seq: eventSeq }
-          : event
-      events.push(stored)
-      ctx.emit('session/event', session, stored as SessionEvent)
-    },
+    emitSession,
     emitStatus(status: 'idle' | 'running'): void {
       ;(agent as { status: string }).status = status
       ctx.emit('agent/status', { agent, status } as never)
@@ -403,6 +511,8 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     emitError(): void {
       ctx.emit('agent/error', { agent, turn: 1, step: 1, error: new Error('boom') } as never)
     },
+    executeCheckpoint,
+    questionGate,
     flush,
   }
 }

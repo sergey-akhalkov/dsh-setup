@@ -38,7 +38,7 @@ import { addViolation, completeNotApplicable, createRun, DEFAULT_MAX_RUNS, incre
 import { hostSubagentRunner as buildSubagentRunner } from './subagent-adapter.js';
 import { checkedTaskIds, findTaskOf, isTaskChecked, numberedTasks, resolveTaskSection, sectionCoverage, sectionRecordId, taskLanes, taskOf, taskSections, } from './tasks.js';
 import { executeWorkflowsTool } from './tools.js';
-import { checkpointRequired, classifyIntent, evaluateDefinitions, evaluateDefinitionTrigger, evaluateIntents, forgetSettledTriggerKey, intentDedupeKey, obligationDedupeKey, triggerCapture, triggerEventMatches, } from './triggers.js';
+import { askResultOutcome, checkpointRequired, classifyIntent, evaluateDefinitions, evaluateDefinitionTrigger, evaluateIntents, forgetSettledTriggerKey, intentDedupeKey, obligationDedupeKey, triggerCapture, triggerEventMatches, } from './triggers.js';
 import { attributedChangeNames } from './write-attribution.js';
 /** Workflows: a read-only Host recorder and the Workflows conversation view. */
 export const name = '@dsh-setup/plugin-workflows';
@@ -2102,6 +2102,9 @@ export function apply(ctx, config = {}) {
                             return checkpointRequired({
                                 toolCalls: current?.toolCalls ?? 0,
                                 ...(current?.lastTool === undefined ? {} : { lastTool: current.lastTool }),
+                                ...(current?.lastAskOutcome === undefined
+                                    ? {}
+                                    : { lastAskOutcome: current.lastAskOutcome }),
                                 written: current?.written ?? 0,
                                 workers: current?.workers ?? 0,
                                 minToolCalls: checkpointApplicability.minToolCalls,
@@ -2542,6 +2545,9 @@ export function apply(ctx, config = {}) {
             metrics.toolCalls += 1;
             metrics.lastTool = exec.name;
             const text = toolResultText(result);
+            if (exec.name === 'ask_user_question') {
+                metrics.lastAskOutcome = askResultOutcome(text, result.isError);
+            }
             const args = typeof exec.arguments === 'object' && exec.arguments !== null
                 ? exec.arguments
                 : {};
@@ -3448,6 +3454,9 @@ export function apply(ctx, config = {}) {
             const applicable = checkpointRequired({
                 toolCalls: current?.toolCalls ?? 0,
                 ...(current?.lastTool === undefined ? {} : { lastTool: current.lastTool }),
+                ...(current?.lastAskOutcome === undefined
+                    ? {}
+                    : { lastAskOutcome: current.lastAskOutcome }),
                 written: current?.written ?? 0,
                 workers: current?.workers ?? 0,
                 minToolCalls: checkpointApplicability.minToolCalls,
@@ -4382,6 +4391,9 @@ export function apply(ctx, config = {}) {
                             ...(currentMetrics?.lastTool === undefined
                                 ? {}
                                 : { lastTool: currentMetrics.lastTool }),
+                            ...(currentMetrics?.lastAskOutcome === undefined
+                                ? {}
+                                : { lastAskOutcome: currentMetrics.lastAskOutcome }),
                             written: currentMetrics?.written ?? 0,
                             workers: currentMetrics?.workers ?? 0,
                         })
@@ -4966,6 +4978,7 @@ export function apply(ctx, config = {}) {
                 ...(call.at === undefined ? {} : { at: call.at }),
                 ...(call.detail === undefined ? {} : { detail: call.detail }),
                 ...(call.seq === undefined ? {} : { seq: call.seq }),
+                ...(call.callId === undefined ? {} : { callId: call.callId }),
             }));
             const checkpointFreshness = (session, turn) => {
                 const calls = (sessionToolCalls.get(session) ?? []).filter((call) => call.name === 'work_checkpoint' && call.ok && call.turn === turn);
@@ -4985,10 +4998,54 @@ export function apply(ctx, config = {}) {
                     return true;
                 }
             };
+            const replyEvidence = (() => {
+                let events;
+                try {
+                    events = payload.agent.session.snapshotEvents();
+                }
+                catch {
+                    return { replies: [] };
+                }
+                if (!Array.isArray(events))
+                    return { replies: [] };
+                const checkpointCalls = new Set();
+                const replies = [];
+                let checkpointOrder;
+                for (let index = 0; index < events.length; index += 1) {
+                    const event = events[index];
+                    if (event?.type === 'tool/call' && event.data?.name === 'work_checkpoint') {
+                        checkpointCalls.add(String(event.data.callId));
+                        continue;
+                    }
+                    if (event?.type === 'tool/result' &&
+                        checkpointCalls.has(String(event.data?.message?.toolCallId)) &&
+                        event.data?.message?.isError !== true) {
+                        checkpointOrder = index;
+                        continue;
+                    }
+                    if (event?.type !== 'user/message')
+                        continue;
+                    const source = event.data?.source;
+                    if (source?.kind !== 'user-question-reply' || source.callId === undefined)
+                        continue;
+                    replies.push({ askCallId: source.callId, order: index });
+                }
+                return {
+                    ...(checkpointOrder === undefined ? {} : { checkpointOrder }),
+                    replies,
+                };
+            })();
+            const effectiveDefaultOnPending = optionalService('goalContinuityStatus')
+                ?.defaultOnPending === true;
             const checkpointOptions = (turn) => ({
                 ...checkpointFreshness(sessionId, turn),
                 workerVisible: workerToolVisible(payload.agent),
                 enforceParallel: checkpointApplicability.enforceParallel,
+                questionReplies: replyEvidence.replies,
+                ...(replyEvidence.checkpointOrder === undefined
+                    ? {}
+                    : { checkpointOrder: replyEvidence.checkpointOrder }),
+                defaultOnPending: effectiveDefaultOnPending,
             });
             const checkpointTurnOf = (path) => {
                 const name = path.replaceAll('\\', '/').split('/').at(-1) ?? '';

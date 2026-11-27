@@ -1,0 +1,101 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { Context } from '@deepseek-ai/cordis'
+import type { PromptSection } from '@deepseek-ai/dsh-system-prompt'
+import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { describe, expect, it } from 'vitest'
+import { apply, DEFAULT_ON_PENDING_VARIABLE } from '../lib/index.js'
+
+const packageDir = fileURLToPath(new URL('..', import.meta.url))
+const contractPath = join(packageDir, 'assets', 'working-principles', 'contract.md')
+
+interface FakePrompt {
+  readonly sections: PromptSection[]
+  readonly variables: Map<string, (context: unknown) => string | undefined>
+}
+
+function fakeContext(defaultOnPending: boolean | undefined): {
+  ctx: Context
+  prompt: FakePrompt
+} {
+  const prompt: FakePrompt = { sections: [], variables: new Map() }
+  const ctx = {
+    skills: { registerProvider: () => () => undefined },
+    systemPrompt: {
+      section: (section: PromptSection) => {
+        prompt.sections.push(section)
+        return () => undefined
+      },
+      variable: (name: string, provider: (context: unknown) => string | undefined) => {
+        prompt.variables.set(name, provider)
+        return () => undefined
+      },
+    },
+    get: (name: string) =>
+      name === 'goalContinuityStatus' && defaultOnPending !== undefined
+        ? { automation: true, defaultOnPending }
+        : undefined,
+  } as unknown as Context
+  return { ctx, prompt }
+}
+
+function assemble(prompt: FakePrompt, value: string): string {
+  const section = prompt.sections[0] as PromptSection
+  const provider = prompt.variables.get(DEFAULT_ON_PENDING_VARIABLE)
+  const rendered = {
+    sections: [
+      {
+        name: section.name,
+        text: section.text as string,
+        ...(section.interpolate === undefined ? {} : { interpolate: section.interpolate }),
+      },
+    ],
+    contexts: [],
+    variables: { [DEFAULT_ON_PENDING_VARIABLE]: provider?.(undefined) ?? value },
+    tools: [],
+  }
+  return renderPrompt(rendered as never)
+}
+
+describe('effective defaultOnPending in the working contract', () => {
+  const contract = readFileSync(contractPath, 'utf8')
+
+  it('registers the variable instead of a literal section', () => {
+    const { ctx, prompt } = fakeContext(true)
+    apply(ctx)
+    const section = prompt.sections[0] as PromptSection
+    expect(section.text).toContain(`{{${DEFAULT_ON_PENDING_VARIABLE}}}`)
+    expect(section.interpolate).not.toBe(false)
+    expect(prompt.variables.has(DEFAULT_ON_PENDING_VARIABLE)).toBe(true)
+  })
+
+  it('renders the enabled policy only from a true effective status', () => {
+    const enabled = fakeContext(true)
+    apply(enabled.ctx)
+    const enabledPrompt = assemble(enabled.prompt, 'enabled').replace(/\s+/gu, ' ')
+    expect(enabledPrompt).toContain('Effective `defaultOnPending` is enabled')
+
+    const disabled = fakeContext(false)
+    apply(disabled.ctx)
+    const disabledPrompt = assemble(disabled.prompt, 'disabled').replace(/\s+/gu, ' ')
+    expect(disabledPrompt).toContain('Effective `defaultOnPending` is disabled')
+    expect(disabledPrompt).toContain('when disabled, use `timeout: -1`')
+
+    const absent = fakeContext(undefined)
+    apply(absent.ctx)
+    const absentPrompt = assemble(absent.prompt, 'disabled').replace(/\s+/gu, ' ')
+    expect(absentPrompt).toContain('Effective `defaultOnPending` is disabled')
+  })
+
+  it('keeps the policy and adoption clauses inside the contract', () => {
+    const normalized = contract.replace(/\s+/gu, ' ')
+    expect(normalized).toContain('declared reversible operational default')
+    expect(normalized).toContain('record an `assumed` decision')
+    expect(normalized).toContain('late answer supersedes it')
+    expect(normalized).toContain('have no default: use `timeout: -1`')
+    expect(normalized).toContain('A `continue` checkpoint adopts one')
+    expect(normalized).toContain('a worker start alone is not enough')
+    expect(normalized).toContain('Stopped, done, one-line, and single-turn requests adopt nothing')
+  })
+})

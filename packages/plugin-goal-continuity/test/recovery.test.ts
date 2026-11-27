@@ -1,0 +1,370 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { goalContinuityStateDirectory } from '../lib/index.js'
+import {
+  askCall,
+  checkpointCall,
+  countCalls,
+  createHarness,
+  goalMessage,
+  type Harness,
+  noticeText,
+  setGoal,
+  turnEnd,
+  turnStart,
+} from './harness.js'
+
+const FINAL = {
+  kind: 'aborted',
+  reason: { kind: 'hook', reason: 'loop-guard:final: repeated line' },
+}
+const UNKNOWN = { kind: 'aborted', reason: { kind: 'hook', reason: 'other-plugin' } }
+const USER_ABORT = { kind: 'aborted', reason: { kind: 'user' } }
+const MAX_TOKENS = { kind: 'max-tokens' }
+const TRANSPORT = { kind: 'error', error: { message: 'fetch failed', code: 'TRANSPORT' } }
+const COMPLETED = { kind: 'completed' }
+
+function stateDir(harness: Harness): string {
+  return goalContinuityStateDirectory(harness.workspace, harness.agent.session.id)
+}
+
+function writeRecord(harness: Harness, name: string, value: unknown): void {
+  mkdirSync(stateDir(harness), { recursive: true })
+  writeFileSync(join(stateDir(harness), name), `${JSON.stringify(value)}\n`, 'utf8')
+}
+
+function readRecord(harness: Harness, name: string): unknown {
+  return JSON.parse(readFileSync(join(stateDir(harness), name), 'utf8'))
+}
+
+async function settle(harness: Harness): Promise<void> {
+  await harness.flush()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await harness.flush()
+}
+
+/** Run one goal-round terminal abort through the supervisor. */
+async function terminalAbort(harness: Harness, reason: Record<string, unknown>): Promise<void> {
+  const goal = harness.goals.goal
+  if (goal === undefined) throw new Error('test goal missing')
+  turnStart(harness)
+  goalMessage(harness, goal, 1)
+  turnEnd(harness, reason)
+  await settle(harness)
+}
+
+function compactionFake(result: unknown = { compacted: true }) {
+  const compactNow = vi.fn(async () => result)
+  return { compactNow }
+}
+
+describe('compaction recovery', () => {
+  for (const [name, reason] of [
+    ['a loop-guard final stop', FINAL],
+    ['an unrecognized hook cause', UNKNOWN],
+    ['max tokens', MAX_TOKENS],
+    ['an agent error', TRANSPORT],
+  ] as const) {
+    it(`compacts and resumes once after ${name}`, async () => {
+      const compaction = compactionFake()
+      const harness = createHarness({ compaction })
+      setGoal(harness, { roundsStarted: 2 })
+      await terminalAbort(harness, reason)
+      expect(compaction.compactNow).toHaveBeenCalledTimes(1)
+      expect(countCalls(harness, 'resume')).toBe(1)
+      expect(harness.goals.goal?.activation).toBe('armed')
+      expect(harness.injected).toHaveLength(1)
+      expect(noticeText(harness.injected[0] as never)).toContain('compacted the context')
+      let claim = true
+      try {
+        readRecord(harness, 'recovery.json')
+      } catch {
+        claim = false
+      }
+      expect(claim).toBe(false)
+    })
+  }
+
+  it('claims recovery before starting compaction', async () => {
+    const compaction = {
+      compactNow: vi.fn(async () => {
+        const claim = readRecord(compactionHarness, 'recovery.json') as {
+          phase?: string
+        }
+        expect(claim.phase).toBe('claimed')
+        return { compacted: true }
+      }),
+    }
+    const compactionHarness = createHarness({ compaction })
+    setGoal(compactionHarness, { roundsStarted: 2 })
+    await terminalAbort(compactionHarness, FINAL)
+    expect(countCalls(compactionHarness, 'resume')).toBe(1)
+  })
+
+  it('blocks with continuity-stopped when compaction is unavailable, fails, or is empty', async () => {
+    for (const compaction of [
+      undefined,
+      { compactNow: async () => null },
+      {
+        compactNow: async () => {
+          throw new Error('summary failed')
+        },
+      },
+    ]) {
+      const harness = createHarness(compaction === undefined ? {} : { compaction })
+      setGoal(harness, { roundsStarted: 2 })
+      await terminalAbort(harness, FINAL)
+      expect(countCalls(harness, 'resume')).toBe(0)
+      expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+      expect(harness.injected).toHaveLength(1)
+      expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'fault' })
+    }
+  })
+
+  it('blocks when the resume fails after compaction', async () => {
+    const harness = createHarness({ compaction: compactionFake() })
+    setGoal(harness, { roundsStarted: 2 })
+    harness.goals.failResumeAttempts = 2
+    await terminalAbort(harness, MAX_TOKENS)
+    expect(countCalls(harness, 'resume')).toBe(2)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(harness.injected).toHaveLength(1)
+  })
+
+  it('does not bypass the session budget, the round cap, or recovery.enabled false', async () => {
+    const budget = createHarness({
+      compaction: compactionFake(),
+      config: { maxSessionResumes: 0 },
+    })
+    setGoal(budget, { roundsStarted: 2 })
+    await terminalAbort(budget, FINAL)
+    expect(countCalls(budget, 'resume')).toBe(0)
+    expect(budget.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+
+    const cap = createHarness({ compaction: compactionFake() })
+    setGoal(cap, { roundsStarted: 10, maxGoalRounds: 10 })
+    await terminalAbort(cap, FINAL)
+    expect(countCalls(cap, 'resume')).toBe(0)
+    expect(cap.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+
+    const disabled = createHarness({
+      compaction: compactionFake(),
+      config: { recovery: { enabled: false } },
+    })
+    setGoal(disabled, { roundsStarted: 2 })
+    await terminalAbort(disabled, FINAL)
+    expect(countCalls(disabled, 'resume')).toBe(0)
+    expect(disabled.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+
+  it('vetoes a done plan, an unresolved decision, or a pending ask', async () => {
+    const done = createHarness({ compaction: compactionFake() })
+    setGoal(done, { roundsStarted: 2 })
+    turnStart(done)
+    const first = done.goals.goal
+    if (first === undefined) throw new Error('test goal missing')
+    goalMessage(done, first, 1)
+    checkpointCall(done, { outcome: 'done', next: 'finished' })
+    turnEnd(done, MAX_TOKENS)
+    await settle(done)
+    expect(countCalls(done, 'resume')).toBe(0)
+    expect(readRecord(done, 'withholding.json')).toMatchObject({ reason: 'done' })
+
+    const decision = createHarness({ compaction: compactionFake() })
+    setGoal(decision, { roundsStarted: 2 })
+    turnStart(decision)
+    const second = decision.goals.goal
+    if (second === undefined) throw new Error('test goal missing')
+    goalMessage(decision, second, 1)
+    checkpointCall(decision, {
+      outcome: 'continue',
+      lanes: [{ id: 'l', owner: 'lead', scope: ['src'], state: 'running' }],
+      bottleneck: {
+        id: 'pick',
+        owner: 'lead',
+        action: 'user_decision',
+        blockingLanes: [],
+      },
+      next: 'wait',
+    })
+    turnEnd(decision, MAX_TOKENS)
+    await settle(decision)
+    expect(countCalls(decision, 'resume')).toBe(0)
+    expect(readRecord(decision, 'withholding.json')).toMatchObject({ reason: 'user_decision' })
+
+    const pending = createHarness({ compaction: compactionFake() })
+    setGoal(pending, { roundsStarted: 2 })
+    turnStart(pending)
+    const third = pending.goals.goal
+    if (third === undefined) throw new Error('test goal missing')
+    goalMessage(pending, third, 1)
+    askCall(
+      pending,
+      { questions: [{ id: 'pick', question: 'which?' }] },
+      {
+        pending: true,
+        callId: 'call-pending',
+      },
+    )
+    turnEnd(pending, MAX_TOKENS)
+    await settle(pending)
+    expect(countCalls(pending, 'resume')).toBe(0)
+    expect(readRecord(pending, 'withholding.json')).toMatchObject({
+      reason: 'pending-decision',
+    })
+  })
+
+  it('lets a user Stop during compaction win and release the claim', async () => {
+    let release: (value: unknown) => void = () => undefined
+    const pending = new Promise((resolve) => {
+      release = resolve
+    })
+    const harness = createHarness({ compaction: { compactNow: () => pending } })
+    setGoal(harness, { roundsStarted: 2 })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness)
+    goalMessage(harness, goal, 1)
+    turnEnd(harness, FINAL)
+    await harness.flush()
+    // A Stop lands while the compaction is still running.
+    turnStart(harness, 2)
+    turnEnd(harness, USER_ABORT, 2)
+    release({ compacted: true })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(readRecord(harness, 'stop-marker.json')).toMatchObject({ goalId: goal.id })
+    let claim = true
+    try {
+      readRecord(harness, 'recovery.json')
+    } catch {
+      claim = false
+    }
+    expect(claim).toBe(false)
+  })
+
+  it('blocks when a restart finds an unverifiable claim', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+    })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    writeRecord(harness, 'recovery.json', {
+      version: 1,
+      goalId: goal.id,
+      revision: goal.revision,
+      turn: 1,
+      cause: 'agent-error',
+      phase: 'claimed',
+      at: 'now',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+
+  it('resumes a verified compacted claim after restart without a second charge', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      consumed: { resumes: 19 },
+      config: { maxSessionResumes: 20 },
+      initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+    })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    writeRecord(harness, 'recovery.json', {
+      version: 1,
+      goalId: goal.id,
+      revision: goal.revision,
+      turn: 1,
+      cause: 'agent-error',
+      phase: 'compacted',
+      at: 'now',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(1)
+    expect(readRecord(harness, 'consumed.json')).toMatchObject({ resumes: 19 })
+  })
+
+  it('keeps a reset owned by the guard follow-up when recovery is disabled', async () => {
+    const harness = createHarness({ config: { recovery: { enabled: false } } })
+    setGoal(harness, { roundsStarted: 2 })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness)
+    goalMessage(harness, goal, 1)
+    turnEnd(harness, {
+      kind: 'aborted',
+      reason: { kind: 'hook', reason: 'loop-guard:reset: repeated line' },
+    })
+    await settle(harness)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(countCalls(harness, 'resume')).toBe(0)
+
+    turnStart(harness, 2)
+    checkpointCall(
+      harness,
+      {
+        outcome: 'continue',
+        lanes: [{ id: 'l', owner: 'lead', scope: ['src'], state: 'running' }],
+        bottleneck: {
+          id: 'b',
+          owner: 'lead',
+          action: 'lead_action',
+          blockingLanes: [],
+          targets: ['src/a.ts'],
+        },
+        next: 'go',
+      },
+      { turn: 2 },
+    )
+    turnEnd(harness, COMPLETED, 2)
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
+  it('does not let a watchdog tick resume a recovery-stopped goal', async () => {
+    vi.useFakeTimers()
+    try {
+      const harness = createHarness({
+        config: { recovery: { enabled: false }, watchdogSeconds: 5, watchdogGraceSeconds: 0 },
+      })
+      setGoal(harness, { roundsStarted: 2, activation: 'disarmed' })
+      const goal = harness.goals.goal
+      if (goal === undefined) throw new Error('test goal missing')
+      turnStart(harness)
+      goalMessage(harness, goal, 1)
+      turnEnd(harness, FINAL)
+      await harness.flush()
+      expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+      await vi.advanceTimersByTimeAsync(5_000)
+      await harness.flush()
+      expect(countCalls(harness, 'resume')).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a reserved extension charged across a restart and blocks at its cap', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      consumed: { resumes: 0, extensions: { 'goal-fixed': 1 } },
+      config: { maxRoundExtensions: 1 },
+      initialGoal: {
+        id: 'goal-fixed',
+        roundsStarted: 256,
+        maxGoalRounds: 256,
+        activation: 'disarmed',
+      },
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'edit')).toBe(0)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+})

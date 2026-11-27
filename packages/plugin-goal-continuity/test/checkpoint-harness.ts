@@ -318,7 +318,11 @@ export class CheckpointHarness {
   }
 
   /** Run one tool definition the plugin registered. */
-  async execute(name: string, args: unknown, callId = `call-${this.events.length}`): Promise<unknown> {
+  async execute(
+    name: string,
+    args: unknown,
+    callId = `call-${this.events.length}`,
+  ): Promise<unknown> {
     const definition = this.tools.get(name)
     if (definition === undefined) throw new Error(`tool "${name}" is not registered`)
     return definition.execute(args, { agent: this.agent, callId } as never)

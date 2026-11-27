@@ -259,8 +259,14 @@ function main(): number {
 
       const goalContinuityDefaults = [
         'enabled: true',
-        'resumeAfterRestart: false',
+        'resumeAfterRestart: unattended',
         'resumeAfterUserStop: never',
+        'autoGoal: substantial',
+        'autoGoalMinToolCalls: 20',
+        'watchdogSeconds: 30',
+        'watchdogGraceSeconds: 60',
+        'defaultOnPending: true',
+        'recovery:',
         'maxSessionResumes: 20',
         'roundExtension: 1000',
         'maxRoundExtensions: 2',

@@ -451,7 +451,9 @@ function stripLineEnd(text) {
         return text;
     const withoutLf = text.slice(0, -1);
     // On POSIX a final CR can be part of the path; on Windows Git emits CRLF.
-    return process.platform === 'win32' && withoutLf.endsWith('\r') ? withoutLf.slice(0, -1) : withoutLf;
+    return process.platform === 'win32' && withoutLf.endsWith('\r')
+        ? withoutLf.slice(0, -1)
+        : withoutLf;
 }
 /** Gitfile contents use trailing CR/LF as terminators; embedded bytes stay. */
 function stripGitfileEnd(text) {

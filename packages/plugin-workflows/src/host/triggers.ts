@@ -756,12 +756,31 @@ export interface CheckpointApplicabilityInput {
   readonly workers: number
   readonly minToolCalls?: number
   readonly requireWrite?: boolean
+  /** The final ask's outcome; a pending question withholds the close, an answer needs its amendment. */
+  readonly lastAskOutcome?: 'pending' | 'answered'
+}
+
+/** The outcome of one final `ask_user_question` result, when it is readable. */
+export function askResultOutcome(
+  resultText: string,
+  isError: boolean,
+): 'pending' | 'answered' | undefined {
+  if (isError) return undefined
+  try {
+    const value: unknown = JSON.parse(resultText)
+    if (typeof value !== 'object' || value === null) return undefined
+    if ((value as { pending?: unknown }).pending === true) return 'pending'
+    return Array.isArray((value as { answers?: unknown }).answers) ? 'answered' : undefined
+  } catch {
+    return undefined
+  }
 }
 
 export function checkpointRequired(input: CheckpointApplicabilityInput): boolean {
   const minToolCalls = input.minToolCalls ?? 4
   if (input.toolCalls < minToolCalls) return false
-  if (input.lastTool === 'ask_user_question') return false
+  // A pending timed question withholds the close; a final answer still needs its amendment.
+  if (input.lastTool === 'ask_user_question' && input.lastAskOutcome !== 'answered') return false
   if ((input.requireWrite ?? true) && input.written === 0 && input.workers === 0) return false
   return true
 }

@@ -1024,8 +1024,11 @@ export function taskReviewCoverage(
 
 export interface CheckpointCloseRecord {
   readonly checkpoint?: unknown
+  readonly callId?: unknown
+  readonly digest?: unknown
   readonly outcome?: unknown
   readonly lanes?: unknown
+  readonly decisions?: unknown
   readonly bottleneck?: {
     readonly id?: unknown
     readonly owner?: unknown
@@ -1037,6 +1040,31 @@ export interface CheckpointCloseRecord {
   readonly bottleneckChanged?: unknown
 }
 
+/** One authenticated decision persisted by the checkpoint tool. */
+interface CheckpointDecisionRecord {
+  readonly id: string
+  readonly askCallId: string
+  readonly kind: 'answered' | 'assumed'
+  readonly reversible?: boolean
+}
+
+function persistedDecisions(record: CheckpointCloseRecord): CheckpointDecisionRecord[] {
+  if (!Array.isArray(record.decisions)) return []
+  return record.decisions.flatMap((entry) => {
+    if (!isRecord(entry)) return []
+    if (typeof entry.id !== 'string' || typeof entry.askCallId !== 'string') return []
+    if (entry.kind !== 'answered' && entry.kind !== 'assumed') return []
+    return [
+      {
+        id: entry.id,
+        askCallId: entry.askCallId,
+        kind: entry.kind,
+        ...(typeof entry.reversible === 'boolean' ? { reversible: entry.reversible } : {}),
+      },
+    ]
+  })
+}
+
 export interface CheckpointObservation {
   readonly toolName: string
   readonly arguments: Readonly<Record<string, unknown>>
@@ -1046,6 +1074,8 @@ export interface CheckpointObservation {
   readonly detail?: string
   /** Observation order, so calls after the checkpoint are unambiguous. */
   readonly seq?: number
+  /** The host tool-call id, so the verifier can bind the record to the latest call. */
+  readonly callId?: string
 }
 
 function stringList(value: unknown): string[] {
@@ -1221,6 +1251,12 @@ export function checkpointCloseIssue(input: {
   readonly checkpointArguments?: Readonly<Record<string, unknown>>
   /** Observation order of the successful checkpoint, for exact later-call ordering. */
   readonly checkpointSeq?: number
+  /** Ordered late replies to pending questions, by event order. */
+  readonly questionReplies?: readonly { readonly askCallId: string; readonly order: number }[]
+  /** Event order of the latest successful checkpoint result, for reply ordering. */
+  readonly checkpointOrder?: number
+  /** The effective assumption policy; absent means unknown, so an assumption is not eligible. */
+  readonly defaultOnPending?: boolean
 }): string | undefined {
   const workspace = input.workspace ?? process.cwd()
   const record = input.record
@@ -1280,6 +1316,7 @@ export function checkpointCloseIssue(input: {
   if (id === '') {
     return 'the checkpoint bottleneck has no id; refresh work_checkpoint with a named bottleneck'
   }
+  let decisionEscape = false
   if (action === 'worker_start') {
     if (!taggedWorkerStart(later, input.checkpointId, id)) {
       return `execute the bottleneck remedy: start a tagged worker that names checkpoint "${input.checkpointId}" and bottleneck "${id}", or record a route change in a new work_checkpoint`
@@ -1301,9 +1338,59 @@ export function checkpointCloseIssue(input: {
       return `execute the bottleneck remedy: write one of the declared targets of bottleneck "${id}" before the close`
     }
   } else if (action === 'user_decision') {
-    if (!later.some((entry) => entry.toolName === 'ask_user_question')) {
-      return `bottleneck "${id}" needs a user decision; ask the user before the close`
+    const decisions = persistedDecisions(record)
+    const decision = decisions.find((entry) => entry.id === id || entry.askCallId === id)
+    if (decision === undefined) {
+      return `bottleneck "${id}" needs the authenticated answer or assumption recorded in an amended work_checkpoint; a dispatched or pending question alone does not satisfy it`
     }
+    if (decision.kind === 'assumed') {
+      if (decision.reversible !== true) {
+        return `bottleneck "${id}" records an assumed decision that is not reversible; record an authenticated answer or a reversible operational default`
+      }
+      if (input.defaultOnPending !== true) {
+        return `bottleneck "${id}" records an assumed decision while the effective defaultOnPending policy is not enabled; record the authenticated answer instead`
+      }
+    }
+    // The record must be the latest host-observed write, not an older file a failed overwrite left behind.
+    const lastCheckpointCall = input.observations
+      .filter((entry) => entry.ok && entry.toolName === 'work_checkpoint')
+      .reduce<CheckpointObservation | undefined>(
+        (last, entry) => (last === undefined || (entry.seq ?? 0) >= (last.seq ?? 0) ? entry : last),
+        undefined,
+      )
+    if (lastCheckpointCall === undefined) {
+      return `bottleneck "${id}" has no host-observed authenticated checkpoint; call work_checkpoint again before the close`
+    }
+    const digest =
+      typeof lastCheckpointCall.detail === 'string'
+        ? /Decision digest ([a-f0-9]{64})/u.exec(lastCheckpointCall.detail)?.[1]
+        : undefined
+    if (
+      lastCheckpointCall.callId === undefined ||
+      record.callId !== lastCheckpointCall.callId ||
+      digest === undefined ||
+      record.digest !== digest
+    ) {
+      return `bottleneck "${id}" records a stale checkpoint decision; the latest host-observed work_checkpoint does not match the record, so call work_checkpoint again before the close`
+    }
+    const order = input.checkpointOrder ?? lastCheckpointCall.seq
+    if (decision.kind === 'assumed') {
+      const superseded = (input.questionReplies ?? []).some(
+        (reply) =>
+          reply.askCallId === decision.askCallId && (order === undefined || reply.order > order),
+      )
+      if (superseded) {
+        return `a late answer to the question behind bottleneck "${id}" supersedes its assumed decision; record the answered decision in a new work_checkpoint`
+      }
+    } else {
+      const reply = (input.questionReplies ?? []).find(
+        (entry) => entry.askCallId === decision.askCallId,
+      )
+      if (reply !== undefined && order !== undefined && reply.order >= order) {
+        return `the answer recorded for bottleneck "${id}" arrived after the checkpoint; record the amended answered decision before the close`
+      }
+    }
+    decisionEscape = true
   } else {
     return `bottleneck "${id}" has an unknown action "${action}"; use worker_start, lead_action, or user_decision`
   }
@@ -1334,12 +1421,8 @@ export function checkpointCloseIssue(input: {
     : typeof record.bottleneckAge === 'number'
       ? record.bottleneckAge
       : 0
-  if (
-    age >= input.bottleneckAge &&
-    record.bottleneckChanged !== true &&
-    action !== 'user_decision'
-  ) {
-    return `bottleneck "${id}" survived ${String(age)} consecutive checkpoints; change the owner, the blocking lane, or ask the user for a decision before the close`
+  if (age >= input.bottleneckAge && record.bottleneckChanged !== true && !decisionEscape) {
+    return `bottleneck "${id}" survived ${String(age)} consecutive checkpoints; change the owner, the blocking lane, or record an authenticated user decision before the close`
   }
   if (stale) {
     return 'the checkpoint is older than the configured step interval; call work_checkpoint again before the close'
@@ -1396,6 +1479,9 @@ export function checkpointGateIssue(
     readonly checkpointAt?: number
     readonly workerVisible?: boolean
     readonly enforceParallel?: boolean
+    readonly questionReplies?: readonly { readonly askCallId: string; readonly order: number }[]
+    readonly checkpointOrder?: number
+    readonly defaultOnPending?: boolean
   } = {},
 ): { readonly text: string } | undefined {
   const record = readCheckpointRecord(workspace, checkpointPath)

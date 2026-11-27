@@ -38,6 +38,11 @@ export interface BlockReviewConfig {
     /** Policy once `maxReviewsPerGoal` is reached (default `deny`). */
     onExhausted?: 'deny' | 'allow';
 }
+/** Compaction-recovery policy nested under `recovery`. */
+export interface RecoveryConfig {
+    /** Recover a terminal agent stop with one compaction and resume (default true). */
+    enabled?: boolean;
+}
 /** Work-checkpoint policy nested under `checkpoint`. */
 export interface CheckpointConfig {
     /** Gate-only retirement switch: false keeps the tool and record, disables every checkpoint gate (default true). */
@@ -67,10 +72,25 @@ export interface CheckpointConfig {
 export interface Config {
     /** Supervise goals at all (default true). */
     enabled?: boolean;
-    /** Resume an active goal observed after process start (default false). */
-    resumeAfterRestart?: boolean;
-    /** Re-arm after a user abort of a turn that is not a goal round (default `non-goal`). */
+    /**
+     * Resume an active goal observed after process start (default `unattended`):
+     * `false` never resumes, `true` and `unattended` resume under the restart table.
+     */
+    resumeAfterRestart?: boolean | 'unattended';
+    /** Re-arm after a user abort of a turn that is not a goal round (default `never`). */
     resumeAfterUserStop?: 'non-goal' | 'never';
+    /** Create a goal for an eligible turn that has none (default `substantial`). */
+    autoGoal?: 'checkpoint' | 'substantial' | 'off';
+    /** Tool calls a substantial auto-goal turn needs (default 20). */
+    autoGoalMinToolCalls?: number;
+    /** Idle watchdog period in seconds; 0 disables it (default 30). */
+    watchdogSeconds?: number;
+    /** Idle time after a settled round before the watchdog may resume (default 60). */
+    watchdogGraceSeconds?: number;
+    /** Allow an authenticated assumed default on a timed `pending` result (default true). */
+    defaultOnPending?: boolean;
+    /** Compaction recovery of terminal agent stops (default enabled). */
+    recovery?: RecoveryConfig;
     /** Automatic resumes allowed per session (default 20). */
     maxSessionResumes?: number;
     /** Rounds added by one cap extension (default 1000). */
@@ -117,11 +137,21 @@ export interface ResolvedCheckpointConfig {
     readonly bottleneckAge: number;
     readonly laneStaleCheckpoints: number;
 }
+/** Fully resolved compaction-recovery policy. */
+export interface ResolvedRecoveryConfig {
+    readonly enabled: boolean;
+}
 /** Fully resolved configuration; the plugin never runs on partial values. */
 export interface ResolvedConfig {
     readonly enabled: boolean;
-    readonly resumeAfterRestart: boolean;
+    readonly resumeAfterRestart: boolean | 'unattended';
     readonly resumeAfterUserStop: 'non-goal' | 'never';
+    readonly autoGoal: 'checkpoint' | 'substantial' | 'off';
+    readonly autoGoalMinToolCalls: number;
+    readonly watchdogSeconds: number;
+    readonly watchdogGraceSeconds: number;
+    readonly defaultOnPending: boolean;
+    readonly recovery: ResolvedRecoveryConfig;
     readonly maxSessionResumes: number;
     readonly roundExtension: number;
     readonly maxRoundExtensions: number;
@@ -142,6 +172,8 @@ export declare const DEFAULT_CONFIG: ResolvedConfig;
  * @throws when a field is unknown, mistyped, or outside its allowed range.
  */
 export declare function resolveConfig(raw: unknown): ResolvedConfig;
+/** The one state directory for a session under the workspace. */
+export declare function goalContinuityStateDirectory(workspace: string, sessionId: string): string;
 /**
  * Install the continuity supervisor, the block-review gate, and the work
  * checkpoint. The configuration is validated at load, so a bad profile fails

@@ -140,6 +140,25 @@ describe('local autonomy state', () => {
   })
 })
 
+describe('effective default policy', () => {
+  function status(config: Parameters<typeof createHarness>[0]): boolean | undefined {
+    const harness = createHarness(config)
+    return (harness.ctx.get('goalContinuityStatus') as { defaultOnPending?: boolean } | undefined)
+      ?.defaultOnPending
+  }
+
+  it('is enabled only while every authenticating prerequisite is present', () => {
+    expect(status({ subagents: true })).toBe(true)
+    expect(status({ subagents: true, config: { defaultOnPending: false } })).toBe(false)
+    expect(status({ subagents: false })).toBe(false)
+    expect(status({ subagents: true, config: { checkpoint: { enabled: false } } })).toBe(false)
+    expect(status({ subagents: true, config: { blockReview: { enabled: false } } })).toBe(false)
+    expect(status({ subagents: true, config: { blockReview: { reviewQuestions: false } } })).toBe(
+      false,
+    )
+  })
+})
+
 describe('goal adoption', () => {
   it('adopts from a continue checkpoint with the latest direct message as objective', async () => {
     const harness = createHarness()
@@ -229,6 +248,44 @@ describe('goal adoption', () => {
       toolCall(investigation, 'subagent', { prompt: 'investigate' }, { turn })
     })
     expect(countCalls(investigation, 'create')).toBe(0)
+  })
+
+  it('uses a slash command task text or the checkpoint next action as the objective', async () => {
+    const command = createHarness()
+    turnStart(command)
+    command.emitSession({
+      type: 'user/message',
+      time: Date.now(),
+      data: {
+        id: 'command-message',
+        role: 'user',
+        content: [{ type: 'text', text: '/goal finish the migration' }],
+        source: { kind: 'user' },
+      },
+    })
+    checkpointCall(command, CONTINUE_CHECKPOINT)
+    turnEnd(command, COMPLETED)
+    command.emitStatus('idle')
+    await command.flush()
+    expect(command.goals.goal?.objective).toBe('finish the migration')
+
+    const slashOnly = createHarness()
+    turnStart(slashOnly)
+    slashOnly.emitSession({
+      type: 'user/message',
+      time: Date.now(),
+      data: {
+        id: 'command-only',
+        role: 'user',
+        content: [{ type: 'text', text: '/goal' }],
+        source: { kind: 'user' },
+      },
+    })
+    checkpointCall(slashOnly, CONTINUE_CHECKPOINT)
+    turnEnd(slashOnly, COMPLETED)
+    slashOnly.emitStatus('idle')
+    await slashOnly.flush()
+    expect(slashOnly.goals.goal?.objective).toBe('write the next step')
   })
 
   it('respects a cleared-goal marker and autoGoal: off', async () => {
