@@ -1305,7 +1305,10 @@ three `plugin-worktrees` acceptance/pane/routes cases from the concurrent WIP, p
 timing-sensitive `workflows` cases (the eight-live-review waiting close timed out at 40 s, and the
 review-host liveness expected `orphaned` but saw `live (attempt 1)`) that passed in earlier clean
 runs. The last complete full green gate remains the prior revision (3589 tests, 3 skipped); the
-combined tree needs the concurrent change finished and a clean re-run. The archive-gate false
+combined tree needs the concurrent change finished and a clean re-run. A clean linked worktree of the
+last green revision (`10706e19`) still hangs the eight-live-review waiting-close test (it times out
+even with a 120 s cap), so that failure predates this change and is filed as issue #23; the
+review-host failure passes in the same clean checkout and is load-related. The archive-gate false
 positive found while committing the approvals was filed as issue #22. The final section-1 round PASSed as
 `run-mwywopux-1f36ec47` with no findings. The integration review returned one P1 finding — the lane-1
 heading omitted `packages/plugin-workflows/src/host/git.ts`, the file task 1.2 now changes — fixed in
