@@ -65,6 +65,17 @@ export class ReportStore {
         const bound = await this.boundRoot;
         return samePath(await canonical(this.primary), bound) ? bound : undefined;
     }
+    /** Re-prove the enrolled repository identity supplied by the Host wiring. */
+    async identityHolds() {
+        if (this.options.verify === undefined)
+            return true;
+        try {
+            return await this.options.verify();
+        }
+        catch {
+            return false;
+        }
+    }
     /** The reports directory when it is provably inside the primary checkout. */
     async directory(create) {
         if (this.options.noCheckout === true)
@@ -109,6 +120,10 @@ export class ReportStore {
             this.fail(at, `the report timestamp is invalid: ${errorText(error)}`);
             return false;
         }
+        if (!(await this.identityHolds())) {
+            this.fail(at, 'the repository identity changed, so nothing was written');
+            return false;
+        }
         const directory = await this.directory(true);
         if (directory === undefined) {
             this.fail(at, this.options.noCheckout === true
@@ -134,7 +149,8 @@ export class ReportStore {
             // The directory may have been replaced after validation: never publish
             // through a path that no longer resolves to the verified directory.
             if (!(await this.unchanged(directory))) {
-                await unlink(temporary).catch(() => undefined);
+                // Do not unlink through the replacement: the temporary path may now
+                // name an unrelated file in the new directory, so leave it and refuse.
                 created = false;
                 this.fail(at, 'the report directory changed while the report was written');
                 return false;
@@ -205,9 +221,13 @@ export class ReportStore {
             .reverse();
         for (const name of names.slice(REPORT_RETENTION)) {
             await this.options.beforeStep?.('prune', name);
-            // Re-verify before every unlink: the enumeration above may be stale.
+            // Re-verify the directory and the repository identity before every
+            // unlink: the enumeration above may be stale.
             if (!(await this.unchanged(directory))) {
                 throw new Error('the report directory changed while the old reports were pruned');
+            }
+            if (!(await this.identityHolds())) {
+                throw new Error('the repository identity changed while the old reports were pruned');
             }
             await unlink(join(directory, name));
         }

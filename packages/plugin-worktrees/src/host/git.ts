@@ -59,6 +59,9 @@ export class GitTimeoutError extends Error {
 /**
  * Inherited variables that select a repository, work tree, index, or object
  * store. Left in place, they make every read inspect a different checkout.
+ * `GIT_CEILING_DIRECTORIES` is deliberately kept: it narrows discovery instead
+ * of redirecting it, and clearing it would let a read escape a configured
+ * discovery boundary.
  */
 const REPOSITORY_ENV = new Set([
   'GIT_DIR',
@@ -68,7 +71,6 @@ const REPOSITORY_ENV = new Set([
   'GIT_NAMESPACE',
   'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-  'GIT_CEILING_DIRECTORIES',
 ])
 
 /** The child environment without repository-selection overrides. */
@@ -118,6 +120,9 @@ export function defaultGitRunner(
     })
     child.on('error', (error) => {
       if (settled) return
+      // A signal-driven kill is followed by `close`; settle there so a removal
+      // can prove its Git process exited before the caller moves on.
+      if (options.signal?.aborted === true) return
       settled = true
       failed(new GitCommandError(`git ${args[0] ?? 'command'} failed: ${error.message}`, null))
     })
@@ -190,7 +195,12 @@ async function git(
   options: ResolvedGitOptions,
   args: readonly string[],
   cwd: string,
-  extra: { readonly signal?: AbortSignal; readonly maxBytes?: number } = {},
+  extra: {
+    readonly signal?: AbortSignal
+    readonly maxBytes?: number
+    /** Wait for the child process to exit after cancellation (mutating calls). */
+    readonly waitForExit?: boolean
+  } = {},
 ): Promise<GitResult> {
   const controller = new AbortController()
   const abort = (error: Error): void => {
@@ -225,6 +235,13 @@ async function git(
         : new GitTimeoutError(`git ${args[0] ?? 'command'} was cancelled`)
     }
     return result
+  } catch (error) {
+    // A mutating call must not return while its Git process is still exiting,
+    // or the next candidate could start a removal over the previous one.
+    // shortcut: a runner that ignores its abort signal makes this wait unbounded;
+    // upgrade if an injected runner becomes untrusted.
+    if (extra.waitForExit === true) await call.catch(() => undefined)
+    throw error
   } finally {
     if (timer !== undefined) clearTimeout(timer)
     extra.signal?.removeEventListener('abort', onOuterAbort)
@@ -288,8 +305,14 @@ export interface FlaggedFile {
 /** Everything one read learns about one linked checkout. */
 export interface WorktreeFacts {
   readonly checkout: CheckoutEntry
-  /** Directory birth time in epoch milliseconds; the creation time the panel shows. */
+  /**
+   * Creation time in epoch milliseconds: a linked checkout's Git registration
+   * time, else the checkout directory's birth time.
+   */
   readonly createdMs: number
+  /** The creation time was established; false leaves the age unproven. */
+  readonly createdComplete: boolean
+  readonly createdIssue?: string
   /** The newest of the branch's last commit and the changed paths' mtimes. */
   readonly lastActivityMs: number
   /** The branch's commit time was read; a failed read keeps the checkout. */
@@ -308,10 +331,13 @@ export interface WorktreeFacts {
   readonly submodulePopulated: boolean
   readonly submoduleIssue?: string
   /**
-   * Relative paths of Git checkouts nested below this one, ignored directories
-   * included. A nonempty list is a checkout that removal would erase.
+   * Relative paths of other repositories' checkouts nested below this one,
+   * ignored directories included. A nonempty list is a checkout removal would
+   * erase.
    */
   readonly nestedCheckouts: readonly string[]
+  /** Relative paths of populated submodule checkouts (tracked gitlinks). */
+  readonly submoduleCheckouts: readonly string[]
   /** The bounded nested-checkout scan finished; false leaves removal unproven. */
   readonly nestedComplete: boolean
   readonly nestedIssue?: string
@@ -596,6 +622,25 @@ async function refCommit(
   }
 }
 
+/** The repository's ancestry base by rule: `main`, else the primary checkout's branch. */
+async function selectBase(
+  options: ResolvedGitOptions,
+  primary: string,
+  branch: string | undefined,
+): Promise<{ base?: string; baseCommit?: string }> {
+  const mainCommit = await refCommit(options, primary, 'refs/heads/main')
+  if (mainCommit !== undefined) return { base: 'main', baseCommit: mainCommit }
+  if (branch === undefined) return {}
+  const branchCommit = await refCommit(options, primary, `refs/heads/${branch}`)
+  return branchCommit === undefined ? {} : { base: branch, baseCommit: branchCommit }
+}
+
+/** Remove only Git's terminating line break; path whitespace is significant. */
+function stripLineEnd(text: string): string {
+  if (text.endsWith('\r\n')) return text.slice(0, -2)
+  return text.endsWith('\n') ? text.slice(0, -1) : text
+}
+
 /** The repository identity for one workspace, without per-worktree reads. */
 export interface RepositoryIdentity {
   readonly primary: string
@@ -628,22 +673,15 @@ export async function resolveRepositoryIdentity(
   const primary = await canonical(first.path)
   // No `--path-format`: an older Git can echo the unknown option and still exit
   // zero, which would turn the echoed line into a bogus common directory.
-  const raw = (await gitText(resolved, ['rev-parse', '--git-common-dir'], cwd)).trim()
+  const raw = stripLineEnd(await gitText(resolved, ['rev-parse', '--git-common-dir'], cwd))
   const commonDir = await canonical(isAbsolute(raw) ? raw : resolve(cwd, raw))
-  let base: string | undefined
-  let baseCommit = await refCommit(resolved, primary, 'refs/heads/main')
-  if (baseCommit !== undefined) {
-    base = 'main'
-  } else if (first.branch !== undefined) {
-    baseCommit = await refCommit(resolved, primary, `refs/heads/${first.branch}`)
-    if (baseCommit !== undefined) base = first.branch
-  }
+  const selected = await selectBase(resolved, primary, first.branch)
   return {
     primary,
     commonDir,
     bare: first.bare === true,
-    ...(base === undefined ? {} : { base }),
-    ...(baseCommit === undefined ? {} : { baseCommit }),
+    ...(selected.base === undefined ? {} : { base: selected.base }),
+    ...(selected.baseCommit === undefined ? {} : { baseCommit: selected.baseCommit }),
   }
 }
 
@@ -845,21 +883,25 @@ async function readFlagged(
 async function readSubmodule(
   options: ResolvedGitOptions,
   cwd: string,
-): Promise<{ populated: boolean; issue?: string }> {
+): Promise<{ populated: boolean; issue?: string; gitlinks: readonly string[] }> {
   // The index lists every gitlink regardless of its `submodule status` marker,
   // its object-id length (sha1 or sha256), or parentheses in its path.
   let listing: GitResult
   try {
     listing = await git(options, ['ls-files', '-s', '-z'], cwd, { maxBytes: 4 * 1024 * 1024 })
   } catch (error) {
-    return { populated: true, issue: `the index listing could not be read: ${errorText(error)}` }
+    return {
+      populated: true,
+      issue: `the index listing could not be read: ${errorText(error)}`,
+      gitlinks: [],
+    }
   }
   if (listing.truncated) {
-    return { populated: true, issue: 'the index listing was truncated' }
+    return { populated: true, issue: 'the index listing was truncated', gitlinks: [] }
   }
   const text = decodeUtf8(listing.stdout)
   if (text === undefined) {
-    return { populated: true, issue: 'the index listing is not valid UTF-8' }
+    return { populated: true, issue: 'the index listing is not valid UTF-8', gitlinks: [] }
   }
   const indexGitlinks: string[] = []
   for (const entry of splitNul(text)) {
@@ -868,34 +910,44 @@ async function readSubmodule(
     if (entry.slice(0, tab).split(' ')[0] !== '160000') continue
     indexGitlinks.push(entry.slice(tab + 1))
   }
+  const gitlinks = new Set(indexGitlinks)
+  let populated = false
+  let issue: string | undefined
+  const markPopulated = (reason?: string): void => {
+    populated = true
+    if (issue === undefined && reason !== undefined) issue = reason
+  }
   for (const path of indexGitlinks) {
     const state = await gitlinkPathState(cwd, path)
-    if (state.state === 'content') return { populated: true }
-    if (state.state === 'unreadable') {
-      return { populated: true, ...(state.issue === undefined ? {} : { issue: state.issue }) }
-    }
-    if (state.state === 'file') return { populated: true, issue: `"${path}" is not a directory` }
+    if (state.state === 'content') markPopulated()
+    else if (state.state === 'unreadable') markPopulated(state.issue)
+    else if (state.state === 'file') markPopulated(`"${path}" is not a directory`)
   }
   // A gitlink that HEAD still tracks can be staged away (`git rm --cached`) while
   // its checkout stays on disk; the status then lists a deletion and the index
   // no longer proves the directory opaque.
+  const withGitlinks = (): { populated: boolean; issue?: string; gitlinks: readonly string[] } => ({
+    populated,
+    ...(issue === undefined ? {} : { issue }),
+    gitlinks: [...gitlinks],
+  })
   let headListing: GitResult
   try {
     headListing = await git(options, ['ls-tree', '-r', '-d', '-z', 'HEAD'], cwd, {
       maxBytes: 4 * 1024 * 1024,
     })
   } catch (error) {
-    return {
-      populated: true,
-      issue: `the HEAD tree listing could not be read: ${errorText(error)}`,
-    }
+    markPopulated(`the HEAD tree listing could not be read: ${errorText(error)}`)
+    return withGitlinks()
   }
   if (headListing.truncated) {
-    return { populated: true, issue: 'the HEAD tree listing was truncated' }
+    markPopulated('the HEAD tree listing was truncated')
+    return withGitlinks()
   }
   const headText = decodeUtf8(headListing.stdout)
   if (headText === undefined) {
-    return { populated: true, issue: 'the HEAD tree listing is not valid UTF-8' }
+    markPopulated('the HEAD tree listing is not valid UTF-8')
+    return withGitlinks()
   }
   const indexed = new Set(indexGitlinks)
   for (const entry of splitNul(headText)) {
@@ -903,20 +955,24 @@ async function readSubmodule(
     if (tab === -1) continue
     if (entry.slice(0, tab).split(' ')[0] !== '160000') continue
     const path = entry.slice(tab + 1)
+    gitlinks.add(path)
     if (indexed.has(path)) continue
     const state = await gitlinkPathState(cwd, path)
     // Only a directory that still holds files can hide an unreviewed checkout;
     // an absent, empty, or ordinary-file path has nothing left to erase.
-    if (state.state === 'content') return { populated: true }
-    if (state.state === 'unreadable') {
-      return { populated: true, ...(state.issue === undefined ? {} : { issue: state.issue }) }
-    }
+    if (state.state === 'content') markPopulated()
+    else if (state.state === 'unreadable') markPopulated(state.issue)
   }
-  return { populated: false }
+  return withGitlinks()
 }
 
 const DEFAULT_MAX_NESTED_DIRECTORIES = 2_000
 const DEFAULT_MAX_NESTED_DEPTH = 32
+
+/** Git's admin-marker name, compared with the host filesystem's case rules. */
+function isGitMarker(name: string): boolean {
+  return process.platform === 'win32' ? name.toLowerCase() === '.git' : name === '.git'
+}
 
 /**
  * Find Git checkouts nested below one working tree, ignored directories
@@ -929,42 +985,46 @@ async function readNestedCheckouts(
   const pending: { absolute: string; relative: string; depth: number }[] = [
     { absolute: root, relative: '', depth: 0 },
   ]
-  let inspected = 0
+  const checkouts: string[] = []
+  let discovered = 1
   for (let index = 0; index < pending.length; index += 1) {
     const current = pending[index] as { absolute: string; relative: string; depth: number }
-    if (inspected >= DEFAULT_MAX_NESTED_DIRECTORIES) {
-      return {
-        checkouts: [],
-        complete: false,
-        issue: `more than ${String(DEFAULT_MAX_NESTED_DIRECTORIES)} directories; the nested-checkout scan is incomplete`,
-      }
-    }
-    inspected += 1
     let entries: Dirent[]
     try {
       entries = await readdir(current.absolute, { withFileTypes: true })
     } catch (error) {
       return {
-        checkouts: [],
+        checkouts,
         complete: false,
         issue: `the nested-checkout scan could not read "${current.relative === '' ? '.' : current.relative}": ${errorText(error)}`,
       }
     }
-    // The checkout's own root marker is not a nested checkout; its children
-    // are not scanned either (the walk skips `.git` below).
-    if (current.relative !== '' && entries.some((entry) => entry.name === '.git')) {
-      return { checkouts: [current.relative], complete: true }
+    // The checkout's own root marker is not a nested checkout; a nested one is
+    // reported and not descended into, since the whole tree is already unsafe.
+    if (current.relative !== '' && entries.some((entry) => isGitMarker(entry.name))) {
+      checkouts.push(current.relative)
+      continue
     }
     for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name === '.git') continue
+      if (!entry.isDirectory() || isGitMarker(entry.name)) continue
       const depth = current.depth + 1
       if (depth > DEFAULT_MAX_NESTED_DEPTH) {
         return {
-          checkouts: [],
+          checkouts,
           complete: false,
           issue: `the nested-checkout scan is deeper than ${String(DEFAULT_MAX_NESTED_DEPTH)} directories`,
         }
       }
+      // Enforce the budget while children are discovered: a wide directory must
+      // not be queued in full before the scan gives up.
+      if (discovered >= DEFAULT_MAX_NESTED_DIRECTORIES) {
+        return {
+          checkouts,
+          complete: false,
+          issue: `more than ${String(DEFAULT_MAX_NESTED_DIRECTORIES)} directories; the nested-checkout scan is incomplete`,
+        }
+      }
+      discovered += 1
       pending.push({
         absolute: join(current.absolute, entry.name),
         relative: current.relative === '' ? entry.name : `${current.relative}/${entry.name}`,
@@ -972,7 +1032,7 @@ async function readNestedCheckouts(
       })
     }
   }
-  return { checkouts: [], complete: true }
+  return { checkouts, complete: true }
 }
 
 /** One bounded, failure-safe read of one linked checkout. */
@@ -984,8 +1044,8 @@ export async function readWorktree(
 ): Promise<WorktreeFacts> {
   const resolved = optionsWithDefaults(options)
   const cwd = checkout.path
-  const [createdMs, status, commit] = await Promise.all([
-    creationMs(cwd),
+  const [created, status, commit] = await Promise.all([
+    creationMs(checkout, identity),
     readStatus(resolved, cwd, signal),
     readCommitTime(resolved, cwd, checkout.head),
   ])
@@ -1060,10 +1120,17 @@ export async function readWorktree(
     ]),
     readNestedCheckouts(cwd),
   ])
+  // A tracked gitlink's checkout is a submodule, not another repository's
+  // checkout; the policy keeps the two reasons apart.
+  const gitlinks = new Set(submodule.gitlinks)
+  const nestedCheckouts = nested.checkouts.filter((path) => !gitlinks.has(path))
+  const submoduleCheckouts = nested.checkouts.filter((path) => gitlinks.has(path))
 
   return {
     checkout,
-    createdMs,
+    createdMs: created.ms,
+    createdComplete: created.complete,
+    ...(created.issue === undefined ? {} : { createdIssue: created.issue }),
     lastActivityMs: Math.max(commitMs, activityMs),
     activityComplete: commit.complete,
     ...(commit.issue === undefined ? {} : { activityIssue: commit.issue }),
@@ -1078,7 +1145,8 @@ export async function readWorktree(
     ...(flaggedIssue === undefined ? {} : { flaggedIssue }),
     submodulePopulated: submodule.populated,
     ...(submodule.issue === undefined ? {} : { submoduleIssue: submodule.issue }),
-    nestedCheckouts: nested.checkouts,
+    nestedCheckouts,
+    submoduleCheckouts,
     nestedComplete: nested.complete,
     ...(nested.issue === undefined ? {} : { nestedIssue: nested.issue }),
     contains: [],
@@ -1147,13 +1215,87 @@ async function readStatus(
   }
 }
 
-async function creationMs(path: string): Promise<number> {
+/** A directory's own birth time, or undefined when the filesystem records none. */
+async function directoryBirthMs(path: string): Promise<number | undefined> {
   try {
     const stats = await stat(path)
-    return stats.birthtimeMs > 0 ? stats.birthtimeMs : stats.ctimeMs
+    return stats.birthtimeMs > 0 ? stats.birthtimeMs : undefined
   } catch {
-    return 0
+    return undefined
   }
+}
+
+const GITDIR_PREFIX = 'gitdir: '
+
+/**
+ * The time Git registered one linked checkout, read from the admin entry its
+ * `.git` file names. A checkout can be added into a pre-existing directory, so
+ * the destination directory's birth time cannot establish the checkout's age.
+ */
+async function registrationMs(
+  checkoutPath: string,
+  commonDir: string,
+): Promise<{ ms?: number; issue?: string }> {
+  const marker = join(checkoutPath, '.git')
+  let markerStats: Awaited<ReturnType<typeof lstat>>
+  try {
+    markerStats = await lstat(marker)
+  } catch (error) {
+    return { issue: `the checkout's .git marker could not be read: ${errorText(error)}` }
+  }
+  // A directory marker means a primary checkout, which has no registration.
+  if (markerStats.isDirectory()) return {}
+  if (!markerStats.isFile()) return { issue: "the checkout's .git marker is not a file" }
+  let content: string
+  try {
+    content = await readFile(marker, 'utf8')
+  } catch (error) {
+    return { issue: `the checkout's .git marker could not be read: ${errorText(error)}` }
+  }
+  const line = (content.split('\n')[0] ?? '').trimEnd()
+  if (!line.startsWith(GITDIR_PREFIX)) {
+    return { issue: "the checkout's .git marker does not name a Git directory" }
+  }
+  const named = line.slice(GITDIR_PREFIX.length).trim()
+  if (named === '') return { issue: "the checkout's .git marker names no Git directory" }
+  const adminDir = await canonical(isAbsolute(named) ? named : resolve(checkoutPath, named))
+  if (!isInside(join(commonDir, 'worktrees'), adminDir)) {
+    return {
+      issue: `the worktree registration "${adminDir}" is outside the repository's worktrees directory`,
+    }
+  }
+  const adminBirth = await directoryBirthMs(adminDir)
+  if (adminBirth !== undefined) return { ms: adminBirth }
+  const markerBirth = await directoryBirthMs(join(adminDir, 'gitdir'))
+  if (markerBirth !== undefined) return { ms: markerBirth }
+  return { issue: 'the worktree registration time is not available' }
+}
+
+/** The checkout's creation time: its Git registration when one exists. */
+async function creationMs(
+  checkout: CheckoutEntry,
+  identity: RepositoryIdentity,
+): Promise<{ ms: number; complete: boolean; issue?: string }> {
+  const directoryMs = await directoryBirthMs(checkout.path)
+  if (checkout.bare) {
+    return directoryMs === undefined
+      ? {
+          ms: 0,
+          complete: false,
+          issue: 'the bare repository directory birth time is not available',
+        }
+      : { ms: directoryMs, complete: true }
+  }
+  const registration = await registrationMs(checkout.path, identity.commonDir)
+  if (registration.ms !== undefined) return { ms: registration.ms, complete: true }
+  if (registration.issue === undefined) {
+    // A primary checkout has no registration entry; its directory is the age.
+    return directoryMs === undefined
+      ? { ms: 0, complete: false, issue: 'the checkout directory birth time is not available' }
+      : { ms: directoryMs, complete: true }
+  }
+  // The registration time is the real age; the directory is only a fallback.
+  return { ms: directoryMs ?? 0, complete: false, issue: registration.issue }
 }
 
 async function readCommitTime(
@@ -1269,6 +1411,9 @@ export async function contentDigest(path: string): Promise<string> {
     .digest('hex')
 }
 
+/** Pathspec characters one index read may carry; Windows limits the command line. */
+const MAX_INDEX_PATHSPEC_CHARS = 12_000
+
 /**
  * The index entries for the given paths, one `mode sha stage\tpath` line per
  * stage, sorted. A partially staged file keeps the same worktree bytes while
@@ -1281,16 +1426,29 @@ export async function readIndexLines(
 ): Promise<string[]> {
   if (paths.length === 0) return []
   const resolved = optionsWithDefaults(options)
-  // Literal pathspecs: a status filename such as `:README.md` is a name, not
-  // pathspec magic that would select a different file.
-  const text = await gitText(
-    resolved,
-    ['--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...paths],
-    cwd,
-  )
-  return splitNul(text)
-    .filter((entry) => entry !== '')
-    .sort()
+  const lines: string[] = []
+  let batch: string[] = []
+  let chars = 0
+  const flush = async (): Promise<void> => {
+    if (batch.length === 0) return
+    // Literal pathspecs: a status filename such as `:README.md` is a name, not
+    // pathspec magic that would select a different file.
+    const text = await gitText(
+      resolved,
+      ['--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...batch],
+      cwd,
+    )
+    lines.push(...splitNul(text).filter((entry) => entry !== ''))
+    batch = []
+    chars = 0
+  }
+  for (const path of paths) {
+    if (batch.length > 0 && chars + path.length + 1 > MAX_INDEX_PATHSPEC_CHARS) await flush()
+    batch.push(path)
+    chars += path.length + 1
+  }
+  await flush()
+  return lines.sort()
 }
 
 /** The full list of commits reachable from `head` but not from `base`. */
@@ -1325,20 +1483,46 @@ export async function removeCheckout(
 ): Promise<void> {
   const resolved = optionsWithDefaults(options)
   const args = force ? ['worktree', 'remove', '--force', path] : ['worktree', 'remove', path]
-  await git(resolved, args, primary, signal === undefined ? {} : { signal })
+  await git(resolved, args, primary, {
+    waitForExit: true,
+    ...(signal === undefined ? {} : { signal }),
+  })
 }
 
 /** One candidate's focused re-read, used immediately before removal. */
 export interface CandidateRead {
   readonly identity: RepositoryIdentity
   readonly facts: WorktreeFacts
+  /** The final registration no longer matches the facts; the candidate is kept. */
+  readonly changedReason?: string
+}
+
+/** The same facts with ancestry explicitly unknown, for a stale or unverifiable base. */
+function withoutAncestry(facts: WorktreeFacts): WorktreeFacts {
+  return { ...facts, merged: undefined, unmerged: [], unmergedComplete: false }
+}
+
+/** Why the final registration no longer matches the facts, or undefined when it does. */
+function registrationChange(before: CheckoutEntry, after: CheckoutEntry): string | undefined {
+  const changes: string[] = []
+  if (before.head !== after.head) {
+    changes.push(`HEAD changed from ${before.head} to ${after.head}`)
+  }
+  if ((before.branch ?? '') !== (after.branch ?? '')) {
+    changes.push(
+      `branch changed from ${before.branch ?? '(detached)'} to ${after.branch ?? '(detached)'}`,
+    )
+  }
+  if (changes.length === 0) return undefined
+  return `the worktree registration changed while it was read: ${changes.join('; ')}`
 }
 
 /**
  * Re-read one worktree only, without waiting for unrelated checkouts: Git
  * registration, the candidate's own safety facts, and containment of every
- * other registered checkout. Returns undefined when the path is no longer a
- * registered worktree.
+ * other registered checkout. Returns undefined only when the path is no longer
+ * a registered worktree; a registration that changed during the read is
+ * returned with `changedReason` and unproven ancestry.
  */
 export async function readCandidateWorktree(
   workspace: string,
@@ -1363,12 +1547,6 @@ export async function readCandidateWorktree(
   const current = afterPaths.findIndex((path) => path !== undefined && samePath(path, wantedPath))
   if (current === -1) return undefined
   const afterEntry = after[current] as CheckoutEntry
-  if (
-    afterEntry.head !== facts.checkout.head ||
-    (afterEntry.branch ?? '') !== (facts.checkout.branch ?? '')
-  ) {
-    return undefined
-  }
   const own = afterPaths[current] as string
   const contains = afterPaths.filter(
     (other, otherIndex) => otherIndex !== current && other !== undefined && isInside(own, other),
@@ -1376,13 +1554,25 @@ export async function readCandidateWorktree(
   // The final registration owns the lock state: a lock that appeared during
   // the facts read must still protect the checkout.
   let freshFacts: WorktreeFacts = { ...facts, checkout: afterEntry, contains }
-  if (identity.base !== undefined) {
-    const currentBase = await refCommit(resolved, identity.primary, `refs/heads/${identity.base}`)
-    if (currentBase !== identity.baseCommit) {
-      // The ancestry was measured against a base that has since moved, so it
-      // cannot prove the candidate merged; drop it to unknown.
-      freshFacts = { ...freshFacts, merged: undefined, unmerged: [], unmergedComplete: false }
-    }
+  const changedReason = registrationChange(facts.checkout, afterEntry)
+  if (changedReason !== undefined) {
+    // The facts describe another head; the caller keeps the row and names why.
+    return { identity, facts: withoutAncestry(freshFacts), changedReason }
+  }
+  // Reapply the base rule against the final primary registration: a primary
+  // that detached during the read no longer selects the same base.
+  const primaryIndex = afterPaths.findIndex(
+    (path) => path !== undefined && samePath(path, identity.primary),
+  )
+  const primaryEntry = primaryIndex === -1 ? undefined : (after[primaryIndex] as CheckoutEntry)
+  const finalBase =
+    primaryEntry === undefined
+      ? {}
+      : await selectBase(resolved, identity.primary, primaryEntry.branch)
+  if (finalBase.base !== identity.base || finalBase.baseCommit !== identity.baseCommit) {
+    // The ancestry was measured against a base that has since changed, so it
+    // cannot prove the candidate merged; drop it to unknown.
+    freshFacts = withoutAncestry(freshFacts)
   }
   return { identity, facts: freshFacts }
 }

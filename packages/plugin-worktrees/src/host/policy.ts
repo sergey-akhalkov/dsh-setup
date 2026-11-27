@@ -217,7 +217,7 @@ export function planWorktree(
       status: 'in use',
       reason: `contains the registered worktree ${first}${more}`,
     }
-  } else if (!facts.submodulePopulated && facts.nestedCheckouts.length > 0) {
+  } else if (facts.nestedCheckouts.length > 0) {
     const first = facts.nestedCheckouts[0] ?? ''
     const more =
       facts.nestedCheckouts.length > 1
@@ -228,6 +228,8 @@ export function planWorktree(
       reason: `contains the nested Git checkout ${first}${more}`,
     }
   } else if (!facts.submodulePopulated && !facts.nestedComplete) {
+    // A populated submodule already refuses removal with its own reason; the
+    // independent-nested protection above does not depend on it.
     permanent = {
       status: 'in use',
       reason: facts.nestedIssue ?? 'the nested-checkout scan is incomplete',
@@ -289,6 +291,14 @@ export function planWorktree(
   if (liveAgents > 0) {
     const agents = liveAgents === 1 ? 'an agent is' : `${String(liveAgents)} agents are`
     return row('in use', `${agents} running a turn in this workspace`)
+  }
+  if (!facts.createdComplete) {
+    // The checkout's age is unproven (a pre-existing directory is not its
+    // creation time), so the idle window cannot protect it: keep the row.
+    return row(
+      'in use',
+      facts.createdIssue ?? 'the linked-checkout creation time could not be established',
+    )
   }
   if (idleWindowOpen(facts, now, config.minIdleMinutes)) {
     return row('in use', `activity within the last ${String(config.minIdleMinutes)} minutes`)

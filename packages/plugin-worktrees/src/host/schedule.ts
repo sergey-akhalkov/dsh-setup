@@ -63,6 +63,15 @@ function sameFields(left: LocalFields, right: LocalFields): boolean {
   return sameDay(left, right) && left.hours === right.hours && left.minutes === right.minutes
 }
 
+/** Whether the runner refused because another sweep already owns the workspace. */
+function refused(outcome: unknown): boolean {
+  return (
+    typeof outcome === 'object' &&
+    outcome !== null &&
+    (outcome as { readonly status?: unknown }).status === 'already-running'
+  )
+}
+
 /** The bounded backward scan for the first side of a repeated local time. */
 const REPEAT_SCAN_MINUTES = 12 * 60
 
@@ -234,14 +243,21 @@ export class SweepSchedule {
     this.armed = undefined
     if (this.disposed || this.paused) return
     this.firing = true
+    let outcome: unknown
     try {
-      await this.options.run(trigger)
+      outcome = await this.options.run(trigger)
     } catch (error) {
       this.options.onError?.(error)
     } finally {
       this.firing = false
     }
     if (this.disposed) return
+    if (trigger === 'startup' && refused(outcome)) {
+      // A manual sweep owned the repository. Keep the catch-up pending and let
+      // the next attempt run it once the in-flight guard releases.
+      this.armCatchUp()
+      return
+    }
     this.caughtUp = true
     this.armNext()
   }

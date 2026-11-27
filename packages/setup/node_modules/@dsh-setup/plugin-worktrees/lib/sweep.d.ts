@@ -16,6 +16,8 @@ export interface CandidateRefresh {
     readonly primary: string;
     readonly base?: string;
     readonly facts: WorktreeFacts;
+    /** The final registration changed; the candidate is kept with this reason. */
+    readonly changedReason?: string;
 }
 /** Everything the executor reads and does, injected so tests can fail any step. */
 export interface SweepDependencies {
@@ -25,6 +27,12 @@ export interface SweepDependencies {
     readonly readRepository: () => Promise<RepositoryFacts>;
     /** The number of agents executing a turn in the workspace right now. */
     readonly liveAgentCount: () => number | Promise<number>;
+    /**
+     * The synchronous live-agent count for the same workspace, using the
+     * membership resolved by the last {@link liveAgentCount}. Unknown sessions
+     * count as present, so it can run immediately before a removal.
+     */
+    readonly liveAgentCountNow?: () => number;
     /**
      * Re-read one candidate only, without waiting for unrelated checkouts.
      * Returns undefined when it is no longer registered.

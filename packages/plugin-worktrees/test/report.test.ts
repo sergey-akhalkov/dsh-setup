@@ -164,6 +164,10 @@ describe('report store', () => {
     const primary = await newDirectory()
     const outside = await newDirectory()
     await writeFile(join(outside, 'keep.txt'), 'keep\n', 'utf8')
+    // A file with the temporary name at the replacement must survive: the store
+    // may not unlink through a directory whose identity was lost.
+    const temporaryName = `.${reportName(new Date(AT))}.tmp`
+    await writeFile(join(outside, temporaryName), 'outside\n', 'utf8')
     const directory = reportsDirectory(primary)
     const moved = `${directory}.moved`
     const store = new ReportStore(primary, {
@@ -175,7 +179,8 @@ describe('report store', () => {
     })
     expect(await store.write(report(AT))).toBe(false)
     expect(store.failure?.message).toContain('changed')
-    expect((await readdir(outside)).sort()).toEqual(['keep.txt'])
+    expect((await readdir(outside)).sort()).toEqual([temporaryName, 'keep.txt'])
+    expect(await readFile(join(outside, temporaryName), 'utf8')).toBe('outside\n')
   })
 
   it('refuses to prune after the reports directory is replaced', async () => {
@@ -215,6 +220,34 @@ describe('report store', () => {
     expect(await store.write(report(AT + 1))).toBe(false)
     expect(store.failure?.message).toContain('outside the primary checkout')
     expect((await readdir(outside)).sort()).toEqual(['keep.txt'])
+  })
+
+  it('refuses writes and prunes when the enrolled repository identity changes', async () => {
+    const primary = await newDirectory()
+    let sameRepository = true
+    const store = new ReportStore(primary, { verify: async () => sameRepository })
+    expect(await store.write(report(AT))).toBe(true)
+    sameRepository = false
+    expect(await store.write(report(AT + 1))).toBe(false)
+    expect(store.failure?.message).toContain('identity changed')
+    expect(await new ReportStore(primary).list()).toHaveLength(1)
+
+    // The per-unlink check refuses pruning as well.
+    sameRepository = true
+    const pruneStore = new ReportStore(primary, { verify: async () => sameRepository })
+    for (let index = 0; index < REPORT_RETENTION; index += 1) {
+      expect(await pruneStore.write(report(AT + 10 + index))).toBe(true)
+    }
+    const before = (await readdir(reportsDirectory(primary))).length
+    const flipping = new ReportStore(primary, {
+      verify: async () => sameRepository,
+      beforeStep: async (step) => {
+        if (step === 'prune') sameRepository = false
+      },
+    })
+    expect(await flipping.write(report(AT + 100))).toBe(false)
+    expect(flipping.failure?.message).toContain('could not be pruned')
+    expect((await readdir(reportsDirectory(primary))).length).toBe(before + 1)
   })
 
   it('still reads an older report without a base field', async () => {

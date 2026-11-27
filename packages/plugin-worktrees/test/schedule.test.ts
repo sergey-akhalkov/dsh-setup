@@ -286,6 +286,26 @@ describe('sweep schedule', () => {
     schedule.dispose()
   })
 
+  it('keeps the startup catch-up pending while a manual sweep owns the repository', async () => {
+    const clock = new FakeClock(Date.UTC(2026, 10, 26, 0, 0), utcLocal())
+    let busy = true
+    const run = vi.fn(async (_trigger: SweepTrigger) =>
+      busy ? { status: 'already-running' } : { status: 'ran' },
+    )
+    const schedule = new SweepSchedule({ sweepAt: '04:00', clock, run, catchUpDelayMs: 1_000 })
+    schedule.start()
+    await advance(clock, 1_000)
+    // The guard refused the startup: no daily timer and the catch-up stays armed.
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(schedule.next).toBeUndefined()
+    expect(clock.timers).toHaveLength(1)
+    busy = false
+    await advance(clock, 1_000)
+    expect(run.mock.calls.map((call) => call[0])).toEqual(['startup', 'startup'])
+    expect(schedule.next).toBe(Date.UTC(2026, 10, 26, 4, 0))
+    schedule.dispose()
+  })
+
   it('re-arms the catch-up if paused before it ran', async () => {
     const clock = new FakeClock(Date.UTC(2026, 10, 26, 0, 0), utcLocal())
     const run = vi.fn(async (_trigger: SweepTrigger) => 'ran')

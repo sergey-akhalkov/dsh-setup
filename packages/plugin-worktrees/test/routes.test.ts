@@ -161,6 +161,7 @@ const CONFIG: WorktreesConfig = {
 interface HostForOptions {
   readonly runGit?: GitRunner
   readonly liveAgentCount?: () => Promise<number>
+  readonly liveAgentCountNow?: () => number
   readonly startSchedules?: boolean
   readonly catchUpDelayMs?: number
   readonly clock?: ScheduleClock
@@ -182,6 +183,9 @@ function hostFor(
     readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
     readRepository: (workspace) => readRepository(workspace),
     liveAgentCount: options.liveAgentCount ?? (async () => 0),
+    ...(options.liveAgentCountNow === undefined
+      ? {}
+      : { liveAgentCountNow: options.liveAgentCountNow }),
     remove: (primary, path, force, signal) =>
       removeCheckout(
         primary,
@@ -422,7 +426,7 @@ describe('worktree routes', { retry: 0 }, () => {
   })
 
   it('refuses an unknown path and every permanent protection with its reason', {
-    timeout: 120_000,
+    timeout: 240_000,
   }, async () => {
     expect(
       (await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: join(paths.root, 'nope') }))
@@ -456,7 +460,7 @@ describe('worktree routes', { retry: 0 }, () => {
   })
 
   it('requires a confirmation for an unsafe delete and binds it to the fingerprint', {
-    timeout: 120_000,
+    timeout: 240_000,
   }, async () => {
     const detail = await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: paths.modified })
     expect(detail.status).toBe(200)
@@ -524,7 +528,143 @@ describe('worktree routes', { retry: 0 }, () => {
     }
   })
 
-  it('refuses a confirmation after an index-only staged change', { timeout: 120_000 }, async () => {
+  it('refuses a one-click delete when an agent starts during the focused read', {
+    timeout: 240_000,
+  }, async () => {
+    const container = await mkdtemp(join(tmpdir(), 'worktrees-agent-race-'))
+    temporary.push(container)
+    const root = join(container, 'repo')
+    await initRepo(root)
+    const lane = join(container, 'lane-agent-race')
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-agent-race', lane])
+    const calls: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') calls.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const raceHost = hostFor({ root }, CONFIG, {
+      runGit: recording,
+      // The reads before the focused scan see no agent; the synchronous final
+      // check sees the turn that has started since.
+      liveAgentCount: async () => 0,
+      liveAgentCountNow: () => 1,
+    })
+    try {
+      const raceRoutes = createWorktreeRoutes(raceHost.routes)
+      const response = await post(raceRoutes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+      })
+      expect(response.status).toBe(409)
+      const body = (await response.json()) as {
+        readonly error?: string
+        readonly confirmation?: { readonly reason: string; readonly fingerprint: string }
+      }
+      expect(body.error).toContain('confirmation is required')
+      expect(body.confirmation?.reason).toContain('running a turn')
+      expect(body.confirmation?.fingerprint).toBeDefined()
+      expect(calls).toHaveLength(0)
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      raceHost.dispose()
+    }
+  })
+
+  it('refuses with the reader reason when a registration changed during its read', {
+    timeout: 240_000,
+  }, async () => {
+    const { root, lane } = await confirmableLane('worktrees-changed-registration-')
+    const calls: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') calls.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const baseHost = hostFor({ root }, CONFIG, { runGit: recording })
+    const reason = 'the worktree registration changed while it was read: HEAD changed'
+    let reads = 0
+    let changeOn = 1
+    const wrappedRoutes = createWorktreeRoutes({
+      ...baseHost.routes,
+      readCandidate: async (workspace: string, path: string) => {
+        const read = await baseHost.routes.readCandidate(workspace, path)
+        reads += 1
+        return reads === changeOn && read !== undefined ? { ...read, changedReason: reason } : read
+      },
+    })
+    try {
+      const detail = await get(wrappedRoutes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const payload = (await detail.json()) as DetailPayload
+      expect(payload.confirmation?.fingerprint).toBeDefined()
+      const first = await post(wrappedRoutes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: payload.confirmation?.fingerprint,
+      })
+      expect(first.status).toBe(409)
+      expect(((await first.json()) as { error?: string }).error).toBe(reason)
+      // The third read is the pre-removal recheck: a registration change there
+      // must be refused with the reader's reason too, not removed.
+      reads = 0
+      changeOn = 3
+      const last = await post(wrappedRoutes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: payload.confirmation?.fingerprint,
+      })
+      expect(last.status).toBe(409)
+      expect(((await last.json()) as { error?: string }).error).toBe(reason)
+      expect(calls).toHaveLength(0)
+      expect(await readFile(join(lane, 'README.md'), 'utf8')).toBe('edited\n')
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      baseHost.dispose()
+    }
+  })
+
+  it.skipIf(process.platform !== 'win32')(
+    'refuses a confirmed delete of a parent holding a case-variant nested checkout',
+    { timeout: 240_000 },
+    async () => {
+      const container = await mkdtemp(join(tmpdir(), 'worktrees-nested-case-'))
+      temporary.push(container)
+      const root = join(container, 'repo')
+      await initRepo(root)
+      await writeFile(join(root, '.gitignore'), '.dsh/\nignored/\n', 'utf8')
+      git(root, ['add', '.gitignore'])
+      git(root, ['commit', '-qm', 'ignore nested checkouts'])
+      const lane = join(container, 'lane-nested-case')
+      git(root, ['worktree', 'add', '-q', '-b', 'lane-nested-case', lane])
+      // A Windows volume resolves `.GIT` to `.git`, so this hidden nested
+      // checkout must still make the parent permanently protected.
+      const marker = join(lane, 'ignored', 'nested', '.GIT')
+      await mkdir(marker, { recursive: true })
+      await writeFile(join(marker, 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+      await writeFile(join(lane, 'ignored', 'nested', 'dirty.txt'), 'keep me\n', 'utf8')
+      const nestedHost = hostFor({ root })
+      try {
+        const nestedRoutes = createWorktreeRoutes(nestedHost.routes)
+        const response = await post(nestedRoutes, WORKTREE_REMOVE_ROUTE, {
+          session: 's1',
+          path: lane,
+          confirm: true,
+          fingerprint: 'd'.repeat(64),
+        })
+        expect(response.status).toBe(409)
+        const body = (await response.json()) as { error?: string }
+        expect(body.error).toContain('nested Git checkout')
+        expect(await readFile(join(lane, 'ignored', 'nested', 'dirty.txt'), 'utf8')).toBe(
+          'keep me\n',
+        )
+        expectPaths(worktreePaths(root), lane)
+      } finally {
+        nestedHost.dispose()
+      }
+    },
+  )
+
+  it('refuses a confirmation after an index-only staged change', { timeout: 240_000 }, async () => {
     const detail = await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: paths.staged })
     const payload = (await detail.json()) as DetailPayload
     expect(payload.confirmation).toBeDefined()
@@ -560,7 +700,7 @@ describe('worktree routes', { retry: 0 }, () => {
   })
 
   it('refuses a confirmation when a file appears during the agent lookup', {
-    timeout: 120_000,
+    timeout: 240_000,
   }, async () => {
     const { root, lane } = await confirmableLane('worktrees-late-lookup-')
     const calls: Array<readonly string[]> = []
@@ -606,7 +746,7 @@ describe('worktree routes', { retry: 0 }, () => {
   })
 
   it('refuses a confirmation when a file appears after the candidate was read', {
-    timeout: 120_000,
+    timeout: 240_000,
   }, async () => {
     const { root, lane } = await confirmableLane('worktrees-late-reread-')
     const calls: Array<readonly string[]> = []
@@ -641,9 +781,13 @@ describe('worktree routes', { retry: 0 }, () => {
       const refreshed = (await stale.json()) as {
         readonly error?: string
         readonly confirmation?: { readonly fingerprint: string }
+        readonly detail?: { readonly confirmation?: { readonly fingerprint: string } }
       }
       expect(refreshed.error).toContain('changed after the confirmation')
+      expect(refreshed.confirmation?.fingerprint).toBeDefined()
       expect(refreshed.confirmation?.fingerprint).not.toBe(payload.confirmation?.fingerprint)
+      // The client replaces its dialog only from the top-level field.
+      expect(refreshed.detail?.confirmation?.fingerprint).toBe(refreshed.confirmation?.fingerprint)
       expect(calls).toHaveLength(0)
       expect(await readFile(join(lane, 'late.txt'), 'utf8')).toBe('late\n')
       expectPaths(worktreePaths(root), lane)
@@ -652,8 +796,115 @@ describe('worktree routes', { retry: 0 }, () => {
     }
   })
 
+  it('refuses a confirmation when a file appears during the final fingerprint', {
+    timeout: 240_000,
+  }, async () => {
+    const { root, lane } = await confirmableLane('worktrees-late-final-')
+    const calls: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') calls.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const baseHost = hostFor({ root }, CONFIG, { runGit: recording })
+    let reads = 0
+    const lateRoutes = createWorktreeRoutes({
+      ...baseHost.routes,
+      readCandidate: async (workspace: string, path: string) => {
+        const read = await baseHost.routes.readCandidate(workspace, path)
+        reads += 1
+        // The file appears after the final-verification read, while the
+        // fingerprint taken from that read is being hashed.
+        if (reads === 2) await writeFile(join(lane, 'late-final.txt'), 'late\n', 'utf8')
+        return read
+      },
+    })
+    try {
+      const detail = await get(lateRoutes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const payload = (await detail.json()) as DetailPayload
+      expect(payload.confirmation?.fingerprint).toBeDefined()
+      const stale = await post(lateRoutes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: payload.confirmation?.fingerprint,
+      })
+      expect(stale.status).toBe(409)
+      const refreshed = (await stale.json()) as {
+        readonly error?: string
+        readonly confirmation?: { readonly fingerprint: string }
+        readonly detail?: { readonly confirmation?: { readonly fingerprint: string } }
+      }
+      expect(refreshed.error).toContain('changed after the confirmation')
+      expect(refreshed.confirmation?.fingerprint).toBeDefined()
+      expect(refreshed.confirmation?.fingerprint).not.toBe(payload.confirmation?.fingerprint)
+      expect(refreshed.detail?.confirmation?.fingerprint).toBe(refreshed.confirmation?.fingerprint)
+      expect(calls).toHaveLength(0)
+      expect(await readFile(join(lane, 'late-final.txt'), 'utf8')).toBe('late\n')
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      baseHost.dispose()
+    }
+  })
+
+  it('refuses a confirmation when a flagged file changes after the candidate was read', {
+    timeout: 240_000,
+  }, async () => {
+    const container = await mkdtemp(join(tmpdir(), 'worktrees-late-flagged-'))
+    temporary.push(container)
+    const root = join(container, 'repo')
+    await initRepo(root)
+    const lane = join(container, 'lane')
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-late-flagged', lane])
+    await writeFile(join(lane, 'flagged.txt'), 'original\n', 'utf8')
+    git(lane, ['add', 'flagged.txt'])
+    git(lane, ['commit', '-qm', 'flagged file'])
+    git(lane, ['update-index', '--assume-unchanged', 'flagged.txt'])
+    // The ordinary change earns the confirmation; the flagged edit stays hidden.
+    await writeFile(join(lane, 'README.md'), 'edited\n', 'utf8')
+    const calls: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') calls.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const baseHost = hostFor({ root }, CONFIG, { runGit: recording })
+    let reads = 0
+    const lateRoutes = createWorktreeRoutes({
+      ...baseHost.routes,
+      readCandidate: async (workspace: string, path: string) => {
+        const read = await baseHost.routes.readCandidate(workspace, path)
+        reads += 1
+        // The flagged edit appears after the first focused read, so only the
+        // final re-read can see it.
+        if (reads === 1) {
+          await writeFile(join(lane, 'flagged.txt'), 'edited between reads\n', 'utf8')
+        }
+        return read
+      },
+    })
+    try {
+      const detail = await get(lateRoutes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const payload = (await detail.json()) as DetailPayload
+      expect(payload.confirmation?.fingerprint).toBeDefined()
+      const stale = await post(lateRoutes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: payload.confirmation?.fingerprint,
+      })
+      expect(stale.status).toBe(409)
+      const body = (await stale.json()) as { readonly error?: string }
+      expect(body.error).toContain('flagged file')
+      expect(calls).toHaveLength(0)
+      expect(await readFile(join(lane, 'flagged.txt'), 'utf8')).toBe('edited between reads\n')
+      expect(await readFile(join(lane, 'README.md'), 'utf8')).toBe('edited\n')
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      baseHost.dispose()
+    }
+  })
+
   it('refuses a confirmation after the checkout is detached from its branch', {
-    timeout: 120_000,
+    timeout: 240_000,
   }, async () => {
     const { root, lane } = await confirmableLane('worktrees-detached-confirm-')
     const calls: Array<readonly string[]> = []
@@ -692,7 +943,7 @@ describe('worktree routes', { retry: 0 }, () => {
   })
 
   it('makes a fingerprint unusable when the flagged file is no longer verifiable', {
-    timeout: 120_000,
+    timeout: 240_000,
   }, async () => {
     const detail = await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: paths.flagged })
     const payload = (await detail.json()) as DetailPayload
@@ -725,7 +976,7 @@ describe('worktree routes', { retry: 0 }, () => {
   })
 
   it('lists a verified differing flagged file in the detail', {
-    timeout: 120_000,
+    timeout: 240_000,
   }, async () => {
     const container = await mkdtemp(join(tmpdir(), 'worktrees-flagged-detail-'))
     temporary.push(container)
@@ -765,6 +1016,9 @@ describe('worktree routes', { retry: 0 }, () => {
   })
 
   it('creates one schedule for two directories of one common directory', async () => {
+    // A fake clock keeps the real 1 s catch-up from firing into the shared
+    // fixture and racing the next test's manual sweep.
+    const clock = new FakeClock()
     const scheduled = createWorktreeHost({
       config: CONFIG,
       workspaceOf: (sessionId) => (sessionId === 's1' ? paths.root : undefined),
@@ -774,12 +1028,15 @@ describe('worktree routes', { retry: 0 }, () => {
       remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
       startSchedules: true,
       catchUpDelayMs: 1_000,
+      clock,
+      now: () => clock.now(),
     })
     try {
       await scheduled.identify(paths.root)
       await scheduled.identify(join(paths.root, 'packages', 'nested'))
       expect(scheduled.targetCount()).toBe(1)
       expect(scheduled.scheduleCount()).toBe(1)
+      expect(clock.timers).toHaveLength(1)
     } finally {
       scheduled.dispose()
     }
@@ -787,7 +1044,11 @@ describe('worktree routes', { retry: 0 }, () => {
 
   it('sweeps one repository once for two session directories and reports it', async () => {
     const before = await get(routes, WORKTREE_REPORTS_ROUTE, { session: 's2' })
-    expect(((await before.json()) as ReportsPayload).reports).toEqual([])
+    expect(
+      ((await before.json()) as ReportsPayload).reports.filter(
+        (report) => report.trigger === 'manual',
+      ),
+    ).toEqual([])
 
     const response = await post(routes, WORKTREE_SWEEP_ROUTE, { session: 's1' })
     expect(response.status).toBe(200)
@@ -802,15 +1063,20 @@ describe('worktree routes', { retry: 0 }, () => {
     expect(() => git(paths.root, ['rev-parse', '--verify', 'refs/heads/lane-merged'])).not.toThrow()
 
     expect(host.targetCount()).toBe(1)
+    // Exactly one manual sweep report for the repository. A startup catch-up
+    // from another Host that discovered the same fixture may also be present;
+    // it belongs to that target and is asserted by the startup-retention tests.
     const after = await get(routes, WORKTREE_REPORTS_ROUTE, { session: 's2' })
     const payload = (await after.json()) as ReportsPayload
-    expect(payload.reports).toHaveLength(1)
-    expect(
-      samePathList(payload.reports[0]?.removed.map((row) => row.path) ?? [], paths.merged),
-    ).toBe(true)
-    expect(payload.reports[0]?.kept.map((row) => row.status)).toContain('unmerged')
-    expect(payload.reports[0]?.kept.map((row) => row.status)).toContain('detached')
-    expect(payload.reports[0]?.kept.map((row) => row.status)).toContain('snapshot')
+    const manualReports = payload.reports.filter((report) => report.trigger === 'manual')
+    expect(manualReports).toHaveLength(1)
+    const manualReport = manualReports[0]
+    expect(samePathList(manualReport?.removed.map((row) => row.path) ?? [], paths.merged)).toBe(
+      true,
+    )
+    expect(manualReport?.kept.map((row) => row.status)).toContain('unmerged')
+    expect(manualReport?.kept.map((row) => row.status)).toContain('detached')
+    expect(manualReport?.kept.map((row) => row.status)).toContain('snapshot')
   })
 
   it('refuses a mismatched confirmation and removes nothing', async () => {
@@ -824,7 +1090,7 @@ describe('worktree routes', { retry: 0 }, () => {
     expectPaths(worktreePaths(paths.root), paths.detached)
   })
 
-  it('runs the production sweep removal without --force', { timeout: 120_000 }, async () => {
+  it('runs the production sweep removal without --force', { timeout: 240_000 }, async () => {
     const container = await mkdtemp(join(tmpdir(), 'worktrees-sweep-force-'))
     temporary.push(container)
     const root = join(container, 'repo')
@@ -861,7 +1127,7 @@ describe('worktree routes', { retry: 0 }, () => {
   })
 
   it('surfaces a failed background report write through the reports route', {
-    timeout: 120_000,
+    timeout: 240_000,
   }, async () => {
     const container = await mkdtemp(join(tmpdir(), 'worktrees-report-fail-'))
     temporary.push(container)
@@ -896,7 +1162,7 @@ describe('worktree routes', { retry: 0 }, () => {
   })
 
   it('shares one in-flight sweep between the timer and another session', {
-    timeout: 120_000,
+    timeout: 240_000,
   }, async () => {
     const container = await mkdtemp(join(tmpdir(), 'worktrees-shared-sweep-'))
     temporary.push(container)

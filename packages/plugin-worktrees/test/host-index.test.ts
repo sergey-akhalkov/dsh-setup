@@ -3,11 +3,12 @@ import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import type {
-  GitRunner,
-  RepositoryFacts,
-  RepositoryIdentity,
-  WorktreeFacts,
+import type { RepositoryFacts, RepositoryIdentity, WorktreeFacts } from '../src/host/git.ts'
+import {
+  defaultGitRunner,
+  type GitRunner,
+  readRepository,
+  resolveRepositoryIdentity,
 } from '../src/host/git.ts'
 import * as entry from '../src/host/index.ts'
 import { createWorktreeHost, type WorktreeHost } from '../src/host/index.ts'
@@ -220,6 +221,7 @@ function worktree(path: string): WorktreeFacts {
   return {
     checkout: checkout(path),
     createdMs: Date.now() - 86_400_000,
+    createdComplete: true,
     lastActivityMs: Date.now() - 86_400_000,
     activityComplete: true,
     changed: [],
@@ -232,6 +234,7 @@ function worktree(path: string): WorktreeFacts {
     submodulePopulated: false,
     contains: [],
     nestedCheckouts: [],
+    submoduleCheckouts: [],
     nestedComplete: true,
   }
 }
@@ -399,6 +402,53 @@ describe('candidate refresh', () => {
     }
   })
 
+  it('keeps a candidate whose registration changes during the read', {
+    timeout: 120_000,
+  }, async () => {
+    const { root, lane } = await newRepositoryWithLane()
+    // The planning read uses the default runner; the candidate read is the
+    // recorded one: resolve, before, after. The final inventory is the 3rd.
+    const finalList = 3
+    let lists = 0
+    let mutated = false
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'list') {
+        lists += 1
+        if (lists === finalList) {
+          mutated = true
+          execFileSync('git', ['commit', '-qm', 'changed during the read', '--allow-empty'], {
+            cwd: lane,
+            stdio: 'ignore',
+          })
+        }
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const host = createWorktreeHost({
+      config: { staleDays: 7, sweepAt: '04:00', autoRemove: 'managed', minIdleMinutes: 0 },
+      workspaceOf: () => root,
+      readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
+      readRepository: (workspace) => readRepository(workspace),
+      liveAgentCount: async () => 0,
+      remove: async () => {
+        throw new Error('a changed registration must never be removed')
+      },
+      runGit: recording,
+      startSchedules: false,
+    })
+    try {
+      const outcome = await host.routes.sweep(root, 'manual')
+      expect(mutated).toBe(true)
+      if (outcome.status !== 'ran') throw new Error('expected a sweep')
+      expect(outcome.report.removed).toEqual([])
+      expect(outcome.report.kept.some((row) => row.reason.includes('registration changed'))).toBe(
+        true,
+      )
+    } finally {
+      host.dispose()
+    }
+  })
+
   it('starts no removal when the host is disposed during the inventory', async () => {
     const primary = await newDirectory()
     const identity = identityOf(primary)
@@ -451,6 +501,53 @@ describe('live-agent revalidation', () => {
           const id = (session as { id?: string }).id
           if (id === 's1' || id === 'local') return root
           if (id === 'unrelated') return unrelated
+          throw new Error('the session is not known')
+        },
+      },
+    }
+    const plugin = mountPlugin(services)
+    try {
+      const route = plugin.routes.find((candidate) => candidate.path === WORKTREE_SWEEP_ROUTE)
+      if (route === undefined) throw new Error('the sweep route is missing')
+      const response = await route.fetch(
+        new Request('http://host/sweep', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session: 's1' }),
+        }),
+      )
+      expect(response.status).toBe(200)
+      const payload = (await response.json()) as { report: SweepReport }
+      expect(payload.report.removed).toEqual([])
+      expect(payload.report.kept.some((row) => row.status === 'in use')).toBe(true)
+      expect(git(root, ['worktree', 'list', '--porcelain'])).toContain(lane.replaceAll('\\', '/'))
+    } finally {
+      plugin.dispose()
+    }
+  })
+
+  it('keeps a lane for a session that appears after the live-agent snapshot', async () => {
+    const { root, lane } = await newRepositoryWithLane()
+    const unrelated = (await newRepositoryWithLane()).root
+    let lists = 0
+    const services: MockAgentServices = {
+      agents: {
+        list: () => {
+          lists += 1
+          if (lists <= 2) return []
+          const unrelatedAgent = { session: { id: 'unrelated' }, status: 'running' }
+          if (lists === 3) return [unrelatedAgent]
+          // A turn starts after the membership snapshot was taken. The final
+          // synchronous check must count it although it has no membership yet.
+          return [unrelatedAgent, { session: { id: 'probe' }, status: 'running' }]
+        },
+        get: (id) => (id === 's1' ? { session: { id: 's1' }, status: 'idle' } : undefined),
+      },
+      workingDirectory: {
+        get: (session) => {
+          const id = (session as { id?: string }).id
+          if (id === 's1') return root
+          if (id === 'unrelated' || id === 'probe') return unrelated
           throw new Error('the session is not known')
         },
       },
@@ -539,6 +636,79 @@ describe('retained target', () => {
       // The completed catch-up is not repeated; only the daily timer is armed.
       await clock.advance(2_000)
       expect(await reports(primary)).toHaveLength(1)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('retains a discovery that finishes after its provider disappears', async () => {
+    const primary = await newDirectory()
+    const identity = identityOf(primary)
+    const clock = new FakeClock(Date.UTC(2026, 10, 26, 0, 0))
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = repositoryHost(identity, repository(primary, identity.commonDir, []), {
+      readIdentity: async () => {
+        await gate
+        return identity
+      },
+      now: () => clock.now(),
+      clock,
+      catchUpDelayMs: 1_000,
+      startSchedules: true,
+    })
+    try {
+      const discovering = host.identify(primary)
+      // The provider disappears while the identity lookup is still pending.
+      host.pause()
+      release()
+      await discovering
+      expect(host.targetCount()).toBe(1)
+      expect(host.scheduleCount()).toBe(0)
+      expect(clock.timers).toEqual([])
+      // A replacement verifies the retained identity, then arms the catch-up.
+      await host.resume()
+      expect(host.scheduleCount()).toBe(1)
+      expect(clock.timers).toHaveLength(1)
+      await clock.advance(1_000)
+      await waitFor(async () => (await reports(primary)).length === 1, 'the startup report')
+      expect((await reports(primary))[0]?.trigger).toBe('startup')
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('refuses an inventory-error report when the primary path holds another repository', async () => {
+    const primary = await newDirectory()
+    const identity = identityOf(primary)
+    const clock = new FakeClock(Date.UTC(2026, 10, 26, 0, 0))
+    let current = identity
+    let inventoryFails = false
+    const host = repositoryHost(identity, repository(primary, identity.commonDir, []), {
+      readIdentity: async () => current,
+      readRepository: async () => {
+        if (inventoryFails) throw new Error('the inventory was refused')
+        return repository(primary, identity.commonDir, [])
+      },
+      now: () => clock.now(),
+      clock,
+      catchUpDelayMs: 1_000,
+      startSchedules: true,
+    })
+    try {
+      await host.identify(primary)
+      expect(host.scheduleCount()).toBe(1)
+      // Another repository now occupies the same primary pathname.
+      current = { ...identity, commonDir: join(primary, '..', 'other.git') }
+      inventoryFails = true
+      const catchUp = clock.timers.shift()
+      if (catchUp === undefined) throw new Error('the catch-up timer was not armed')
+      catchUp.callback()
+      await waitFor(() => clock.timers.length === 1, 'the failed sweep to settle')
+      // The retained store refused the inventory-error report.
+      expect(await readdir(primary)).toEqual([])
     } finally {
       host.dispose()
     }

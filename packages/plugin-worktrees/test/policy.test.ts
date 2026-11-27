@@ -45,6 +45,7 @@ function facts(
       ...(locked === undefined ? {} : { locked }),
     }),
     createdMs: NOW - DAY,
+    createdComplete: true,
     lastActivityMs: NOW - DAY,
     activityComplete: true,
     changed: [],
@@ -57,6 +58,7 @@ function facts(
     submodulePopulated: false,
     contains: [],
     nestedCheckouts: [],
+    submoduleCheckouts: [],
     nestedComplete: true,
     ...rest,
   }
@@ -196,15 +198,29 @@ describe('derived status', () => {
     expect(row.reason).toBe('the nested scan hit its entry cap')
   })
 
-  it('keeps the populated-submodule reason when a nested checkout is also present', () => {
+  it('keeps the populated-submodule reason when only a submodule checkout is nested', () => {
     const row = plan(
       facts('/repo/main/../wt-1', {
         submodulePopulated: true,
-        nestedCheckouts: ['libs/sub'],
+        submoduleCheckouts: ['libs/sub'],
       }),
     )
     expect(row.status).toBe('modified')
     expect(row.reason).toContain('populated submodule')
+  })
+
+  it('evaluates an independent nested checkout even when a submodule is populated', () => {
+    const row = plan(
+      facts('/repo/main/../wt-1', {
+        submodulePopulated: true,
+        nestedCheckouts: ['vendor/other'],
+        submoduleCheckouts: ['libs/sub'],
+      }),
+    )
+    expect(row.permanent).toBe(true)
+    expect(row.status).toBe('in use')
+    expect(row.reason).toContain('nested Git checkout')
+    expect(row.reason).toContain('vendor/other')
   })
 
   it('keeps a detached checkout', () => {
@@ -355,6 +371,27 @@ describe('derived status', () => {
     )
     expect(row.status).toBe('modified')
     expect(row.reason).toContain('commit time')
+  })
+
+  it('keeps a checkout whose linked-checkout creation time is unproven', () => {
+    const row = plan(
+      facts('/repo/main/../wt-1', {
+        createdComplete: false,
+        createdIssue: 'the linked-checkout registration time is unavailable',
+        createdMs: NOW - 30 * DAY,
+        lastActivityMs: NOW - 30 * DAY,
+      }),
+    )
+    expect(row.status).toBe('in use')
+    expect(row.eligible).toBe(false)
+    expect(row.permanent).toBe(false)
+    expect(row.reason).toContain('registration time')
+    // With the age established, the old idle window would have let it go.
+    const established = plan(
+      facts('/repo/main/../wt-1', { createdMs: NOW - 30 * DAY, lastActivityMs: NOW - 30 * DAY }),
+    )
+    expect(established.status).toBe('merged')
+    expect(established.eligible).toBe(true)
   })
 
   it('does not offer the primary checkout for removal', () => {

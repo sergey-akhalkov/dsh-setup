@@ -187,6 +187,97 @@
     "failure": null,
     "note": "The Report segment consumes this payload; test/pane.test.ts mounts the registered segment from the same wire shape and shows the removed lane and kept reasons."
   },
+  "reportSegment": {
+    "fixture": "<fixture>/repo with the same lanes",
+    "pinnedRevision": "4cf8cb43fe6dbfc197a2d332ca90aef0feb68596",
+    "startupReport": "20261127T112714767Z.json",
+    "manualReport": "20261127T112749081Z.json",
+    "displayedText": [
+      "Report 2",
+      "2m ago trigger manual · base main",
+      "Removed 1",
+      "merged lane-merged merged into the base branch and clean; the branch is kept",
+      "Kept 7",
+      "primary main the primary checkout is never removed",
+      "locked lane-locked locked by Git: locked",
+      "modified lane-modified 1 uncommitted or untracked file",
+      "in use lane-snapshot contains the registered worktree <fixture>/lane-snapshot/.dsh/workflows/snapshots/s-1",
+      "snapshot <fixture>/lane-snapshot/.dsh/workflows/snapshots/s-1 workflow review snapshot under .dsh/workflows/snapshots",
+      "unmerged lane-unmerged 1 commit outside main",
+      "detached <fixture>/wt-detached a detached checkout has no branch that keeps its commits",
+      "2m ago trigger startup · base main",
+      "Kept 8",
+      "in use lane-merged an agent is running a turn in this workspace"
+    ],
+    "note": "Opened in the live throwaway host with the Nuphus browser; the full displayed text and a screenshot are .tmp/live-acceptance/report-segment-final2-pinned.txt and .png."
+  },
+  "disabledScope": {
+    "fixture": "<fixture> (the same repository as the retained-target run)",
+    "config": {
+      "autoRemove": "off",
+      "minIdleMinutes": 0
+    },
+    "newLane": "lane-off",
+    "startupReport": "20261127T113004245Z.json",
+    "manualReport": "20261127T113028352Z.json",
+    "keptRow": {
+      "path": "<fixture>/lane-off",
+      "branch": "lane-off",
+      "status": "manual",
+      "reason": "automatic removal is disabled (autoRemove: off)"
+    },
+    "removed": [],
+    "before": {
+      "worktrees": [
+        "<fixture>/repo",
+        "<fixture>/lane-locked",
+        "<fixture>/lane-modified",
+        "<fixture>/lane-off",
+        "<fixture>/lane-snapshot",
+        "<fixture>/lane-snapshot/.dsh/workflows/snapshots/s-1",
+        "<fixture>/lane-unmerged",
+        "<fixture>/wt-detached"
+      ],
+      "branches": [
+        "refs/heads/lane-locked",
+        "refs/heads/lane-merged",
+        "refs/heads/lane-modified",
+        "refs/heads/lane-off",
+        "refs/heads/lane-snapshot",
+        "refs/heads/lane-unmerged",
+        "refs/heads/main"
+      ]
+    },
+    "after": {
+      "worktrees": [
+        "<fixture>/repo",
+        "<fixture>/lane-locked",
+        "<fixture>/lane-modified",
+        "<fixture>/lane-off",
+        "<fixture>/lane-snapshot",
+        "<fixture>/lane-snapshot/.dsh/workflows/snapshots/s-1",
+        "<fixture>/lane-unmerged",
+        "<fixture>/wt-detached"
+      ],
+      "branches": [
+        "refs/heads/lane-locked",
+        "refs/heads/lane-merged",
+        "refs/heads/lane-modified",
+        "refs/heads/lane-off",
+        "refs/heads/lane-snapshot",
+        "refs/heads/lane-unmerged",
+        "refs/heads/main"
+      ]
+    },
+    "checks": {
+      "startupKeptLaneOffWithDisabledScope": true,
+      "startupRemovedNothing": true,
+      "manualKeptLaneOffWithDisabledScope": true,
+      "manualRemovedNothing": true,
+      "branchesUnchanged": true,
+      "reportsRouteHasBothReportsWithoutFailure": true
+    }
+  },
   "checks": {
     "startupKeptLaneForLiveAgent": true,
     "startupRemovedNothing": true,
@@ -196,16 +287,15 @@
     "reportFilesOnDisk": true
   },
   "notRerunLive": [
-    "autoRemove: off",
     "detached primary without main (unknown-base)",
     "status.showUntrackedFiles=no",
     "populated submodule",
-    "forced fingerprint delete",
-    "browser walk of the Report panel"
+    "forced fingerprint delete"
   ],
   "notes": [
     "This record is the final-build re-run at revision 4cf8cb43 (the vendored plugin-worktrees lib was rebuilt and the worktree was clean before and after); an earlier run at c4059c1 produced identical behavior.",
-    "The live host ran on 127.0.0.1:3987 with a throwaway DSH_HOME; the live Web GUI on 127.0.0.1:3080 was never touched.",
+    "The reportSegment and disabledScope sections are a post-review live extension run against a pinned extraction of the same 4cf8cb43 vendored build (the shared checkout was being edited concurrently); the pinned build hashes match this record's final-build hashes.",
+    "The live host ran on 127.0.0.1:3987 with throwaway DSH_HOMEs; the live Web GUI on 127.0.0.1:3080 was never touched.",
     "The fake-service acceptance.json and the fake-clock host suite cover the remaining scenarios."
   ]
 }

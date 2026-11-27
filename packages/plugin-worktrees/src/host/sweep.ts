@@ -25,6 +25,8 @@ export interface CandidateRefresh {
   readonly primary: string
   readonly base?: string
   readonly facts: WorktreeFacts
+  /** The final registration changed; the candidate is kept with this reason. */
+  readonly changedReason?: string
 }
 
 /** Everything the executor reads and does, injected so tests can fail any step. */
@@ -35,6 +37,12 @@ export interface SweepDependencies {
   readonly readRepository: () => Promise<RepositoryFacts>
   /** The number of agents executing a turn in the workspace right now. */
   readonly liveAgentCount: () => number | Promise<number>
+  /**
+   * The synchronous live-agent count for the same workspace, using the
+   * membership resolved by the last {@link liveAgentCount}. Unknown sessions
+   * count as present, so it can run immediately before a removal.
+   */
+  readonly liveAgentCountNow?: () => number
   /**
    * Re-read one candidate only, without waiting for unrelated checkouts.
    * Returns undefined when it is no longer registered.
@@ -222,6 +230,10 @@ export class WorkspaceSweeper {
     signal: AbortSignal,
     startedRemoval: () => void,
   ): Promise<CandidateOutcome> {
+    // Resolve agent membership first: the focused read below must be the last
+    // word on the checkout's safety, so nothing may await after it.
+    const liveAgents = await this.deps.liveAgentCount()
+    if (signal.aborted) throw new Error('the candidate deadline expired')
     const fresh = await this.deps.refreshCandidate(row.path, signal)
     if (fresh === undefined) {
       return {
@@ -229,14 +241,20 @@ export class WorkspaceSweeper {
         row: { ...row, reason: 'the worktree is no longer registered' },
       }
     }
-    const liveAgents = await this.deps.liveAgentCount()
+    if (fresh.changedReason !== undefined) {
+      // A confirmed changed registration is a kept row, not a vanished one.
+      return { status: 'kept', row: { ...row, reason: fresh.changedReason } }
+    }
+    // Synchronous re-check: no await between this count, the plan, and the
+    // removal, so a turn that started during the read still keeps the checkout.
+    const liveAgentsNow = this.deps.liveAgentCountNow?.() ?? liveAgents
     if (signal.aborted) throw new Error('the candidate deadline expired')
     const freshRow = planWorktree(
       fresh.facts,
       { primary: fresh.primary, ...(fresh.base === undefined ? {} : { base: fresh.base }) },
       this.deps.config,
       this.deps.now(),
-      liveAgents,
+      liveAgentsNow,
     )
     if (!freshRow.eligible) return { status: 'kept', row: freshRow }
     if (signal.aborted) throw new Error('the candidate deadline expired')

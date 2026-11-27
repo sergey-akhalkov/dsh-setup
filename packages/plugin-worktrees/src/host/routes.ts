@@ -144,6 +144,11 @@ export interface WorktreeRoutesHost {
   readCandidate(workspace: string, path: string): Promise<CandidateRead | undefined>
   /** Agents executing a turn in this workspace right now. */
   liveAgentCount(workspace: string): Promise<number>
+  /**
+   * The live set again, synchronously: a turn that started during a read is
+   * counted without another await before a removal.
+   */
+  liveAgentCountNow?(workspace: string): number
   /** Run (or refuse as already running) one sweep for the workspace's repository. */
   sweep(workspace: string, trigger: SweepTrigger): Promise<SweepOutcome>
   /** The stored reports and the latest in-memory report-write failure. */
@@ -212,6 +217,35 @@ function detailFiles(facts: WorktreeFacts): WireFile[] {
     }
   }
   return files
+}
+
+/** Whether two status reads listed the same paths in the same states. */
+function sameInventory(left: readonly ChangedFile[], right: readonly ChangedFile[]): boolean {
+  const key = (files: readonly ChangedFile[]): string =>
+    files
+      .map((file) => `${file.path}\u0000${file.code}\u0000${file.untracked ? 'u' : 't'}`)
+      .sort()
+      .join('\u0001')
+  return key(left) === key(right)
+}
+
+/** Plan one candidate against its own identity read. */
+function planCandidate(
+  facts: WorktreeFacts,
+  identity: { readonly primary: string; readonly base?: string },
+  host: WorktreeRoutesHost,
+  liveAgents: number,
+): PlannedWorktree {
+  return planWorktree(
+    facts,
+    {
+      primary: identity.primary,
+      ...(identity.base === undefined ? {} : { base: identity.base }),
+    },
+    host.config,
+    host.now(),
+    liveAgents,
+  )
 }
 
 function listPayload(plan: RepositoryPlan, config: WorktreesConfig): ListPayload {
@@ -484,16 +518,10 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
           if (fresh === undefined) {
             return errorResponse(409, 'That worktree is no longer registered.')
           }
-          const row = planWorktree(
-            fresh.facts,
-            {
-              primary: fresh.identity.primary,
-              ...(fresh.identity.base === undefined ? {} : { base: fresh.identity.base }),
-            },
-            host.config,
-            host.now(),
-            liveAgents,
-          )
+          if (fresh.changedReason !== undefined) {
+            return errorResponse(409, fresh.changedReason)
+          }
+          const row = planCandidate(fresh.facts, fresh.identity, host, liveAgents)
           const worktree = fresh.facts
           if (row.permanent) return errorResponse(409, row.reason)
           if (row.safe) {
@@ -507,14 +535,54 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
                 { detail: await detailOf(row, worktree, fresh.identity.baseCommit) },
               )
             }
+            // The count above was read before the focused scan. A turn that
+            // began during it must not become a one-click deletion, so re-read
+            // the agents and then the candidate: no state read before the
+            // asynchronous lookup may authorize the removal.
+            const liveNow = await host.liveAgentCount(resolved.workspace)
+            const current = await host.readCandidate(resolved.workspace, planned.path)
+            if (current === undefined) {
+              return errorResponse(409, 'That worktree is no longer registered.')
+            }
+            if (current.changedReason !== undefined) {
+              return errorResponse(409, current.changedReason)
+            }
+            // The synchronous count is the last word on the live set: no await
+            // between it and the removal, so a turn that started during the
+            // reads above still keeps the checkout.
+            const currentAgents = host.liveAgentCountNow?.(resolved.workspace) ?? liveNow
+            const currentRow = planCandidate(current.facts, current.identity, host, currentAgents)
+            if (currentRow.permanent) return errorResponse(409, currentRow.reason)
+            if (!currentRow.safe) {
+              const currentRefusal = confirmationRefusal(
+                currentRow,
+                current.facts,
+                current.identity.baseCommit,
+              )
+              if (currentRefusal !== undefined) return errorResponse(409, currentRefusal)
+              if (current.identity.baseCommit === undefined) {
+                return errorResponse(409, 'ancestry against the base branch is unavailable')
+              }
+              return errorResponse(
+                409,
+                'This worktree is not safely removable; a confirmation is required.',
+                {
+                  confirmation: await confirmationOf(
+                    currentRow,
+                    current.facts,
+                    current.identity.baseCommit,
+                  ),
+                },
+              )
+            }
             try {
-              await host.remove(fresh.identity.primary, row.path, false)
+              await host.remove(current.identity.primary, currentRow.path, false)
             } catch (error) {
               return errorResponse(409, errorText(error))
             }
             return jsonResponse(200, {
               ok: true,
-              path: row.path,
+              path: currentRow.path,
               forced: false,
             } satisfies RemovePayload)
           }
@@ -545,29 +613,75 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
           if (latest === undefined) {
             return errorResponse(409, 'That worktree is no longer registered.')
           }
-          const latestRow = planWorktree(
+          if (latest.changedReason !== undefined) {
+            return errorResponse(409, latest.changedReason)
+          }
+          const latestRow = planCandidate(latest.facts, latest.identity, host, liveAgents)
+          // The fingerprint hashes the ordinary status paths only, so an edit
+          // hidden by a flagged file can leave it unchanged. The final read
+          // must prove the same complete state as the first one.
+          const latestRefusal = confirmationRefusal(
+            latestRow,
             latest.facts,
-            {
-              primary: latest.identity.primary,
-              ...(latest.identity.base === undefined ? {} : { base: latest.identity.base }),
-            },
-            host.config,
-            host.now(),
-            liveAgents,
+            latest.identity.baseCommit,
           )
+          if (latestRefusal !== undefined) {
+            return errorResponse(409, latestRefusal)
+          }
           const latestConfirmation =
-            latest.identity.base === fresh.identity.base &&
-            latest.identity.baseCommit !== undefined &&
-            latest.identity.baseCommit === fresh.identity.baseCommit &&
-            !latestRow.permanent &&
-            !latestRow.safe
+            latest.identity.baseCommit !== undefined && !latestRow.permanent && !latestRow.safe
               ? await confirmationOf(latestRow, latest.facts, latest.identity.baseCommit)
               : undefined
-          if (latestConfirmation?.fingerprint !== confirmation.fingerprint) {
+          if (
+            latest.identity.base !== fresh.identity.base ||
+            latest.identity.baseCommit !== fresh.identity.baseCommit ||
+            latestConfirmation?.fingerprint !== confirmation.fingerprint
+          ) {
             return errorResponse(
               409,
               'The worktree changed after the confirmation; review the refreshed details.',
-              { detail: await detailOf(latestRow, latest.facts, latest.identity.baseCommit) },
+              {
+                // The client replaces its dialog only from this top-level field.
+                ...(latestConfirmation === undefined ? {} : { confirmation: latestConfirmation }),
+                detail: await detailOf(latestRow, latest.facts, latest.identity.baseCommit),
+              },
+            )
+          }
+          // The fingerprint above hashed the latest read's path inventory; a
+          // file created during that hashing is not in it. Re-read the
+          // candidate once more and require the reviewed inventory and state
+          // immediately before the forced removal.
+          const final = await host.readCandidate(resolved.workspace, planned.path)
+          if (final === undefined) {
+            return errorResponse(409, 'That worktree is no longer registered.')
+          }
+          if (final.changedReason !== undefined) {
+            return errorResponse(409, final.changedReason)
+          }
+          // The synchronous count is the last word on the live set; nothing
+          // awaits between it, the final plan, and the forced removal.
+          const finalAgents = host.liveAgentCountNow?.(resolved.workspace) ?? liveAgents
+          const finalRow = planCandidate(final.facts, final.identity, host, finalAgents)
+          const finalRefusal = confirmationRefusal(finalRow, final.facts, final.identity.baseCommit)
+          if (finalRefusal !== undefined) return errorResponse(409, finalRefusal)
+          if (
+            final.identity.base !== fresh.identity.base ||
+            final.identity.baseCommit !== fresh.identity.baseCommit ||
+            final.facts.checkout.head !== latest.facts.checkout.head ||
+            finalRow.safe ||
+            !sameInventory(final.facts.changed, latest.facts.changed)
+          ) {
+            const finalConfirmation =
+              final.identity.baseCommit !== undefined && !finalRow.safe
+                ? await confirmationOf(finalRow, final.facts, final.identity.baseCommit)
+                : undefined
+            return errorResponse(
+              409,
+              'The worktree changed after the confirmation; review the refreshed details.',
+              {
+                ...(finalConfirmation === undefined ? {} : { confirmation: finalConfirmation }),
+                detail: await detailOf(finalRow, final.facts, final.identity.baseCommit),
+              },
             )
           }
           await host.remove(fresh.identity.primary, row.path, true)

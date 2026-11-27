@@ -149,6 +149,11 @@ export class WorkspaceSweeper {
      * after every await so an expired deadline cannot reach the removal.
      */
     async removeCandidate(row, signal, startedRemoval) {
+        // Resolve agent membership first: the focused read below must be the last
+        // word on the checkout's safety, so nothing may await after it.
+        const liveAgents = await this.deps.liveAgentCount();
+        if (signal.aborted)
+            throw new Error('the candidate deadline expired');
         const fresh = await this.deps.refreshCandidate(row.path, signal);
         if (fresh === undefined) {
             return {
@@ -156,10 +161,16 @@ export class WorkspaceSweeper {
                 row: { ...row, reason: 'the worktree is no longer registered' },
             };
         }
-        const liveAgents = await this.deps.liveAgentCount();
+        if (fresh.changedReason !== undefined) {
+            // A confirmed changed registration is a kept row, not a vanished one.
+            return { status: 'kept', row: { ...row, reason: fresh.changedReason } };
+        }
+        // Synchronous re-check: no await between this count, the plan, and the
+        // removal, so a turn that started during the read still keeps the checkout.
+        const liveAgentsNow = this.deps.liveAgentCountNow?.() ?? liveAgents;
         if (signal.aborted)
             throw new Error('the candidate deadline expired');
-        const freshRow = planWorktree(fresh.facts, { primary: fresh.primary, ...(fresh.base === undefined ? {} : { base: fresh.base }) }, this.deps.config, this.deps.now(), liveAgents);
+        const freshRow = planWorktree(fresh.facts, { primary: fresh.primary, ...(fresh.base === undefined ? {} : { base: fresh.base }) }, this.deps.config, this.deps.now(), liveAgentsNow);
         if (!freshRow.eligible)
             return { status: 'kept', row: freshRow };
         if (signal.aborted)

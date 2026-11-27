@@ -905,9 +905,12 @@ checkout. The default `managed` scope limits that exposure to agent-created lane
 **Permanent versus advisory protection.** Permanent protections refuse every removal, including a
 confirmed manual delete: the primary checkout, a checkout under `.agents/worktrees/`, a Git-locked
 checkout, a workflow review snapshot under `.dsh/workflows/snapshots/` (detached ones included), and
-a checkout whose directory contains another registered worktree. Advisory protections block only the
-automatic sweep and leave the explicit manual path: an agent executing a turn in the workspace, the
-`minIdleMinutes` window, a detached checkout, and the `managed` scope for a non-`lane-` branch.
+a checkout whose directory contains another registered worktree or an independent Git checkout,
+including one under an ignored directory (an incomplete containment scan also refuses). Advisory
+protections block only the automatic sweep and leave the explicit manual path: an agent executing a
+turn in the workspace in this Host (a turn in another Host process is not visible, so separate Hosts
+do not coordinate removal), the `minIdleMinutes` window, a detached checkout, and the `managed` scope
+for a non-`lane-` branch.
 
 **Report path.** Every sweep attempts one report at
 `<primary checkout>/.dsh/worktrees/reports/<YYYYMMDDTHHMMSSmmmZ>.json` (the full local timestamp is
@@ -919,14 +922,16 @@ decision, and stays in memory for the Host lifetime; the Report segment shows it
 file exists.
 
 **Delete.** A row marked safe — merged, clean, and outside every advisory protection — is deleted in
-one click. Any other non-permanent row opens a confirmation even when merged and clean (for example a
-non-`lane-` branch under `managed`, a detached checkout, or a checkout inside the `minIdleMinutes`
-window); the confirmation names its commits outside the base branch and its uncommitted files, bound
-to the Host's fingerprint of the head, the branch or detached state, those commits, and the content
-digest of every changed, staged, and untracked file. Ignored files are omitted from the confirmation
-and are deleted with the checkout. The Host recomputes the fingerprint on confirmation and refuses a
-mismatch with refreshed details, so content the owner was shown is not force-deleted. A permanent
-protection is applied before the confirmation and refuses even a matching one.
+one click. Any other non-permanent row whose contents the Host can verify opens a confirmation even
+when merged and clean (for example a non-`lane-` branch under `managed`, a detached checkout, or a
+checkout inside the `minIdleMinutes` window); the confirmation names its commits outside the base
+branch and its uncommitted files, bound to the Host's fingerprint of the head, the branch or detached
+state, those commits, and the content digest of every changed, staged, and untracked file. A row with
+a populated submodule, an unknown base, or an incomplete status, activity, or flagged-file read is
+refused instead of confirmed. Ignored files are omitted from the confirmation and are deleted with the
+checkout. The Host recomputes the fingerprint on confirmation and refuses a mismatch with refreshed
+details, so content the owner was shown is not force-deleted. A permanent protection is applied before
+the confirmation and refuses even a matching one.
 
 ## Adding a package
 

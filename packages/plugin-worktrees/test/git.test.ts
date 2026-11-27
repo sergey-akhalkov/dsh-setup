@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -17,6 +27,7 @@ import {
   readIndexLines,
   readRepository,
   readWorktree,
+  removeCheckout,
   resolveRepositoryIdentity,
   type WorktreeFacts,
 } from '../src/host/git.ts'
@@ -97,12 +108,14 @@ describe('worktree inventory', () => {
     expect(primary.changed).toEqual([])
     expect(repository.base).toBe('main')
     expect(repository.worktrees.length).toBe(5)
-    // The reader reports the checkout directory's birth time, with the same
-    // ctime fallback when the filesystem has none.
+    // A primary checkout has no worktree registration: its directory is the age.
     const directoryStats = await stat(root)
-    const birthMs =
-      directoryStats.birthtimeMs > 0 ? directoryStats.birthtimeMs : directoryStats.ctimeMs
-    expect(primary.createdMs).toBe(birthMs)
+    if (directoryStats.birthtimeMs > 0) {
+      expect(primary.createdComplete).toBe(true)
+      expect(primary.createdMs).toBe(directoryStats.birthtimeMs)
+    } else {
+      expect(primary.createdComplete).toBe(false)
+    }
 
     const lane = factsOf(repository.worktrees, 'merged')
     expect(lane.merged).toBe(true)
@@ -275,6 +288,38 @@ describe('base resolution', () => {
     expect(commonDirs[0]).toContain('.git')
     expect(identities.every((identity) => !identity.bare)).toBe(true)
   })
+
+  it('preserves whitespace in the common directory', async () => {
+    const root = await newRepo()
+    const spaced = `${resolve(root, '.git')} `
+    const spacedRunner: GitRunner = async (args, cwd, options) =>
+      args[0] === 'rev-parse' && args.includes('--git-common-dir')
+        ? { stdout: Buffer.from(`${spaced}\n`), truncated: false, stderr: '' }
+        : defaultGitRunner(args, cwd, options)
+    const identity = await resolveRepositoryIdentity(root, { run: spacedRunner })
+    // Only Git's newline is stripped; a trailing space is part of the path.
+    expect(identity.commonDir).toBe(spaced)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'resolves a common directory whose name ends in a space',
+    async () => {
+      const seed = await newRepo()
+      const name = seed.split(/[\\/]/u).pop() ?? 'repo'
+      const bare = join(seed, '..', `${name}-bare.git `)
+      temporary.push(bare)
+      git(seed, ['clone', '-q', '--bare', seed, bare])
+      const lane = join(seed, '..', `${name}-spaced-lane`)
+      temporary.push(lane)
+      git(bare, ['worktree', 'add', '-q', '-b', 'lane-spaced', lane])
+      const bareIdentity = await resolveRepositoryIdentity(bare)
+      const laneIdentity = await resolveRepositoryIdentity(lane)
+      // The bare workspace returns `.`; the linked one returns the absolute
+      // path. Both must keep the trailing space and agree.
+      expect(laneIdentity.commonDir.endsWith(' ')).toBe(true)
+      expect(bareIdentity.commonDir).toBe(laneIdentity.commonDir)
+    },
+  )
 })
 
 describe('bare repository', () => {
@@ -319,6 +364,9 @@ describe('populated submodule', () => {
     const repository = await readRepository(lane)
     const submodule = factsOf(repository.worktrees, 'sub')
     expect(submodule.submodulePopulated).toBe(true)
+    // The submodule checkout is classified as a gitlink, not another repository.
+    expect(submodule.submoduleCheckouts).toEqual(['libs/sub'])
+    expect(submodule.nestedCheckouts).toEqual([])
   })
 
   it('marks a nonempty gitlink directory without a .git marker as populated', async () => {
@@ -367,6 +415,114 @@ describe('nested checkouts', () => {
     const facts = await laneFacts(lane)
     expect(facts.nestedComplete).toBe(true)
     expect(facts.nestedCheckouts).toEqual(['ignored/nested'])
+  })
+
+  it('reports every independent nested checkout, not only the first', async () => {
+    const root = await newRepo()
+    await writeFile(join(root, '.gitignore'), '.dsh/\nignored/\n', 'utf8')
+    git(root, ['add', '.gitignore'])
+    git(root, ['commit', '-qm', 'ignore nested checkouts'])
+    const lane = await laneFor(root, 'nested-many')
+    for (const name of ['alpha', 'beta']) {
+      const nested = join(lane, 'ignored', name)
+      await mkdir(nested, { recursive: true })
+      git(nested, ['init', '-q'])
+    }
+    const facts = await laneFacts(lane)
+    expect(facts.nestedComplete).toBe(true)
+    expect([...facts.nestedCheckouts].sort()).toEqual(['ignored/alpha', 'ignored/beta'])
+    expect(facts.submoduleCheckouts).toEqual([])
+  })
+
+  it.skipIf(process.platform !== 'win32')(
+    'detects a case-variant Git marker on Windows',
+    async () => {
+      const root = await newRepo()
+      await writeFile(join(root, '.gitignore'), '.dsh/\nignored/\n', 'utf8')
+      git(root, ['add', '.gitignore'])
+      git(root, ['commit', '-qm', 'ignore nested checkout'])
+      const lane = await laneFor(root, 'nested-case')
+      const marker = join(lane, 'ignored', 'nested', '.GIT')
+      await mkdir(marker, { recursive: true })
+      await writeFile(join(marker, 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+      const facts = await laneFacts(lane)
+      expect(facts.nestedComplete).toBe(true)
+      expect(facts.nestedCheckouts).toEqual(['ignored/nested'])
+    },
+  )
+
+  it('stops a wide directory at the scan budget', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'nested-wide')
+    const wide = join(lane, 'wide')
+    await mkdir(wide, { recursive: true })
+    for (let start = 0; start < 2_100; start += 300) {
+      const end = Math.min(start + 300, 2_100)
+      await Promise.all(
+        Array.from({ length: end - start }, (_, offset) =>
+          mkdir(join(wide, `d${String(start + offset).padStart(4, '0')}`)),
+        ),
+      )
+    }
+    const facts = await laneFacts(lane)
+    expect(facts.nestedComplete).toBe(false)
+    expect(facts.nestedIssue).toContain('directories')
+  })
+})
+
+describe('creation time', () => {
+  it('uses the registration time for a lane added into an existing directory', async (ctx) => {
+    const root = await newRepo()
+    const lane = join(root, '..', `${root.split(/[\\/]/u).pop() ?? 'repo'}-existing-dir`)
+    temporary.push(lane)
+    await mkdir(lane)
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-existing-dir', lane])
+    await writeFile(join(lane, 'old.txt'), 'old\n', 'utf8')
+    git(lane, ['add', 'old.txt'])
+    git(lane, ['commit', '-qm', 'old work'], {
+      GIT_AUTHOR_DATE: '2020-01-01T00:00:00Z',
+      GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z',
+    })
+    const adminRoot = join(root, '.git', 'worktrees')
+    const [id] = await readdir(adminRoot)
+    if (id === undefined) throw new Error('the worktree registration is missing')
+    const adminDir = join(adminRoot, id)
+    const adminStats = await stat(adminDir)
+    const expected =
+      adminStats.birthtimeMs > 0
+        ? adminStats.birthtimeMs
+        : (await stat(join(adminDir, 'gitdir'))).birthtimeMs
+    if (expected === 0) {
+      ctx.skip('the filesystem records no birth time')
+      return
+    }
+    const facts = await laneFacts(lane)
+    expect(facts.createdComplete).toBe(true)
+    // The pre-existing destination directory's birth time is not the age.
+    expect(facts.createdMs).toBe(expected)
+    expect(facts.createdMs).toBeGreaterThan(Date.parse('2021-01-01T00:00:00Z'))
+  })
+
+  it('reports an unproven creation time when the registration cannot be read', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'creation-unknown')
+    await rm(join(lane, '.git'))
+    await writeFile(
+      join(lane, '.git'),
+      `gitdir: ${join(root, '.git', 'worktrees', 'missing')}\n`,
+      'utf8',
+    )
+    const identity = await resolveRepositoryIdentity(root)
+    const checkouts = await listCheckouts(root)
+    const entry = checkouts.find(
+      (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
+    )
+    if (entry === undefined) throw new Error(`no checkout at ${lane}`)
+    const facts = await readWorktree(entry, identity)
+    expect(facts.createdComplete).toBe(false)
+    expect(facts.createdIssue).toBeTruthy()
+    // The directory birth time remains the display fallback.
+    expect(facts.createdMs).toBeGreaterThan(0)
   })
 })
 
@@ -613,6 +769,22 @@ describe('inherited Git environment', () => {
       }
     }
   })
+
+  it("preserves Git's discovery ceiling", async () => {
+    const root = await newRepo()
+    const ceiling = join(root, 'packages')
+    const workspace = join(ceiling, 'nested')
+    await mkdir(workspace, { recursive: true })
+    const previous = process.env.GIT_CEILING_DIRECTORIES
+    process.env.GIT_CEILING_DIRECTORIES = ceiling
+    try {
+      // Discovery must stop at the ceiling instead of escaping to the repo.
+      await expect(resolveRepositoryIdentity(workspace)).rejects.toThrow('not a git repository')
+    } finally {
+      if (previous === undefined) delete process.env.GIT_CEILING_DIRECTORIES
+      else process.env.GIT_CEILING_DIRECTORIES = previous
+    }
+  })
 })
 
 const candidateConfig = { staleDays: 30, minIdleMinutes: 0, autoRemove: 'all' } as const
@@ -684,6 +856,75 @@ describe('candidate revalidation', () => {
     expect(row.permanent).toBe(true)
     expect(row.eligible).toBe(false)
   })
+
+  it('does not report a candidate eligible when the primary detaches during the read', async () => {
+    const root = await newRepo('develop')
+    const lane = await laneFor(root, 'primary-detach')
+    let lists = 0
+    const detaching: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args.includes('-z')) {
+        lists += 1
+        // The final inventory sees a detached primary; no branch selects a base.
+        if (lists === 3) git(root, ['checkout', '-q', '--detach', 'HEAD'])
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const candidate = await readCandidateWorktree(root, lane, { run: detaching })
+    if (candidate === undefined) throw new Error('the candidate was not re-read')
+    expect(candidate.changedReason).toBeUndefined()
+    expect(candidate.facts.merged).toBeUndefined()
+    expect(candidateRow(candidate).eligible).toBe(false)
+  })
+
+  it('returns a changed registration with a reason instead of dropping it', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'refresh-race')
+    let lists = 0
+    const committing: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args.includes('-z')) {
+        lists += 1
+        // A commit during the facts read changes the candidate's HEAD.
+        if (lists === 3) {
+          await writeFile(join(lane, 'late.txt'), 'late\n', 'utf8')
+          git(lane, ['add', 'late.txt'])
+          git(lane, ['commit', '-qm', 'late work'])
+        }
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const candidate = await readCandidateWorktree(root, lane, { run: committing })
+    if (candidate === undefined) throw new Error('the candidate was reported as absent')
+    expect(candidate.changedReason).toContain('HEAD')
+    expect(candidate.facts.checkout.head).toBe(git(lane, ['rev-parse', 'HEAD']).trim())
+    expect(candidate.facts.merged).toBeUndefined()
+    expect(candidateRow(candidate).eligible).toBe(false)
+  })
+})
+
+describe('cancelled removals', () => {
+  it('waits for the cancelled Git process to exit', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'slow-removal')
+    let released = false
+    const slow: GitRunner = (_args, _cwd, options) =>
+      new Promise((done) => {
+        options?.signal?.addEventListener(
+          'abort',
+          () => {
+            setTimeout(() => {
+              released = true
+              done({ stdout: Buffer.alloc(0), truncated: false })
+            }, 50)
+          },
+          { once: true },
+        )
+      })
+    await expect(removeCheckout(root, lane, true, { run: slow, timeoutMs: 20 })).rejects.toThrow(
+      'exceeded',
+    )
+    // The timeout error must not surface before the Git process is gone.
+    expect(released).toBe(true)
+  })
 })
 
 describe('fingerprint inputs', () => {
@@ -712,4 +953,23 @@ describe('fingerprint inputs', () => {
       )
     },
   )
+
+  it('reads index entries in bounded batches', async () => {
+    const root = await newRepo()
+    // 400 long names exceed the Windows process command line in one call.
+    const paths = Array.from(
+      { length: 400 },
+      (_, index) => `${'a'.repeat(80)}-${String(index).padStart(3, '0')}.txt`,
+    )
+    const sizes: number[] = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      const separator = args.indexOf('--')
+      sizes.push(args.slice(separator + 1).reduce((sum, value) => sum + value.length + 1, 0))
+      return defaultGitRunner(args, cwd, options)
+    }
+    const lines = await readIndexLines(root, paths, { run: recording })
+    expect(lines).toEqual([])
+    expect(sizes.length).toBeGreaterThan(1)
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(12_000)
+  })
 })

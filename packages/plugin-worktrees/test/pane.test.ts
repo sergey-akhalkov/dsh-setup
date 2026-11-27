@@ -90,7 +90,12 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
 }))
 
 import { apply } from '../src/client/index.tsx'
-import { readRepository, removeCheckout, resolveRepositoryIdentity } from '../src/host/git.ts'
+import {
+  readRepository,
+  removeCheckout,
+  resolveRepositoryIdentity,
+  samePath,
+} from '../src/host/git.ts'
 import { createWorktreeHost, type WorktreeHost } from '../src/host/index.ts'
 import {
   createWorktreeRoutes,
@@ -98,6 +103,7 @@ import {
   type FetchRoute,
   WORKTREE_DETAIL_ROUTE,
   WORKTREE_SWEEP_ROUTE,
+  type WorktreeRoutesHost,
 } from '../src/host/routes.ts'
 
 interface Element {
@@ -194,6 +200,7 @@ function hostFor(root: string): WorktreeHost {
     readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
     readRepository: (workspace) => readRepository(workspace),
     liveAgentCount: async () => 0,
+    liveAgentCountNow: () => 0,
     remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
     startSchedules: false,
   })
@@ -316,13 +323,15 @@ function mountPanel(routes: readonly FetchRoute[]): () => unknown {
 async function settle(
   root: () => unknown,
   done: (rendered: Rendered) => boolean,
-  timeoutMs = 15_000,
+  timeoutMs = 120_000,
 ): Promise<Rendered> {
   const started = Date.now()
   let current = (await render(root)).rendered
   while (!done(current)) {
     if (Date.now() - started > timeoutMs)
-      throw new Error('the pane did not reach the expected state')
+      throw new Error(
+        `the pane did not reach the expected state; text=${current.text.slice(-500)}; requests=${fetchCalls.slice(-5).join(', ')}; bodies=${JSON.stringify(requestBodies)}`,
+      )
     await flushAsync()
     current = (await render(root)).rendered
   }
@@ -411,7 +420,7 @@ function tabButton(label: string, elements: Element[]): Element | undefined {
   )
 }
 
-describe('registered pane', () => {
+describe('registered pane', { timeout: 300_000 }, () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     fetchCalls.length = 0
@@ -547,6 +556,72 @@ describe('registered pane', () => {
     expect(requestBodies).toHaveLength(1)
     expectDelete(requestBodies[0], fixture.kept, displayed)
     expect(refused.text).toContain('changed after the confirmation')
+    expect(worktreeListed(fixture.root, fixture.kept)).toBe(true)
+
+    const refreshed = (await readDetail(routes, fixture.kept)).confirmation?.fingerprint
+    expect(refreshed).toBeDefined()
+    expect(refreshed).not.toBe(displayed)
+
+    const before = listCalls()
+    await render(root, {
+      clicks: [(elements) => clickRowButton(elements, 'lane-kept', 'actions.confirmDelete')],
+    })
+    await settle(
+      root,
+      (rendered) =>
+        rendered.text.includes('notice.deleted') && !rendered.text.includes('lane-kept'),
+    )
+    expect(requestBodies).toHaveLength(2)
+    expectDelete(requestBodies[1], fixture.kept, refreshed)
+    expect(listCalls()).toBeGreaterThan(before)
+    expect(worktreeListed(fixture.root, fixture.kept)).toBe(false)
+  })
+
+  it('keeps the confirmation open when the final pre-removal read detects a changed file', async () => {
+    const fixture = await createRepository()
+    const host = hostFor(fixture.root)
+    activeHost = host
+    // The Host now re-reads the candidate three times before removal; add a file
+    // after its second read so only the final pre-removal check can see it.
+    const base = host.routes
+    let reads = 0
+    const lateRoutes: WorktreeRoutesHost = {
+      ...base,
+      readCandidate: async (workspace, path) => {
+        const read = await base.readCandidate(workspace, path)
+        if (samePath(path, fixture.kept)) {
+          reads += 1
+          if (reads === 2) {
+            await writeFile(join(fixture.kept, 'arrived.txt'), 'arrived\n', 'utf8')
+          }
+        }
+        return read
+      },
+    }
+    const routes = createWorktreeRoutes(lateRoutes)
+    const root = mountPanel(routes)
+    await settle(root, (rendered) => rendered.text.includes('lane-kept'))
+
+    // The first unsafe click only opens the confirmation.
+    await render(root, {
+      clicks: [(elements) => clickRowButton(elements, 'lane-kept', 'actions.delete')],
+    })
+    await settle(root, (rendered) => rendered.text.includes('actions.confirmDelete'))
+    const displayed = (await readDetail(routes, fixture.kept)).confirmation?.fingerprint
+    expect(displayed).toBeDefined()
+
+    // The first "Delete anyway" passes the first read; the final read sees the
+    // file and refuses with the replacement confirmation at the top level.
+    await render(root, {
+      clicks: [(elements) => clickRowButton(elements, 'lane-kept', 'actions.confirmDelete')],
+    })
+    const refused = await settle(root, (rendered) =>
+      rendered.text.includes('changed after the confirmation'),
+    )
+    expect(requestBodies).toHaveLength(1)
+    expectDelete(requestBodies[0], fixture.kept, displayed)
+    expect(refused.text).toContain('actions.confirmDelete')
+    expect(refused.text).toContain('arrived.txt')
     expect(worktreeListed(fixture.root, fixture.kept)).toBe(true)
 
     const refreshed = (await readDetail(routes, fixture.kept)).confirmation?.fingerprint

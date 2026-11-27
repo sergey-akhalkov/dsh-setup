@@ -146,6 +146,19 @@ async function reportFiles(root: string): Promise<string[]> {
   }
 }
 
+/** The catch-up delay plus a full repository read under a loaded runner. */
+const REPORT_WAIT_MS = 120_000
+
+/** Wait for the discovery catch-up's report instead of assuming a fixed sleep. */
+async function waitForReportFiles(root: string): Promise<string[]> {
+  const started = Date.now()
+  for (;;) {
+    const reports = await reportFiles(root)
+    if (reports.length > 0 || Date.now() - started > REPORT_WAIT_MS) return reports
+    await sleep(500)
+  }
+}
+
 function reportRows(
   rows: readonly { path: string; status: string; reason: string; error?: string }[],
   container: string,
@@ -181,6 +194,20 @@ async function call(
         : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
     }),
   )
+}
+
+/** Wait for the startup report through the reports route (loaded runners are slow). */
+async function waitForReports(
+  routes: readonly FetchRoute[],
+  session: string,
+): Promise<ReportsPayload> {
+  const started = Date.now()
+  for (;;) {
+    const response = await call(routes, WORKTREE_REPORTS_ROUTE, undefined, { session })
+    const payload = (await response.json()) as ReportsPayload
+    if (payload.reports.length > 0 || Date.now() - started > REPORT_WAIT_MS) return payload
+    await sleep(500)
+  }
 }
 
 interface Fixture {
@@ -391,11 +418,7 @@ describe('acceptance: worktree cleanup', { retry: 0 }, () => {
       const branchesBefore = branchRefs(fixture.root)
 
       // Discovery runs through apply; its catch-up sweep must keep the lane.
-      await sleep(20_000)
-      const startupResponse = await call(routes, WORKTREE_REPORTS_ROUTE, undefined, {
-        session: 'session-1',
-      })
-      const startup = (await startupResponse.json()) as ReportsPayload
+      const startup = await waitForReports(routes, 'session-1')
       expect(startup.reports.length).toBeGreaterThanOrEqual(1)
       const startupReport = startup.reports[startup.reports.length - 1]
       expect(startupReport?.trigger).toBe('startup')
@@ -497,8 +520,7 @@ describe('acceptance: worktree cleanup', { retry: 0 }, () => {
       // No route is called for the late workspace: only agent/created identifies it.
       const before = worktreePaths(lateRoot)
       harness.emitAgent('session-2', lateRoot)
-      await sleep(20_000)
-      const reports = await reportFiles(lateRoot)
+      const reports = await waitForReportFiles(lateRoot)
       expect(reports.length).toBeGreaterThanOrEqual(1)
       const payload = JSON.parse(
         await readFile(

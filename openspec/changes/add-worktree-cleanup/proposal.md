@@ -39,10 +39,12 @@ bookkeeping, and it is easy to forget which checkout still has unmerged work.
   sweeps). A row offers `Delete`; unsafe rows require the confirmation above.
 - **Protection.** The main checkout, DSH-owned `.agents/worktrees/**` checkouts, Git-locked
   worktrees, workflow review snapshots (also when detached), and a worktree containing another
-  protected checkout are never removed, even by a confirmed delete. Automatic removal also keeps every
-  lane checkout while an agent is running a turn in the workspace and while the checkout is inside the
-  `minIdleMinutes` window; detached checkouts are kept by sweeps and removed only through the unsafe
-  confirmation.
+  registered worktree or an independent Git checkout (including under an ignored directory; an
+  incomplete containment scan also refuses) are never removed, even by a confirmed delete. Automatic
+  removal also keeps every lane checkout while an agent visible to the sweeping Host is running a turn
+  in the workspace and while the checkout is inside the `minIdleMinutes` window; a turn in another
+  Host process is not visible, so separate Hosts do not coordinate removal. Detached checkouts are
+  kept by sweeps and removed only through the unsafe confirmation.
 - New plugin config row with `staleDays`, `sweepAt`, `autoRemove`, and `minIdleMinutes` defaults; the
   setup bundle gains the package dependency, the fragment row, owner defaults, docs, and regenerated
   artifacts.

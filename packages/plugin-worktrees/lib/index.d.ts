@@ -24,6 +24,11 @@ export interface WorktreeHostOptions {
     readonly readRepository: (workspace: string) => Promise<RepositoryFacts>;
     /** Agents executing a turn in the workspace right now. */
     readonly liveAgentCount: (workspace: string) => Promise<number>;
+    /**
+     * The synchronous follow-up to {@link liveAgentCount}: unknown sessions count
+     * as present, so it can run immediately before a removal without awaiting.
+     */
+    readonly liveAgentCountNow?: (workspace: string) => number;
     readonly remove: (primary: string, path: string, force: boolean, signal?: AbortSignal) => Promise<void>;
     /** Git seam for removals, so a test can record the exact arguments. */
     readonly runGit?: GitRunner;

@@ -111,6 +111,11 @@ export interface WorktreeRoutesHost {
     readCandidate(workspace: string, path: string): Promise<CandidateRead | undefined>;
     /** Agents executing a turn in this workspace right now. */
     liveAgentCount(workspace: string): Promise<number>;
+    /**
+     * The live set again, synchronously: a turn that started during a read is
+     * counted without another await before a removal.
+     */
+    liveAgentCountNow?(workspace: string): number;
     /** Run (or refuse as already running) one sweep for the workspace's repository. */
     sweep(workspace: string, trigger: SweepTrigger): Promise<SweepOutcome>;
     /** The stored reports and the latest in-memory report-write failure. */

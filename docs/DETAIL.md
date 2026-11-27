@@ -43,17 +43,17 @@ Every read recomputes the row from Git; nothing but sweep reports is persisted.
 Permanent protections refuse every removal, including a confirmed manual delete. Advisory ones block
 only the automatic sweep and leave the explicit manual path.
 
-| Protection                                                      | Class     |
-| --------------------------------------------------------------- | --------- |
-| Primary checkout                                                | permanent |
-| Checkout under `.agents/worktrees/`                             | permanent |
-| Git-locked worktree                                             | permanent |
-| Workflow review snapshot under `.dsh/workflows/snapshots/`      | permanent |
-| A checkout whose directory contains another registered worktree | permanent |
-| An agent executing a turn in the workspace                      | advisory  |
-| A checkout inside the `minIdleMinutes` window                   | advisory  |
-| A detached checkout                                             | advisory  |
-| A non-`lane-` branch under `autoRemove: managed`                | advisory  |
+| Protection                                                                                                                       | Class     |
+| -------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| Primary checkout                                                                                                                 | permanent |
+| Checkout under `.agents/worktrees/`                                                                                              | permanent |
+| Git-locked worktree                                                                                                              | permanent |
+| Workflow review snapshot under `.dsh/workflows/snapshots/`                                                                       | permanent |
+| A checkout whose directory contains another registered worktree or an independent Git checkout (an incomplete scan also refuses) | permanent |
+| An agent executing a turn in the workspace in this Host                                                                          | advisory  |
+| A checkout inside the `minIdleMinutes` window                                                                                    | advisory  |
+| A detached checkout                                                                                                              | advisory  |
+| A non-`lane-` branch under `autoRemove: managed`                                                                                 | advisory  |
 
 ## Safe automatic removal
 
@@ -63,7 +63,7 @@ a complete read proves the checkout clean. The read requests `--untracked-files=
 silently trims, and has a per-command timeout. A timeout, a cap hit, a truncated output, a populated
 submodule, or an `assume-unchanged`/`skip-worktree` file whose content does not match the index makes
 the worktree unsafe. Immediately before each `git worktree remove` the sweep re-reads every condition
-and re-plans with the current live-agent count; it never passes `--force` and leaves the branch and
+and re-plans with the live-agent count visible to this Host; it never passes `--force` and leaves the branch and
 its commits. A Git refusal is recorded as `failed` with Git's message and is not retried.
 
 ## Report format
@@ -87,9 +87,10 @@ decision.
 
 - **Safe row** (`safe`: merged, clean, complete read, and outside every advisory protection): one
   click, `git worktree remove` without `--force`.
-- **Advisory-protected row** (an agent's turn, the idle window, a detached checkout, the manual
-  scope, or `autoRemove: off`): the explicit manual path, which requires the fingerprint-bound
-  confirmation below.
+- **Advisory-protected row** (an agent's turn visible to this Host, the idle window, a detached
+  checkout, the manual scope, or `autoRemove: off`): the explicit manual path. A row whose contents
+  the Host can verify gets the fingerprint-bound confirmation below; a populated submodule, an unknown
+  base, or an incomplete verification is refused instead.
 - **Unsafe row**: the Host issues a confirmation naming the commits outside the base branch and the
   uncommitted files, bound to a fingerprint of the head, the branch or detached state, those commits,
   the sha256 content digest of every changed file (a symlink by its raw target bytes), and the index

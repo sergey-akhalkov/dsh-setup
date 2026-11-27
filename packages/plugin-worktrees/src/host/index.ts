@@ -100,6 +100,11 @@ export interface WorktreeHostOptions {
   readonly readRepository: (workspace: string) => Promise<RepositoryFacts>
   /** Agents executing a turn in the workspace right now. */
   readonly liveAgentCount: (workspace: string) => Promise<number>
+  /**
+   * The synchronous follow-up to {@link liveAgentCount}: unknown sessions count
+   * as present, so it can run immediately before a removal without awaiting.
+   */
+  readonly liveAgentCountNow?: (workspace: string) => number
   readonly remove: (
     primary: string,
     path: string,
@@ -123,6 +128,8 @@ interface Target {
   readonly workspace: string
   readonly reports: ReportStore
   readonly sweeper: WorkspaceSweeper
+  /** A live agent identified this repository, so it owns a schedule once possible. */
+  discovered: boolean
   schedule?: SweepSchedule
 }
 
@@ -146,7 +153,20 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
   const targets = new Map<string, Target>()
   const identities = new Map<string, Promise<RepositoryIdentity>>()
   const gitOptions = options.runGit === undefined ? {} : { run: options.runGit }
+  // Provider availability: an identify that finishes after its provider left
+  // stays retained, and only a later resume may arm its timer.
+  let paused = false
   let disposed = false
+
+  /** A report store bound to the enrolled checkout and its Git common directory. */
+  const storeFor = (identity: RepositoryIdentity): ReportStore =>
+    new ReportStore(identity.primary, {
+      ...(identity.bare ? { noCheckout: true } : {}),
+      verify: async () => {
+        const current = await options.readIdentity(identity.primary).catch(() => undefined)
+        return current !== undefined && current.commonDir === identity.commonDir
+      },
+    })
 
   const identityFor = (workspace: string): Promise<RepositoryIdentity> => {
     // Cache only in-flight lookups: a session directory can be reused for a
@@ -165,8 +185,9 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
     if (disposed) throw new Error('the worktree host is disposed')
     const existing = targets.get(identity.commonDir)
     if (existing !== undefined) return existing
-    const reports = new ReportStore(identity.primary, identity.bare ? { noCheckout: true } : {})
+    const reports = storeFor(identity)
     const primary = identity.primary
+    const liveAgentsNow = options.liveAgentCountNow
     const sweeper = new WorkspaceSweeper({
       config: options.config,
       now,
@@ -180,11 +201,21 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
         return options.readRepository(primary)
       },
       liveAgentCount: () => options.liveAgentCount(primary),
+      ...(liveAgentsNow === undefined ? {} : { liveAgentCountNow: () => liveAgentsNow(primary) }),
       refreshCandidate: async (path, signal) => {
         const refreshed = await readCandidateWorktree(primary, path, gitOptions, signal)
         // Only a confirmed absent registration is undefined; a failed or
         // foreign read is a Git failure the sweep reports with its message.
         if (refreshed === undefined) return undefined
+        // A registration that changed during the read is kept with its reason.
+        if (refreshed.changedReason !== undefined) {
+          return {
+            primary: refreshed.identity.primary,
+            ...(refreshed.identity.base === undefined ? {} : { base: refreshed.identity.base }),
+            facts: refreshed.facts,
+            changedReason: refreshed.changedReason,
+          }
+        }
         if (refreshed.identity.commonDir !== identity.commonDir) {
           throw new Error('the checkout no longer resolves to this repository')
         }
@@ -206,7 +237,7 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       },
       candidateTimeoutMs: options.candidateTimeoutMs,
     })
-    const target: Target = { identity, workspace: primary, reports, sweeper }
+    const target: Target = { identity, workspace: primary, reports, sweeper, discovered: false }
     targets.set(identity.commonDir, target)
     return target
   }
@@ -226,13 +257,20 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
     target.schedule.resume()
   }
 
-  const routes: WorktreeRoutesHost = {
+  // The extra synchronous count is available to a route that must recheck the
+  // live set immediately before a confirmed removal.
+  const routes: WorktreeRoutesHost & {
+    readonly liveAgentCountNow?: (workspace: string) => number
+  } = {
     config: options.config,
     now,
     workspaceOf: options.workspaceOf,
     readRepository: options.readRepository,
     readCandidate: (workspace, path) => readCandidateWorktree(workspace, path, gitOptions),
     liveAgentCount: options.liveAgentCount,
+    ...(options.liveAgentCountNow === undefined
+      ? {}
+      : { liveAgentCountNow: options.liveAgentCountNow }),
     sweep: async (workspace: string, trigger: SweepTrigger): Promise<SweepOutcome> => {
       // A request never makes the workspace a target: it uses the repository's
       // shared sweeper, and only live-agent discovery arms a schedule.
@@ -249,12 +287,7 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       const identity = await identityFor(workspace)
       const target = targets.get(identity.commonDir)
       if (target === undefined) {
-        return {
-          reports: await new ReportStore(
-            identity.primary,
-            identity.bare ? { noCheckout: true } : {},
-          ).list(),
-        }
+        return { reports: await storeFor(identity).list() }
       }
       const reports = await target.reports.list()
       return {
@@ -269,16 +302,23 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
     routes,
     async identify(workspace) {
       if (disposed) return
-      startSchedule(await targetFor(workspace))
+      const target = await targetFor(workspace)
+      target.discovered = true
+      // A discovery that finishes after its provider left stays retained; only
+      // a resume that verifies the retained identity may arm its timer.
+      if (paused) return
+      startSchedule(target)
     },
     pause() {
+      paused = true
       for (const target of targets.values()) target.schedule?.pause()
     },
     async resume() {
       if (disposed) return
+      const retained = [...targets.values()]
+      const verified = new Set<Target>()
       await Promise.all(
-        [...targets.values()].map(async (target) => {
-          if (target.schedule === undefined) return
+        retained.map(async (target) => {
           let current: RepositoryIdentity
           try {
             current = await options.readIdentity(target.identity.primary)
@@ -290,14 +330,22 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
             // The primary path now resolves to another repository: forget the
             // retained target instead of resuming a sweep for the wrong repo.
             if (targets.get(target.identity.commonDir) === target) {
-              target.schedule.dispose()
+              target.schedule?.dispose()
               targets.delete(target.identity.commonDir)
             }
             return
           }
-          target.schedule.resume()
+          verified.add(target)
         }),
       )
+      paused = false
+      for (const target of targets.values()) {
+        if (!target.discovered) continue
+        // A retained target arms only after its identity verified; a target a
+        // live agent discovered while paused is fresh evidence and may arm.
+        if (retained.includes(target) && !verified.has(target)) continue
+        startSchedule(target)
+      }
     },
     dispose() {
       disposed = true
@@ -327,43 +375,70 @@ function sessionKey(agent: AgentLike): unknown {
   return session
 }
 
-/** The agent whose turn is running in `commonDir`, counted for the policy. */
-async function countRunningAgents(
-  services: HostServices,
-  workspace: string,
+/**
+ * Live-agent counting for one Host. `resolve` learns each running session's
+ * repository membership; `now` re-reads the running set synchronously and
+ * counts every session not proven elsewhere, so a turn that starts during a
+ * lookup (or immediately after it) still keeps the checkout.
+ */
+function createLiveAgentCounter(
+  services: () => HostServices | undefined,
   commonDirOf: (directory: string) => Promise<string>,
-): Promise<number> {
-  const running = (): AgentLike[] =>
-    services.agents.list().filter((agent) => agent.status === 'running')
-  const snapshot = running()
-  if (snapshot.length === 0) return 0
-  const workspaceCommon = await commonDirOf(workspace).catch(() => undefined)
-  // An unresolved identity must keep the checkout, never free it.
-  if (workspaceCommon === undefined) return 1
-  let count = 0
-  const here = async (agent: AgentLike): Promise<boolean> => {
-    let directory: string
-    try {
-      directory = services.workingDirectory.get(agent.session)
-    } catch {
-      // A running agent whose directory cannot be read may be here: keep.
-      return true
+): {
+  resolve: (workspace: string) => Promise<number>
+  now: (workspace: string) => number
+} {
+  let membership:
+    | { readonly workspace: string; readonly elsewhere: ReadonlySet<unknown> }
+    | undefined
+  const running = (bound: HostServices): AgentLike[] =>
+    bound.agents.list().filter((agent) => agent.status === 'running')
+  const now = (workspace: string): number => {
+    const bound = services()
+    if (bound === undefined) return 1
+    const elsewhere =
+      membership !== undefined && membership.workspace === workspace
+        ? membership.elsewhere
+        : undefined
+    let count = 0
+    for (const agent of running(bound)) {
+      if (elsewhere?.has(sessionKey(agent)) === true) continue
+      count += 1
     }
-    const agentCommon = await commonDirOf(directory).catch(() => undefined)
-    // A running agent whose repository cannot be resolved may be here.
-    return agentCommon === undefined || agentCommon === workspaceCommon
+    return count
   }
-  for (const agent of snapshot) {
-    if (await here(agent)) count += 1
+  const resolve = async (workspace: string): Promise<number> => {
+    const bound = services()
+    if (bound === undefined) return 1
+    const snapshot = running(bound)
+    if (snapshot.length === 0) {
+      membership = { workspace, elsewhere: new Set() }
+      return 0
+    }
+    const workspaceCommon = await commonDirOf(workspace).catch(() => undefined)
+    // An unresolved workspace identity must keep the checkout, never free it.
+    if (workspaceCommon === undefined) return 1
+    const elsewhere = new Set<unknown>()
+    for (const agent of snapshot) {
+      let directory: string
+      try {
+        directory = bound.workingDirectory.get(agent.session)
+      } catch {
+        // An unreadable directory is unresolved, so `now` keeps the checkout.
+        continue
+      }
+      const agentCommon = await commonDirOf(directory).catch(() => undefined)
+      // Only a repository that resolved elsewhere proves the session is away.
+      if (agentCommon !== undefined && agentCommon !== workspaceCommon) {
+        elsewhere.add(sessionKey(agent))
+      }
+    }
+    membership = { workspace, elsewhere }
+    // Synchronous final check after every await: a turn that started during
+    // the membership lookups is not in the snapshot and therefore counts.
+    return now(workspace)
   }
-  // The snapshot was taken before those lookups awaited. A turn that started
-  // meanwhile must still keep the checkout, so revalidate the live set.
-  const known = new Set(snapshot.map(sessionKey))
-  for (const agent of running()) {
-    if (known.has(sessionKey(agent))) continue
-    if (await here(agent)) count += 1
-  }
-  return count
+  return { resolve, now }
 }
 
 /** The workspace of a live session, or undefined when the session is not live. */
@@ -404,15 +479,14 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
 
   // One Host per plugin fiber: a replaced service provider pauses and rebinds
   // the retained targets instead of restoring them from session directories.
+  const liveAgents = createLiveAgentCounter(() => services, commonDirOf)
   const host = createWorktreeHost({
     config,
     workspaceOf: (sessionId) => sessionWorkspace(services, sessionId),
     readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
     readRepository: (workspace) => readRepository(workspace),
-    liveAgentCount: (workspace) =>
-      services === undefined
-        ? Promise.resolve(1)
-        : countRunningAgents(services, workspace, commonDirOf),
+    liveAgentCount: (workspace) => liveAgents.resolve(workspace),
+    liveAgentCountNow: (workspace) => liveAgents.now(workspace),
     remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
     onError: (error) => {
       console.error(`[${name}] a sweep failed: ${errorText(error)}`)
@@ -455,10 +529,12 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       }
     }
     if (typeof serviceCtx.effect === 'function') {
-      // Losing the provider stops the timers but keeps the targets; a
-      // replacement re-verifies each identity before resuming its schedule.
+      // Losing the provider stops the timers, drops the services reference, and
+      // keeps the targets; a replacement re-verifies each identity first.
       serviceCtx.effect(() => () => {
-        if (services === bound) host.pause()
+        if (services !== bound) return
+        services = undefined
+        host.pause()
       })
     }
     void host.resume().catch((error: unknown) => {

@@ -42,6 +42,11 @@ export declare function reportName(at: Date): string;
 export interface ReportStoreOptions {
     /** The primary path is a bare repository, so no checkout can hold reports. */
     readonly noCheckout?: boolean;
+    /**
+     * Re-prove the enrolled repository identity (checkout plus Git common
+     * directory) before writing or pruning; false writes and prunes nothing.
+     */
+    readonly verify?: () => Promise<boolean>;
     /** Test seam: runs after the directory check and before a publish or prune step. */
     readonly beforeStep?: (step: 'publish' | 'prune', name: string) => Promise<void>;
 }
@@ -56,6 +61,8 @@ export declare class ReportStore {
     constructor(primary: string, options?: ReportStoreOptions);
     /** Refuse the store once the canonical primary path resolves somewhere else. */
     private root;
+    /** Re-prove the enrolled repository identity supplied by the Host wiring. */
+    private identityHolds;
     /** The reports directory when it is provably inside the primary checkout. */
     private directory;
     private fail;

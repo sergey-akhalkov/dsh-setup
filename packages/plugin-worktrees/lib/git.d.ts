@@ -76,8 +76,14 @@ export interface FlaggedFile {
 /** Everything one read learns about one linked checkout. */
 export interface WorktreeFacts {
     readonly checkout: CheckoutEntry;
-    /** Directory birth time in epoch milliseconds; the creation time the panel shows. */
+    /**
+     * Creation time in epoch milliseconds: a linked checkout's Git registration
+     * time, else the checkout directory's birth time.
+     */
     readonly createdMs: number;
+    /** The creation time was established; false leaves the age unproven. */
+    readonly createdComplete: boolean;
+    readonly createdIssue?: string;
     /** The newest of the branch's last commit and the changed paths' mtimes. */
     readonly lastActivityMs: number;
     /** The branch's commit time was read; a failed read keeps the checkout. */
@@ -96,10 +102,13 @@ export interface WorktreeFacts {
     readonly submodulePopulated: boolean;
     readonly submoduleIssue?: string;
     /**
-     * Relative paths of Git checkouts nested below this one, ignored directories
-     * included. A nonempty list is a checkout that removal would erase.
+     * Relative paths of other repositories' checkouts nested below this one,
+     * ignored directories included. A nonempty list is a checkout removal would
+     * erase.
      */
     readonly nestedCheckouts: readonly string[];
+    /** Relative paths of populated submodule checkouts (tracked gitlinks). */
+    readonly submoduleCheckouts: readonly string[];
     /** The bounded nested-checkout scan finished; false leaves removal unproven. */
     readonly nestedComplete: boolean;
     readonly nestedIssue?: string;
@@ -169,11 +178,14 @@ export declare function removeCheckout(primary: string, path: string, force: boo
 export interface CandidateRead {
     readonly identity: RepositoryIdentity;
     readonly facts: WorktreeFacts;
+    /** The final registration no longer matches the facts; the candidate is kept. */
+    readonly changedReason?: string;
 }
 /**
  * Re-read one worktree only, without waiting for unrelated checkouts: Git
  * registration, the candidate's own safety facts, and containment of every
- * other registered checkout. Returns undefined when the path is no longer a
- * registered worktree.
+ * other registered checkout. Returns undefined only when the path is no longer
+ * a registered worktree; a registration that changed during the read is
+ * returned with `changedReason` and unproven ancestry.
  */
 export declare function readCandidateWorktree(workspace: string, wantedPath: string, options?: GitOptions, signal?: AbortSignal): Promise<CandidateRead | undefined>;

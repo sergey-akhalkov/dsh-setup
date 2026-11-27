@@ -64,7 +64,9 @@
   the turn was running that kept `lane-merged` for "an agent is running a turn in this workspace", the
   retained-target sweep after the turn that removed only that lane, every kept row and reason, the
   before/after worktree and branch inventories, and the `reports` payload the Report segment consumes.
-  The other scenarios (autoRemove: off, detached primary without main, hidden untracked file, populated
-  submodule, forced fingerprint delete, and a live browser walk of the Report panel) remain covered by
-  the fake-service acceptance, fake-clock host suite, and mounted-pane suite rather than a second live
-  run.
+  A post-review extension opened the Worktrees → Report segment in the live host and recorded the
+  displayed `lane-merged` removal and kept rows; in the same fixture, a second throwaway host with
+  `autoRemove: off` kept a new `lane-off` lane with the disabled-scope reason (`live-acceptance.json`
+  `reportSegment` / `disabledScope`). The other scenarios (detached primary without main, hidden
+  untracked file, populated submodule, and forced fingerprint delete) remain covered by the fake-service
+  acceptance, fake-clock host suite, and mounted-pane suite rather than a second live run.

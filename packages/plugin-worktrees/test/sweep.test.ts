@@ -48,6 +48,7 @@ function facts(
       ...(locked === undefined ? {} : { locked }),
     },
     createdMs: NOW - DAY,
+    createdComplete: true,
     lastActivityMs: NOW - DAY,
     activityComplete: true,
     changed: [],
@@ -60,6 +61,7 @@ function facts(
     submodulePopulated: false,
     contains: [],
     nestedCheckouts: [],
+    submoduleCheckouts: [],
     nestedComplete: true,
     ...rest,
   }
@@ -186,6 +188,44 @@ describe('sweep execution', () => {
     expect(calls.removed).toEqual([])
     if (outcome.status !== 'ran') return
     expect(outcome.report.kept[0]?.status).toBe('modified')
+  })
+
+  it('re-reads the candidate after resolving an unrelated agent', {
+    timeout: 10_000,
+  }, async () => {
+    const lane = facts('/repo/main/../wt-1')
+    const flagged = facts('/repo/main/../wt-1', {
+      flagged: [{ path: 'f.txt', tag: 'h', differs: true }],
+    })
+    let edited = false
+    let lookupStarted = false
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let lookups = 0
+    const { sweeper: run, calls } = await sweeper({
+      reads: [repository([lane])],
+      // The focused read follows the agent lookup: it must observe the edit.
+      refresh: async () => candidateOf(repository([edited ? flagged : lane]), lane.checkout.path),
+      liveAgents: () => {
+        lookups += 1
+        if (lookups === 2) {
+          lookupStarted = true
+          // The unrelated lookup is still pending when the file changes.
+          return gate.then(() => 0)
+        }
+        return 0
+      },
+    })
+    const sweeping = run.sweep('schedule')
+    await waitUntil(() => lookupStarted)
+    edited = true
+    release()
+    const outcome = await sweeping
+    expect(calls.removed).toEqual([])
+    if (outcome.status !== 'ran') return
+    expect(outcome.report.kept[0]?.reason).toContain('differs from the index')
   })
 
   it('skips removal when an agent starts a turn after planning', async () => {
