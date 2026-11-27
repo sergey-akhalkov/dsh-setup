@@ -57,7 +57,7 @@ async function recordsFor(harness: BlockReviewHarness, goalId = 'goal-1'): Promi
     return (
       await readdir(join(harness.workspace, '.dsh', 'goal-continuity', 'block-review', goalId))
     )
-      .filter((name) => name.endsWith('.json'))
+      .filter((name) => /^[0-9a-f]{64}\.json$/u.test(name))
       .sort()
   } catch {
     return []

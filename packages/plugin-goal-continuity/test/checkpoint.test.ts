@@ -513,16 +513,19 @@ describe('work checkpoint record', () => {
       next: 'write the regression test',
     })
     const record = await harness.readRecord(3)
-    const { checkpoint, time, session, ...decision } = record
+    const { checkpoint, time, session, callId, digest, ...decision } = record
     expect(checkpoint).toMatch(/^checkpoint-3-[a-f0-9]{8}$/u)
     expect(typeof time).toBe('string')
     expect(session).toBe(harness.sessionId)
+    expect(callId).toMatch(/^call-/u)
+    expect(digest).toMatch(/^[a-f0-9]{64}$/u)
     expect(decision).toEqual({
       version: 2,
       revision: 1,
       turn: 3,
       outcome: 'continue',
       verified: ['the parser test fails on the empty input'],
+      decisions: [],
       lanes: [
         { id: 'guard', owner: 'lead', scope: ['src/parser.ts'], state: 'done', blockedBy: [] },
         {
@@ -724,11 +727,11 @@ describe('close gate', () => {
     expect(harness.steers).toHaveLength(1)
   })
 
-  it('does not trigger when the last tool call asks the user', async () => {
+  it('does not trigger when the last tool call is a pending question', async () => {
     const harness = await create()
     workingTurn(harness)
     const question = harness.toolCall('ask_user_question', { question: 'which lane?' })
-    harness.toolResult(question, 'answered')
+    harness.toolResult(question, '{"pending":true,"callId":"call-pending"}')
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
   })
@@ -795,12 +798,21 @@ describe('bottleneck owner rule', () => {
     expect(harness.steers).toHaveLength(0)
   })
 
-  it('accepts a user_decision question for a worker-owned bottleneck', async () => {
+  it('accepts an authenticated user_decision for a worker-owned bottleneck', async () => {
     const harness = await create({ availableTools: ['subagent'] })
     harness.turnStart()
     await harness.checkpoint(plan({ owner: 'lane-docs', action: 'user_decision' }))
-    const callId = harness.toolCall('ask_user_question', { question: 'which route?' })
-    harness.toolResult(callId, 'answered')
+    const callId = harness.toolCall('ask_user_question', {
+      questions: [{ id: 'guard-missing', question: 'which route?', options: [{ label: 'a' }] }],
+    })
+    harness.toolResult(
+      callId,
+      JSON.stringify({ answers: [{ id: 'guard-missing', selected: ['a'] }] }),
+    )
+    await harness.checkpoint({
+      ...plan({ owner: 'lane-docs', action: 'user_decision' }),
+      decisions: [{ id: 'guard-missing', askCallId: callId, kind: 'answered', option: 'a' }],
+    })
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
   })
@@ -813,7 +825,7 @@ describe('bottleneck owner rule', () => {
     worker(harness, { prompt: `take the lane for ${id} on guard-missing` })
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
-    expect(noticeText(harness.steers[0] as never)).toContain('ask_user_question')
+    expect(noticeText(harness.steers[0] as never)).toContain('amended work_checkpoint')
   })
 
   it('matches a worker start carrying an id with JSON-escaped characters', async () => {

@@ -451,6 +451,7 @@ const MAX_SUBJECT_CHARS = 2000;
 /** Visible error codes: a denial names its cause and the record. */
 const REJECTED_CODE = 'GOAL_BLOCK_REVIEW_REJECTED';
 const QUESTION_REJECTED_CODE = 'GOAL_QUESTION_REVIEW_REJECTED';
+const DECISION_REJECTED_CODE = 'GOAL_DECISION_ALREADY_ASKED';
 const UNAVAILABLE_CODE = 'GOAL_BLOCK_REVIEW_UNAVAILABLE';
 const REVIEW_ERROR_CODE = 'GOAL_BLOCK_REVIEW_ERROR';
 const EXHAUSTED_CODE = 'GOAL_BLOCK_REVIEW_EXHAUSTED';
@@ -750,12 +751,13 @@ function buildEvidence(agent, goal, subject, workspace) {
     };
 }
 /** SHA-256 over the objective, the subject kind and text, and the redacted evidence bundle. */
-function evidenceDigest(objective, subjectKind, subject, evidence) {
+function evidenceDigest(objective, subjectKind, subject, evidence, decisionDigest) {
     return createHash('sha256')
         .update(JSON.stringify({
         objective,
         subjectKind,
         subject,
+        ...(decisionDigest === undefined ? {} : { decisionDigest }),
         rounds: evidence.rounds,
         userMessages: evidence.userMessages,
         runtimePolicy: evidence.runtimePolicy,
@@ -767,6 +769,182 @@ function evidenceDigest(objective, subjectKind, subject, evidence) {
 /** The JSON-normalized, bounded, redacted call arguments a question review judges. */
 function questionSubject(argumentsValue, workspace) {
     return bound(redact(JSON.stringify(argumentsValue) ?? '', workspace), MAX_SUBJECT_CHARS);
+}
+/** Canonical, trimmed, key-sorted JSON for the complete decision-bearing fields. */
+function canonicalDecisionValue(value) {
+    if (typeof value === 'string')
+        return value.trim();
+    if (Array.isArray(value))
+        return value.map(canonicalDecisionValue);
+    if (isRecord(value)) {
+        return Object.fromEntries(Object.keys(value)
+            .sort()
+            .map((key) => [key, canonicalDecisionValue(value[key])]));
+    }
+    return value;
+}
+/** The decision fields of one `ask_user_question` call, excluding wait timing. */
+function decisionFieldsOf(argumentsValue) {
+    if (isRecord(argumentsValue) && argumentsValue.questions !== undefined) {
+        return canonicalDecisionValue({ questions: argumentsValue.questions });
+    }
+    return canonicalDecisionValue(argumentsValue);
+}
+/** The complete canonical decision digest; taken before any display truncation. */
+function decisionDigestOf(argumentsValue) {
+    return createHash('sha256')
+        .update(JSON.stringify(decisionFieldsOf(argumentsValue)))
+        .digest('hex');
+}
+function questionReviewDirectory(workspace, goalId) {
+    return join(recordDirectory(workspace, goalId), 'questions');
+}
+function questionReviewPathFor(workspace, goalId, callId) {
+    return join(questionReviewDirectory(workspace, goalId), `${goalDirectoryName(callId)}.json`);
+}
+/** Persist the authenticated question classification for checkpoint write-time checks. */
+function writeQuestionReview(workspace, goal, askCallId, digest, decisionDigest, reviewed, classification) {
+    writeStateRecord(questionReviewPathFor(workspace, goal.id, askCallId), {
+        version: 1,
+        goalId: goal.id,
+        revision: goal.revision,
+        askCallId,
+        digest,
+        decisionDigest,
+        reviewed,
+        ...(classification === undefined ? {} : { classification }),
+        at: new Date().toISOString(),
+    });
+}
+/** Read one persisted question classification; absent or malformed is no record. */
+function readQuestionReview(workspace, goalId, askCallId) {
+    const value = readStateRecord(questionReviewPathFor(workspace, goalId, askCallId));
+    if (value === undefined ||
+        value.goalId !== goalId ||
+        value.askCallId !== askCallId ||
+        typeof value.digest !== 'string' ||
+        typeof value.decisionDigest !== 'string' ||
+        value.reviewed !== true) {
+        return undefined;
+    }
+    const classification = storedQuestionClassification(value.classification);
+    return { ...value, ...(classification === undefined ? {} : { classification }) };
+}
+const MAX_DECISION_GUARD_ENTRIES = 50;
+function decisionGuardPath(workspace, goalId) {
+    return join(recordDirectory(workspace, goalId), 'decisions.json');
+}
+/** Read the guard ledger, dropping malformed entries instead of failing the gate. */
+function readDecisionGuard(workspace, goalId) {
+    const value = readStateRecord(decisionGuardPath(workspace, goalId));
+    const entries = Array.isArray(value?.entries)
+        ? value.entries.filter((entry) => isRecord(entry) &&
+            typeof entry.key === 'string' &&
+            typeof entry.decisionDigest === 'string' &&
+            typeof entry.askCallId === 'string' &&
+            (entry.phase === 'reserved' ||
+                entry.phase === 'pending' ||
+                entry.phase === 'outcome'))
+        : [];
+    return { version: 1, entries };
+}
+function writeDecisionGuard(workspace, goalId, record) {
+    const entries = record.entries.slice(-MAX_DECISION_GUARD_ENTRIES);
+    return writeStateRecord(decisionGuardPath(workspace, goalId), { version: 1, entries });
+}
+/** The canonical key: the complete decision digest plus the current bottleneck id. */
+function decisionGuardKey(decisionDigest, bottleneckId) {
+    return createHash('sha256')
+        .update(`${decisionDigest}\u0000${bottleneckId ?? ''}`)
+        .digest('hex');
+}
+/**
+ * Reserve one provisional decision before dispatch. False means a reservation
+ * or recorded outcome already covers this exact decision.
+ */
+function reserveDecisionGuard(workspace, goalId, entry) {
+    const record = readDecisionGuard(workspace, goalId);
+    if (record.entries.some((existing) => existing.key === entry.key))
+        return false;
+    record.entries.push({
+        ...entry,
+        phase: 'reserved',
+        at: new Date().toISOString(),
+    });
+    return writeDecisionGuard(workspace, goalId, record);
+}
+/** Promote a reservation after the ask returned successfully. */
+function promoteDecisionGuard(workspace, goalId, askCallId, phase) {
+    const record = readDecisionGuard(workspace, goalId);
+    let changed = false;
+    for (const entry of record.entries) {
+        if (entry.askCallId !== askCallId || entry.phase === 'outcome')
+            continue;
+        if (phase === 'outcome' || entry.phase === 'reserved') {
+            entry.phase = phase;
+            changed = true;
+        }
+    }
+    if (changed)
+        writeDecisionGuard(workspace, goalId, record);
+}
+/** Release a reservation after a denial, cancellation, or failure. */
+function releaseDecisionGuard(workspace, goalId, askCallId) {
+    const record = readDecisionGuard(workspace, goalId);
+    const entries = record.entries.filter((entry) => entry.askCallId !== askCallId || entry.phase !== 'reserved');
+    if (entries.length !== record.entries.length) {
+        writeDecisionGuard(workspace, goalId, { ...record, entries });
+    }
+}
+/**
+ * Reconcile provisional reservations on restart: no durable dispatch evidence
+ * releases one; an askable or answered result promotes it.
+ */
+function reconcileDecisionGuard(workspace, goalId, events) {
+    const record = readDecisionGuard(workspace, goalId);
+    if (record.entries.length === 0)
+        return;
+    const calls = new Map();
+    for (const event of events) {
+        if (event.type === 'tool/call') {
+            const state = calls.get(String(event.data.callId)) ?? {
+                dispatched: true,
+                successful: false,
+            };
+            state.dispatched = true;
+            calls.set(String(event.data.callId), state);
+        }
+        else if (event.type === 'tool/result') {
+            const callId = String(event.data.message.toolCallId);
+            const state = calls.get(callId) ?? { dispatched: true, successful: false };
+            state.successful = event.data.message.isError !== true;
+            calls.set(callId, state);
+        }
+    }
+    let changed = false;
+    record.entries = record.entries.filter((entry) => {
+        if (entry.phase !== 'reserved')
+            return true;
+        const state = calls.get(entry.askCallId);
+        if (state === undefined && entry.askCallId === '') {
+            changed = true;
+            return false;
+        }
+        if (state === undefined) {
+            // The pre-execute reservation never reached dispatch: a retry is allowed.
+            changed = true;
+            return false;
+        }
+        if (!state.successful) {
+            changed = true;
+            return false;
+        }
+        entry.phase = 'pending';
+        changed = true;
+        return true;
+    });
+    if (changed)
+        writeDecisionGuard(workspace, goalId, record);
 }
 /** One filesystem-safe goal directory name. */
 function goalDirectoryName(goalId) {
@@ -798,6 +976,20 @@ function readRecordFile(path) {
         return undefined;
     }
 }
+/** Re-read the persisted question classification; an invalid shape is no classification. */
+function storedQuestionClassification(raw) {
+    if (!isRecord(raw))
+        return undefined;
+    if (raw.kind === 'user-only')
+        return { kind: 'user-only' };
+    if (raw.kind === 'operational' &&
+        typeof raw.default === 'string' &&
+        raw.default.trim() !== '' &&
+        typeof raw.reversible === 'boolean') {
+        return { kind: 'operational', default: raw.default, reversible: raw.reversible };
+    }
+    return undefined;
+}
 /** A stored reviewed verdict for this exact proposal, if one exists. */
 function cachedVerdict(workspace, goalId, digest) {
     const record = readRecordFile(recordPathFor(workspace, goalId, digest));
@@ -808,15 +1000,28 @@ function cachedVerdict(workspace, goalId, digest) {
     const evidence = Array.isArray(record.evidence)
         ? record.evidence.filter((item) => typeof item === 'string')
         : [];
+    const classification = storedQuestionClassification(record.classification);
+    const common = {
+        evidence,
+        ...(classification === undefined ? {} : { classification }),
+    };
     if (record.verdict === 'blocker') {
-        if (typeof record.userAction !== 'string' || record.userAction === '')
+        const operational = classification?.kind === 'operational';
+        if (!operational && (typeof record.userAction !== 'string' || record.userAction === '')) {
             return undefined;
-        return { verdict: 'blocker', userAction: record.userAction, evidence };
+        }
+        return {
+            verdict: 'blocker',
+            ...(typeof record.userAction === 'string' && record.userAction !== ''
+                ? { userAction: record.userAction }
+                : {}),
+            ...common,
+        };
     }
     if (record.verdict === 'not-blocker') {
         if (typeof record.nextStep !== 'string' || record.nextStep === '')
             return undefined;
-        return { verdict: 'not-blocker', nextStep: record.nextStep, evidence };
+        return { verdict: 'not-blocker', nextStep: record.nextStep, ...common };
     }
     return undefined;
 }
@@ -880,11 +1085,18 @@ function singleFencedJson(text) {
     }
 }
 /** Parse exactly one strict verdict; anything else is a review error. */
-function parseVerdict(text, workspace) {
+function parseVerdict(text, workspace, subjectKind) {
     const value = singleFencedJson(text);
     if (!isRecord(value))
         throw new Error('the fenced verdict must be a JSON object');
-    const allowed = new Set(['verdict', 'userAction', 'nextStep', 'evidence', 'confidence']);
+    const allowed = new Set([
+        'verdict',
+        'userAction',
+        'nextStep',
+        'evidence',
+        'confidence',
+        'classification',
+    ]);
     for (const key of Object.keys(value)) {
         if (!allowed.has(key))
             throw new Error(`the verdict has unknown field "${key}"`);
@@ -910,17 +1122,55 @@ function parseVerdict(text, workspace) {
             return bound(redact(item.trim(), workspace), MAX_VERDICT_EVIDENCE_CHARS);
         });
     };
+    const classification = (raw) => {
+        if (raw === undefined)
+            return undefined;
+        if (subjectKind !== 'question') {
+            throw new Error('the verdict "classification" is only valid for a question');
+        }
+        if (!isRecord(raw))
+            throw new Error('the verdict "classification" must be an object');
+        const kind = raw.kind;
+        if (kind === 'user-only') {
+            if (raw.default !== undefined || raw.reversible !== undefined) {
+                throw new Error('a user-only classification carries no default or reversibility');
+            }
+            return { kind: 'user-only' };
+        }
+        if (kind === 'operational') {
+            const declared = raw.default;
+            if (typeof declared !== 'string' || declared.trim() === '') {
+                throw new Error('an operational classification needs a non-empty declared default');
+            }
+            if (typeof raw.reversible !== 'boolean') {
+                throw new Error('an operational classification needs a boolean "reversible"');
+            }
+            return {
+                kind: 'operational',
+                default: bound(redact(declared.trim(), workspace), MAX_REVIEW_ACTION_CHARS),
+                reversible: raw.reversible,
+            };
+        }
+        throw new Error('the verdict "classification.kind" must be "operational" or "user-only"');
+    };
     const evidence = optionalEvidence(value.evidence);
     const confidence = value.confidence === undefined ? undefined : nonEmpty('confidence', value.confidence);
+    const classified = classification(value.classification);
     if (value.verdict === 'blocker') {
         if (value.nextStep !== undefined && value.nextStep !== null) {
             throw new Error('a blocker verdict cannot also carry a nextStep');
         }
+        // An operational question is allowed without pretending it is a user-only action.
+        const operational = classified?.kind === 'operational';
+        const userAction = operational && (value.userAction === undefined || value.userAction === null)
+            ? undefined
+            : nonEmpty('userAction', value.userAction);
         return {
             verdict: 'blocker',
-            userAction: nonEmpty('userAction', value.userAction),
+            ...(userAction === undefined ? {} : { userAction }),
             evidence,
             ...(confidence === undefined ? {} : { confidence }),
+            ...(classified === undefined ? {} : { classification: classified }),
         };
     }
     if (value.verdict === 'not-blocker') {
@@ -932,6 +1182,7 @@ function parseVerdict(text, workspace) {
             nextStep: nonEmpty('nextStep', value.nextStep),
             evidence,
             ...(confidence === undefined ? {} : { confidence }),
+            ...(classified === undefined ? {} : { classification: classified }),
         };
     }
     throw new Error('the verdict must be "blocker" or "not-blocker"');
@@ -1181,7 +1432,7 @@ async function runReviewChild(ctx, agent, workspace, prompt, policy, signal) {
     }
 }
 /** Start and settle the block reviewer and parse its strict verdict. */
-async function runReview(ctx, agent, workspace, prompt, config, signal) {
+async function runReview(ctx, agent, workspace, prompt, subjectKind, config, signal) {
     const outcome = await runReviewChild(ctx, agent, workspace, prompt, {
         provider: config.provider,
         model: config.model,
@@ -1195,7 +1446,7 @@ async function runReview(ctx, agent, workspace, prompt, config, signal) {
     try {
         return {
             kind: 'reviewed',
-            verdict: parseVerdict(outcome.text, workspace),
+            verdict: parseVerdict(outcome.text, workspace, subjectKind),
             target: outcome.target,
         };
     }
@@ -1230,13 +1481,14 @@ function verdictDecision(agent, verdict, reused, recordPath, subjectKind) {
     return undefined;
 }
 /** Record one policy decision without pretending it is a review verdict. */
-async function recordPolicy(agent, workspace, goal, digest, subjectKind, verdict, policy, detail, target, reviewed, evidence) {
+async function recordPolicy(agent, workspace, goal, digest, subjectKind, verdict, policy, detail, target, reviewed, evidence, decisionDigest) {
     await writeRecord(recordPathFor(workspace, goal.id, digest), {
         version: 1,
         goal: goal.id,
         revision: goal.revision,
         objective: bound(redact(goal.objective, workspace), 500),
         digest,
+        ...(decisionDigest === undefined ? {} : { decisionDigest }),
         subject: subjectKind,
         subjectText: evidence?.subject ?? '',
         verdict,
@@ -1320,11 +1572,32 @@ function installBlockReview(ctx, config) {
         const turn = openTurn(agent, goal);
         const workspace = workspaceFor(ctx, agent);
         let subject;
+        let decisionDigest;
+        let guarded = false;
         if (subjectKind === 'question') {
             // Only a goal round is supervised; a direct-human turn is not a pause.
             if (!config.reviewQuestions || !turn.goalRound)
                 return next();
             subject = questionSubject(exec.arguments, workspace);
+            decisionDigest = decisionDigestOf(exec.arguments);
+            const turnNumber = openTurnNumber(agent);
+            const plan = turnNumber === undefined
+                ? undefined
+                : checkpointPlan(checkpointEvidence(agent, turnNumber, workspace, undefined), workspace);
+            const bottleneckId = plan?.bottleneck?.id ??
+                (turnNumber === undefined ? undefined : latestCheckpointPlan(agent, turnNumber)?.bottleneckId);
+            reconcileDecisionGuard(workspace, goal.id, sessionEvents(agent));
+            const reserved = reserveDecisionGuard(workspace, goal.id, {
+                key: decisionGuardKey(decisionDigest, bottleneckId),
+                decisionDigest,
+                askCallId: String(exec.callId),
+                ...(bottleneckId === undefined ? {} : { bottleneckId }),
+            });
+            if (!reserved) {
+                const existing = readDecisionGuard(workspace, goal.id).entries.find((entry) => entry.key === decisionGuardKey(decisionDigest, bottleneckId));
+                return denyWith(`This decision was already asked (ask call ${existing?.askCallId ?? 'unknown'}); do not ask it again. Use the recorded outcome, or continue independent work until it is answered. The goal stays active.`, DECISION_REJECTED_CODE, 'goal-question-review');
+            }
+            guarded = true;
         }
         else {
             const args = exec.arguments;
@@ -1344,11 +1617,23 @@ function installBlockReview(ctx, config) {
         const label = subjectKind === 'question' ? 'Question review' : 'Block review';
         const denialName = subjectKind === 'question' ? 'goal-question-review' : 'goal-block-review';
         const evidence = buildEvidence(agent, goal, subject, workspace);
-        const digest = evidenceDigest(goal.objective, subjectKind, subject, evidence);
+        const digest = evidenceDigest(goal.objective, subjectKind, subject, evidence, decisionDigest);
         const record = displayRecordPath(workspace, goal.id, digest);
+        const callId = String(exec.callId);
+        /** Release a provisional decision when the review or dispatch refuses it. */
+        const releaseGuard = () => {
+            if (guarded)
+                releaseDecisionGuard(workspace, goal.id, callId);
+        };
         const cached = cachedVerdict(workspace, goal.id, digest);
         if (cached !== undefined) {
-            return verdictDecision(agent, cached, true, record, subjectKind) ?? next();
+            if (subjectKind === 'question' && decisionDigest !== undefined) {
+                writeQuestionReview(workspace, goal, callId, digest, decisionDigest, true, cached.classification);
+            }
+            const decision = verdictDecision(agent, cached, true, record, subjectKind);
+            if (decision !== undefined)
+                releaseGuard();
+            return decision ?? next();
         }
         const target = {
             provider: config.provider,
@@ -1359,11 +1644,15 @@ function installBlockReview(ctx, config) {
         const reviewed = await countReviewAttempts(workspace, goal.id);
         if (reviewed >= config.maxReviewsPerGoal) {
             const detail = `the per-goal review budget (${config.maxReviewsPerGoal}) is exhausted`;
-            const written = await recordPolicy(agent, workspace, goal, digest, subjectKind, 'exhausted', 'onExhausted', detail, target, false, evidence);
+            const written = await recordPolicy(agent, workspace, goal, digest, subjectKind, 'exhausted', 'onExhausted', detail, target, false, evidence, decisionDigest);
             if (config.onExhausted === 'allow') {
+                if (subjectKind === 'question' && decisionDigest !== undefined) {
+                    writeQuestionReview(workspace, goal, callId, digest, decisionDigest, false);
+                }
                 notifyUnverified(agent, subjectKind, written, 'onExhausted', detail);
                 return next();
             }
+            releaseGuard();
             return denyWith(`${label} rejected this proposal: ${detail}. The goal stays active. Continue the objective with another authorized route, or record why only the user can proceed; raising maxReviewsPerGoal allows another review. Record: ${record}.`, EXHAUSTED_CODE, denialName);
         }
         let prompt;
@@ -1372,34 +1661,46 @@ function installBlockReview(ctx, config) {
         }
         catch (error) {
             const detail = `the reviewer prompt could not be built: ${errorMessage(error)}`;
-            const written = await recordPolicy(agent, workspace, goal, digest, subjectKind, 'review-error', 'onReviewError', detail, target, false, evidence);
+            const written = await recordPolicy(agent, workspace, goal, digest, subjectKind, 'review-error', 'onReviewError', detail, target, false, evidence, decisionDigest);
             if (config.onReviewError === 'allow') {
+                if (subjectKind === 'question' && decisionDigest !== undefined) {
+                    writeQuestionReview(workspace, goal, callId, digest, decisionDigest, false);
+                }
                 notifyUnverified(agent, subjectKind, written, 'onReviewError', detail);
                 return next();
             }
+            releaseGuard();
             return denyWith(`${label} could not run (${detail}) and onReviewError is "deny". The goal stays active. Fix the review target or set blockReview.onReviewError to "allow". Record: ${record}.`, REVIEW_ERROR_CODE, denialName);
         }
-        const outcome = await runReview(ctx, agent, workspace, prompt, config, exec.signal);
+        const outcome = await runReview(ctx, agent, workspace, prompt, subjectKind, config, exec.signal);
         // Charge a review that actually started; an unavailable target spends no model call.
         if (outcome.kind === 'reviewed' || (outcome.kind === 'error' && outcome.started)) {
             await recordReviewAttempt(workspace, goal.id);
         }
         if (outcome.kind === 'unavailable') {
             const detail = redact(outcome.detail, workspace);
-            const written = await recordPolicy(agent, workspace, goal, digest, subjectKind, 'unavailable', 'onUnavailable', detail, target, false, evidence);
+            const written = await recordPolicy(agent, workspace, goal, digest, subjectKind, 'unavailable', 'onUnavailable', detail, target, false, evidence, decisionDigest);
             if (config.onUnavailable === 'allow') {
+                if (subjectKind === 'question' && decisionDigest !== undefined) {
+                    writeQuestionReview(workspace, goal, callId, digest, decisionDigest, false);
+                }
                 notifyUnverified(agent, subjectKind, written, 'onUnavailable', detail);
                 return next();
             }
+            releaseGuard();
             return denyWith(`${label} is unavailable (${detail}) and onUnavailable is "deny". The goal stays active. Fix the reviewer provider or preset, or set blockReview.onUnavailable to "allow". Record: ${record}.`, UNAVAILABLE_CODE, denialName);
         }
         if (outcome.kind === 'error') {
             const detail = redact(outcome.detail, workspace);
-            const written = await recordPolicy(agent, workspace, goal, digest, subjectKind, 'review-error', 'onReviewError', detail, target, outcome.started, evidence);
+            const written = await recordPolicy(agent, workspace, goal, digest, subjectKind, 'review-error', 'onReviewError', detail, target, outcome.started, evidence, decisionDigest);
             if (config.onReviewError === 'allow') {
+                if (subjectKind === 'question' && decisionDigest !== undefined) {
+                    writeQuestionReview(workspace, goal, callId, digest, decisionDigest, false);
+                }
                 notifyUnverified(agent, subjectKind, written, 'onReviewError', detail);
                 return next();
             }
+            releaseGuard();
             return denyWith(`${label} failed (${detail}) and onReviewError is "deny". The goal stays active. Fix the reviewer target or set blockReview.onReviewError to "allow". Record: ${record}.`, REVIEW_ERROR_CODE, denialName);
         }
         const calls = evidence.rounds.reduce((total, round) => total + round.calls.length, 0);
@@ -1409,6 +1710,7 @@ function installBlockReview(ctx, config) {
             revision: goal.revision,
             objective: bound(redact(goal.objective, workspace), 500),
             digest,
+            ...(decisionDigest === undefined ? {} : { decisionDigest }),
             subject: subjectKind,
             subjectText: evidence.subject,
             verdict: outcome.verdict.verdict,
@@ -1418,6 +1720,9 @@ function installBlockReview(ctx, config) {
                 ? {}
                 : { userAction: outcome.verdict.userAction }),
             ...(outcome.verdict.nextStep === undefined ? {} : { nextStep: outcome.verdict.nextStep }),
+            ...(outcome.verdict.classification === undefined
+                ? {}
+                : { classification: outcome.verdict.classification }),
             evidence: outcome.verdict.evidence,
             evidenceSummary: {
                 rounds: evidence.rounds.length,
@@ -1432,8 +1737,33 @@ function installBlockReview(ctx, config) {
             session: agent.session.id,
         });
         const decision = verdictDecision(agent, outcome.verdict, false, record, subjectKind);
+        if (decision !== undefined)
+            releaseGuard();
+        else if (subjectKind === 'question' && decisionDigest !== undefined) {
+            writeQuestionReview(workspace, goal, callId, digest, decisionDigest, true, outcome.verdict.classification);
+        }
         return decision ?? next();
     }
+    // Promote a reservation after a successful dispatch and release a refused one.
+    ctx.on('tools/result', (exec, result) => {
+        try {
+            if (exec.name !== ASK_USER_QUESTION_TOOL || exec.agent === undefined)
+                return;
+            const goal = readCurrentGoal(ctx, exec.agent);
+            if (goal === undefined)
+                return;
+            const workspace = workspaceFor(ctx, exec.agent);
+            if (result.isError === true) {
+                releaseDecisionGuard(workspace, goal.id, String(exec.callId));
+            }
+            else {
+                promoteDecisionGuard(workspace, goal.id, String(exec.callId), 'pending');
+            }
+        }
+        catch {
+            // The guard is an audit ledger; a failure must not mask the result.
+        }
+    });
 }
 /**
  * Work checkpoints: one structured decision recorded at a substantial root turn
@@ -1997,6 +2327,7 @@ function checkpointPlan(evidence, workspace) {
             outcome: input.outcome,
             lanes: input.lanes,
             bottleneck: input.bottleneck,
+            decisions: input.decisions,
             parallelComputed: computesParallel(input.lanes, workspace),
         };
     }
@@ -2078,6 +2409,7 @@ function latestCheckpointPlan(agent, settledTurn) {
             ...(input.bottleneck === undefined
                 ? {}
                 : { bottleneckAction: input.bottleneck.action, bottleneckId: input.bottleneck.id }),
+            ...(input.decisions.length === 0 ? {} : { decisions: input.decisions }),
         };
     }
     catch {
@@ -2094,9 +2426,15 @@ function planStop(plan) {
     }
     if (plan.bottleneckAction !== 'user_decision')
         return undefined;
+    const decision = plan.decisions?.find((entry) => entry.id === plan.bottleneckId || entry.askCallId === plan.bottleneckId);
+    // An authenticated human answer or every eligible authenticated assumption continues.
+    if (decision?.kind === 'answered')
+        return undefined;
+    if (decision?.kind === 'assumed' && decision.reversible === true)
+        return undefined;
     return {
         cause: 'checkpoint-user-decision',
-        detail: `the last work checkpoint names bottleneck "${bound(plan.bottleneckId ?? 'unnamed', 80)}" as a user decision; next: ${plan.next}`,
+        detail: `the last work checkpoint names bottleneck "${bound(plan.bottleneckId ?? 'unnamed', 80)}" as a user decision with no authenticated outcome; next: ${plan.next}`,
     };
 }
 /** The question ids one `ask_user_question` argument string carries. */
@@ -2150,6 +2488,21 @@ function releaseForPlan(ctx, agent, state) {
     const sessionId = agent.session.id;
     if (planStop(plan) === undefined) {
         clearWithholding(workspace, sessionId, ['no-effect', 'fault']);
+    }
+    // Only the decision its own outcome names is released; unrelated waits stay.
+    for (const decision of plan.decisions ?? []) {
+        const released = clearWithholding(workspace, sessionId, ['pending-decision', 'user_decision'], decision.askCallId) ||
+            clearWithholding(workspace, sessionId, ['pending-decision', 'user_decision'], decision.id);
+        const suppression = state.suppression;
+        if (released &&
+            suppression !== null &&
+            (suppression.cause === 'pending-decision' ||
+                suppression.cause === 'checkpoint-user-decision') &&
+            (suppression.subject === undefined ||
+                suppression.subject === decision.askCallId ||
+                suppression.subject === decision.id)) {
+            state.suppression = null;
+        }
     }
 }
 /**
@@ -2405,19 +2758,11 @@ function taggedWorkerStarted(evidence, id, bottleneckId) {
     }
     return false;
 }
-/** Whether a successful ask_user_question call followed the checkpoint. */
-function userDecisionAsked(evidence) {
-    const checkpoint = evidence.checkpoint;
-    if (checkpoint === undefined)
-        return false;
-    for (const call of evidence.calls.values()) {
-        if (call.index > checkpoint.index &&
-            call.result === 'success' &&
-            call.name === 'ask_user_question') {
-            return true;
-        }
-    }
-    return false;
+/** Whether the checkpoint authenticated an answered or eligible assumed decision. */
+function userDecisionRecorded(decisions, bottleneck) {
+    return decisions.some((decision) => (decision.id === bottleneck.id || decision.askCallId === bottleneck.id) &&
+        (decision.kind === 'answered' ||
+            (decision.kind === 'assumed' && decision.reversible === true)));
 }
 /**
  * Whether one successful edit or write landed on a declared remedy target.
@@ -2430,25 +2775,27 @@ function targetMatched(targets, destination, workspace) {
     return targets.some((target) => pathContains(normalizeScopePath(target, workspace), path));
 }
 /**
- * Whether the declared remedy was executed after the checkpoint. A non-`lead`
- * bottleneck is not a lead write while a worker tool is visible; a worker
- * start carrying both ids or a user decision is the accepted evidence then,
- * and a targeted lead_action stays the fail-open escape without worker tools.
+ * Whether the declared remedy was executed. A `user_decision` needs the
+ * authenticated outcome recorded in the checkpoint itself, never merely a
+ * dispatched question; a non-`lead` bottleneck is not a lead write while a
+ * worker tool is visible.
  */
-function remedyMatched(evidence, bottleneck, id, workspace, workerVisible) {
+function remedyMatched(evidence, bottleneck, id, workspace, workerVisible, decisions) {
     const checkpoint = evidence.checkpoint;
     if (checkpoint === undefined)
         return false;
     if (bottleneck.action === 'worker_start') {
         return taggedWorkerStarted(evidence, id, bottleneck.id);
     }
-    if (bottleneck.action === 'user_decision')
-        return userDecisionAsked(evidence);
+    if (bottleneck.action === 'user_decision') {
+        return userDecisionRecorded(decisions, bottleneck);
+    }
     const workerOwned = bottleneck.owner !== 'lead' && workerVisible;
     // The worker remedy replaces a refused non-lead lead_action; without worker
     // tools a targeted edit/write stays the fail-open escape.
     if (workerOwned) {
-        return taggedWorkerStarted(evidence, id, bottleneck.id) || userDecisionAsked(evidence);
+        return (taggedWorkerStarted(evidence, id, bottleneck.id) ||
+            userDecisionRecorded(decisions, bottleneck));
     }
     for (const call of evidence.calls.values()) {
         if (call.index <= checkpoint.index || call.result !== 'success')
@@ -2466,11 +2813,23 @@ function remedyMatched(evidence, bottleneck, id, workspace, workerVisible) {
 function workerToolVisible(ctx, agent) {
     return WORKER_START_TOOLS.some((name) => toolVisible(ctx, agent, name));
 }
+/** Whether the turn's last tool call is a still-pending timed question. */
+function endsOnPendingAsk(evidence) {
+    let last;
+    for (const call of evidence.calls.values()) {
+        if (last === undefined || call.index > last.index)
+            last = call;
+    }
+    return (last?.name === ASK_USER_QUESTION_TOOL &&
+        last.result === 'success' &&
+        askResultIsPending(last.resultText));
+}
 /** Whether the close needs a checkpoint for this turn; freshness is checked first. */
 function checkpointRequired(evidence, config) {
     if (evidence.toolCalls < config.minToolCalls)
         return false;
-    if (evidence.lastTool === 'ask_user_question')
+    // A pending timed question withholds the close; a final answer still needs its amendment.
+    if (endsOnPendingAsk(evidence))
         return false;
     if (config.requireWrite && evidence.written.length === 0 && evidence.workers.length === 0) {
         return false;
@@ -2573,9 +2932,9 @@ function composeRemedyRequest(id, bottleneck, max, workspace, workerVisible) {
         const expected = bottleneck.action === 'worker_start'
             ? `start a worker whose call arguments contain ${id} and "${clip(bottleneck.id)}"`
             : bottleneck.action === 'user_decision'
-                ? 'ask the user with ask_user_question'
+                ? 'record the authenticated answered or assumed decision in an amended work_checkpoint (a dispatched or pending ask alone does not satisfy it)'
                 : bottleneck.owner !== 'lead' && workerVisible
-                    ? `use worker_start with a worker call carrying ${id} and "${clip(bottleneck.id)}", or user_decision with ask_user_question; lead_action is refused when the bottleneck owner is not "lead"`
+                    ? `use worker_start with a worker call carrying ${id} and "${clip(bottleneck.id)}", or user_decision with the recorded outcome; lead_action is refused when the bottleneck owner is not "lead"`
                     : `complete an edit or write at ${targets.length === 0 ? '(no target declared)' : targets.join(', ')}`;
         const blocking = bottleneck.blockingLanes.length === 0 ? 'none' : bottleneck.blockingLanes.map(clip).join(', ');
         const suffix = withId && !expected.includes(id) ? ` Checkpoint ${id}.` : '';
@@ -2594,7 +2953,7 @@ function composeRemedyRequest(id, bottleneck, max, workspace, workerVisible) {
 /** The bounded age steer requiring a route change rather than another wait. */
 function composeAgeRequest(id, bottleneck, age, max, workspace) {
     const clip = (value) => storedText(value, workspace, 40);
-    return bound(`Change the route before the close: a new owner, a changing blocking lane, or a user_decision asked with ask_user_question. Work checkpoint ${id} bottleneck "${clip(bottleneck.id)}" (owner ${clip(bottleneck.owner)}) has persisted for ${age} checkpoints (goal-continuity).`, max);
+    return bound(`Change the route before the close: a new owner, a changing blocking lane, or a user_decision with its authenticated outcome in work_checkpoint. Work checkpoint ${id} bottleneck "${clip(bottleneck.id)}" (owner ${clip(bottleneck.owner)}) has persisted for ${age} checkpoints (goal-continuity).`, max);
 }
 /** One optional non-empty text field; storage bounds and redaction happen at write time. */
 function checkpointText(raw, field) {
@@ -2710,6 +3069,74 @@ const REMOVED_CHECKPOINT_FIELDS = Object.freeze({
     remaining: 'send the lane plan in work_checkpoint.lanes; the remaining work is derived from lanes not done.',
     speedup: 'state the improvement in work_checkpoint.next instead.',
 });
+/** Validate one optional decision outcome; every rejection names its field. */
+function checkpointDecisions(raw) {
+    if (raw === undefined)
+        return [];
+    if (!Array.isArray(raw)) {
+        throw new Error('work_checkpoint.decisions must be a list of decisions');
+    }
+    if (raw.length > MAX_CHECKPOINT_ITEMS) {
+        throw new Error(`work_checkpoint.decisions must list at most ${MAX_CHECKPOINT_ITEMS} items`);
+    }
+    const ids = new Set();
+    const calls = new Set();
+    return raw.map((item, index) => {
+        const field = `decisions[${index}]`;
+        if (!isRecord(item))
+            throw new Error(`work_checkpoint.${field} must be an object`);
+        const allowed = new Set(['id', 'askCallId', 'kind', 'option', 'answer', 'selected', 'reversible']);
+        for (const key of Object.keys(item)) {
+            if (!allowed.has(key))
+                throw new Error(`work_checkpoint.${field}: unknown field "${key}"`);
+        }
+        const id = checkpointRequiredText(item.id, `${field}.id`);
+        const askCallId = checkpointRequiredText(item.askCallId, `${field}.askCallId`);
+        if (ids.has(id))
+            throw new Error(`work_checkpoint.decisions has a duplicate id "${id}"`);
+        if (calls.has(askCallId)) {
+            throw new Error(`work_checkpoint.decisions repeats askCallId "${askCallId}"`);
+        }
+        ids.add(id);
+        calls.add(askCallId);
+        if (item.kind !== 'answered' && item.kind !== 'assumed') {
+            throw new Error(`work_checkpoint.${field}.kind must be "answered" or "assumed"`);
+        }
+        const option = checkpointText(item.option, `${field}.option`);
+        const answer = checkpointText(item.answer, `${field}.answer`);
+        const selected = item.selected === undefined ? undefined : checkpointList(item.selected, `${field}.selected`);
+        if (selected !== undefined && selected.length === 0) {
+            throw new Error(`work_checkpoint.${field}.selected must list at least one option`);
+        }
+        if (item.reversible !== undefined && typeof item.reversible !== 'boolean') {
+            throw new Error(`work_checkpoint.${field}.reversible must be a boolean`);
+        }
+        if (item.kind === 'assumed') {
+            if (option === undefined) {
+                throw new Error(`work_checkpoint.${field}.option must name the declared default of an assumed decision`);
+            }
+            if (item.reversible !== true) {
+                throw new Error(`work_checkpoint.${field}.reversible must be true for an assumed decision`);
+            }
+            if (answer !== undefined || selected !== undefined) {
+                throw new Error(`work_checkpoint.${field} is assumed and cannot carry a custom answer or a selection`);
+            }
+        }
+        else if (option === undefined && answer === undefined && selected === undefined) {
+            throw new Error(`work_checkpoint.${field} must carry the selected option, a custom answer, or a multi-selection`);
+        }
+        return {
+            id,
+            askCallId,
+            kind: item.kind,
+            ...(option === undefined ? {} : { option }),
+            ...(answer === undefined ? {} : { answer }),
+            ...(selected === undefined ? {} : { selected }),
+            ...(item.reversible === undefined ? {} : { reversible: item.reversible }),
+            at: new Date().toISOString(),
+        };
+    });
+}
 /** Validate one `work_checkpoint` argument object; every rejection names its field. */
 function parseCheckpointInput(raw) {
     if (!isRecord(raw))
@@ -2719,7 +3146,7 @@ function parseCheckpointInput(raw) {
             throw new Error(`work_checkpoint.${field} was removed; ${replacement}`);
         }
     }
-    const allowed = new Set(['outcome', 'verified', 'lanes', 'bottleneck', 'next']);
+    const allowed = new Set(['outcome', 'verified', 'lanes', 'bottleneck', 'decisions', 'next']);
     for (const key of Object.keys(raw)) {
         if (!allowed.has(key))
             throw new Error(`work_checkpoint: unknown field "${key}"`);
@@ -2734,6 +3161,7 @@ function parseCheckpointInput(raw) {
     const verified = checkpointList(raw.verified, 'verified');
     const lanes = checkpointLanes(raw.lanes);
     const bottleneck = checkpointBottleneck(raw.bottleneck);
+    const decisions = checkpointDecisions(raw.decisions);
     if (outcome === 'continue') {
         if (lanes.length === 0) {
             throw new Error('work_checkpoint.lanes is required when outcome is "continue"');
@@ -2742,7 +3170,14 @@ function parseCheckpointInput(raw) {
             throw new Error('work_checkpoint.bottleneck is required when outcome is "continue"');
         }
     }
-    return { outcome, verified, lanes, ...(bottleneck === undefined ? {} : { bottleneck }), next };
+    return {
+        outcome,
+        verified,
+        lanes,
+        ...(bottleneck === undefined ? {} : { bottleneck }),
+        decisions,
+        next,
+    };
 }
 /** Output schema shared by the one tool: one rendered text result. */
 const CHECKPOINT_OUTPUT_SCHEMA = {
@@ -2779,8 +3214,219 @@ function storedBottleneck(bottleneck, workspace) {
         targets: storedList(bottleneck.targets, workspace, MAX_CHECKPOINT_PATH_CHARS),
     };
 }
+/** Normalize an option label for comparison, dropping the recommendation suffix. */
+function normalizedOption(label) {
+    return label
+        .trim()
+        .replace(/\s*\(\s*recommended\s*\)\s*$/iu, '')
+        .replace(/\s+/gu, ' ')
+        .toLowerCase();
+}
+/** The questions one ask argument string carries, by id. */
+function askedQuestions(argumentsText) {
+    try {
+        const value = JSON.parse(argumentsText);
+        if (!isRecord(value) || !Array.isArray(value.questions))
+            return undefined;
+        const questions = new Map();
+        for (const raw of value.questions) {
+            if (!isRecord(raw) || typeof raw.id !== 'string' || raw.id.trim() === '')
+                return undefined;
+            const options = Array.isArray(raw.options)
+                ? raw.options
+                    .filter(isRecord)
+                    .map((option) => option.label)
+                    .filter((label) => typeof label === 'string' && label.trim() !== '')
+                    .map((label) => ({ label: label.trim() }))
+                : undefined;
+            questions.set(raw.id.trim(), {
+                id: raw.id.trim(),
+                ...(options === undefined ? {} : { options }),
+            });
+        }
+        return questions;
+    }
+    catch {
+        return undefined;
+    }
+}
+/** Parse one recorded answer batch; undefined when it is not an answer shape. */
+function answerItems(text) {
+    try {
+        const value = JSON.parse(text);
+        if (!isRecord(value) || !Array.isArray(value.answers))
+            return undefined;
+        const answers = [];
+        for (const raw of value.answers) {
+            if (!isRecord(raw) || typeof raw.id !== 'string')
+                return undefined;
+            const selected = Array.isArray(raw.selected)
+                ? raw.selected.filter((label) => typeof label === 'string')
+                : [];
+            answers.push({
+                id: raw.id,
+                selected,
+                ...(typeof raw.custom === 'string' ? { custom: raw.custom } : {}),
+            });
+        }
+        return answers;
+    }
+    catch {
+        return undefined;
+    }
+}
+/** Read the ask's own result and any later reply, preferring the later reply. */
+function askOutcomeFor(agent, callId) {
+    let result;
+    const events = sessionEvents(agent);
+    for (let index = 0; index < events.length; index += 1) {
+        const event = events[index];
+        if (event?.type === 'tool/result' && String(event.data.message.toolCallId) === callId) {
+            if (event.data.message.isError === true)
+                continue;
+            const text = toolResultText(event);
+            const answers = answerItems(text);
+            result = answers === undefined ? { kind: 'pending', index } : { kind: 'answers', index, answers };
+            continue;
+        }
+        if (event?.type !== 'user/message')
+            continue;
+        const source = event.data.source;
+        if (source.kind !== 'user-question-reply' || source.callId !== callId)
+            continue;
+        const answers = answerItems(messageText(event.data));
+        if (answers !== undefined)
+            result = { kind: 'answers', index, answers };
+    }
+    return result;
+}
+/** The question's declared default: the first option marked Recommended. */
+function declaredDefaultOf(question) {
+    return question.options?.find((option) => /\(\s*recommended\s*\)/iu.test(option.label))?.label;
+}
+/** The answer item for one question, when the outcome carries one. */
+function answerFor(outcome, id) {
+    return outcome?.kind === 'answers'
+        ? outcome.answers.find((answer) => answer.id === id)
+        : undefined;
+}
+/**
+ * Authenticate every decision against the session's ask and its answer or
+ * pending result before the record is written.
+ */
+function authenticateDecisions(agent, workspace, goal, decisions, config) {
+    return decisions.map((decision, index) => {
+        const field = `decisions[${index}]`;
+        const events = sessionEvents(agent);
+        let askArguments;
+        for (const event of events) {
+            if (event.type === 'tool/call' &&
+                event.data.name === ASK_USER_QUESTION_TOOL &&
+                String(event.data.callId) === decision.askCallId) {
+                askArguments = event.data.arguments;
+                break;
+            }
+        }
+        if (askArguments === undefined) {
+            throw new Error(`work_checkpoint.${field}.askCallId does not name an ask_user_question call in this session`);
+        }
+        const questions = askedQuestions(askArguments);
+        if (questions === undefined) {
+            throw new Error(`work_checkpoint.${field}.askCallId names an unreadable question call`);
+        }
+        const question = questions.get(decision.id);
+        if (question === undefined) {
+            throw new Error(`work_checkpoint.${field}.id "${decision.id}" is unrelated to ask call "${decision.askCallId}"`);
+        }
+        const outcome = askOutcomeFor(agent, decision.askCallId);
+        if (decision.kind === 'answered') {
+            const answer = answerFor(outcome, decision.id);
+            if (answer === undefined) {
+                throw new Error(`work_checkpoint.${field} claims an answer that ask call "${decision.askCallId}" did not return or receive`);
+            }
+            const offered = question.options?.map((option) => normalizedOption(option.label)) ?? [];
+            if (decision.option !== undefined) {
+                const normalized = normalizedOption(decision.option);
+                if (!offered.includes(normalized)) {
+                    throw new Error(`work_checkpoint.${field}.option is not an offered option`);
+                }
+                if (!answer.selected.some((label) => normalizedOption(label) === normalized)) {
+                    throw new Error(`work_checkpoint.${field}.option contradicts the actual answer`);
+                }
+            }
+            if (decision.selected !== undefined) {
+                const actual = answer.selected.map(normalizedOption).sort();
+                const recorded = [...decision.selected].map(normalizedOption).sort();
+                if (JSON.stringify(actual) !== JSON.stringify(recorded)) {
+                    throw new Error(`work_checkpoint.${field}.selected contradicts the actual answer`);
+                }
+            }
+            if (decision.answer !== undefined) {
+                if ((answer.custom ?? '').trim() !== decision.answer) {
+                    throw new Error(`work_checkpoint.${field}.answer contradicts the actual custom answer`);
+                }
+            }
+            return decision;
+        }
+        // An assumption is only the declared reversible operational default of a
+        // still-pending ask, authenticated by the question review's classification.
+        if (!config.defaultOnPending ||
+            !config.checkpoint.enabled ||
+            !config.blockReview.enabled ||
+            !config.blockReview.reviewQuestions) {
+            throw new Error(`work_checkpoint.${field} is assumed but the effective defaultOnPending policy is disabled`);
+        }
+        if (outcome?.kind !== 'pending') {
+            throw new Error(`work_checkpoint.${field} is assumed but ask call "${decision.askCallId}" is not still pending`);
+        }
+        const declared = declaredDefaultOf(question);
+        if (declared === undefined) {
+            throw new Error(`work_checkpoint.${field} is assumed but the question declares no (Recommended) default`);
+        }
+        if (decision.option === undefined ||
+            normalizedOption(decision.option) !== normalizedOption(declared)) {
+            throw new Error(`work_checkpoint.${field}.option must be the declared default "${declared}"`);
+        }
+        if (goal === undefined) {
+            throw new Error(`work_checkpoint.${field} is assumed outside an active goal`);
+        }
+        const review = readQuestionReview(workspace, goal.id, decision.askCallId);
+        const classification = review?.classification;
+        if (classification?.kind !== 'operational' ||
+            classification.reversible !== true ||
+            normalizedOption(classification.default) !== normalizedOption(declared)) {
+            throw new Error(`work_checkpoint.${field} is assumed but the question review did not authenticate this reversible operational default`);
+        }
+        return { ...decision, option: declared };
+    });
+}
+/** The bounded, redacted decisions the checkpoint record stores. */
+function storedDecisions(decisions, workspace) {
+    return decisions.map((decision) => ({
+        id: storedText(decision.id, workspace, MAX_CHECKPOINT_PATH_CHARS),
+        askCallId: storedText(decision.askCallId, workspace, MAX_CHECKPOINT_PATH_CHARS),
+        kind: decision.kind,
+        ...(decision.option === undefined
+            ? {}
+            : { option: storedText(decision.option, workspace, MAX_CHECKPOINT_ITEM_CHARS) }),
+        ...(decision.answer === undefined
+            ? {}
+            : { answer: storedText(decision.answer, workspace, MAX_CHECKPOINT_ITEM_CHARS) }),
+        ...(decision.selected === undefined
+            ? {}
+            : { selected: storedList(decision.selected, workspace, MAX_CHECKPOINT_ITEM_CHARS) }),
+        ...(decision.reversible === undefined ? {} : { reversible: decision.reversible }),
+        at: decision.at,
+    }));
+}
+/** The write-time digest the verifier binds to the persisted record. */
+function checkpointDigestOf(checkpointId, revision, decisions) {
+    return createHash('sha256')
+        .update(JSON.stringify({ checkpointId, revision, decisions }))
+        .digest('hex');
+}
 /** Register the checkpoint tool; a host without a tool registry keeps running. */
-function installCheckpointTool(ctx, stateFor, _config) {
+function installCheckpointTool(ctx, stateFor, config) {
     const tools = optionalService(ctx, 'tools');
     if (tools === undefined || typeof tools.register !== 'function')
         return false;
@@ -2845,6 +3491,28 @@ function installCheckpointTool(ctx, stateFor, _config) {
                     required: ['id', 'owner', 'action'],
                     additionalProperties: false,
                 },
+                decisions: {
+                    type: 'array',
+                    description: 'Authenticated decision outcomes: answered (selected option, custom text, or multi-selection) or assumed (the declared reversible operational default of a still-pending ask).',
+                    items: {
+                        type: 'object',
+                        properties: {
+                            id: { type: 'string', description: 'The question id.' },
+                            askCallId: { type: 'string', description: 'The dispatched ask_user_question call.' },
+                            kind: { type: 'string', enum: ['answered', 'assumed'] },
+                            option: { type: 'string', description: 'The selected or declared default option.' },
+                            answer: { type: 'string', description: 'The custom answer text.' },
+                            selected: {
+                                type: 'array',
+                                items: { type: 'string' },
+                                description: 'The multi-selection labels.',
+                            },
+                            reversible: { type: 'boolean' },
+                        },
+                        required: ['id', 'askCallId', 'kind'],
+                        additionalProperties: false,
+                    },
+                },
                 next: { type: 'string', description: 'The immediate next action.' },
             },
             required: ['outcome', 'next'],
@@ -2863,6 +3531,8 @@ function installCheckpointTool(ctx, stateFor, _config) {
                 throw new Error('work_checkpoint requires a calling agent');
             const workspace = workspaceFor(ctx, agent);
             const input = parseCheckpointInput(args);
+            const goal = readCurrentGoal(ctx, agent);
+            const authenticated = authenticateDecisions(agent, workspace, goal, input.decisions, config);
             const declared = input.bottleneck;
             // The close gate re-checks this on every close; refusing the call here
             // gives the field diagnostic before a record exists.
@@ -2891,6 +3561,9 @@ function installCheckpointTool(ctx, stateFor, _config) {
             const bottleneckAge = bottleneckAgeOf(previous, input.bottleneck, storedPlan, workspace);
             const revision = (typeof previous?.revision === 'number' ? previous.revision : 0) + 1;
             state.checkpointRevision = revision;
+            const decisionRecord = storedDecisions(authenticated, workspace);
+            const digest = checkpointDigestOf(id, revision, decisionRecord);
+            const callId = String(exec.callId);
             const previousStates = previous === undefined ? undefined : recordLaneStates(previous);
             const previousAges = previous === undefined ? undefined : recordLaneAges(previous);
             // A lane's unchanged count persists in the record, so a periodic checkpoint
@@ -2904,12 +3577,15 @@ function installCheckpointTool(ctx, stateFor, _config) {
             const written = await writeRecord(path, {
                 version: 2,
                 checkpoint: id,
+                callId,
+                digest,
                 revision,
                 turn,
                 outcome: input.outcome,
                 verified: storedList(input.verified, workspace),
                 lanes: storedPlan,
                 laneAges,
+                decisions: decisionRecord,
                 ...(input.bottleneck === undefined
                     ? {}
                     : {
@@ -2930,10 +3606,18 @@ function installCheckpointTool(ctx, stateFor, _config) {
             const bottleneck = input.bottleneck === undefined
                 ? 'none'
                 : `${storedText(input.bottleneck.id, workspace, MAX_CHECKPOINT_PATH_CHARS)} (${input.bottleneck.action})`;
-            const decision = `${input.outcome}; ${storedPlan.length} lanes, ${remaining.length} remaining; ${parallelComputed ? 'parallel' : 'serial'}; bottleneck: ${bottleneck}; next: ${storedText(input.next, workspace, MAX_CHECKPOINT_NEXT_CHARS)}`;
+            const decision = `${input.outcome}; ${storedPlan.length} lanes, ${remaining.length} remaining; ${parallelComputed ? 'parallel' : 'serial'}; bottleneck: ${bottleneck}; decisions: ${decisionRecord.length}; next: ${storedText(input.next, workspace, MAX_CHECKPOINT_NEXT_CHARS)}`;
+            const identity = written
+                ? ` Decision digest ${digest}; call ${callId}.`
+                : ' No decision digest: the record did not land.';
             const text = written
-                ? `Work checkpoint ${id} recorded at ${display}. ${decision}`
-                : `Work checkpoint ${id} could not write its local record at ${display}; the close gate still counts this checkpoint. ${decision}`;
+                ? `Work checkpoint ${id} recorded at ${display}. ${decision}${identity}`
+                : `Work checkpoint ${id} could not write its local record at ${display}; the close gate still counts this checkpoint. ${decision}${identity}`;
+            if (goal !== undefined) {
+                for (const decisionItem of authenticated) {
+                    promoteDecisionGuard(workspace, goal.id, decisionItem.askCallId, 'outcome');
+                }
+            }
             const output = { text: bound(text, MAX_CHECKPOINT_SUMMARY_CHARS) };
             return output;
         },
@@ -3033,7 +3717,7 @@ function installCheckpointGate(ctx, config, stateFor) {
             return;
         const workspace = workspaceFor(ctx, agent);
         const evidence = checkpointEvidence(agent, turn, workspace, state.shellOutcomes);
-        if (evidence.lastTool === 'ask_user_question')
+        if (endsOnPendingAsk(evidence))
             return;
         if (config.requireWrite && evidence.written.length === 0 && evidence.workers.length === 0) {
             return;
@@ -3061,7 +3745,7 @@ function installCheckpointGate(ctx, config, stateFor) {
             if (stalePlan !== undefined &&
                 stalePlan.outcome === 'continue' &&
                 stalePlan.bottleneck !== undefined &&
-                !remedyMatched(evidence, stalePlan.bottleneck, checkpointIdFor(agent.session.id, turn), workspace, workerVisible)) {
+                !remedyMatched(evidence, stalePlan.bottleneck, checkpointIdFor(agent.session.id, turn), workspace, workerVisible, stalePlan.decisions)) {
                 refuse(agent, budget, composeRemedyRequest(checkpointIdFor(agent.session.id, turn), stalePlan.bottleneck, config.maxMessageChars, workspace, workerVisible), 'goal-continuity: work checkpoint remedy required', `this turn closed without the ${stalePlan.bottleneck.action} remedy for bottleneck "${storedText(stalePlan.bottleneck.id, workspace, MAX_CHECKPOINT_PATH_CHARS)}" after the refusal cap`, signal);
                 return;
             }
@@ -3100,7 +3784,7 @@ function installCheckpointGate(ctx, config, stateFor) {
         const bottleneck = plan.bottleneck;
         if (bottleneck === undefined)
             return;
-        if (!remedyMatched(evidence, bottleneck, id, workspace, workerVisible)) {
+        if (!remedyMatched(evidence, bottleneck, id, workspace, workerVisible, plan.decisions)) {
             refuse(agent, budget, composeRemedyRequest(id, bottleneck, config.maxMessageChars, workspace, workerVisible), `goal-continuity: work checkpoint ${id} needs its bottleneck remedy`, `this turn closed without the ${bottleneck.action} remedy for bottleneck "${storedText(bottleneck.id, workspace, MAX_CHECKPOINT_PATH_CHARS)}" after the refusal cap`, signal);
             return;
         }
@@ -3801,9 +4485,9 @@ export function apply(ctx, config) {
             return;
         if (restart && !restartAllowsResume(agent, state, goal))
             return;
+        releaseForPlan(ctx, agent, state);
         if (state.suppression !== null)
             return;
-        releaseForPlan(ctx, agent, state);
         const workspace = workspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         if (readStopMarker(workspace, sessionId) !== undefined ||
@@ -3851,8 +4535,11 @@ export function apply(ctx, config) {
         }
         schedule(agent, state, 'restart');
     }
-    /** A timed ask that returned `pending` and no later checkpoint recorded its outcome. */
-    function pendingTimedAsk(agent, turn) {
+    /**
+     * A timed ask that is still pending, or an answer that no later successful
+     * checkpoint recorded. Both withhold the next round until the amended record.
+     */
+    function unsettledAsk(agent, turn) {
         const events = sessionEvents(agent);
         let start = 0;
         for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -3862,57 +4549,91 @@ export function apply(ctx, config) {
                 break;
             }
         }
-        const asks = new Map();
+        const questions = new Map();
+        const answers = new Map();
         const pending = new Map();
-        const recorded = new Set();
+        const checkpointCalls = new Map();
+        const checkpoints = [];
         for (let index = start; index < events.length; index += 1) {
             const event = events[index];
             if (event?.type === 'tool/call') {
                 const callId = String(event.data.callId);
                 if (event.data.name === ASK_USER_QUESTION_TOOL) {
-                    const questions = askQuestionIds(event.data.arguments);
-                    if (questions !== undefined)
-                        asks.set(callId, questions);
+                    const ids = askQuestionIds(event.data.arguments);
+                    if (ids !== undefined)
+                        questions.set(callId, ids);
                 }
                 else if (event.data.name === CHECKPOINT_TOOL) {
-                    for (const id of checkpointDecisionAskIds(event.data.arguments))
-                        recorded.add(id);
+                    checkpointCalls.set(callId, checkpointDecisionAskIds(event.data.arguments));
                 }
+                continue;
+            }
+            if (event?.type === 'user/message') {
+                const source = event.data.source;
+                if (source.kind !== 'user-question-reply' || source.callId === undefined)
+                    continue;
+                if (answerItems(messageText(event.data)) === undefined)
+                    continue;
+                answers.set(source.callId, index);
+                pending.delete(source.callId);
                 continue;
             }
             if (event?.type !== 'tool/result')
                 continue;
             const callId = String(event.data.message.toolCallId);
-            if (!asks.has(callId) || event.data.message.isError === true)
+            const checkpointAskIds = checkpointCalls.get(callId);
+            if (checkpointAskIds !== undefined) {
+                if (event.data.message.isError !== true) {
+                    checkpoints.push({ index, askIds: checkpointAskIds });
+                }
                 continue;
-            if (askResultIsPending(toolResultText(event)))
-                pending.set(callId, callId);
-            else
+            }
+            if (!questions.has(callId) || event.data.message.isError === true)
+                continue;
+            const text = toolResultText(event);
+            if (askResultIsPending(text)) {
+                pending.set(callId, index);
+                answers.delete(callId);
+            }
+            else if (answerItems(text) !== undefined) {
+                answers.set(callId, index);
                 pending.delete(callId);
+            }
         }
-        for (const [callId] of pending) {
-            if (recorded.has(callId))
-                continue;
-            return { askCallId: callId, questions: asks.get(callId) ?? [] };
+        for (const [callId, index] of pending) {
+            const settled = checkpoints.some((checkpoint) => checkpoint.index > index && checkpoint.askIds.includes(callId));
+            if (!settled) {
+                return { kind: 'pending', askCallId: callId, questions: questions.get(callId) ?? [] };
+            }
+        }
+        for (const [callId, index] of answers) {
+            const settled = checkpoints.some((checkpoint) => checkpoint.index > index && checkpoint.askIds.includes(callId));
+            if (!settled) {
+                return { kind: 'unamended', askCallId: callId, questions: questions.get(callId) ?? [] };
+            }
         }
         return undefined;
     }
     /** Apply the evidence stop for one settled turn; true when continuation stopped. */
     function stopForEvidence(agent, state, turn) {
-        const pendingAsk = pendingTimedAsk(agent, turn);
+        const ask = unsettledAsk(agent, turn);
         const plan = latestCheckpointPlan(agent, turn);
-        const stop = pendingAsk !== undefined
+        const stop = ask !== undefined
             ? {
-                cause: 'pending-decision',
-                detail: `a timed question (${bound(pendingAsk.questions.join(', ') || 'unnamed', 120)}) is pending with no recorded outcome`,
+                cause: ask.kind === 'pending'
+                    ? 'pending-decision'
+                    : 'checkpoint-user-decision',
+                detail: ask.kind === 'pending'
+                    ? `a timed question (${bound(ask.questions.join(', ') || 'unnamed', 120)}) is pending with no recorded outcome`
+                    : `an answer to ${bound(ask.questions.join(', ') || 'a question', 120)} has no amended checkpoint`,
             }
-            : (plan === undefined ? undefined : planStop(plan)) ??
+            : ((plan === undefined ? undefined : planStop(plan)) ??
                 (state.noEffect >= NO_EFFECT_ROUND_LIMIT
                     ? {
                         cause: 'no-effect-rounds',
                         detail: 'two consecutive goal rounds made no write, no worker start, and no checkpoint',
                     }
-                    : undefined);
+                    : undefined));
         // Reading the goal is a service call; evidence that stops nothing reads nothing.
         if (stop === undefined)
             return false;
@@ -3930,8 +4651,8 @@ export function apply(ctx, config) {
                     : stop.cause === 'no-effect-rounds'
                         ? 'no-effect'
                         : 'fault';
-        const subject = stop.cause === 'pending-decision'
-            ? pendingAsk?.askCallId
+        const subject = ask !== undefined
+            ? ask.askCallId
             : stop.cause === 'checkpoint-user-decision'
                 ? plan?.bottleneckId
                 : undefined;
@@ -3941,7 +4662,12 @@ export function apply(ctx, config) {
             ...(subject === undefined ? {} : { subject }),
         });
         appendStatus(workspace, sessionId, 'stop', `${causeLabel(stop.cause)}: ${stop.detail}`);
-        state.suppression = { cause: stop.cause, terminal: false, detail: stop.detail };
+        state.suppression = {
+            cause: stop.cause,
+            terminal: false,
+            detail: stop.detail,
+            ...(subject === undefined ? {} : { subject }),
+        };
         // Disarming is what reaches a goal that needs no resume: the driver admits
         // its next round by itself. The phase stays active, so a message continues.
         if (goal.activation === 'armed') {

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { goalContinuityStateDirectory } from '../lib/index.js'
 import {
+  askCall,
   checkpointCall,
   countCalls,
   createHarness,
@@ -414,6 +415,130 @@ describe('loop-guard reset handoff', () => {
     expect(harness.injected).toHaveLength(before + 1)
     expect(noticeText(harness.injected.at(-1) as never)).toContain('without a work_checkpoint')
     expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'fault' })
+  })
+})
+
+describe('decision outcomes in continuation', () => {
+  function decisionPlan(decisions: readonly Record<string, unknown>[]): Record<string, unknown> {
+    return {
+      ...CONTINUE_CHECKPOINT,
+      bottleneck: {
+        id: 'stand-mode-context',
+        owner: 'lead',
+        action: 'user_decision',
+        blockingLanes: [],
+      },
+      decisions,
+    }
+  }
+
+  it('continues on an authenticated answered decision', async () => {
+    const harness = createHarness()
+    setGoal(harness, { activation: 'disarmed' })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness)
+    goalMessage(harness, goal, 1)
+    const callId = askCall(
+      harness,
+      { questions: [{ id: 'stand-mode-context', question: 'Which context?' }] },
+      { answers: [{ id: 'stand-mode-context', selected: ['stand'] }] },
+    )
+    checkpointCall(
+      harness,
+      decisionPlan([
+        {
+          id: 'stand-mode-context',
+          askCallId: callId,
+          kind: 'answered',
+          option: 'stand',
+        },
+      ]),
+    )
+    turnEnd(harness, COMPLETED)
+    harness.emitStatus('idle')
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(1)
+    let withheld = true
+    try {
+      readRecord(harness, 'withholding.json')
+    } catch {
+      withheld = false
+    }
+    expect(withheld).toBe(false)
+  })
+
+  it('continues on an eligible assumed decision', async () => {
+    const harness = createHarness()
+    setGoal(harness, { activation: 'disarmed' })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness)
+    goalMessage(harness, goal, 1)
+    const callId = askCall(
+      harness,
+      { questions: [{ id: 'stand-mode-context', question: 'Which context?' }] },
+      { pending: true, callId: 'call-pending' },
+    )
+    checkpointCall(
+      harness,
+      decisionPlan([
+        {
+          id: 'stand-mode-context',
+          askCallId: callId,
+          kind: 'assumed',
+          option: 'stand',
+          reversible: true,
+        },
+      ]),
+    )
+    turnEnd(harness, COMPLETED)
+    harness.emitStatus('idle')
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
+  it('withholds an unresolved decision and closes only after the amended checkpoint', async () => {
+    const harness = createHarness()
+    setGoal(harness, { activation: 'disarmed' })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    checkpointCall(harness, decisionPlan([]))
+    const callId = askCall(
+      harness,
+      { questions: [{ id: 'stand-mode-context', question: 'Which context?' }] },
+      { answers: [{ id: 'stand-mode-context', selected: ['stand'] }] },
+    )
+    turnEnd(harness, COMPLETED, 1)
+    harness.emitStatus('idle')
+    await harness.flush()
+    // The answer alone does not close the ordered checkpoint -> ask -> amended checkpoint.
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({
+      reason: 'user_decision',
+      subject: callId,
+    })
+    expect(noticeText(harness.injected.at(-1) as never)).toContain('has no amended checkpoint')
+
+    turnStart(harness, 2)
+    checkpointCall(
+      harness,
+      decisionPlan([
+        {
+          id: 'stand-mode-context',
+          askCallId: callId,
+          kind: 'answered',
+          option: 'stand',
+        },
+      ]),
+      { turn: 2 },
+    )
+    turnEnd(harness, COMPLETED, 2)
+    harness.emitStatus('idle')
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(1)
   })
 })
 

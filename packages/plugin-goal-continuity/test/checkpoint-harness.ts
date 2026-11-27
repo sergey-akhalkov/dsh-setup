@@ -318,16 +318,16 @@ export class CheckpointHarness {
   }
 
   /** Run one tool definition the plugin registered. */
-  async execute(name: string, args: unknown): Promise<unknown> {
+  async execute(name: string, args: unknown, callId = `call-${this.events.length}`): Promise<unknown> {
     const definition = this.tools.get(name)
     if (definition === undefined) throw new Error(`tool "${name}" is not registered`)
-    return definition.execute(args, { agent: this.agent } as never)
+    return definition.execute(args, { agent: this.agent, callId } as never)
   }
 
   /** Emit one successful work_checkpoint call and run the real tool. */
   async checkpoint(args: unknown): Promise<{ text: string }> {
     const callId = this.toolCall(CHECKPOINT_TOOL, args)
-    const value = (await this.execute(CHECKPOINT_TOOL, args)) as { text: string }
+    const value = (await this.execute(CHECKPOINT_TOOL, args, callId)) as { text: string }
     this.toolResult(callId, value.text)
     return value
   }
@@ -336,7 +336,7 @@ export class CheckpointHarness {
   async failedCheckpoint(args: unknown): Promise<string> {
     const callId = this.toolCall(CHECKPOINT_TOOL, args)
     try {
-      await this.execute(CHECKPOINT_TOOL, args)
+      await this.execute(CHECKPOINT_TOOL, args, callId)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       this.toolResult(callId, message, true)
