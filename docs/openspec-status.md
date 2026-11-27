@@ -1291,4 +1291,6 @@ whole-spec review PASSed on the fixed digest
 `109423044c50408177d90d927efa8052fa939524296bd7c58ecc9b40bd1aafd6` with no findings (run
 `run-mwywc2cm-f11759d9`), and the amended 2.1 plus the 3.1-3.3 task approvals are recorded
 (`pnpm reviews:check --change add-early-lane-dispatch` reports 4/7 PASS with 1.1-1.3 missing); the
-reviews for 1.1-1.3, the integration review, the spec sync, and the archive are the follow-up.
+reviews for 1.1-1.3, the integration review, the spec sync, and the archive are the follow-up. The
+1.1-1.3 reviews are deferred until the concurrent `add-worktree-cleanup` worktree is committed, so
+their snapshots stay scoped to this change.
