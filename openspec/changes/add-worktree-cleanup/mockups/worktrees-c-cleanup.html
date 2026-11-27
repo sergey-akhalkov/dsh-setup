@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C — Cleanup first</title>
+<link rel="stylesheet" href="worktrees-mock.css">
+</head>
+<body>
+<div class="board">
+  <header class="board-head">
+    <span class="board-mark">C</span>
+    <div>
+      <h1>Cleanup first</h1>
+      <p>Сводка по месту, выбор строк и один итог внизу — экран ведёт прямо к уборке.</p>
+    </div>
+  </header>
+
+  <main class="panel" aria-label="Worktrees panel, variant C">
+    <div class="p-head">
+      <div class="p-title">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+          <circle cx="4.2" cy="3.2" r="1.4"/><circle cx="4.2" cy="12.8" r="1.4"/><circle cx="11.8" cy="5.8" r="1.4"/>
+          <path d="M4.2 4.6v6.8M11.8 7.2c0 2.4-2.9 2.4-5.6 3.2"/>
+        </svg>
+        <span>Worktrees</span>
+      </div>
+      <div class="p-head-actions">
+        <button class="p-nav" type="button" title="Switch workspace">All workspaces</button>
+        <button class="p-nav" type="button" title="Automatic sweep history">History <span class="p-count">14</span></button>
+        <button class="icon-btn" type="button" title="Refresh" aria-label="Refresh">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.2 6.4A5.5 5.5 0 1 0 13 10.4"/><path d="M13.2 2.9v3.5H9.7"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div class="p-sub">
+      <span class="repo">dsh-setup</span>
+      <span class="sep">·</span>
+      <span>base <b>main</b></span>
+      <span class="sep">·</span>
+      <span title="Only lane worktrees are cleaned automatically">auto-clean 04:00 · lane only</span>
+    </div>
+
+    <section class="hero" aria-label="Workspace space summary">
+      <div class="hero-num">
+        <span class="hero-size">1.7<small>GB</small></span>
+        <span class="hero-label">linked space</span>
+      </div>
+      <div class="hero-main">
+        <div class="hero-top"><b>dsh-setup</b><span>5 linked worktrees</span></div>
+        <div class="hero-facts">
+          <span class="fact"><i class="dot green"></i><b>1</b> safe · 118 MB</span>
+          <span class="fact"><i class="dot amber"></i><b>1</b> review · 380 MB</span>
+          <span class="fact"><i class="dot blue"></i><b>3</b> in use · 1.2 GB</span>
+        </div>
+        <div class="hero-bar" aria-hidden="true">
+          <i class="safe" style="width:6.8%"></i>
+          <i class="review" style="width:22%"></i>
+          <i class="use" style="width:71.2%"></i>
+        </div>
+        <div class="hero-note">Primary checkout excluded · sizes 2m ago</div>
+      </div>
+    </section>
+
+    <div class="pick-head">
+      <span class="label">Worktrees</span>
+      <span class="push"></span>
+      <button class="text-action" type="button">Clear selection</button>
+    </div>
+
+    <div class="pick-row is-blocked" title="An agent is running a turn in this workspace">
+      <span class="pick-lock" title="In use — cannot be removed" aria-label="Cannot be selected while in use">
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></svg>
+      </span>
+      <span class="pick-body">
+        <span class="pick-top"><span class="pick-name">fix-spinner</span><span class="pick-age" title="Created 22 Nov 2026, 15:04">created 5d ago</span></span>
+        <span class="facts">
+          <span class="fact"><i class="dot amber"></i>3 commits not merged</span>
+          <span class="fact"><i class="dot green"></i>clean</span>
+          <span class="fact"><i class="dot blue"></i>in use</span>
+          <button class="row-link" type="button" title="Inspect the unmerged commits; force delete is unavailable while in use">View changes</button>
+        </span>
+      </span>
+      <span class="pick-size">720 MB</span>
+    </div>
+
+    <div class="pick-row is-blocked" title="Nested checkout; the scan is incomplete and an agent is running">
+      <span class="pick-lock" title="In use — cannot be removed" aria-label="Cannot be selected while in use">
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></svg>
+      </span>
+      <span class="pick-body">
+        <span class="pick-top"><span class="pick-name">dsh-gate-worktree-20261127-012641</span><span class="pick-age" title="Created 27 Nov 2026, 01:26">created 19h ago</span></span>
+        <span class="facts">
+          <span class="fact"><i class="dot"></i>detached</span>
+          <span class="fact"><i class="dot amber"></i>2 changed files</span>
+          <span class="fact"><i class="dot blue"></i>in use</span>
+          <button class="row-link" type="button" title="Inspect the uncommitted files; force delete is unavailable while in use">View changes</button>
+        </span>
+      </span>
+      <span class="pick-size">410 MB</span>
+    </div>
+
+    <div class="pick-row is-selected">
+      <input type="checkbox" checked aria-label="Select lane-review-runtime">
+      <span class="pick-body">
+        <span class="pick-top"><span class="pick-name">lane-review-runtime</span><span class="pick-age" title="Created 16 Nov 2026, 09:12">created 11d ago</span></span>
+        <span class="facts">
+          <span class="fact"><i class="dot amber"></i>1 commit not merged</span>
+          <span class="fact"><i class="dot amber"></i>1 changed file</span>
+          <span class="fact"><i class="dot amber"></i>stalled · 11d idle</span>
+          <button class="row-link" type="button" title="Review the unmerged commit and the changed file">View changes</button>
+        </span>
+      </span>
+      <span class="pick-size">380 MB</span>
+    </div>
+
+    <div class="pick-row is-selected">
+      <input type="checkbox" checked aria-label="Select lane-merged">
+      <span class="pick-body">
+        <span class="pick-top"><span class="pick-name">lane-merged</span><span class="pick-age" title="Created 27 Nov 2026, 01:26">created 19h ago</span></span>
+        <span class="facts">
+          <span class="fact"><i class="dot green"></i>merged into main</span>
+          <span class="fact"><i class="dot green"></i>clean</span>
+          <span class="fact">active 19h ago</span>
+        </span>
+      </span>
+      <span class="pick-size">118 MB</span>
+    </div>
+
+    <div class="pick-row is-blocked" title="Merged and clean, but an agent is running a turn in this workspace">
+      <span class="pick-lock" title="In use — cannot be removed" aria-label="Cannot be selected while in use">
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></svg>
+      </span>
+      <span class="pick-body">
+        <span class="pick-top"><span class="pick-name">review-integration</span><span class="pick-age" title="Created 17 Nov 2026, 18:40">created 10d ago</span></span>
+        <span class="facts">
+          <span class="fact"><i class="dot green"></i>merged into main</span>
+          <span class="fact"><i class="dot green"></i>clean</span>
+          <span class="fact"><i class="dot blue"></i>in use</span>
+        </span>
+      </span>
+      <span class="pick-size">96 MB</span>
+    </div>
+
+    <div class="bulk-bar">
+      <span class="bulk-info"><b>2 selected</b> · 498 MB</span>
+      <span class="bulk-warn">Includes unmerged commits and changed files · branches stay</span>
+      <button class="btn btn-danger-solid" type="button">Remove 2…</button>
+    </div>
+
+    <div class="p-foot">
+      <span>In-use rows are locked until the agent turn ends</span>
+      <button class="text-action link" type="button" title="Measure disk usage again">Rescan sizes</button>
+    </div>
+  </main>
+
+  <section class="board-notes">
+    <h2>Почему C</h2>
+    <ul>
+      <li><b>Уборка впереди.</b> Сводка показывает, из чего состоит место, а чекбоксы и итог внизу дают один понятный жест.</li>
+      <li><b>Риск виден в момент решения.</b> Рядом с итогом написано про несмерженные коммиты; in-use строки нельзя выбрать.</li>
+      <li><b>Один вход в предпросмотр.</b> «Remove 2…» открывает общий лист подтверждения с коммитами и файлами; ветки остаются.</li>
+      <li><b>«View changes» на рискованной строке</b> открывает diff: несмерженные коммиты и рабочее дерево; оттуда же — «Force delete» после отдельного подтверждения.</li>
+      <li><b>Вертикальный обзор вместо вкладок.</b> «All workspaces» открывает список воркспейсов с размерами; вкладки не ломаются при 10+.</li>
+      <li><b>History в шапке.</b> Report больше не вторая вкладка: журнал auto-clean живёт за ссылкой History.</li>
+      <li><b>Данные — пример.</b> Здесь строка с несмерженным коммитом и изменённым файлом выбрана вручную, чтобы показать предупреждение.</li>
+    </ul>
+    <p class="tradeoff">Минус: просмотр уступает действию, а большая кнопка удаления — самый заметный элемент. Для 30+ ворктри список придётся прокручивать.</p>
+  </section>
+</div>
+</body>
+</html>

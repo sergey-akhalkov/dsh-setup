@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C — Workspaces overview</title>
+<link rel="stylesheet" href="worktrees-mock.css">
+</head>
+<body>
+<div class="board">
+  <header class="board-head">
+    <span class="board-mark">C</span>
+    <div>
+      <h1>Workspaces overview</h1>
+      <p>Вертикальный список вместо горизонтальных вкладок: размеры, состояния и уборка по каждому воркспейсу.</p>
+    </div>
+  </header>
+
+  <main class="panel" aria-label="Workspaces overview mockup">
+    <div class="p-head">
+      <button class="icon-btn" type="button" title="Back to dsh-setup" aria-label="Back to current workspace">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 3.5-4.5 4.5 4.5 4.5"/></svg>
+      </button>
+      <div class="p-title"><span>Workspaces</span></div>
+      <div class="p-head-actions">
+        <button class="p-nav" type="button" title="Automatic sweep history">History <span class="p-count">14</span></button>
+        <button class="icon-btn" type="button" title="Refresh" aria-label="Refresh">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.2 6.4A5.5 5.5 0 1 0 13 10.4"/><path d="M13.2 2.9v3.5H9.7"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div class="p-sub">
+      <span>All workspaces</span>
+      <span class="sep">·</span>
+      <span>3 workspaces</span>
+      <span class="sep">·</span>
+      <span title="Sizes were measured 2 minutes ago">sizes 2m ago</span>
+    </div>
+
+    <section class="hero" aria-label="All workspaces space summary">
+      <div class="hero-num">
+        <span class="hero-size">12.3<small>GB</small></span>
+        <span class="hero-label">linked space</span>
+      </div>
+      <div class="hero-main">
+        <div class="hero-top"><b>All workspaces</b><span>34 linked worktrees</span></div>
+        <div class="hero-facts">
+          <span class="fact"><i class="dot green"></i><b>22</b> safe · 9.0 GB</span>
+          <span class="fact"><i class="dot amber"></i><b>6</b> review · 1.7 GB</span>
+          <span class="fact"><i class="dot blue"></i><b>6</b> in use · 1.6 GB</span>
+        </div>
+        <div class="hero-bar" aria-hidden="true">
+          <i class="safe" style="width:73.2%"></i>
+          <i class="review" style="width:13.6%"></i>
+          <i class="use" style="width:13.2%"></i>
+        </div>
+        <div class="hero-note">Primary checkouts excluded · each workspace's own base branch</div>
+      </div>
+    </section>
+
+    <div class="list-bar">
+      <div class="list-facts">
+        <span><b>3</b> workspaces</span><span class="sep">·</span>
+        <span><b>22</b> safe</span><span class="sep">·</span>
+        <span><b>9.0 GB</b> ready</span>
+      </div>
+      <div class="list-actions">
+        <button class="text-action is-primary" type="button" title="Preview safe and review rows across all workspaces">Review all…</button>
+      </div>
+    </div>
+
+    <div class="ws-overview">
+      <div class="ws-tools">
+        <label class="ws-search">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3 3"/></svg>
+          <input type="search" placeholder="Find workspace" aria-label="Find workspace">
+        </label>
+        <span class="ws-sort">Current first · sorted by size</span>
+      </div>
+
+      <div class="ws-list">
+        <div class="ws-card is-current">
+          <div class="ws-main">
+            <div class="ws-top"><span class="ws-name">dsh-setup</span><span class="scope-current">current</span></div>
+            <div class="ws-sub">5 linked · 1 safe · 1 review · 3 in use</div>
+            <div class="ws-bar" aria-hidden="true">
+              <i class="safe" style="width:6.8%"></i>
+              <i class="review" style="width:22%"></i>
+              <i class="use" style="width:71.2%"></i>
+            </div>
+          </div>
+          <div class="ws-side">
+            <span class="ws-size">1.7<small>GB</small></span>
+            <div class="ws-actions">
+              <button class="text-action" type="button">Open</button>
+              <button class="text-action is-primary" type="button" title="Preview this workspace's cleanup">Clean up…</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="ws-card">
+          <div class="ws-main">
+            <div class="ws-top"><span class="ws-name">research-site</span></div>
+            <div class="ws-sub">24 linked · 18 safe · 4 review · 2 in use</div>
+            <div class="ws-bar" aria-hidden="true">
+              <i class="safe" style="width:87.6%"></i>
+              <i class="review" style="width:9%"></i>
+              <i class="use" style="width:3.4%"></i>
+            </div>
+          </div>
+          <div class="ws-side">
+            <span class="ws-size">8.9<small>GB</small></span>
+            <div class="ws-actions">
+              <button class="text-action" type="button">Open</button>
+              <button class="text-action is-primary" type="button" title="Preview this workspace's cleanup">Clean up…</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="ws-card">
+          <div class="ws-main">
+            <div class="ws-top"><span class="ws-name">Default workspace</span></div>
+            <div class="ws-sub">5 linked · 3 safe · 1 review · 1 in use</div>
+            <div class="ws-bar" aria-hidden="true">
+              <i class="safe" style="width:64.7%"></i>
+              <i class="review" style="width:29.4%"></i>
+              <i class="use" style="width:5.9%"></i>
+            </div>
+          </div>
+          <div class="ws-side">
+            <span class="ws-size">1.7<small>GB</small></span>
+            <div class="ws-actions">
+              <button class="text-action" type="button">Open</button>
+              <button class="text-action is-primary" type="button" title="Preview this workspace's cleanup">Clean up…</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="p-foot">
+      <span>Primary checkouts excluded · sizes 2m ago</span>
+      <button class="text-action link" type="button" title="Measure disk usage again">Rescan sizes</button>
+    </div>
+  </main>
+
+  <section class="board-notes">
+    <h2>Почему так</h2>
+    <ul>
+      <li><b>Вертикально — масштабируется.</b> 3 или 30 воркспейсов — один список; текущий закреплён первым, остальные по размеру, при большом числе появляется поиск.</li>
+      <li><b>Каждый размер и состав видны сразу.</b> Тонкая полоса safe/review/in use показывает, где место можно вернуть, а где оно занято.</li>
+      <li><b>Уборка на двух уровнях.</b> «Clean up…» в строке — для одного воркспейса; «Review all…» — общий предпросмотр по всем, где «Select all removable» добавляет review-строки.</li>
+      <li><b>Детали — как в C.</b> «Open» открывает тот же экран с hero, чекбоксами, diff и force delete; назад — стрелкой.</li>
+      <li><b>Report стал History.</b> Журнал auto-clean больше не вторая вкладка, а ссылка в шапке; Worktrees остаётся одним главным экраном.</li>
+    </ul>
+    <p class="tradeoff">На 2–3 воркспейсах горизонтальные вкладки были бы на один клик быстрее. Зато этот экран не ломается на 10+, и в нём же живёт глобальная уборка.</p>
+  </section>
+</div>
+</body>
+</html>

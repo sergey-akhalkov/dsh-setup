@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared state — Cleanup review</title>
+<link rel="stylesheet" href="worktrees-mock.css">
+</head>
+<body>
+<div class="board">
+  <header class="board-head">
+    <span class="board-mark">S</span>
+    <div>
+      <h1>Cleanup review</h1>
+      <p>Один предпросмотр для строки, воркспейса и всех воркспейсов: что удалится, что останется.</p>
+    </div>
+  </header>
+
+  <main class="sheet-stage" aria-label="Cleanup review dialog over the Worktrees panel">
+    <div class="p-head">
+      <div class="p-title">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+          <circle cx="4.2" cy="3.2" r="1.4"/><circle cx="4.2" cy="12.8" r="1.4"/><circle cx="11.8" cy="5.8" r="1.4"/>
+          <path d="M4.2 4.6v6.8M11.8 7.2c0 2.4-2.9 2.4-5.6 3.2"/>
+        </svg>
+        <span>Worktrees</span>
+      </div>
+      <div class="p-head-actions">
+        <button class="p-nav" type="button">All workspaces</button>
+        <button class="p-nav" type="button">History <span class="p-count">14</span></button>
+      </div>
+    </div>
+    <div class="p-sub">
+      <span class="repo">dsh-setup</span>
+      <span class="sep">·</span>
+      <span>base <b>main</b></span>
+    </div>
+
+    <div class="sheet-scrim" aria-hidden="true"></div>
+
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <div class="sheet-head">
+        <div>
+          <h2 class="sheet-title" id="sheet-title">Clean up dsh-setup</h2>
+          <p class="sheet-sub">The primary checkout and every branch stay. Files in removed worktrees are deleted.</p>
+        </div>
+        <button class="sheet-close" type="button" aria-label="Close">
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="m2.5 2.5 7 7M9.5 2.5l-7 7"/></svg>
+        </button>
+      </div>
+
+      <div class="sheet-summary">
+        <span><b>5</b> linked · <b>1.7 GB</b></span>
+        <span class="fact"><i class="dot green"></i><b>1</b> safe</span>
+        <span class="fact"><i class="dot amber"></i><b>1</b> review</span>
+        <span class="fact"><i class="dot blue"></i><b>3</b> in use</span>
+        <span>primary excluded</span>
+      </div>
+
+      <div class="sheet-group">
+        <div class="sheet-group-head">Safe to remove <span class="push">1</span></div>
+        <label class="sheet-row">
+          <input type="checkbox" checked aria-label="Select lane-merged">
+          <span class="sheet-row-main">
+            <span class="sheet-name"><b>lane-merged</b><span class="age">created 19h ago</span></span>
+            <span class="sheet-facts"><span class="fact"><i class="dot green"></i>merged into main</span><span class="fact"><i class="dot green"></i>clean</span><span class="fact">active 19h ago</span></span>
+          </span>
+          <span class="sheet-size">118 MB</span>
+        </label>
+      </div>
+
+      <div class="sheet-group">
+        <div class="sheet-group-head">Needs review <span class="push">1</span></div>
+        <label class="sheet-row">
+          <input type="checkbox" aria-label="Select lane-review-runtime">
+          <span class="sheet-row-main">
+            <span class="sheet-name"><b>lane-review-runtime</b><span class="age">created 11d ago</span></span>
+            <span class="sheet-facts"><span class="fact"><i class="dot amber"></i>1 commit not merged</span><span class="fact"><i class="dot amber"></i>1 changed file</span><span class="fact"><i class="dot amber"></i>stalled · 11d idle</span></span>
+          </span>
+          <span class="sheet-size">380 MB</span>
+        </label>
+        <p class="sheet-note">The branch keeps this commit, but the changed file is not in any commit and is removed. Use “View changes” on the row to inspect the diff before selecting.</p>
+      </div>
+
+      <div class="sheet-group">
+        <div class="sheet-group-head">In use — cannot remove <span class="push">3</span></div>
+        <div class="sheet-row is-blocked">
+          <span class="sheet-lock" title="In use — cannot be removed" aria-label="Cannot be selected while in use"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></svg></span>
+          <span class="sheet-row-main">
+            <span class="sheet-name"><b>fix-spinner</b><span class="age">created 5d ago</span></span>
+            <span class="sheet-facts"><span class="fact"><i class="dot amber"></i>3 commits not merged</span><span class="fact"><i class="dot blue"></i>in use</span></span>
+          </span>
+          <span class="sheet-size">720 MB</span>
+        </div>
+        <div class="sheet-row is-blocked">
+          <span class="sheet-lock" title="In use — cannot be removed" aria-label="Cannot be selected while in use"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></svg></span>
+          <span class="sheet-row-main">
+            <span class="sheet-name"><b>dsh-gate-worktree-20261127-012641</b><span class="age">created 19h ago</span></span>
+            <span class="sheet-facts"><span class="fact"><i class="dot"></i>detached</span><span class="fact"><i class="dot amber"></i>2 changed files</span><span class="fact"><i class="dot blue"></i>in use</span></span>
+          </span>
+          <span class="sheet-size">410 MB</span>
+        </div>
+        <div class="sheet-row is-blocked">
+          <span class="sheet-lock" title="In use — cannot be removed" aria-label="Cannot be selected while in use"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></svg></span>
+          <span class="sheet-row-main">
+            <span class="sheet-name"><b>review-integration</b><span class="age">created 10d ago</span></span>
+            <span class="sheet-facts"><span class="fact"><i class="dot green"></i>merged into main</span><span class="fact"><i class="dot green"></i>clean</span><span class="fact"><i class="dot blue"></i>in use</span></span>
+          </span>
+          <span class="sheet-size">96 MB</span>
+        </div>
+      </div>
+
+      <div class="sheet-foot">
+        <span class="sheet-count"><b>1</b> selected · 118 MB</span>
+        <button class="text-action" type="button">Select all removable (2)</button>
+        <span class="push"></span>
+        <span class="sheet-actions">
+          <button class="btn" type="button">Cancel</button>
+          <button class="btn btn-primary" type="button">Remove 1 worktree</button>
+        </span>
+      </div>
+      <p class="sheet-hint">Selecting all removable also selects the review row; the button then becomes a red force delete and repeats the risk. In-use rows are skipped. Ignored files are not listed and are deleted with the checkout.</p>
+    </section>
+  </main>
+
+  <section class="board-notes">
+    <h2>Что здесь важно</h2>
+    <ul>
+      <li><b>Безопасные строки отмечены, рискованные — нет.</b> По умолчанию удаляется только то, что уже в main и без изменений.</li>
+      <li><b>«Select all removable»</b> включает и review-строки: это и есть «удалить всё», кроме primary и занятых ворктри; кнопка становится красной и называет последствие.</li>
+      <li><b>In use нельзя выбрать.</b> Агент держит воркспейс; после завершения хода строка вернётся в review.</li>
+      <li><b>Force delete — из диффа.</b> «View changes» на строке показывает коммиты и рабочее дерево; force delete подтверждается отдельно и переживает только ветка.</li>
+      <li><b>Ветки остаются.</b> Удаляются файлы checkout'а; незакоммиченные изменения в review-строке не восстановить.</li>
+    </ul>
+    <p class="tradeoff">Предпросмотр — обязательный шаг для массовой уборки, поэтому одна строка тоже открывает его; это цена защиты от потери работы.</p>
+  </section>
+</div>
+</body>
+</html>

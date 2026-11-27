@@ -1,5 +1,10 @@
 # Tasks
 
+> The C redesign was folded into this change on 2026-11-27. The checked panel/report tasks 4.2–4.4
+> and the old gate/acceptance 6.1–6.2 record the first implementation; the target is the mockups in
+> `mockups/` and tasks 7–9. Their checked state is historical, and the changed plan reopens review and
+> acceptance for the new target.
+
 ## 1. Package manifest, project wiring, and Git facts (lane 1, owns `packages/plugin-worktrees/package.json`, `packages/plugin-worktrees/cordis.fragment.yml`, `packages/plugin-worktrees/tsconfig.json`, `packages/plugin-worktrees/locale/en.json`, `packages/plugin-worktrees/icon.svg`, `./tsconfig.json`, `./pnpm-lock.yaml`, `packages/plugin-worktrees/src/host/git.ts`, `packages/plugin-worktrees/test/git.test.ts`)
 
 - [x] 1.1 Create `packages/plugin-worktrees` with the `plugin-rust`-shaped manifest, `cordis.fragment.yml`, `locale/en.json`, `icon.svg`, `tsconfig.json`, and the root `./tsconfig.json` project reference; update `./pnpm-lock.yaml`. `dsh.client` carries the platform/`immediately`/`inject`/`external` config copied from `plugin-openspec`, and the Client entry is `src/client/index.ts` exported as `./client`; lanes 3 and 4 create the Host and Client entry points, not here, and the combined build check belongs to task 5.1. Verify `pnpm install` links the package and the root `tsconfig.json` lists the new project reference; do not run `pnpm build` in this lane.
@@ -8,7 +13,7 @@
 
 ## 2. Policy, sweep, and report (lane 2, owns `packages/plugin-worktrees/src/host/policy.ts`, `packages/plugin-worktrees/src/host/sweep.ts`, `packages/plugin-worktrees/src/host/report.ts`, `packages/plugin-worktrees/test/policy.test.ts`, `packages/plugin-worktrees/test/sweep.test.ts`, `packages/plugin-worktrees/test/report.test.ts`)
 
-- [x] 2.1 Implement the pure policy planner over worktree facts: derived status (including `detached` and `unknown-base`), `managed`/`all`/`off` scope, `staleDays` escalation, the `minIdleMinutes` window, the permanent protections (primary checkout, DSH-owned paths, locks, workflow snapshots including detached ones, contained checkouts including another repository's nested checkout) and advisory protections (an agent running a turn in the workspace, the activity window, a detached checkout, the manual scope), and a reason for every decision. The planner treats an unverified `assume-unchanged`/`skip-worktree` file and a populated submodule as unsafe. Verify unit tests cover merged-and-clean, unmerged, dirty, merged-but-dirty, stalled, live-agent, locked, DSH-owned, recent-activity, contained-snapshot, detached, flagged-file, submodule, `unknown-base`, `off`, and manual worktrees, and that a confirmed delete still refuses every permanent protection.
+- [x] 2.1 Implement the pure policy planner over worktree facts: derived status (including `detached` and `unknown-base`), `managed`/`all`/`off` scope, `staleDays` escalation, the `minIdleMinutes` window, the permanent protections (primary checkout, DSH-owned paths, locks, workflow snapshots including detached ones, contained checkouts including another repository's nested checkout) and advisory protections (the activity window, a detached checkout, the manual scope; the live-agent refusal is implemented by task 7.5), and a reason for every decision. The planner treats an unverified `assume-unchanged`/`skip-worktree` file and a populated submodule as unsafe. Verify unit tests cover merged-and-clean, unmerged, dirty, merged-but-dirty, stalled, live-agent, locked, DSH-owned, recent-activity, contained-snapshot, detached, flagged-file, submodule, `unknown-base`, `off`, and manual worktrees, and that a confirmed delete still refuses every permanent protection.
 - [x] 2.2 Implement the sweep executor: sequential `git worktree remove` without `--force`, a re-evaluation of every eligibility condition (merge state, complete status read including flagged files, the live agent, the activity window, lock state, protected paths, detached checkouts, base availability, populated submodules, and containment of any other registered worktree or nested Git checkout of another repository) immediately before each removal, per-worktree timeout, and `failed` items carrying Git's message; verify tests assert that a worktree made dirty between plan and removal is kept, that an agent starting a turn skips lane removal, that a live agent keeps every lane checkout, that a populated submodule is refused, that an edited flagged file is refused, that an unresolved base refuses ancestry decisions, that a merged clean parent containing an ordinary dirty child is kept and the child's edited file survives, that a nested independent repository is kept, and that a Git refusal leaves the row unchanged.
 - [x] 2.3 Implement the report store under `<primary checkout>/.dsh/worktrees/reports/<YYYYMMDDTHHMMSSmmmZ>.json` with the `at`, `trigger`, `base`, `removed`, `kept`, and `failed` fields, retention of the last 14 recognized reports, a canonical-inside-primary-checkout check before writing or pruning, pruning limited to regular files with recognized report names, and an in-memory latest-write-failure exposed through the `reports` route for the Host lifetime; a repository with no checkout-backed primary checkout writes and prunes nothing and surfaces the failure. Verify tests assert the report shape, the retention prune, that a report survives a new store instance, that a plain repository without `openspec/` gets its own root, that two independent repositories below one OpenSpec parent never share a root, that a `reports/` directory escaping the primary checkout through a junction writes and prunes nothing, that a linked worktree of a bare repository writes and prunes nothing, that the filename is valid on Windows, and that a failed background write appears through `reports` without a file.
 - [x] 2.4 Make a sweep's decision independent of report write failures and serialize sweeps per workspace; verify a test with a failing report write still removes the eligible worktree and reports the failure without retrying.
@@ -23,9 +28,9 @@
 ## 4. Worktrees panel (lane 4, owns `packages/plugin-worktrees/src/client/**`, `packages/plugin-worktrees/test/client.test.ts`)
 
 - [x] 4.1 Register the tab type, the `sidebar://worktrees` address, the Start-page guide entry with a branch icon, and the `sidebar.right.pane.tab` body, gated on the right-sidebar services; verify the client module builds and the registration test asserts the tab definition and guide entry.
-- [x] 4.2 Implement the `Worktrees` segment: status tags, branch, created, last activity, reason, header with repo and base branch, `Sweep now`, `Refresh`, empty states, and the expanded detail with unmerged commits and uncommitted files; verify decoder tests over the wire fixtures and a render test for the row and detail states.
-- [x] 4.3 Implement the `Report` segment over the `reports` route with the last-sweep summary, removed/kept/failed rows, and the latest in-memory report-write failure even when zero reports are persisted; verify a render test shows the reason for each kept row, an empty state with no reports, and a write-failure fixture with an empty report list where the owner sees the error.
-- [x] 4.4 Implement the Delete action: one click for a safe row, a confirmation naming commits and files plus the Host fingerprint for an unsafe row, a refusal that refreshes the confirmation when the fingerprint changed (including a changed file content), and a list refresh after success; verify tests assert that the confirm request carries `confirm: true` and the fingerprint only after the second click and that a changed fingerprint reopens the confirmation.
+- Historical (superseded) 4.2 Implement the `Worktrees` segment: status tags, branch, created, last activity, reason, header with repo and base branch, `Sweep now`, `Refresh`, empty states, and the expanded detail with unmerged commits and uncommitted files; verify decoder tests over the wire fixtures and a render test for the row and detail states.
+- Historical (superseded) 4.3 Implement the `Report` segment over the `reports` route with the last-sweep summary, removed/kept/failed rows, and the latest in-memory report-write failure even when zero reports are persisted; verify a render test shows the reason for each kept row, an empty state with no reports, and a write-failure fixture with an empty report list where the owner sees the error.
+- Historical (superseded) 4.4 Implement the Delete action: one click for a safe row, a confirmation naming commits and files plus the Host fingerprint for an unsafe row, a refusal that refreshes the confirmation when the fingerprint changed (including a changed file content), and a list refresh after success; verify tests assert that the confirm request carries `confirm: true` and the fingerprint only after the second click and that a changed fingerprint reopens the confirmation.
 
 ## 5. Setup, docs, and generated artifacts (serial, owns `packages/setup/**`, `docs/**`, `README.md`, `packages/plugin-worktrees/locale/en.json`)
 
@@ -33,9 +38,11 @@
 - [x] 5.2 Document the bundle in `docs/plugins.md`, `README.md`, and `docs/DETAIL.md`, including the four config defaults, the permanent-versus-advisory protection split, and the report path; verify `pnpm lint` passes on the edited Markdown and the documented config keys match the schema.
 - [x] 5.3 Verify the market and installer path: the setup bundle declares the new package dependency, the installer bundle lists are unchanged, `pnpm validate:repo`, `pnpm validate:composition`, and `pnpm validate:installer` pass, and the installer validator has run the installer against a throwaway Windows profile for this revision.
 
-## 6. Verification (serial, owns `openspec/changes/add-worktree-cleanup/tasks.md`)
+## Historical: first panel acceptance (superseded)
 
-- [x] 6.1 Run the full gate (`pnpm build`, `git diff --exit-code`, `pnpm gen:check`, `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm validate:repo`, `pnpm validate:composition`, `pnpm validate:installer`) and record the result.
+> Superseded by the C redesign. Kept as evidence only; the current acceptance and gate obligations are tasks 9.3 and 9.5.
+
+- Historical (superseded) 6.1 Run the full gate (`pnpm build`, `git diff --exit-code`, `pnpm gen:check`, `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm validate:repo`, `pnpm validate:composition`, `pnpm validate:installer`) and record the result.
 
   Gate result (2026-11-27, clean worktree at the committed revision): `pnpm build` emitted 23 package
   projects and 5 client bundles and left `git diff --exit-code` empty; `pnpm gen:check` matched 736
@@ -46,7 +53,7 @@
   because concurrent uncommitted work in the shared checkout made the live tree dirty. Records:
   `acceptance.json` and `live-acceptance.json` (task 6.2), the host fake-clock suite
   (`test/host-schedule.test.ts`), and the mounted-pane suite (`test/pane.test.ts`).
-- [x] 6.2 In a throwaway `DSH_HOME` and a temporary Git repository seeded with a merged-and-clean lane older than `minIdleMinutes` (or with the window configured for the fixture), plus dirty, unmerged, locked, protected, detached, and snapshot-containing worktrees: run a live agent in the workspace and verify it becomes the sweep target while the first sweep keeps the eligible lane; then end that agent's turn, trigger a sweep on the retained target, and verify it removes only the eligible lane, keeps the others with their reason, keeps every branch, and shows the sweep in the Report segment. Then, with `autoRemove: off`, create a new eligible lane and verify the sweep keeps it and the report names the disabled scope. In a separate repository whose primary checkout is detached and has no `main`, verify the rows show `unknown-base` and ancestry deletion is refused. Finally verify a repository with `status.showUntrackedFiles=no` keeps its untracked file, a populated submodule is kept, and the vendored package loads its Host modules and registers the built Client panel; record each report file and the before/after `git worktree list`.
+- Historical (superseded) 6.2 In a throwaway `DSH_HOME` and a temporary Git repository seeded with a merged-and-clean lane older than `minIdleMinutes` (or with the window configured for the fixture), plus dirty, unmerged, locked, protected, detached, and snapshot-containing worktrees: run a live agent in the workspace and verify it becomes the sweep target while the first sweep keeps the eligible lane; then end that agent's turn, trigger a sweep on the retained target, and verify it removes only the eligible lane, keeps the others with their reason, keeps every branch, and shows the sweep in the Report segment. Then, with `autoRemove: off`, create a new eligible lane and verify the sweep keeps it and the report names the disabled scope. In a separate repository whose primary checkout is detached and has no `main`, verify the rows show `unknown-base` and ancestry deletion is refused. Finally verify a repository with `status.showUntrackedFiles=no` keeps its untracked file, a populated submodule is kept, and the vendored package loads its Host modules and registers the built Client panel; record each report file and the before/after `git worktree list`.
 
   Record: `acceptance.json` (written by `DSH_ACCEPTANCE_RECORD=1 pnpm exec vitest run
   packages/plugin-worktrees/test/acceptance.test.ts`) and `live-acceptance.json` (the live host run).
@@ -70,3 +77,78 @@
   `reportSegment` / `disabledScope`). The other scenarios (detached primary without main, hidden
   untracked file, populated submodule, and forced fingerprint delete) remain covered by the fake-service
   acceptance, fake-clock host suite, and mounted-pane suite rather than a second live run.
+
+## 7. Shared contract and Host reads (lane 7, owns `packages/plugin-worktrees/src/host/**`, `packages/plugin-worktrees/src/client/panel.ts`, `packages/plugin-worktrees/test/git.test.ts`, `packages/plugin-worktrees/test/routes.test.ts`, `packages/plugin-worktrees/test/sizes.test.ts`, `packages/plugin-worktrees/test/overview.test.ts`, `packages/plugin-worktrees/test/diff.test.ts`)
+
+- [ ] 7.1 Serial contract first: add the wire shapes for size/measurement/partial state, workspace
+  overview, and bounded diff to `src/client/panel.ts` and the Host route handlers; add decoder and
+  route fixtures. Commit the change directory plus these contract files before dispatching the Client
+  lane. Verify `pnpm typecheck` for `@dsh-setup/plugin-worktrees` and the decoder fixtures pass.
+- [ ] 7.2 Implement the bounded size scan and cache: walk each linked checkout without following
+  symlinks or junctions, stop on a limit/error and report partial with a reason, record `measuredAt`,
+  keep the primary checkout separate from linked totals, stop a parent scan at another registered checkout root so every file has one owner, add the `sizes` rescan route, and aggregate per workspace. Verify
+  `test/sizes.test.ts` covers complete, partial, rescan retention, primary exclusion, and workspace
+  sums.
+- [ ] 7.3 Implement the `overview` Host route: enumerate workspaces known to the Host, map them to
+  primary checkouts, dedupe by Git common directory, aggregate linked size and safe/review/in-use
+  counts, and refuse caller-supplied paths. Verify `test/overview.test.ts` covers unregistered paths,
+  duplicate session directories, primary/base resolution, and empty overviews.
+- [ ] 7.4 Implement the `diff` Host route: commits outside the base branch and working-tree changes,
+  file status/stats, unified diff, fixed byte/line/file caps with a truncation flag, read-only Git
+  arguments, fresh-inventory path resolution, and detached/unknown-base handling. Verify
+  `test/diff.test.ts` covers unmerged commits, dirty/untracked files, truncation, a stale path,
+  detached commits, and no working-tree write.
+
+- [ ] 7.5 Make a live turn a permanent Host removal refusal independently of displayed status: evaluate the current live-agent count before dirty/unmerged/detached/manual classification and again before a direct removal. A fingerprint issued while idle must not remove once a turn starts; a minIdleMinutes-only row must still receive its documented confirmation. Verify a direct route test for a dirty checkout with a turn starting after confirmation (zero Git removal calls) and a zero-agent idle-window confirmation.
+## 8. Client: C panel, overview, review, and force delete (lane 8, owns `packages/plugin-worktrees/src/client/index.tsx`, `packages/plugin-worktrees/src/client/panel.ts` consumers, `packages/plugin-worktrees/test/client.test.ts`, `packages/plugin-worktrees/test/pane.test.ts`, `packages/plugin-worktrees/locale/en.json`)
+
+- [ ] 8.1 Replace the old segments/table with the cleanup-first current-workspace panel matching
+  `mockups/worktrees-c-cleanup.png`: `All workspaces` and `History` in the header, size hero with the
+  safe/review/in-use bar, primary strip, selectable rows with `View changes`, and the bulk bar. No
+  `Report` segment and no horizontal tabs. Verify `test/client.test.ts` renders the default current
+  workspace and the narrow-width layout.
+- [ ] 8.2 Implement the vertical workspaces overview matching `mockups/worktrees-c-workspaces.png`:
+  current first, per-workspace size and counts, mini bars, filter above eight workspaces, `Open`,
+  per-workspace `Clean up…`, and global `Review all…`. Verify a render test covers the current row,
+  filter, and empty state.
+- [ ] 8.3 Implement the changes review and force delete matching `mockups/worktrees-d-diff.png`:
+  unmerged-commit and working-tree tabs, files/stats/diff with truncation, required acknowledgement,
+  force request carrying the fingerprint only after the acknowledgement, detached warning, and the
+  in-use lock. Verify tests assert no request before confirmation and refusal on a changed
+  fingerprint.
+- [ ] 8.4 Implement the cleanup preview and bulk outcome matching `mockups/worktrees-review-sheet.png`:
+  safe rows selected by default, review rows explicit, in-use disabled, `Select all removable`, total
+  count/size, loss copy, and per-row partial outcomes. Verify tests cover the default, select-all,
+  in-use skip, and a partial failure.
+- [ ] 8.5 Move the report UI behind `History`: the header link with the report count, the History view
+  with trigger/time/base and removed/kept/failed reasons, `Sweep now`, and the empty/write-failure
+  states. Verify `test/client.test.ts` proves no `Report` segment remains and History renders the
+  fixture failure.
+
+## 9. Serial integration, docs, and acceptance (serial, owns `packages/setup/**`, `docs/**`, `README.md`, `packages/plugin-worktrees/locale/en.json`, `openspec/changes/add-worktree-cleanup/mockups/**`, `openspec/changes/add-worktree-cleanup/acceptance.json`)
+
+- [ ] 9.1 Update `docs/plugins.md`, `README.md`, and `docs/DETAIL.md` for sizes, the overview, the
+  bounded diff, force delete, and History; keep the documented config keys and safety split; verify
+  `pnpm lint` passes on the edited Markdown.
+- [ ] 9.2 Run `pnpm build` and `pnpm gen`; verify `pnpm gen:check` reports no drift and the vendored
+  `@dsh-setup/plugin-worktrees` serves the new Host routes and Client bundle.
+- [ ] 9.3 Run the live acceptance in a throwaway `DSH_HOME` with a seeded repository: measured sizes
+  (including a partial scan), the overview with per-workspace totals, a diff for an unmerged commit
+  and a dirty file, a confirmed force delete that keeps the branch, an in-use refusal, a bulk partial
+  outcome, History after a sweep, a retained workspace after its last session ends, a direct in-use remove refusal, a dirty checkout whose turn starts after confirmation, a staged-only edit, a nested checkout counted once, a rescan before cache expiry, a same-path edit between diff and confirmation, an unknown-base review with force unavailable, an intermediate symlink that reads no external file, a fingerprint input budget exceeded by small-diff binaries with force unavailable, the ignored-files warning for a manual worktree, and History with `Sweep now` on the selected retained workspace. Record the before/after `git worktree list`, report files, and
+  the key screenshots in `acceptance.json`.
+- [ ] 9.4 Check mockup parity: render the panel and overview at 718px and at a narrow width and compare
+  the hierarchy, labels, states, and spacing with `mockups/worktrees-c-cleanup.png`,
+  `worktrees-c-workspaces.png`, `worktrees-d-diff.png`, and `worktrees-review-sheet.png`; record any
+  intentional deviation in `design.md` before closing.
+- [ ] 9.5 Run the full gate (`pnpm build`, `git diff --exit-code`, `pnpm gen:check`, `pnpm
+  typecheck`, `pnpm lint`, `pnpm test`, `pnpm validate:repo`, `pnpm validate:composition`, `pnpm
+  validate:installer`) and record the result.
+
+## Workflow follow-up
+
+- After lanes 7 and 8 and serial 9 pass, start task review for each due lane and run
+  `pnpm reviews:check --change add-worktree-cleanup`. The old panel/report reviews are stale; every
+  checked task needs a current PASS before archiving.
+- Archive only after the review gate and the new acceptance pass; the mockups are the visual evidence
+  for the target panel.

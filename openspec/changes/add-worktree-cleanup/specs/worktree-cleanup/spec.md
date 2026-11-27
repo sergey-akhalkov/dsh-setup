@@ -2,8 +2,9 @@
 
 ## Purpose
 
-Reclaims disk space from finished Git worktrees safely and gives the owner one place in DSH to see
-which worktrees exist, what is not merged, and what each sweep removed or kept.
+Reclaims disk space across every registered workspace and gives the owner one place to see each
+worktree's size, merge and working-tree state, review bounded diffs, and safely or explicitly
+force-remove checkouts while preserving branches.
 
 ## ADDED Requirements
 
@@ -27,6 +28,77 @@ removable worktree.
 - **WHEN** the primary checkout is detached and the repository has no `main` branch
 - **THEN** the inventory lists every worktree as `unknown-base`, and ancestry-dependent removals are
   refused with that reason
+
+### Requirement: Worktree disk usage
+
+The Host SHALL report a disk size and measurement time for every linked worktree and SHALL NOT report
+a partial or failed scan as zero. The panel SHALL aggregate linked sizes per workspace, show the
+primary checkout separately, and offer a rescan that retains the last measured value until the new
+scan completes. A parent scan SHALL stop at another registered checkout root so every file has one
+owner, and a rescan request SHALL start a new measurement for the requested workspace scope.
+
+#### Scenario: Size is measured and timed
+
+- **WHEN** the panel reads a workspace with linked worktrees
+- **THEN** each linked row has a size and a measurement time, and the workspace has a linked total
+
+#### Scenario: Scan is incomplete
+
+- **WHEN** a size scan stops at a limit, a permission error, or a protected path
+- **THEN** the result is marked partial with the reason, never zero, and the last complete value
+  remains visible
+
+#### Scenario: Sizes are aggregated
+
+- **WHEN** the overview opens with several workspaces
+- **THEN** each workspace shows its own linked total, and the primary checkout is not included in a
+  reclaimable total
+
+#### Scenario: Rescan retains the last value
+
+- **WHEN** the owner starts `Rescan sizes`
+- **THEN** the previous sizes remain visible until the new measurement replaces them, and a scan
+  starts even when the cache is still fresh
+
+#### Scenario: Nested checkouts are counted once
+
+- **WHEN** one linked checkout contains another registered checkout
+- **THEN** the parent scan stops at the child root and the linked total counts each file once
+
+### Requirement: Workspace overview
+
+The panel SHALL show a vertical Workspaces overview for every workspace known to the Host, current
+workspace first, with each workspace's linked size and safe/review/in-use counts. The overview SHALL
+offer a per-workspace cleanup action and a global review action, and SHALL NOT use horizontal
+workspace tabs. The Host SHALL return a Host-issued workspace identifier for each row; opening,
+reviewing, and cleaning a retained workspace SHALL use that identifier after its last session ends,
+and an unknown identifier SHALL be refused.
+
+#### Scenario: Current workspace is first
+
+- **WHEN** the owner opens `All workspaces`
+- **THEN** the current workspace is the first row and every other known workspace follows
+
+#### Scenario: Per-workspace totals
+
+- **WHEN** the overview lists a workspace
+- **THEN** its row shows the linked size, linked count, and safe/review/in-use counts
+
+#### Scenario: Many workspaces can be narrowed
+
+- **WHEN** the overview holds more than eight workspaces
+- **THEN** a workspace filter is available and the current workspace stays first
+
+#### Scenario: Overview offers both cleanup scopes
+
+- **WHEN** the owner reviews the overview
+- **THEN** each workspace row offers `Clean up…` and the header offers a global `Review all…`
+
+#### Scenario: Retained workspace stays addressable
+
+- **WHEN** a workspace's last session ends but the Host retains it
+- **THEN** its Host-issued identifier still opens, reviews, and cleans that workspace, while an
+  unknown identifier is refused
 
 ### Requirement: Safe automatic removal
 
@@ -163,7 +235,7 @@ Host SHALL keep the latest failure in memory for the Host lifetime and expose it
 #### Scenario: Report survives a restart
 
 - **WHEN** the Host restarts after a sweep removed a worktree
-- **THEN** the Report segment still shows that sweep and its reason
+- **THEN** History still shows that sweep and its reason
 
 #### Scenario: Report directory escapes the workspace
 
@@ -185,12 +257,13 @@ Host SHALL keep the latest failure in memory for the Host lifetime and expose it
 
 Permanent protections MUST refuse every removal, including a confirmed manual delete: the primary
 checkout, a checkout under `.agents/worktrees/`, a Git-locked worktree, a workflow review snapshot
-under `.dsh/workflows/snapshots/` (detached ones included), and a worktree whose canonical directory
+under `.dsh/workflows/snapshots/` (detached ones included), a worktree whose canonical directory
 contains any other registered worktree or any Git checkout of another repository, protected or not,
-including one under an ignored directory. A containment check that cannot finish SHALL keep the
-worktree. Advisory protections SHALL block automatic removal only, leaving the explicit manual path
-with its confirmation: an agent running a turn in the workspace in this Host, a checkout inside the
-`minIdleMinutes` window, and a detached checkout. The sweep SHALL re-evaluate every protection
+including one under an ignored directory, and a worktree in a workspace where an agent is running a
+turn in this Host. A turn that starts after a confirmation is issued also refuses the removal. A
+containment check that cannot finish SHALL keep the worktree. Advisory protections SHALL block
+automatic removal only, leaving the explicit manual path with its confirmation: a checkout inside
+the `minIdleMinutes` window and a detached checkout. The sweep SHALL re-evaluate every protection
 immediately before each removal. The live-agent signal is the sweeping Host's own view; a turn that
 runs in a different Host process is not visible, so a multi-Host setup does not coordinate automatic
 removal.
@@ -198,7 +271,8 @@ removal.
 #### Scenario: Live agent protects its workspace
 
 - **WHEN** an agent is running a turn in the workspace and a lane worktree is merged and clean
-- **THEN** the sweep keeps it and names the live agent as the reason
+- **THEN** the sweep keeps it and names the live agent as the reason, and a direct remove request is
+  refused even with a confirmation
 
 #### Scenario: Session starts using a planned worktree
 
@@ -236,14 +310,210 @@ removal.
 
 ### Requirement: Worktrees panel
 
-The plugin SHALL register a right-sidebar tab type with a Start-page guide entry. The tab SHALL provide
-a `Worktrees` segment listing the inventory and a `Report` segment listing recent sweeps. Opening a
-worktree row SHALL show its commits outside the base branch and its uncommitted files.
+The plugin SHALL register one right-sidebar tab with a Start-page guide entry and SHALL open it on the
+current workspace's Worktrees view by default. The header SHALL expose `All workspaces` and `History`;
+the Worktrees view SHALL NOT contain a peer `Report` segment or horizontal workspace tabs. The
+primary checkout SHALL be shown as permanently protected.
 
-#### Scenario: Open a worktree row
+#### Scenario: Default is the current workspace
 
-- **WHEN** the owner opens a row for an unmerged worktree
-- **THEN** the panel lists the commits not in the base branch and the uncommitted files
+- **WHEN** the owner opens the Worktrees tab
+- **THEN** the current workspace's cleanup view is shown without a workspace tab strip
+
+#### Scenario: Header navigation
+
+- **WHEN** the owner opens the header
+- **THEN** `All workspaces` opens the overview and `History` opens the sweep log
+
+#### Scenario: Primary checkout is protected
+
+- **WHEN** the panel lists the primary checkout
+- **THEN** it is visibly protected and has no removal action
+
+### Requirement: Worktree row facts
+
+Each linked worktree row SHALL show its disk size, creation time, merge state, and changed or
+untracked file count. A row with commits outside the base branch or changed files SHALL offer
+`View changes`; a clean merged row SHALL NOT. An in-use row SHALL be marked and SHALL NOT be
+selectable for removal.
+
+#### Scenario: Risky row offers review
+
+- **WHEN** a row has commits outside the base branch or changed files
+- **THEN** the row shows those counts and offers `View changes`
+
+#### Scenario: Clean row stays quiet
+
+- **WHEN** a row is merged and clean
+- **THEN** it shows the merge and clean facts without a changes action
+
+#### Scenario: In-use row is locked
+
+- **WHEN** an agent is running a turn in the workspace
+- **THEN** the row is marked in use, cannot be selected, and has no removal action
+
+### Requirement: Changes review
+
+`View changes` SHALL open a read-only review of the worktree's commits outside the base branch and
+its working-tree changes. The review SHALL list files and unified diffs, distinguish staged from
+unstaged changes when they differ, cap bytes, lines, and files with a truncation marker, resolve the
+path against a fresh inventory, and never write to the checkout. Every filesystem read used for the
+review or its fingerprint SHALL stay inside the checkout, including intermediate path components;
+an escaping symlink or junction SHALL be refused. The review SHALL return reviewable content even
+when no deletion fingerprint can be issued (unknown base, over-limit loss set, or an unverifiable
+file) and SHALL mark force delete unavailable in that state. When the complete loss set is verified,
+the review SHALL return its fingerprint; a force confirmation SHALL carry that fingerprint, and a
+checkout changed since the review SHALL be refused with refreshed details. Fingerprinting SHALL
+enforce an input budget before allocating whole files, or stream hashes with bounded concurrency;
+when verification cannot finish within that budget, the review SHALL remain readable and force
+delete SHALL be disabled.
+
+#### Scenario: Unmerged commit review
+
+- **WHEN** the owner opens the changes of a worktree with commits outside the base branch
+- **THEN** the review lists the commits, files, stats, and a unified diff
+
+#### Scenario: Working-tree review
+
+- **WHEN** the worktree has changed or untracked files
+- **THEN** the working-tree view lists them and shows their diff, separating staged and unstaged
+  content when both exist
+
+#### Scenario: Diff changed after review
+
+- **WHEN** a file changes after the diff is displayed but before the force confirmation
+- **THEN** the Host refuses the force request, returns the new fingerprint, and requires a new review
+
+#### Scenario: Large review is bounded
+
+- **WHEN** the diff exceeds the configured limits
+- **THEN** the review marks the output truncated and keeps the available content readable
+
+#### Scenario: Stale path is refused
+
+- **WHEN** the requested path is not a linked worktree in a fresh inventory
+- **THEN** the Host returns an error and shows no diff
+
+#### Scenario: Detached review is explicit
+
+- **WHEN** the worktree is detached
+- **THEN** the review shows its commits and states that no branch preserves them
+
+#### Scenario: Review without a deletion fingerprint
+
+- **WHEN** the base is unknown, the loss set exceeds the fingerprint limit, or a file is unverifiable
+- **THEN** the review still shows bounded content, marks force delete unavailable, and issues no
+  fingerprint
+
+#### Scenario: Intermediate link is refused
+
+- **WHEN** a changed path reaches outside the checkout through an intermediate symlink or junction
+- **THEN** the review reads no external file and reports the path as not reviewable
+
+#### Scenario: Fingerprint budget is exceeded
+
+- **WHEN** changed or untracked binary files exceed the fingerprint input budget while the displayed
+  diff remains small
+- **THEN** the review stays readable, issues no fingerprint, and marks force delete unavailable
+
+### Requirement: Force delete
+
+From the changes review or a cleanup preview, the owner SHALL be able to force-delete a worktree with
+uncommitted changes or commits outside the base branch. The confirmation SHALL name the commits and
+files that will be lost and what remains, require an explicit acknowledgement, keep the branch, and
+be refused for an in-use worktree. It SHALL state that ignored files are omitted from the listed
+loss and will also be deleted. The request SHALL carry the fingerprint returned by the review
+when the review issued one; without that fingerprint, force delete SHALL be unavailable, and the Host
+SHALL re-read the fingerprint before `--force`.
+
+#### Scenario: Force delete after review
+
+- **WHEN** the owner has reviewed an unsafe worktree, acknowledged the loss, and confirmed
+- **THEN** the checkout is removed with `--force` and the branch remains
+
+#### Scenario: In-use force delete is refused
+
+- **WHEN** an agent is running a turn in the workspace
+- **THEN** the force action is unavailable and no removal request is sent
+
+#### Scenario: Detached loss is named
+
+- **WHEN** a detached checkout is force-deleted
+- **THEN** the confirmation states that no branch keeps its commits
+
+#### Scenario: Ignored files are named
+
+- **WHEN** a manual worktree is force-deleted under the default `managed` scope
+- **THEN** the confirmation states that ignored files are omitted from the list and will also be
+  deleted
+
+#### Scenario: Fingerprint changed
+
+- **WHEN** the worktree changed after the review
+- **THEN** the Host refuses the force request and returns the refreshed commits and files
+
+### Requirement: History
+
+The sweep log SHALL be reachable as `History` in the Worktrees header and SHALL NOT be a peer
+segment. History SHALL list recent sweeps with trigger, time, base, and removed/kept/failed reasons,
+and SHALL host the `Sweep now` action. A report-write failure SHALL be visible there. History and
+`Sweep now` SHALL carry the selected workspace's Host-issued identifier into the `reports` and
+`sweep` routes so a retained workspace remains the subject after its last session ends; an unknown
+identifier SHALL be refused.
+
+#### Scenario: History shows decisions
+
+- **WHEN** the owner opens History
+- **THEN** recent sweeps list their removed, kept, and failed worktrees with the reason for each
+
+#### Scenario: History hosts the manual sweep
+
+- **WHEN** the owner opens History
+- **THEN** `Sweep now` is available there and runs the same sweep as the schedule
+
+#### Scenario: History follows the selected workspace
+
+- **WHEN** the owner opens History after selecting a retained workspace
+- **THEN** recent reports and `Sweep now` use that workspace's Host-issued identifier, and another
+  workspace's checkout is not affected
+
+#### Scenario: Empty or failed history
+
+- **WHEN** no report exists or the latest report write failed
+- **THEN** History shows the empty state or the failure without hiding the rest of the panel
+
+### Requirement: Cleanup preview
+
+The panel SHALL present a cleanup preview that selects safe rows by default, leaves review rows
+unselected until an explicit action, and disables in-use rows. Selection and selected-size totals
+SHALL be based on Host removal eligibility; permanently protected or unverifiable rows SHALL be
+disabled even when merged and clean. The preview SHALL state the selected count and total size, name
+the loss for review rows, and the Host SHALL re-validate each row and report per-row outcomes.
+
+#### Scenario: Safe rows are preselected
+
+- **WHEN** the owner opens a workspace cleanup preview
+- **THEN** merged and clean rows are selected and review rows are not
+
+#### Scenario: Select all removable
+
+- **WHEN** the owner chooses `Select all removable`
+- **THEN** review rows are added, the loss is named, and the final action becomes a force delete
+
+#### Scenario: In-use rows are skipped
+
+- **WHEN** the preview contains an in-use row
+- **THEN** it cannot be selected and is reported as skipped
+
+#### Scenario: Permanently protected row is disabled
+
+- **WHEN** a merged and clean row is Git-locked or otherwise permanently protected
+- **THEN** it cannot be selected, is excluded from the selected size, and is reported as protected
+
+#### Scenario: Bulk removal is partial
+
+- **WHEN** a selected row fails re-validation during a bulk removal
+- **THEN** the other rows are still attempted and each outcome is reported
 
 ### Requirement: Delete re-validation
 

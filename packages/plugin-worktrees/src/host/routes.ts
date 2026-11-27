@@ -344,6 +344,13 @@ export function confirmationRefusal(
   return undefined
 }
 
+/** Why a live turn blocks removal independently of the displayed status. */
+function liveTurnRefusal(liveAgents: number): string | undefined {
+  return liveAgents > 0
+    ? 'An agent is running a turn in this workspace; removal is refused until the turn ends'
+    : undefined
+}
+
 async function confirmationOf(
   row: PlannedWorktree,
   facts: WorktreeFacts,
@@ -551,6 +558,8 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
             // between it and the removal, so a turn that started during the
             // reads above still keeps the checkout.
             const currentAgents = host.liveAgentCountNow?.(resolved.workspace) ?? liveNow
+            const currentLiveRefusal = liveTurnRefusal(currentAgents)
+            if (currentLiveRefusal !== undefined) return errorResponse(409, currentLiveRefusal)
             const currentRow = planCandidate(current.facts, current.identity, host, currentAgents)
             if (currentRow.permanent) return errorResponse(409, currentRow.reason)
             if (!currentRow.safe) {
@@ -588,6 +597,10 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
           }
           const refusal = confirmationRefusal(row, worktree, fresh.identity.baseCommit)
           if (refusal !== undefined) return errorResponse(409, refusal)
+          // A live turn is a permanent removal refusal even when the row's
+          // displayed status is modified, unmerged, detached, or manual.
+          const initialLiveRefusal = liveTurnRefusal(liveAgents)
+          if (initialLiveRefusal !== undefined) return errorResponse(409, initialLiveRefusal)
           if (fresh.identity.baseCommit === undefined) {
             return errorResponse(409, 'ancestry against the base branch is unavailable')
           }
@@ -628,6 +641,9 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
           if (latestRefusal !== undefined) {
             return errorResponse(409, latestRefusal)
           }
+          const latestAgents = host.liveAgentCountNow?.(resolved.workspace) ?? liveAgents
+          const latestLiveRefusal = liveTurnRefusal(latestAgents)
+          if (latestLiveRefusal !== undefined) return errorResponse(409, latestLiveRefusal)
           const latestConfirmation =
             latest.identity.baseCommit !== undefined && !latestRow.permanent && !latestRow.safe
               ? await confirmationOf(latestRow, latest.facts, latest.identity.baseCommit)
@@ -661,6 +677,8 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
           // The synchronous count is the last word on the live set; nothing
           // awaits between it, the final plan, and the forced removal.
           const finalAgents = host.liveAgentCountNow?.(resolved.workspace) ?? liveAgents
+          const finalLiveRefusal = liveTurnRefusal(finalAgents)
+          if (finalLiveRefusal !== undefined) return errorResponse(409, finalLiveRefusal)
           const finalRow = planCandidate(final.facts, final.identity, host, finalAgents)
           const finalRefusal = confirmationRefusal(finalRow, final.facts, final.identity.baseCommit)
           if (finalRefusal !== undefined) return errorResponse(409, finalRefusal)

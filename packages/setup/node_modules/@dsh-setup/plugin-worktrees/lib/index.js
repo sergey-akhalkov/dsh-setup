@@ -288,8 +288,21 @@ function createLiveAgentCounter(services, commonDirOf) {
             : undefined;
         let count = 0;
         for (const agent of running(bound)) {
-            if (elsewhere?.has(sessionKey(agent)) === true)
-                continue;
+            // A cached clearance is valid only for the session directory it observed.
+            // A replacement provider mapping the session back to this workspace makes
+            // the session potentially present again.
+            const observed = elsewhere?.get(sessionKey(agent));
+            if (observed !== undefined) {
+                let current;
+                try {
+                    current = bound.workingDirectory.get(agent.session);
+                }
+                catch {
+                    current = undefined;
+                }
+                if (current === observed)
+                    continue;
+            }
             count += 1;
         }
         return count;
@@ -298,16 +311,18 @@ function createLiveAgentCounter(services, commonDirOf) {
         const bound = services();
         if (bound === undefined)
             return 1;
+        // A failed lookup must not reuse the previous clearance.
+        membership = undefined;
         const snapshot = running(bound);
         if (snapshot.length === 0) {
-            membership = { workspace, elsewhere: new Set() };
+            membership = { workspace, elsewhere: new Map() };
             return 0;
         }
         const workspaceCommon = await commonDirOf(workspace).catch(() => undefined);
         // An unresolved workspace identity must keep the checkout, never free it.
         if (workspaceCommon === undefined)
             return 1;
-        const elsewhere = new Set();
+        const elsewhere = new Map();
         for (const agent of snapshot) {
             let directory;
             try {
@@ -320,7 +335,7 @@ function createLiveAgentCounter(services, commonDirOf) {
             const agentCommon = await commonDirOf(directory).catch(() => undefined);
             // Only a repository that resolved elsewhere proves the session is away.
             if (agentCommon !== undefined && agentCommon !== workspaceCommon) {
-                elsewhere.add(sessionKey(agent));
+                elsewhere.set(sessionKey(agent), directory);
             }
         }
         membership = { workspace, elsewhere };

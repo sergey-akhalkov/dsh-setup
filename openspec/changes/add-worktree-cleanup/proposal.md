@@ -2,80 +2,61 @@
 
 ## Why
 
-Long DSH work sessions accumulate linked Git worktrees that nobody owns. The current workspace holds 35
-linked worktrees beside the repository; 34 are already merged into `main` and clean, and one is merged
-with four uncommitted files. DSH's own `worktrees` service reclaims only checkouts it created under
-`.agents/worktrees/**`, and only when the creating Session is archived; workflow lane worktrees are
-created with raw Git (`git worktree add ../wt-<change>-<n> -b lane-<change>-<n>`) and are invisible to
-that service. Reclaiming space is therefore manual `git worktree list` / `git worktree remove`
-bookkeeping, and it is easy to forget which checkout still has unmerged work.
+The current Worktrees panel is a flat, noisy list: it hides how much disk each checkout uses, has no
+per-workspace view, cannot show what remains in an unmerged or dirty worktree, and mixes the sweep
+log into the main surface as a peer `Report` tab. The base cleanup plugin is implemented; the target
+panel and the data needed to review before deleting do not exist yet.
 
 ## What Changes
 
-- Add a new bundle, `@dsh-setup/plugin-worktrees`, with a Host half and a right-sidebar Client half. No
-  DSH core change and no modification to the existing workflow or OpenSpec plugins.
-- **Safe automatic cleanup.** A scheduled sweep (configurable local time, default 04:00) plus a
-  startup catch-up plus a `Sweep now` action removes a worktree only when every commit of its branch is
-  in the base branch and the checkout has no uncommitted or untracked files. The status read requests
-  every untracked path explicitly (`--untracked-files=all`), so a repository setting such as
-  `status.showUntrackedFiles=no` cannot hide a file from the decision or from the confirmation
-  fingerprint; a timed-out or truncated status read keeps the worktree. Automatic removal never uses
-  `--force`, and the branch and its commits remain.
-- **Bounded automatic scope.** By default only lane worktrees (branch prefix `lane-`) are removed
-  automatically; manual worktrees are listed and deletable but never removed automatically. Config
-  values `managed` | `all` | `off` change that scope.
-- **Escalation instead of deletion for unfinished work.** An unmerged or dirty worktree is reported,
-  never removed automatically. After a configurable idle period (`staleDays`, default 7) it is shown as
-  stalled; deleting it requires an explicit click and a confirmation that lists the commits not in the
-  base branch and the uncommitted files.
-- **Persistent daily report.** Each sweep attempts one report write to
-  `.dsh/worktrees/reports/<YYYYMMDDTHHMMSSmmmZ>.json` with the removed, kept, and failed worktrees and
-  the reason for each, but only after the canonical report directory resolves inside the workspace; a
-  failed write is logged and never changes a removal decision. The last 14 recognized reports are kept
-  and survive Host restarts.
-- **Worktrees panel.** A new right-sidebar tab type, opened from a Start-page guide card, with two
-  segments: `Worktrees` (every linked worktree with branch, creation time, last activity, status and
-  reason; opening a row shows its unmerged commits and uncommitted files) and `Report` (the recent
-  sweeps). A row offers `Delete`; unsafe rows require the confirmation above.
-- **Protection.** The main checkout, DSH-owned `.agents/worktrees/**` checkouts, Git-locked
-  worktrees, workflow review snapshots (also when detached), and a worktree containing another
-  registered worktree or an independent Git checkout (including under an ignored directory; an
-  incomplete containment scan also refuses) are never removed, even by a confirmed delete. Automatic
-  removal also keeps every lane checkout while an agent visible to the sweeping Host is running a turn
-  in the workspace and while the checkout is inside the `minIdleMinutes` window; a turn in another
-  Host process is not visible, so separate Hosts do not coordinate removal. Detached checkouts are
-  kept by sweeps and removed only through the unsafe confirmation.
-- New plugin config row with `staleDays`, `sweepAt`, `autoRemove`, and `minIdleMinutes` defaults; the
-  setup bundle gains the package dependency, the fragment row, owner defaults, docs, and regenerated
-  artifacts.
+- **Per-worktree and per-workspace space.** Measure each linked checkout's disk usage, remember when
+  it was measured, aggregate the sizes per workspace, and add a rescan action. A partial or failed
+  scan is shown as partial/unknown, never as zero.
+- **Workspaces overview instead of horizontal tabs.** The panel defaults to the current workspace and
+  exposes `All workspaces` as a vertical overview: every workspace known to the Host with its linked
+  size, linked count, and safe/review/in-use counts; current first; search when the list grows. The
+  overview offers per-workspace `Clean up…` and a global `Review all…`.
+- **Redesigned Worktrees view.** The current workspace opens on the cleanup-first screen: a size
+  summary with a safe/review/in-use bar, selectable rows, a bulk bar, and `View changes` on rows with
+  commits outside the base branch or changed files. The primary checkout is shown and never removed.
+- **Change review with bounded diffs.** A review dialog separates unmerged commits from working-tree
+  changes, lists files and hunk diffs, marks truncated output, and never writes to the checkout.
+- **Explicit force delete.** From the review, or from a cleanup preview that selects review rows, an
+  owner can force-remove a worktree with uncommitted changes or commits outside the base branch. The
+  confirmation names the loss and what remains, requires an explicit acknowledgement, keeps the
+  branch, and the Host re-reads its fingerprint before `--force`. In-use worktrees stay locked until
+  the agent turn ends.
+- **History, not a peer tab.** The sweep log moves behind `History` in the header and keeps the
+  `Sweep now` action. No report data is removed.
+- **Target mockups included.** The change carries the selected C screens in `mockups/` as the
+  implementation target and visual acceptance contract.
+- **BREAKING (planning):** the old panel and `Report` segment are replaced; the checked panel and
+  acceptance tasks of this change no longer describe the target. Their reviews and acceptance are
+  superseded and must be re-run.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `worktree-cleanup`: the workspace worktree maintenance behavior — the Git-derived worktree inventory,
-  the safe automatic removal policy and its configuration, the persistent sweep report, and the
-  right-sidebar Worktrees panel with statuses, detail, and manual deletion.
+- `worktree-cleanup`: the workspace worktree maintenance behavior — Git-derived inventory and sizes,
+  the safe sweep and its configuration, the persistent sweep log, the workspaces overview, the
+  cleanup-first panel, bounded change review, and safe or explicitly forced removal.
 
 ### Modified Capabilities
 
-- None. The setup bundle already requires every repository plugin package it mounts to be a declared
-  dependency and requires generated composition; this change only adds one more plugin package to that
-  existing contract, with no requirement text change.
+- None. The capability is introduced by this change; its delta is updated in place.
 
 ## Impact
 
-- New package `packages/plugin-worktrees`: Host modules for Git facts, the pure policy, sweep
-  execution, the report store, the Fetch routes, and the schedule; Client modules for the tab type,
-  the guide card, the list/detail/report bodies, and the wire decoders; a test suite over a temporary
-  Git repository fixture.
-- `packages/setup`: regenerated dependency list, fragment row, vendored tree, and default config via
-  `pnpm gen`; `packages/setup/defaults.yml` gains the plugin's config defaults.
-- `docs/plugins.md`, `README.md`, the plugin `locale/en.json`, `icon.svg`, and `docs/DETAIL.md` describe
-  the new bundle; the release workflow regenerates the market index from the tag.
-- New Host service usage: `connection.fetch`, `agents`, `workingDirectory`, `timer`, and the
-  `subprocess`/Git executable. New Client service usage: `sidebarRightTabs`, `slots`, `locale`,
-  `resources`, and the shipped `@deepseek-ai/dsh-client-ui-primitives` component library.
-- Unverified: whether a DSH host without `connection.fetch`, `agents`, or `workingDirectory` can still
-  mount the plugin inertly; the design keeps every route and panel registration behind `ctx.get`
-  probes so a CLI or TUI host registers nothing.
+- Host: `packages/plugin-worktrees/src/host/**` gains size measurement, workspace aggregation, the
+  overview route, and a bounded diff route; the existing remove route keeps its fingerprint contract.
+- Client: `packages/plugin-worktrees/src/client/**` replaces the segments/table with the C panel, the
+  vertical workspaces overview, the review dialog, the force-delete confirmation, and History.
+- Tests: `packages/plugin-worktrees/test/**` gains size/aggregation/diff/bulk/force coverage and
+  panel render tests; the live acceptance and mockup parity are re-run.
+- Docs and setup: `docs/**`, `README.md`, `packages/setup` composition and vendored output, and the
+  locale dictionary are regenerated after the client lands.
+- Mockups: `openspec/changes/add-worktree-cleanup/mockups/**` is the visual target; sample names and
+  paths are generic.
+- Existing review records: the plan changes, so the checked tasks' reviews and the old panel
+  acceptance become stale; the change reopens review before archiving.

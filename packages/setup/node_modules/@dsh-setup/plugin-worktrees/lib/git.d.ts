@@ -1,3 +1,4 @@
+import type { FileHandle } from 'node:fs/promises';
 /**
  * The bounded Git seam for the worktree inventory. The shell is never used:
  * every invocation has a fixed argument list, and the only variable part is a
@@ -151,8 +152,25 @@ export interface RepositoryIdentity {
  * neither resolves the repository has no ancestry to measure against.
  */
 export declare function resolveRepositoryIdentity(workspace: string, options?: GitOptions): Promise<RepositoryIdentity>;
+/** One directory entry the nested-checkout scan needs to inspect. */
+export interface NestedDirectoryEntry {
+    readonly name: string;
+    isDirectory(): boolean;
+}
+/**
+ * Find Git checkouts nested below one working tree, ignored directories
+ * included. Bounded: a scan that hits a cap or cannot read a directory proves
+ * nothing about the rest, so it reports incomplete instead of clear.
+ */
+export declare function readNestedCheckouts(root: string, openDirectory?: (path: string) => Promise<AsyncIterable<NestedDirectoryEntry>>, markerExists?: (path: string) => Promise<boolean>): Promise<{
+    checkouts: string[];
+    complete: boolean;
+    issue?: string;
+}>;
 /** One bounded, failure-safe read of one linked checkout. */
 export declare function readWorktree(checkout: CheckoutEntry, identity: RepositoryIdentity, options?: GitOptions, signal?: AbortSignal): Promise<WorktreeFacts>;
+/** Read at most MAX+1 bytes from one open handle, proving EOF or overflow. */
+export declare function readBoundedMarker(handle: Pick<FileHandle, 'read'>): Promise<string | undefined>;
 /** Read every linked worktree of the workspace's repository. */
 export declare function readRepository(workspace: string, options?: GitOptions): Promise<RepositoryFacts>;
 /** Run `mapper` over `items` with at most `limit` in flight. */

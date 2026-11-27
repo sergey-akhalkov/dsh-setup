@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
+import { lstat, open, opendir, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 /** A git invocation exited non-zero. */
 export class GitCommandError extends Error {
@@ -447,9 +447,18 @@ async function selectBase(options, primary, branch) {
 }
 /** Remove only Git's terminating line break; path whitespace is significant. */
 function stripLineEnd(text) {
-    if (text.endsWith('\r\n'))
-        return text.slice(0, -2);
-    return text.endsWith('\n') ? text.slice(0, -1) : text;
+    if (!text.endsWith('\n'))
+        return text;
+    const withoutLf = text.slice(0, -1);
+    // On POSIX a final CR can be part of the path; on Windows Git emits CRLF.
+    return process.platform === 'win32' && withoutLf.endsWith('\r') ? withoutLf.slice(0, -1) : withoutLf;
+}
+/** Gitfile contents use trailing CR/LF as terminators; embedded bytes stay. */
+function stripGitfileEnd(text) {
+    let end = text.length;
+    while (end > 0 && (text[end - 1] === '\n' || text[end - 1] === '\r'))
+        end -= 1;
+    return text.slice(0, end);
 }
 /**
  * Resolve the primary checkout, the Git common directory, and the base branch.
@@ -763,16 +772,33 @@ async function readSubmodule(options, cwd) {
 }
 const DEFAULT_MAX_NESTED_DIRECTORIES = 2_000;
 const DEFAULT_MAX_NESTED_DEPTH = 32;
-/** Git's admin-marker name, compared with the host filesystem's case rules. */
-function isGitMarker(name) {
-    return process.platform === 'win32' ? name.toLowerCase() === '.git' : name === '.git';
+/** Whether two names resolve to the same filesystem object (case variants). */
+async function sameFilesystemEntry(left, right) {
+    const [leftStats, rightStats] = await Promise.all([lstat(left), lstat(right)]);
+    if (leftStats.ino !== 0 && leftStats.dev === rightStats.dev && leftStats.ino === rightStats.ino) {
+        return true;
+    }
+    const [leftReal, rightReal] = await Promise.all([realpath(left), realpath(right)]);
+    return process.platform === 'win32'
+        ? leftReal.toLowerCase() === rightReal.toLowerCase()
+        : leftReal === rightReal;
 }
 /**
  * Find Git checkouts nested below one working tree, ignored directories
  * included. Bounded: a scan that hits a cap or cannot read a directory proves
  * nothing about the rest, so it reports incomplete instead of clear.
  */
-async function readNestedCheckouts(root) {
+export async function readNestedCheckouts(root, openDirectory = opendir, markerExists = async (path) => {
+    try {
+        await lstat(join(path, '.git'));
+        return true;
+    }
+    catch (error) {
+        if (error.code === 'ENOENT')
+            return false;
+        throw error;
+    }
+}) {
     const pending = [
         { absolute: root, relative: '', depth: 0 },
     ];
@@ -780,9 +806,28 @@ async function readNestedCheckouts(root) {
     let discovered = 1;
     for (let index = 0; index < pending.length; index += 1) {
         const current = pending[index];
-        let entries;
+        // Probe the marker before opening the directory: a nested checkout is not
+        // descended into, and its directory width is never loaded.
+        if (current.relative !== '') {
+            let marked;
+            try {
+                marked = await markerExists(current.absolute);
+            }
+            catch (error) {
+                return {
+                    checkouts,
+                    complete: false,
+                    issue: `the nested-checkout scan could not inspect "${current.relative}": ${errorText(error)}`,
+                };
+            }
+            if (marked) {
+                checkouts.push(current.relative);
+                continue;
+            }
+        }
+        let directory;
         try {
-            entries = await readdir(current.absolute, { withFileTypes: true });
+            directory = await openDirectory(current.absolute);
         }
         catch (error) {
             return {
@@ -791,38 +836,80 @@ async function readNestedCheckouts(root) {
                 issue: `the nested-checkout scan could not read "${current.relative === '' ? '.' : current.relative}": ${errorText(error)}`,
             };
         }
-        // The checkout's own root marker is not a nested checkout; a nested one is
-        // reported and not descended into, since the whole tree is already unsafe.
-        if (current.relative !== '' && entries.some((entry) => isGitMarker(entry.name))) {
-            checkouts.push(current.relative);
-            continue;
+        try {
+            // Streaming entries keeps the host's memory bounded even for a wide
+            // ignored directory; the budget stops consuming as soon as it is hit.
+            const childStart = pending.length;
+            let markerSeen = false;
+            for await (const entry of directory) {
+                if (entry.name.toLowerCase() === '.git') {
+                    // The exact name is a marker. A case variant at the scan root is a
+                    // marker only when it is the same filesystem object as `.git`; a
+                    // distinct `.GIT` directory must be traversed. Below the root the
+                    // pre-probe already established whether `.git` exists here.
+                    let sameMarker = entry.name === '.git';
+                    if (!sameMarker) {
+                        try {
+                            sameMarker =
+                                current.relative === ''
+                                    ? await sameFilesystemEntry(join(current.absolute, '.git'), join(current.absolute, entry.name))
+                                    : await markerExists(current.absolute);
+                        }
+                        catch (error) {
+                            return {
+                                checkouts,
+                                complete: false,
+                                issue: `the nested-checkout scan could not inspect "${current.relative === '' ? '.' : current.relative}": ${errorText(error)}`,
+                            };
+                        }
+                    }
+                    if (sameMarker) {
+                        if (current.relative === '')
+                            continue;
+                        // The pre-probe missed a marker that appeared during enumeration:
+                        // it still makes this directory a nested checkout, and any children
+                        // queued before it must not be descended into.
+                        markerSeen = true;
+                        break;
+                    }
+                }
+                if (!entry.isDirectory())
+                    continue;
+                const depth = current.depth + 1;
+                if (depth > DEFAULT_MAX_NESTED_DEPTH) {
+                    return {
+                        checkouts,
+                        complete: false,
+                        issue: `the nested-checkout scan is deeper than ${String(DEFAULT_MAX_NESTED_DEPTH)} directories`,
+                    };
+                }
+                if (discovered >= DEFAULT_MAX_NESTED_DIRECTORIES) {
+                    return {
+                        checkouts,
+                        complete: false,
+                        issue: `more than ${String(DEFAULT_MAX_NESTED_DIRECTORIES)} directories; the nested-checkout scan is incomplete`,
+                    };
+                }
+                discovered += 1;
+                pending.push({
+                    absolute: join(current.absolute, entry.name),
+                    relative: current.relative === '' ? entry.name : `${current.relative}/${entry.name}`,
+                    depth,
+                });
+            }
+            if (markerSeen) {
+                const removed = pending.length - childStart;
+                pending.length = childStart;
+                discovered -= removed;
+                checkouts.push(current.relative);
+            }
         }
-        for (const entry of entries) {
-            if (!entry.isDirectory() || isGitMarker(entry.name))
-                continue;
-            const depth = current.depth + 1;
-            if (depth > DEFAULT_MAX_NESTED_DEPTH) {
-                return {
-                    checkouts,
-                    complete: false,
-                    issue: `the nested-checkout scan is deeper than ${String(DEFAULT_MAX_NESTED_DEPTH)} directories`,
-                };
-            }
-            // Enforce the budget while children are discovered: a wide directory must
-            // not be queued in full before the scan gives up.
-            if (discovered >= DEFAULT_MAX_NESTED_DIRECTORIES) {
-                return {
-                    checkouts,
-                    complete: false,
-                    issue: `more than ${String(DEFAULT_MAX_NESTED_DIRECTORIES)} directories; the nested-checkout scan is incomplete`,
-                };
-            }
-            discovered += 1;
-            pending.push({
-                absolute: join(current.absolute, entry.name),
-                relative: current.relative === '' ? entry.name : `${current.relative}/${entry.name}`,
-                depth,
-            });
+        catch (error) {
+            return {
+                checkouts,
+                complete: false,
+                issue: `the nested-checkout scan could not read "${current.relative === '' ? '.' : current.relative}": ${errorText(error)}`,
+            };
         }
     }
     return { checkouts, complete: true };
@@ -880,6 +967,12 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
         if (merged === undefined)
             unmergedComplete = false;
     }
+    const [submodule, nested] = await Promise.all([
+        readSubmodule(resolved, cwd),
+        readNestedCheckouts(cwd),
+    ]);
+    // Verify flagged files after the containment walk: an assume-unchanged edit
+    // made during that slow read must not survive an earlier clean verdict.
     let flagged = [];
     let flaggedComplete = true;
     let flaggedIssue;
@@ -893,15 +986,11 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
         flaggedComplete = false;
         flaggedIssue = `the flagged-file state could not be read: ${errorText(error)}`;
     }
-    const [submodule, activityMs, nested] = await Promise.all([
-        readSubmodule(resolved, cwd),
-        activityMsFor(cwd, [
-            ...status.changed.map((file) => file.path),
-            // Only a verified differing flagged file is activity; touching an
-            // unchanged flagged file must not postpone cleanup.
-            ...flagged.filter((file) => file.differs).map((file) => file.path),
-        ]),
-        readNestedCheckouts(cwd),
+    const activityMs = await activityMsFor(cwd, [
+        ...status.changed.map((file) => file.path),
+        // Only a verified differing flagged file is activity; touching an
+        // unchanged flagged file must not postpone cleanup.
+        ...flagged.filter((file) => file.differs).map((file) => file.path),
     ]);
     // A tracked gitlink's checkout is a submodule, not another repository's
     // checkout; the policy keeps the two reasons apart.
@@ -999,6 +1088,21 @@ async function directoryBirthMs(path) {
     }
 }
 const GITDIR_PREFIX = 'gitdir: ';
+const MAX_GITFILE_BYTES = 1024 * 1024;
+/** Read at most MAX+1 bytes from one open handle, proving EOF or overflow. */
+export async function readBoundedMarker(handle) {
+    const buffer = Buffer.alloc(MAX_GITFILE_BYTES + 1);
+    let total = 0;
+    while (total < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+        if (bytesRead === 0)
+            break;
+        total += bytesRead;
+    }
+    if (total > MAX_GITFILE_BYTES)
+        return undefined;
+    return buffer.subarray(0, total).toString('utf8');
+}
 /**
  * The time Git registered one linked checkout, read from the admin entry its
  * `.git` file names. A checkout can be added into a pre-existing directory, so
@@ -1018,18 +1122,34 @@ async function registrationMs(checkoutPath, commonDir) {
         return {};
     if (!markerStats.isFile())
         return { issue: "the checkout's .git marker is not a file" };
+    if (markerStats.size > MAX_GITFILE_BYTES) {
+        return { issue: "the checkout's .git marker is larger than 1 MiB" };
+    }
     let content;
     try {
-        content = await readFile(marker, 'utf8');
+        // One open handle bounds the read even if the marker grows after lstat.
+        const handle = await open(marker, 'r');
+        try {
+            const bounded = await readBoundedMarker(handle);
+            if (bounded === undefined) {
+                return { issue: "the checkout's .git marker is larger than 1 MiB" };
+            }
+            content = bounded;
+        }
+        finally {
+            await handle.close();
+        }
     }
     catch (error) {
         return { issue: `the checkout's .git marker could not be read: ${errorText(error)}` };
     }
-    const line = (content.split('\n')[0] ?? '').trimEnd();
+    // A gitfile path can contain an embedded newline; only Git's trailing CR/LF
+    // terminator is removed, and the path's whitespace is preserved.
+    const line = stripGitfileEnd(content);
     if (!line.startsWith(GITDIR_PREFIX)) {
         return { issue: "the checkout's .git marker does not name a Git directory" };
     }
-    const named = line.slice(GITDIR_PREFIX.length).trim();
+    const named = line.slice(GITDIR_PREFIX.length);
     if (named === '')
         return { issue: "the checkout's .git marker names no Git directory" };
     const adminDir = await canonical(isAbsolute(named) ? named : resolve(checkoutPath, named));

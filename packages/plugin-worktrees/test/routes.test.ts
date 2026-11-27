@@ -560,9 +560,8 @@ describe('worktree routes', { retry: 0 }, () => {
         readonly error?: string
         readonly confirmation?: { readonly reason: string; readonly fingerprint: string }
       }
-      expect(body.error).toContain('confirmation is required')
-      expect(body.confirmation?.reason).toContain('running a turn')
-      expect(body.confirmation?.fingerprint).toBeDefined()
+      expect(body.error).toContain('removal is refused')
+      expect(body.confirmation).toBeUndefined()
       expect(calls).toHaveLength(0)
       expectPaths(worktreePaths(root), lane)
     } finally {

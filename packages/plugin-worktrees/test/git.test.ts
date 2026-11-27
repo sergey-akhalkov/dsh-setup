@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   rm,
   stat,
   symlink,
@@ -25,6 +26,8 @@ import {
   parseWorktreeListZ,
   readCandidateWorktree,
   readIndexLines,
+  readBoundedMarker,
+  readNestedCheckouts,
   readRepository,
   readWorktree,
   removeCheckout,
@@ -320,6 +323,25 @@ describe('base resolution', () => {
       expect(bareIdentity.commonDir).toBe(laneIdentity.commonDir)
     },
   )
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves a carriage return at the end of a common-directory name',
+    async () => {
+      const seed = await newRepo()
+      const name = seed.split(/[\\/]/u).pop() ?? 'repo'
+      const bare = join(seed, '..', `${name}-bare.git\r`)
+      temporary.push(bare)
+      git(seed, ['clone', '-q', '--bare', seed, bare])
+      const lane = join(seed, '..', `${name}-cr-lane`)
+      temporary.push(lane)
+      git(bare, ['worktree', 'add', '-q', '-b', 'lane-cr', lane])
+      const bareIdentity = await resolveRepositoryIdentity(bare)
+      const laneIdentity = await resolveRepositoryIdentity(lane)
+      // On POSIX the CR is path content, not part of Git's CRLF terminator.
+      expect(laneIdentity.commonDir.endsWith('\r')).toBe(true)
+      expect(bareIdentity.commonDir).toBe(laneIdentity.commonDir)
+    },
+  )
 })
 
 describe('bare repository', () => {
@@ -468,6 +490,74 @@ describe('nested checkouts', () => {
     expect(facts.nestedComplete).toBe(false)
     expect(facts.nestedIssue).toContain('directories')
   })
+
+  it('consumes a wide directory lazily and stops at the budget', async () => {
+    const entries = Array.from({ length: 2_100 }, (_, index) => ({
+      name: `d${String(index).padStart(4, '0')}`,
+      isDirectory: () => true,
+    }))
+    let consumed = 0
+    async function* stream() {
+      for (const entry of entries) {
+        consumed += 1
+        yield entry
+      }
+    }
+    const result = await readNestedCheckouts('virtual', async () => stream())
+    expect(result.complete).toBe(false)
+    expect(result.issue).toContain('directories')
+    expect(consumed).toBeLessThan(entries.length)
+  })
+
+  it('records a Git marker that appears during enumeration', async () => {
+    async function* entries(items: Array<{ name: string; isDirectory: () => boolean }>) {
+      for (const item of items) yield item
+    }
+    const rootEntries = [{ name: 'child', isDirectory: () => true }]
+    const childEntries = [{ name: '.git', isDirectory: () => true }]
+    const openDirectory = async (path: string) => {
+      if (path === 'root') return entries(rootEntries)
+      if (path === join('root', 'child')) return entries(childEntries)
+      throw new Error(`unexpected directory: ${path}`)
+    }
+    const result = await readNestedCheckouts('root', openDirectory, async () => false)
+    expect(result.checkouts).toEqual(['child'])
+    expect(result.complete).toBe(true)
+  })
+
+  it('records a case-variant marker resolved by the filesystem', async () => {
+    async function* entries(items: Array<{ name: string; isDirectory: () => boolean }>) {
+      for (const item of items) yield item
+    }
+    const rootEntries = [{ name: 'child', isDirectory: () => true }]
+    const childEntries = [{ name: '.GIT', isDirectory: () => true }]
+    const openDirectory = async (path: string) => {
+      if (path === 'root') return entries(rootEntries)
+      if (path === join('root', 'child')) return entries(childEntries)
+      throw new Error(`unexpected directory: ${path}`)
+    }
+    let probes = 0
+    const result = await readNestedCheckouts('root', openDirectory, async () => {
+      probes += 1
+      return probes > 1
+    })
+    expect(result.checkouts).toEqual(['child'])
+    expect(result.complete).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32' || process.platform === 'darwin')(
+    'traverses a distinct .GIT directory at the checkout root',
+    async () => {
+      const root = await newRepo()
+      const lane = await laneFor(root, 'distinct-git-dir')
+      const nested = join(lane, '.GIT', 'nested')
+      await mkdir(nested, { recursive: true })
+      git(nested, ['init', '-q'])
+      const facts = await laneFacts(lane)
+      expect(facts.nestedComplete).toBe(true)
+      expect(facts.nestedCheckouts).toContain('.GIT/nested')
+    },
+  )
 })
 
 describe('creation time', () => {
@@ -521,9 +611,123 @@ describe('creation time', () => {
     const facts = await readWorktree(entry, identity)
     expect(facts.createdComplete).toBe(false)
     expect(facts.createdIssue).toBeTruthy()
-    // The directory birth time remains the display fallback.
-    expect(facts.createdMs).toBeGreaterThan(0)
+    // The directory birth time remains the display fallback; zero is valid on a
+    // filesystem that records no birth time.
+    const laneStats = await stat(lane)
+    expect(facts.createdMs).toBe(laneStats.birthtimeMs)
   })
+
+  it('does not load an oversized registration marker', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'oversized-marker')
+    await rm(join(lane, '.git'))
+    await writeFile(join(lane, '.git'), `gitdir: ${'x'.repeat(2 * 1024 * 1024)}`, 'utf8')
+    const identity = await resolveRepositoryIdentity(root)
+    const checkouts = await listCheckouts(root)
+    const entry = checkouts.find(
+      (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
+    )
+    if (entry === undefined) throw new Error(`no checkout at ${lane}`)
+    const facts = await readWorktree(entry, identity)
+    expect(facts.createdComplete).toBe(false)
+    expect(facts.createdIssue).toContain('1 MiB')
+  })
+
+  it('reads a gitfile through a short first read and rejects overflow', async () => {
+    const chunks = [Buffer.from('gitdir: /x'), Buffer.from('yz')]
+    let index = 0
+    const short = {
+      read: async (buffer: Buffer, offset: number, length: number) => {
+        const chunk = chunks[index++] ?? Buffer.alloc(0)
+        const take = chunk.subarray(0, length)
+        take.copy(buffer, offset)
+        return { bytesRead: take.length, buffer }
+      },
+    }
+    expect(await readBoundedMarker(short as unknown as Parameters<typeof readBoundedMarker>[0])).toBe(
+      'gitdir: /xyz',
+    )
+    expect(index).toBeGreaterThan(1)
+
+    const oversized = Buffer.alloc(1024 * 1024 + 1, 0x61)
+    const overflow = {
+      read: async (buffer: Buffer, offset: number, length: number) => {
+        const take = oversized.subarray(0, length)
+        take.copy(buffer, offset)
+        return { bytesRead: take.length, buffer }
+      },
+    }
+    expect(
+      await readBoundedMarker(overflow as unknown as Parameters<typeof readBoundedMarker>[0]),
+    ).toBeUndefined()
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'reads a gitfile path containing an embedded newline',
+    async () => {
+      const container = await newRepo()
+      const root = join(container, 'repo\nname')
+      await mkdir(root)
+      git(root, ['init', '-q'])
+      git(root, ['config', 'user.email', 'test@example.com'])
+      git(root, ['config', 'user.name', 'test'])
+      await writeFile(join(root, 'seed.txt'), 'seed\n', 'utf8')
+      git(root, ['add', 'seed.txt'])
+      git(root, ['commit', '-qm', 'seed'])
+      const name = root.split(/[\\/]/u).pop() ?? 'repo'
+      const lane = join(root, '..', `${name}-lane`)
+      temporary.push(lane)
+      git(root, ['worktree', 'add', '-q', '-b', 'lane-newline-path', lane])
+      const identity = await resolveRepositoryIdentity(root)
+      const checkouts = await listCheckouts(root)
+      const entry = checkouts.find(
+        (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
+      )
+      if (entry === undefined) throw new Error(`no checkout at ${lane}`)
+      const facts = await readWorktree(entry, identity)
+      // The admin path contains the root's newline; the full gitfile is parsed.
+      const [id] = await readdir(join(root, '.git', 'worktrees'))
+      if (id === undefined) throw new Error('the worktree registration is missing')
+      const adminDir = join(root, '.git', 'worktrees', id)
+      const adminBirth = (await stat(adminDir)).birthtimeMs
+      const gitdirBirth = (await stat(join(adminDir, 'gitdir'))).birthtimeMs
+      if (adminBirth === 0 && gitdirBirth === 0) {
+        // The path parsed correctly; only the timestamp is unavailable.
+        expect(facts.createdComplete).toBe(false)
+        expect(facts.createdIssue).toContain('not available')
+      } else {
+        expect(facts.createdComplete).toBe(true)
+      }
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'reads a CRLF-terminated gitfile on POSIX',
+    async () => {
+      const root = await newRepo()
+      const lane = await laneFor(root, 'crlf-gitfile')
+      const marker = join(lane, '.git')
+      const original = await readFile(marker, 'utf8')
+      const admin = original.replace(/^gitdir: /u, '').replace(/\r?\n$/u, '')
+      await writeFile(marker, `gitdir: ${admin}\r\n`, 'utf8')
+      const adminPath = resolve(lane, admin)
+      const identity = await resolveRepositoryIdentity(root)
+      const checkouts = await listCheckouts(root)
+      const entry = checkouts.find(
+        (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
+      )
+      if (entry === undefined) throw new Error(`no checkout at ${lane}`)
+      const facts = await readWorktree(entry, identity)
+      const adminBirth = (await stat(adminPath)).birthtimeMs
+      const gitdirBirth = (await stat(join(adminPath, 'gitdir'))).birthtimeMs
+      if (adminBirth === 0 && gitdirBirth === 0) {
+        expect(facts.createdComplete).toBe(false)
+        expect(facts.createdIssue).toContain('not available')
+      } else {
+        expect(facts.createdComplete).toBe(true)
+      }
+    },
+  )
 })
 
 /** Read one lane checkout directly, with an injectable Git seam. */
