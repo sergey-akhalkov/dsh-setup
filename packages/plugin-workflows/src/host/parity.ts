@@ -1156,44 +1156,65 @@ function isResourceScope(value: string): boolean {
   return value.startsWith('resource:')
 }
 
-function scopeOverlaps(
-  left: readonly string[],
-  right: readonly string[],
-  workspace: string,
-): boolean {
-  const parts = (value: string): string[] => {
-    const absolute = resolveWorkspacePath(value, workspace)
-    const folded = process.platform === 'win32' ? absolute.toLowerCase() : absolute
-    return folded.replaceAll('\\', '/').split('/').filter(Boolean)
-  }
-  return left.some((a) =>
-    right.some((b) => {
-      // Resource scopes are exact identifiers, never paths.
-      if (isResourceScope(a) || isResourceScope(b)) {
-        return isResourceScope(a) && isResourceScope(b) && a === b
-      }
-      const x = parts(a)
-      const y = parts(b)
-      // The repository root contains every scope, including a '.' entry.
-      if (x.length === 0 || y.length === 0) return true
-      const min = Math.min(x.length, y.length)
-      return x.slice(0, min).every((part, index) => part === y[index])
-    }),
+/** Whether one runnable lane shares a `resource:` entry with another runnable lane. */
+function resourceSerial(lane: LanePlan, runnable: readonly LanePlan[]): boolean {
+  return runnable.some(
+    (other) =>
+      other.id !== lane.id &&
+      lane.scope.some(
+        (entry) => isResourceScope(entry) && other.scope.some((peer) => peer === entry),
+      ),
   )
 }
 
-function parallelPlan(record: CheckpointCloseRecord, workspace: string): boolean {
+/** One runnable lane key; a plan lane's id is `<change>#<n>`, an ad-hoc id is a name. */
+const PLAN_LANE = /^[a-z0-9][a-z0-9-]*#[1-9][0-9]*$/u
+
+/** The tag text one checkpoint lane's worker start must carry, in name or description. */
+function laneTagText(checkpointId: string, lane: LanePlan): string {
+  return PLAN_LANE.test(lane.id)
+    ? `lane-tag: ${lane.id}`
+    : `checkpoint-lane: ${checkpointId}/${lane.id}`
+}
+
+function mentionsTag(entry: CheckpointObservation, tag: string): boolean {
+  return ['name', 'description'].some((field) => {
+    const value = entry.arguments[field]
+    return typeof value === 'string' && value.includes(tag)
+  })
+}
+
+/**
+ * Whether the plan holds independent work a worker must take: any runnable
+ * lane whose owner is not the lead and that is not part of a shared-resource
+ * serial group. One lane is enough.
+ */
+export function parallelPlan(record: CheckpointCloseRecord, _workspace: string): boolean {
   const runnable = runnableLanes(lanesOf(record))
-  for (let i = 0; i < runnable.length; i += 1) {
-    for (let j = i + 1; j < runnable.length; j += 1) {
-      const left = runnable[i] as LanePlan
-      const right = runnable[j] as LanePlan
-      if (left.owner !== right.owner && !scopeOverlaps(left.scope, right.scope, workspace)) {
-        return true
-      }
-    }
-  }
-  return false
+  return runnable.some((lane) => lane.owner !== 'lead' && !resourceSerial(lane, runnable))
+}
+
+/**
+ * The runnable lanes without a tagged worker start after the checkpoint. A
+ * `continue` plan is not one Boolean: every runnable non-lead lane that is not
+ * resource-serial must be covered by its own tagged start, so one worker can
+ * never satisfy a sibling lane.
+ */
+export function missingWorkerLanes(
+  record: CheckpointCloseRecord,
+  _workspace: string,
+  later: readonly CheckpointObservation[],
+  checkpointId: string,
+): LanePlan[] {
+  const runnable = runnableLanes(lanesOf(record))
+  return runnable.filter(
+    (lane) =>
+      lane.owner !== 'lead' &&
+      !resourceSerial(lane, runnable) &&
+      !later.some(
+        (entry) => isWorkerStart(entry) && mentionsTag(entry, laneTagText(checkpointId, lane)),
+      ),
+  )
 }
 
 /**
@@ -1261,14 +1282,16 @@ export function checkpointCloseIssue(input: {
       : undefined
   }
   const workerVisible = input.workerVisible !== false
-  if (
-    !stale &&
-    input.enforceParallel !== false &&
-    workerVisible &&
-    parallelPlan(lanesSource, workspace) &&
-    !taggedWorkerStart(later, input.checkpointId)
-  ) {
-    return `the checkpoint has parallel runnable lanes; start one tagged worker whose arguments name "${input.checkpointId}", or amend the plan in a new work_checkpoint`
+  if (!stale && input.enforceParallel !== false && workerVisible) {
+    const missing = missingWorkerLanes(lanesSource, workspace, later, input.checkpointId)
+    if (missing.length > 0) {
+      const tags = missing.map((lane) => laneTagText(input.checkpointId, lane)).join(', ')
+      return `the checkpoint has parallel runnable lanes without a live tagged worker: ${missing
+        .map((lane) => lane.id)
+        .join(
+          ', ',
+        )}; start one tagged worker per lane whose name or description carries its lane tag (${tags}), or amend the plan in a new work_checkpoint`
+    }
   }
   const bottleneck = rawBottleneck ?? record.bottleneck
   if (bottleneck === undefined) {

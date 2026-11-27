@@ -52,6 +52,8 @@ export class CheckpointHarness {
   readonly tools = new Map<string, ToolDefinition>()
   readonly availableTools: Set<string>
   readonly goalCalls: string[] = []
+  /** The parent-agent scoped event bus the plugin binds its lifecycle listeners to. */
+  readonly agentListeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
   sessionId: string
   readonly workspace: string
   private readonly snapshotError: boolean
@@ -85,6 +87,14 @@ export class CheckpointHarness {
       id: this.sessionId as never,
       session: this.session,
       status: 'running',
+      ctx: {
+        on: (name: string, listener: (...args: unknown[]) => unknown) => {
+          const list = this.agentListeners.get(name) ?? []
+          list.push(listener)
+          this.agentListeners.set(name, list)
+          return () => {}
+        },
+      },
       inject: (message: UserMessage) => {
         this.injected.push(message)
       },
@@ -273,6 +283,63 @@ export class CheckpointHarness {
 
   turnEnd(reason: Record<string, unknown> = { kind: 'completed' }, turn = 1): void {
     this.append({ type: 'turn/end', data: { turn, reason } })
+  }
+
+  /** Run every parent-agent scoped lifecycle listener (a `subagent/start`). */
+  emitAgent(name: string, ...args: unknown[]): void {
+    for (const listener of this.agentListeners.get(name) ?? []) listener(...args)
+  }
+
+  /** Dispatch the real pre-execute waterfall with a fake inner `next`. */
+  async preExecute(
+    name: string,
+    args: Record<string, unknown>,
+    callId = `pre-${String(this.events.length)}`,
+  ): Promise<unknown> {
+    const waterfall = this.ctx.waterfall as unknown as (
+      name: string,
+      payload: unknown,
+      next: unknown,
+    ) => Promise<unknown>
+    return waterfall.call(
+      this.ctx,
+      'tools/pre-execute',
+      { agent: this.agent, callId, name, arguments: args },
+      async () => ({ kind: 'continue' }),
+    )
+  }
+
+  /**
+   * One tagged worker start through the real pre-execute guard and the scoped
+   * lifecycle: the call, its decision, the child start, then the result.
+   */
+  async workerStart(
+    tool: string,
+    args: Record<string, unknown>,
+    options: { readonly child?: string; readonly resultText?: string } = {},
+  ): Promise<{ callId: string; child: string; decision: unknown }> {
+    const callId = this.toolCall(tool, args)
+    const decision = await this.preExecute(tool, args, callId)
+    const child = options.child ?? `child-${callId}`
+    this.emitAgent('subagent/start', {
+      runId: `run-${callId}`,
+      provider: 'spawn',
+      id: child,
+      local: true,
+    })
+    this.toolResult(callId, options.resultText ?? 'started')
+    return { callId, child, decision }
+  }
+
+  /** End one live child so its lane assignment no longer counts. */
+  endWorker(child: string): void {
+    this.emitAgent('subagent/end', {
+      runId: `run-${child}`,
+      provider: 'spawn',
+      id: child,
+      local: true,
+      stopReason: { kind: 'completed' },
+    })
   }
 
   /** Run the registered turn-stopping listeners. */

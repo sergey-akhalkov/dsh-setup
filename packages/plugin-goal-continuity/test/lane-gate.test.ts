@@ -1,0 +1,542 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { CheckpointHarness, type CheckpointHarnessOptions } from './checkpoint-harness.js'
+import { noticeText } from './harness.js'
+
+/**
+ * The per-lane checkpoint gate: one lead lane, resource-serial groups, acyclic
+ * order, the one-tag rule, live handle and fingerprint binding, lane mode and
+ * the write-root reservation, the one-lane trigger, and the bounded steer.
+ */
+
+let cleanup: (() => Promise<void>) | undefined
+
+beforeEach(() => {
+  cleanup = undefined
+})
+
+afterEach(async () => {
+  await cleanup?.()
+  cleanup = undefined
+})
+
+async function create(options: CheckpointHarnessOptions = {}): Promise<CheckpointHarness> {
+  const created = await CheckpointHarness.create(options)
+  cleanup = created.cleanup
+  return created.harness
+}
+
+/** Write one change plan the checkpoint gate reads for a plan-bound lane. */
+async function writePlan(
+  harness: CheckpointHarness,
+  change: string,
+  markdown: string,
+): Promise<void> {
+  const directory = join(harness.workspace, 'openspec', 'changes', change)
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(directory, 'tasks.md'), markdown, 'utf8')
+}
+
+/** Execute the declared lead_action remedy so the lane gate is what gates. */
+function remedy(harness: CheckpointHarness): void {
+  const call = harness.toolCall('edit', { file_path: 'src/a.ts' })
+  harness.toolResult(call, 'ok')
+}
+
+function workerText(harness: CheckpointHarness): string {
+  return harness.steers.map((message) => noticeText(message as never)).join('\n')
+}
+
+function leadBottleneck(): Record<string, unknown> {
+  return { id: 'next', owner: 'lead', action: 'lead_action', targets: ['src/a.ts'] }
+}
+
+/** One continue plan with the given lanes and a lead remedy that is executable. */
+function plan(lanes: readonly unknown[], bottleneck = leadBottleneck()): Record<string, unknown> {
+  return { outcome: 'continue', lanes, bottleneck, next: 'continue the work' }
+}
+
+function lane(
+  id: string,
+  owner: string,
+  scope: readonly string[],
+  extra = {},
+): Record<string, unknown> {
+  return { id, owner, scope, state: 'running', ...extra }
+}
+
+describe('one lead lane', () => {
+  it('refuses two runnable lead-owned lanes with disjoint scopes', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(
+      plan([lane('one', 'lead', ['src/a.ts']), lane('two', 'lead', ['src/b.ts'])]),
+    )
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+    expect(workerText(harness)).toContain('runnable lead-owned lanes')
+    expect(workerText(harness)).toContain('at most one runnable lane')
+    expect(workerText(harness)).toContain('one, two')
+  })
+
+  it('refuses two lead lanes that share a resource, before resource grouping', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(
+      plan([
+        lane('one', 'lead', ['src/a.ts', 'resource:stand']),
+        lane('two', 'lead', ['src/b.ts', 'resource:stand']),
+      ]),
+    )
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+    expect(workerText(harness)).toContain('runnable lead-owned lanes')
+    expect(workerText(harness)).toContain('even when two lead lanes share a resource')
+  })
+
+  it('accepts one lead lane and a non-lead lane', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(
+      plan([lane('one', 'lead', ['src/a.ts']), lane('two', 'lane-two', ['docs'])]),
+    )
+    const id = String((await harness.readRecord()).checkpoint)
+    await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/two. Take the docs lane.`,
+      cwd: '../wt-docs',
+    })
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(0)
+  })
+})
+
+describe('resource serial groups and path overlap', () => {
+  it('treats two non-lead lanes on the same resource as a serial group', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(
+      plan([
+        lane('one', 'lane-one', ['src/a.ts', 'resource:stand']),
+        lane('two', 'lane-two', ['src/b.ts', 'resource:stand']),
+      ]),
+    )
+    expect((await harness.readRecord()).parallelComputed).toBe(false)
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(0)
+  })
+
+  it('refuses a recursive src/** scope covering src/file.ts', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(
+      plan([lane('one', 'lane-one', ['src/**']), lane('two', 'lane-two', ['src/file.ts'])]),
+    )
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+    expect(workerText(harness)).toContain('overlapping path scopes')
+    expect(workerText(harness)).toContain('one" and "two')
+  })
+
+  it('keeps src/** disjoint from src2/file.ts', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(
+      plan([lane('one', 'lane-one', ['src/**']), lane('two', 'lane-two', ['src2/file.ts'])]),
+    )
+    expect((await harness.readRecord()).parallelComputed).toBe(true)
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+    expect(workerText(harness)).not.toContain('overlapping path scopes')
+    expect(workerText(harness)).toContain('Unassigned: one, two')
+  })
+})
+
+describe('acyclic lane order', () => {
+  it('refuses a self-dependency', async () => {
+    const harness = await create()
+    harness.turnStart()
+    await expect(
+      harness.checkpoint(plan([lane('one', 'lane-one', ['src/a.ts'], { blockedBy: ['one'] })])),
+    ).rejects.toThrow(/cannot depend on itself/u)
+  })
+
+  it('refuses a two-lane blockedBy cycle', async () => {
+    const harness = await create()
+    harness.turnStart()
+    await expect(
+      harness.checkpoint(
+        plan([
+          lane('one', 'lane-one', ['src/a.ts'], { blockedBy: ['two'] }),
+          lane('two', 'lane-two', ['src/b.ts'], { blockedBy: ['one'] }),
+        ]),
+      ),
+    ).rejects.toThrow(/blockedBy cycle/u)
+  })
+
+  it('keeps a one-way dependency blocked until its predecessor is done', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(
+      plan([
+        lane('one', 'lane-one', ['src/a.ts']),
+        lane('two', 'lane-two', ['src/b.ts'], { blockedBy: ['one'] }),
+      ]),
+    )
+    const id = String((await harness.readRecord()).checkpoint)
+    await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/one. Take lane one.`,
+      cwd: '../wt-one',
+    })
+    remedy(harness)
+    await harness.turnStopping()
+    // Lane two is blocked by a running lane, so it is not a worker trigger.
+    expect(harness.steers).toHaveLength(0)
+  })
+})
+
+describe('the one tag rule', () => {
+  const PLAN = `# Tasks
+
+## 1. Engine (owns \`src/**\`, \`mode: read\`)
+
+- [ ] 1.1 Engine task
+`
+
+  it('accepts exactly one lane-tag for a plan-bound lane', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    await writePlan(harness, 'demo', PLAN)
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('demo#1', 'lane-demo', ['src/**'])]))
+    await harness.workerStart('subagent', { description: 'lane-tag: demo#1. Take lane one.' })
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(0)
+  })
+
+  it('accepts an earlier live start for the checkpoint lane', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    await writePlan(harness, 'demo', PLAN)
+    harness.turnStart()
+    await harness.workerStart('subagent', { description: 'lane-tag: demo#1. Take lane one.' })
+    await harness.checkpoint(plan([lane('demo#1', 'lane-demo', ['src/**'])]))
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(0)
+  })
+
+  it('does not assign from a prompt-only mention', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
+    const id = String((await harness.readRecord()).checkpoint)
+    await harness.workerStart('subagent', { prompt: `checkpoint-lane: ${id}/docs. Take it.` })
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+  })
+
+  it('assigns nothing when a call carries two tags', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    await writePlan(harness, 'other', PLAN)
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
+    const id = String((await harness.readRecord()).checkpoint)
+    await harness.workerStart('subagent', {
+      description: `lane-tag: other#1. checkpoint-lane: ${id}/docs. Take it.`,
+      cwd: '../wt-docs',
+    })
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+  })
+})
+
+describe('live handle and fingerprint', () => {
+  const PLAN = `# Tasks
+
+## 1. Engine (owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+`
+  it('does not assign after its worker exited', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    await writePlan(harness, 'demo', PLAN)
+    harness.turnStart()
+    const started = await harness.workerStart('subagent', {
+      description: 'lane-tag: demo#1. Take lane one.',
+    })
+    await harness.checkpoint(plan([lane('demo#1', 'lane-demo', ['src/**'])]))
+    harness.endWorker(started.child)
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+  })
+
+  it('does not reuse a start after the heading is renamed at the same position', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    await writePlan(harness, 'demo', PLAN)
+    harness.turnStart()
+    await harness.workerStart('subagent', { description: 'lane-tag: demo#1. Take lane one.' })
+    await writePlan(harness, 'demo', PLAN.replace('1. Engine', '1. Runtime'))
+    await harness.checkpoint(plan([lane('demo#1', 'lane-demo', ['src/**'])]))
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+    expect(workerText(harness)).toContain('Unassigned: demo#1')
+  })
+
+  it('keeps an unchanged ad-hoc lane across a later checkpoint id', async () => {
+    const harness = await create({
+      availableTools: ['subagent'],
+      config: { checkpoint: { bottleneckAge: 100 } },
+    })
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
+    const first = String((await harness.readRecord()).checkpoint)
+    await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${first}/docs. Take the docs lane.`,
+      cwd: '../wt-docs',
+    })
+    remedy(harness)
+    harness.turnStart(2)
+    await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
+    remedy(harness)
+    await harness.turnStopping(2)
+    expect(harness.steers).toHaveLength(0)
+  })
+
+  it('does not assign when an ad-hoc scope changes under the same id', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
+    const first = String((await harness.readRecord()).checkpoint)
+    await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${first}/docs. Take the docs lane.`,
+      cwd: '../wt-docs',
+    })
+    remedy(harness)
+    await harness.checkpoint(plan([lane('docs', 'lane-docs', ['notes'])]))
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+    expect(workerText(harness)).toContain('Unassigned: docs')
+  })
+})
+
+describe('lane mode and the worktree root', () => {
+  it('requires a cwd outside the lead tree for a new root-level file', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('changelog', 'lane-docs', ['CHANGELOG.md'])]))
+    const id = String((await harness.readRecord()).checkpoint)
+    const { decision } = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/changelog. Add the entry.`,
+    })
+    expect((decision as { kind?: string }).kind).toBe('deny')
+    expect((decision as { reason?: string }).reason).toContain('needs a cwd')
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+  })
+
+  it('accepts a root-level filename in a sibling checkout and rejects a subdirectory', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('changelog', 'lane-docs', ['CHANGELOG.md'])]))
+    const id = String((await harness.readRecord()).checkpoint)
+    const subdirectory = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/changelog. Add the entry.`,
+      cwd: 'notes',
+    })
+    expect((subdirectory.decision as { reason?: string }).reason).toContain(
+      'subdirectory of the lead tree',
+    )
+    const sibling = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/changelog. Add the entry.`,
+      cwd: '../wt-changelog',
+    })
+    expect((sibling.decision as { kind?: string }).kind).toBe('continue')
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(0)
+  })
+
+  it('lets two read lanes share the lead root', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(
+      plan([
+        lane('one', 'lane-one', ['src/a.ts'], { mode: 'read' }),
+        lane('two', 'lane-two', ['src/b.ts'], { mode: 'read' }),
+      ]),
+    )
+    const id = String((await harness.readRecord()).checkpoint)
+    await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/one. Read lane one.`,
+    })
+    await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/two. Read lane two.`,
+    })
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(0)
+  })
+
+  it('keeps the first write reservation and denies the second lane on that root', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(
+      plan([lane('one', 'lane-one', ['src/a.ts']), lane('two', 'lane-two', ['src/b.ts'])]),
+    )
+    const id = String((await harness.readRecord()).checkpoint)
+    const first = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/one. Take lane one.`,
+      cwd: '../wt-shared',
+    })
+    expect((first.decision as { kind?: string }).kind).toBe('continue')
+    const second = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/two. Take lane two.`,
+      cwd: '../wt-shared',
+    })
+    expect((second.decision as { kind?: string }).kind).toBe('deny')
+    expect((second.decision as { reason?: string }).reason).toContain('already reserved')
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+    expect(workerText(harness)).toContain('Unassigned: two')
+  })
+
+  it('releases the root on exit and on failure', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(
+      plan([lane('one', 'lane-one', ['src/a.ts']), lane('two', 'lane-two', ['src/b.ts'])]),
+    )
+    const id = String((await harness.readRecord()).checkpoint)
+    const first = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/one. Take lane one.`,
+      cwd: '../wt-shared',
+    })
+    expect((first.decision as { kind?: string }).kind).toBe('continue')
+    harness.endWorker(first.child)
+    const second = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/two. Take lane two.`,
+      cwd: '../wt-shared',
+    })
+    expect((second.decision as { kind?: string }).kind).toBe('continue')
+
+    // A failed reservation releases too: reserve, then fail without a start.
+    await harness.checkpoint(plan([lane('three', 'lane-three', ['src/c.ts'])]))
+    const next = String((await harness.readRecord()).checkpoint)
+    const failed = harness.toolCall('subagent', {
+      description: `checkpoint-lane: ${next}/three. Take lane three.`,
+      cwd: '../wt-other',
+    })
+    await harness.preExecute(
+      'subagent',
+      { description: `checkpoint-lane: ${next}/three. Take lane three.`, cwd: '../wt-other' },
+      failed,
+    )
+    harness.toolResult(failed, 'failed', true)
+    harness.toolOutcome('subagent', failed, {}, true)
+    const retry = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${next}/three. Take lane three.`,
+      cwd: '../wt-other',
+    })
+    expect((retry.decision as { kind?: string }).kind).toBe('continue')
+  })
+
+  it('inherits a read heading mode and rejects an explicit write mismatch', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    await writePlan(
+      harness,
+      'demo',
+      '# Tasks\n\n## 1. Read (`mode: read`, owns `docs/**`)\n\n- [ ] 1.1 Read the docs\n',
+    )
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('demo#1', 'lane-demo', ['docs/**'])]))
+    await harness.workerStart('subagent', { description: `lane-tag: demo#1. Take the read lane.` })
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(0)
+
+    harness.turnStart(2)
+    await expect(
+      harness.checkpoint(plan([lane('demo#1', 'lane-demo', ['docs/**'], { mode: 'write' })])),
+    ).rejects.toThrow(/declares mode "write" but its heading is "read"/u)
+  })
+})
+
+describe('the one-lane trigger and the bounded steer', () => {
+  it('reports exactly one unassigned lane', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('only', 'lane-only', ['docs'])]))
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+    expect(workerText(harness)).toContain('Unassigned: only')
+  })
+
+  it('names eight missing lanes by position at the minimum budget', async () => {
+    const harness = await create({
+      availableTools: ['subagent'],
+      config: { checkpoint: { maxMessageChars: 200 } },
+    })
+    harness.turnStart()
+    const lanes = Array.from({ length: 8 }, (_value, index) =>
+      lane(`lane-${String(index + 1)}`, `worker-${String(index + 1)}`, [
+        `src/${String(index + 1)}`,
+      ]),
+    )
+    await harness.checkpoint(plan(lanes))
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
+    const text = workerText(harness)
+    expect(text).toContain('positions 1, 2, 3, 4, 5, 6, 7, 8')
+    expect(text).toContain(String((await harness.readRecord()).checkpoint))
+  })
+
+  it('keeps the maxBlocks and UNCHECKED close', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('only', 'lane-only', ['docs'])]))
+    remedy(harness)
+    for (let attempt = 0; attempt < 4; attempt += 1) await harness.turnStopping()
+    expect(harness.steers).toHaveLength(3)
+    expect(harness.injected).toHaveLength(1)
+    expect(noticeText(harness.injected[0] as never)).toContain('UNCHECKED')
+  })
+
+  it('reports nothing for a done outcome, no worker tool, or automation off', async () => {
+    const done = await create({ availableTools: ['subagent'] })
+    done.turnStart()
+    await done.checkpoint({ outcome: 'done', next: 'report' })
+    await done.turnStopping()
+    expect(done.steers).toHaveLength(0)
+
+    const noWorker = await create()
+    noWorker.turnStart()
+    await noWorker.checkpoint(plan([lane('only', 'lane-only', ['docs'])]))
+    remedy(noWorker)
+    await noWorker.turnStopping()
+    expect(noWorker.steers).toHaveLength(0)
+
+    const retired = await create({
+      availableTools: ['subagent'],
+      config: { checkpoint: { automation: false } },
+    })
+    retired.turnStart()
+    await retired.checkpoint(plan([lane('only', 'lane-only', ['docs'])]))
+    await retired.turnStopping()
+    expect(retired.steers).toHaveLength(0)
+  })
+})
