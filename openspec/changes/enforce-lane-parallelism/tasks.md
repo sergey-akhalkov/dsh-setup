@@ -33,7 +33,7 @@ fixture is the only cross-package artifact. The integration group is the last he
 ## 5. Integration and release gate (serial) — `packages/setup/**`, `scripts/**` — `resource:merge-gate`
 
 - [x] 5.1 Add the session-1950ab52 replay: five lead-owned lanes are refused, one plan tag assigns only its lane, `resource:stand` makes the stand lanes serial, a subdirectory and a shared sibling are rejected, two read lanes share the lead root, an earlier live start is accepted for the lane but not the remedy, a two-tag call assigns nothing, a worker-owned note still gets its worker call while a dependency-blocked lane gets none, a `src/**` overlap is refused, a dependency cycle is refused, eight missing lanes fit by position, and a legacy prompt-only start expires; verify the integration test.
-- [ ] 5.2 Run `pnpm build` and `pnpm gen`, then verify `pnpm gen:check`, `pnpm check`, and `pnpm validate:repo` pass.
+- [x] 5.2 Run `pnpm build` and `pnpm gen`, then verify `pnpm gen:check`, `pnpm check`, and `pnpm validate:repo` pass.
 
 Workflow follow-up (untracked):
 
