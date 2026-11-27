@@ -261,6 +261,17 @@ function fakeHost(workspace: string, reviewer: ScriptedReviewer, withReviewer = 
     pendingCount: () => queued.size,
     claimInbox: () => (agent.inbox.claim as () => unknown)(),
     emit: async (name, ...args) => {
+      // A pre-execute dispatch is a waterfall: each listener's `next` continues
+      // into the next listener, and the outermost decision wins.
+      if (name === 'tools/pre-execute') {
+        const [payload, finalNext] = args
+        let next = finalNext as (...values: unknown[]) => unknown
+        for (const listener of [...(listeners.get(name) ?? [])].reverse()) {
+          const following = next
+          next = () => listener(payload, following)
+        }
+        return await next()
+      }
       let result: unknown
       for (const listener of listeners.get(name) ?? []) result = await listener(...args)
       return result

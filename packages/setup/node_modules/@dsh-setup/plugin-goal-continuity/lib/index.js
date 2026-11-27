@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, } from 'node:fs';
 import { mkdir, readdir, rename, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
 /** Cordis plugin name, equal to the package name. */
 export const name = '@dsh-setup/plugin-goal-continuity';
 /** Services the supervisor and the checkpoint tool need. */
@@ -1876,6 +1877,58 @@ function displayCheckpointPath(workspace, path) {
 const LANE_STATES = Object.freeze(['running', 'blocked', 'done']);
 /** Remedy actions the plugin can verify before the close. */
 const BOTTLENECK_ACTIONS = Object.freeze(['worker_start', 'lead_action', 'user_decision']);
+/** A plan-bound lane id names the change and the heading position: `<change>#<n>`. */
+const PLAN_LANE_ID = /^([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)$/u;
+const PLAN_TAG = /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_])/gu;
+const CHECKPOINT_TAG = /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([A-Za-z0-9][A-Za-z0-9#-]*)/gu;
+/** Every distinct tag in a worker start's name or description; never its prompt. */
+function startTagsOf(argumentsValue) {
+    const tags = new Map();
+    for (const field of ['name', 'description']) {
+        const value = argumentsValue[field];
+        if (typeof value !== 'string')
+            continue;
+        for (const match of value.matchAll(PLAN_TAG)) {
+            const change = match[1];
+            const n = Number(match[2]);
+            if (change === undefined || !Number.isSafeInteger(n))
+                continue;
+            const text = `lane-tag: ${change}#${String(n)}`;
+            tags.set(text, { kind: 'plan', text, change, n });
+        }
+        for (const match of value.matchAll(CHECKPOINT_TAG)) {
+            const checkpointId = match[1];
+            const laneId = match[2];
+            if (checkpointId === undefined || laneId === undefined)
+                continue;
+            const text = `checkpoint-lane: ${checkpointId}/${laneId}`;
+            tags.set(text, { kind: 'checkpoint', text, checkpointId, laneId });
+        }
+    }
+    return [...tags.values()];
+}
+/** A stable fingerprint of one lane as it stands now. */
+function laneFingerprint(lane) {
+    return createHash('sha256')
+        .update(JSON.stringify({
+        id: lane.id,
+        owner: lane.owner,
+        scope: [...lane.scope].sort(),
+        mode: lane.mode,
+    }))
+        .digest('hex')
+        .slice(0, 16);
+}
+/** The canonical absolute root of one `cwd`, folded for comparison. */
+function canonicalRoot(workspace, cwd) {
+    const absolute = isAbsolute(cwd) || /^[A-Za-z]:[\\/]/u.test(cwd) ? resolve(cwd) : resolve(workspace, cwd);
+    const folded = absolute.replaceAll('\\', '/').replace(/\/+$/u, '');
+    return process.platform === 'win32' ? folded.toLowerCase() : folded;
+}
+/** Whether one canonical path is the other or lies beneath it. */
+function rootContains(outer, inner) {
+    return outer === inner || inner.startsWith(`${outer}/`);
+}
 /** Whether a scope entry names one shared resource instead of a path. */
 function isResourceScope(entry) {
     return entry.trim().startsWith('resource:');
@@ -1943,7 +1996,10 @@ function pathContains(outer, inner) {
         return inner.startsWith('/') && !inner.startsWith('//');
     return inner.startsWith(`${outer}/`);
 }
-/** Whether two lanes' scopes overlap; a `resource:` entry matches only itself exactly. */
+/**
+ * Whether two lanes' scopes overlap; a `resource:` entry matches only itself
+ * exactly, and a trailing `/**` covers every path beneath it.
+ */
 function scopesOverlap(left, right, workspace) {
     for (const leftEntry of left) {
         for (const rightEntry of right) {
@@ -1958,6 +2014,18 @@ function scopesOverlap(left, right, workspace) {
             const other = normalizeScopePath(rightEntry, workspace);
             if (pathContains(one, other) || pathContains(other, one))
                 return true;
+            // A recursive glob (`src/**`) covers every path beneath its prefix.
+            for (const [pattern, path] of [
+                [leftEntry, rightEntry],
+                [rightEntry, leftEntry],
+            ]) {
+                const trimmed = pattern.trim().replaceAll('\\', '/').replace(/\/+$/u, '');
+                if (!trimmed.endsWith('/**'))
+                    continue;
+                const prefix = normalizeScopePath(trimmed.slice(0, -3), workspace);
+                if (pathContains(prefix, normalizeScopePath(path, workspace)))
+                    return true;
+            }
         }
     }
     return false;
@@ -1968,21 +2036,20 @@ function laneRunnable(lane, byId) {
         return false;
     return lane.blockedBy.every((id) => byId.get(id)?.state === 'done');
 }
-/** Whether the plan holds two runnable lanes with different owners and disjoint scopes. */
-function computesParallel(lanes, workspace) {
+/** Whether one runnable lane shares a `resource:` entry with another runnable lane. */
+function resourceSerial(lane, runnable) {
+    return runnable.some((other) => other.id !== lane.id &&
+        lane.scope.some((entry) => isResourceScope(entry) && other.scope.some((peer) => peer.trim() === entry.trim())));
+}
+/**
+ * Whether the plan holds work a worker must take: a runnable lane whose owner is
+ * not the lead and that is not part of a shared-resource serial group. One such
+ * lane is enough; the gate trigger is the lane, not a pair.
+ */
+export function computesParallel(lanes, _workspace) {
     const byId = new Map(lanes.map((lane) => [lane.id, lane]));
     const runnable = lanes.filter((lane) => laneRunnable(lane, byId));
-    for (let left = 0; left < runnable.length; left += 1) {
-        for (let right = left + 1; right < runnable.length; right += 1) {
-            const one = runnable[left];
-            const other = runnable[right];
-            if (one.owner === other.owner)
-                continue;
-            if (!scopesOverlap(one.scope, other.scope, workspace))
-                return true;
-        }
-    }
-    return false;
+    return runnable.some((lane) => lane.owner !== 'lead' && !resourceSerial(lane, runnable));
 }
 /** Lanes not `done`, in plan order: the remainder is derived, never stated. */
 function derivedRemaining(lanes) {
@@ -1997,6 +2064,175 @@ function assertStoredIdsUnique(lanes) {
         }
         seen.add(lane.id);
     }
+}
+function headingToken(token) {
+    const trimmed = token.trim();
+    if (/^resource:\s*\S/iu.test(trimmed))
+        return { resource: trimmed };
+    const mode = /^mode:\s*(read|write)\s*$/iu.exec(trimmed);
+    if (mode !== null)
+        return { mode: mode[1]?.toLowerCase() };
+    if (/[\\/]|\*/u.test(trimmed) || /^[A-Za-z0-9_.-]+\.[A-Za-z0-9]+$/u.test(trimmed)) {
+        return { path: trimmed };
+    }
+    return {};
+}
+/** The level-2 headings of one change, or undefined when its plan is unreadable. */
+function planHeadings(workspace, change) {
+    let markdown;
+    try {
+        markdown = readFileSync(join(workspace, 'openspec', 'changes', change, 'tasks.md'), 'utf8');
+    }
+    catch {
+        return undefined;
+    }
+    const headings = [];
+    for (const line of markdown.split(/\r?\n/u)) {
+        if (!line.startsWith('## '))
+            continue;
+        const title = line.slice(3).trim();
+        const owned = [];
+        let mode = 'write';
+        for (const match of title.matchAll(/`([^`]+)`/gu)) {
+            const token = headingToken(match[1] ?? '');
+            if (token.path !== undefined)
+                owned.push(token.path);
+            else if (token.mode !== undefined)
+                mode = token.mode;
+        }
+        headings.push({ n: headings.length + 1, title, owned, mode });
+    }
+    return headings;
+}
+/** The lane fingerprint both lane gates compute for a tasks.md heading. */
+function planHeadingFingerprint(change, heading) {
+    return createHash('sha256')
+        .update(JSON.stringify({
+        change,
+        title: heading.title.replace(/\s+/gu, ' ').trim(),
+        owned: [...heading.owned].sort(),
+    }))
+        .digest('hex')
+        .slice(0, 16);
+}
+/**
+ * Resolve every plan-bound lane's mode from its heading: an omitted mode
+ * inherits the heading's, and an explicit mismatch is refused. An unreadable
+ * plan or a missing heading keeps the declared mode (the gate fails open).
+ */
+function resolveLaneModes(lanes, workspace) {
+    return lanes.map((lane) => {
+        const plan = PLAN_LANE_ID.exec(lane.id);
+        if (plan === null)
+            return lane;
+        const headings = planHeadings(workspace, plan[1] ?? '');
+        const n = Number(plan[2]);
+        const heading = headings?.find((entry) => entry.n === n);
+        if (heading === undefined)
+            return lane;
+        if (lane.modeOmitted === true)
+            return { ...lane, mode: heading.mode };
+        if (lane.mode !== heading.mode) {
+            throw new Error(`work_checkpoint lane "${lane.id}" declares mode "${lane.mode}" but its heading is "${heading.mode}"; omit the lane mode to inherit the heading, or match it`);
+        }
+        return lane;
+    });
+}
+/**
+ * The plan-level ownership and overlap refusal: at most one runnable lead lane
+ * (before any resource grouping), and two runnable lanes with overlapping paths
+ * must be merged or ordered. Resource-shared lanes are serial, not overlapping.
+ */
+function lanePlanIssues(lanes, workspace) {
+    const byId = new Map(lanes.map((lane) => [lane.id, lane]));
+    const runnable = lanes.filter((lane) => laneRunnable(lane, byId));
+    const issues = [];
+    const lead = runnable.filter((lane) => lane.owner === 'lead');
+    if (lead.length > 1) {
+        issues.push(`the plan has ${String(lead.length)} runnable lead-owned lanes (${lead.map((lane) => lane.id).join(', ')}); at most one runnable lane may be owned by lead, even when two lead lanes share a resource. Reassign the others to a non-lead owner or order them with blockedBy.`);
+    }
+    for (let left = 0; left < runnable.length; left += 1) {
+        for (let right = left + 1; right < runnable.length; right += 1) {
+            const one = runnable[left];
+            const other = runnable[right];
+            if (!scopesOverlap(one.scope, other.scope, workspace))
+                continue;
+            const sharedResource = one.scope.some((entry) => isResourceScope(entry) && other.scope.some((peer) => peer.trim() === entry.trim()));
+            if (sharedResource)
+                continue;
+            issues.push(`lanes "${one.id}" and "${other.id}" have overlapping path scopes; merge their scopes or order one with blockedBy instead of treating them as parallel work.`);
+        }
+    }
+    return issues;
+}
+/** The lane assignments still live and matching the current plan. */
+function liveAssignments(assignments, lanes, workspace) {
+    const current = new Map();
+    for (const lane of lanes) {
+        const plan = PLAN_LANE_ID.exec(lane.id);
+        if (plan === null) {
+            current.set(lane.id, laneFingerprint(lane));
+            continue;
+        }
+        const heading = planHeadings(workspace, plan[1] ?? '')?.find((entry) => entry.n === Number(plan[2]));
+        if (heading !== undefined) {
+            current.set(heading.title, planHeadingFingerprint(plan[1] ?? '', heading));
+        }
+    }
+    const live = [];
+    for (const assignment of assignments.values()) {
+        if (current.get(assignment.laneKey) !== assignment.fingerprint)
+            continue;
+        live.push(assignment);
+    }
+    return live;
+}
+/**
+ * The runnable lanes a worker must take: non-lead, not resource-serial, and not
+ * covered by a live tagged assignment with the matching fingerprint and a valid
+ * write root. Returns the missing lanes in plan order.
+ */
+function missingWorkerLanes(lanes, workspace, assignments) {
+    const byId = new Map(lanes.map((lane) => [lane.id, lane]));
+    const runnable = lanes.filter((lane) => laneRunnable(lane, byId));
+    const live = liveAssignments(assignments, lanes, workspace);
+    const writeRoots = new Map();
+    for (const assignment of live) {
+        if (assignment.mode !== 'write' || assignment.root === undefined)
+            continue;
+        if (!writeRoots.has(assignment.root))
+            writeRoots.set(assignment.root, assignment.laneKey);
+    }
+    const leadRoot = canonicalRoot(workspace, workspace);
+    const missing = [];
+    for (const lane of runnable) {
+        if (lane.owner === 'lead' || resourceSerial(lane, runnable))
+            continue;
+        const plan = PLAN_LANE_ID.exec(lane.id);
+        let laneKey = lane.id;
+        let fingerprint = laneFingerprint(lane);
+        let mode = lane.mode;
+        if (plan !== null) {
+            const heading = planHeadings(workspace, plan[1] ?? '')?.find((entry) => entry.n === Number(plan[2]));
+            if (heading !== undefined) {
+                laneKey = heading.title;
+                fingerprint = planHeadingFingerprint(plan[1] ?? '', heading);
+                mode = lane.modeOmitted === true ? heading.mode : lane.mode;
+            }
+        }
+        const assignment = live.find((entry) => entry.laneKey === laneKey && entry.fingerprint === fingerprint);
+        let covered = assignment !== undefined;
+        if (covered && assignment !== undefined && mode === 'write') {
+            const root = assignment.root;
+            covered =
+                root !== undefined &&
+                    !rootContains(leadRoot, root) &&
+                    writeRoots.get(root) === assignment.laneKey;
+        }
+        if (!covered)
+            missing.push(lane);
+    }
+    return missing;
 }
 /** The checkpoint records of this session up to one turn, newest first. */
 function checkpointRecords(workspace, sessionId, latestTurn, limit) {
@@ -2316,12 +2552,13 @@ function checkpointPlan(evidence, workspace) {
         return undefined;
     try {
         const input = parseCheckpointInput(JSON.parse(checkpoint.arguments));
+        const lanes = resolveLaneModes(input.lanes, workspace);
         return {
             outcome: input.outcome,
-            lanes: input.lanes,
+            lanes,
             bottleneck: input.bottleneck,
             decisions: input.decisions,
-            parallelComputed: computesParallel(input.lanes, workspace),
+            parallelComputed: computesParallel(lanes, workspace),
         };
     }
     catch {
@@ -2928,9 +3165,17 @@ function composeCheckpointRequest(evidence, workspace, max, steps, history) {
             : bodyText, budget);
     return body === '' ? redact(`${head}\n${tail}`, workspace) : `${head}\n${body}\n${tail}`;
 }
-/** The bounded parallel-gate steer naming the checkpoint id and both escapes. */
-function composeParallelRequest(id, max) {
-    return bound(`Work checkpoint ${id} computes parallel lanes (goal-continuity). Start a worker whose call arguments contain ${id}, or amend the checkpoint with a plan that is serial: one owner or a shared scope.`, max);
+/**
+ * The bounded parallel-gate steer naming the checkpoint id and every missing
+ * lane. When the full ids exceed the bound, every missing lane is named by its
+ * position in the checkpoint instead, so the refusal never loses one.
+ */
+function composeParallelRequest(id, missing, max, lanes) {
+    const full = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned: ${missing.map((lane) => lane.id).join(', ')}. Start each in its own call and keep the lead lane for integration (goal-continuity).`;
+    if (full.length <= max)
+        return full;
+    const positions = missing.map((lane) => String(lanes.indexOf(lane) + 1)).join(', ');
+    return bound(`Work checkpoint ${id}: runnable non-lead lanes at positions ${positions} are unassigned (goal-continuity). Start one tagged worker per lane.`, max);
 }
 /**
  * The bounded remedy steer. Every required field — the missing evidence, each
@@ -3006,7 +3251,7 @@ function checkpointLane(raw, index) {
     const field = `lanes[${index}]`;
     if (!isRecord(raw))
         throw new Error(`work_checkpoint.${field} must be an object`);
-    const allowed = new Set(['id', 'owner', 'scope', 'state', 'blockedBy']);
+    const allowed = new Set(['id', 'owner', 'scope', 'state', 'blockedBy', 'mode']);
     for (const key of Object.keys(raw)) {
         if (!allowed.has(key))
             throw new Error(`work_checkpoint.${field}: unknown field "${key}"`);
@@ -3017,14 +3262,51 @@ function checkpointLane(raw, index) {
     if (!LANE_STATES.includes(state)) {
         throw new Error(`work_checkpoint.${field}.state must be "running", "blocked", or "done"`);
     }
+    const mode = raw.mode ?? 'write';
+    if (mode !== 'read' && mode !== 'write') {
+        throw new Error(`work_checkpoint.${field}.mode must be "read" or "write"`);
+    }
     const scope = checkpointList(raw.scope, `${field}.scope`, MAX_SCOPE_ITEMS);
     if (scope.length === 0) {
         throw new Error(`work_checkpoint.${field}.scope must list at least one owned path or resource`);
     }
     const blockedBy = checkpointList(raw.blockedBy, `${field}.blockedBy`, MAX_SCOPE_ITEMS);
-    return { id, owner, scope, state: state, blockedBy };
+    return {
+        id,
+        owner,
+        scope,
+        state: state,
+        blockedBy,
+        mode,
+        ...(raw.mode === undefined ? { modeOmitted: true } : {}),
+    };
 }
-/** Validate the plan: unique ids, a known `blockedBy`, and the lane bound. */
+/** Whether one lane reaches itself through `blockedBy`. */
+function laneCycle(lanes) {
+    const byId = new Map(lanes.map((lane) => [lane.id, lane]));
+    for (const start of lanes) {
+        const seen = new Set([start.id]);
+        const walk = (id) => {
+            const lane = byId.get(id);
+            if (lane === undefined)
+                return false;
+            for (const blocking of lane.blockedBy) {
+                if (blocking === start.id)
+                    return true;
+                if (seen.has(blocking))
+                    continue;
+                seen.add(blocking);
+                if (walk(blocking))
+                    return true;
+            }
+            return false;
+        };
+        if (start.blockedBy.includes(start.id) || walk(start.id))
+            return [start.id];
+    }
+    return undefined;
+}
+/** Validate the plan: unique ids, a known `blockedBy`, no cycle, and the lane bound. */
 function checkpointLanes(raw) {
     if (raw === undefined)
         return [];
@@ -3047,6 +3329,12 @@ function checkpointLanes(raw) {
                 throw new Error(`work_checkpoint.lanes[${index}].blockedBy names unknown lane "${blocking}"`);
             }
         }
+        if (lane.blockedBy.includes(lane.id)) {
+            throw new Error(`work_checkpoint.lanes[${index}].blockedBy names its own lane "${lane.id}"; a lane cannot depend on itself`);
+        }
+    }
+    if (laneCycle(lanes) !== undefined) {
+        throw new Error('work_checkpoint.lanes contains a blockedBy cycle; order the lanes with a one-way dependency instead');
     }
     return lanes;
 }
@@ -3223,6 +3511,7 @@ function storedLanes(lanes, workspace) {
         scope: storedList(lane.scope, workspace, MAX_CHECKPOINT_PATH_CHARS),
         state: lane.state,
         blockedBy: storedList(lane.blockedBy, workspace, MAX_CHECKPOINT_PATH_CHARS),
+        mode: lane.mode,
     }));
 }
 /** The bounded, redacted bottleneck the local record stores. */
@@ -3454,7 +3743,7 @@ function installCheckpointTool(ctx, stateFor, config) {
         return false;
     tools.register({
         name: CHECKPOINT_TOOL,
-        description: 'Record the work checkpoint decision at a substantial pause: outcome done or continue, verified facts, the lane plan (id, owner, scope, state, blockedBy), the current bottleneck with its remedy action (required for continue), and the next action. The turn-close gate requires one successful call per substantial turn and refuses a close whose remedy is not executed or whose bottleneck is aged. Removed fields (parallel, serialReason, remaining, speedup) are rejected.',
+        description: 'Record the work checkpoint decision at a substantial pause: outcome done or continue, verified facts, the lane plan (id, owner, scope, mode, state, blockedBy), the current bottleneck with its remedy action (required for continue), and the next action. At most one runnable lane may be owned by lead; a plan-bound lane id is <change>#<n>, an ad-hoc lane id is a short name. The turn-close gate requires one successful call per substantial turn and refuses a close whose runnable non-lead lane has no matching tagged worker, whose remedy is not executed, or whose bottleneck is aged. Removed fields (parallel, serialReason, remaining, speedup) are rejected.',
         parameters: {
             type: 'object',
             properties: {
@@ -3470,16 +3759,24 @@ function installCheckpointTool(ctx, stateFor, config) {
                 },
                 lanes: {
                     type: 'array',
-                    description: 'The current work as lanes with owners, scopes, and states; required when outcome is continue. Two runnable lanes with different owners and disjoint scopes require a worker start.',
+                    description: 'The current work as lanes with owners, scopes, modes, and states; required when outcome is continue. A runnable non-lead lane that does not share a resource needs one tagged worker start.',
                     items: {
                         type: 'object',
                         properties: {
-                            id: { type: 'string', description: 'Lane id, unique in this plan.' },
+                            id: {
+                                type: 'string',
+                                description: 'Lane id, unique in this plan: <change>#<n> for a tasks.md heading, or a short ad-hoc name.',
+                            },
                             owner: { type: 'string', description: 'The agent responsible for this lane.' },
                             scope: {
                                 type: 'array',
                                 items: { type: 'string' },
                                 description: 'Owned paths, or a resource: entry for a single shared resource; at least one entry.',
+                            },
+                            mode: {
+                                type: 'string',
+                                enum: ['read', 'write'],
+                                description: 'read shares the lead root; write (default) needs its own sibling worktree root. A plan-bound lane inherits the heading mode when omitted.',
                             },
                             state: { type: 'string', enum: ['running', 'blocked', 'done'] },
                             blockedBy: {
@@ -3573,10 +3870,13 @@ function installCheckpointTool(ctx, stateFor, config) {
             const id = checkpointIdFor(agent.session.id, turn);
             const path = checkpointPathFor(workspace, agent.session.id, turn);
             const display = displayCheckpointPath(workspace, path);
-            const storedPlan = storedLanes(input.lanes, workspace);
+            // A plan-bound lane inherits its heading's mode; an explicit mismatch is
+            // refused before anything is recorded.
+            const lanes = resolveLaneModes(input.lanes, workspace);
+            const storedPlan = storedLanes(lanes, workspace);
             assertStoredIdsUnique(storedPlan);
             const remaining = derivedRemaining(storedPlan);
-            const parallelComputed = computesParallel(input.lanes, workspace);
+            const parallelComputed = computesParallel(lanes, workspace);
             // The record for this turn holds the previous checkpoint while it exists,
             // so a periodic checkpoint inside one turn counts toward the age too.
             const previous = checkpointRecords(workspace, agent.session.id, turn, 1)[0];
@@ -3645,6 +3945,233 @@ function installCheckpointTool(ctx, stateFor, config) {
         },
     });
     return true;
+}
+/** The lane target one tagged worker start names, resolved before dispatch. */
+function laneStartOf(ctx, agent, args) {
+    const tags = startTagsOf(args);
+    if (tags.length !== 1)
+        return undefined;
+    const tag = tags[0];
+    const workspace = workspaceFor(ctx, agent);
+    const cwd = typeof args.cwd === 'string'
+        ? args.cwd
+        : typeof args.workdir === 'string'
+            ? args.workdir
+            : undefined;
+    if (tag.kind === 'plan') {
+        const change = tag.change ?? '';
+        const heading = planHeadings(workspace, change)?.find((entry) => entry.n === tag.n);
+        if (heading === undefined)
+            return undefined;
+        return {
+            callId: '',
+            tag,
+            laneKey: heading.title,
+            fingerprint: planHeadingFingerprint(change, heading),
+            mode: heading.mode,
+            ...(cwd === undefined ? {} : { cwd }),
+        };
+    }
+    // An ad-hoc lane already exists in the checkpoint record the lead wrote.
+    const turn = openTurnNumber(agent);
+    const record = turn === undefined
+        ? checkpointRecords(workspace, agent.session.id, Number.MAX_SAFE_INTEGER, 1)[0]
+        : readJsonRecord(checkpointPathFor(workspace, agent.session.id, turn));
+    const lanes = record?.lanes;
+    if (!Array.isArray(lanes))
+        return undefined;
+    for (const raw of lanes) {
+        if (!isRecord(raw) || raw.id !== tag.laneId)
+            continue;
+        if (typeof raw.owner !== 'string' || typeof raw.id !== 'string')
+            return undefined;
+        const scope = Array.isArray(raw.scope)
+            ? raw.scope.filter((entry) => typeof entry === 'string')
+            : [];
+        const blockedBy = Array.isArray(raw.blockedBy)
+            ? raw.blockedBy.filter((entry) => typeof entry === 'string')
+            : [];
+        const mode = raw.mode === 'read' ? 'read' : 'write';
+        const lane = {
+            id: raw.id,
+            owner: raw.owner,
+            scope,
+            state: 'running',
+            blockedBy,
+            mode,
+        };
+        return {
+            callId: '',
+            tag,
+            laneKey: raw.id,
+            fingerprint: laneFingerprint(lane),
+            mode,
+            ...(cwd === undefined ? {} : { cwd }),
+        };
+    }
+    return undefined;
+}
+/** Read one JSON object without a version gate, or undefined when unreadable. */
+function readJsonRecord(path) {
+    try {
+        const value = JSON.parse(readFileSync(path, 'utf8'));
+        return isRecord(value) ? value : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
+ * Bind each delegating parent's scoped `subagent/start`/`subagent/end` events to
+ * the lane assignment state: a start binds the pending tagged call to the child
+ * handle, an exit removes the assignment and releases the root reservation.
+ */
+function installLaneLifecycle(ctx, stateFor) {
+    const bound = new WeakSet();
+    const bind = (agent) => {
+        if (bound.has(agent))
+            return;
+        const scoped = agent.ctx;
+        if (scoped?.on === undefined)
+            return;
+        bound.add(agent);
+        const workspace = () => workspaceFor(ctx, agent);
+        scoped.on('subagent/start', (info) => {
+            try {
+                const state = stateFor(agent);
+                // The pending queue is the pre-execute order; one tagged call follows
+                // each reservation, so the oldest pending start owns this child.
+                const first = state.pendingLaneStarts.entries().next();
+                if (first.done === true)
+                    return;
+                const [callId, pending] = first.value;
+                state.pendingLaneStarts.delete(callId);
+                const handle = String(info.id);
+                const root = pending.mode === 'write' && pending.cwd !== undefined
+                    ? canonicalRoot(workspace(), pending.cwd)
+                    : undefined;
+                state.laneAssignments.set(pending.laneKey, {
+                    laneKey: pending.laneKey,
+                    fingerprint: pending.fingerprint,
+                    handle,
+                    callId,
+                    mode: pending.mode,
+                    ...(root === undefined ? {} : { root }),
+                });
+                if (pending.mode === 'write') {
+                    void markLaneRootLive(workspace(), callId, handle).catch(() => undefined);
+                }
+            }
+            catch {
+                // Liveness observation never fails a delegation.
+            }
+        });
+        scoped.on('subagent/end', (info) => {
+            try {
+                const state = stateFor(agent);
+                const handle = String(info.id);
+                for (const [key, assignment] of [...state.laneAssignments]) {
+                    if (assignment.handle !== handle)
+                        continue;
+                    state.laneAssignments.delete(key);
+                    void releaseLaneRoot(workspace(), assignment.callId).catch(() => undefined);
+                }
+                void releaseLaneRootByChild(workspace(), handle).catch(() => undefined);
+            }
+            catch {
+                // Liveness observation never fails a delegation.
+            }
+        });
+    };
+    ctx.on('agent/created', ({ agent }) => {
+        bind(agent);
+        return undefined;
+    });
+    try {
+        for (const agent of ctx.agents.list())
+            bind(agent);
+    }
+    catch {
+        // An unreadable registry leaves the lifecycle inert; the gates fail open.
+    }
+}
+/**
+ * The pre-execute write-root guard. A tagged write lane must name its own
+ * sibling checkout; the first pending start reserves that canonical root, and a
+ * different start reusing it is denied before any writer launches.
+ */
+function installLaneRootGuard(ctx, stateFor) {
+    ctx.on('tools/pre-execute', async (exec, next) => {
+        try {
+            const agent = exec.agent;
+            if (agent === undefined)
+                return next();
+            if (!WORKER_START_TOOLS.includes(exec.name) || !isRecord(exec.arguments))
+                return next();
+            const target = laneStartOf(ctx, agent, exec.arguments);
+            if (target === undefined)
+                return next();
+            const callId = String(exec.callId);
+            const state = stateFor(agent);
+            state.pendingLaneStarts.set(callId, { ...target, callId });
+            if (target.mode !== 'write')
+                return next();
+            const workspace = workspaceFor(ctx, agent);
+            if (target.cwd === undefined) {
+                state.pendingLaneStarts.delete(callId);
+                return {
+                    kind: 'deny',
+                    reason: `lane root guard: lane "${target.laneKey}" runs in write mode and needs a cwd that resolves to its own sibling checkout; the lead root stays reserved for read lanes. Nothing was started.`,
+                };
+            }
+            const root = canonicalRoot(workspace, target.cwd);
+            const lead = canonicalRoot(workspace, workspace);
+            if (rootContains(lead, root)) {
+                state.pendingLaneStarts.delete(callId);
+                return {
+                    kind: 'deny',
+                    reason: `lane root guard: lane "${target.laneKey}" runs in write mode but its cwd ${root === lead ? 'is the lead root' : 'is a subdirectory of the lead tree'}; a write lane needs its own sibling checkout. Nothing was started.`,
+                };
+            }
+            const reserved = await reserveLaneRoot(workspace, {
+                root,
+                callId,
+                laneKey: target.laneKey,
+                session: String(agent.session.id),
+            });
+            if (!reserved.ok) {
+                state.pendingLaneStarts.delete(callId);
+                return {
+                    kind: 'deny',
+                    reason: `lane root guard: lane "${target.laneKey}" cannot start in that root: ${reserved.reason}. Nothing was started.`,
+                };
+            }
+            return next();
+        }
+        catch {
+            // The guard fails open; the close gate still checks the assignment.
+            return next();
+        }
+    });
+    // A failed start releases what it reserved and assigns nothing.
+    ctx.on('tools/result', (exec, result) => {
+        try {
+            if (exec.agent === undefined || result.isError !== true)
+                return;
+            const state = stateFor(exec.agent);
+            const callId = String(exec.callId);
+            state.pendingLaneStarts.delete(callId);
+            for (const [key, assignment] of [...state.laneAssignments]) {
+                if (assignment.callId !== callId)
+                    continue;
+                state.laneAssignments.delete(key);
+            }
+            void releaseLaneRoot(workspaceFor(ctx, exec.agent), callId).catch(() => undefined);
+        }
+        catch {
+            // A failed call's cleanup never fails the call.
+        }
+    });
 }
 /** Install the periodic mid-turn checkpoint trigger and the turn-close gates. */
 function installCheckpointGate(ctx, config, stateFor) {
@@ -3796,12 +4323,17 @@ function installCheckpointGate(ctx, config, stateFor) {
             return;
         const id = checkpointIdFor(agent.session.id, turn);
         // A later amendment replaces the plan, so only the latest plan gates here.
-        if (config.enforceParallel &&
-            plan.parallelComputed &&
-            workerVisible &&
-            !taggedWorkerStarted(evidence, id)) {
-            refuse(agent, budget, composeParallelRequest(id, config.maxMessageChars), `goal-continuity: work checkpoint ${id} needs a parallel worker`, `this turn closed without a tagged worker start for ${id} after the refusal cap`, signal);
-            return;
+        if (config.enforceParallel && workerVisible) {
+            const issues = lanePlanIssues(plan.lanes, workspace);
+            if (issues.length > 0) {
+                refuse(agent, budget, bound(issues.join(' '), config.maxMessageChars), `goal-continuity: work checkpoint ${id} has an invalid lane plan`, `the lane plan of checkpoint ${id} still breaks the one-lead or disjoint-scope rule after the refusal cap`, signal);
+                return;
+            }
+            const missing = missingWorkerLanes(plan.lanes, workspace, state.laneAssignments);
+            if (missing.length > 0) {
+                refuse(agent, budget, composeParallelRequest(id, missing, config.maxMessageChars, plan.lanes), `goal-continuity: work checkpoint ${id} needs a tagged worker per lane`, `this turn closed without a live tagged worker for ${String(missing.length)} runnable lane(s) of ${id} after the refusal cap`, signal);
+                return;
+            }
         }
         const bottleneck = plan.bottleneck;
         if (bottleneck === undefined)
@@ -3910,6 +4442,10 @@ export function apply(ctx, config) {
     if (resolved.checkpoint.enabled) {
         checkpointToolInstalled = installCheckpointTool(ctx, stateFor, resolved);
         installCheckpointGate(ctx, resolved.checkpoint, stateFor);
+        // The lane assignment evidence and the write-root reservation are gate
+        // inputs even while `automation` retires the steering.
+        installLaneLifecycle(ctx, stateFor);
+        installLaneRootGuard(ctx, stateFor);
     }
     function stateFor(agent) {
         let state = states.get(agent);
@@ -3938,6 +4474,8 @@ export function apply(ctx, config) {
                 lastDirect: undefined,
                 resetFollowupTurn: null,
                 recovering: false,
+                pendingLaneStarts: new Map(),
+                laneAssignments: new Map(),
             };
             states.set(agent, state);
         }

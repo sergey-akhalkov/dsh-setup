@@ -131,8 +131,10 @@ describe('always-on contract budget', () => {
       'the lane plan, `verified`, `bottleneck`, its owner, blocking lanes, remedy, `next`',
     )
     expect(section).toContain('Execute the remedy before the close; the workflow checks it')
-    expect(section).toContain('Independent lanes start a worker before the close')
-    expect(section).toContain('integrated in the main agent')
+    expect(section).toContain(
+      'Every runnable non-lead lane starts its tagged worker before the close',
+    )
+    expect(section).toContain('integration in the main agent')
     expect(contract).not.toContain('serialReason')
     expect(contract).not.toContain('speedup')
   })
@@ -152,20 +154,26 @@ describe('always-on contract budget', () => {
       contract.split('## Delegate only to parallelize')[1]?.split('## ')[0] ?? ''
     ).replace(/\s+/g, ' ')
     expect(delegation).toContain('One agent is the default')
-    expect(delegation).toContain('Multi-file or multi-step work')
+    expect(delegation).toContain('A multi-file or multi-step task')
     expect(delegation).toContain('independent lanes, owners, and scopes')
     expect(delegation).toContain('in the plan before the first edit')
-    expect(delegation).toContain('refreshed at each checkpoint')
-    expect(delegation).toContain('Start a worker per independent lane')
-    expect(delegation).toContain('verify in a fresh context')
+    expect(delegation).toContain('refreshes them at each checkpoint')
+    expect(delegation).toContain('one tagged worker per other independent lane')
   })
 
-  it('expresses serial work as a shared scope or a single owner, never a serial reason', () => {
+  it('expresses serial work as a shared resource tail, never a single owner or prose reason', () => {
     const delegation = (
       contract.split('## Delegate only to parallelize')[1]?.split('## ')[0] ?? ''
     ).replace(/\s+/g, ' ')
-    expect(delegation).toContain('serial form: shared scope or single owner')
-    expect(delegation).toContain('not a serial-reason sentence')
+    expect(delegation).toContain('at most one runnable lane')
+    expect(delegation).toContain('`lane-tag: <change>#<n>`')
+    expect(delegation).toContain('`checkpoint-lane: <checkpointId>/<laneId>`')
+    expect(delegation).toContain('in its name or description')
+    expect(delegation).toContain('A shared `resource:` plan tail is the serial form')
+    expect(delegation).toContain('never a single owner or a prose reason')
+    expect(delegation).toContain('A `mode: write` lane')
+    expect(delegation).toContain('gets its own worktree')
+    expect(delegation).toContain('a `mode: read` lane may share the lead root')
   })
 
   it('exempts a one-line fix from the plan and worker rule', () => {

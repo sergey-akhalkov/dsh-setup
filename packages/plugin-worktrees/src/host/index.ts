@@ -9,14 +9,19 @@ import {
   removeCheckout,
   resolveRepositoryIdentity,
 } from './git.js'
+import { overviewPayload, workspaceId } from './overview.js'
+import { planRepository } from './policy.js'
 import { ReportStore } from './report.js'
 import {
   createWorktreeRoutes,
   type FetchRoute,
   type ReportsPayload,
+  type WireSize,
   type WorktreeRoutesHost,
+  type WorktreeViews,
 } from './routes.js'
 import { type ScheduleClock, SweepSchedule } from './schedule.js'
+import { measureWorkspace, SizeCache, type SizeMeasurement } from './sizes.js'
 import { type SweepOutcome, type SweepTrigger, WorkspaceSweeper } from './sweep.js'
 
 /**
@@ -124,6 +129,8 @@ export interface WorktreeHostOptions {
 }
 
 interface Target {
+  /** The Host-issued opaque identifier derived from the Git common directory. */
+  readonly id: string
   readonly identity: RepositoryIdentity
   readonly workspace: string
   readonly reports: ReportStore
@@ -135,7 +142,7 @@ interface Target {
 
 /** The concrete Host wiring: routes, targets, schedules, and their disposal. */
 export interface WorktreeHost {
-  readonly routes: WorktreeRoutesHost
+  readonly routes: WorktreeRoutesHost & { readonly views: WorktreeViews }
   /** Make one workspace a sweep target and arm its schedule (idempotent per Git common directory). */
   identify(workspace: string): Promise<void>
   /** Stop every timer for a lost provider; targets and catch-up progress stay. */
@@ -152,7 +159,18 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
   const now = options.now ?? Date.now
   const targets = new Map<string, Target>()
   const identities = new Map<string, Promise<RepositoryIdentity>>()
+  const sizes = new SizeCache(now)
   const gitOptions = options.runGit === undefined ? {} : { run: options.runGit }
+  const wireSize = (measurement: SizeMeasurement): WireSize => ({
+    bytes: measurement.bytes,
+    measuredAt: new Date(measurement.measuredAt).toISOString(),
+    partial: measurement.partial,
+    ...(measurement.reason === undefined ? {} : { reason: measurement.reason }),
+  })
+  const targetById = (id: string): Target | undefined => {
+    for (const target of targets.values()) if (target.id === id) return target
+    return undefined
+  }
   // Provider availability: an identify that finishes after its provider left
   // stays retained, and only a later resume may arm its timer.
   let paused = false
@@ -237,7 +255,14 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       },
       candidateTimeoutMs: options.candidateTimeoutMs,
     })
-    const target: Target = { identity, workspace: primary, reports, sweeper, discovered: false }
+    const target: Target = {
+      id: workspaceId(identity.commonDir),
+      identity,
+      workspace: primary,
+      reports,
+      sweeper,
+      discovered: false,
+    }
     targets.set(identity.commonDir, target)
     return target
   }
@@ -257,10 +282,61 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
     target.schedule.resume()
   }
 
+  const views: WorktreeViews = {
+    workspaceById: (id) => targetById(id)?.identity.primary,
+    async overview(currentWorkspace) {
+      // The current session's workspace is always part of the overview; an
+      // unreadable retained workspace is left out instead of failing the list.
+      const currentTarget =
+        currentWorkspace === undefined ? undefined : await targetFor(currentWorkspace)
+      const rows: Array<{
+        id: string
+        plan: ReturnType<typeof planRepository>
+        sizeOf: (path: string) => SizeMeasurement | undefined
+      }> = []
+      for (const target of targets.values()) {
+        try {
+          const facts = await options.readRepository(target.identity.primary)
+          const plan = planRepository(
+            facts,
+            options.config,
+            now(),
+            await options.liveAgentCount(target.identity.primary),
+          )
+          rows.push({ id: target.id, plan, sizeOf: (path) => sizes.get(path) })
+        } catch (error) {
+          if (target === currentTarget) throw error
+        }
+      }
+      return overviewPayload(rows, currentTarget?.id ?? null)
+    },
+    async measure(workspace, rescan) {
+      const target = await targetFor(workspace)
+      const facts = await options.readRepository(target.identity.primary)
+      const measured = await measureWorkspace(
+        facts.worktrees.map((entry) => ({ path: entry.checkout.path })),
+        sizes,
+        rescan ? { now, rescan: true } : { now },
+      )
+      const result = new Map<string, WireSize>()
+      for (const [path, measurement] of measured) result.set(path, wireSize(measurement))
+      return result
+    },
+    cachedSizes(paths) {
+      const result = new Map<string, WireSize>()
+      for (const path of paths) {
+        const measurement = sizes.get(path)
+        if (measurement !== undefined) result.set(path, wireSize(measurement))
+      }
+      return result
+    },
+  }
+
   // The extra synchronous count is available to a route that must recheck the
   // live set immediately before a confirmed removal.
   const routes: WorktreeRoutesHost & {
     readonly liveAgentCountNow?: (workspace: string) => number
+    readonly views: WorktreeViews
   } = {
     config: options.config,
     now,
@@ -271,6 +347,7 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
     ...(options.liveAgentCountNow === undefined
       ? {}
       : { liveAgentCountNow: options.liveAgentCountNow }),
+    views,
     sweep: async (workspace: string, trigger: SweepTrigger): Promise<SweepOutcome> => {
       // A request never makes the workspace a target: it uses the repository's
       // shared sweeper, and only live-agent discovery arms a schedule.

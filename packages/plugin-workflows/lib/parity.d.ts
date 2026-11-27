@@ -215,6 +215,26 @@ export interface CheckpointObservation {
     /** The host tool-call id, so the verifier can bind the record to the latest call. */
     readonly callId?: string;
 }
+interface LanePlan {
+    readonly id: string;
+    readonly owner: string;
+    readonly scope: readonly string[];
+    readonly state: string;
+    readonly blockedBy: readonly string[];
+}
+/**
+ * Whether the plan holds independent work a worker must take: any runnable
+ * lane whose owner is not the lead and that is not part of a shared-resource
+ * serial group. One lane is enough.
+ */
+export declare function parallelPlan(record: CheckpointCloseRecord, _workspace: string): boolean;
+/**
+ * The runnable lanes without a tagged worker start after the checkpoint. A
+ * `continue` plan is not one Boolean: every runnable non-lead lane that is not
+ * resource-serial must be covered by its own tagged start, so one worker can
+ * never satisfy a sibling lane.
+ */
+export declare function missingWorkerLanes(record: CheckpointCloseRecord, _workspace: string, later: readonly CheckpointObservation[], checkpointId: string): LanePlan[];
 /**
  * The owned checkpoint rules beyond the tool's own validation: freshness, a
  * computed parallel plan needing a tagged worker, a `continue` remedy executed

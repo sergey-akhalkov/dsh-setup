@@ -1097,8 +1097,15 @@ export function evaluateProgressParity(input: ProgressParityInput): ParityGateDe
 export interface LaneParityInput {
   readonly plan: string
   readonly ticked: readonly string[]
+  /** Lane titles a live matching tagged start assigned. */
   readonly assigned: readonly string[]
   readonly implementationChanged: boolean
+  /** The one lead lane current from a running checkpoint lane or a lead-owned note. */
+  readonly current?: readonly string[]
+  /** Headings whose matching checkpoint lane is blocked or has an unmet dependency. */
+  readonly blocked?: readonly string[]
+  /** Middle lanes a serial note with a shared `resource:` decided. */
+  readonly serial?: readonly string[]
 }
 
 /** One lane the lane gate reports, with its owned paths and plan position. */
@@ -1106,35 +1113,123 @@ export interface LaneParityLane {
   readonly n: number
   readonly title: string
   readonly owned: readonly string[]
+  readonly mode: 'read' | 'write'
+  readonly resources: readonly string[]
 }
 
-export function evaluateLaneParity(
-  input: LaneParityInput,
-): ParityGateDecision & { readonly lanes?: readonly LaneParityLane[] } {
+/** One overlap refusal, naming both headings and the observable remedy. */
+export interface LaneOverlap {
+  readonly left: LaneParityLane
+  readonly right: LaneParityLane
+}
+
+function scopeSegments(path: string): string[] {
+  return path
+    .replaceAll('\\', '/')
+    .replace(/^\.\/+/u, '')
+    .replace(/\/+$/u, '')
+    .split('/')
+    .filter((part) => part !== '' && part !== '.')
+}
+
+/** Whether one owned path covers the other, with a trailing `**` matching any depth. */
+export function laneScopeContains(outer: string, inner: string): boolean {
+  const fold = (value: string): string =>
+    process.platform === 'win32' ? value.toLowerCase() : value
+  const one = scopeSegments(outer).map(fold)
+  const other = scopeSegments(inner).map(fold)
+  if (one.length === 0 || other.length === 0) return true
+  const { shorter, longer } =
+    one.length <= other.length ? { shorter: one, longer: other } : { shorter: other, longer: one }
+  for (let index = 0; index < shorter.length; index += 1) {
+    if (shorter[index] === '**') return true
+    if (shorter[index] !== longer[index]) return false
+  }
+  return true
+}
+
+function laneOverlapsOne(left: LaneParityLane, right: LaneParityLane): boolean {
+  return left.owned.some((one) => right.owned.some((other) => laneScopeContains(one, other)))
+}
+
+/**
+ * The plan-level lane gate. It reports every unassigned non-serial lane with
+ * owned paths, including exactly one, and never offers a `blockedBy` remedy it
+ * cannot observe: overlapping headings are refused with the merge remedy only.
+ * A plan tail is the last `serial` heading naming a resource; it is excluded
+ * while an earlier non-serial lane still has unchecked tasks. A heading matched
+ * to a checkpoint-blocked lane is suppressed. The gate fails open on a plan
+ * without level-2 headings and never reports a lane without owned paths.
+ */
+export function evaluateLaneParity(input: LaneParityInput): ParityGateDecision & {
+  readonly lanes?: readonly LaneParityLane[]
+  readonly overlap?: LaneOverlap
+} {
   const lanes = taskLanes(input.plan)
-  const parallel = lanes.filter(
-    (lane) => !lane.serial && lane.checked.length + lane.unchecked.length > 0,
-  )
-  const ticked = new Set(input.ticked)
-  const current = new Set(
-    parallel
-      .filter((lane) => [...lane.checked, ...lane.unchecked].some((number) => ticked.has(number)))
-      .map((lane) => lane.title),
-  )
-  const unassigned = parallel.filter(
+  if (lanes.length === 0) {
+    return { decision: 'allow', reason: 'the plan has no level-2 lane headings' }
+  }
+  const tail = lanes.findLast((lane) => lane.tail)
+  const tailHeld =
+    tail !== undefined &&
+    lanes.some((lane) => lane.n < tail.n && !lane.serial && lane.unchecked.length > 0)
+  const blocked = new Set(input.blocked ?? [])
+  const serial = new Set(input.serial ?? [])
+  const actionable = lanes.filter(
     (lane) =>
-      lane.unchecked.length > 0 && !current.has(lane.title) && !input.assigned.includes(lane.title),
+      !(lane.n === tail?.n && tailHeld) &&
+      !blocked.has(lane.title) &&
+      !serial.has(lane.title) &&
+      lane.checked.length + lane.unchecked.length > 0,
   )
-  if (
-    parallel.length >= 2 &&
-    unassigned.length > 0 &&
-    unassigned.every((lane) => lane.owned.length > 0) &&
-    (ticked.size > 0 || input.implementationChanged)
-  ) {
+  const describe = (lane: (typeof lanes)[number]): LaneParityLane => ({
+    n: lane.n,
+    title: lane.title,
+    owned: lane.owned,
+    mode: lane.mode,
+    resources: lane.resources,
+  })
+  // The overlap refusal is checked before assignment: two headings that write
+  // the same path cannot be settled by a worker call, only by a merge.
+  const overlapCandidates = actionable.filter(
+    (lane) => lane.unchecked.length > 0 && lane.owned.length > 0,
+  )
+  for (let left = 0; left < overlapCandidates.length; left += 1) {
+    for (let right = left + 1; right < overlapCandidates.length; right += 1) {
+      const one = describe(overlapCandidates[left] as (typeof lanes)[number])
+      const other = describe(overlapCandidates[right] as (typeof lanes)[number])
+      if (!laneOverlapsOne(one, other)) continue
+      return {
+        decision: 'refuse',
+        reason: `the headings "${one.title}" and "${other.title}" overlap in their owned paths`,
+        overlap: { left: one, right: other },
+        lanes: [],
+      }
+    }
+  }
+  const ticked = new Set(input.ticked)
+  // At most one lane is current: an observed lead lane wins over the turn's
+  // most recent tick. A tick for another lane never makes that lane current too.
+  const observed = input.current ?? []
+  const tickedLane = lanes.findLast((lane) =>
+    [...lane.checked, ...lane.unchecked].some((number) => ticked.has(number)),
+  )
+  const current =
+    observed.length > 0
+      ? new Set(observed)
+      : new Set(tickedLane === undefined ? [] : [tickedLane.title])
+  const unassigned = actionable.filter(
+    (lane) =>
+      lane.unchecked.length > 0 &&
+      lane.owned.length > 0 &&
+      !current.has(lane.title) &&
+      !input.assigned.includes(lane.title),
+  )
+  if (unassigned.length > 0 && (ticked.size > 0 || input.implementationChanged)) {
     return {
       decision: 'refuse',
       reason: `unassigned lanes: ${unassigned.map((lane) => lane.title).join(', ')}`,
-      lanes: unassigned.map((lane) => ({ n: lane.n, title: lane.title, owned: lane.owned })),
+      lanes: unassigned.map(describe),
     }
   }
   return { decision: 'allow', reason: 'no unassigned non-serial lane is actionable' }

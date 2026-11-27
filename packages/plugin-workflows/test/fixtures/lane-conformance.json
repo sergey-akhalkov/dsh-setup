@@ -1,0 +1,138 @@
+{
+  "version": 1,
+  "comment": "One valid checkpoint lane plan per case. Both lane predicates (goal-continuity computesParallel and workflows parallelPlan) must return the expected parallel verdict; malformed checkpoint rejection and unreadable-plan fail-open are tested by their own suites, never here.",
+  "workspace": "/repo/app",
+  "cases": [
+    {
+      "name": "one runnable non-lead lane is work",
+      "lanes": [{ "id": "a", "owner": "lane-a", "scope": ["src/a.ts"], "state": "running" }],
+      "parallel": true
+    },
+    {
+      "name": "one lead lane plus one non-lead lane is work",
+      "lanes": [
+        { "id": "a", "owner": "lead", "scope": ["src/a.ts"], "state": "running" },
+        { "id": "b", "owner": "lane-b", "scope": ["docs"], "state": "running", "mode": "read" }
+      ],
+      "parallel": true
+    },
+    {
+      "name": "two lead lanes are not work",
+      "lanes": [
+        { "id": "a", "owner": "lead", "scope": ["src/a.ts"], "state": "running" },
+        { "id": "b", "owner": "lead", "scope": ["src/b.ts"], "state": "running" }
+      ],
+      "parallel": false
+    },
+    {
+      "name": "two lead lanes sharing a resource are not work",
+      "lanes": [
+        { "id": "a", "owner": "lead", "scope": ["src/a.ts", "resource:stand"], "state": "running" },
+        { "id": "b", "owner": "lead", "scope": ["src/b.ts", "resource:stand"], "state": "running" }
+      ],
+      "parallel": false
+    },
+    {
+      "name": "a shared resource serializes two non-lead lanes",
+      "lanes": [
+        {
+          "id": "a",
+          "owner": "lane-a",
+          "scope": ["src/a.ts", "resource:stand"],
+          "state": "running"
+        },
+        {
+          "id": "b",
+          "owner": "lane-b",
+          "scope": ["src/b.ts", "resource:stand"],
+          "state": "running"
+        }
+      ],
+      "parallel": false
+    },
+    {
+      "name": "one lead lane plus a resource-serial worker lane is not work",
+      "lanes": [
+        { "id": "a", "owner": "lead", "scope": ["src/a.ts", "resource:stand"], "state": "running" },
+        {
+          "id": "b",
+          "owner": "lane-b",
+          "scope": ["src/b.ts", "resource:stand"],
+          "state": "running",
+          "mode": "read"
+        }
+      ],
+      "parallel": false
+    },
+    {
+      "name": "a lane blocked by a running lane is not runnable",
+      "lanes": [
+        { "id": "a", "owner": "lead", "scope": ["src/a.ts"], "state": "running" },
+        {
+          "id": "b",
+          "owner": "lane-b",
+          "scope": ["src/b.ts"],
+          "state": "running",
+          "blockedBy": ["a"]
+        }
+      ],
+      "parallel": false
+    },
+    {
+      "name": "a lane whose dependency is done is runnable",
+      "lanes": [
+        { "id": "a", "owner": "lead", "scope": ["src/a.ts"], "state": "done" },
+        {
+          "id": "b",
+          "owner": "lane-b",
+          "scope": ["src/b.ts"],
+          "state": "running",
+          "blockedBy": ["a"]
+        }
+      ],
+      "parallel": true
+    },
+    {
+      "name": "an explicitly blocked lane is not runnable",
+      "lanes": [
+        { "id": "a", "owner": "lane-a", "scope": ["src/a.ts"], "state": "running" },
+        { "id": "b", "owner": "lane-b", "scope": ["src/b.ts"], "state": "blocked" }
+      ],
+      "parallel": true
+    },
+    {
+      "name": "a done lane is not work",
+      "lanes": [{ "id": "a", "owner": "lane-a", "scope": ["src/a.ts"], "state": "done" }],
+      "parallel": false
+    },
+    {
+      "name": "two read lanes sharing the lead root are work",
+      "lanes": [
+        { "id": "a", "owner": "lane-a", "scope": ["src/a.ts"], "state": "running", "mode": "read" },
+        { "id": "b", "owner": "lane-b", "scope": ["src/b.ts"], "state": "running", "mode": "read" }
+      ],
+      "parallel": true
+    },
+    {
+      "name": "a root-level filename is an owned path in a write lane",
+      "lanes": [
+        {
+          "id": "a",
+          "owner": "lane-a",
+          "scope": ["CHANGELOG.md"],
+          "state": "running",
+          "mode": "write"
+        }
+      ],
+      "parallel": true
+    },
+    {
+      "name": "recursive src/** and src2/file.ts are disjoint",
+      "lanes": [
+        { "id": "a", "owner": "lane-a", "scope": ["src/**"], "state": "running" },
+        { "id": "b", "owner": "lane-b", "scope": ["src2/file.ts"], "state": "running" }
+      ],
+      "parallel": true
+    }
+  ]
+}

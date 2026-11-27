@@ -5,9 +5,9 @@ import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * Mounts the registered right-sidebar pane and drives it to its Report segment
- * with the real wire payload. A minimal hook runtime replaces React so the
- * container's state transitions, effects, and fetch reads are observable.
+ * Mounts the registered right-sidebar pane and drives the C flow with the real
+ * wire payload: the current workspace, History, the review with its
+ * acknowledgement-gated force delete, and the bulk cleanup preview.
  */
 
 const hoisted = vi.hoisted(() => ({
@@ -81,30 +81,15 @@ vi.mock('react/jsx-dev-runtime', () => ({
 }))
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
-  Button: hoisted.component('Button'),
-  Tag: hoisted.component('Tag'),
-  StateDot: hoisted.component('StateDot'),
-  TextShimmer: hoisted.component('TextShimmer'),
   IconBranchOutlineRegular: hoisted.component('IconBranchOutlineRegular'),
+  TextShimmer: hoisted.component('TextShimmer'),
   relativeTime: () => ({ unit: 'now', n: 0 }),
 }))
 
 import { apply } from '../src/client/index.tsx'
-import {
-  readRepository,
-  removeCheckout,
-  resolveRepositoryIdentity,
-  samePath,
-} from '../src/host/git.ts'
+import { readRepository, removeCheckout, resolveRepositoryIdentity } from '../src/host/git.ts'
 import { createWorktreeHost, type WorktreeHost } from '../src/host/index.ts'
-import {
-  createWorktreeRoutes,
-  type DetailPayload,
-  type FetchRoute,
-  WORKTREE_DETAIL_ROUTE,
-  WORKTREE_SWEEP_ROUTE,
-  type WorktreeRoutesHost,
-} from '../src/host/routes.ts'
+import { createWorktreeRoutes, type FetchRoute, WORKTREE_SWEEP_ROUTE } from '../src/host/routes.ts'
 
 interface Element {
   type: unknown
@@ -133,6 +118,12 @@ function walk(node: unknown, rendered: { elements: Element[]; text: string[] }):
   }
   rendered.elements.push(element)
   walk(element.props.children, rendered)
+}
+
+function textOf(node: unknown): string {
+  const rendered = { elements: [] as Element[], text: [] as string[] }
+  walk(node, rendered)
+  return rendered.text.join(' ')
 }
 
 const fetchCalls: string[] = []
@@ -164,10 +155,10 @@ function git(cwd: string, args: readonly string[]): string {
 interface Fixture {
   readonly root: string
   readonly merged: string
-  readonly kept: string
+  readonly unmerged: string
 }
 
-/** A seeded repository whose sweep removes one lane and keeps an unmerged one. */
+/** A merged and clean lane plus an unmerged lane with a changed file. */
 async function createRepository(): Promise<Fixture> {
   const container = await mkdtemp(join(tmpdir(), 'worktrees-pane-'))
   temporary.push(container)
@@ -185,12 +176,13 @@ async function createRepository(): Promise<Fixture> {
   git(merged, ['add', '.'])
   git(merged, ['commit', '-qm', 'lane work'])
   git(root, ['merge', '-q', '--ff-only', 'lane-real'])
-  const kept = join(container, 'lane-kept')
-  git(root, ['worktree', 'add', '-q', '-b', 'lane-kept', kept])
-  await writeFile(join(kept, 'kept.txt'), 'kept\n', 'utf8')
-  git(kept, ['add', '.'])
-  git(kept, ['commit', '-qm', 'unmerged work'])
-  return { root, merged, kept }
+  const unmerged = join(container, 'lane-kept')
+  git(root, ['worktree', 'add', '-q', '-b', 'lane-kept', unmerged])
+  await writeFile(join(unmerged, 'kept.txt'), 'kept\n', 'utf8')
+  git(unmerged, ['add', '.'])
+  git(unmerged, ['commit', '-qm', 'unmerged work'])
+  await writeFile(join(unmerged, 'kept.txt'), 'edited after the commit\n', 'utf8')
+  return { root, merged, unmerged }
 }
 
 function hostFor(root: string): WorktreeHost {
@@ -221,55 +213,6 @@ function stubRoutes(routes: readonly FetchRoute[]): void {
       return route.fetch(new Request(parsed.href, init))
     }),
   )
-}
-
-function routeOf(routes: readonly FetchRoute[], path: string): FetchRoute {
-  const route = routes.find((entry) => entry.path === path)
-  if (route === undefined) throw new Error(`no ${path} route`)
-  return route
-}
-
-/** Read one worktree's detail through the real route. */
-async function readDetail(routes: readonly FetchRoute[], path: string): Promise<DetailPayload> {
-  const response = await routeOf(routes, WORKTREE_DETAIL_ROUTE).fetch(
-    new Request(
-      `http://host${WORKTREE_DETAIL_ROUTE}?session=session-1&path=${encodeURIComponent(path)}`,
-    ),
-  )
-  if (response.status !== 200) throw new Error(`detail failed with ${String(response.status)}`)
-  return (await response.json()) as DetailPayload
-}
-
-function listCalls(): number {
-  return fetchCalls.filter((url) => url.includes('/list')).length
-}
-
-function normalizePath(value: string): string {
-  return value.replaceAll('\\', '/').toLowerCase()
-}
-
-function worktreeListed(root: string, path: string): boolean {
-  return git(root, ['worktree', 'list', '--porcelain'])
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith('worktree '))
-    .some((line) => normalizePath(line.slice('worktree '.length)) === normalizePath(path))
-}
-
-/** Assert one delete request targets `path`, optionally carrying a fingerprint. */
-function expectDelete(
-  body: Record<string, unknown> | undefined,
-  path: string,
-  fingerprint?: string,
-): void {
-  expect(body?.session).toBe('session-1')
-  expect(normalizePath(String(body?.path))).toBe(normalizePath(path))
-  if (fingerprint === undefined) {
-    expect(body?.confirm).toBeUndefined()
-    return
-  }
-  expect(body?.confirm).toBe(true)
-  expect(body?.fingerprint).toBe(fingerprint)
 }
 
 /** Mount the registered pane over the real routes; returns its root renderer. */
@@ -328,46 +271,19 @@ async function settle(
   const started = Date.now()
   let current = (await render(root)).rendered
   while (!done(current)) {
-    if (Date.now() - started > timeoutMs)
+    if (Date.now() - started > timeoutMs) {
       throw new Error(
-        `the pane did not reach the expected state; text=${current.text.slice(-500)}; requests=${fetchCalls.slice(-5).join(', ')}; bodies=${JSON.stringify(requestBodies)}`,
+        `the pane did not reach the expected state; text=${current.text.slice(-700)}; requests=${fetchCalls.slice(-6).join(', ')}; bodies=${JSON.stringify(requestBodies)}`,
       )
+    }
     await flushAsync()
     current = (await render(root)).rendered
   }
   return current
 }
 
-/** Elements after one row's section and before the next section. */
-function rowElements(elements: Element[], rowLabel: string): Element[] {
-  const start = elements.findIndex(
-    (element) => element.type === 'section' && element.props['aria-label'] === rowLabel,
-  )
-  if (start === -1) throw new Error(`no row labeled ${rowLabel}`)
-  const end = elements.findIndex((element, index) => index > start && element.type === 'section')
-  return elements.slice(start + 1, end === -1 ? undefined : end)
-}
-
-function clickRowButton(elements: Element[], rowLabel: string, buttonLabel: string): void {
-  const button = rowElements(elements, rowLabel).find(
-    (element) => element.type === 'Button' && element.props.children === buttonLabel,
-  )
-  if (button === undefined) throw new Error(`no ${buttonLabel} button in row ${rowLabel}`)
-  ;(button.props.onClick as () => void)()
-}
-
-/** Run one manual sweep through the real route and return its report. */
-async function runSweep(routes: readonly FetchRoute[]): Promise<void> {
-  const route = routes.find((entry) => entry.path === WORKTREE_SWEEP_ROUTE)
-  if (route === undefined) throw new Error('no sweep route')
-  const response = await route.fetch(
-    new Request(`http://host${WORKTREE_SWEEP_ROUTE}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ session: 'session-1' }),
-    }),
-  )
-  if (response.status !== 200) throw new Error(`sweep failed with ${String(response.status)}`)
+interface ClickOptions {
+  readonly clicks?: Array<(elements: Element[]) => void>
 }
 
 function beginRender(): void {
@@ -377,7 +293,7 @@ function beginRender(): void {
 
 async function render(
   root: () => unknown,
-  options: { clicks?: Array<(elements: Element[]) => void> } = {},
+  options: ClickOptions = {},
 ): Promise<{ rendered: Rendered }> {
   let last: Rendered = { elements: [], text: '' }
   for (let pass = 0; pass < 12; pass += 1) {
@@ -410,14 +326,54 @@ async function flushAsync(): Promise<void> {
   }
 }
 
-function tabButton(label: string, elements: Element[]): Element | undefined {
-  return elements.find(
-    (element) =>
-      element.type === 'button' &&
-      element.props.role === 'tab' &&
-      typeof element.props.children === 'string' &&
-      element.props.children.includes(label),
+function buttonByText(elements: Element[], label: string): Element | undefined {
+  return elements.find((element) => element.type === 'button' && textOf(element).trim() === label)
+}
+
+function buttonContaining(elements: Element[], label: string): Element | undefined {
+  return elements.find((element) => element.type === 'button' && textOf(element).includes(label))
+}
+
+function inputByLabel(elements: Element[], label: string): Element | undefined {
+  return elements.findLast(
+    (element) => element.type === 'input' && element.props['aria-label'] === label,
   )
+}
+
+function click(element: Element | undefined, label: string): void {
+  if (element === undefined) throw new Error(`no ${label}`)
+  ;(element.props.onClick as () => void)()
+}
+
+function worktreeListed(root: string, path: string): boolean {
+  const normalize = (value: string): string => value.replaceAll('\\', '/').toLowerCase()
+  return git(root, ['worktree', 'list', '--porcelain'])
+    .split('\n')
+    .filter((line) => line.startsWith('worktree '))
+    .some((line) => normalize(line.slice('worktree '.length)) === normalize(path))
+}
+
+function branchExists(root: string, branch: string): boolean {
+  try {
+    git(root, ['rev-parse', '--verify', `refs/heads/${branch}`])
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Run one manual sweep through the real route. */
+async function runSweep(routes: readonly FetchRoute[]): Promise<void> {
+  const route = routes.find((entry) => entry.path === WORKTREE_SWEEP_ROUTE)
+  if (route === undefined) throw new Error('no sweep route')
+  const response = await route.fetch(
+    new Request(`http://host${WORKTREE_SWEEP_ROUTE}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session: 'session-1' }),
+    }),
+  )
+  if (response.status !== 200) throw new Error(`sweep failed with ${String(response.status)}`)
 }
 
 describe('registered pane', { timeout: 300_000 }, () => {
@@ -434,96 +390,54 @@ describe('registered pane', { timeout: 300_000 }, () => {
     })
   })
 
-  it('fetches the real sweep and shows it in the Report segment', async () => {
+  it('opens on the current workspace cleanup view', async () => {
     const fixture = await createRepository()
     const host = hostFor(fixture.root)
     activeHost = host
     const routes = createWorktreeRoutes(host.routes)
-    // A real sweep removes the merged lane and persists the report the pane reads.
+    const root = mountPanel(routes)
+
+    const shown = await settle(root, (rendered) => rendered.text.includes('lane-kept'))
+    expect(shown.text).toContain('nav.workspaces')
+    expect(shown.text).toContain('nav.history')
+    expect(shown.text).toContain('hero.linkedSpace')
+    expect(shown.text).toContain('label.worktrees')
+    expect(shown.text).toContain('lane-real')
+    expect(shown.text).toContain('bulk.selected')
+    // No peer Report segment and no horizontal workspace tabs.
+    expect(
+      shown.elements.some((element) => element.type === 'button' && element.props.role === 'tab'),
+    ).toBe(false)
+  })
+
+  it('shows the real sweep behind the History header link', async () => {
+    const fixture = await createRepository()
+    const host = hostFor(fixture.root)
+    activeHost = host
+    const routes = createWorktreeRoutes(host.routes)
     await runSweep(routes)
     const root = mountPanel(routes)
 
-    // First render: the container loads the list and reports; the Worktrees
-    // segment then shows the inventory.
-    const first = await settle(root, (rendered) => rendered.text.includes('lane-kept'))
-    expect(fetchCalls.some((url) => url.includes('/list'))).toBe(true)
-    expect(fetchCalls.some((url) => url.includes('/reports'))).toBe(true)
-
-    // Click the Report tab and verify the segment displays the real sweep.
-    const reportTab = tabButton('segment.report', first.elements)
-    expect(reportTab).toBeDefined()
+    const current = await settle(root, (rendered) => rendered.text.includes('lane-kept'))
     await render(root, {
       clicks: [
         (elements) => {
-          const button = tabButton('segment.report', elements)
-          if (button !== undefined) (button.props.onClick as () => void)()
+          const history = buttonContaining(elements, 'nav.history')
+          if (history !== undefined) (history.props.onClick as () => void)()
         },
       ],
     })
-    // One more pass lets the click's state commit and the Report body render.
-    const settled = await render(root)
-    expect(settled.rendered.text).toContain('lane-real')
-    expect(settled.rendered.text).toContain('outside main')
-    expect(settled.rendered.text).toContain('report.kept')
-  })
-
-  it('shows the files and confirmation when a collapsed safe row refuses the delete', async () => {
-    const fixture = await createRepository()
-    const host = hostFor(fixture.root)
-    activeHost = host
-    const routes = createWorktreeRoutes(host.routes)
-    const root = mountPanel(routes)
-
-    const loaded = await settle(root, (rendered) => rendered.text.includes('lane-real'))
-    expect(loaded.text).toContain('status.merged')
-    expect(loaded.text).not.toContain('actions.confirmDelete')
-
-    // The listed row was safe; it turns dirty before the one-click Delete.
-    await writeFile(join(fixture.merged, 'late.txt'), 'late\n', 'utf8')
-    await render(root, {
-      clicks: [(elements) => clickRowButton(elements, 'lane-real', 'actions.delete')],
-    })
-    const refused = await settle(root, (rendered) =>
-      rendered.text.includes('actions.confirmDelete'),
+    const history = await settle(
+      root,
+      (rendered) =>
+        rendered.text.includes('history.removed') && rendered.text.includes('outside main'),
     )
-
-    expect(requestBodies).toHaveLength(1)
-    expectDelete(requestBodies[0], fixture.merged)
-    expect(refused.text).toContain('late.txt')
-    expect(refused.text).toContain('confirm.title')
-    expect(worktreeListed(fixture.root, fixture.merged)).toBe(true)
+    expect(history.text).toContain('actions.sweep')
+    expect(history.text).toContain('lane-real')
+    expect(current.text).not.toContain('history.removed')
   })
 
-  it('deletes a row the fresh detail reports safe on the second click', async () => {
-    const fixture = await createRepository()
-    const host = hostFor(fixture.root)
-    activeHost = host
-    const routes = createWorktreeRoutes(host.routes)
-    const root = mountPanel(routes)
-
-    const loaded = await settle(root, (rendered) => rendered.text.includes('lane-kept'))
-    expect(loaded.text).toContain('status.unmerged')
-
-    // The listed row is unsafe; the branch becomes merged and clean before Delete.
-    git(fixture.root, ['merge', '-q', '--ff-only', 'lane-kept'])
-    await render(root, {
-      clicks: [(elements) => clickRowButton(elements, 'lane-kept', 'actions.delete')],
-    })
-    const reconciled = await settle(root, (rendered) => rendered.text.includes('detail.noFiles'))
-    expect(reconciled.text).not.toContain('actions.confirmDelete')
-    expect(requestBodies).toEqual([])
-
-    await render(root, {
-      clicks: [(elements) => clickRowButton(elements, 'lane-kept', 'actions.delete')],
-    })
-    const removed = await settle(root, (rendered) => !rendered.text.includes('lane-kept'))
-    expect(removed.text).toContain('notice.deleted')
-    expect(requestBodies).toHaveLength(1)
-    expectDelete(requestBodies[0], fixture.kept)
-    expect(worktreeListed(fixture.root, fixture.kept)).toBe(false)
-  })
-
-  it('sends the displayed fingerprint, reopens on a changed one, and reloads after removal', async () => {
+  it('reviews, refuses a changed fingerprint, then force-deletes after the acknowledgement', async () => {
     const fixture = await createRepository()
     const host = hostFor(fixture.root)
     activeHost = host
@@ -531,115 +445,159 @@ describe('registered pane', { timeout: 300_000 }, () => {
     const root = mountPanel(routes)
     await settle(root, (rendered) => rendered.text.includes('lane-kept'))
 
-    // The first unsafe click only opens the confirmation.
+    // View changes opens the review; nothing has been removed yet.
     await render(root, {
-      clicks: [(elements) => clickRowButton(elements, 'lane-kept', 'actions.delete')],
+      clicks: [
+        (elements) => {
+          click(buttonByText(elements, 'actions.viewChanges'), 'actions.viewChanges')
+        },
+      ],
     })
-    const shown = await settle(root, (rendered) => rendered.text.includes('actions.confirmDelete'))
-    expect(shown.text).toContain('confirm.title')
-    expect(requestBodies).toEqual([])
-    expect(fetchCalls.some((url) => url.includes('/remove'))).toBe(false)
-
-    const displayed = (await readDetail(routes, fixture.kept)).confirmation?.fingerprint
-    expect(displayed).toBeDefined()
-
-    // The checkout changes after the owner was shown the fingerprint.
-    await writeFile(join(fixture.kept, 'late.txt'), 'late\n', 'utf8')
-    await render(root, {
-      clicks: [(elements) => clickRowButton(elements, 'lane-kept', 'actions.confirmDelete')],
-    })
-    const refused = await settle(
+    const reviewed = await settle(
       root,
       (rendered) =>
-        rendered.text.includes('actions.confirmDelete') && rendered.text.includes('late.txt'),
+        rendered.text.includes('review.title') && rendered.text.includes('unmerged work'),
     )
-    expect(requestBodies).toHaveLength(1)
-    expectDelete(requestBodies[0], fixture.kept, displayed)
-    expect(refused.text).toContain('changed after the confirmation')
-    expect(worktreeListed(fixture.root, fixture.kept)).toBe(true)
+    expect(reviewed.text).toContain('review.force')
+    expect(requestBodies.filter((body) => 'fingerprint' in body)).toHaveLength(0)
+    expect(worktreeListed(fixture.root, fixture.unmerged)).toBe(true)
 
-    const refreshed = (await readDetail(routes, fixture.kept)).confirmation?.fingerprint
-    expect(refreshed).toBeDefined()
-    expect(refreshed).not.toBe(displayed)
-
-    const before = listCalls()
+    // The checkout changes after the review: the old fingerprint is refused.
+    await writeFile(join(fixture.unmerged, 'late.txt'), 'late\n', 'utf8')
     await render(root, {
-      clicks: [(elements) => clickRowButton(elements, 'lane-kept', 'actions.confirmDelete')],
+      clicks: [
+        (elements) => {
+          const ack = inputByLabel(elements, 'review.force')
+          if (ack === undefined) throw new Error('no acknowledgement checkbox')
+          ;(ack.props.onChange as (event: unknown) => void)({ target: { checked: true } })
+        },
+      ],
     })
-    await settle(
-      root,
-      (rendered) =>
-        rendered.text.includes('notice.deleted') && !rendered.text.includes('lane-kept'),
-    )
-    expect(requestBodies).toHaveLength(2)
-    expectDelete(requestBodies[1], fixture.kept, refreshed)
-    expect(listCalls()).toBeGreaterThan(before)
-    expect(worktreeListed(fixture.root, fixture.kept)).toBe(false)
-  })
-
-  it('keeps the confirmation open when the final pre-removal read detects a changed file', async () => {
-    const fixture = await createRepository()
-    const host = hostFor(fixture.root)
-    activeHost = host
-    // The Host now re-reads the candidate three times before removal; add a file
-    // after its second read so only the final pre-removal check can see it.
-    const base = host.routes
-    let reads = 0
-    const lateRoutes: WorktreeRoutesHost = {
-      ...base,
-      readCandidate: async (workspace, path) => {
-        const read = await base.readCandidate(workspace, path)
-        if (samePath(path, fixture.kept)) {
-          reads += 1
-          if (reads === 2) {
-            await writeFile(join(fixture.kept, 'arrived.txt'), 'arrived\n', 'utf8')
-          }
-        }
-        return read
-      },
-    }
-    const routes = createWorktreeRoutes(lateRoutes)
-    const root = mountPanel(routes)
-    await settle(root, (rendered) => rendered.text.includes('lane-kept'))
-
-    // The first unsafe click only opens the confirmation.
     await render(root, {
-      clicks: [(elements) => clickRowButton(elements, 'lane-kept', 'actions.delete')],
-    })
-    await settle(root, (rendered) => rendered.text.includes('actions.confirmDelete'))
-    const displayed = (await readDetail(routes, fixture.kept)).confirmation?.fingerprint
-    expect(displayed).toBeDefined()
-
-    // The first "Delete anyway" passes the first read; the final read sees the
-    // file and refuses with the replacement confirmation at the top level.
-    await render(root, {
-      clicks: [(elements) => clickRowButton(elements, 'lane-kept', 'actions.confirmDelete')],
+      clicks: [
+        (elements) => {
+          click(buttonByText(elements, 'review.force'), 'review.force')
+        },
+      ],
     })
     const refused = await settle(root, (rendered) =>
       rendered.text.includes('changed after the confirmation'),
     )
-    expect(requestBodies).toHaveLength(1)
-    expectDelete(requestBodies[0], fixture.kept, displayed)
-    expect(refused.text).toContain('actions.confirmDelete')
-    expect(refused.text).toContain('arrived.txt')
-    expect(worktreeListed(fixture.root, fixture.kept)).toBe(true)
-
-    const refreshed = (await readDetail(routes, fixture.kept)).confirmation?.fingerprint
-    expect(refreshed).toBeDefined()
-    expect(refreshed).not.toBe(displayed)
-
-    const before = listCalls()
+    expect(refused.text).toContain('review.title')
+    expect(worktreeListed(fixture.root, fixture.unmerged)).toBe(true)
     await render(root, {
-      clicks: [(elements) => clickRowButton(elements, 'lane-kept', 'actions.confirmDelete')],
+      clicks: [
+        (elements) => {
+          click(buttonContaining(elements, 'review.working'), 'review.working')
+        },
+      ],
     })
-    await settle(
+    const refreshed = await settle(root, (rendered) => rendered.text.includes('late.txt'))
+    expect(refreshed.text).toContain('late.txt')
+
+    // Acknowledge the refreshed loss and force-delete; the branch remains.
+    await render(root, {
+      clicks: [
+        (elements) => {
+          const ack = inputByLabel(elements, 'review.force')
+          if (ack === undefined) throw new Error('no acknowledgement checkbox')
+          ;(ack.props.onChange as (event: unknown) => void)({ target: { checked: true } })
+        },
+      ],
+    })
+    await render(root, {
+      clicks: [
+        (elements) => {
+          click(buttonByText(elements, 'review.force'), 'review.force')
+        },
+      ],
+    })
+    const removed = await settle(
       root,
       (rendered) =>
         rendered.text.includes('notice.deleted') && !rendered.text.includes('lane-kept'),
     )
-    expect(requestBodies).toHaveLength(2)
-    expectDelete(requestBodies[1], fixture.kept, refreshed)
-    expect(listCalls()).toBeGreaterThan(before)
-    expect(worktreeListed(fixture.root, fixture.kept)).toBe(false)
+    expect(removed.text).toContain('notice.deleted')
+    expect(worktreeListed(fixture.root, fixture.unmerged)).toBe(false)
+    expect(branchExists(fixture.root, 'lane-kept')).toBe(true)
+    // Two remove requests, each bound to the fingerprint displayed at the time.
+    const removals = requestBodies.filter((body) => body.path !== undefined && 'confirm' in body)
+    expect(removals).toHaveLength(2)
+    expect(removals[0]?.fingerprint).not.toBe(removals[1]?.fingerprint)
+  })
+
+  it('removes only safe rows by default and adds review rows through Select all removable', async () => {
+    const fixture = await createRepository()
+    const host = hostFor(fixture.root)
+    activeHost = host
+    const routes = createWorktreeRoutes(host.routes)
+    const root = mountPanel(routes)
+    await settle(root, (rendered) => rendered.text.includes('lane-kept'))
+
+    // The bulk bar opens the shared preview with the safe row selected.
+    await render(root, {
+      clicks: [
+        (elements) => {
+          click(buttonContaining(elements, 'actions.remove'), 'actions.remove')
+        },
+      ],
+    })
+    const preview = await settle(
+      root,
+      (rendered) =>
+        rendered.text.includes('cleanup.safe') && rendered.text.includes('cleanup.review'),
+    )
+    expect(inputByLabel(preview.elements, 'lane-real')?.props.checked).toBe(true)
+    expect(inputByLabel(preview.elements, 'lane-kept')?.props.checked).toBe(false)
+
+    // Select all removable adds the review row and turns the action into a force delete.
+    await render(root, {
+      clicks: [
+        (elements) => {
+          const all = buttonContaining(elements, 'cleanup.selectAll')
+          if (all === undefined) throw new Error('no select-all button')
+          ;(all.props.onClick as () => void)()
+        },
+      ],
+    })
+    const selected = await settle(root, (rendered) => rendered.text.includes('cleanup.forceMany'))
+    expect(inputByLabel(selected.elements, 'lane-kept')?.props.checked).toBe(true)
+
+    await render(root, {
+      clicks: [
+        (elements) => {
+          click(buttonContaining(elements, 'cleanup.forceMany'), 'cleanup.forceMany')
+        },
+      ],
+    })
+    const outcomes = await settle(root, (rendered) => rendered.text.includes('cleanup.outcomes'))
+    expect(outcomes.text).toContain('cleanup.removed')
+    expect(worktreeListed(fixture.root, fixture.merged)).toBe(false)
+    expect(worktreeListed(fixture.root, fixture.unmerged)).toBe(false)
+    expect(branchExists(fixture.root, 'lane-real')).toBe(true)
+    expect(branchExists(fixture.root, 'lane-kept')).toBe(true)
+  })
+
+  it('opens the vertical workspaces overview from the header', async () => {
+    const fixture = await createRepository()
+    const host = hostFor(fixture.root)
+    activeHost = host
+    const routes = createWorktreeRoutes(host.routes)
+    const root = mountPanel(routes)
+    await settle(root, (rendered) => rendered.text.includes('lane-kept'))
+
+    await render(root, {
+      clicks: [
+        (elements) => {
+          click(buttonByText(elements, 'nav.workspaces'), 'nav.workspaces')
+        },
+      ],
+    })
+    const overview = await settle(root, (rendered) => rendered.text.includes('workspaces.current'))
+    expect(overview.text).toContain('workspaces.summary')
+    expect(overview.text).toContain('workspaces.cleanup')
+    expect(overview.text).toContain('workspaces.open')
+    expect(overview.text).toContain('actions.reviewAll')
+    expect(overview.text).toContain('hero.linkedSpace')
   })
 })

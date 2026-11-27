@@ -275,5 +275,332 @@
       "status": "pass",
       "note": "rendered reports for fixture worktrees-acceptance-lj0s61; live browser walkthrough not run"
     }
-  ]
+  ],
+  "task93": {
+    "result": "pass",
+    "recordedAt": "2026-11-27T20:09:34.500Z",
+    "environment": {
+      "dshVersion": "0.2.2-rc.5",
+      "dshHome": "<throwaway DSH_HOME>",
+      "host": "in-process DSH Web host from the web profile template on 127.0.0.1:3989; real connection/agents/workingDirectory services",
+      "plugin": "linked @dsh-setup/plugin-worktrees from packages/setup/node_modules (the built vendored copy)",
+      "fixture": "<fixture>/repo with 10 checkouts: primary, lane-safe (merged), lane-review (unmerged + dirty), lane-staged (staged-only), lane-big (17 MiB untracked binary), lane-link (junction outside), wt-manual (merged manual worktree), lane-parent with a nested checkout, lane-large (20,100-file partial scan)",
+      "unknownBaseFixture": "<fixture>/no-base: detached primary, no main, lane-unknown"
+    },
+    "liveRun": {
+      "checks": {
+        "sizesComplete": true,
+        "sizesPartialReported": true,
+        "cacheReused": true,
+        "rescanRefreshed": true,
+        "overviewTotalMatchesLinked": true,
+        "primaryExcluded": true,
+        "diffCommits": true,
+        "diffDirtyFile": true,
+        "stagedOnlyDiff": true,
+        "fingerprintBudgetRefused": true,
+        "intermediateLinkRefused": true,
+        "unknownBaseReview": true,
+        "manualReviewConfirmation": true,
+        "staleFingerprintRefused": true,
+        "forceDeleteRemoved": true,
+        "forceDeleteKeptBranch": true,
+        "inUseDetailRefused": true,
+        "inUseRemoveRefused": true,
+        "inUseKept": true,
+        "stagedOnlyForceDelete": true,
+        "stagedDeleteKeptBranch": true,
+        "sweepRemovedSafe": true,
+        "sweepKeptNestedParent": true,
+        "sweepKeptLarge": true,
+        "historyRecorded": true,
+        "workspaceIdIssued": true,
+        "retainedReportsAddressable": true,
+        "retainedSweepAddressable": true,
+        "unknownWorkspaceRefused": true,
+        "bulkPartialOutcome": true
+      },
+      "sizes": {
+        "complete": "[{\"path\":\"<fixture>/lane-big\",\"size\":{\"bytes\":17825919,\"measuredAt\":\"2026-11-27T20:02:38.286Z\",\"partial\":false}},{\"path\":\"<fixture>/lane-large\",\"size\":{\"bytes\":145,\"measuredAt\":\"2026-11-27T20:02:41.651Z\",\"partial\":true,\"reason\":\"more than 20000 files; the scan is incomplete\"}},{\"path\":\"<fixture>/lane-link\",\"size\":{\"bytes\":128,\"measuredAt\":\"2026-11-27T20:02:41.653Z\",\"partial\":false}},{\"path\":\"<fixture>/lane-parent\",\"size\":{\"bytes\":145,\"measuredAt\":\"2026-11-27T20:02:41.658Z\",\"partial\":false}},{\"path\":\"<fixture>/lane-parent/.dsh/nested\",\"size\":{\"bytes\":141,\"measuredAt\":\"2026-11-27T20:02:41.660Z\",\"partial\":false}},{\"path\":\"<fixture>/lane-review\",\"size\":{\"bytes\":153,\"measuredAt\":\"2026-11-27T20:02:41.661Z\",\"partial\":false}},{\"path\":\"<fixture>/lane-safe\",\"size\":{\"bytes\":127,\"measuredAt\":\"2026-11-27T20:02:41.662Z\",\"partial\":false}},{\"path\":\"<fixture>/lane-staged\",\"size\":{\"bytes\":131,\"measuredAt\":\"2026-11-27T20:02:41.664Z\",\"partial\":false}},{\"path\":\"<fixture>/repo\",\"size\":{\"bytes\":41306,\"measuredAt\":\"2026-11-27T20:02:38.284Z\",\"partial\":false}},{\"path\":\"<fixture>/wt-manual\",\"size\":{\"bytes\":135,\"measuredAt\":\"2026-11-27T20:02:41.665Z\",\"partial\":false}}]",
+        "partialRow": {
+          "bytes": 145,
+          "measuredAt": "2026-11-27T20:02:41.651Z",
+          "partial": true,
+          "reason": "more than 20000 files; the scan is incomplete"
+        },
+        "parentBytes": 145,
+        "nestedBytes": 141,
+        "primaryExcluded": true,
+        "linkedSum": 17827024,
+        "overviewTotal": 17827024
+      },
+      "review": {
+        "unmergedCommits": 1,
+        "dirtyFiles": 1,
+        "stagedOnly": true,
+        "fingerprintBudget": {
+          "status": 200,
+          "confirmation": null,
+          "refusal": "the changed files exceed the 16777216-byte fingerprint input budget, so force delete is unavailable"
+        },
+        "intermediateLink": {
+          "status": 200,
+          "files": [
+            {
+              "path": "linked/secret.txt",
+              "code": "A",
+              "untracked": true,
+              "additions": null,
+              "deletions": null,
+              "binary": false,
+              "diff": "",
+              "truncated": false,
+              "notReviewable": "the path resolves outside the checkout through a symlink or junction"
+            }
+          ],
+          "refusal": null
+        },
+        "unknownBase": {
+          "status": 200,
+          "base": null,
+          "commitsComplete": false,
+          "refusal": "ancestry against the base branch is unavailable, so the deletion cannot be reviewed",
+          "confirmationPresent": false
+        },
+        "manualConfirmation": true
+      },
+      "forceDelete": {
+        "staleStatus": 409,
+        "refreshedStatus": 200,
+        "branchKept": true,
+        "removedPath": "<fixture>/lane-review"
+      },
+      "inUse": {
+        "runningTurn": true,
+        "detailRefusal": "An agent is running a turn in this workspace; removal is refused until the turn ends",
+        "removeStatus": 409
+      },
+      "stagedOnlyDelete": {
+        "status": 200,
+        "branchKept": true
+      },
+      "sweep": {
+        "status": 200,
+        "removed": [
+          {
+            "path": "<fixture>/lane-safe",
+            "branch": "lane-safe",
+            "status": "merged",
+            "reason": "merged into the base branch and clean; the branch is kept"
+          }
+        ],
+        "kept": [
+          {
+            "path": "<fixture>/repo",
+            "branch": "main",
+            "status": "primary",
+            "reason": "the primary checkout is never removed"
+          },
+          {
+            "path": "<fixture>/lane-big",
+            "branch": "lane-big",
+            "status": "modified",
+            "reason": "1 uncommitted or untracked file"
+          },
+          {
+            "path": "<fixture>/lane-large",
+            "branch": "lane-large",
+            "status": "modified",
+            "reason": "1 uncommitted or untracked file"
+          },
+          {
+            "path": "<fixture>/lane-link",
+            "branch": "lane-link",
+            "status": "modified",
+            "reason": "1 uncommitted or untracked file"
+          },
+          {
+            "path": "<fixture>/lane-parent",
+            "branch": "lane-parent",
+            "status": "in use",
+            "reason": "contains the registered worktree <fixture>/lane-parent/.dsh/nested"
+          },
+          {
+            "path": "<fixture>/lane-parent/.dsh/nested",
+            "status": "detached",
+            "reason": "a detached checkout has no branch that keeps its commits"
+          },
+          {
+            "path": "<fixture>/wt-manual",
+            "branch": "feature/manual",
+            "status": "manual",
+            "reason": "outside the managed scope; set autoRemove: all to include it"
+          }
+        ]
+      },
+      "history": {
+        "reports": [
+          "<fixture>/repo/.dsh/worktrees/reports/20261127T200343958Z.json",
+          "<fixture>/repo/.dsh/worktrees/reports/20261127T200416584Z.json"
+        ],
+        "latest": {
+          "at": "2026-11-27T20:04:16.584Z",
+          "trigger": "manual",
+          "base": "main",
+          "removed": [
+            {
+              "path": "<fixture>/lane-safe",
+              "branch": "lane-safe",
+              "status": "merged",
+              "reason": "merged into the base branch and clean; the branch is kept"
+            }
+          ],
+          "kept": [
+            {
+              "path": "<fixture>/repo",
+              "branch": "main",
+              "status": "primary",
+              "reason": "the primary checkout is never removed"
+            },
+            {
+              "path": "<fixture>/lane-big",
+              "branch": "lane-big",
+              "status": "modified",
+              "reason": "1 uncommitted or untracked file"
+            },
+            {
+              "path": "<fixture>/lane-large",
+              "branch": "lane-large",
+              "status": "modified",
+              "reason": "1 uncommitted or untracked file"
+            },
+            {
+              "path": "<fixture>/lane-link",
+              "branch": "lane-link",
+              "status": "modified",
+              "reason": "1 uncommitted or untracked file"
+            },
+            {
+              "path": "<fixture>/lane-parent",
+              "branch": "lane-parent",
+              "status": "in use",
+              "reason": "contains the registered worktree <fixture>/lane-parent/.dsh/nested"
+            },
+            {
+              "path": "<fixture>/lane-parent/.dsh/nested",
+              "status": "detached",
+              "reason": "a detached checkout has no branch that keeps its commits"
+            },
+            {
+              "path": "<fixture>/wt-manual",
+              "branch": "feature/manual",
+              "status": "manual",
+              "reason": "outside the managed scope; set autoRemove: all to include it"
+            }
+          ],
+          "failed": []
+        },
+        "reportsCount": 2
+      },
+      "retainedWorkspace": {
+        "workspaceId": "f8ec4e8d3c9c1af0",
+        "sessionEndApi": "DSH 0.2.2-rc.5 has no session-deletion API; the Host retains the target after the last agent turn ends",
+        "turnStatusAtEnd": "idle",
+        "reportsWithWorkspaceId": 200,
+        "sweepWithWorkspaceId": 200,
+        "sweepTrigger": "manual",
+        "unknownWorkspaceStatus": 400
+      },
+      "bulkPartial": {
+        "statuses": [
+          200,
+          409
+        ],
+        "manualRemoved": true,
+        "permanentParentKept": true
+      },
+      "before": {
+        "worktrees": [
+          "<fixture>/repo",
+          "<fixture>/lane-big",
+          "<fixture>/lane-large",
+          "<fixture>/lane-link",
+          "<fixture>/lane-parent",
+          "<fixture>/lane-parent/.dsh/nested",
+          "<fixture>/lane-review",
+          "<fixture>/lane-safe",
+          "<fixture>/lane-staged",
+          "<fixture>/wt-manual"
+        ],
+        "branches": [
+          "refs/heads/feature/manual",
+          "refs/heads/lane-big",
+          "refs/heads/lane-large",
+          "refs/heads/lane-link",
+          "refs/heads/lane-parent",
+          "refs/heads/lane-review",
+          "refs/heads/lane-safe",
+          "refs/heads/lane-staged",
+          "refs/heads/main"
+        ]
+      },
+      "after": {
+        "worktrees": [
+          "<fixture>/repo",
+          "<fixture>/lane-big",
+          "<fixture>/lane-large",
+          "<fixture>/lane-link",
+          "<fixture>/lane-parent",
+          "<fixture>/lane-parent/.dsh/nested"
+        ],
+        "branches": [
+          "refs/heads/feature/manual",
+          "refs/heads/lane-big",
+          "refs/heads/lane-large",
+          "refs/heads/lane-link",
+          "refs/heads/lane-parent",
+          "refs/heads/lane-review",
+          "refs/heads/lane-safe",
+          "refs/heads/lane-staged",
+          "refs/heads/main"
+        ]
+      },
+      "note": "The afterSweep list was captured immediately after the manual sweep (7 checkouts). The final after list (6) also reflects the bulk removal of wt-manual; the branch inventory is unchanged (9 refs).",
+      "afterSweep": {
+        "worktrees": [
+          "<fixture>/repo",
+          "<fixture>/lane-big",
+          "<fixture>/lane-large",
+          "<fixture>/lane-link",
+          "<fixture>/lane-parent",
+          "<fixture>/lane-parent/.dsh/nested",
+          "<fixture>/wt-manual"
+        ],
+        "branches": [
+          "refs/heads/feature/manual",
+          "refs/heads/lane-big",
+          "refs/heads/lane-large",
+          "refs/heads/lane-link",
+          "refs/heads/lane-parent",
+          "refs/heads/lane-review",
+          "refs/heads/lane-safe",
+          "refs/heads/lane-staged",
+          "refs/heads/main"
+        ]
+      }
+    },
+    "mockupParity": {
+      "result": "pass",
+      "method": "rendered the built client bundle (real component functions and PANEL_CSS) through a DOM shim at 718 px and 360 px; screenshots with headless Chrome",
+      "screenshots": [
+        ".tmp/live-acceptance/parity/cleanup-718.png",
+        ".tmp/live-acceptance/parity/cleanup-360.png",
+        ".tmp/live-acceptance/parity/workspaces-718.png",
+        ".tmp/live-acceptance/parity/workspaces-360.png",
+        ".tmp/live-acceptance/parity/diff-718.png",
+        ".tmp/live-acceptance/parity/sheet-718.png"
+      ],
+      "deviations": "design.md#mockup-parity lists the spec-backed deviations (filter above eight workspaces, protected primary strip, inventory order, lock glyph, standalone palette)."
+    }
+  }
 }

@@ -2,7 +2,7 @@
 
 The reference for `@dsh-setup/plugin-worktrees`. The short version is in
 [plugins.md](plugins.md#worktrees-panel); this page holds the exact configuration, the protection
-matrix, the report format, and the delete contract.
+matrix, the size and review limits, the report format, and the delete contract.
 
 ## Configuration
 
@@ -50,10 +50,45 @@ only the automatic sweep and leave the explicit manual path.
 | Git-locked worktree                                                                                                              | permanent |
 | Workflow review snapshot under `.dsh/workflows/snapshots/`                                                                       | permanent |
 | A checkout whose directory contains another registered worktree or an independent Git checkout (an incomplete scan also refuses) | permanent |
-| An agent executing a turn in the workspace in this Host                                                                          | advisory  |
+| A workspace where an agent is executing a turn in this Host (a turn that starts after the confirmation also refuses)             | permanent |
 | A checkout inside the `minIdleMinutes` window                                                                                    | advisory  |
 | A detached checkout                                                                                                              | advisory  |
 | A non-`lane-` branch under `autoRemove: managed`                                                                                 | advisory  |
+
+## Disk usage and the overview
+
+The `sizes` route measures each checkout of one Host-issued workspace scope. The walk does not follow
+symlinks or junctions; it stops at 20,000 files, 5 seconds, an unreadable directory, or another
+registered checkout root, and a stopped scan is marked `partial` with the reason instead of being
+reported as zero. Measurements are cached for two minutes; `Rescan sizes` bypasses a fresh cache and
+keeps the previous values on screen until the new ones replace them. The `list` and `overview` routes
+read the cache and never scan, so a workspace with no measurement shows `null` rather than `0`.
+
+The `overview` route accepts only the current live session or a Host-issued workspace identifier, never
+a path. It maps each retained workspace to its primary checkout, dedupes by Git common directory, and
+returns its linked count, safe/review/in-use counts and measured sizes; the primary checkout is
+excluded from every linked total. A workspace retained after its last session stays addressable by its
+identifier for `detail`, `diff`, `reports`, `sweep`, and `remove`.
+
+## Bounded change review
+
+The `diff` route is read-only and runs fixed Git arguments against a path re-resolved from a fresh
+inventory. It returns the commits outside the base branch and the working-tree changes (staged and
+unstaged kept apart), with file statuses, line stats, and a unified diff. Output is capped at 256 KiB,
+2000 lines, and 50 files per view; a capped response sets `truncated` and `truncatedReason`. Files are
+read only through a path that canonicalizes inside the checkout, so an intermediate symlink or junction
+that escapes it is refused and named as not reviewable. Binary files, submodules, opaque directories,
+an unknown base, and unverifiable flagged files remain readable but issue no fingerprint; force delete
+is then unavailable. When the loss set is verifiable, the route returns the same fingerprint the
+`remove` route recomputes. Fingerprinting enforces a 16 MiB input budget before hashing any whole file,
+so a small diff over large content still disables force delete.
+
+The panel opens on the current workspace: a measured linked size and a safe/review/in-use bar, a
+protected primary strip, selectable rows, and a sticky bulk bar. Safe rows are preselected; review
+rows need an explicit click; in-use and permanently protected rows are disabled. `View changes` opens
+the review tabs and the acknowledgement-gated force delete; `All workspaces` opens the vertical
+overview with `Open` and `Clean up…` per row and a global `Review all…`; `History` holds the sweep log
+and `Sweep now`. There is no `Report` segment and no horizontal workspace tab strip.
 
 ## Safe automatic removal
 
@@ -87,10 +122,16 @@ decision.
 
 - **Safe row** (`safe`: merged, clean, complete read, and outside every advisory protection): one
   click, `git worktree remove` without `--force`.
-- **Advisory-protected row** (an agent's turn visible to this Host, the idle window, a detached
-  checkout, the manual scope, or `autoRemove: off`): the explicit manual path. A row whose contents
-  the Host can verify gets the fingerprint-bound confirmation below; a populated submodule, an unknown
-  base, or an incomplete verification is refused instead.
+- **Review and force delete**: any other removable row opens `View changes` first. The owner must
+  acknowledge the named loss (commits outside the base branch, uncommitted/untracked files, and the
+  ignored-files warning; a detached checkout states that no branch keeps its commits) before the
+  force button enables. The request carries the review's fingerprint; without one — unknown base, an
+  over-budget or unverifiable loss set — force delete is unavailable. A live turn is a Host-side
+  refusal even when the row's displayed status is `modified`, `unmerged`, `detached`, or `manual`.
+- **Advisory-protected row** (the idle window, a detached checkout, the manual scope, or
+  `autoRemove: off`): the explicit manual path. A row whose contents the Host can verify gets the
+  fingerprint-bound confirmation below; a populated submodule, an unknown base, or an incomplete
+  verification is refused instead.
 - **Unsafe row**: the Host issues a confirmation naming the commits outside the base branch and the
   uncommitted files, bound to a fingerprint of the head, the branch or detached state, those commits,
   the sha256 content digest of every changed file (a symlink by its raw target bytes), and the index
@@ -98,22 +139,32 @@ decision.
   the fingerprint; the Host recomputes it and refuses a mismatch with the refreshed payload. A
   confirmation presented for a row that has since become safe is refused as stale. Only a matching
   confirmation passes `--force`, and the branch remains.
+- **Bulk cleanup**: the preview preselects safe rows, leaves review rows explicit, disables in-use and
+  permanently protected rows, and removes each selected row through its own re-validation. The UI
+  reports per-row outcomes, so one refusal does not roll back the others.
 - **Ignored files**: they are not part of the status read, do not appear in the confirmation and are
   not fingerprinted; they are removed together with an eligible checkout. The default `managed` scope
   keeps that exposure to agent-created lane worktrees, while `autoRemove: all` extends it to manual
   worktrees.
 - **Permanent protection**: applied before any confirmation and refused even with a matching one.
-- An unknown path, a path outside the freshly read inventory, an opaque directory, a populated
-  submodule, an unverifiable flagged file, an incomplete status/activity/flagged read, an incomplete
-  commit list, and an ancestry-dependent row whose base is unavailable are refused and remove
-  nothing.
+- An unknown path or workspace identifier, a path outside the freshly read inventory, an opaque
+  directory, a populated submodule, an unverifiable flagged file, an incomplete
+  status/activity/flagged read, an incomplete commit list, and an ancestry-dependent row whose base is
+  unavailable are refused and remove nothing.
 
 ## Routes
 
-| Route                                      | Method | Purpose                                      |
-| ------------------------------------------ | ------ | -------------------------------------------- |
-| `/api/plugins/dsh-setup-worktrees/list`    | GET    | Inventory and plan for the session workspace |
-| `/api/plugins/dsh-setup-worktrees/detail`  | GET    | Commits, files, and confirmation for one row |
-| `/api/plugins/dsh-setup-worktrees/reports` | GET    | Stored sweeps and the latest write failure   |
-| `/api/plugins/dsh-setup-worktrees/sweep`   | POST   | Run one sweep (`Sweep now`)                  |
-| `/api/plugins/dsh-setup-worktrees/remove`  | POST   | Safe or confirmed delete                     |
+| Route                                       | Method | Purpose                                               |
+| ------------------------------------------- | ------ | ----------------------------------------------------- |
+| `/api/plugins/dsh-setup-worktrees/list`     | GET    | Inventory and plan for the session workspace          |
+| `/api/plugins/dsh-setup-worktrees/detail`   | GET    | Commits, files, and confirmation for one row          |
+| `/api/plugins/dsh-setup-worktrees/overview` | GET    | Every retained workspace with cached sizes and counts |
+| `/api/plugins/dsh-setup-worktrees/sizes`    | POST   | Measure (or rescan) one workspace's checkouts         |
+| `/api/plugins/dsh-setup-worktrees/diff`     | GET    | Bounded read-only commits and working-tree review     |
+| `/api/plugins/dsh-setup-worktrees/reports`  | GET    | Stored sweeps and the latest write failure            |
+| `/api/plugins/dsh-setup-worktrees/sweep`    | POST   | Run one sweep (`Sweep now`)                           |
+| `/api/plugins/dsh-setup-worktrees/remove`   | POST   | Safe or confirmed delete                              |
+
+Every route accepts the current live session id; `detail`, `diff`, `reports`, `sweep`, `remove`, and
+the three new routes also accept a Host-issued workspace identifier for a retained workspace. A path
+supplied by the Client is matched against a freshly read inventory before any Git command runs.

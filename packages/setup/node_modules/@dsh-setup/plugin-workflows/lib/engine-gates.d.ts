@@ -2,7 +2,9 @@ import type { Definition } from './definitions.js';
 import { type ToolCallObservation } from './evidence.js';
 import { type LaneParityLane } from './gates.js';
 import { type GitRunner } from './git.js';
+import { type ProgressNote } from './notes.js';
 import { type ReviewUnit, type ReviewUnitSettlement, type ReviewUnitTextOptions } from './parity.js';
+import { type TaskLaneView } from './tasks.js';
 export type { ReviewUnit };
 /** Resolve one due unit's stored non-PASS verdict, or undefined when none is settled. */
 export type ReviewUnitSettlementResolver = (change: string, unit: ReviewUnit) => Promise<ReviewUnitSettlement | undefined>;
@@ -94,18 +96,57 @@ export interface ProgressGateInput extends GateEvidence {
  * another path refuse.
  */
 export declare function evaluateOwnedProgressGate(input: ProgressGateInput): Promise<GateDecision>;
-/** The change and lane number one worker-start argument tree tags. */
-export interface LaneTag {
-    readonly change: string;
-    readonly n: number;
+/** One worker-start tag: a plan lane key or an ad-hoc checkpoint lane key. */
+export interface LaneStartTag {
+    readonly kind: 'plan' | 'checkpoint';
+    /** The exact normalized tag text, for deduplication. */
+    readonly text: string;
+    readonly change?: string;
+    readonly n?: number;
+    readonly checkpointId?: string;
+    readonly laneId?: string;
 }
+/** Every distinct tag in a worker start's name or description. */
+export declare function startTagsOf(argumentsValue: Readonly<Record<string, unknown>>): LaneStartTag[];
 /**
- * The first lane tag in a worker start's arguments. The tag is searched in
- * decoded argument strings, so a tag that starts a new line still matches.
+ * The one tag of a successful worker start, or undefined for any other call or
+ * a call carrying two tags. The prompt is not a field: a mention there assigns
+ * nothing.
  */
-export declare function laneTagOf(argumentsValue: Readonly<Record<string, unknown>>): LaneTag | undefined;
-/** The lane tag of a successful worker start, or undefined for any other tool call. */
-export declare function workerLaneTag(name: string, ok: boolean, argumentsValue: Readonly<Record<string, unknown>>): LaneTag | undefined;
+export declare function workerStartTag(name: string, ok: boolean, argumentsValue: Readonly<Record<string, unknown>>): LaneStartTag | undefined;
+/** A stable lane fingerprint: the plan heading identity, never its position alone. */
+export declare function laneFingerprint(change: string, lane: TaskLaneView): string;
+/** A stable ad-hoc lane fingerprint: id, scope, mode, and owner. */
+export declare function adHocLaneFingerprint(lane: {
+    readonly id: string;
+    readonly owner: string;
+    readonly scope: readonly string[];
+    readonly mode: string;
+}): string;
+/** One session-scoped assignment of a lane to a live worker. */
+export interface LaneAssignment {
+    /** The lane title for a plan lane, or the lane id for an ad-hoc lane. */
+    readonly laneKey: string;
+    readonly fingerprint: string;
+    /** The live child handle (the subagent name or session id). */
+    readonly handle: string;
+    readonly callId: string;
+    readonly mode: 'read' | 'write';
+    /** The canonical worktree root, for a write lane. */
+    readonly root?: string;
+}
+/** The canonical absolute root of one `cwd` value, or undefined when absent. */
+export declare function canonicalLaneRoot(workspace: string, cwd: unknown): string | undefined;
+/**
+ * Why a write lane's `cwd` is not a distinct checkout: it is the lead root or a
+ * subdirectory of it. A different root from another live lane is checked by the
+ * caller against the reservation record.
+ */
+export declare function writeRootIssue(workspace: string, root: string): string | undefined;
+/** The tag text one plan lane's worker start must carry. */
+export declare function planLaneTag(change: string, lane: {
+    readonly n: number;
+}): string;
 /** How one lane was satisfied for the session: a tagged worker or a serial note. */
 export type LaneDecision = 'assigned' | 'serial';
 /**
@@ -121,26 +162,36 @@ export declare function pruneLaneDecisions(workspace: string, change: string, de
 }): Promise<void>;
 export interface LaneGateInput extends GateEvidence {
     readonly codeChanged: boolean;
-    /** The calling session; its own lane decisions and session-bound notes decide. */
+    /** The calling session; its own live assignments and session-bound notes decide. */
     readonly session: string;
     /**
-     * The session's satisfied lanes for this change, kept beyond the bounded tool
-     * buffer and the single latest note; the host records them as they happen. A
-     * tagged worker start records the lane title captured at start time, never a
-     * numeric tag resolved against a later plan.
+     * The session's live lane assignments, kept beyond the bounded tool buffer.
+     * The host records one only for a live matching child and a distinct write
+     * root; a renamed heading or an exited worker leaves the lane unassigned.
      */
-    readonly decisions?: ReadonlyMap<string, LaneDecision>;
+    readonly assignments?: readonly LaneAssignment[];
 }
 export interface LaneGateDecision extends GateDecision {
     readonly lanes?: readonly LaneParityLane[];
 }
+/** The current from a running lead-owned checkpoint lane or a lead-owned note. */
+export interface LanePlanEvidence {
+    readonly current: readonly string[];
+    readonly blocked: readonly string[];
+    readonly serial: readonly string[];
+}
 /**
- * The owned lane-assignment gate. A serial note naming a task in a lane decides
- * only that lane, only for the session that wrote it, and only while the note
- * still names the current lane title. Every other unassigned lane stays
- * reported. The gate fails open on an unreadable plan, a plan without level-2
- * headings, and a lane without owned paths (the shared parity table enforces
- * the last one).
+ * The current, blocked, and serial lane evidence for one close. The newest
+ * checkpoint up to the turn supplies the lead lane and the blocked headings; a
+ * note decides serial only when another runnable lane names the same resource.
+ */
+export declare function lanePlanEvidence(workspace: string, change: string, session: string, turn: number | undefined, note: ProgressNote | undefined): Promise<LanePlanEvidence>;
+/**
+ * The owned lane-assignment gate. An assignment is a live tagged worker whose
+ * fingerprint still matches the heading; a serial note decides a lane only when
+ * another runnable lane names the same `resource:` entry. The gate fails open on
+ * an unreadable plan, a plan without level-2 headings, and a lane without owned
+ * paths, and reports exactly one remaining lane.
  */
 export declare function evaluateOwnedLaneGate(input: LaneGateInput): Promise<LaneGateDecision>;
 export interface GoalGuardInput {

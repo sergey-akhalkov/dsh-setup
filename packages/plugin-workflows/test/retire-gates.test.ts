@@ -515,7 +515,7 @@ describe('owned checkpoint decisions', () => {
         enforceParallel: true,
         workspace: '/repo/app',
       }),
-    ).toContain('without a bottleneck')
+    ).toContain('parallel runnable lanes')
 
     // Padded identifiers are normalized like the producer's validator.
     expect(
@@ -542,7 +542,18 @@ describe('owned checkpoint decisions', () => {
         },
         checkpointId: 'checkpoint-1-aaaaaaaa',
         observations: [
-          { toolName: 'subagent', arguments: { checkpoint: 'checkpoint-1-aaaaaaaa' }, ok: true },
+          {
+            toolName: 'subagent',
+            arguments: { description: 'checkpoint-lane: checkpoint-1-aaaaaaaa/a. Take lane a.' },
+            ok: true,
+            at: 300,
+          },
+          {
+            toolName: 'subagent',
+            arguments: { description: 'checkpoint-lane: checkpoint-1-aaaaaaaa/b. Take lane b.' },
+            ok: true,
+            at: 300,
+          },
           { toolName: 'write', arguments: { file_path: 'src/app.ts' }, ok: true, at: 300 },
           {
             toolName: 'work_checkpoint',
@@ -772,7 +783,16 @@ describe('owned checkpoint decisions', () => {
             callId: 'call-cp',
             detail: `Decision digest ${digest}; call call-cp.`,
           },
-          { toolName: 'subagent', arguments: { checkpoint: 'checkpoint-1-aaaaaaaa' }, ok: true },
+          {
+            toolName: 'subagent',
+            arguments: { description: 'checkpoint-lane: checkpoint-1-aaaaaaaa/a. Take lane a.' },
+            ok: true,
+          },
+          {
+            toolName: 'subagent',
+            arguments: { description: 'checkpoint-lane: checkpoint-1-aaaaaaaa/b. Take lane b.' },
+            ok: true,
+          },
         ],
         bottleneckAge: 2,
         fresh: true,
@@ -811,7 +831,31 @@ describe('owned checkpoint decisions', () => {
         workerVisible: true,
         enforceParallel: true,
       }),
-    ).toContain('without a bottleneck')
+    ).toContain('parallel runnable lanes')
+    // Two independent ad-hoc lanes with one live tagged worker: the covered
+    // lane passes, the other is named in the refusal.
+    const oneWorker = checkpointCloseIssue({
+      record: {
+        outcome: 'continue',
+        lanes,
+        bottleneck: { id: 'guard', owner: 'lead', action: 'user_decision', blockingLanes: [] },
+      },
+      checkpointId: 'checkpoint-1-aaaaaaaa',
+      observations: [
+        {
+          toolName: 'subagent',
+          arguments: { description: 'checkpoint-lane: checkpoint-1-aaaaaaaa/a. Take lane a.' },
+          ok: true,
+        },
+        { toolName: 'ask_user_question', arguments: {}, ok: true },
+      ],
+      bottleneckAge: 2,
+      fresh: true,
+      workerVisible: true,
+      enforceParallel: true,
+    })
+    expect(oneWorker).toContain('without a live tagged worker: b')
+    expect(oneWorker).not.toContain('without a live tagged worker: a, b')
   })
 
   it('applies freshness and the user-decision age escape', () => {
