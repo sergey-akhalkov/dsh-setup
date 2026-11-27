@@ -145,6 +145,18 @@
   typecheck`, `pnpm lint`, `pnpm test`, `pnpm validate:repo`, `pnpm validate:composition`, `pnpm
   validate:installer`) and record the result.
 
+  Gate result (2026-11-27, branch `impl/worktree-cleanup` at `b9d4643`): `pnpm build` emitted 23
+  package projects and 5 client bundles; `git diff --exit-code` was empty; `pnpm gen:check` matched
+  742 files; `pnpm typecheck` was clean; `pnpm lint` exited 0 with 21 warnings and 22 infos (none in
+  `plugin-worktrees`); `pnpm validate:repo` scanned 1548 files, 23 packages, and the workspace
+  instruction budget; `pnpm validate:composition` and `pnpm validate:installer` passed with
+  `DSH_CLI` pointed at the installed DSH 0.2.2-rc.5 CLI. `pnpm test` FAILED with 4 failures in
+  `packages/plugin-workflows/test/host-wiring.test.ts` and `review-host.test.ts` (timeouts and an
+  `EBUSY` cleanup), all outside this change; the `plugin-worktrees` suite passed 243/251 (8 platform
+  skips), including the built-pane, acceptance, sizes, overview, and diff suites. The failing
+  workflow tests reproduce outside this change, so 9.5 stays unchecked pending a green full test
+  run.
+
 ## Workflow follow-up
 
 - After lanes 7 and 8 and serial 9 pass, start task review for each due lane and run
