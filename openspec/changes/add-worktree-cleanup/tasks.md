@@ -127,10 +127,10 @@
 
 ## 9. Serial integration, docs, and acceptance (serial, owns `packages/setup/**`, `docs/**`, `README.md`, `packages/plugin-worktrees/locale/en.json`, `openspec/changes/add-worktree-cleanup/mockups/**`, `openspec/changes/add-worktree-cleanup/acceptance.json`)
 
-- [ ] 9.1 Update `docs/plugins.md`, `README.md`, and `docs/DETAIL.md` for sizes, the overview, the
+- [x] 9.1 Update `docs/plugins.md`, `README.md`, and `docs/DETAIL.md` for sizes, the overview, the
   bounded diff, force delete, and History; keep the documented config keys and safety split; verify
   `pnpm lint` passes on the edited Markdown.
-- [ ] 9.2 Run `pnpm build` and `pnpm gen`; verify `pnpm gen:check` reports no drift and the vendored
+- [x] 9.2 Run `pnpm build` and `pnpm gen`; verify `pnpm gen:check` reports no drift and the vendored
   `@dsh-setup/plugin-worktrees` serves the new Host routes and Client bundle.
 - [ ] 9.3 Run the live acceptance in a throwaway `DSH_HOME` with a seeded repository: measured sizes
   (including a partial scan), the overview with per-workspace totals, a diff for an unmerged commit

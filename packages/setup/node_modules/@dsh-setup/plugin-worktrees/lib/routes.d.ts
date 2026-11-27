@@ -21,12 +21,27 @@ export declare const WORKTREE_REPORTS_ROUTE = "/api/plugins/dsh-setup-worktrees/
 export declare const WORKTREE_SWEEP_ROUTE = "/api/plugins/dsh-setup-worktrees/sweep";
 /** The remove route: a safe delete or a fingerprint-bound confirmed delete. */
 export declare const WORKTREE_REMOVE_ROUTE = "/api/plugins/dsh-setup-worktrees/remove";
+/** The overview route: every workspace known to the Host. */
+export declare const WORKTREE_OVERVIEW_ROUTE = "/api/plugins/dsh-setup-worktrees/overview";
+/** The sizes route: measure (or rescan) one workspace's linked checkouts. */
+export declare const WORKTREE_SIZES_ROUTE = "/api/plugins/dsh-setup-worktrees/sizes";
+/** The diff route: the bounded read-only review of one worktree. */
+export declare const WORKTREE_DIFF_ROUTE = "/api/plugins/dsh-setup-worktrees/diff";
 /** One exact Fetch route of the Host Connection service. */
 export interface FetchRoute {
     readonly path: string;
     readonly methods: readonly string[];
     readonly requestBody: 'buffered';
     fetch(request: Request): Promise<Response>;
+}
+/** One measured size as the panel receives it. */
+export interface WireSize {
+    readonly bytes: number;
+    /** ISO instant of the scan that produced the value. */
+    readonly measuredAt: string;
+    /** The scan stopped before the checkout was fully measured. */
+    readonly partial: boolean;
+    readonly reason?: string;
 }
 /** One worktree row as the panel receives it. */
 export interface WireWorktree {
@@ -45,6 +60,8 @@ export interface WireWorktree {
     readonly merged: boolean | null;
     readonly changedFiles: number;
     readonly unmergedCommits: number;
+    /** The last measured disk usage; null until a scan ran. */
+    readonly size: WireSize | null;
 }
 /** The list response. */
 export interface ListPayload {
@@ -55,6 +72,8 @@ export interface ListPayload {
         readonly sweepAt: string;
         readonly staleDays: number;
         readonly minIdleMinutes: number;
+        /** Agents running a turn in this workspace right now. */
+        readonly liveAgents: number;
     };
     readonly worktrees: readonly WireWorktree[];
 }
@@ -100,6 +119,90 @@ export interface RemovePayload {
     readonly path: string;
     readonly forced: boolean;
 }
+/** One cleanup category's linked count and measured size. */
+export interface WireCategory {
+    readonly count: number;
+    readonly size: WireSize | null;
+}
+/** One workspace row of the vertical overview. */
+export interface WireWorkspace {
+    /** The Host-issued identifier, never a caller-supplied path. */
+    readonly id: string;
+    readonly name: string;
+    readonly primary: string;
+    readonly base: string | null;
+    readonly current: boolean;
+    readonly linked: number;
+    readonly liveAgents: number;
+    readonly safe: WireCategory;
+    readonly review: WireCategory;
+    readonly inUse: WireCategory;
+    /** Every linked row's measured size; the primary checkout is excluded. */
+    readonly total: WireSize | null;
+}
+/** The overview response. */
+export interface OverviewPayload {
+    readonly current: string | null;
+    readonly workspaces: readonly WireWorkspace[];
+}
+/** One checkout's measurement in a sizes response. */
+export interface WireSizedPath {
+    readonly path: string;
+    readonly size: WireSize | null;
+}
+/** The sizes response: every checkout of the requested workspace. */
+export interface SizesPayload {
+    readonly sizes: readonly WireSizedPath[];
+}
+/** One reviewed file as the panel receives it. */
+export interface WireDiffFile {
+    readonly path: string;
+    readonly code: string;
+    readonly untracked: boolean;
+    readonly additions: number | null;
+    readonly deletions: number | null;
+    readonly binary: boolean;
+    readonly diff: string;
+    readonly truncated: boolean;
+    readonly notReviewable?: string;
+}
+/** One reviewed commit as the panel receives it. */
+export interface WireDiffCommit {
+    readonly hash: string;
+    readonly subject: string;
+    readonly at: string | null;
+}
+/** The bounded change review of one linked worktree. */
+export interface DiffPayload {
+    readonly worktree: WireWorktree;
+    readonly base: string | null;
+    readonly detached: boolean;
+    readonly commits: readonly WireDiffCommit[];
+    readonly commitsComplete: boolean;
+    readonly commitFiles: readonly WireDiffFile[];
+    readonly workingFiles: readonly WireDiffFile[];
+    readonly truncated: boolean;
+    readonly truncatedReason?: string;
+    /** The exact loss the force confirmation carries; absent when unverifiable. */
+    readonly confirmation?: ConfirmationPayload;
+    /** Why force delete is unavailable; the review is still readable. */
+    readonly refusal?: string;
+}
+/**
+ * The Host-side workspace registry the overview, sizes, and retained-workspace
+ * addressing read. Every identifier is issued here, so a request never names a
+ * path the Host has not resolved itself.
+ */
+export interface WorktreeViews {
+    /** The workspace path for a retained identifier, or undefined when unknown. */
+    workspaceById(id: string): string | undefined;
+    /** Every retained workspace with its cached sizes and category counts. */
+    overview(currentWorkspace: string | undefined): Promise<OverviewPayload>;
+    /** Measure one workspace's checkouts; a rescan bypasses a fresh cache. */
+    measure(workspace: string, rescan: boolean): Promise<Map<string, WireSize>>;
+    /** The cached sizes of the given paths; never scans. */
+    cachedSizes(paths: readonly string[]): ReadonlyMap<string, WireSize>;
+}
 /** What the routes need from the Host wiring. */
 export interface WorktreeRoutesHost {
     readonly config: WorktreesConfig;
@@ -122,6 +225,8 @@ export interface WorktreeRoutesHost {
     reports(workspace: string): Promise<ReportsPayload>;
     /** Remove one checkout; the caller has already applied the delete policy. */
     remove(primary: string, path: string, force: boolean): Promise<void>;
+    /** The workspace registry; tests and hosts without it register the base routes only. */
+    readonly views?: WorktreeViews;
 }
 /**
  * The sha256 of the exact head, its branch ref or detached state, the full

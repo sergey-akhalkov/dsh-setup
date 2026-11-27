@@ -1,0 +1,458 @@
+import { lstat, open, realpath } from 'node:fs/promises';
+import { join } from 'node:path';
+import { isInside, readGitText, samePath, } from './git.js';
+/**
+ * Bounded, read-only change review for one linked checkout.
+ *
+ * Two views are produced: the commits outside the base branch and the
+ * working-tree changes. Every Git invocation has a fixed argument list and a
+ * byte cap; the merged output is capped at 256 KiB, 2000 lines, and 50 files
+ * per view, and a capped read is marked truncated rather than silently cut.
+ * Files are only read through a path that canonicalizes inside the checkout.
+ */
+/** Hard output caps for one review response. */
+export const DIFF_MAX_BYTES = 256 * 1024;
+export const DIFF_MAX_LINES = 2_000;
+export const DIFF_MAX_FILES = 50;
+/** Total changed content the deletion fingerprint may hash; above it force delete is unavailable. */
+export const FINGERPRINT_MAX_INPUT_BYTES = 16 * 1024 * 1024;
+/** The most commits one review lists. */
+export const DIFF_MAX_COMMITS = 200;
+/** Stops one file list and the merged diff at the fixed caps. */
+class ReviewBudget {
+    bytes = 0;
+    lines = 0;
+    fileCounts = new Map();
+    reasons = new Set();
+    /** Reserve one file slot for one view; false once the file cap is reached. */
+    addFile(scope) {
+        const count = this.fileCounts.get(scope) ?? 0;
+        if (count >= DIFF_MAX_FILES) {
+            this.reasons.add(`more than ${String(DIFF_MAX_FILES)} files; the ${scope} list is truncated`);
+            return false;
+        }
+        this.fileCounts.set(scope, count + 1);
+        return true;
+    }
+    /** Mark the response truncated with a reason. */
+    mark(reason) {
+        this.reasons.add(reason);
+    }
+    /** Cut one diff to the remaining byte and line budget. */
+    take(text) {
+        if (text === '')
+            return { diff: '', truncated: false };
+        const remainingBytes = DIFF_MAX_BYTES - this.bytes;
+        const remainingLines = DIFF_MAX_LINES - this.lines;
+        if (remainingBytes <= 0 || remainingLines <= 0) {
+            this.mark(`more than ${String(DIFF_MAX_BYTES)} bytes or ${String(DIFF_MAX_LINES)} diff lines`);
+            return { diff: '', truncated: true };
+        }
+        let cut = text;
+        let truncated = false;
+        const lines = cut.split('\n');
+        if (lines.length > remainingLines) {
+            cut = lines.slice(0, remainingLines).join('\n');
+            truncated = true;
+            this.mark(`more than ${String(DIFF_MAX_LINES)} diff lines`);
+        }
+        if (Buffer.byteLength(cut) > remainingBytes) {
+            cut = Buffer.from(cut).subarray(0, remainingBytes).toString('utf8');
+            truncated = true;
+            this.mark(`more than ${String(DIFF_MAX_BYTES)} bytes of diff`);
+        }
+        this.bytes += Buffer.byteLength(cut);
+        this.lines += cut === '' ? 0 : cut.split('\n').length;
+        return { diff: cut, truncated };
+    }
+    get truncated() {
+        return this.reasons.size > 0;
+    }
+    get reason() {
+        return this.reasons.size === 0 ? undefined : [...this.reasons].join('; ');
+    }
+}
+function errorText(error) {
+    return error instanceof Error ? error.message : String(error);
+}
+/** Relative-path comparison on this host's case rules (never resolve against cwd). */
+function sameRelative(left, right) {
+    return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+/** A status code with the leading worktree column dropped. */
+function statusCode(code) {
+    const trimmed = code.trim();
+    return trimmed === '' ? 'M' : trimmed.slice(0, 1);
+}
+/** Whether a path is a Git submodule checkout reported by the inventory. */
+function isSubmodulePath(facts, path) {
+    return facts.submoduleCheckouts.some((entry) => sameRelative(entry, path));
+}
+/** Why a working path cannot be diffed, or undefined when it can. */
+function unreadableReason(facts, file) {
+    if (file.path.endsWith('/'))
+        return 'the directory was not inventoried';
+    if (isSubmodulePath(facts, file.path)) {
+        return 'the path is a populated submodule; its content is not part of the status';
+    }
+    return undefined;
+}
+/** Read at most `limit` bytes of a text file; binary NUL bytes are reported. */
+async function readTextFile(path, limit) {
+    let handle;
+    try {
+        handle = await open(path, 'r');
+    }
+    catch {
+        return undefined;
+    }
+    try {
+        const buffer = Buffer.alloc(limit + 1);
+        let total = 0;
+        while (total < buffer.length) {
+            const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+            if (bytesRead === 0)
+                break;
+            total += bytesRead;
+        }
+        const truncated = total > limit;
+        const content = buffer.subarray(0, Math.min(total, limit));
+        return {
+            text: content.toString('utf8'),
+            truncated,
+            binary: content.includes(0),
+        };
+    }
+    finally {
+        await handle.close();
+    }
+}
+/**
+ * Read one working-tree file's content through a canonicalized path. An
+ * intermediate symlink or junction that resolves outside the checkout is
+ * refused instead of read.
+ */
+async function readInsideCheckout(root, relative, limit) {
+    let target;
+    let canonicalRoot;
+    try {
+        canonicalRoot = await realpath(root);
+        target = await realpath(join(root, relative));
+    }
+    catch (error) {
+        if (error.code === 'ENOENT')
+            return { kind: 'missing' };
+        return { kind: 'unreadable', reason: errorText(error) };
+    }
+    if (!isInside(canonicalRoot, target) && !samePath(canonicalRoot, target)) {
+        return { kind: 'external' };
+    }
+    let stats;
+    try {
+        stats = await lstat(target);
+    }
+    catch (error) {
+        return { kind: 'unreadable', reason: errorText(error) };
+    }
+    if (!stats.isFile())
+        return { kind: 'unreadable', reason: 'the path is not a regular file' };
+    const read = await readTextFile(target, limit);
+    if (read === undefined)
+        return { kind: 'unreadable', reason: 'the file could not be read' };
+    return { kind: 'text', ...read };
+}
+/** Render one untracked file as an added unified diff. */
+function addedDiff(path, text, truncated) {
+    const lines = text.split('\n');
+    if (lines.length > 0 && lines[lines.length - 1] === '')
+        lines.pop();
+    const body = lines.map((line) => `+${line}`).join('\n');
+    return [
+        `diff --git a/${path} b/${path}`,
+        'new file mode 100644',
+        '--- /dev/null',
+        `+++ b/${path}`,
+        `@@ -0,0 +1,${String(lines.length)} @@`,
+        body,
+        truncated ? '... (content truncated)' : '',
+    ]
+        .filter((line) => line !== '')
+        .join('\n');
+}
+const NO_STATS = { additions: null, deletions: null, binary: false };
+/** Parse `git diff --numstat -z` into a path -> stats map. */
+function parseNumstat(text) {
+    const stats = new Map();
+    for (const record of text.split('\u0000')) {
+        if (record === '')
+            continue;
+        const [added = '', deleted = '', ...rest] = record.split('\t');
+        const path = rest.join('\t');
+        if (path === '')
+            continue;
+        const binary = added === '-' || deleted === '-';
+        stats.set(path, {
+            additions: binary ? null : Number.parseInt(added, 10) || 0,
+            deletions: binary ? null : Number.parseInt(deleted, 10) || 0,
+            binary,
+        });
+    }
+    return stats;
+}
+/** Read the numstat map for one diff side over every changed file. */
+async function numstat(cwd, args, git) {
+    try {
+        const { text } = await readGitText(['diff', '--numstat', '-z', '--no-renames', ...args], cwd, git, 1024 * 1024);
+        return parseNumstat(text);
+    }
+    catch {
+        return new Map();
+    }
+}
+/** Read one tracked file's diff for the given diff side. */
+async function trackedDiff(cwd, args, path, git, budget) {
+    try {
+        const result = await readGitText(['diff', '--no-ext-diff', '--unified=3', '--no-renames', ...args, '--', path], cwd, git, DIFF_MAX_BYTES + 1);
+        const cut = budget.take(result.text);
+        if (result.truncated)
+            budget.mark(`the diff for "${path}" was truncated`);
+        return { ...cut, truncated: cut.truncated || result.truncated };
+    }
+    catch (error) {
+        return { diff: '', truncated: false, unavailable: errorText(error) };
+    }
+}
+/** The commit rows and their bounded diffs. */
+async function reviewCommits(facts, baseCommit, git, budget) {
+    if (baseCommit === undefined) {
+        return { commits: [], complete: false, files: [] };
+    }
+    const cwd = facts.checkout.path;
+    const range = `${baseCommit}..${facts.checkout.head}`;
+    let commits = [];
+    let complete = false;
+    try {
+        const { text, truncated } = await readGitText(['log', '--format=%H%x09%cI%x09%s', `--max-count=${String(DIFF_MAX_COMMITS + 1)}`, range], cwd, git, 256 * 1024);
+        const rows = text
+            .split('\n')
+            .map((line) => line.trimEnd())
+            .filter((line) => line !== '')
+            .map((line) => {
+            const [hash = '', at = '', ...subject] = line.split('\t');
+            return { hash, at: at === '' ? null : at, subject: subject.join('\t') };
+        });
+        complete = !truncated && rows.length <= DIFF_MAX_COMMITS;
+        commits = rows.slice(0, DIFF_MAX_COMMITS);
+        if (!complete)
+            budget.mark(`more than ${String(DIFF_MAX_COMMITS)} commits; the list is truncated`);
+    }
+    catch (error) {
+        budget.mark(`the commits could not be listed: ${errorText(error)}`);
+        return { commits: [], complete: false, files: [] };
+    }
+    let statuses = new Map();
+    try {
+        const { text } = await readGitText(['diff', '--name-status', '-z', '--no-renames', range], cwd, git, 256 * 1024);
+        const tokens = text.split('\u0000').filter((token) => token !== '');
+        for (let index = 0; index + 1 < tokens.length; index += 2) {
+            statuses.set(tokens[index + 1], tokens[index] ?? 'M');
+        }
+    }
+    catch {
+        statuses = new Map();
+    }
+    const stats = await numstat(cwd, [range], git);
+    const files = [];
+    for (const [path, fileStats] of stats) {
+        if (!budget.addFile('commit'))
+            break;
+        const code = statusCode(statuses.get(path) ?? 'M');
+        if (fileStats.binary) {
+            files.push({
+                path,
+                code,
+                untracked: false,
+                additions: null,
+                deletions: null,
+                binary: true,
+                diff: '',
+                truncated: false,
+            });
+            continue;
+        }
+        const result = await trackedDiff(cwd, [range], path, git, budget);
+        files.push({
+            path,
+            code,
+            untracked: false,
+            additions: fileStats.additions,
+            deletions: fileStats.deletions,
+            binary: false,
+            diff: result.diff,
+            truncated: result.truncated,
+            ...(result.unavailable === undefined ? {} : { notReviewable: result.unavailable }),
+        });
+    }
+    return { commits, complete, files };
+}
+/** The working-tree rows and their staged plus unstaged diffs. */
+async function reviewWorkingTree(facts, git, budget) {
+    const cwd = facts.checkout.path;
+    const all = new Map();
+    for (const file of facts.changed)
+        all.set(file.path, file);
+    // A flagged file that differs is hidden from Git status but is still lost.
+    for (const flagged of facts.flagged) {
+        if (!flagged.differs || all.has(flagged.path))
+            continue;
+        all.set(flagged.path, { path: flagged.path, code: 'M', untracked: false });
+    }
+    const unstaged = await numstat(cwd, [], git);
+    const staged = await numstat(cwd, ['--cached'], git);
+    const files = [];
+    for (const file of all.values()) {
+        if (!budget.addFile('working'))
+            break;
+        const flagged = facts.flagged.find((entry) => entry.differs && sameRelative(entry.path, file.path));
+        if (flagged !== undefined) {
+            files.push({
+                path: file.path,
+                code: 'M',
+                untracked: false,
+                additions: null,
+                deletions: null,
+                binary: false,
+                diff: '',
+                truncated: false,
+                notReviewable: 'the file is marked assume-unchanged and its content cannot be verified against the index',
+            });
+            continue;
+        }
+        const unreadable = unreadableReason(facts, file);
+        if (unreadable !== undefined) {
+            files.push({
+                path: file.path,
+                code: statusCode(file.code),
+                untracked: file.untracked,
+                additions: null,
+                deletions: null,
+                binary: false,
+                diff: '',
+                truncated: false,
+                notReviewable: unreadable,
+            });
+            continue;
+        }
+        if (file.untracked) {
+            const read = await readInsideCheckout(cwd, file.path, DIFF_MAX_BYTES);
+            if (read.kind === 'external') {
+                files.push({
+                    path: file.path,
+                    code: 'A',
+                    untracked: true,
+                    additions: null,
+                    deletions: null,
+                    binary: false,
+                    diff: '',
+                    truncated: false,
+                    notReviewable: 'the path resolves outside the checkout through a symlink or junction',
+                });
+                continue;
+            }
+            if (read.kind !== 'text') {
+                files.push({
+                    path: file.path,
+                    code: 'A',
+                    untracked: true,
+                    additions: null,
+                    deletions: null,
+                    binary: false,
+                    diff: '',
+                    truncated: false,
+                    notReviewable: read.kind === 'missing' ? 'the file disappeared' : read.reason,
+                });
+                continue;
+            }
+            if (read.binary) {
+                files.push({
+                    path: file.path,
+                    code: 'A',
+                    untracked: true,
+                    additions: null,
+                    deletions: null,
+                    binary: true,
+                    diff: '',
+                    truncated: false,
+                });
+                continue;
+            }
+            const contentLines = read.text.split('\n');
+            if (contentLines.length > 0 && contentLines[contentLines.length - 1] === '')
+                contentLines.pop();
+            const cut = budget.take(addedDiff(file.path, read.text, read.truncated));
+            files.push({
+                path: file.path,
+                code: 'A',
+                untracked: true,
+                additions: read.truncated ? null : contentLines.length,
+                deletions: 0,
+                binary: false,
+                diff: cut.diff,
+                truncated: cut.truncated || read.truncated,
+            });
+            continue;
+        }
+        const stagedStats = staged.get(file.path) ?? NO_STATS;
+        const unstagedStats = unstaged.get(file.path) ?? NO_STATS;
+        const binary = stagedStats.binary || unstagedStats.binary;
+        if (binary) {
+            files.push({
+                path: file.path,
+                code: statusCode(file.code),
+                untracked: false,
+                additions: null,
+                deletions: null,
+                binary: true,
+                diff: '',
+                truncated: false,
+            });
+            continue;
+        }
+        const stagedDiff = await trackedDiff(cwd, ['--cached'], file.path, git, budget);
+        const unstagedDiff = await trackedDiff(cwd, [], file.path, git, budget);
+        const unavailable = stagedDiff.unavailable ?? unstagedDiff.unavailable;
+        const parts = [];
+        if (stagedDiff.diff !== '')
+            parts.push(`staged:\n${stagedDiff.diff}`);
+        if (unstagedDiff.diff !== '')
+            parts.push(`unstaged:\n${unstagedDiff.diff}`);
+        const hasStats = staged.has(file.path) || unstaged.has(file.path);
+        files.push({
+            path: file.path,
+            code: statusCode(file.code),
+            untracked: false,
+            additions: hasStats ? (stagedStats.additions ?? 0) + (unstagedStats.additions ?? 0) : null,
+            deletions: hasStats ? (stagedStats.deletions ?? 0) + (unstagedStats.deletions ?? 0) : null,
+            binary: false,
+            diff: parts.join('\n'),
+            truncated: stagedDiff.truncated || unstagedDiff.truncated,
+            ...(unavailable === undefined ? {} : { notReviewable: unavailable }),
+        });
+    }
+    return files;
+}
+/** Read the bounded review of one linked checkout. Never writes to it. */
+export async function readDiffReview(facts, baseCommit, git = {}) {
+    const budget = new ReviewBudget();
+    const commits = await reviewCommits(facts, baseCommit, git, budget);
+    const workingFiles = await reviewWorkingTree(facts, git, budget);
+    const reason = budget.reason;
+    return {
+        commits: commits.commits,
+        commitsComplete: commits.complete,
+        commitFiles: commits.files,
+        workingFiles,
+        truncated: budget.truncated,
+        ...(reason === undefined ? {} : { truncatedReason: reason }),
+    };
+}
