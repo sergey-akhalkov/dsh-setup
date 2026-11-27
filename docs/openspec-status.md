@@ -1299,10 +1299,14 @@ four P1s: ordinary seeded forks could receive the steer, the fingerprint's dirty
 the turn signal, and the shell-tick and invalid-directory fixtures did not prove their negative. They
 are fixed with a seeded-fork exclusion and test, an abortable controlled read, an in-turn disk tick
 without a write observation, and an existing invalid-directory plan. The whole-tree build is green
-again. A full-gate rerun on this revision stopped at typecheck on the concurrent
-`add-worktree-cleanup` test (`plugin-worktrees/test/git.test.ts`), not on this change; the workflows
-package typecheck, build, and 22/22 early-lane tests are green. The last complete full green gate
-remains the prior revision (3589 tests, 3 skipped). The final section-1 round PASSed as
+again. A full-gate rerun on the combined revision passed typecheck, lint, and build once the
+concurrent worktree test's `GitRunner` type was fixed, then failed 7 test files (9 failed tests):
+three `plugin-worktrees` acceptance/pane/routes cases from the concurrent WIP, plus two
+timing-sensitive `workflows` cases (the eight-live-review waiting close timed out at 40 s, and the
+review-host liveness expected `orphaned` but saw `live (attempt 1)`) that passed in earlier clean
+runs. The last complete full green gate remains the prior revision (3589 tests, 3 skipped); the
+combined tree needs the concurrent change finished and a clean re-run. The archive-gate false
+positive found while committing the approvals was filed as issue #22. The final section-1 round PASSed as
 `run-mwywopux-1f36ec47` with no findings. The integration review returned one P1 finding — the lane-1
 heading omitted `packages/plugin-workflows/src/host/git.ts`, the file task 1.2 now changes — fixed in
 the heading; fresh whole-spec and integration rounds follow on the moved digest.
