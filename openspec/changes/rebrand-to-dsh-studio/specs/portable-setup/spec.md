@@ -220,8 +220,8 @@ target-profile write. The verified directory or commit is installed.
 A packed source — a local `.tgz`, an archive URL, or a registry spec resolved to its tarball —
 SHALL be staged from its exact bytes and its manifest read from the archive. A legacy or
 version-mismatched manifest MUST be refused before a target-profile write. The verified archive
-SHALL be retained at a durable content-addressed location under the profile and installed from
-that retained copy; only the temporary staging location is removed.
+SHALL be retained as an immutable content-addressed file under the profile and installed from that
+retained copy; only the temporary staging location is removed.
 
 #### Scenario: Packed archive override installed
 
@@ -236,7 +236,18 @@ that retained copy; only the temporary staging location is removed.
 #### Scenario: Packed install survives staging cleanup
 
 - **WHEN** the packed source is installed and the temporary staging location is removed
-- **THEN** the profile records the retained content-addressed archive, and a reinstall from the saved manifest and lockfile resolves it with an empty package store
+- **THEN** the profile records the retained content-addressed archive, and a reinstall from the saved manifest and lockfile in a clean fixture profile with a fresh empty package store resolves it
+
+### Requirement: Immutable archive retention
+
+Each verified packed archive SHALL be retained as one immutable file keyed by its content digest.
+Two archives that declare the same package name and version but differ in bytes MUST each keep
+their own retained file, so every saved lockfile can reinstall from the archive it recorded.
+
+#### Scenario: Two builds of one version
+
+- **WHEN** two packed archives declare `@dsh-studio/setup` at the same version with different bytes
+- **THEN** both retained files remain, and each saved manifest and lockfile reinstalls from its own archive in a clean fixture profile with a fresh empty package store
 
 ## MODIFIED Requirements
 
@@ -271,7 +282,7 @@ The setup patch SHALL carry owner defaults: default model and reasoning effort, 
 
 ### Requirement: Non-destructive owner-profile verification
 
-The repository SHALL provide a dogfood command that verifies the installer against a copy of the current machine's Desktop profile. The command MUST NOT write that profile, stop or restart the running Harness, or disturb any Harness home outside the throwaway copy. The installer MUST refuse to close the Harness whose process tree hosts the calling shell. The command's owner-row preservation check SHALL treat `dsh-setup-nuphus-mcp`, `dsh-setup-serena`, and the removed `dsh-setup-delegation-rules` as explicitly retired rows that may disappear from the composed copy, while every other owner-patched row MUST keep its effective config. When the copied profile still depends on or selects the legacy setup or a standalone `@dsh-setup/plugin-*` bundle, the command MUST stop before composing or installing, name the legacy bundles, and direct the user to the copy-only migration rehearsal; it MUST NOT remove the legacy bundle, edit the copied patch, or migrate the profile.
+The repository SHALL provide a dogfood command that verifies the installer against a copy of the current machine's Desktop profile. The command MUST NOT write that profile, stop or restart the running Harness, or disturb any Harness home outside the throwaway copy. The installer MUST refuse to close the Harness whose process tree hosts the calling shell. The command's owner-row preservation check SHALL treat `dsh-setup-nuphus-mcp`, `dsh-setup-serena`, and the removed `dsh-setup-delegation-rules` as explicitly retired rows that may disappear from the composed copy, while every other owner-patched row MUST keep its effective config. When the copied profile still depends on or selects the legacy setup or a standalone `@dsh-setup/plugin-*` bundle, the command MUST stop before composing or installing, name the legacy bundles, and direct the user to the copy-only migration rehearsal; it MUST NOT remove the legacy bundle, edit the copied patch, or migrate the profile. Before composing the copy, the command SHALL copy every retained archive the copied manifest references to the same relative path in the throwaway profile.
 
 #### Scenario: Dogfood on the owner's machine
 
@@ -297,6 +308,11 @@ The repository SHALL provide a dogfood command that verifies the installer again
 
 - **WHEN** the migrated owner profile's patch retains a retired adapter override and the orphaned `dsh-setup-delegation-rules` entry while every active owner-patched row keeps its effective config
 - **THEN** the run accepts both retired overrides and reports no failure for either
+
+#### Scenario: Packed installation copied
+
+- **WHEN** the migrated owner profile records a profile-local retained archive and the dogfood copy is composed with a fresh package store
+- **THEN** the archive exists at the same relative path in the throwaway profile and the baseline composition resolves it
 
 #### Scenario: Legacy owner profile refused
 

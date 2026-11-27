@@ -108,15 +108,18 @@ is resolved and staged at its commit; a packed source — a local `.tgz`, an arc
 registry spec resolved to its tarball — is staged from its exact bytes and its manifest read from
 the archive. A manifest that does not declare `@dsh-studio/setup` at the resolved version is
 refused before any target-profile write, in normal and dry-run modes, and only the verified
-directory, commit, or retained archive is installed. A packed source is copied to a durable
-content-addressed location under the target profile and installed from that retained copy; only
+directory, commit, or retained archive is installed. A packed source is copied to a profile-local
+immutable file keyed by its content digest (SHA-256) and installed from that retained copy; only
 the temporary staging location is removed, so the profile's recorded dependency survives a clean
-reinstall. The post-install name and version check stays as the final assertion.
+reinstall, and two builds that declare one version but differ in bytes each keep their own file.
+The post-install name and version check stays as the final assertion.
 
 `pnpm dogfood` shares the guard and the throwaway-copy boundary. When its copied Desktop profile
 still selects the legacy identity, it stops before composing or installing, names the legacy
 bundles, and points to the copy-only migration rehearsal documented in `docs/install.md`; it never
-removes the legacy bundle, edits the copied patch, or migrates the owner's profile.
+removes the legacy bundle, edits the copied patch, or migrates the owner's profile. The copy also
+carries every retained archive the copied manifest references, at the same relative path, before
+the baseline composition, so a migrated packed installation verifies with a cold package store.
 
 The migration instructions SHALL substitute only a package or row that has a current `@dsh-studio`
 counterpart. `dsh-setup-delegation-rules` has no plugin package after its removal, so its intent
@@ -154,7 +157,10 @@ The v1.0.0 GitHub Release body SHALL append the tracked `docs/release-notes/v1.0
 note to the generated notes, because the old install URL is a 404 and any owner with a 0.x profile
 needs the recovery path. The publication change applies only when the Release is created, so the
 accepted rerun behavior — an existing Release and its notes stay unchanged — is preserved. Later
-releases use the generated notes alone.
+releases use the generated notes alone. The workflow test covers creation for `v1.0.0` (note read
+from the tagged commit and appended), creation for a later tag (generated notes only), and the
+existing-release guard; it runs before the tag is pushed, because a rerun of a created Release
+cannot repair its body.
 
 The rebrand lands after the currently open changes archive, because their delta specs name the old
 package scope; an old-scope delta synced later would reintroduce the old name into the main specs.
@@ -266,12 +272,15 @@ name's limit and the upgrade path.
   new command. Mitigation: documented in the install guide and release notes; the old index 404 is
   intentional.
 - A packed `-SetupSpec` is installed from a temporary staging path → the profile records a `file:`
-  dependency that a clean reinstall cannot resolve after staging cleanup. Mitigation: retain the
-  verified archive at a durable content-addressed location under the profile, install from that
-  copy, and prove a manifest-and-lockfile reinstall with an empty package store in the exercise.
+  dependency that a clean reinstall cannot resolve after staging cleanup, and one file per version
+  drops a second build. Mitigation: retain one immutable file per content digest under the profile,
+  install from that retained copy, copy referenced archives in the dogfood copy before baseline
+  composition, and prove a clean-fixture reinstall with a fresh temporary store in the exercise;
+  never clear the developer's shared package store.
 - The v1.0.0 Release body omits the migration note → owners with the old install URL cannot find
   the recovery path. Mitigation: the tracked `docs/release-notes/v1.0.0.md` note is appended at
-  Release creation and the published body is checked by task 6.9.
+  Release creation, the workflow test covers creation for `v1.0.0` and a later tag plus the
+  existing-release guard before the tag is pushed, and the published body is checked by task 6.9.
 - The installer fixtures use a fabricated index commit → the source-manifest preflight fails before
   the post-install version assertion. Mitigation: back the local index with a fetchable fixture
   repository that carries a real setup manifest and commit per advertised version, and have the CLI
@@ -284,8 +293,8 @@ name's limit and the upgrade path.
 - An explicit `-SetupSpec` source is installed without preflight → a legacy checkout or archive
   changes an already-migrated profile, and a packed source has no Git commit to pin. Mitigation:
   verify a directory's manifest directly, stage a Git spec at its commit, and stage a packed
-  archive from its exact bytes; install only the verified directory, commit, or bytes; test a
-  legacy override against an already-migrated profile in normal and dry-run modes and a
+  archive from its exact bytes; install only the verified directory, commit, or retained archive;
+  test a legacy override against an already-migrated profile in normal and dry-run modes and a
   successful archive override.
 - A profile that already contains both identities is read as a same-scope update → the run changes
   a mixed profile instead of refusing it. Mitigation: legacy detection takes precedence whenever
@@ -382,7 +391,8 @@ unknown; if third-party profiles exist, the documented manual migration covers t
 source — the index commit, the tag fallback, or an explicit spec — is staged once outside the target
 profile and its manifest read at the resolved commit. A packed archive is staged from its exact
 bytes, then retained in the profile's content-addressed cache and installed from that copy; the
-cache holds one file per version and cleanup is manual for now. The cost is one preflight fetch or
+cache holds one immutable file per content digest, so two builds of one version both stay
+resolvable, and cleanup is manual for now. The cost is one preflight fetch or
 staging write per run, never a target-profile write. The screenshot is recaptured after the new
 index is published, so D10 carries a time-bound exception for the old image and alt text; task 6.11
 removes it and the final tree satisfies the Discover requirement.

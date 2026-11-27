@@ -30,12 +30,13 @@ major release with an explicit migration.
   any target-profile write the installer resolves the source and verifies the `packages/setup`
   manifest at the resolved commit and subdirectory, refusing a legacy or version-mismatched
   manifest; an explicit `-SetupSpec` is verified as a directory, a Git commit, or a packed archive
-  whose verified bytes are retained at a durable content-addressed location under the profile and
+  whose verified bytes are retained as one immutable file per content digest under the profile and
   installed from that retained copy. Only the verified form is installed.
 - `pnpm dogfood` refuses a copied Desktop profile that still selects the legacy identity, names the
-  legacy bundles, and points to the copy-only migration rehearsal instead of migrating the copy; a
-  migrated profile's inert `dsh-setup-delegation-rules` entry is accepted as retired while a
-  missing active row still fails.
+  legacy bundles, and points to the copy-only migration rehearsal instead of migrating the copy; it
+  copies the retained archives the copied manifest references before composing, and a migrated
+  profile's inert `dsh-setup-delegation-rules` entry is accepted as retired while a missing active
+  row still fails.
 - The migration substitutes only row ids and packages that have a current `@dsh-studio`
   counterpart: owners also replace the four copied observability `mounted.section` values, move a
   removed delegation-rules intent to the workflows reviewers and definitions, and keep the retired
@@ -73,9 +74,9 @@ guard.
   migration requirement for the setup bundle and standalone legacy plugins; gives legacy detection
   precedence in a mixed profile; amends the update requirement to distinguish the cross-scope
   migration from same-scope updates; documents counterpart-bound retargeting, the four
-  observability section replacements, and the retired ids; adds the dogfood legacy-copy refusal and
-  the orphaned delegation-row allowance to the owner-profile verification requirement; and renames
-  the lazy MCP row in the defaults requirement.
+  observability section replacements, and the retired ids; adds the dogfood legacy-copy refusal,
+  retained-archive copying, and the orphaned delegation-row allowance to the owner-profile
+  verification requirement; and renames the lazy MCP row in the defaults requirement.
 - `plugin-market`: the update-visibility requirement covers only the new package identity, the
   Discover route documentation, its shared screenshot, and both alt texts move to the new market,
   and the first Release body carries the tracked migration note beside the generated notes.
@@ -114,10 +115,11 @@ guard.
   issue-triage marker documentation.
 - Repository tests and validators for generation, fragments, market, installer identity and
   migration (including a mixed profile, a mislabeled index entry, a mismatched fallback tag, an
-  explicit legacy spec on an already-migrated profile, and a packed-archive override), composition,
-  dogfood legacy refusal and the orphaned delegation entry, dev-loop reconciliation, retired-package
-  mirroring, and stale row targets, GitHub comment markers, question-timeout settings, plugin
-  wiring, and the shared screenshot.
+  explicit legacy spec on an already-migrated profile, packed-archive overrides with a fresh
+  fixture store, and two same-version builds), composition, dogfood legacy refusal, retained-archive
+  copying and the orphaned delegation entry, dev-loop reconciliation, retired-package mirroring and
+  stale row targets, GitHub comment markers, question-timeout settings, plugin wiring, the release
+  workflow's v1.0.0 note path, and the shared screenshot.
 - Installed profiles: one reinstall after removing the legacy setup or standalone legacy plugin
   bundles; stale overrides are retargeted only where a current counterpart exists, copied
   observability maps also replace the four `mounted.section` values, and the retired adapter and
