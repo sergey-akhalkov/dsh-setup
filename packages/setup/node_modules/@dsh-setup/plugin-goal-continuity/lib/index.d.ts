@@ -142,9 +142,31 @@ export declare const DEFAULT_CONFIG: ResolvedConfig;
  * @throws when a field is unknown, mistyped, or outside its allowed range.
  */
 export declare function resolveConfig(raw: unknown): ResolvedConfig;
+/** Lane states a checkpoint plan can carry. */
+declare const LANE_STATES: readonly string[];
+type LaneState = (typeof LANE_STATES)[number];
+/** One lane of the plan: its owner, its owned scope, its mode, and its state. */
+export interface LanePlan {
+    readonly id: string;
+    readonly owner: string;
+    readonly scope: readonly string[];
+    readonly state: LaneState;
+    readonly blockedBy: readonly string[];
+    /** `write` (default) needs its own worktree root; `read` may share the lead's. */
+    readonly mode: 'read' | 'write';
+    /** Whether the call omitted `mode`; a plan-bound lane then inherits the heading's. */
+    readonly modeOmitted?: boolean;
+}
+/**
+ * Whether the plan holds work a worker must take: a runnable lane whose owner is
+ * not the lead and that is not part of a shared-resource serial group. One such
+ * lane is enough; the gate trigger is the lane, not a pair.
+ */
+export declare function computesParallel(lanes: readonly LanePlan[], _workspace: string): boolean;
 /**
  * Install the continuity supervisor, the block-review gate, and the work
  * checkpoint. The configuration is validated at load, so a bad profile fails
  * loudly; supervision itself fails open and both gates fail open.
  */
 export declare function apply(ctx: Context, config?: Config): void;
+export {};

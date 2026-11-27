@@ -69,4 +69,26 @@ describe('locale dictionary guard', () => {
     expect(reasonLabel('a-future-reason', identity)).toBe('a-future-reason')
     expect(reasonLabel('would-fire', (key) => EN[key] ?? key)).toBe('would fire')
   })
+
+  it('states the same one-lane trigger, tags, worktree, and serial tail as the gate', () => {
+    const card = [
+      EN['gates.laneAssignment.trigger'],
+      EN['gates.laneAssignment.evidence'],
+      EN['gates.laneAssignment.steer'],
+    ].join(' ')
+    // The trigger is one lane, not a pair.
+    expect(card).toContain('even exactly one')
+    // Both tag forms, in the call name or description only.
+    expect(card).toContain('name or description')
+    expect(card).toContain('lane-tag: <change>#<n>')
+    expect(card).toContain('checkpoint-lane: <checkpointId>/<laneId>')
+    // A write lane gets its own checkout; a read lane shares the lead root.
+    expect(card).toContain('mode: write')
+    expect(card).toContain('sibling checkout')
+    expect(card).toContain('mode: read')
+    expect(card).toContain('lead root')
+    // The only serial form is a shared resource on the plan tail.
+    expect(card).toContain('resource:')
+    expect(card).toContain('plan tail')
+  })
 })

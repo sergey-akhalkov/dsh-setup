@@ -60,7 +60,8 @@ describe('reference-session regressions', () => {
     expect(harness.steers).toHaveLength(1)
     const text = noticeText(harness.steers[0] as never)
     expect(text).toContain(id)
-    expect(text).toContain('computes parallel lanes')
+    expect(text).toContain('Unassigned: docs')
+    expect(text).toContain('every runnable non-lead lane needs one tagged worker start')
   })
 
   it('refuses a close whose only progress is another wait', async () => {

@@ -94,6 +94,9 @@ export function numberedTasks(markdown: string): NumberedTaskLine[] {
   return tasks
 }
 
+/** How a lane's worker runs: a `write` lane needs its own worktree root. */
+export type TaskLaneMode = 'read' | 'write'
+
 /** One level-2 lane heading: its title, owned paths, and unchecked tasks. */
 export interface TaskLaneView {
   readonly n: number
@@ -101,13 +104,37 @@ export interface TaskLaneView {
   readonly owned: readonly string[]
   readonly unchecked: readonly string[]
   readonly checked: readonly string[]
+  /** Whether the title carries `serial`. Only the tail form is excluded from work. */
   readonly serial: boolean
+  /** `read` only when the heading says so; everything else is write-scoped. */
+  readonly mode: TaskLaneMode
+  /** The `resource:` entries the heading names, e.g. `resource:stand`. */
+  readonly resources: readonly string[]
+  /** The plan tail: the last heading, labelled `serial`, naming a resource. */
+  readonly tail: boolean
+}
+
+/** One backticked heading token: a path, a `mode:` annotation, or a resource. */
+function headingToken(token: string): { path?: string; mode?: TaskLaneMode; resource?: string } {
+  const trimmed = token.trim()
+  const resource = /^resource:\s*(\S.*?)\s*$/iu.exec(trimmed)
+  if (resource !== null) return { resource: `resource:${resource[1] ?? ''}` }
+  const mode = /^mode:\s*(read|write)\s*$/iu.exec(trimmed)
+  if (mode !== null) return { mode: mode[1]?.toLowerCase() as TaskLaneMode }
+  // A root-level filename (`CHANGELOG.md`) is an owned path even without a
+  // separator; another bare word is prose, not a path.
+  if (/[\\/]|\*/u.test(trimmed) || /^[A-Za-z0-9_.-]+\.[A-Za-z0-9]+$/u.test(trimmed)) {
+    return { path: trimmed }
+  }
+  return {}
 }
 
 /**
  * Parse the level-2 headings as lanes. A heading's backticked path-like tokens
- * are its owned paths; the numbered tasks until the next level-2 heading belong
- * to it. A title carrying "serial" is the plan's tail and never parallel work.
+ * are its owned paths; `mode:` and `resource:` annotations are metadata, not
+ * paths. The numbered tasks until the next level-2 heading belong to it. A
+ * heading is a serial tail only when it is the last heading and names a shared
+ * resource; a middle or bare `serial` heading stays ordinary work.
  */
 export function taskLanes(markdown: string): TaskLaneView[] {
   const lanes: TaskLaneView[] = []
@@ -118,22 +145,43 @@ export function taskLanes(markdown: string): TaskLaneView[] {
         owned: string[]
         unchecked: string[]
         checked: string[]
+        serial: boolean
+        mode: TaskLaneMode
+        resources: string[]
       }
     | undefined
   for (const line of markdown.split(/\r?\n/u)) {
     if (line.startsWith('## ')) {
       const title = line.slice(3).trim()
-      const owned = [...title.matchAll(/`([^`]+)`/gu)]
-        .map((match) => match[1]?.trim() ?? '')
-        .filter((entry) => /[\\/]|\*/u.test(entry))
-      current = { n: lanes.length + 1, title, owned, unchecked: [], checked: [] }
+      const owned: string[] = []
+      const resources: string[] = []
+      let mode: TaskLaneMode = 'write'
+      for (const match of title.matchAll(/`([^`]+)`/gu)) {
+        const token = headingToken(match[1] ?? '')
+        if (token.path !== undefined) owned.push(token.path)
+        else if (token.resource !== undefined) resources.push(token.resource)
+        else if (token.mode !== undefined) mode = token.mode
+      }
+      current = {
+        n: lanes.length + 1,
+        title,
+        owned,
+        unchecked: [],
+        checked: [],
+        serial: /serial/iu.test(title),
+        mode,
+        resources,
+      }
       lanes.push({
         n: current.n,
         title,
         owned,
         unchecked: current.unchecked,
         checked: current.checked,
-        serial: /serial/iu.test(title),
+        serial: current.serial,
+        mode,
+        resources,
+        tail: false,
       })
       continue
     }
@@ -144,7 +192,23 @@ export function taskLanes(markdown: string): TaskLaneView[] {
     if (task[1]?.toLowerCase() === 'x') current.checked.push(task[2] ?? '')
     else current.unchecked.push(task[2] ?? '')
   }
+  const tail = lanes.findLast((lane) => lane.serial && lane.resources.length > 0)
+  if (tail !== undefined) {
+    lanes[tail.n - 1] = { ...tail, tail: true }
+  }
   return lanes
+}
+
+/**
+ * The plan tail while an earlier non-serial lane still has unchecked tasks: its
+ * exclusion is positional, so a peer that drops its own resource but stays
+ * unfinished still holds the tail.
+ */
+export function heldSerialTail(lanes: readonly TaskLaneView[]): TaskLaneView | undefined {
+  const tail = lanes.findLast((lane) => lane.tail)
+  if (tail === undefined) return undefined
+  const held = lanes.some((lane) => lane.n < tail.n && !lane.serial && lane.unchecked.length > 0)
+  return held ? tail : undefined
 }
 
 const normalizeText = (text: string): string => text.replace(/\s+/gu, ' ').trim()
