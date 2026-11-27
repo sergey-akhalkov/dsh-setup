@@ -314,6 +314,56 @@ describe('checkpoint decision authentication', () => {
   })
 })
 
+it('authenticates a late reply as an answer and rejects it as an assumption', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const call = await harness.question(ASK)
+    harness.dispatchQuestion(call.callId, { pending: true, callId: call.callId })
+    harness.lateReply(call.callId, [{ id: 'stand-mode-context', selected: [DEFAULT_LABEL] }])
+    const answered = await harness.checkpoint(
+      planWith([
+        {
+          id: 'stand-mode-context',
+          askCallId: call.callId,
+          kind: 'answered',
+          option: DEFAULT_LABEL,
+        },
+      ]),
+    )
+    expect(answered.text).toContain('decisions: 1')
+
+    harness.turnStart(2)
+    const second = await harness.question({
+      questions: [
+        {
+          id: 'stand-mode-context',
+          question: 'A different context question?',
+          options: [{ label: DEFAULT_LABEL }, { label: OTHER_LABEL }],
+        },
+      ],
+    })
+    await harness.clearDecisionGuard()
+    harness.dispatchQuestion(second.callId, { pending: true, callId: second.callId })
+    harness.lateReply(second.callId, [{ id: 'stand-mode-context', selected: [DEFAULT_LABEL] }])
+    await expect(
+      harness.checkpoint(
+        planWith([
+          {
+            id: 'stand-mode-context',
+            askCallId: second.callId,
+            kind: 'assumed',
+            option: DEFAULT_LABEL,
+            reversible: true,
+          },
+        ]),
+      ),
+    ).rejects.toThrow(/not still pending/u)
+  } finally {
+    await cleanup()
+  }
+})
+
 it('closes a checkpoint -> ask -> amended checkpoint sequence with exactly one question', async () => {
   const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
   try {
