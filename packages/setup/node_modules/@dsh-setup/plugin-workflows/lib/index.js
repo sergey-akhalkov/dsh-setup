@@ -2417,9 +2417,15 @@ export function apply(ctx, config = {}) {
                     laneEarlyTurns.get(sessionId) !== payload.turn) {
                     const metrics = turnMetrics.get(sessionId);
                     if (metrics !== undefined && metrics.turn === payload.turn && metrics.ticked.size > 0) {
+                        const signal = payload.signal;
+                        // A stopped turn does no git work and sends nothing.
+                        if (signal.aborted)
+                            return next();
                         // A tick outside an active change is not the trigger and must not
                         // consume the turn's one evaluation.
                         const active = await activeChangeNames(activeWorkspace);
+                        if (signal.aborted)
+                            return next();
                         const tickedChanges = [...metrics.ticked.keys()].filter((change) => active.has(change));
                         if (tickedChanges.length > 0) {
                             laneEarlyTurns.set(sessionId, payload.turn);
@@ -2428,9 +2434,21 @@ export function apply(ctx, config = {}) {
                             const baselineFingerprint = baseline !== undefined && baseline.turn === payload.turn
                                 ? baseline.fingerprint
                                 : undefined;
-                            const currentFingerprint = baselineFingerprint === undefined
-                                ? undefined
-                                : await implementationFingerprint(activeWorkspace, defaultGit);
+                            let currentFingerprint;
+                            try {
+                                currentFingerprint =
+                                    baselineFingerprint === undefined
+                                        ? undefined
+                                        : await implementationFingerprint(activeWorkspace, defaultGit, signal);
+                            }
+                            catch (error) {
+                                // A user stop cancels the fingerprint instead of failing the step.
+                                if (signal.aborted)
+                                    return next();
+                                throw error;
+                            }
+                            if (signal.aborted)
+                                return next();
                             const implementationChanged = currentFingerprint !== undefined && currentFingerprint !== baselineFingerprint;
                             const codeChanged = implementationChanged ||
                                 codeChangedThisTurn(calls, activeWorkspace, payload.turn) ||
@@ -2442,12 +2460,13 @@ export function apply(ctx, config = {}) {
                                 changes.add(change);
                             const texts = [];
                             for (const change of [...changes].sort()) {
+                                if (signal.aborted)
+                                    return next();
                                 const text = await ownedLaneRefusal(activeWorkspace, sessionId, change, payload.turn, calls, codeChanged, metrics.ticked.get(change));
                                 if (text !== undefined)
                                     texts.push(text);
                             }
-                            const signal = payload.signal;
-                            if (texts.length > 0 && signal.aborted !== true) {
+                            if (texts.length > 0 && !signal.aborted) {
                                 const message = {
                                     id: randomUUID(),
                                     role: 'user',

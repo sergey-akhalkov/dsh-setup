@@ -1292,5 +1292,9 @@ whole-spec review PASSed on the fixed digest
 `run-mwywc2cm-f11759d9`), and the amended 2.1 plus the 3.1-3.3 task approvals are recorded
 (`pnpm reviews:check --change add-early-lane-dispatch` reports 4/7 PASS with 1.1-1.3 missing); the
 reviews for 1.1-1.3, the integration review, the spec sync, and the archive are the follow-up. The
-1.1-1.3 reviews are deferred until the concurrent `add-worktree-cleanup` worktree is committed, so
-their snapshots stay scoped to this change.
+section-1 review returned two P1 findings — the early evaluation awaited the implementation
+fingerprint without the turn signal, and the shell-only-tick regression left task 1.1 unchecked on
+disk — both fixed with a stopped-turn test and a corrected fixture. The last full green gate was on
+the prior revision (3589 tests, 3 skipped); the whole-tree build is temporarily blocked by the
+concurrent `add-worktree-cleanup` sources, so the new delta is covered by typecheck and the focused
+280-test suite until that change commits.

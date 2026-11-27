@@ -3015,9 +3015,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           ) {
             const metrics = turnMetrics.get(sessionId)
             if (metrics !== undefined && metrics.turn === payload.turn && metrics.ticked.size > 0) {
+              const signal = payload.signal
+              // A stopped turn does no git work and sends nothing.
+              if (signal.aborted) return next()
               // A tick outside an active change is not the trigger and must not
               // consume the turn's one evaluation.
               const active = await activeChangeNames(activeWorkspace)
+              if (signal.aborted) return next()
               const tickedChanges = [...metrics.ticked.keys()].filter((change) =>
                 active.has(change),
               )
@@ -3029,10 +3033,18 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   baseline !== undefined && baseline.turn === payload.turn
                     ? baseline.fingerprint
                     : undefined
-                const currentFingerprint =
-                  baselineFingerprint === undefined
-                    ? undefined
-                    : await implementationFingerprint(activeWorkspace, defaultGit)
+                let currentFingerprint: string | undefined
+                try {
+                  currentFingerprint =
+                    baselineFingerprint === undefined
+                      ? undefined
+                      : await implementationFingerprint(activeWorkspace, defaultGit, signal)
+                } catch (error) {
+                  // A user stop cancels the fingerprint instead of failing the step.
+                  if (signal.aborted) return next()
+                  throw error
+                }
+                if (signal.aborted) return next()
                 const implementationChanged =
                   currentFingerprint !== undefined && currentFingerprint !== baselineFingerprint
                 const codeChanged =
@@ -3045,6 +3057,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 for (const change of tickedChanges) changes.add(change)
                 const texts: string[] = []
                 for (const change of [...changes].sort()) {
+                  if (signal.aborted) return next()
                   const text = await ownedLaneRefusal(
                     activeWorkspace,
                     sessionId,
@@ -3056,8 +3069,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   )
                   if (text !== undefined) texts.push(text)
                 }
-                const signal = payload.signal
-                if (texts.length > 0 && signal.aborted !== true) {
+                if (texts.length > 0 && !signal.aborted) {
                   const message = {
                     id: randomUUID(),
                     role: 'user' as const,

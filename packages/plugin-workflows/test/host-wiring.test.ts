@@ -11918,15 +11918,37 @@ describe('engine-owned gates', () => {
     })
 
     it('sends no early steer for a shell-only tick and keeps the close gate', async () => {
-      const workspace = await gitGateWorkspace()
+      // The shell tick is real on disk (task 1.1 checked) but leaves no
+      // write/edit observation, so the turn retains no tick id.
+      const plan = GATE_PLAN.replace('- [ ] 1.1', '- [x] 1.1')
+      const workspace = await gitGateWorkspace(plan)
       const host = await engineGateHost(
         workspace,
         { taskProgress: true, laneFanout: false },
         { checkpointApplicability: { minToolCalls: 1000 } },
       )
       await gateWrite(host, 'openspec/changes/auth/proposal.md')
-      // A shell edit of tasks.md leaves no write/edit observation with an after
-      // value, so the turn retains no tick id.
+      // The checked task keeps its review evidence so the close reaches the
+      // lane gate instead of dispatching a review unit first.
+      const taskId = createHash('sha256').update('Engine task').digest('hex').slice(0, 16)
+      const record = join(workspace, '.dsh', 'workflows', 'records', 'task-review', 'auth', 'tasks')
+      await mkdir(record, { recursive: true })
+      await writeFile(
+        join(record, `${taskId}.json`),
+        JSON.stringify({
+          rule: 'task-review',
+          change: 'auth',
+          phase: 'task',
+          scope: 'task',
+          taskId,
+          digest: 'a'.repeat(64),
+          verdict: 'PASS',
+          findings: [],
+          target: { provider: 'codex-subagent' },
+          time: '2026-11-16T00:00:00.000Z',
+        }),
+        'utf8',
+      )
       await host.emit(
         'tools/result',
         {
@@ -11942,15 +11964,27 @@ describe('engine-owned gates', () => {
       expect(await step(host, 1, 2)).toBe(1)
       expect(host.steers).toHaveLength(0)
       // The close gate keeps its existing evidence: the implementation change
-      // still needs fan-out even though the shell tick was not retained.
+      // still needs fan-out, and the completed lane 1 is not reported.
       await mkdir(join(workspace, 'src'), { recursive: true })
       await writeFile(join(workspace, 'src', 'app.ts'), 'export const app = 1\n', 'utf8')
       await gateWrite(host, 'src/app.ts')
       await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
       const texts = laneSteers(host)
       expect(texts).toHaveLength(1)
-      expect(texts[0]).toContain('lane-tag: auth#1')
       expect(texts[0]).toContain('lane-tag: auth#2')
+      expect(texts[0]).not.toContain('lane-tag: auth#1')
+    })
+
+    it('releases the pre-step once and sends nothing when the turn is stopped', async () => {
+      const workspace = await gitGateWorkspace()
+      const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+      await gateWrite(host, 'openspec/changes/auth/proposal.md')
+      await tick(host, GATE_PLAN, '- [ ] 1.1', '- [x] 1.1')
+      const controller = new AbortController()
+      // The stop lands while the early evaluation is still doing its reads.
+      setTimeout(() => controller.abort(), 0)
+      expect(await step(host, 1, 2, controller.signal)).toBe(1)
+      expect(host.steers).toHaveLength(0)
     })
 
     it('stays silent when only the task-progress replay is uncertified', async () => {
