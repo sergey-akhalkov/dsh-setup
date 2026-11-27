@@ -1297,4 +1297,5 @@ fingerprint without the turn signal, and the shell-only-tick regression left tas
 disk — both fixed with a stopped-turn test and a corrected fixture. The last full green gate was on
 the prior revision (3589 tests, 3 skipped); the whole-tree build is temporarily blocked by the
 concurrent `add-worktree-cleanup` sources, so the new delta is covered by typecheck and the focused
-280-test suite until that change commits.
+280-test suite until that change commits. A fresh section-1 review of the fixed revision runs as
+`run-mwywizgo-8c6e90ab`; its verdict is pending.
