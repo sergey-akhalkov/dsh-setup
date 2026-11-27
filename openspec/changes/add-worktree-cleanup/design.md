@@ -301,6 +301,31 @@ The HTML files and `worktrees-mock.css` are the editable source of those images.
 labels, states, and copy are the target; the specs remain authoritative when behavior and mockup text
 differ.
 
+### Mockup parity
+
+The parity check renders the built Client bundle (not a reimplementation) through a small DOM shim at
+718 px and 360 px, then screenshots it with headless Chrome; the render pages and PNGs are in
+`.tmp/live-acceptance/parity/`. The current-workspace screen, the workspaces overview, the review
+sheet, and the cleanup preview keep the mockups' hierarchy, labels, states, and spacing: header links,
+size hero with a size-weighted safe/review/in-use bar, protected primary strip, selectable rows with
+facts and `View changes`, bulk bar, per-workspace cards with mini bars and `Open`/`Clean up…`, the
+review tabs with files/stats/diff and the acknowledgement-gated force panel, and the three cleanup
+groups with `Select all removable`. The narrow render wraps the hero, cards, and bulk bar as intended.
+
+Intentional deviations, each backed by a requirement in this change:
+
+- The workspace filter appears only above eight workspaces (the overview requirement); the mockup
+  shows it with three. The spec is authoritative.
+- The primary checkout is rendered as a protected strip with its own size; the cleanup mockup only
+  notes its exclusion in the hero, while the worktrees-panel requirement says it SHALL be shown as
+  permanently protected.
+- Rows keep the Host's inventory order instead of the mockup's illustrative risk-first order; the
+  spec fixes no row order.
+- Locked rows use a text lock glyph rather than the mockup's inline SVG; it is the same state and
+  action.
+- The parity render uses the panel's CSS fallback palette (light) because the standalone harness has
+  no DSH theme; the live panel inherits the host theme. No layout or state depends on the palette.
+
 ## Risks / Trade-offs
 
 - A cold (non-live) Session whose old working directory is a lane worktree loses that directory after

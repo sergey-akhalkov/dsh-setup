@@ -762,18 +762,21 @@ describe('acceptance: worktree cleanup', { retry: 0 }, () => {
     expect(slots[0]?.name).toBe('sidebar.right.pane.tab')
     expect(actualReports).toBeDefined()
     const text = textOf(
-      (client.ReportView as (props: unknown) => unknown)({
+      (client.HistoryView as (props: unknown) => unknown)({
         value: actualReports,
         t: (key: string) => key,
+        busy: false,
         now: new Date('2026-11-26T00:00:00.000Z'),
+        onBack: () => undefined,
+        onSweep: () => undefined,
       }),
     )
     expect(text).toContain('<fixture>/lane-merged')
     expect(text).toContain('contains the registered worktree')
-    expect(text).toContain('report.removed')
-    expect(text).toContain('report.kept')
+    expect(text).toContain('history.removed')
+    expect(text).toContain('history.kept')
     record.scenarios.push({
-      scenario: 'built vendored Client registers the panel and renders the real sweep in Report',
+      scenario: 'built vendored Client registers the panel and renders the real sweep in History',
       status: 'pass',
       note: `rendered reports for fixture ${basename(actualContainer)}; live browser walkthrough not run`,
     })
@@ -783,7 +786,7 @@ describe('acceptance: worktree cleanup', { retry: 0 }, () => {
 /** Load the generated browser bundle with a fake module loader and a mock module table. */
 async function loadBuiltClient(
   file: string,
-): Promise<Record<string, unknown> & { apply: unknown; inject: unknown; ReportView: unknown }> {
+): Promise<Record<string, unknown> & { apply: unknown; inject: unknown; HistoryView: unknown }> {
   const code = await readFile(file, 'utf8')
   const element = (type: unknown, props: unknown) => ({ type, props: props ?? {} })
   const component = (name: string) => (props: Record<string, unknown>) => ({

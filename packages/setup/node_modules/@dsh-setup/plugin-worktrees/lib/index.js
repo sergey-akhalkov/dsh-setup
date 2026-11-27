@@ -1,8 +1,11 @@
 import { resolveConfig } from './config.js';
 import { readCandidateWorktree, readRepository, removeCheckout, resolveRepositoryIdentity, } from './git.js';
+import { overviewPayload, workspaceId } from './overview.js';
+import { planRepository } from './policy.js';
 import { ReportStore } from './report.js';
 import { createWorktreeRoutes, } from './routes.js';
 import { SweepSchedule } from './schedule.js';
+import { measureWorkspace, SizeCache } from './sizes.js';
 import { WorkspaceSweeper } from './sweep.js';
 /**
  * Worktrees: a safe scheduled sweep over the workspace's linked Git worktrees
@@ -48,7 +51,20 @@ export function createWorktreeHost(options) {
     const now = options.now ?? Date.now;
     const targets = new Map();
     const identities = new Map();
+    const sizes = new SizeCache(now);
     const gitOptions = options.runGit === undefined ? {} : { run: options.runGit };
+    const wireSize = (measurement) => ({
+        bytes: measurement.bytes,
+        measuredAt: new Date(measurement.measuredAt).toISOString(),
+        partial: measurement.partial,
+        ...(measurement.reason === undefined ? {} : { reason: measurement.reason }),
+    });
+    const targetById = (id) => {
+        for (const target of targets.values())
+            if (target.id === id)
+                return target;
+        return undefined;
+    };
     // Provider availability: an identify that finishes after its provider left
     // stays retained, and only a later resume may arm its timer.
     let paused = false;
@@ -131,7 +147,14 @@ export function createWorktreeHost(options) {
             },
             candidateTimeoutMs: options.candidateTimeoutMs,
         });
-        const target = { identity, workspace: primary, reports, sweeper, discovered: false };
+        const target = {
+            id: workspaceId(identity.commonDir),
+            identity,
+            workspace: primary,
+            reports,
+            sweeper,
+            discovered: false,
+        };
         targets.set(identity.commonDir, target);
         return target;
     };
@@ -150,6 +173,45 @@ export function createWorktreeHost(options) {
         }
         target.schedule.resume();
     };
+    const views = {
+        workspaceById: (id) => targetById(id)?.identity.primary,
+        async overview(currentWorkspace) {
+            // The current session's workspace is always part of the overview; an
+            // unreadable retained workspace is left out instead of failing the list.
+            const currentTarget = currentWorkspace === undefined ? undefined : await targetFor(currentWorkspace);
+            const rows = [];
+            for (const target of targets.values()) {
+                try {
+                    const facts = await options.readRepository(target.identity.primary);
+                    const plan = planRepository(facts, options.config, now(), await options.liveAgentCount(target.identity.primary));
+                    rows.push({ id: target.id, plan, sizeOf: (path) => sizes.get(path) });
+                }
+                catch (error) {
+                    if (target === currentTarget)
+                        throw error;
+                }
+            }
+            return overviewPayload(rows, currentTarget?.id ?? null);
+        },
+        async measure(workspace, rescan) {
+            const target = await targetFor(workspace);
+            const facts = await options.readRepository(target.identity.primary);
+            const measured = await measureWorkspace(facts.worktrees.map((entry) => ({ path: entry.checkout.path })), sizes, rescan ? { now, rescan: true } : { now });
+            const result = new Map();
+            for (const [path, measurement] of measured)
+                result.set(path, wireSize(measurement));
+            return result;
+        },
+        cachedSizes(paths) {
+            const result = new Map();
+            for (const path of paths) {
+                const measurement = sizes.get(path);
+                if (measurement !== undefined)
+                    result.set(path, wireSize(measurement));
+            }
+            return result;
+        },
+    };
     // The extra synchronous count is available to a route that must recheck the
     // live set immediately before a confirmed removal.
     const routes = {
@@ -162,6 +224,7 @@ export function createWorktreeHost(options) {
         ...(options.liveAgentCountNow === undefined
             ? {}
             : { liveAgentCountNow: options.liveAgentCountNow }),
+        views,
         sweep: async (workspace, trigger) => {
             // A request never makes the workspace a target: it uses the repository's
             // shared sweeper, and only live-agent discovery arms a schedule.

@@ -875,13 +875,18 @@ and the plugin never writes `.dsh/workflows/`.
 ## Worktrees panel
 
 [`packages/plugin-worktrees`](../packages/plugin-worktrees) contributes one right-sidebar tab type
-(`sidebar://worktrees`) with a Start-page guide card, a `Worktrees` segment, and a `Report` segment.
-The Host reads `git worktree list --porcelain` plus each checkout's status, merge-base, log, birth
-time, and `git ls-files -v`; no plugin-owned registry is authoritative, so a checkout changed outside
-DSH is reflected on the next read. It never modifies the existing workflow or OpenSpec plugins.
+(`sidebar://worktrees`) with a Start-page guide card. It opens on the current workspace's
+cleanup-first view: a measured linked size with a safe/review/in-use bar, a protected primary strip,
+selectable rows, and a bulk bar. `All workspaces` opens a vertical overview with per-workspace sizes
+and counts; `History` holds the sweep log and `Sweep now`; there is no peer `Report` segment and no
+horizontal workspace tab strip. `View changes` opens a read-only review of the commits outside the
+base branch and the working-tree changes, capped at 256 KiB / 2000 lines / 50 files per view. The
+Host reads `git worktree list --porcelain` plus each checkout's status, merge-base, log, birth time,
+and `git ls-files -v`; no plugin-owned registry is authoritative, so a checkout changed outside DSH
+is reflected on the next read. It never modifies the existing workflow or OpenSpec plugins.
 
 The short version is here; the exact configuration, protection matrix, report format, delete
-contract, and routes are in [DETAIL.md](DETAIL.md).
+contract, size cache, and routes are in [DETAIL.md](DETAIL.md).
 
 | Key              | Default   | Meaning                                                        |
 | ---------------- | --------- | -------------------------------------------------------------- |
@@ -889,6 +894,12 @@ contract, and routes are in [DETAIL.md](DETAIL.md).
 | `sweepAt`        | `"04:00"` | Local wall-clock time of the daily sweep                       |
 | `autoRemove`     | `managed` | `managed` (lane worktrees), `all`, or `off`                    |
 | `minIdleMinutes` | `15`      | Coupling window after creation or last activity                |
+
+**Disk usage.** The Host measures each checkout without following symlinks or junctions, stopping at
+a file count, an elapsed-time limit, an unreadable directory, or another registered checkout root, so
+every file has one owner. A stopped scan is marked partial with its reason and never reported as
+zero; the last value stays visible until `Rescan sizes` replaces it. Per-workspace totals sum linked
+checkouts only — the primary checkout has its own size and is never part of a reclaimable total.
 
 **Safe automatic removal.** A sweep removes a checkout only when every commit of its branch is
 reachable from the base branch (`main`, else the primary checkout's branch), the status read is
@@ -904,13 +915,13 @@ checkout. The default `managed` scope limits that exposure to agent-created lane
 
 **Permanent versus advisory protection.** Permanent protections refuse every removal, including a
 confirmed manual delete: the primary checkout, a checkout under `.agents/worktrees/`, a Git-locked
-checkout, a workflow review snapshot under `.dsh/workflows/snapshots/` (detached ones included), and
-a checkout whose directory contains another registered worktree or an independent Git checkout,
-including one under an ignored directory (an incomplete containment scan also refuses). Advisory
-protections block only the automatic sweep and leave the explicit manual path: an agent executing a
-turn in the workspace in this Host (a turn in another Host process is not visible, so separate Hosts
-do not coordinate removal), the `minIdleMinutes` window, a detached checkout, and the `managed` scope
-for a non-`lane-` branch.
+checkout, a workflow review snapshot under `.dsh/workflows/snapshots/` (detached ones included), a
+checkout whose directory contains another registered worktree or an independent Git checkout,
+including one under an ignored directory (an incomplete containment scan also refuses), and a
+workspace where an agent is executing a turn in this Host. A turn that starts after a confirmation
+was issued also refuses the removal; the check runs again before every direct removal. Advisory
+protections block only the automatic sweep and leave the explicit manual path: the `minIdleMinutes`
+window, a detached checkout, and the `managed` scope for a non-`lane-` branch.
 
 **Report path.** Every sweep attempts one report at
 `<primary checkout>/.dsh/worktrees/reports/<YYYYMMDDTHHMMSSmmmZ>.json` (the full local timestamp is
@@ -918,20 +929,21 @@ in `at`, so the name is valid on Windows) with the trigger, base, and the remove
 worktrees with the reason for each. The last 14 recognized regular files are retained; the Host
 writes and prunes only when the canonical directory resolves inside the primary checkout, so a
 junction or symlink that escapes it writes nothing. A failed write is logged, never changes a removal
-decision, and stays in memory for the Host lifetime; the Report segment shows it even when no report
-file exists.
+decision, and stays in memory for the Host lifetime; History shows it even when no report file exists.
 
-**Delete.** A row marked safe — merged, clean, and outside every advisory protection — is deleted in
-one click. Any other non-permanent row whose contents the Host can verify opens a confirmation even
-when merged and clean (for example a non-`lane-` branch under `managed`, a detached checkout, or a
-checkout inside the `minIdleMinutes` window); the confirmation names its commits outside the base
-branch and its uncommitted files, bound to the Host's fingerprint of the head, the branch or detached
-state, those commits, and the content digest of every changed, staged, and untracked file. A row with
-a populated submodule, an unknown base, or an incomplete status, activity, or flagged-file read is
-refused instead of confirmed. Ignored files are omitted from the confirmation and are deleted with the
-checkout. The Host recomputes the fingerprint on confirmation and refuses a mismatch with refreshed
-details, so content the owner was shown is not force-deleted. A permanent protection is applied before
-the confirmation and refuses even a matching one.
+**Review and delete.** `View changes` lists the commits outside the base branch and the working-tree
+changes with file stats and a unified diff, separates staged from unstaged content, marks truncated
+output, and names files it cannot review (a binary, a submodule, or a path that escapes the checkout
+through a symlink or junction). The review never writes to the checkout and stays readable when the
+loss set cannot be fingerprinted (unknown base, over-limit content, or an unverifiable file); force
+delete is then unavailable. A row marked safe — merged, clean, and outside every advisory protection
+— is deleted in one click. Any other removable row opens the review, and the owner must acknowledge
+the named loss before the fingerprint-bound force delete; the confirmation names its commits outside
+the base branch and its uncommitted files, states that ignored files are also deleted, and the Host
+recomputes the fingerprint and refuses a mismatch with refreshed details. A permanent protection is
+applied before the confirmation and refuses even a matching one. The cleanup preview preselects safe
+rows, leaves review rows explicit, disables in-use and permanently protected rows, and reports each
+row's outcome for a partial bulk removal.
 
 ## Adding a package
 
