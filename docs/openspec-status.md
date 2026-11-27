@@ -1299,6 +1299,8 @@ four P1s: ordinary seeded forks could receive the steer, the fingerprint's dirty
 the turn signal, and the shell-tick and invalid-directory fixtures did not prove their negative. They
 are fixed with a seeded-fork exclusion and test, an abortable controlled read, an in-turn disk tick
 without a write observation, and an existing invalid-directory plan. The whole-tree build is green
-again; the full gate is rerun on this revision. The last recorded full green gate was the prior
-revision (3589 tests, 3 skipped). A fresh section-1 review of the fixed revision runs as
+again. A full-gate rerun on this revision stopped at typecheck on the concurrent
+`add-worktree-cleanup` test (`plugin-worktrees/test/git.test.ts`), not on this change; the workflows
+package typecheck, build, and 22/22 early-lane tests are green. The last complete full green gate
+remains the prior revision (3589 tests, 3 skipped). A fresh section-1 review of the fixed revision runs as
 `run-mwywizgo-8c6e90ab`; its verdict is pending.
