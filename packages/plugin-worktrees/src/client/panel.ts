@@ -1,11 +1,10 @@
 /**
  * Worktrees panel data: document-relative Host routes, the additive wire
- * shapes the routes return, defensive decoders, relative-time wording, status
- * tones, and the requests the right-sidebar tab makes. No React here.
+ * shapes the routes return, defensive decoders, status tones, and the requests
+ * the right-sidebar tab makes. No React here.
  */
 
-import type { RelativeTimeUnit, TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
-import { relativeTime } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 
 /** Document-relative list route; relative so the Web and desktop shells agree. */
 export const LIST_PATH = 'api/plugins/dsh-setup-worktrees/list'
@@ -13,6 +12,23 @@ export const DETAIL_PATH = 'api/plugins/dsh-setup-worktrees/detail'
 export const REPORTS_PATH = 'api/plugins/dsh-setup-worktrees/reports'
 export const SWEEP_PATH = 'api/plugins/dsh-setup-worktrees/sweep'
 export const REMOVE_PATH = 'api/plugins/dsh-setup-worktrees/remove'
+export const OVERVIEW_PATH = 'api/plugins/dsh-setup-worktrees/overview'
+export const SIZES_PATH = 'api/plugins/dsh-setup-worktrees/sizes'
+export const DIFF_PATH = 'api/plugins/dsh-setup-worktrees/diff'
+
+/** A request's subject: the current live session, a retained workspace id, or both. */
+export interface RequestTarget {
+  readonly session?: string
+  readonly workspace?: string
+}
+
+/** One measured size as the Host returns it. */
+export interface SizeMeasurement {
+  readonly bytes: number
+  readonly measuredAt: string
+  readonly partial: boolean
+  readonly reason?: string
+}
 
 /** Tab-type registry identity; also the body slot key. */
 export const WORKTREES_ID = '@dsh-setup/plugin-worktrees/panel'
@@ -36,8 +52,12 @@ export interface WorktreeRow {
   readonly detached: boolean
   readonly created: string | null
   readonly lastActivity: string | null
+  /** Tri-state ancestry: null when it could not be determined. */
+  readonly merged: boolean | null
   readonly changedFiles: number
   readonly unmergedCommits: number
+  /** The last measured disk usage; null until a scan ran. */
+  readonly size: SizeMeasurement | null
 }
 
 /** The repository header facts. */
@@ -53,6 +73,71 @@ export interface RepoFacts {
 export interface ListResponse {
   readonly repo: RepoFacts
   readonly worktrees: readonly WorktreeRow[]
+}
+
+/** One cleanup category's count and measured size. */
+export interface CategoryFacts {
+  readonly count: number
+  readonly size: SizeMeasurement | null
+}
+
+/** One workspace row of the vertical overview. */
+export interface WorkspaceRow {
+  readonly id: string
+  readonly name: string
+  readonly primary: string
+  readonly base: string | null
+  readonly current: boolean
+  readonly linked: number
+  readonly liveAgents: number
+  readonly safe: CategoryFacts
+  readonly review: CategoryFacts
+  readonly inUse: CategoryFacts
+  readonly total: SizeMeasurement | null
+}
+
+export interface OverviewResponse {
+  readonly current: string | null
+  readonly workspaces: readonly WorkspaceRow[]
+}
+
+export interface SizesResponse {
+  readonly sizes: readonly { readonly path: string; readonly size: SizeMeasurement | null }[]
+}
+
+/** One reviewed file with its bounded diff. */
+export interface DiffFile {
+  readonly path: string
+  readonly code: string
+  readonly untracked: boolean
+  readonly additions: number | null
+  readonly deletions: number | null
+  readonly binary: boolean
+  readonly diff: string
+  readonly truncated: boolean
+  readonly notReviewable?: string
+}
+
+export interface DiffCommit {
+  readonly hash: string
+  readonly subject: string
+  readonly at: string | null
+}
+
+export interface DiffResponse {
+  readonly worktree: WorktreeRow
+  readonly base: string | null
+  readonly detached: boolean
+  readonly commits: readonly DiffCommit[]
+  readonly commitsComplete: boolean
+  readonly commitFiles: readonly DiffFile[]
+  readonly workingFiles: readonly DiffFile[]
+  readonly truncated: boolean
+  readonly truncatedReason?: string
+  /** The exact loss the force confirmation carries; absent when unverifiable. */
+  readonly confirmation?: Confirmation
+  /** Why force delete is unavailable; the review is still readable. */
+  readonly refusal?: string
 }
 
 export interface WireFile {
@@ -145,23 +230,6 @@ export function statusTone(status: string): TagTone {
   }
 }
 
-/** Relative-time wording of a stored instant, e.g. `2h ago`. */
-export function relativeLabel(iso: string | null, now: Date = new Date()): string | null {
-  if (iso === null) return null
-  const at = new Date(iso).getTime()
-  if (Number.isNaN(at)) return null
-  const { unit, n } = relativeTime(at, now.getTime())
-  if (unit === 'now') return 'just now'
-  const suffix: Record<Exclude<RelativeTimeUnit, 'now'>, string> = {
-    minutes: 'm',
-    hours: 'h',
-    days: 'd',
-    months: 'mo',
-    years: 'y',
-  }
-  return `${String(n)}${suffix[unit]} ago`
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -183,6 +251,23 @@ function count(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
+function decodeSize(value: unknown): SizeMeasurement | undefined {
+  if (value === null) return undefined
+  if (!isRecord(value)) return undefined
+  const bytes = count(value.bytes)
+  const measuredAt = text(value.measuredAt)
+  const partial = flag(value.partial)
+  const reason = value.reason === undefined ? undefined : text(value.reason)
+  if (bytes === undefined || measuredAt === undefined || partial === undefined) return undefined
+  if (value.reason !== undefined && reason === undefined) return undefined
+  return {
+    bytes,
+    measuredAt,
+    partial,
+    ...(reason === undefined ? {} : { reason }),
+  }
+}
+
 function decodeRow(value: unknown): WorktreeRow | undefined {
   if (!isRecord(value)) return undefined
   const path = text(value.path)
@@ -197,8 +282,11 @@ function decodeRow(value: unknown): WorktreeRow | undefined {
   const eligible = flag(value.eligible)
   const detached = flag(value.detached)
   const primary = flag(value.primary) ?? status === 'primary'
-  const changedFiles = count(value.changedFiles)
-  const unmergedCommits = count(value.unmergedCommits)
+  const changedFiles = countOf(value.changedFiles)
+  const unmergedCommits = countOf(value.unmergedCommits)
+  const merged =
+    value.merged === undefined || value.merged === null ? null : flag(value.merged)
+  const size = value.size === undefined ? null : value.size === null ? null : decodeSize(value.size)
   if (
     path === undefined ||
     head === undefined ||
@@ -212,7 +300,9 @@ function decodeRow(value: unknown): WorktreeRow | undefined {
     eligible === undefined ||
     detached === undefined ||
     changedFiles === undefined ||
-    unmergedCommits === undefined
+    unmergedCommits === undefined ||
+    (value.merged !== undefined && value.merged !== null && merged === undefined) ||
+    (value.size !== undefined && value.size !== null && size === undefined)
   ) {
     return undefined
   }
@@ -229,8 +319,10 @@ function decodeRow(value: unknown): WorktreeRow | undefined {
     detached,
     created,
     lastActivity,
+    merged: merged ?? null,
     changedFiles,
     unmergedCommits,
+    size: size ?? null,
   }
 }
 
@@ -455,9 +547,9 @@ export class DetailLoader {
   private sequence = 0
 
   constructor(
-    private readonly sessionId: string,
+    private readonly target: RequestTarget,
     private readonly fetchDetail: (
-      sessionId: string,
+      target: RequestTarget,
       path: string,
     ) => Promise<DetailResponse> = requestDetail,
   ) {}
@@ -467,7 +559,7 @@ export class DetailLoader {
     this.sequence += 1
     const token = this.sequence
     try {
-      const payload = await this.fetchDetail(this.sessionId, path)
+      const payload = await this.fetchDetail(this.target, path)
       return this.sequence === token ? payload : undefined
     } catch (error) {
       if (this.sequence !== token) return undefined
@@ -493,13 +585,211 @@ async function failureOf(response: Response, fallback: string): Promise<Error> {
   return new Error(error ?? `${fallback} (${String(response.status)}).`)
 }
 
-function sessionQuery(sessionId: string): string {
-  return `session=${encodeURIComponent(sessionId)}`
+function decodeCategory(value: unknown): CategoryFacts | undefined {
+  if (!isRecord(value)) return undefined
+  const count = countOf(value.count)
+  const size = value.size === null ? null : decodeSize(value.size)
+  if (count === undefined || (value.size !== null && size === undefined)) return undefined
+  return { count, size: size ?? null }
+}
+
+function decodeWorkspaceRow(value: unknown): WorkspaceRow | undefined {
+  if (!isRecord(value)) return undefined
+  const id = text(value.id)
+  const name = text(value.name)
+  const primary = text(value.primary)
+  const base = nullableText(value.base)
+  const current = flag(value.current)
+  const linked = countOf(value.linked)
+  const liveAgents = countOf(value.liveAgents) ?? 0
+  const safe = decodeCategory(value.safe)
+  const review = decodeCategory(value.review)
+  const inUse = decodeCategory(value.inUse)
+  const total = value.total === null ? null : decodeSize(value.total)
+  if (
+    id === undefined ||
+    name === undefined ||
+    primary === undefined ||
+    base === undefined ||
+    current === undefined ||
+    linked === undefined ||
+    safe === undefined ||
+    review === undefined ||
+    inUse === undefined ||
+    (value.total !== null && total === undefined)
+  ) {
+    return undefined
+  }
+  return {
+    id,
+    name,
+    primary,
+    base,
+    current,
+    linked,
+    liveAgents,
+    safe,
+    review,
+    inUse,
+    total: total ?? null,
+  }
+}
+
+/** Decode the vertical overview. */
+export function decodeOverview(body: unknown): OverviewResponse | undefined {
+  if (!isRecord(body) || !Array.isArray(body.workspaces)) return undefined
+  const current = body.current === null ? null : text(body.current)
+  if (body.current !== null && current === undefined) return undefined
+  const workspaces: WorkspaceRow[] = []
+  for (const entry of body.workspaces) {
+    const row = decodeWorkspaceRow(entry)
+    if (row === undefined) return undefined
+    workspaces.push(row)
+  }
+  return { current: current ?? null, workspaces }
+}
+
+/** Decode one sizes rescan response. */
+export function decodeSizes(body: unknown): SizesResponse | undefined {
+  if (!isRecord(body) || !Array.isArray(body.sizes)) return undefined
+  const sizes: { path: string; size: SizeMeasurement | null }[] = []
+  for (const entry of body.sizes) {
+    if (!isRecord(entry)) return undefined
+    const path = text(entry.path)
+    const size = entry.size === null ? null : decodeSize(entry.size)
+    if (path === undefined || (entry.size !== null && size === undefined)) return undefined
+    sizes.push({ path, size: size ?? null })
+  }
+  return { sizes }
+}
+
+function decodeDiffFile(value: unknown): DiffFile | undefined {
+  if (!isRecord(value)) return undefined
+  const path = text(value.path)
+  const code = text(value.code)
+  const untracked = flag(value.untracked)
+  const binary = flag(value.binary)
+  const diff = text(value.diff)
+  const truncated = flag(value.truncated)
+  const additions = value.additions === null ? null : countOf(value.additions)
+  const deletions = value.deletions === null ? null : countOf(value.deletions)
+  const notReviewable = value.notReviewable === undefined ? undefined : text(value.notReviewable)
+  if (
+    path === undefined ||
+    code === undefined ||
+    untracked === undefined ||
+    binary === undefined ||
+    diff === undefined ||
+    truncated === undefined ||
+    (value.additions !== null && additions === undefined) ||
+    (value.deletions !== null && deletions === undefined) ||
+    (value.notReviewable !== undefined && notReviewable === undefined)
+  ) {
+    return undefined
+  }
+  return {
+    path,
+    code,
+    untracked,
+    additions: additions ?? null,
+    deletions: deletions ?? null,
+    binary,
+    diff,
+    truncated,
+    ...(notReviewable === undefined ? {} : { notReviewable }),
+  }
+}
+
+function decodeDiffFiles(value: unknown): DiffFile[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const files: DiffFile[] = []
+  for (const entry of value) {
+    const file = decodeDiffFile(entry)
+    if (file === undefined) return undefined
+    files.push(file)
+  }
+  return files
+}
+
+function decodeDiffCommit(value: unknown): DiffCommit | undefined {
+  if (!isRecord(value)) return undefined
+  const hash = text(value.hash)
+  const subject = text(value.subject)
+  const at = value.at === null ? null : text(value.at)
+  if (hash === undefined || subject === undefined || (value.at !== null && at === undefined)) {
+    return undefined
+  }
+  return { hash, subject, at: at ?? null }
+}
+
+/** Decode the bounded review of one worktree. */
+export function decodeDiff(body: unknown): DiffResponse | undefined {
+  if (!isRecord(body)) return undefined
+  const worktree = decodeRow(body.worktree)
+  const base = nullableText(body.base)
+  const detached = flag(body.detached)
+  const commitsComplete = flag(body.commitsComplete)
+  const commitFiles = decodeDiffFiles(body.commitFiles)
+  const workingFiles = decodeDiffFiles(body.workingFiles)
+  const truncated = flag(body.truncated)
+  if (
+    worktree === undefined ||
+    base === undefined ||
+    detached === undefined ||
+    commitsComplete === undefined ||
+    commitFiles === undefined ||
+    workingFiles === undefined ||
+    truncated === undefined ||
+    !Array.isArray(body.commits)
+  ) {
+    return undefined
+  }
+  const commits: DiffCommit[] = []
+  for (const entry of body.commits) {
+    const commit = decodeDiffCommit(entry)
+    if (commit === undefined) return undefined
+    commits.push(commit)
+  }
+  const confirmation =
+    body.confirmation === undefined ? undefined : decodeConfirmation(body.confirmation)
+  if (body.confirmation !== undefined && confirmation === undefined) return undefined
+  const refusal = body.refusal === undefined ? undefined : text(body.refusal)
+  if (body.refusal !== undefined && refusal === undefined) return undefined
+  const truncatedReason =
+    body.truncatedReason === undefined ? undefined : text(body.truncatedReason)
+  if (body.truncatedReason !== undefined && truncatedReason === undefined) return undefined
+  return {
+    worktree,
+    base,
+    detached,
+    commits,
+    commitsComplete,
+    commitFiles,
+    workingFiles,
+    truncated,
+    ...(truncatedReason === undefined ? {} : { truncatedReason }),
+    ...(confirmation === undefined ? {} : { confirmation }),
+    ...(refusal === undefined ? {} : { refusal }),
+  }
+}
+
+function targetQuery(target: RequestTarget): string {
+  const params = new URLSearchParams()
+  if (target.session !== undefined) params.set('session', target.session)
+  if (target.workspace !== undefined) params.set('workspace', target.workspace)
+  return params.toString()
+}
+
+function targetBody(target: RequestTarget): Record<string, string> {
+  return {
+    ...(target.session === undefined ? {} : { session: target.session }),
+    ...(target.workspace === undefined ? {} : { workspace: target.workspace }),
+  }
 }
 
 /** Read the workspace's worktree inventory. */
-export async function requestList(sessionId: string): Promise<ListResponse> {
-  const response = await fetch(`${LIST_PATH}?${sessionQuery(sessionId)}`, {
+export async function requestList(target: RequestTarget): Promise<ListResponse> {
+  const response = await fetch(`${LIST_PATH}?${targetQuery(target)}`, {
     headers: { accept: 'application/json' },
     credentials: 'same-origin',
   })
@@ -510,9 +800,12 @@ export async function requestList(sessionId: string): Promise<ListResponse> {
 }
 
 /** Read one worktree's commits and files, plus its confirmation when unsafe. */
-export async function requestDetail(sessionId: string, path: string): Promise<DetailResponse> {
+export async function requestDetail(
+  target: RequestTarget,
+  path: string,
+): Promise<DetailResponse> {
   const response = await fetch(
-    `${DETAIL_PATH}?${sessionQuery(sessionId)}&path=${encodeURIComponent(path)}`,
+    `${DETAIL_PATH}?${targetQuery(target)}&path=${encodeURIComponent(path)}`,
     { headers: { accept: 'application/json' }, credentials: 'same-origin' },
   )
   if (!response.ok) throw await failureOf(response, 'The worktree detail request failed')
@@ -521,9 +814,21 @@ export async function requestDetail(sessionId: string, path: string): Promise<De
   return payload
 }
 
+/** Read one worktree's bounded change review. */
+export async function requestDiff(target: RequestTarget, path: string): Promise<DiffResponse> {
+  const response = await fetch(
+    `${DIFF_PATH}?${targetQuery(target)}&path=${encodeURIComponent(path)}`,
+    { headers: { accept: 'application/json' }, credentials: 'same-origin' },
+  )
+  if (!response.ok) throw await failureOf(response, 'The change review request failed')
+  const payload = decodeDiff(await response.json())
+  if (payload === undefined) throw new Error('The change review response was not understood.')
+  return payload
+}
+
 /** Read the recent sweeps and the latest report-write failure. */
-export async function requestReports(sessionId: string): Promise<ReportsResponse> {
-  const response = await fetch(`${REPORTS_PATH}?${sessionQuery(sessionId)}`, {
+export async function requestReports(target: RequestTarget): Promise<ReportsResponse> {
+  const response = await fetch(`${REPORTS_PATH}?${targetQuery(target)}`, {
     headers: { accept: 'application/json' },
     credentials: 'same-origin',
   })
@@ -533,13 +838,42 @@ export async function requestReports(sessionId: string): Promise<ReportsResponse
   return payload
 }
 
-/** Run one sweep for the session workspace. */
-export async function requestSweep(sessionId: string): Promise<SweepResponse> {
+/** Read every workspace known to the Host. */
+export async function requestOverview(target: RequestTarget): Promise<OverviewResponse> {
+  const response = await fetch(`${OVERVIEW_PATH}?${targetQuery(target)}`, {
+    headers: { accept: 'application/json' },
+    credentials: 'same-origin',
+  })
+  if (!response.ok) throw await failureOf(response, 'The workspace overview request failed')
+  const payload = decodeOverview(await response.json())
+  if (payload === undefined) throw new Error('The workspace overview response was not understood.')
+  return payload
+}
+
+/** Measure (or rescan) one workspace's linked checkouts. */
+export async function requestSizes(
+  target: RequestTarget,
+  rescan: boolean,
+): Promise<SizesResponse> {
+  const response = await fetch(SIZES_PATH, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify({ ...targetBody(target), rescan }),
+  })
+  if (!response.ok) throw await failureOf(response, 'The size scan request failed')
+  const payload = decodeSizes(await response.json())
+  if (payload === undefined) throw new Error('The size scan response was not understood.')
+  return payload
+}
+
+/** Run one sweep for the selected workspace. */
+export async function requestSweep(target: RequestTarget): Promise<SweepResponse> {
   const response = await fetch(SWEEP_PATH, {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json' },
     credentials: 'same-origin',
-    body: JSON.stringify({ session: sessionId }),
+    body: JSON.stringify(targetBody(target)),
   })
   if (!response.ok) throw await failureOf(response, 'The sweep request failed')
   const payload = decodeSweep(await response.json())
@@ -553,11 +887,11 @@ export async function requestSweep(sessionId: string): Promise<SweepResponse> {
  * refuses a mismatch with the refreshed confirmation.
  */
 export async function requestRemove(
-  sessionId: string,
+  target: RequestTarget,
   path: string,
   confirmation?: Confirmation,
 ): Promise<RemoveResponse> {
-  const body: Record<string, unknown> = { session: sessionId, path }
+  const body: Record<string, unknown> = { ...targetBody(target), path }
   if (confirmation !== undefined) {
     body.confirm = true
     body.fingerprint = confirmation.fingerprint
@@ -585,19 +919,19 @@ export async function requestRemove(
   return payload
 }
 
-/** What one delete click decided on the panel side. */
+/** What one delete decided on the panel side. */
 export type DeleteOutcome =
   | { readonly status: 'removed' }
   | { readonly status: 'refused'; readonly reason: string; readonly confirmation?: Confirmation }
 
 /** Delete one worktree; a refusal carrying a refreshed confirmation reopens it. */
 export async function deleteWorktree(
-  sessionId: string,
+  target: RequestTarget,
   path: string,
   confirmation?: Confirmation,
 ): Promise<DeleteOutcome> {
   try {
-    await requestRemove(sessionId, path, confirmation)
+    await requestRemove(target, path, confirmation)
     return { status: 'removed' }
   } catch (error) {
     if (error instanceof Refused) {
@@ -609,4 +943,9 @@ export async function deleteWorktree(
     }
     throw error
   }
+}
+
+/** The `count` helper under a name the newer decoders use without shadowing. */
+function countOf(value: unknown): number | undefined {
+  return count(value)
 }

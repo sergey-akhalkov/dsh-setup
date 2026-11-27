@@ -80,26 +80,26 @@
 
 ## 7. Shared contract and Host reads (lane 7, owns `packages/plugin-worktrees/src/host/**`, `packages/plugin-worktrees/src/client/panel.ts`, `packages/plugin-worktrees/test/git.test.ts`, `packages/plugin-worktrees/test/routes.test.ts`, `packages/plugin-worktrees/test/sizes.test.ts`, `packages/plugin-worktrees/test/overview.test.ts`, `packages/plugin-worktrees/test/diff.test.ts`)
 
-- [ ] 7.1 Serial contract first: add the wire shapes for size/measurement/partial state, workspace
+- [x] 7.1 Serial contract first: add the wire shapes for size/measurement/partial state, workspace
   overview, and bounded diff to `src/client/panel.ts` and the Host route handlers; add decoder and
   route fixtures. Commit the change directory plus these contract files before dispatching the Client
   lane. Verify `pnpm typecheck` for `@dsh-setup/plugin-worktrees` and the decoder fixtures pass.
-- [ ] 7.2 Implement the bounded size scan and cache: walk each linked checkout without following
+- [x] 7.2 Implement the bounded size scan and cache: walk each linked checkout without following
   symlinks or junctions, stop on a limit/error and report partial with a reason, record `measuredAt`,
   keep the primary checkout separate from linked totals, stop a parent scan at another registered checkout root so every file has one owner, add the `sizes` rescan route, and aggregate per workspace. Verify
   `test/sizes.test.ts` covers complete, partial, rescan retention, primary exclusion, and workspace
   sums.
-- [ ] 7.3 Implement the `overview` Host route: enumerate workspaces known to the Host, map them to
+- [x] 7.3 Implement the `overview` Host route: enumerate workspaces known to the Host, map them to
   primary checkouts, dedupe by Git common directory, aggregate linked size and safe/review/in-use
   counts, and refuse caller-supplied paths. Verify `test/overview.test.ts` covers unregistered paths,
   duplicate session directories, primary/base resolution, and empty overviews.
-- [ ] 7.4 Implement the `diff` Host route: commits outside the base branch and working-tree changes,
+- [x] 7.4 Implement the `diff` Host route: commits outside the base branch and working-tree changes,
   file status/stats, unified diff, fixed byte/line/file caps with a truncation flag, read-only Git
   arguments, fresh-inventory path resolution, and detached/unknown-base handling. Verify
   `test/diff.test.ts` covers unmerged commits, dirty/untracked files, truncation, a stale path,
   detached commits, and no working-tree write.
 
-- [ ] 7.5 Make a live turn a permanent Host removal refusal independently of displayed status: evaluate the current live-agent count before dirty/unmerged/detached/manual classification and again before a direct removal. A fingerprint issued while idle must not remove once a turn starts; a minIdleMinutes-only row must still receive its documented confirmation. Verify a direct route test for a dirty checkout with a turn starting after confirmation (zero Git removal calls) and a zero-agent idle-window confirmation.
+- [x] 7.5 Make a live turn a permanent Host removal refusal independently of displayed status: evaluate the current live-agent count before dirty/unmerged/detached/manual classification and again before a direct removal. A fingerprint issued while idle must not remove once a turn starts; a minIdleMinutes-only row must still receive its documented confirmation. Verify a direct route test for a dirty checkout with a turn starting after confirmation (zero Git removal calls) and a zero-agent idle-window confirmation.
 ## 8. Client: C panel, overview, review, and force delete (lane 8, owns `packages/plugin-worktrees/src/client/index.tsx`, `packages/plugin-worktrees/src/client/panel.ts` consumers, `packages/plugin-worktrees/test/client.test.ts`, `packages/plugin-worktrees/test/pane.test.ts`, `packages/plugin-worktrees/locale/en.json`)
 
 - [ ] 8.1 Replace the old segments/table with the cleanup-first current-workspace panel matching

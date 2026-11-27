@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstat, open, opendir, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises'
+import { lstat, open, opendir, readdir, readlink, realpath, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 
@@ -260,6 +260,21 @@ async function gitText(
     throw new GitCommandError(`git ${args[0] ?? 'command'} output was truncated`, null)
   }
   return result.stdout.toString('utf8')
+}
+
+/**
+ * One read-only Git command for the panel's review and fingerprint paths.
+ * Reaching the byte cap is reported, never thrown, so the caller can render the
+ * available content with a truncation marker.
+ */
+export async function readGitText(
+  args: readonly string[],
+  cwd: string,
+  options: GitOptions = {},
+  maxBytes = 256 * 1024,
+): Promise<{ text: string; truncated: boolean }> {
+  const result = await git(optionsWithDefaults(options), args, cwd, { maxBytes })
+  return { text: result.stdout.toString('utf8'), truncated: result.truncated }
 }
 
 async function gitExit(
@@ -1516,8 +1531,20 @@ export async function mapLimit<T, R>(
   return results
 }
 
-/** The sha256 of one file's content, its symlink target bytes, or a fixed marker. */
-export async function contentDigest(path: string): Promise<string> {
+/** One file's content exceeded the fingerprint input budget. */
+export class ContentBudgetError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ContentBudgetError'
+  }
+}
+
+/**
+ * The sha256 of one file's content, its symlink target bytes, or a fixed marker.
+ * `maxBytes` bounds one regular file's read so an oversized loss set cannot
+ * allocate without limit; the error leaves the fingerprint unissued.
+ */
+export async function contentDigest(path: string, maxBytes = Number.POSITIVE_INFINITY): Promise<string> {
   let stats: Awaited<ReturnType<typeof lstat>>
   try {
     stats = await lstat(path)
@@ -1532,9 +1559,31 @@ export async function contentDigest(path: string): Promise<string> {
     return `symlink:${createHash('sha256').update(target).digest('hex')}`
   }
   if (stats.isDirectory()) return 'directory'
-  return createHash('sha256')
-    .update(await readFile(path))
-    .digest('hex')
+  if (stats.size > maxBytes) {
+    throw new ContentBudgetError(
+      `"${path}" is larger than the remaining fingerprint input budget`,
+    )
+  }
+  const handle = await open(path, 'r')
+  try {
+    const hash = createHash('sha256')
+    const buffer = Buffer.alloc(64 * 1024)
+    let total = 0
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
+      if (bytesRead === 0) break
+      total += bytesRead
+      if (total > maxBytes) {
+        throw new ContentBudgetError(
+          `"${path}" grew beyond the fingerprint input budget while it was hashed`,
+        )
+      }
+      hash.update(buffer.subarray(0, bytesRead))
+    }
+    return hash.digest('hex')
+  } finally {
+    await handle.close()
+  }
 }
 
 /** Pathspec characters one index read may carry; Windows limits the command line. */

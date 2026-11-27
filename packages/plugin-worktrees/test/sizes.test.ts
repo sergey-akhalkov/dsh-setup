@@ -1,0 +1,145 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { afterAll, describe, expect, it } from 'vitest'
+import {
+  aggregateSizes,
+  measureCheckout,
+  measureWorkspace,
+  SizeCache,
+  type SizeMeasurement,
+} from '../src/host/sizes.ts'
+
+const temporary: string[] = []
+
+afterAll(async () => {
+  await Promise.all(
+    temporary
+      .splice(0)
+      .map((directory) =>
+        rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }).catch(
+          () => undefined,
+        ),
+      ),
+  )
+})
+
+async function container(prefix: string): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), prefix))
+  temporary.push(directory)
+  return directory
+}
+
+async function file(path: string, bytes: number): Promise<void> {
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, Buffer.alloc(bytes, 0x61))
+}
+
+describe('bounded size scan', () => {
+  it('sums every regular file without following a link outside the checkout', async ({ skip }) => {
+    const root = join(await container('worktrees-sizes-'), 'checkout')
+    await file(join(root, 'a.txt'), 10)
+    await file(join(root, 'nested', 'b.txt'), 20)
+    const outside = join(root, '..', 'outside')
+    await file(join(outside, 'big.txt'), 4096)
+    try {
+      await symlink(outside, join(root, 'linked'), 'dir')
+    } catch {
+      // Symlink creation needs a privilege this machine may not grant.
+      skip()
+      return
+    }
+    const measurement = await measureCheckout({ root })
+    expect(measurement.partial).toBe(false)
+    expect(measurement.bytes).toBe(30)
+    expect(measurement.reason).toBeUndefined()
+  })
+
+  it('reports a stopped scan as partial with the reason, never zero', async () => {
+    const root = join(await container('worktrees-sizes-'), 'checkout')
+    for (let index = 0; index < 4; index += 1) {
+      await file(join(root, `f-${String(index)}.txt`), 10)
+    }
+    const limited = await measureCheckout({ root, maxFiles: 2 })
+    expect(limited.partial).toBe(true)
+    expect(limited.bytes).toBeGreaterThan(0)
+    expect(limited.reason).toContain('more than 2 files')
+
+    let tick = 0
+    const timed = await measureCheckout({
+      root,
+      maxElapsedMs: 500,
+      now: () => {
+        tick += 1000
+        return tick
+      },
+    })
+    expect(timed.partial).toBe(true)
+    expect(timed.reason).toContain('took longer than')
+  })
+
+  it('stops a parent scan at another registered checkout root', async () => {
+    const containerRoot = await container('worktrees-sizes-')
+    const parent = join(containerRoot, 'parent')
+    const child = join(parent, 'nested', 'child')
+    await file(join(parent, 'parent.txt'), 100)
+    await file(join(child, 'child.txt'), 700)
+    const parentOnly = await measureCheckout({ root: parent, excludeRoots: [child] })
+    expect(parentOnly.partial).toBe(false)
+    expect(parentOnly.bytes).toBe(100)
+  })
+})
+
+describe('size cache and workspace sums', () => {
+  it('keeps the last value until a rescan replaces it', async () => {
+    const root = join(await container('worktrees-sizes-'), 'checkout')
+    await file(join(root, 'a.txt'), 10)
+    const cache = new SizeCache(() => 1_000)
+    const cached: SizeMeasurement = { bytes: 999, measuredAt: 900, partial: false }
+    cache.set(root, cached)
+    expect(cache.get(root)).toEqual(cached)
+
+    const reused = await measureWorkspace([{ path: root }], cache)
+    expect(reused.get(root)?.bytes).toBe(999)
+
+    const rescanned = await measureWorkspace([{ path: root }], cache, { rescan: true })
+    expect(rescanned.get(root)?.bytes).toBe(10)
+    expect(cache.get(root)?.bytes).toBe(10)
+  })
+
+  it('sums linked checkouts once and excludes the primary from the total', async () => {
+    const containerRoot = await container('worktrees-sizes-')
+    const primary = join(containerRoot, 'primary')
+    const lane = join(containerRoot, 'lane')
+    await file(join(primary, 'primary.txt'), 100)
+    await file(join(lane, 'lane.txt'), 250)
+    // The lane is nested inside the primary's tree for this fixture so the
+    // primary scan must stop at the registered lane root.
+    const nestedLane = join(primary, 'checkouts', 'lane')
+    await file(join(nestedLane, 'lane.txt'), 250)
+    const cache = new SizeCache(() => 1_000)
+    const measured = await measureWorkspace(
+      [{ path: primary }, { path: lane }, { path: nestedLane }],
+      cache,
+      { rescan: true },
+    )
+    expect(measured.get(primary)?.bytes).toBe(100)
+    expect(measured.get(nestedLane)?.bytes).toBe(250)
+    const total = aggregateSizes([measured.get(lane), measured.get(nestedLane)])
+    expect(total?.bytes).toBe(500)
+    expect(total?.partial).toBe(false)
+  })
+
+  it('makes an aggregate partial when one measurement is partial', () => {
+    const total = aggregateSizes([
+      { bytes: 100, measuredAt: 1, partial: false },
+      { bytes: 200, measuredAt: 2, partial: true, reason: 'permission denied' },
+      undefined,
+    ])
+    expect(total?.bytes).toBe(300)
+    expect(total?.partial).toBe(true)
+    expect(total?.reason).toContain('permission denied')
+    expect(total?.measuredAt).toBe(2)
+    expect(aggregateSizes([undefined])).toBeUndefined()
+  })
+})

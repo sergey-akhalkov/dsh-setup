@@ -1,0 +1,280 @@
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { afterAll, describe, expect, it } from 'vitest'
+import {
+  readRepository,
+  removeCheckout,
+  resolveRepositoryIdentity,
+  samePath,
+} from '../src/host/git.ts'
+import { createWorktreeHost, type WorktreeHost, type WorktreeHostOptions } from '../src/host/index.ts'
+import {
+  createWorktreeRoutes,
+  type FetchRoute,
+  type ListPayload,
+  type OverviewPayload,
+  WORKTREE_OVERVIEW_ROUTE,
+  WORKTREE_SIZES_ROUTE,
+  WORKTREES_ROUTE,
+} from '../src/host/routes.ts'
+import { decodeOverview, decodeSizes } from '../src/client/panel.ts'
+import { measureCheckout } from '../src/host/sizes.ts'
+
+const temporary: string[] = []
+
+afterAll(async () => {
+  await Promise.all(
+    temporary
+      .splice(0)
+      .map((directory) =>
+        rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }).catch(
+          () => undefined,
+        ),
+      ),
+  )
+})
+
+function git(cwd: string, args: readonly string[]): string {
+  return execFileSync('git', [...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  })
+}
+
+async function initRepo(root: string): Promise<void> {
+  await mkdir(root, { recursive: true })
+  git(root, ['init', '-q', '-b', 'main'])
+  git(root, ['config', 'user.email', 'test@example.invalid'])
+  git(root, ['config', 'user.name', 'overview test'])
+  await writeFile(join(root, 'README.md'), '# fixture\n', 'utf8')
+  git(root, ['add', '.'])
+  git(root, ['commit', '-qm', 'fixture'])
+}
+
+interface Fixture {
+  readonly container: string
+  readonly root: string
+  readonly lane: string
+}
+
+async function fixture(): Promise<Fixture> {
+  const container = await mkdtemp(join(tmpdir(), 'worktrees-overview-'))
+  temporary.push(container)
+  const root = join(container, 'repo')
+  await initRepo(root)
+  const lane = join(container, 'lane-merged')
+  git(root, ['worktree', 'add', '-q', '-b', 'lane-merged', lane])
+  await writeFile(join(lane, 'lane.txt'), 'a'.repeat(300), 'utf8')
+  git(lane, ['add', '.'])
+  git(lane, ['commit', '-qm', 'lane work'])
+  git(root, ['merge', '-q', '--ff-only', 'lane-merged'])
+  return { container, root, lane }
+}
+
+function hostFor(
+  fixturePaths: { readonly root: string },
+  options: Partial<WorktreeHostOptions> = {},
+): WorktreeHost {
+  return createWorktreeHost({
+    config: { staleDays: 7, sweepAt: '04:00', autoRemove: 'managed', minIdleMinutes: 0 },
+    workspaceOf: (sessionId) => {
+      if (sessionId === 's1') return fixturePaths.root
+      if (sessionId === 's2') return join(fixturePaths.root, 'packages', 'nested')
+      return undefined
+    },
+    readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
+    readRepository: (workspace) => readRepository(workspace),
+    liveAgentCount: async () => 0,
+    liveAgentCountNow: () => 0,
+    remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
+    startSchedules: false,
+    ...options,
+  })
+}
+
+function routeOf(routes: readonly FetchRoute[], path: string): FetchRoute {
+  const route = routes.find((entry) => entry.path === path)
+  if (route === undefined) throw new Error(`no route ${path}`)
+  return route
+}
+
+async function get(
+  routes: readonly FetchRoute[],
+  path: string,
+  params: Record<string, string> = {},
+): Promise<Response> {
+  const query = new URLSearchParams(params).toString()
+  return routeOf(routes, path).fetch(new Request(`http://host${path}?${query}`))
+}
+
+async function post(
+  routes: readonly FetchRoute[],
+  path: string,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  return routeOf(routes, path).fetch(
+    new Request(`http://host${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  )
+}
+
+describe('workspaces overview', { timeout: 120_000 }, () => {
+  it('returns an empty overview for a host with no registered workspace', async () => {
+    const host = hostFor({ root: join(tmpdir(), 'unused-overview-root') })
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const response = await get(routes, WORKTREE_OVERVIEW_ROUTE)
+      expect(response.status).toBe(200)
+      const payload = (await response.json()) as OverviewPayload
+      expect(payload.current).toBeNull()
+      expect(payload.workspaces).toEqual([])
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('resolves the primary checkout and base branch of the current workspace', async () => {
+    const paths = await fixture()
+    const host = hostFor(paths)
+    try {
+      await host.identify(paths.root)
+      const routes = createWorktreeRoutes(host.routes)
+      const response = await get(routes, WORKTREE_OVERVIEW_ROUTE, { session: 's1' })
+      expect(response.status).toBe(200)
+      const payload = (await response.json()) as OverviewPayload
+      // The Client decoder accepts the exact Host wire shape.
+      expect(decodeOverview(payload)).toEqual(payload)
+      expect(payload.workspaces).toHaveLength(1)
+      const row = payload.workspaces[0]
+      expect(row?.name).toBe(basename(paths.root))
+      expect(samePath(row?.primary ?? '', paths.root)).toBe(true)
+      expect(row?.base).toBe('main')
+      expect(row?.current).toBe(true)
+      expect(row?.linked).toBe(1)
+      expect(row?.liveAgents).toBe(0)
+      expect(row?.safe.count).toBe(1)
+      expect(row?.review.count).toBe(0)
+      expect(row?.inUse.count).toBe(0)
+      expect(payload.current).toBe(row?.id)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('dedupes two session directories of one Git common directory into one row', async () => {
+    const paths = await fixture()
+    await mkdir(join(paths.root, 'packages', 'nested'), { recursive: true })
+    const host = hostFor(paths)
+    try {
+      await host.identify(paths.root)
+      await host.identify(join(paths.root, 'packages', 'nested'))
+      expect(host.targetCount()).toBe(1)
+      const routes = createWorktreeRoutes(host.routes)
+      const payload = (await (
+        await get(routes, WORKTREE_OVERVIEW_ROUTE, { session: 's2' })
+      ).json()) as OverviewPayload
+      expect(payload.workspaces).toHaveLength(1)
+      expect(payload.workspaces[0]?.current).toBe(true)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('accepts no caller-supplied path and refuses an unknown workspace id', async () => {
+    const paths = await fixture()
+    const host = hostFor(paths)
+    try {
+      await host.identify(paths.root)
+      const routes = createWorktreeRoutes(host.routes)
+      const unknown = await get(routes, WORKTREE_OVERVIEW_ROUTE, {
+        workspace: '0000000000000000',
+      })
+      expect(unknown.status).toBe(400)
+      // A `path` parameter is not a workspace selector.
+      const injected = await get(routes, WORKTREE_OVERVIEW_ROUTE, {
+        session: 's1',
+        path: join(paths.container, 'somewhere-else'),
+      })
+      expect(injected.status).toBe(200)
+      const payload = (await injected.json()) as OverviewPayload
+      expect(payload.workspaces).toHaveLength(1)
+      expect(payload.workspaces[0]?.primary).not.toContain('somewhere-else')
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('measures the linked total, keeps the primary out of it, and rescan retains the cache', async () => {
+    const paths = await fixture()
+    const host = hostFor(paths)
+    try {
+      await host.identify(paths.root)
+      const routes = createWorktreeRoutes(host.routes)
+      const wanted = await measureCheckout({ root: paths.lane })
+      const measured = await post(routes, WORKTREE_SIZES_ROUTE, {
+        session: 's1',
+        rescan: true,
+      })
+      expect(measured.status).toBe(200)
+      const sizes = (await measured.json()) as {
+        sizes: { path: string; size: { bytes: number } | null }[]
+      }
+      expect(decodeSizes(sizes)).toEqual(sizes)
+      const laneSize = sizes.sizes.find((entry) => samePath(entry.path, paths.lane))
+      expect(laneSize?.size?.bytes).toBeGreaterThanOrEqual(300)
+      expect(laneSize?.size?.bytes).toBe(wanted.bytes)
+
+      const overview = (await (
+        await get(routes, WORKTREE_OVERVIEW_ROUTE, { session: 's1' })
+      ).json()) as OverviewPayload
+      const row = overview.workspaces[0]
+      expect(row?.total?.bytes).toBe(wanted.bytes)
+      expect(row?.primary).not.toBe(paths.lane)
+      const list = (await (
+        await get(routes, WORKTREES_ROUTE, { session: 's1' })
+      ).json()) as ListPayload
+      const primaryRow = list.worktrees.find((entry) => entry.primary)
+      const laneRow = list.worktrees.find((entry) => samePath(entry.path, paths.lane))
+      expect(laneRow?.size?.bytes).toBe(wanted.bytes)
+      // The primary checkout carries its own size but is not part of the linked total.
+      expect(primaryRow?.size?.bytes).toBeGreaterThan(0)
+      expect(row?.total?.bytes).toBe(wanted.bytes)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('keeps a retained workspace addressable by its Host-issued id after its session ends', async () => {
+    const paths = await fixture()
+    let live = true
+    const host = hostFor(paths, {
+      workspaceOf: (sessionId) => (live && sessionId === 's1' ? paths.root : undefined),
+    })
+    try {
+      await host.identify(paths.root)
+      const routes = createWorktreeRoutes(host.routes)
+      const overview = (await (
+        await get(routes, WORKTREE_OVERVIEW_ROUTE, { session: 's1' })
+      ).json()) as OverviewPayload
+      const id = overview.workspaces[0]?.id
+      expect(id).toBeDefined()
+      live = false
+      expect(
+        (await get(routes, WORKTREE_OVERVIEW_ROUTE, { session: 's1' })).status,
+      ).toBe(400)
+      const retained = await get(routes, WORKTREES_ROUTE, { workspace: id ?? '' })
+      expect(retained.status).toBe(200)
+      const list = (await retained.json()) as ListPayload
+      expect(samePath(list.repo.primary, paths.root)).toBe(true)
+      expect((await get(routes, WORKTREES_ROUTE, { workspace: 'nope' })).status).toBe(400)
+    } finally {
+      host.dispose()
+    }
+  })
+})
