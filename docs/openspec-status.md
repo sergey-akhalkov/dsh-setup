@@ -1303,4 +1303,6 @@ again. A full-gate rerun on this revision stopped at typecheck on the concurrent
 `add-worktree-cleanup` test (`plugin-worktrees/test/git.test.ts`), not on this change; the workflows
 package typecheck, build, and 22/22 early-lane tests are green. The last complete full green gate
 remains the prior revision (3589 tests, 3 skipped). The final section-1 round PASSed as
-`run-mwywopux-1f36ec47` with no findings.
+`run-mwywopux-1f36ec47` with no findings. The integration review returned one P1 finding — the lane-1
+heading omitted `packages/plugin-workflows/src/host/git.ts`, the file task 1.2 now changes — fixed in
+the heading; fresh whole-spec and integration rounds follow on the moved digest.
