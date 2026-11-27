@@ -488,8 +488,8 @@ describe('current workspace cleanup view', () => {
     expect(text).toContain('row.primaryReason')
     expect(text).toContain('lane-merged')
     expect(text).toContain('lane-review-runtime')
-    expect(text).toContain('1 row.commitsNotMerged')
-    expect(text).toContain('1 row.changedFiles')
+    expect(text).toContain('1 row.commitNotMerged')
+    expect(text).toContain('1 row.changedFile')
     expect(text).toContain('bulk.selected')
     expect(text).toContain('actions.remove')
     // No peer Report segment and no horizontal workspace tabs.
@@ -544,7 +544,6 @@ describe('workspaces overview', () => {
       busy: false,
       sizesBusy: false,
       onFilter: () => undefined,
-      onBack: () => undefined,
       onOpen: () => undefined,
       onCleanUp: () => undefined,
       onReviewAll: () => undefined,
@@ -581,7 +580,6 @@ describe('workspaces overview', () => {
       busy: false,
       sizesBusy: false,
       onFilter: () => undefined,
-      onBack: () => undefined,
       onOpen: () => undefined,
       onCleanUp: () => undefined,
       onReviewAll: () => undefined,
@@ -605,7 +603,6 @@ describe('workspaces overview', () => {
         busy: false,
         sizesBusy: false,
         onFilter: () => undefined,
-        onBack: () => undefined,
         onOpen: () => undefined,
         onCleanUp: () => undefined,
         onReviewAll: () => undefined,

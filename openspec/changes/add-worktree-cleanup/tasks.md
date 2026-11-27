@@ -132,12 +132,12 @@
   `pnpm lint` passes on the edited Markdown.
 - [x] 9.2 Run `pnpm build` and `pnpm gen`; verify `pnpm gen:check` reports no drift and the vendored
   `@dsh-setup/plugin-worktrees` serves the new Host routes and Client bundle.
-- [ ] 9.3 Run the live acceptance in a throwaway `DSH_HOME` with a seeded repository: measured sizes
+- [x] 9.3 Run the live acceptance in a throwaway `DSH_HOME` with a seeded repository: measured sizes
   (including a partial scan), the overview with per-workspace totals, a diff for an unmerged commit
   and a dirty file, a confirmed force delete that keeps the branch, an in-use refusal, a bulk partial
   outcome, History after a sweep, a retained workspace after its last session ends, a direct in-use remove refusal, a dirty checkout whose turn starts after confirmation, a staged-only edit, a nested checkout counted once, a rescan before cache expiry, a same-path edit between diff and confirmation, an unknown-base review with force unavailable, an intermediate symlink that reads no external file, a fingerprint input budget exceeded by small-diff binaries with force unavailable, the ignored-files warning for a manual worktree, and History with `Sweep now` on the selected retained workspace. Record the before/after `git worktree list`, report files, and
   the key screenshots in `acceptance.json`.
-- [ ] 9.4 Check mockup parity: render the panel and overview at 718px and at a narrow width and compare
+- [x] 9.4 Check mockup parity: render the panel and overview at 718px and at a narrow width and compare
   the hierarchy, labels, states, and spacing with `mockups/worktrees-c-cleanup.png`,
   `worktrees-c-workspaces.png`, `worktrees-d-diff.png`, and `worktrees-review-sheet.png`; record any
   intentional deviation in `design.md` before closing.

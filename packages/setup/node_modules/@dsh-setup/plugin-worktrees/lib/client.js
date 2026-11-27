@@ -607,14 +607,17 @@ window.__ModuleLoader__.load({
       "label.active": "active",
       "label.size": "size",
       "label.partial": "partial scan",
-      "row.commitsNotMerged": "commit(s) not merged",
-      "row.changedFiles": "changed file(s)",
+      "row.commitsNotMerged": "commits not merged",
+      "row.commitNotMerged": "commit not merged",
+      "row.changedFiles": "changed files",
+      "row.changedFile": "changed file",
       "row.mergedInto": "merged into",
       "row.clean": "clean",
       "row.inUse": "in use",
       "row.detached": "detached",
       "row.stalled": "stalled",
       "row.primary": "primary checkout",
+      "row.primaryReason": "never removed",
       "row.reason": "reason",
       "empty.title": "No linked worktrees",
       "empty.body": "Create one with git worktree add to see it here.",
@@ -882,6 +885,9 @@ window.__ModuleLoader__.load({
         }
       }
       return buckets;
+    }
+    function plural(count2, one, many) {
+      return `${String(count2)} ${count2 === 1 ? one : many}`;
     }
     function scopeLabel(scope, t) {
       return scope === "managed" ? "lane only" : scope === "all" ? "all worktrees" : t("status.manual");
@@ -1228,7 +1234,6 @@ window.__ModuleLoader__.load({
               busy,
               sizesBusy,
               onFilter: setFilter,
-              onBack: () => setView("current"),
               onOpen: (id) => switchTarget({ workspace: id }),
               onCleanUp: openWorkspaceCleanup,
               onReviewAll: reviewAll,
@@ -1320,10 +1325,22 @@ window.__ModuleLoader__.load({
     }
     function PanelHeader(props) {
       const { t } = props;
+      const title = props.view === "workspaces" ? t("workspaces.title") : props.view === "history" ? t("history.title") : t("title");
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "dsh-worktrees-header", children: [
+        props.view === "current" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dsh-worktrees-icon-action",
+            "aria-label": t("actions.back"),
+            title: t("actions.back"),
+            onClick: () => props.onNavigate("current"),
+            children: "\u2190"
+          }
+        ),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-title", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.IconBranchOutlineRegular, { size: 14 }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("title") })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: title })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-head-actions", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -1409,6 +1426,7 @@ window.__ModuleLoader__.load({
             t,
             now,
             liveAgents: live,
+            base: list.repo.base,
             checked: props.selection.includes(row.path),
             busy: props.busy === true,
             onToggle: () => props.onToggle(row.path),
@@ -1481,7 +1499,8 @@ window.__ModuleLoader__.load({
         const measuredBytes = value.rows.some((row) => row.size !== null);
         return {
           count: value.rows.length,
-          bytes: measuredBytes ? formatBytes(value.bytes) : null
+          bytes: measuredBytes ? formatBytes(value.bytes) : null,
+          bytesValue: measuredBytes ? value.bytes : 0
         };
       };
       const facts = ["safe", "review", "inUse"].map((bucket) => ({
@@ -1489,7 +1508,12 @@ window.__ModuleLoader__.load({
         ...counts(bucket)
       }));
       const totalCounts = facts.reduce((sum, fact) => sum + fact.count, 0);
-      const width = (count2) => totalCounts === 0 ? "0%" : `${String(Math.round(count2 / totalCounts * 1e3) / 10)}%`;
+      const totalBytes = facts.reduce((sum, fact) => sum + fact.bytesValue, 0);
+      const useBytes = totalBytes > 0;
+      const width = (count2, bytes) => {
+        const share = useBytes ? bytes / totalBytes : totalCounts === 0 ? 0 : count2 / totalCounts;
+        return `${String(Math.round(share * 1e3) / 10)}%`;
+      };
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsh-worktrees-hero", "aria-label": t("hero.linkedSpace"), children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-hero-num", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-worktrees-hero-size", children: size ?? "\u2014" }),
@@ -1512,9 +1536,27 @@ window.__ModuleLoader__.load({
             fact.bytes === null ? "" : ` \xB7 ${fact.bytes}`
           ] }, fact.bucket)) }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-bar", "aria-hidden": "true", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-safe", style: { width: width(facts[0]?.count ?? 0) } }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-review", style: { width: width(facts[1]?.count ?? 0) } }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-inUse", style: { width: width(facts[2]?.count ?? 0) } })
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "i",
+              {
+                className: "is-safe",
+                style: { width: width(facts[0]?.count ?? 0, facts[0]?.bytesValue ?? 0) }
+              }
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "i",
+              {
+                className: "is-review",
+                style: { width: width(facts[1]?.count ?? 0, facts[1]?.bytesValue ?? 0) }
+              }
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "i",
+              {
+                className: "is-inUse",
+                style: { width: width(facts[2]?.count ?? 0, facts[2]?.bytesValue ?? 0) }
+              }
+            )
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-meta dsh-worktrees-hero-note", children: [
             t("hero.primaryExcluded"),
@@ -1557,7 +1599,7 @@ window.__ModuleLoader__.load({
         facts.push(
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-fact is-review", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "dsh-worktrees-dot is-review" }),
-            `${String(row.unmergedCommits)} ${t("row.commitsNotMerged")}`
+            plural(row.unmergedCommits, t("row.commitNotMerged"), t("row.commitsNotMerged"))
           ] }, "commits")
         );
       }
@@ -1565,7 +1607,7 @@ window.__ModuleLoader__.load({
         facts.push(
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-fact is-safe", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "dsh-worktrees-dot is-safe" }),
-            `${t("row.mergedInto")} ${t("review.branch")}`
+            `${t("row.mergedInto")} ${props.base ?? t("review.branch")}`
           ] }, "merged")
         );
       }
@@ -1573,7 +1615,7 @@ window.__ModuleLoader__.load({
         facts.push(
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-fact is-review", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "dsh-worktrees-dot is-review" }),
-            `${String(row.changedFiles)} ${t("row.changedFiles")}`
+            plural(row.changedFiles, t("row.changedFile"), t("row.changedFiles"))
           ] }, "files")
         );
       } else if (row.merged === true && row.unmergedCommits === 0) {
@@ -1585,10 +1627,11 @@ window.__ModuleLoader__.load({
         );
       }
       if (row.status === "stalled") {
+        const idle = ageLabel(row.lastActivity, props.now);
         facts.push(
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-fact is-review", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "dsh-worktrees-dot is-review" }),
-            t("row.stalled")
+            idle === null ? t("row.stalled") : `${t("row.stalled")} \xB7 ${idle} idle`
           ] }, "stalled")
         );
       }
@@ -1687,13 +1730,24 @@ window.__ModuleLoader__.load({
       const inUse = overview.workspaces.reduce((sum, row) => sum + row.inUse.count, 0);
       const measured = overview.workspaces.filter((row) => row.total !== null);
       const totalBytes = measured.reduce((sum, row) => sum + (row.total?.bytes ?? 0), 0);
+      const categoryBytes = (key) => overview.workspaces.reduce((sum, row) => sum + (row[key].size?.bytes ?? 0), 0);
+      const categoryMeasured = (key) => overview.workspaces.some((row) => row[key].size !== null);
+      const safeBytes = categoryBytes("safe");
+      const reviewBytes = categoryBytes("review");
+      const inUseBytes = categoryBytes("inUse");
       const partial = measured.some((row) => row.total?.partial === true);
       const newest = measured.reduce((latest, row) => {
         const at = row.total?.measuredAt ?? null;
         return at !== null && (latest === null || Date.parse(at) > Date.parse(latest)) ? at : latest;
       }, null);
       const counts = [safe, review, inUse];
-      const width = (count2) => safe + review + inUse === 0 ? "0%" : `${String(Math.round(count2 / (safe + review + inUse) * 1e3) / 10)}%`;
+      const bytes = [safeBytes, reviewBytes, inUseBytes];
+      const useBytes = categoryMeasured("safe") || categoryMeasured("review") || categoryMeasured("inUse");
+      const totalCategoryBytes = safeBytes + reviewBytes + inUseBytes;
+      const width = (count2, value) => {
+        const share = useBytes ? totalCategoryBytes === 0 ? 0 : value / totalCategoryBytes : safe + review + inUse === 0 ? 0 : count2 / (safe + review + inUse);
+        return `${String(Math.round(share * 1e3) / 10)}%`;
+      };
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-view", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-subline", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("workspaces.summary") }),
@@ -1725,28 +1779,33 @@ window.__ModuleLoader__.load({
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "dsh-worktrees-dot is-safe" }),
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: safe }),
                 " ",
-                t("hero.safe")
+                t("hero.safe"),
+                categoryMeasured("safe") ? ` \xB7 ${formatBytes(safeBytes)}` : ""
               ] }),
               /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-fact is-review", children: [
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "dsh-worktrees-dot is-review" }),
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: review }),
                 " ",
-                t("hero.review")
+                t("hero.review"),
+                categoryMeasured("review") ? ` \xB7 ${formatBytes(reviewBytes)}` : ""
               ] }),
               /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-fact is-inUse", children: [
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "dsh-worktrees-dot is-inUse" }),
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: inUse }),
                 " ",
-                t("hero.inUse")
+                t("hero.inUse"),
+                categoryMeasured("inUse") ? ` \xB7 ${formatBytes(inUseBytes)}` : ""
               ] })
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-bar", "aria-hidden": "true", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-safe", style: { width: width(counts[0] ?? 0) } }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-review", style: { width: width(counts[1] ?? 0) } }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-inUse", style: { width: width(counts[2] ?? 0) } })
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-safe", style: { width: width(counts[0] ?? 0, bytes[0] ?? 0) } }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-review", style: { width: width(counts[1] ?? 0, bytes[1] ?? 0) } }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-inUse", style: { width: width(counts[2] ?? 0, bytes[2] ?? 0) } })
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-meta dsh-worktrees-hero-note", children: [
               t("hero.primaryExcluded"),
+              " \xB7 ",
+              t("workspaces.sort"),
               partial ? ` \xB7 ${t("label.partial")}` : ""
             ] })
           ] })
@@ -1760,8 +1819,9 @@ window.__ModuleLoader__.load({
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: safe }),
             " ",
             t("hero.safe"),
-            " \xB7 ",
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: formatBytes(totalBytes) }),
+            " \xB7",
+            " ",
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: categoryMeasured("safe") ? formatBytes(safeBytes) : formatBytes(totalBytes) }),
             " ",
             t("workspaces.ready")
           ] }),
@@ -1824,7 +1884,15 @@ window.__ModuleLoader__.load({
     function WorkspaceCard(props) {
       const { row, t } = props;
       const total = row.safe.count + row.review.count + row.inUse.count;
-      const width = (count2) => total === 0 ? "0%" : `${String(Math.round(count2 / total * 1e3) / 10)}%`;
+      const safeBytes = row.safe.size?.bytes ?? 0;
+      const reviewBytes = row.review.size?.bytes ?? 0;
+      const inUseBytes = row.inUse.size?.bytes ?? 0;
+      const useBytes = row.safe.size !== null || row.review.size !== null || row.inUse.size !== null;
+      const totalBytes = safeBytes + reviewBytes + inUseBytes;
+      const width = (count2, value) => {
+        const share = useBytes ? totalBytes === 0 ? 0 : value / totalBytes : total === 0 ? 0 : count2 / total;
+        return `${String(Math.round(share * 1e3) / 10)}%`;
+      };
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: `dsh-worktrees-ws-card${row.current ? " is-current" : ""}`, children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-ws-main", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-ws-top", children: [
@@ -1848,9 +1916,9 @@ window.__ModuleLoader__.load({
             t("hero.inUse")
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-bar is-small", "aria-hidden": "true", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-safe", style: { width: width(row.safe.count) } }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-review", style: { width: width(row.review.count) } }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-inUse", style: { width: width(row.inUse.count) } })
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-safe", style: { width: width(row.safe.count, safeBytes) } }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-review", style: { width: width(row.review.count, reviewBytes) } }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "is-inUse", style: { width: width(row.inUse.count, inUseBytes) } })
           ] })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-ws-side", children: [
@@ -2616,13 +2684,19 @@ window.__ModuleLoader__.load({
     }
     .dsh-worktrees-scrim {
       position: absolute;
-      inset: 0;
+      top: 34px;
+      right: 0;
+      bottom: 0;
+      left: 0;
       background: rgba(17, 24, 39, 0.28);
       z-index: 2;
     }
     .dsh-worktrees-sheet {
       position: absolute;
-      inset: 0;
+      top: 34px;
+      right: 0;
+      bottom: 0;
+      left: 0;
       z-index: 3;
       display: flex;
       flex-direction: column;

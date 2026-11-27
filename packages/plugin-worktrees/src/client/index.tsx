@@ -77,14 +77,17 @@ const EN: Record<string, string> = {
   'label.active': 'active',
   'label.size': 'size',
   'label.partial': 'partial scan',
-  'row.commitsNotMerged': 'commit(s) not merged',
-  'row.changedFiles': 'changed file(s)',
+  'row.commitsNotMerged': 'commits not merged',
+  'row.commitNotMerged': 'commit not merged',
+  'row.changedFiles': 'changed files',
+  'row.changedFile': 'changed file',
   'row.mergedInto': 'merged into',
   'row.clean': 'clean',
   'row.inUse': 'in use',
   'row.detached': 'detached',
   'row.stalled': 'stalled',
   'row.primary': 'primary checkout',
+  'row.primaryReason': 'never removed',
   'row.reason': 'reason',
   'empty.title': 'No linked worktrees',
   'empty.body': 'Create one with git worktree add to see it here.',
@@ -482,6 +485,10 @@ export function categorize(
     }
   }
   return buckets
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${String(count)} ${count === 1 ? one : many}`
 }
 
 function scopeLabel(scope: string, t: Translate): string {
@@ -930,7 +937,6 @@ export function RootBody(props: RootBodyProps): ReactNode {
           busy={busy}
           sizesBusy={sizesBusy}
           onFilter={setFilter}
-          onBack={() => setView('current')}
           onOpen={(id) => switchTarget({ workspace: id })}
           onCleanUp={openWorkspaceCleanup}
           onReviewAll={reviewAll}
@@ -1049,11 +1055,28 @@ export interface PanelHeaderProps {
 /** The panel header: title, `All workspaces`, `History N`, and refresh. */
 export function PanelHeader(props: PanelHeaderProps): ReactNode {
   const { t } = props
+  const title =
+    props.view === 'workspaces'
+      ? t('workspaces.title')
+      : props.view === 'history'
+        ? t('history.title')
+        : t('title')
   return (
     <header className="dsh-worktrees-header">
+      {props.view === 'current' ? null : (
+        <button
+          type="button"
+          className="dsh-worktrees-icon-action"
+          aria-label={t('actions.back')}
+          title={t('actions.back')}
+          onClick={() => props.onNavigate('current')}
+        >
+          ←
+        </button>
+      )}
       <span className="dsh-worktrees-title">
         <IconBranchOutlineRegular size={14} />
-        <span>{t('title')}</span>
+        <span>{title}</span>
       </span>
       <span className="dsh-worktrees-head-actions">
         <button
@@ -1160,6 +1183,7 @@ export function CurrentView(props: CurrentViewProps): ReactNode {
               t={t}
               now={now}
               liveAgents={live}
+              base={list.repo.base}
               checked={props.selection.includes(row.path)}
               busy={props.busy === true}
               onToggle={() => props.onToggle(row.path)}
@@ -1242,12 +1266,15 @@ function Hero(props: HeroProps): ReactNode {
   const { t } = props
   const size = props.total.measured ? formatBytes(props.total.bytes) : null
   const measured = props.measuredAt === null ? null : ageLabel(props.measuredAt, props.now)
-  const counts = (bucket: keyof typeof props.buckets): { count: number; bytes: string | null } => {
+  const counts = (
+    bucket: keyof typeof props.buckets,
+  ): { count: number; bytes: string | null; bytesValue: number } => {
     const value = props.buckets[bucket]
     const measuredBytes = value.rows.some((row) => row.size !== null)
     return {
       count: value.rows.length,
       bytes: measuredBytes ? formatBytes(value.bytes) : null,
+      bytesValue: measuredBytes ? value.bytes : 0,
     }
   }
   const facts = (['safe', 'review', 'inUse'] as const).map((bucket) => ({
@@ -1255,8 +1282,12 @@ function Hero(props: HeroProps): ReactNode {
     ...counts(bucket),
   }))
   const totalCounts = facts.reduce((sum, fact) => sum + fact.count, 0)
-  const width = (count: number): string =>
-    totalCounts === 0 ? '0%' : `${String(Math.round((count / totalCounts) * 1000) / 10)}%`
+  const totalBytes = facts.reduce((sum, fact) => sum + fact.bytesValue, 0)
+  const useBytes = totalBytes > 0
+  const width = (count: number, bytes: number): string => {
+    const share = useBytes ? bytes / totalBytes : totalCounts === 0 ? 0 : count / totalCounts
+    return `${String(Math.round(share * 1000) / 10)}%`
+  }
   return (
     <section className="dsh-worktrees-hero" aria-label={t('hero.linkedSpace')}>
       <div className="dsh-worktrees-hero-num">
@@ -1280,9 +1311,18 @@ function Hero(props: HeroProps): ReactNode {
           ))}
         </div>
         <div className="dsh-worktrees-bar" aria-hidden="true">
-          <i className="is-safe" style={{ width: width(facts[0]?.count ?? 0) }} />
-          <i className="is-review" style={{ width: width(facts[1]?.count ?? 0) }} />
-          <i className="is-inUse" style={{ width: width(facts[2]?.count ?? 0) }} />
+          <i
+            className="is-safe"
+            style={{ width: width(facts[0]?.count ?? 0, facts[0]?.bytesValue ?? 0) }}
+          />
+          <i
+            className="is-review"
+            style={{ width: width(facts[1]?.count ?? 0, facts[1]?.bytesValue ?? 0) }}
+          />
+          <i
+            className="is-inUse"
+            style={{ width: width(facts[2]?.count ?? 0, facts[2]?.bytesValue ?? 0) }}
+          />
         </div>
         <div className="dsh-worktrees-meta dsh-worktrees-hero-note">
           {t('hero.primaryExcluded')} ·{' '}
@@ -1326,6 +1366,7 @@ export interface WorktreeRowViewProps {
   readonly t: Translate
   readonly now: Date
   readonly liveAgents: number
+  readonly base?: string | null
   readonly checked: boolean
   readonly busy: boolean
   onToggle(): void
@@ -1344,7 +1385,7 @@ export function WorktreeRowView(props: WorktreeRowViewProps): ReactNode {
     facts.push(
       <span key="commits" className="dsh-worktrees-fact is-review">
         <i className="dsh-worktrees-dot is-review" />
-        {`${String(row.unmergedCommits)} ${t('row.commitsNotMerged')}`}
+        {plural(row.unmergedCommits, t('row.commitNotMerged'), t('row.commitsNotMerged'))}
       </span>,
     )
   }
@@ -1352,7 +1393,7 @@ export function WorktreeRowView(props: WorktreeRowViewProps): ReactNode {
     facts.push(
       <span key="merged" className="dsh-worktrees-fact is-safe">
         <i className="dsh-worktrees-dot is-safe" />
-        {`${t('row.mergedInto')} ${t('review.branch')}`}
+        {`${t('row.mergedInto')} ${props.base ?? t('review.branch')}`}
       </span>,
     )
   }
@@ -1360,7 +1401,7 @@ export function WorktreeRowView(props: WorktreeRowViewProps): ReactNode {
     facts.push(
       <span key="files" className="dsh-worktrees-fact is-review">
         <i className="dsh-worktrees-dot is-review" />
-        {`${String(row.changedFiles)} ${t('row.changedFiles')}`}
+        {plural(row.changedFiles, t('row.changedFile'), t('row.changedFiles'))}
       </span>,
     )
   } else if (row.merged === true && row.unmergedCommits === 0) {
@@ -1372,10 +1413,11 @@ export function WorktreeRowView(props: WorktreeRowViewProps): ReactNode {
     )
   }
   if (row.status === 'stalled') {
+    const idle = ageLabel(row.lastActivity, props.now)
     facts.push(
       <span key="stalled" className="dsh-worktrees-fact is-review">
         <i className="dsh-worktrees-dot is-review" />
-        {t('row.stalled')}
+        {idle === null ? t('row.stalled') : `${t('row.stalled')} · ${idle} idle`}
       </span>,
     )
   }
@@ -1463,7 +1505,6 @@ export interface WorkspacesViewProps {
   readonly busy?: boolean
   readonly sizesBusy?: boolean
   onFilter(value: string): void
-  onBack(): void
   onOpen(id: string): void
   onCleanUp(id: string): void
   onReviewAll(): void
@@ -1493,16 +1534,33 @@ export function WorkspacesView(props: WorkspacesViewProps): ReactNode {
   const inUse = overview.workspaces.reduce((sum, row) => sum + row.inUse.count, 0)
   const measured = overview.workspaces.filter((row) => row.total !== null)
   const totalBytes = measured.reduce((sum, row) => sum + (row.total?.bytes ?? 0), 0)
+  const categoryBytes = (key: 'safe' | 'review' | 'inUse'): number =>
+    overview.workspaces.reduce((sum, row) => sum + (row[key].size?.bytes ?? 0), 0)
+  const categoryMeasured = (key: 'safe' | 'review' | 'inUse'): boolean =>
+    overview.workspaces.some((row) => row[key].size !== null)
+  const safeBytes = categoryBytes('safe')
+  const reviewBytes = categoryBytes('review')
+  const inUseBytes = categoryBytes('inUse')
   const partial = measured.some((row) => row.total?.partial === true)
   const newest = measured.reduce<string | null>((latest, row) => {
     const at = row.total?.measuredAt ?? null
     return at !== null && (latest === null || Date.parse(at) > Date.parse(latest)) ? at : latest
   }, null)
   const counts = [safe, review, inUse]
-  const width = (count: number): string =>
-    safe + review + inUse === 0
-      ? '0%'
-      : `${String(Math.round((count / (safe + review + inUse)) * 1000) / 10)}%`
+  const bytes = [safeBytes, reviewBytes, inUseBytes]
+  const useBytes =
+    categoryMeasured('safe') || categoryMeasured('review') || categoryMeasured('inUse')
+  const totalCategoryBytes = safeBytes + reviewBytes + inUseBytes
+  const width = (count: number, value: number): string => {
+    const share = useBytes
+      ? totalCategoryBytes === 0
+        ? 0
+        : value / totalCategoryBytes
+      : safe + review + inUse === 0
+        ? 0
+        : count / (safe + review + inUse)
+    return `${String(Math.round(share * 1000) / 10)}%`
+  }
   return (
     <div className="dsh-worktrees-view">
       <div className="dsh-worktrees-subline">
@@ -1534,23 +1592,26 @@ export function WorkspacesView(props: WorkspacesViewProps): ReactNode {
             <span className="dsh-worktrees-fact is-safe">
               <i className="dsh-worktrees-dot is-safe" />
               <b>{safe}</b> {t('hero.safe')}
+              {categoryMeasured('safe') ? ` · ${formatBytes(safeBytes)}` : ''}
             </span>
             <span className="dsh-worktrees-fact is-review">
               <i className="dsh-worktrees-dot is-review" />
               <b>{review}</b> {t('hero.review')}
+              {categoryMeasured('review') ? ` · ${formatBytes(reviewBytes)}` : ''}
             </span>
             <span className="dsh-worktrees-fact is-inUse">
               <i className="dsh-worktrees-dot is-inUse" />
               <b>{inUse}</b> {t('hero.inUse')}
+              {categoryMeasured('inUse') ? ` · ${formatBytes(inUseBytes)}` : ''}
             </span>
           </div>
           <div className="dsh-worktrees-bar" aria-hidden="true">
-            <i className="is-safe" style={{ width: width(counts[0] ?? 0) }} />
-            <i className="is-review" style={{ width: width(counts[1] ?? 0) }} />
-            <i className="is-inUse" style={{ width: width(counts[2] ?? 0) }} />
+            <i className="is-safe" style={{ width: width(counts[0] ?? 0, bytes[0] ?? 0) }} />
+            <i className="is-review" style={{ width: width(counts[1] ?? 0, bytes[1] ?? 0) }} />
+            <i className="is-inUse" style={{ width: width(counts[2] ?? 0, bytes[2] ?? 0) }} />
           </div>
           <div className="dsh-worktrees-meta dsh-worktrees-hero-note">
-            {t('hero.primaryExcluded')}
+            {t('hero.primaryExcluded')} · {t('workspaces.sort')}
             {partial ? ` · ${t('label.partial')}` : ''}
           </div>
         </div>
@@ -1558,7 +1619,9 @@ export function WorkspacesView(props: WorkspacesViewProps): ReactNode {
       <div className="dsh-worktrees-list-bar">
         <span className="dsh-worktrees-meta">
           <b>{overview.workspaces.length}</b> {t('workspaces.count')} · <b>{safe}</b>{' '}
-          {t('hero.safe')} · <b>{formatBytes(totalBytes)}</b> {t('workspaces.ready')}
+          {t('hero.safe')} ·{' '}
+          <b>{categoryMeasured('safe') ? formatBytes(safeBytes) : formatBytes(totalBytes)}</b>{' '}
+          {t('workspaces.ready')}
         </span>
         <button
           type="button"
@@ -1628,8 +1691,21 @@ function WorkspaceCard(props: {
 }): ReactNode {
   const { row, t } = props
   const total = row.safe.count + row.review.count + row.inUse.count
-  const width = (count: number): string =>
-    total === 0 ? '0%' : `${String(Math.round((count / total) * 1000) / 10)}%`
+  const safeBytes = row.safe.size?.bytes ?? 0
+  const reviewBytes = row.review.size?.bytes ?? 0
+  const inUseBytes = row.inUse.size?.bytes ?? 0
+  const useBytes = row.safe.size !== null || row.review.size !== null || row.inUse.size !== null
+  const totalBytes = safeBytes + reviewBytes + inUseBytes
+  const width = (count: number, value: number): string => {
+    const share = useBytes
+      ? totalBytes === 0
+        ? 0
+        : value / totalBytes
+      : total === 0
+        ? 0
+        : count / total
+    return `${String(Math.round(share * 1000) / 10)}%`
+  }
   return (
     <div className={`dsh-worktrees-ws-card${row.current ? ' is-current' : ''}`}>
       <div className="dsh-worktrees-ws-main">
@@ -1647,9 +1723,9 @@ function WorkspaceCard(props: {
           {t('hero.review')} · {row.inUse.count} {t('hero.inUse')}
         </div>
         <div className="dsh-worktrees-bar is-small" aria-hidden="true">
-          <i className="is-safe" style={{ width: width(row.safe.count) }} />
-          <i className="is-review" style={{ width: width(row.review.count) }} />
-          <i className="is-inUse" style={{ width: width(row.inUse.count) }} />
+          <i className="is-safe" style={{ width: width(row.safe.count, safeBytes) }} />
+          <i className="is-review" style={{ width: width(row.review.count, reviewBytes) }} />
+          <i className="is-inUse" style={{ width: width(row.inUse.count, inUseBytes) }} />
         </div>
       </div>
       <div className="dsh-worktrees-ws-side">
@@ -2570,13 +2646,19 @@ export const PANEL_CSS = `
 }
 .dsh-worktrees-scrim {
   position: absolute;
-  inset: 0;
+  top: 34px;
+  right: 0;
+  bottom: 0;
+  left: 0;
   background: rgba(17, 24, 39, 0.28);
   z-index: 2;
 }
 .dsh-worktrees-sheet {
   position: absolute;
-  inset: 0;
+  top: 34px;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 3;
   display: flex;
   flex-direction: column;
