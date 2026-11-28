@@ -207,14 +207,17 @@ function main(argv: readonly string[]): number {
   // The report goes to an OS temp directory so a slow run never leaves a
   // tracked or ignored scratch file behind.
   const scratch = mkdtempSync(join(tmpdir(), 'dsh-verify-runtime-'))
-  const reportFile = join(scratch, 'vitest.json')
   const vitest = fileURLToPath(new URL('../node_modules/vitest/vitest.mjs', import.meta.url))
   try {
     // One Vitest process per file: its wall clock includes the module's afterAll hooks, which a
     // JSON-report interval (first test case to last) leaves out.
     const lines: string[] = []
+    const measured: { seconds: number; line: string }[] = []
     let failures = 0
-    for (const file of requested) {
+    for (const [index, file] of requested.entries()) {
+      // A fresh report path per file: a child that exits 0 without writing one must not inherit the
+      // previous child's report.
+      const reportFile = join(scratch, `vitest-${String(index)}.json`)
       const began = process.hrtime.bigint()
       const result = spawnSync(
         process.execPath,
@@ -223,18 +226,21 @@ function main(argv: readonly string[]): number {
       )
       const seconds = Number(process.hrtime.bigint() - began) / 1e9
       const shown = file.replaceAll('\\', '/')
-      lines.push(`${seconds.toFixed(1)} s  ${shown}`)
+      const line = `${seconds.toFixed(1)} s  ${shown}`
       const exit = result.status ?? 1
       if (exit !== 0) {
         failures += 1
         lines.push(`FAIL ${shown}: Vitest exited with code ${String(exit)}`)
         continue
       }
-      if (readReport(reportFile) === undefined) {
+      const report = readReport(reportFile)
+      const leaf = file.split(/[\\/]/u).pop() ?? file
+      if (report === undefined || !JSON.stringify(report).includes(leaf)) {
         failures += 1
-        lines.push(`FAIL ${shown}: Vitest wrote no JSON report`)
+        lines.push(`FAIL ${shown}: the report does not cover this file`)
         continue
       }
+      measured.push({ seconds, line })
       if (seconds >= parsed.budgetSeconds) {
         failures += 1
         lines.push(
@@ -242,6 +248,8 @@ function main(argv: readonly string[]): number {
         )
       }
     }
+    measured.sort((left, right) => right.seconds - left.seconds)
+    for (const entry of measured) console.log(`verify-runtime: ${entry.line}`)
     for (const line of lines) console.log(`verify-runtime: ${line}`)
     if (failures > 0) {
       console.error(
