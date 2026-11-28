@@ -36,17 +36,27 @@ Saving a listed field SHALL apply the new value to the running plugin without re
 
 ### Requirement: Value reset
 
-Resetting a row SHALL write the inherited value of every editable, non-secret field that carries an explicit value in one revision-guarded mutation, and the form MUST show the inherited values afterwards. Reset MUST NOT write a secret slot and MUST NOT claim that it removes the row from the profile, because the profile layer stores whole row configs.
+Resetting a row SHALL submit one revision-guarded mutation with an unset operation for every editable, non-secret path that carries an explicit value, and the Host MUST resolve each path against the current inherited configuration so the effective value becomes that inherited value, or absent when the inherited layer has none. Reset MUST NOT name a secret path and MUST NOT claim that it removes the row from the profile.
 
 #### Scenario: Reset restores inherited values
 
 - **WHEN** the user resets a row that has explicit values
-- **THEN** one mutation sets the editable non-secret fields to their inherited values and the form shows those values
+- **THEN** one mutation unsets the editable non-secret explicit paths and the form shows the current inherited values
+
+#### Scenario: Changed inherited layer is adopted
+
+- **WHEN** the inherited layer changes while an active override keeps the revision unchanged, and the user resets
+- **THEN** the reset writes the new inherited value rather than the value the mirror held earlier
+
+#### Scenario: Optional field resets to absence
+
+- **WHEN** an explicit editable field has neither an inherited value nor a schema default, and the user resets
+- **THEN** the field becomes absent
 
 #### Scenario: Reset preserves a secret
 
 - **WHEN** the row has a configured secret field and the user resets the row
-- **THEN** the reset writes only the non-secret fields and the stored secret is unchanged
+- **THEN** the reset unsets only the non-secret paths and the stored secret is unchanged
 
 #### Scenario: Explicit default is labelled
 

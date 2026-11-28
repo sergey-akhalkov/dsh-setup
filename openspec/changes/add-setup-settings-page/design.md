@@ -104,15 +104,18 @@ Live timer re-arm is a named follow-up change.
 ### Reset is a value reset that never touches a secret
 
 `replace(ns, {}, revision)` is the wrong primitive: it resets every projected volatile field,
-including a configured secret, because redaction is a client-view rule. It would also erase a secret
-the page never showed.
+including a configured secret, because redaction is a client-view rule.
 
-Reset instead submits one `mutate` carrying set ops for the editable, non-secret paths that currently
-carry an explicit value, each set to its inherited value from `base`. Secret slots are never named.
-When the row's inherited value for a path is unavailable, the page skips that path and reports it
-rather than guessing. The result is a value reset: the effective values return to the defaults. The
-page does not claim the row's profile entry disappears, and it labels a field still recorded equal to
-its inherited value as an explicit default.
+Copying the mirror's `base` into set operations is also wrong: the revision is derived from the
+entry's schema and stored config, not from the inherited layer, so a base change masked by an active
+override leaves the revision unchanged and a copy would write a stale value.
+
+Reset submits one `mutate` with an `unset` operation for every editable, non-secret path that carries
+an explicit value. The Host resolves each path against the inherited config inside the write, so the
+effective value becomes the current inherited value, or absent when the inherited layer has none (an
+optional field without a schema default). Secret paths are never named. The result is a value reset:
+the effective values return to the current defaults. The page does not claim the row's profile entry
+disappears, and it labels a field still recorded equal to its inherited value as an explicit default.
 
 ### Export is the visible portable layer
 
