@@ -684,6 +684,96 @@ it('withholds an assumption for an ambiguous batch sharing one default label', a
   }
 })
 
+it('accumulates batch amendments across separate checkpoints', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const call = await harness.question({
+      questions: [
+        { id: 'first', question: 'First?', options: [{ label: 'a' }, { label: 'b' }] },
+        { id: 'second', question: 'Second?', options: [{ label: 'c' }, { label: 'd' }] },
+      ],
+    })
+    harness.dispatchQuestion(call.callId, {
+      answers: [
+        { id: 'first', selected: ['a'] },
+        { id: 'second', selected: ['c'] },
+      ],
+    })
+    await harness.checkpoint(
+      planWith([{ id: 'first', askCallId: call.callId, kind: 'answered', option: 'a' }]),
+    )
+    await harness.checkpoint(
+      planWith([{ id: 'second', askCallId: call.callId, kind: 'answered', option: 'c' }]),
+    )
+    const record = JSON.parse(
+      readFileSync(
+        join(
+          harness.workspace,
+          '.dsh',
+          'goal-continuity',
+          'block-review',
+          harness.goal?.id ?? '',
+          'decisions.json',
+        ),
+        'utf8',
+      ),
+    ) as { entries: Array<{ askCallId: string; phase: string; settledIds?: string[] }> }
+    const entry = record.entries.find((item) => item.askCallId === call.callId)
+    expect(entry?.phase).toBe('outcome')
+    expect(entry?.settledIds?.sort()).toEqual(['first', 'second'])
+  } finally {
+    await cleanup()
+  }
+})
+
+it('protects still-answerable assumptions from ledger eviction', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const first = await harness.question(ASK)
+    harness.dispatchQuestion(first.callId, { pending: true, callId: first.callId })
+    const entries = Array.from({ length: 50 }, (_, index) => ({
+      key: `seeded-${index}`,
+      decisionDigest: `digest-${index}`,
+      askCallId: `seeded-call-${index}`,
+      phase: 'outcome',
+      answerable: true,
+      at: 'now',
+    }))
+    writeFileSync(
+      join(
+        harness.workspace,
+        '.dsh',
+        'goal-continuity',
+        'block-review',
+        harness.goal?.id ?? '',
+        'decisions.json',
+      ),
+      `${JSON.stringify({ version: 1, entries })}\n`,
+      'utf8',
+    )
+    const second = await harness.question(ASK)
+    expect(JSON.stringify(second.decision)).toContain('GOAL_DECISION_LEDGER_FULL')
+    const stored = JSON.parse(
+      readFileSync(
+        join(
+          harness.workspace,
+          '.dsh',
+          'goal-continuity',
+          'block-review',
+          harness.goal?.id ?? '',
+          'decisions.json',
+        ),
+        'utf8',
+      ),
+    ) as { entries: unknown[] }
+    expect(stored.entries).toHaveLength(50)
+  } finally {
+    await cleanup()
+  }
+})
+
 it('does not authorize an assumption when redaction hides a consequence', async () => {
   const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
   try {

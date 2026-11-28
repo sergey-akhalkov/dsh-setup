@@ -1435,6 +1435,10 @@ interface DecisionGuardEntry {
   readonly askCallId: string
   readonly bottleneckId?: string
   phase: 'reserved' | 'pending' | 'outcome'
+  /** Question ids already covered by a successful amendment. */
+  settledIds?: string[]
+  /** An assumed decision stays answerable until its ask expires. */
+  answerable?: boolean
   readonly at: string
 }
 
@@ -1460,7 +1464,11 @@ function readDecisionGuard(workspace: string, goalId: string): DecisionGuardReco
           typeof entry.key === 'string' &&
           typeof entry.decisionDigest === 'string' &&
           typeof entry.askCallId === 'string' &&
-          (entry.phase === 'reserved' || entry.phase === 'pending' || entry.phase === 'outcome'),
+          (entry.phase === 'reserved' || entry.phase === 'pending' || entry.phase === 'outcome') &&
+          (entry.settledIds === undefined ||
+            (Array.isArray(entry.settledIds) &&
+              entry.settledIds.every((id) => typeof id === 'string'))) &&
+          (entry.answerable === undefined || typeof entry.answerable === 'boolean'),
       )
     : []
   return { version: 1, entries }
@@ -1471,14 +1479,17 @@ function writeDecisionGuard(
   goalId: string,
   record: DecisionGuardRecord,
 ): boolean {
-  const open = record.entries.filter((entry) => entry.phase !== 'outcome')
-  if (open.length > MAX_DECISION_GUARD_ENTRIES) return false
-  // Evict settled outcomes only; a live reservation is never silently dropped.
-  const keep = MAX_DECISION_GUARD_ENTRIES - open.length
-  const settled = record.entries.filter((entry) => entry.phase === 'outcome').slice(-keep)
-  const entries = record.entries.filter(
-    (entry) => entry.phase !== 'outcome' || settled.includes(entry),
+  const open = record.entries.filter(
+    (entry) => entry.phase !== 'outcome' || entry.answerable === true,
   )
+  if (open.length > MAX_DECISION_GUARD_ENTRIES) return false
+  // Evict settled outcomes only; live and still-answerable waits are protected.
+  const keep = MAX_DECISION_GUARD_ENTRIES - open.length
+  const evictable = record.entries.filter(
+    (entry) => entry.phase === 'outcome' && entry.answerable !== true,
+  )
+  const settled = evictable.slice(-keep)
+  const entries = record.entries.filter((entry) => open.includes(entry) || settled.includes(entry))
   return writeStateRecord(decisionGuardPath(workspace, goalId), { version: 1, entries })
 }
 
@@ -1526,6 +1537,39 @@ function promoteDecisionGuard(
     if (entry.askCallId !== askCallId || entry.phase === 'outcome') continue
     if (phase === 'outcome' || entry.phase === 'reserved') {
       entry.phase = phase
+      changed = true
+    }
+  }
+  if (changed) writeDecisionGuard(workspace, goalId, record)
+}
+
+/** Fold one amendment's question ids into the reservation; settle only when all landed. */
+function settleDecisionGuardOutcome(
+  workspace: string,
+  goalId: string,
+  askCallId: string,
+  covered: readonly string[],
+  asked: readonly string[],
+  answerable: boolean,
+): void {
+  const record = readDecisionGuard(workspace, goalId)
+  let changed = false
+  for (const entry of record.entries) {
+    if (entry.askCallId !== askCallId) continue
+    const settled = new Set(entry.settledIds ?? [])
+    for (const id of covered) settled.add(id)
+    const next = [...settled]
+    if (JSON.stringify(next) !== JSON.stringify(entry.settledIds ?? [])) {
+      entry.settledIds = next
+      changed = true
+    }
+    if (
+      asked.length > 0 &&
+      asked.every((id) => settled.has(id)) &&
+      (entry.phase !== 'outcome' || entry.answerable !== answerable)
+    ) {
+      entry.phase = 'outcome'
+      entry.answerable = answerable
       changed = true
     }
   }
@@ -2356,7 +2400,7 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
       reconcileDecisionGuard(reviewWorkspace, goal.id, sessionEvents(agent))
       const key = decisionGuardKey(decisionDigest, bottleneckId)
       const open = readDecisionGuard(reviewWorkspace, goal.id).entries.filter(
-        (entry) => entry.phase !== 'outcome',
+        (entry) => entry.phase !== 'outcome' || entry.answerable === true,
       )
       if (!open.some((entry) => entry.key === key) && open.length >= MAX_DECISION_GUARD_ENTRIES) {
         return denyWith(
@@ -5907,10 +5951,11 @@ function installCheckpointTool(
         }
         for (const [askCallId, ids] of covered) {
           const asked = askQuestionIdsForCall(agent, askCallId)
-          // A batch reservation stays live until every question has an outcome.
-          if (asked.length > 0 && asked.every((id) => ids.has(id))) {
-            promoteDecisionGuard(workspace, goal.id, askCallId, 'outcome')
-          }
+          const answerable = authenticated.some(
+            (item) => item.askCallId === askCallId && item.kind === 'assumed',
+          )
+          // Amendments accumulate by question id; the reservation settles once.
+          settleDecisionGuardOutcome(workspace, goal.id, askCallId, [...ids], asked, answerable)
         }
       }
       const assumed = authenticated.filter((item) => item.kind === 'assumed')

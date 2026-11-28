@@ -879,18 +879,23 @@ function readDecisionGuard(workspace, goalId) {
             typeof entry.key === 'string' &&
             typeof entry.decisionDigest === 'string' &&
             typeof entry.askCallId === 'string' &&
-            (entry.phase === 'reserved' || entry.phase === 'pending' || entry.phase === 'outcome'))
+            (entry.phase === 'reserved' || entry.phase === 'pending' || entry.phase === 'outcome') &&
+            (entry.settledIds === undefined ||
+                (Array.isArray(entry.settledIds) &&
+                    entry.settledIds.every((id) => typeof id === 'string'))) &&
+            (entry.answerable === undefined || typeof entry.answerable === 'boolean'))
         : [];
     return { version: 1, entries };
 }
 function writeDecisionGuard(workspace, goalId, record) {
-    const open = record.entries.filter((entry) => entry.phase !== 'outcome');
+    const open = record.entries.filter((entry) => entry.phase !== 'outcome' || entry.answerable === true);
     if (open.length > MAX_DECISION_GUARD_ENTRIES)
         return false;
-    // Evict settled outcomes only; a live reservation is never silently dropped.
+    // Evict settled outcomes only; live and still-answerable waits are protected.
     const keep = MAX_DECISION_GUARD_ENTRIES - open.length;
-    const settled = record.entries.filter((entry) => entry.phase === 'outcome').slice(-keep);
-    const entries = record.entries.filter((entry) => entry.phase !== 'outcome' || settled.includes(entry));
+    const evictable = record.entries.filter((entry) => entry.phase === 'outcome' && entry.answerable !== true);
+    const settled = evictable.slice(-keep);
+    const entries = record.entries.filter((entry) => open.includes(entry) || settled.includes(entry));
     return writeStateRecord(decisionGuardPath(workspace, goalId), { version: 1, entries });
 }
 /** The canonical key: the complete decision digest plus the current bottleneck id. */
@@ -923,6 +928,32 @@ function promoteDecisionGuard(workspace, goalId, askCallId, phase) {
             continue;
         if (phase === 'outcome' || entry.phase === 'reserved') {
             entry.phase = phase;
+            changed = true;
+        }
+    }
+    if (changed)
+        writeDecisionGuard(workspace, goalId, record);
+}
+/** Fold one amendment's question ids into the reservation; settle only when all landed. */
+function settleDecisionGuardOutcome(workspace, goalId, askCallId, covered, asked, answerable) {
+    const record = readDecisionGuard(workspace, goalId);
+    let changed = false;
+    for (const entry of record.entries) {
+        if (entry.askCallId !== askCallId)
+            continue;
+        const settled = new Set(entry.settledIds ?? []);
+        for (const id of covered)
+            settled.add(id);
+        const next = [...settled];
+        if (JSON.stringify(next) !== JSON.stringify(entry.settledIds ?? [])) {
+            entry.settledIds = next;
+            changed = true;
+        }
+        if (asked.length > 0 &&
+            asked.every((id) => settled.has(id)) &&
+            (entry.phase !== 'outcome' || entry.answerable !== answerable)) {
+            entry.phase = 'outcome';
+            entry.answerable = answerable;
             changed = true;
         }
     }
@@ -1648,7 +1679,7 @@ function installBlockReview(ctx, config) {
             const bottleneckId = currentBottleneckId(agent);
             reconcileDecisionGuard(reviewWorkspace, goal.id, sessionEvents(agent));
             const key = decisionGuardKey(decisionDigest, bottleneckId);
-            const open = readDecisionGuard(reviewWorkspace, goal.id).entries.filter((entry) => entry.phase !== 'outcome');
+            const open = readDecisionGuard(reviewWorkspace, goal.id).entries.filter((entry) => entry.phase !== 'outcome' || entry.answerable === true);
             if (!open.some((entry) => entry.key === key) && open.length >= MAX_DECISION_GUARD_ENTRIES) {
                 return denyWith('The decision ledger is full of outstanding decisions; no reservation was evicted. Resolve or abandon an outstanding decision before asking another.', 'GOAL_DECISION_LEDGER_FULL', 'goal-question-review');
             }
@@ -4473,10 +4504,9 @@ function installCheckpointTool(ctx, stateFor, config) {
                 }
                 for (const [askCallId, ids] of covered) {
                     const asked = askQuestionIdsForCall(agent, askCallId);
-                    // A batch reservation stays live until every question has an outcome.
-                    if (asked.length > 0 && asked.every((id) => ids.has(id))) {
-                        promoteDecisionGuard(workspace, goal.id, askCallId, 'outcome');
-                    }
+                    const answerable = authenticated.some((item) => item.askCallId === askCallId && item.kind === 'assumed');
+                    // Amendments accumulate by question id; the reservation settles once.
+                    settleDecisionGuardOutcome(workspace, goal.id, askCallId, [...ids], asked, answerable);
                 }
             }
             const assumed = authenticated.filter((item) => item.kind === 'assumed');
