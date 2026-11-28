@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -133,7 +133,6 @@ import { definitionsRegistry, type WorkflowsDefinitionsService } from './registr
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js'
 import {
   concentratedClassSuffix,
-  concentratedClassText,
   concentratedFindingClasses,
   consumeReviewRequest,
   DEFAULT_REVIEW_TIMEOUT_MS,
@@ -1991,7 +1990,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               settleStep(run, reviewStep.id, 'done', {
                 at: journal.time(),
                 evidence: check.evidence,
-                settlement: { verdict: 'PASS', findings: 0, classes: '' },
               }),
               'running',
               journal.time(),
@@ -2016,7 +2014,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               at: journal.time(),
               reason: reason.slice(0, 400),
               evidence,
-              settlement: { verdict: 'PASS', findings: 0, classes: '' },
             }),
             'blocked',
             journal.time(),
@@ -2028,17 +2025,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             ? (record.findings as Array<{ class?: unknown }>)
             : []
           const findings = recordFindings.length
-          const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix them and start a fresh round`
+          const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`
           return setRunStatus(
             settleStep(run, reviewStep.id, 'blocked', {
               at: journal.time(),
               reason,
               evidence,
-              settlement: {
-                verdict: 'FINDINGS',
-                findings: recordFindings.length,
-                classes: concentratedClassText(concentratedFindingClasses(recordFindings)) ?? '',
-              },
             }),
             'blocked',
             journal.time(),
@@ -2050,18 +2042,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             ? (record.findings as Array<{ class?: unknown }>)
             : []
           const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : ''
-          const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix it and start a fresh round`
+          const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`
           return setRunStatus(
             settleStep(run, reviewStep.id, 'blocked', {
               at: journal.time(),
               reason,
               evidence,
               failureClass: 'invalid-output',
-              settlement: {
-                verdict: 'ERROR',
-                findings: recordFindings.length,
-                classes: concentratedClassText(concentratedFindingClasses(recordFindings)) ?? '',
-              },
             }),
             'blocked',
             journal.time(),
@@ -2083,7 +2070,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             settleStep(run, reviewStep.id, 'done', {
               at: journal.time(),
               evidence: recovered,
-              settlement: { verdict: 'PASS', findings: 0, classes: '' },
             }),
             'running',
             journal.time(),
@@ -3766,11 +3752,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   listen(() =>
     ctx.on('tools/result', (exec: Readonly<ToolExecution>, result) => {
       let workspace: string | undefined
-      console.log(
-        'TOOLRES',
-        exec.name,
-        (pendingLaneStarts.get(String(exec.agent?.session.id)) ?? []).length,
-      )
       try {
         const agent = exec.agent
         if (agent === undefined) return
@@ -3860,7 +3841,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             void (async () => {
               const subagents = optionalService<SubagentRuntime>('subagents')
               let resolved: string | undefined
-              console.log('SUBAGENTS', subagents !== undefined)
               if (subagents !== undefined) {
                 const valueName =
                   typeof result.value === 'object' && result.value !== null
@@ -3885,7 +3865,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                       AbortSignal.timeout(1_000),
                     )
                     if (id !== undefined && id !== '') resolved = String(id)
-                    console.log('LANERECEIPT', receipt, resolved, [...observedLaneChildren.keys()])
                   } catch {
                     // The recognized receipt name is not a catalog member.
                   }
@@ -8106,14 +8085,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           // The same archived review run is skipped here as well: the advance
           // above kept its stored state, and the close owes it nothing.
           if (archivedReviewRun(current, definition)) continue
-          // A command-started intake has no change directory yet during its
-          // requirements step; only an existing change can be foreign to the
-          // watcher, so an absent directory keeps the gate active.
-          const foreignChange =
+          if (
+            definition.steps.some((step) => step.executor === 'review') &&
             typeof current.context.name === 'string' &&
-            existsSync(join(workspace, 'openspec', 'changes', current.context.name)) &&
             !involved.has(current.context.name)
-          if (definition.steps.some((step) => step.executor === 'review') && foreignChange) {
+          ) {
             if (owner !== undefined && run.id === owner.id) mainStepOwners.delete(sessionId)
             continue
           }

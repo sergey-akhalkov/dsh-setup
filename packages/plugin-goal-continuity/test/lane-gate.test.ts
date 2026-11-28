@@ -1115,3 +1115,19 @@ it('does not resurrect a worker whose result arrives after its exit', async () =
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
   })
+
+  it('does not arm a write start from a workdir-only subagent call', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
+    const id = String((await harness.readRecord()).checkpoint)
+    const decision = await harness.preExecute(
+      'subagent',
+      { description: `checkpoint-lane: ${id}/docs. Take it.`, workdir: '../wt-workdir' },
+      'call-workdir',
+    )
+    expect((decision as { kind?: string }).kind).toBe('deny')
+    remedy(harness)
+    await harness.turnStopping()
+    expect(workerText(harness)).toContain('Unassigned lane positions: 1')
+  })

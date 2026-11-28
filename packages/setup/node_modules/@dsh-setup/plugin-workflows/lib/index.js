@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { adoptChange } from './adoption.js';
@@ -30,7 +30,7 @@ import { registerActiveRunsContext } from './prompt.js';
 import { issueCompletionReceipt, listReceipts } from './receipts.js';
 import { definitionsRegistry } from './registry.js';
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js';
-import { concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
+import { concentratedClassSuffix, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, readReviewThreadSequence, reviewedInputs, reviewInputTree, signatureHash, specInputs, } from './review-snapshot.js';
@@ -1516,7 +1516,6 @@ export function apply(ctx, config = {}) {
                         const reviewedRun = setRunStatus(settleStep(run, reviewStep.id, 'done', {
                             at: journal.time(),
                             evidence: check.evidence,
-                            settlement: { verdict: 'PASS', findings: 0, classes: '' },
                         }), 'running', journal.time());
                         // A gated flow settles only its owned review here; subsequent
                         // steps belong to normal advancement.
@@ -1535,7 +1534,6 @@ export function apply(ctx, config = {}) {
                         at: journal.time(),
                         reason: reason.slice(0, 400),
                         evidence,
-                        settlement: { verdict: 'PASS', findings: 0, classes: '' },
                     }), 'blocked', journal.time(), reason.slice(0, 400));
                 }
                 if (verdict === 'FINDINGS') {
@@ -1543,16 +1541,11 @@ export function apply(ctx, config = {}) {
                         ? record.findings
                         : [];
                     const findings = recordFindings.length;
-                    const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix them and start a fresh round`;
+                    const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`;
                     return setRunStatus(settleStep(run, reviewStep.id, 'blocked', {
                         at: journal.time(),
                         reason,
                         evidence,
-                        settlement: {
-                            verdict: 'FINDINGS',
-                            findings: recordFindings.length,
-                            classes: concentratedClassText(concentratedFindingClasses(recordFindings)) ?? '',
-                        },
                     }), 'blocked', journal.time(), reason);
                 }
                 if (verdict === 'ERROR' && record.failureClass === 'invalid-output') {
@@ -1560,17 +1553,12 @@ export function apply(ctx, config = {}) {
                         ? record.findings
                         : [];
                     const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : '';
-                    const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix it and start a fresh round`;
+                    const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`;
                     return setRunStatus(settleStep(run, reviewStep.id, 'blocked', {
                         at: journal.time(),
                         reason,
                         evidence,
                         failureClass: 'invalid-output',
-                        settlement: {
-                            verdict: 'ERROR',
-                            findings: recordFindings.length,
-                            classes: concentratedClassText(concentratedFindingClasses(recordFindings)) ?? '',
-                        },
                     }), 'blocked', journal.time(), reason);
                 }
                 // A start/transport/discarded-input ERROR proves no attempt outcome: it
@@ -1587,7 +1575,6 @@ export function apply(ctx, config = {}) {
                 const reviewed = await settleRemaining(setRunStatus(settleStep(run, reviewStep.id, 'done', {
                     at: journal.time(),
                     evidence: recovered,
-                    settlement: { verdict: 'PASS', findings: 0, classes: '' },
                 }), 'running', journal.time()));
                 if (reviewed === undefined)
                     return undefined;
@@ -3032,7 +3019,6 @@ export function apply(ctx, config = {}) {
     }));
     listen(() => ctx.on('tools/result', (exec, result) => {
         let workspace;
-        console.log('TOOLRES', exec.name, (pendingLaneStarts.get(String(exec.agent?.session.id)) ?? []).length);
         try {
             const agent = exec.agent;
             if (agent === undefined)
@@ -3113,7 +3099,6 @@ export function apply(ctx, config = {}) {
                     void (async () => {
                         const subagents = optionalService('subagents');
                         let resolved;
-                        console.log('SUBAGENTS', subagents !== undefined);
                         if (subagents !== undefined) {
                             const valueName = typeof result.value === 'object' && result.value !== null
                                 ? result.value.name
@@ -3129,7 +3114,6 @@ export function apply(ctx, config = {}) {
                                     const id = await subagents.resolveName(agent, receipt, AbortSignal.timeout(1_000));
                                     if (id !== undefined && id !== '')
                                         resolved = String(id);
-                                    console.log('LANERECEIPT', receipt, resolved, [...observedLaneChildren.keys()]);
                                 }
                                 catch {
                                     // The recognized receipt name is not a catalog member.
@@ -6844,13 +6828,9 @@ export function apply(ctx, config = {}) {
                 // above kept its stored state, and the close owes it nothing.
                 if (archivedReviewRun(current, definition))
                     continue;
-                // A command-started intake has no change directory yet during its
-                // requirements step; only an existing change can be foreign to the
-                // watcher, so an absent directory keeps the gate active.
-                const foreignChange = typeof current.context.name === 'string' &&
-                    existsSync(join(workspace, 'openspec', 'changes', current.context.name)) &&
-                    !involved.has(current.context.name);
-                if (definition.steps.some((step) => step.executor === 'review') && foreignChange) {
+                if (definition.steps.some((step) => step.executor === 'review') &&
+                    typeof current.context.name === 'string' &&
+                    !involved.has(current.context.name)) {
                     if (owner !== undefined && run.id === owner.id)
                         mainStepOwners.delete(sessionId);
                     continue;
