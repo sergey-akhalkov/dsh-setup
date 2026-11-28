@@ -1,14 +1,8 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PromptSection } from '@deepseek-ai/dsh-system-prompt'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { describe, expect, it } from 'vitest'
 import { apply, DEFAULT_ON_PENDING_VARIABLE } from '../lib/index.js'
-
-const packageDir = fileURLToPath(new URL('..', import.meta.url))
-const contractPath = join(packageDir, 'assets', 'working-principles', 'contract.md')
 
 interface FakePrompt {
   readonly sections: PromptSection[]
@@ -66,8 +60,6 @@ function assemble(prompt: FakePrompt, value: string): string {
 }
 
 describe('effective defaultOnPending in the working contract', () => {
-  const contract = readFileSync(contractPath, 'utf8')
-
   it('registers the variable instead of a literal section', () => {
     const { ctx, prompt } = fakeContext(true)
     apply(ctx)
@@ -100,14 +92,25 @@ describe('effective defaultOnPending in the working contract', () => {
     expect(absentPrompt).toContain('assumptionPolicy`: disabled')
   })
 
-  it('keeps the policy and adoption clauses inside the contract', () => {
-    const normalized = contract.replace(/\s+/gu, ' ')
+  it('keeps the policy and adoption clauses inside the assembled prompt', () => {
+    const reversible = fakeContext(true, 'reversible')
+    apply(reversible.ctx)
+    const normalized = assemble(reversible.prompt, 'enabled (reversible)').replace(/\s+/gu, ' ')
     expect(normalized).toContain('A reversible default is marked `(Recommended)`')
-    expect(normalized).toContain("the host confirms that ask's assumption")
+    expect(normalized).toContain('says the choice is reversible')
+    expect(normalized).toContain('host confirmation for that ask')
+    expect(normalized).toContain('reuse the existing ask and its recorded outcome')
+    expect(normalized).toContain('Never repeat a pending or assumed decision')
     expect(normalized).toContain('late answer supersedes')
-    expect(normalized).toContain('a multi-question ask takes no default')
+    expect(normalized).toContain(
+      'A direct turn, no goal, a failed write, or a multi-question ask has no confirmation',
+    )
+    expect(normalized).toContain('independent work continues, dependent work waits')
+    expect(normalized).toContain(
+      'Any question with no reversible default, including under an enabled policy, uses `timeout: -1`',
+    )
     expect(normalized).toContain('`workspace` under either policy')
-    expect(normalized).toContain('a `granted` reversible fixture only under `reversible`')
+    expect(normalized).toContain('a `granted` fixture only under `reversible`')
     expect(normalized).toContain('choices never default: `timeout: -1`')
     expect(normalized).toContain('A `continue` checkpoint adopts one')
     expect(normalized).toContain('a worker start alone is not enough')

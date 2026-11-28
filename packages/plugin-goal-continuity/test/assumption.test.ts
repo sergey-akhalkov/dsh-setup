@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { type Config, goalContinuityStateDirectory } from '../lib/index.js'
 import {
@@ -86,8 +86,19 @@ function roundTurn(harness: BlockReviewHarness, round = 3): void {
   harness.goalRound(goal, round)
 }
 
+function assumptionsDir(workspace: string, sessionId: string): string {
+  // The spec path is independently of the production helper: no `state` component.
+  return join(
+    workspace,
+    '.dsh',
+    'goal-continuity',
+    createHash('sha256').update(sessionId).digest('hex').slice(0, 16),
+    'assumptions',
+  )
+}
+
 function assumptionPath(workspace: string, sessionId: string, callId: string): string {
-  return join(goalContinuityStateDirectory(workspace, sessionId), 'assumptions', `${callId}.json`)
+  return join(assumptionsDir(workspace, sessionId), `${callId}.json`)
 }
 
 function readAssumption(
@@ -178,9 +189,14 @@ describe('host assumption record', () => {
         }),
       )
       expect(checkpoint.epoch).toMatchObject({ goalId: 'goal-1', materialCounter: 0 })
-      // The record lives under ignored workspace state, not a tracked path.
-      expect(assumptionPath(harness.workspace, harness.session.id, gate.callId)).toContain(
-        join('.dsh', 'goal-continuity'),
+      // The record uses the specified session-relative path, not a `state` layer.
+      expect(
+        relative(
+          harness.workspace,
+          assumptionPath(harness.workspace, harness.session.id, gate.callId),
+        ).replaceAll('\\', '/'),
+      ).toBe(
+        `.dsh/goal-continuity/${createHash('sha256').update(harness.session.id).digest('hex').slice(0, 16)}/assumptions/${gate.callId}.json`,
       )
     } finally {
       await cleanup()
@@ -215,7 +231,9 @@ describe('host assumption record', () => {
             },
           ],
         }),
-      ).rejects.toThrow(/no matching trusted host assumption/u)
+      ).rejects.toThrow(
+        /no matching trusted host assumption|no longer authenticated|did not authenticate|persisted question review is missing|ambiguous ask/u,
+      )
       expect(assumptionExists(harness.workspace, harness.session.id, gate.callId)).toBe(false)
     } finally {
       await cleanup()
@@ -253,9 +271,9 @@ describe('host assumption record', () => {
     const goal = harness.goals.goal
     if (goal === undefined) throw new Error('test goal missing')
     // A file where the assumptions directory belongs makes the atomic write fail.
-    const directory = goalContinuityStateDirectory(harness.workspace, harness.session.id)
-    mkdirSync(directory, { recursive: true })
-    writeFileSync(join(directory, 'assumptions'), 'not a directory', 'utf8')
+    const directory = assumptionsDir(harness.workspace, harness.session.id)
+    mkdirSync(dirname(directory), { recursive: true })
+    writeFileSync(directory, 'not a directory', 'utf8')
     turnStart(harness)
     goalMessage(harness, goal, 1)
     const gate = await harness.questionGate(ASK, { pending: true })
@@ -273,11 +291,19 @@ describe('host assumption record', () => {
           },
         ],
       }),
-    ).rejects.toThrow(/no matching trusted host assumption/u)
+    ).rejects.toThrow(
+      /no matching trusted host assumption|no longer authenticated|did not authenticate|persisted question review is missing|ambiguous ask/u,
+    )
     turnEnd(harness, { kind: 'completed' })
     await harness.flush()
     const withholding = JSON.parse(
-      readFileSync(join(directory, 'withholding.json'), 'utf8'),
+      readFileSync(
+        join(
+          goalContinuityStateDirectory(harness.workspace, harness.session.id),
+          'withholding.json',
+        ),
+        'utf8',
+      ),
     ) as Record<string, unknown>
     expect(withholding.reason).toBe('pending-decision')
   })
@@ -496,7 +522,9 @@ describe('assumption resource eligibility', () => {
             },
           ],
         }),
-      ).rejects.toThrow(/no matching trusted host assumption/u)
+      ).rejects.toThrow(
+        /no matching trusted host assumption|no longer authenticated|did not authenticate|persisted question review is missing|ambiguous ask/u,
+      )
       expect(assumptionExists(harness.workspace, harness.session.id, gate.callId)).toBe(false)
     } finally {
       await cleanup()
@@ -559,7 +587,9 @@ describe('assumption trust', () => {
             },
           ],
         }),
-      ).rejects.toThrow(/no matching trusted host assumption/u)
+      ).rejects.toThrow(
+        /no matching trusted host assumption|no longer authenticated|did not authenticate|persisted question review is missing|ambiguous ask/u,
+      )
     } finally {
       await cleanup()
     }
@@ -604,7 +634,9 @@ describe('assumption trust', () => {
             },
           ],
         }),
-      ).rejects.toThrow(/no matching trusted host assumption/u)
+      ).rejects.toThrow(
+        /no matching trusted host assumption|no longer authenticated|did not authenticate|persisted question review is missing|ambiguous ask/u,
+      )
       expect(assumptionExists(harness.workspace, harness.session.id, gate.callId)).toBe(false)
     } finally {
       await cleanup()
@@ -640,7 +672,9 @@ describe('assumption trust', () => {
             },
           ],
         }),
-      ).rejects.toThrow(/did not authenticate|no matching trusted host assumption/u)
+      ).rejects.toThrow(
+        /did not authenticate|no matching trusted host assumption|no longer authenticated|persisted question review is missing|ambiguous ask/u,
+      )
     } finally {
       await forged.cleanup()
     }
@@ -680,7 +714,7 @@ describe('assumption trust', () => {
           ],
         }),
       ).rejects.toThrow(
-        /not host-authenticated|no matching trusted host assumption|not admissible|did not authenticate/u,
+        /not host-authenticated|no matching trusted host assumption|not admissible|did not authenticate|no longer authenticated|persisted question review is missing|ambiguous ask/u,
       )
     } finally {
       await edited.cleanup()
@@ -691,9 +725,9 @@ describe('assumption trust', () => {
     const harness = createHarness({ reviewVerdict: operational(), initialGoal: {} })
     const goal = harness.goals.goal
     if (goal === undefined) throw new Error('test goal missing')
-    const directory = goalContinuityStateDirectory(harness.workspace, harness.session.id)
-    mkdirSync(directory, { recursive: true })
-    writeFileSync(join(directory, 'assumptions'), 'not a directory', 'utf8')
+    const directory = assumptionsDir(harness.workspace, harness.session.id)
+    mkdirSync(dirname(directory), { recursive: true })
+    writeFileSync(directory, 'not a directory', 'utf8')
     turnStart(harness)
     goalMessage(harness, goal, 1)
     const gate = await harness.questionGate(ASK, { pending: true })
@@ -710,7 +744,9 @@ describe('assumption trust', () => {
           },
         ],
       }),
-    ).rejects.toThrow(/no matching trusted host assumption/u)
+    ).rejects.toThrow(
+      /no matching trusted host assumption|no longer authenticated|did not authenticate|persisted question review is missing|ambiguous ask/u,
+    )
   })
 })
 

@@ -238,8 +238,10 @@ active but disarmed goal after recoverable harness stops, re-arms an idle goal f
 prevents the goal driver's pause and hands a loop-guard reset to the guard's own follow-up, extends a
 reached round cap under a bounded budget, and records a visible `continuity-stopped` block on real
 stops. It carries the authenticated decision outcomes and the work checkpoint with it. Notices are
-non-waking (`agent.inject`); the supervisor never starts a turn, forks the driver, or calls the model
-except one bounded compaction recovery.
+non-waking (`agent.inject`); the supervisor forks nothing and calls the model only for one bounded
+compaction recovery and the question/block reviewer. It starts no turn except the one wall-question
+follow-up at the changed-route retry bound: that `agent.followup` wakes the driver to ask the required
+question, the documented exception to the otherwise non-waking notices.
 
 Automatic continuation is a decision, not a reflex. A user Stop writes a durable marker that only a
 later direct message clears, and the supervisor otherwise reads the session's latest successful
@@ -262,10 +264,13 @@ later direct message clears, and the supervisor otherwise reads the session's la
   confirmation releases the next round, so the file alone never does. The next checkpoint merges it
   as an `assumed` decision with the goal epoch. An ask with no admissible default writes the
   `pending-decision` withholding and holds only the next round; the current turn continues its
-  independent lane and closes withheld with the visible UNCHECKED notice. The same decision is denied
+  independent lane and closes withheld with the visible UNCHECKED notice. When the pending ask is the
+  final tool result, the `retro` close is skipped for that turn (no checkpoint request or refusal) and
+  the next round is still withheld. The same decision is denied
   at dispatch while its reservation or outcome is current, including across goal rounds and a
-  restart; after a restart the restored ask is re-reviewed once, charged to the review bound, and an
-  armed goal is disarmed until that review succeeds;
+  restart; after a restart the restored agent-initiated ask is re-reviewed once, charged to the
+  review bound, and an armed goal is disarmed until that review succeeds. A restored direct-user ask
+  consumes no review and stays withheld for the user's answer;
 - two consecutive no-effect goal rounds — no write, no worker start, no checkpoint — stop the run;
   an effective round or a direct user message resets the count;
 - a loop-guard reset stops the run: the goal stays active and disarmed, one notice names the guard

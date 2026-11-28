@@ -5,8 +5,10 @@ re-arms an active idle goal from a watchdog, reviews goal blocks and agent-initi
 independent read-only `goal-reviewer` child, records and authenticates a recommended default when a
 timed question returns `pending`, requires an authenticated `work_checkpoint` at a substantial pause,
 hands a loop-guard reset to the guard's own follow-up, and recovers a terminal agent stop with one
-bounded compaction followed by a bounded changed-route ladder. It never starts a turn and never
-fabricates a human answer.
+bounded compaction followed by a bounded changed-route ladder. It starts no turn except the one
+wall-question follow-up at the retry bound, which wakes the driver to ask the required question — a
+deliberate documented exception to the otherwise non-waking notices — and it never fabricates a
+human answer.
 
 ## Shipped defaults
 
@@ -51,12 +53,22 @@ All state is machine-local scratch under the ignored `.dsh/` root; none of it is
   `decisions`, the tool `callId`, the goal epoch of an assumed decision, and the write-time digest.
 
 Only the in-process assumption confirmation releases dependent work; a record file alone, a forged
-file, or a model-restated `assumed` decision does not. After a restart the supervisor re-reviews the
-restored ask once, charged to the per-goal review bound, and an armed goal is disarmed until that
-review succeeds. `assumptionPolicy: operational` (the plugin default) admits only `resource:
+file, or a model-restated `assumed` decision does not. After a restart the supervisor re-reviews a
+restored **agent-initiated** ask once, charged to the per-goal review bound, and an armed goal is
+disarmed until that review succeeds. A restored direct-user ask stays withheld for the user's answer
+and consumes no review. `assumptionPolicy: operational` (the plugin default) admits only `resource:
 workspace`; the setup ships `reversible` so a reversible restore-after fixture on a grant-covered
 resource may be assumed. A late answer supersedes the assumption, and a close after an objective edit
 requires an amended checkpoint because the recorded epoch is stale.
+
+## How a withheld turn closes
+
+- A pending ask that is the final tool result skips the `retro` close (no checkpoint request or
+  refusal runs for that turn); the supervisor withholds the next round and the current turn closes as
+  an ordinary withheld close.
+- When a later applicable checkpoint names an unresolved `user_decision`, the current turn's
+  independent lane continues and the close ends withheld with the visible UNCHECKED notice after the
+  bounded refusals.
 
 A corrupt or unreadable safety record withholds continuation instead of being treated as absent.
 See [docs/goal-continuity.md](../../docs/goal-continuity.md) and

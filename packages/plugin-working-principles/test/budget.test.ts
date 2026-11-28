@@ -14,17 +14,16 @@ import { alwaysOnFooter } from '../lib/index.js'
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
 const contractPath = join(packageDir, 'assets', 'working-principles', 'contract.md')
 const contract = readFileSync(contractPath, 'utf8')
-// Every supported policy value is measured; the largest rendering is the worst case.
-const POLICY_VALUES = ['disabled', 'enabled (reversible)', 'enabled (operational)']
-const sectionBytes = Math.max(
-  ...POLICY_VALUES.map((value) =>
-    Buffer.byteLength(
-      `${contract.replace('{{goal_default_on_pending}}', value)}${alwaysOnFooter()}`,
-      'utf8',
-    ),
-  ),
+// Measure every actual provider value and enforce the limit on the largest.
+const POLICY_VALUES = ['disabled', 'enabled (operational)', 'enabled (reversible)'] as const
+const rendered = POLICY_VALUES.map((value) =>
+  contract.replace('{{goal_default_on_pending}}', value),
 )
-const contractBytes = Buffer.byteLength(contract, 'utf8')
+const largestRendered = rendered.reduce((largest, value) =>
+  Buffer.byteLength(value, 'utf8') > Buffer.byteLength(largest, 'utf8') ? value : largest,
+)
+const sectionBytes = Buffer.byteLength(`${largestRendered}${alwaysOnFooter()}`, 'utf8')
+const renderedBytes = Buffer.byteLength(largestRendered, 'utf8')
 const estimatedTokens = sectionBytes / 4
 
 const BUDGET_TOKENS = 1575
@@ -36,20 +35,20 @@ describe('always-on contract budget', () => {
   it('stays inside the documented per-step budget', () => {
     expect(
       estimatedTokens,
-      `the registered working-principles section is ${sectionBytes} bytes (~${Math.round(estimatedTokens)} estimated tokens), over the ${BUDGET_TOKENS}-token budget`,
+      `the largest registered working-principles section is ${sectionBytes} bytes (~${Math.round(estimatedTokens)} estimated tokens), over the ${BUDGET_TOKENS}-token budget`,
     ).toBeLessThanOrEqual(BUDGET_TOKENS)
   })
 
   it('stays within the reviewed contract size range', () => {
-    expect(contractBytes).toBeGreaterThanOrEqual(MINIMUM_BYTES)
-    expect(contractBytes).toBeLessThanOrEqual(MAXIMUM_BYTES)
+    expect(renderedBytes).toBeGreaterThanOrEqual(MINIMUM_BYTES)
+    expect(renderedBytes).toBeLessThanOrEqual(MAXIMUM_BYTES)
   })
 
   it('states the quiz rule for a user decision', () => {
-    expect(contract).toContain('`ask_user_question` tool')
+    expect(contract).toContain('`ask_user_question`')
     expect(contract).toContain('(Recommended)')
-    expect(contract).toContain('its plus and its minus')
-    expect(contract).toContain('upside is marginal')
+    expect(contract).toContain('plus and minus')
+    expect(contract).toContain('marginal option')
   })
 
   it('names no invocation the Harness does not provide', () => {
@@ -59,7 +58,7 @@ describe('always-on contract budget', () => {
   it('states the goal-round continuation policy in the existing section', () => {
     const section = contract.split('## Recover instead of repeating')[1] ?? ''
     expect(section).toContain('`job_output(wait: true)`')
-    expect(section).toContain('three consecutive rounds')
+    expect(section).toContain('three rounds')
     expect(section).toContain('user-only')
     expect(section).toContain('not a menu')
     expect(section).toContain('permission the runtime grants')
@@ -77,12 +76,12 @@ describe('always-on contract budget', () => {
     )
     expect(section).toContain('`pending`')
     expect(section).toContain('A reversible default is marked `(Recommended)`')
-    expect(section).toContain('host confirms that ask')
+    expect(section).toContain('host confirmation for that ask')
     expect(section).toContain('late answer supersedes')
-    expect(section).toContain('a multi-question ask takes no default')
-    expect(section).toContain('Work independently and wait')
+    expect(section).toContain('a multi-question ask has no confirmation')
+    expect(section).toContain('independent work continues, dependent work waits')
     expect(section).toContain('`workspace` under either policy')
-    expect(section).toContain('a `granted` reversible fixture only under `reversible`')
+    expect(section).toContain('a `granted` fixture only under `reversible`')
     expect(section).toContain(
       'Scope, product, publication, credential, destructive, and physical choices never default: `timeout: -1`',
     )
@@ -97,7 +96,7 @@ describe('always-on contract budget', () => {
       /\s+/g,
       ' ',
     )
-    expect(section).toContain('Give a real operational knob')
+    expect(section).toContain('Give an operational knob')
     expect(section).toContain('a documented configured default, not a constant')
     expect(section).toContain('leave unrelated behavior fixed')
   })
@@ -115,7 +114,7 @@ describe('always-on contract budget', () => {
   it('makes a multi-step task a goal and exempts single-turn requests', () => {
     const normalized = contract.replace(/\s+/gu, ' ')
     expect(normalized).toContain(
-      'A multi-step task runs under an active goal created before the first step',
+      'A multi-step task runs under a goal created before the first step',
     )
     expect(normalized).toContain('A `continue` checkpoint adopts one')
     expect(normalized).toContain('two written path groups')
@@ -129,7 +128,7 @@ describe('always-on contract budget', () => {
       ' ',
     )
     expect(claims).toContain('The workflow owns the review close')
-    expect(claims).toContain('tools and records remain')
+    expect(claims).toContain('records remain')
   })
 
   it('carries the lane plan, bottleneck, remedy, and next action in a checkpoint', () => {
@@ -139,13 +138,13 @@ describe('always-on contract budget', () => {
     )
     expect(contract).toContain('`work_checkpoint`')
     expect(section).toContain(
-      'the lane plan, `verified`, `bottleneck`, its owner, blocking lanes, remedy, `next`',
+      'lanes, `verified`, `bottleneck`, its owner, blocking lanes, remedy, `next`',
     )
     expect(section).toContain('Execute the remedy before the close; the workflow checks it')
     expect(section).toContain(
       'Every independent runnable non-lead lane starts its tagged worker before the close',
     )
-    expect(section).toContain('integration in the main agent')
+    expect(section).toContain('integrating in the main agent')
     expect(contract).not.toContain('serialReason')
     expect(contract).not.toContain('speedup')
   })
@@ -156,7 +155,7 @@ describe('always-on contract budget', () => {
       ' ',
     )
     expect(section).toContain('bottleneck surviving a second checkpoint needs a route change')
-    expect(section).toContain('new owner, changed blocking lane, or user decision')
+    expect(section).toContain('new owner, blocking lane, or user decision')
     expect(section).toContain('not a wait')
   })
 
@@ -166,8 +165,8 @@ describe('always-on contract budget', () => {
     ).replace(/\s+/g, ' ')
     expect(delegation).toContain('One agent is the default')
     expect(delegation).toContain('A multi-file or multi-step task')
-    expect(delegation).toContain('independent lanes, owners, and scopes')
-    expect(delegation).toContain('in the plan before the first edit')
+    expect(delegation).toContain('lanes, owners, and scopes')
+    expect(delegation).toContain('before the first edit')
     expect(delegation).toContain('refreshes them at each checkpoint')
     expect(delegation).toContain('one tagged worker per other independent lane')
     expect(delegation).toContain('verify in a fresh context')
@@ -190,7 +189,7 @@ describe('always-on contract budget', () => {
   })
 
   it('exempts a one-line fix from the plan and worker rule', () => {
-    expect(contract).toContain('one-line fix needs no plan or worker')
+    expect(contract).toContain('one-line fix needs none')
     expect(contract).toContain('one-line, and single-turn requests adopt nothing')
   })
 

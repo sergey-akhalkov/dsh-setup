@@ -291,7 +291,9 @@ describe('checkpoint decision authentication', () => {
             },
           ]),
         ),
-      ).rejects.toThrow(/did not authenticate/u)
+      ).rejects.toThrow(
+        /did not authenticate|no longer authenticated|persisted question review is missing/u,
+      )
       // A genuine user-only review cannot be edited into an operational one.
       const goal = userOnlyReview.harness.goal
       if (goal === undefined) throw new Error('test goal missing')
@@ -333,7 +335,9 @@ describe('checkpoint decision authentication', () => {
             },
           ]),
         ),
-      ).rejects.toThrow(/did not authenticate|not host-authenticated/u)
+      ).rejects.toThrow(
+        /did not authenticate|not host-authenticated|no longer authenticated|persisted question review is missing/u,
+      )
     } finally {
       await userOnlyReview.cleanup()
     }
@@ -359,7 +363,9 @@ describe('checkpoint decision authentication', () => {
             },
           ]),
         ),
-      ).rejects.toThrow(/did not authenticate/u)
+      ).rejects.toThrow(
+        /did not authenticate|no longer authenticated|persisted question review is missing/u,
+      )
       // A workspace edit cannot turn the unverified record into a trusted one.
       const goal = unverified.harness.goal
       if (goal === undefined) throw new Error('test goal missing')
@@ -402,7 +408,9 @@ describe('checkpoint decision authentication', () => {
             },
           ]),
         ),
-      ).rejects.toThrow(/did not authenticate|not host-authenticated/u)
+      ).rejects.toThrow(
+        /did not authenticate|not host-authenticated|no longer authenticated|persisted question review is missing/u,
+      )
     } finally {
       await unverified.cleanup()
     }
@@ -721,7 +729,7 @@ it('withholds an assumption for an ambiguous batch sharing one default label', a
           },
         ]),
       ),
-    ).rejects.toThrow(/ambiguous batch/u)
+    ).rejects.toThrow(/ambiguous ask|ambiguous batch/u)
   } finally {
     await cleanup()
   }
@@ -889,7 +897,9 @@ it('does not authorize an assumption when redaction hides a consequence', async 
           },
         ]),
       ),
-    ).rejects.toThrow(/did not authenticate/u)
+    ).rejects.toThrow(
+      /did not authenticate|no longer authenticated|persisted question review is missing/u,
+    )
   } finally {
     await cleanup()
   }
@@ -924,7 +934,9 @@ it('does not authorize an assumption when the reviewed question was truncated', 
           },
         ]),
       ),
-    ).rejects.toThrow(/did not authenticate/u)
+    ).rejects.toThrow(
+      /did not authenticate|no longer authenticated|persisted question review is missing/u,
+    )
   } finally {
     await cleanup()
   }

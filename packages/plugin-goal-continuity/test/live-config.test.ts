@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -16,7 +17,6 @@ import {
   Config,
   DEFAULT_CHECKPOINT_CONFIG,
   DEFAULT_CONFIG,
-  goalContinuityStateDirectory,
   resolveConfig,
 } from '@dsh-setup/plugin-goal-continuity'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -159,7 +159,10 @@ describe('volatile goal-continuity fields', () => {
       callId: string,
     ): string =>
       join(
-        goalContinuityStateDirectory(target.workspace, target.session.id),
+        target.workspace,
+        '.dsh',
+        'goal-continuity',
+        createHash('sha256').update(target.session.id).digest('hex').slice(0, 16),
         'assumptions',
         `${callId}.json`,
       )

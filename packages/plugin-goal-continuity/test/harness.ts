@@ -44,6 +44,8 @@ export class FakeGoals {
   staleEditRaiseCap = 0
   /** Fail this many resume attempts with a stale revision before allowing one. */
   failResumeAttempts = 0
+  /** Number of disarm calls that fail before one succeeds. */
+  failDisarmAttempts = 0
   /** Successful edits before forced edit failures begin. */
   failEditAfter = 0
   /** Test-only publication boundary: the real session rejects goal/change during turn/end. */
@@ -127,6 +129,10 @@ export class FakeGoals {
   disarm(agent: Agent): GoalView | undefined {
     this.#assertAgent(agent)
     this.calls.push('disarm')
+    if (this.failDisarmAttempts > 0) {
+      this.failDisarmAttempts -= 1
+      throw goalError('GOAL_DISARM_FAILED')
+    }
     this.#setActivation('disarmed')
     return this.#view()
   }
@@ -320,6 +326,8 @@ export interface HarnessOptions {
   readonly workingDirectory?: { get(session: unknown): string }
   /** A fake question reviewer that returns this verdict text. */
   readonly reviewVerdict?: string
+  /** Keep the fake reviewer's result pending until this promise settles. */
+  readonly reviewHold?: Promise<void>
   /** Shape the fake reviewer provider's capabilities. */
   readonly reviewProvider?: {
     readonly agentPreset?: boolean
@@ -426,14 +434,20 @@ export function createHarness(options: HarnessOptions = {}): Harness {
               inheritsParentContext: options.reviewProvider?.inheritsParentContext ?? false,
             }
           : undefined,
-      startActivation: async () => ({
-        childId: 'reviewer',
-        result: Promise.resolve({
-          output: [{ type: 'text', text: verdict }],
-          stopReason: 'completed',
-        }),
-        dispose: async () => undefined,
-      }),
+      startActivation: async () => {
+        const result = {
+          output: [{ type: 'text' as const, text: verdict }],
+          stopReason: 'completed' as const,
+        }
+        return {
+          childId: 'reviewer',
+          result:
+            options.reviewHold === undefined
+              ? Promise.resolve(result)
+              : options.reviewHold.then(() => result),
+          dispose: async () => undefined,
+        }
+      },
     } as never)
     ctx.provide('agentPresets', {
       remoteExportList: async () => ({
@@ -771,6 +785,58 @@ export function checkpointCall(
 ): void {
   const callId = `call-${randomUUID()}`
   const turn = options.turn ?? 1
+  // A successful call persists a receipt whose digest the supervisor recomputes.
+  let resultText = options.isError === true ? 'failed' : 'recorded'
+  let record: Record<string, unknown> | undefined
+  if (options.isError !== true && typeof args === 'object' && args !== null) {
+    try {
+      const decisions = Array.isArray(args.decisions) ? args.decisions : []
+      const assumed = decisions.some(
+        (decision) =>
+          typeof decision === 'object' &&
+          decision !== null &&
+          (decision as { kind?: unknown }).kind === 'assumed',
+      )
+      const goal = harness.goals.goal
+      const epoch =
+        assumed && goal !== undefined
+          ? {
+              goalId: goal.id,
+              objectiveDigest: createHash('sha256')
+                .update(goal.objective)
+                .digest('hex')
+                .slice(0, 32),
+              materialCounter: 0,
+            }
+          : undefined
+      const checkpoint = `checkpoint-${turn}-${callId}`
+      const digest = createHash('sha256')
+        .update(
+          JSON.stringify({
+            checkpointId: checkpoint,
+            revision: 1,
+            decisions,
+            ...(epoch === undefined ? {} : { epoch }),
+          }),
+        )
+        .digest('hex')
+      resultText = `Decision digest ${digest}; call ${callId}.`
+      record = {
+        version: 2,
+        checkpoint,
+        callId,
+        digest,
+        revision: 1,
+        turn,
+        outcome: typeof args.outcome === 'string' ? args.outcome : 'continue',
+        lanes: Array.isArray(args.lanes) ? args.lanes : [],
+        decisions,
+        ...(epoch === undefined ? {} : { epoch }),
+      }
+    } catch {
+      // A malformed fixture stays a recorded call without a receipt.
+    }
+  }
   harness.emitSession({
     type: 'tool/call',
     seq: 1,
@@ -794,54 +860,15 @@ export function checkpointCall(
         role: 'tool',
         source: { kind: 'tool', callId },
         toolCallId: callId,
-        content: [{ type: 'text', text: options.isError === true ? 'failed' : 'recorded' }],
+        content: [{ type: 'text', text: resultText }],
         isError: options.isError === true,
       },
     },
   })
-  // A successful tool call persists a record; the supervisor reads that record as
-  // the authority for merged assumptions and late answers.
-  if (options.isError !== true && typeof args === 'object' && args !== null) {
-    try {
-      const decisions = Array.isArray(args.decisions) ? args.decisions : []
-      const assumed = decisions.some(
-        (decision) =>
-          typeof decision === 'object' &&
-          decision !== null &&
-          (decision as { kind?: unknown }).kind === 'assumed',
-      )
-      const goal = harness.goals.goal
-      const epoch =
-        assumed && goal !== undefined
-          ? {
-              goalId: goal.id,
-              objectiveDigest: createHash('sha256')
-                .update(goal.objective)
-                .digest('hex')
-                .slice(0, 32),
-              materialCounter: 0,
-            }
-          : undefined
-      const session = createHash('sha256').update(String(harness.session.id)).digest('hex')
-      const directory = join(harness.workspace, '.dsh', 'work-checkpoints', session.slice(0, 16))
-      mkdirSync(directory, { recursive: true })
-      writeFileSync(
-        join(directory, `${turn}.json`),
-        `${JSON.stringify({
-          version: 2,
-          checkpoint: `checkpoint-${turn}-${callId}`,
-          callId,
-          revision: 1,
-          turn,
-          outcome: typeof args.outcome === 'string' ? args.outcome : 'continue',
-          lanes: Array.isArray(args.lanes) ? args.lanes : [],
-          decisions,
-          ...(epoch === undefined ? {} : { epoch }),
-        })}\n`,
-        'utf8',
-      )
-    } catch {
-      // A fixture write is best-effort; the emitted events stay authoritative for parse tests.
-    }
+  if (record !== undefined) {
+    const session = createHash('sha256').update(String(harness.session.id)).digest('hex')
+    const directory = join(harness.workspace, '.dsh', 'work-checkpoints', session.slice(0, 16))
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, `${turn}.json`), `${JSON.stringify(record)}\n`, 'utf8')
   }
 }
