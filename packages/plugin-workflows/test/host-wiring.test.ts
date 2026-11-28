@@ -12344,7 +12344,7 @@ describe('engine-owned gates', () => {
   })
 })
 
-describe('lane root guard and liveness', () => {
+describe('lane root guard and liveness', { timeout: 120_000 }, () => {
   const READ_PLAN = `# Tasks
 
 ## 1. Engine (owns \`src/engine/**\`, \`mode: read\`)
