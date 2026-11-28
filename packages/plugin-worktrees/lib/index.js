@@ -1,6 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { resolveConfig } from './config.js';
-import { readCandidateWorktree, readRepository, readStatusSnapshot, removeCheckout, resolveRepositoryIdentity, } from './git.js';
+import { listCheckouts, readCandidateWorktree, readRepository, readStatusSnapshot, removeCheckout, resolveRepositoryIdentity, } from './git.js';
 import { overviewPayload, workspaceId } from './overview.js';
 import { planRepository } from './policy.js';
 import { ReportStore, reportStoreId } from './report.js';
@@ -92,7 +92,8 @@ export function createWorktreeHost(options) {
     // Invalidates a resume that was overtaken by a pause or a newer resume.
     let generation = 0;
     /** A report store bound to the enrolled checkout and its Git common directory. */
-    const storeFor = (identity, commonId) => new ReportStore(identity.primary, {
+    const storeFor = (identity, commonId, checkouts = []) => new ReportStore(identity.primary, {
+        ...(checkouts.length === 0 ? {} : { checkouts }),
         ...(options.reportRoot === undefined ? {} : { root: options.reportRoot }),
         ...(commonId === undefined
             ? { unavailable: true }
@@ -147,8 +148,9 @@ export function createWorktreeHost(options) {
             targets.delete(identity.commonDir);
             existing = undefined;
         }
-        const reports = storeFor(identity, commonId);
         const primary = identity.primary;
+        const checkouts = await listCheckouts(primary).catch(() => []);
+        const reports = storeFor(identity, commonId, checkouts.map((checkout) => checkout.path));
         const liveAgentsNow = options.liveAgentCountNow;
         const sweeper = new WorkspaceSweeper({
             config: options.config,

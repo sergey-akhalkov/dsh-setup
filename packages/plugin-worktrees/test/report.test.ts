@@ -147,6 +147,74 @@ describe('machine-local report store', () => {
     expect(await readdir(legacy)).toEqual([name])
   })
 
+  it('refuses a store inside a linked checkout', async () => {
+    const primary = await newDirectory()
+    const linked = await newDirectory()
+    const store = new ReportStore(primary, {
+      root: linked,
+      repositoryId: 'repo-a',
+      checkouts: [primary, linked],
+    })
+    expect(await store.write(report(AT))).toBe(false)
+    expect(store.failure?.message).toContain('inside a checkout')
+  })
+
+  it('refuses a checkout child whose name begins with two dots', async () => {
+    const primary = await newDirectory()
+    const store = new ReportStore(primary, {
+      root: join(primary, '..state'),
+      repositoryId: 'repo-a',
+      checkouts: [primary],
+    })
+    expect(await store.write(report(AT))).toBe(false)
+    expect(store.failure?.message).toContain('inside a checkout')
+  })
+
+  it('refuses two repository ids that resolve to one physical store', async ({ skip }) => {
+    const root = await newDirectory()
+    await mkdir(join(root, 'repo-b'), { recursive: true })
+    try {
+      await symlink(
+        join(root, 'repo-b'),
+        join(root, 'repo-a'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      )
+    } catch {
+      skip()
+      return
+    }
+    const store = storeFor(root, 'repo-a')
+    expect(await store.write(report(AT))).toBe(false)
+    expect(store.failure?.message).toContain('redirected')
+  })
+
+  it('keeps machine-local history when the legacy path is unusable', async () => {
+    const primary = await newDirectory()
+    const root = await newDirectory()
+    await mkdir(join(primary, '.dsh', 'worktrees'), { recursive: true })
+    await writeFile(join(primary, '.dsh', 'worktrees', 'reports'), 'not a directory\n', 'utf8')
+    const store = new ReportStore(primary, { root, repositoryId: 'repo-a' })
+    expect(await store.write(report(AT))).toBe(true)
+    const listed = await store.list()
+    expect(listed).toHaveLength(1)
+    expect(listed[0]?.at).toBe(new Date(AT).toISOString())
+  })
+
+  it('discards history when the repository identity changes during the read', async () => {
+    const primary = await newDirectory()
+    const root = await newDirectory()
+    let same = true
+    const store = new ReportStore(primary, {
+      root,
+      repositoryId: 'repo-a',
+      verify: async () => same,
+    })
+    expect(await store.write(report(AT))).toBe(true)
+    same = false
+    expect(await store.list()).toEqual([])
+    expect(store.failure?.message).toContain('identity changed')
+  })
+
   it('refuses a store root inside a checkout', async () => {
     const primary = await newDirectory()
     const store = new ReportStore(primary, {
@@ -169,7 +237,11 @@ describe('machine-local report store', () => {
       skip()
       return
     }
-    const store = storeFor(root)
+    const store = new ReportStore(primary, {
+      root,
+      repositoryId: 'repo-a',
+      checkouts: [primary],
+    })
     expect(await store.write(report(AT))).toBe(false)
     expect(store.failure?.message).toContain('inside a checkout')
     expect(await readdir(inside)).toEqual([])

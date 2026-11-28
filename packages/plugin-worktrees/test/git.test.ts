@@ -208,9 +208,10 @@ describe('worktree inventory', () => {
     const root = await newRepo()
     const lane = await laneFor(root, 'flagged-symlink')
     await writeFile(join(lane, 'leaf.txt'), 'tracked\n', 'utf8')
-    git(lane, ['add', 'leaf.txt'])
+    await writeFile(join(lane, 'clean.txt'), 'clean\n', 'utf8')
+    git(lane, ['add', 'leaf.txt', 'clean.txt'])
     git(lane, ['commit', '-qm', 'leaf'])
-    git(lane, ['update-index', '--assume-unchanged', 'leaf.txt'])
+    git(lane, ['update-index', '--assume-unchanged', 'leaf.txt', 'clean.txt'])
     const outside = await mkdtemp(join(tmpdir(), 'git-symlink-'))
     temporary.push(outside)
     await writeFile(join(outside, 'target.txt'), 'outside\n', 'utf8')
@@ -224,6 +225,8 @@ describe('worktree inventory', () => {
     const facts = await laneFacts(lane)
     expect(facts.flaggedComplete).toBe(false)
     expect(facts.flaggedIssue).toContain('symlink')
+    expect(facts.flagged).toContainEqual({ path: 'leaf.txt', tag: 'h', differs: true })
+    expect(facts.flagged).toContainEqual({ path: 'clean.txt', tag: 'h', differs: false })
   })
 
   it('detects an edited assume-unchanged file', async () => {
