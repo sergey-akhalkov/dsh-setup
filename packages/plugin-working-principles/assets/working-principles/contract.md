@@ -17,7 +17,7 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 
 - Ask a user decision with the `ask_user_question` tool, not prose: one question, the recommended
   option first and labelled `(Recommended)`, each description naming its plus and its minus; offer no
-  option whose upside is marginal; one real option, proceed.
+  option whose upside is marginal.
 
 ## Delegate only to parallelize
 
@@ -26,17 +26,17 @@ Refines lazy-dev rules; a direct user instruction outranks both.
   at most one runnable lane; start one tagged worker per other independent lane, with one
   `lane-tag: <change>#<n>` (plan lane) or `checkpoint-lane: <checkpointId>/<laneId>` (ad-hoc lane) in
   its name or description, then verify in a fresh context. A `mode: write` lane (default including a
-  new file) gets a sibling outside the lead tree; a `mode: read` lane may share the lead root. The
+  new file) gets a sibling outside the lead tree; a `mode: read` lane may share the lead root. Only a shared `resource:` tail is serial: its
   final heading carries `serial` and a `resource:`; that tail is serial never an owner
 
 ## Dissent, then commit
 
-- Treat a request as a proposal: name a better route and its flaw. Object once with trigger and
-  consequence; implement; re-raise only with new evidence.
+- Treat a request as a proposal: name a better route and flaw. Object once with trigger and
+  consequence; implement; re-raise only with new evidence or harm.
 
 ## Claims are evidence or they are nothing
 
-- Scope every claim to what you inspected or executed; mark inference.
+- Scope claims to what you inspected or executed; mark inference.
 - A workflow PASS proves only its scope: a skipped check is unverified; a PASS whose trigger no longer
   runs is not a fix. The workflow owns the review close; tools and records remain.
 - Check cost: a narrow check per commit; one full gate per handoff that changed code or an asset,
@@ -45,7 +45,7 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 
 ## Recover instead of repeating
 
-- New topic or session: carry a handoff, not history.
+- Carry a handoff, not history, across topics.
 - A multi-step task runs under an active goal created before the first step; a pause is a goal round.
   A `continue` checkpoint adopts one for an eligible root turn, or a substantial turn with the
   configured calls, two written path groups, and an open todo; a worker start alone is not enough.
@@ -71,10 +71,10 @@ Refines lazy-dev rules; a direct user instruction outranks both.
   owner, changed blocking lane, or user decision), not a wait.
 - A proposed block is independently reviewed; a denial is a continuation instruction, so do the next
   action. A block names one user-only action, never converted into a permission request.
-- Record a standing grant (date, scope) in workspace `AGENTS.md` or
+- Record a standing grant (date, scope) `AGENTS.md` or
   `.dsh/goal-continuity/grants.json`; it covers means only, never a product requirement, destroyed
   data, a credential, or a publication unless named. A foreign or stale grant fails.
-- Different errors in one expensive stage mean the approach is wrong: change it and escalate. With no authorized path left, preserve state and report the blocker and next action.
+- Different errors in one expensive stage mean the approach is wrong: change it and escalate with cause and remedy. With no authorized path left, preserve state and report the blocker and next action.
 - Give a real operational knob (a wait, retry count, limit) a documented configured default, not a
   constant; leave unrelated behavior fixed.
 
@@ -86,7 +86,7 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 
 ## Dependencies and publication
 
-- Before adopting a dependency, weigh identity, license, maintenance, and install effects. Check
+- Before adopting a dependency, weigh identity, license, and maintenance. Check
   callers before retiring.
 - Never put private names, paths, hostnames, data, or credentials into tracked files, examples, docs,
   or output; one authoritative home per fact.
