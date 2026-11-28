@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -33,6 +33,17 @@ const RESET = {
 
 const DECISION_ID = 'stand-mode-context'
 const DEFAULT_LABEL = 'Use the standalone context (Recommended)'
+const OPERATIONAL_VERDICT = [
+  '```json',
+  JSON.stringify({
+    verdict: 'blocker',
+    classification: { kind: 'operational', default: DEFAULT_LABEL, reversible: true },
+    evidence: [],
+    confidence: 'high',
+  }),
+  '```',
+].join('\n')
+
 const ASK = {
   questions: [
     {
@@ -85,7 +96,10 @@ function checkpointPath(harness: ReturnType<typeof createHarness>, turn: number)
 describe('session 1950ab52 replay', () => {
   it('adopts, authenticates one assumption, recovers once, and follows the reset without a manual resume', async () => {
     const compactNow = vi.fn(async () => ({ compacted: true }))
-    const harness = createHarness({ subagents: true, compaction: { compactNow } })
+    const harness = createHarness({
+      reviewVerdict: OPERATIONAL_VERDICT,
+      compaction: { compactNow },
+    })
     await harness.flush()
 
     // Turn 1: no goal at the close; the continue checkpoint adopts exactly one.
@@ -108,8 +122,8 @@ describe('session 1950ab52 replay', () => {
     })
     expect(first.allowed).toBe(true)
 
-    // The gate recorded an unverified review; make the operational classification
-    // authoritative, as an available reviewer would have.
+    // The reviewer returned the operational classification; the gate persisted it
+    // and the checkpoint authenticates the assumption from that record.
     const reviewDirectory = join(
       harness.workspace,
       '.dsh',
@@ -119,17 +133,16 @@ describe('session 1950ab52 replay', () => {
       'questions',
     )
     const reviewFile = readdirSync(reviewDirectory)[0] as string
-    const reviewPath = join(reviewDirectory, reviewFile)
-    const review = JSON.parse(readFileSync(reviewPath, 'utf8')) as Record<string, unknown>
-    writeFileSync(
-      reviewPath,
-      `${JSON.stringify({
-        ...review,
-        reviewed: true,
-        classification: { kind: 'operational', default: DEFAULT_LABEL, reversible: true },
-      })}\n`,
-      'utf8',
-    )
+    const review = JSON.parse(readFileSync(join(reviewDirectory, reviewFile), 'utf8')) as {
+      reviewed?: unknown
+      classification?: unknown
+    }
+    expect(review.reviewed).toBe(true)
+    expect(review.classification).toEqual({
+      kind: 'operational',
+      default: DEFAULT_LABEL,
+      reversible: true,
+    })
 
     const second = await harness.questionGate(ASK, {
       pending: true,
@@ -181,13 +194,23 @@ describe('session 1950ab52 replay', () => {
     turnEnd(harness, RESET, 4)
     await harness.flush()
     expect(countCalls(harness, 'resume')).toBe(1)
+    expect(harness.followups).toHaveLength(0)
 
-    // Turn 5: the follow-up settles with a resumable checkpoint and continuation resumes.
+    // The loop guard is a separate package; its reset contract queues exactly one
+    // follow-up through the agent. The supervisor must not start a turn itself.
+    ;(harness.agent as unknown as { followup(message: unknown): void }).followup({
+      role: 'user',
+      content: [{ type: 'text', text: 'loop-guard reset follow-up' }],
+    })
+    expect(harness.followups).toHaveLength(1)
+
+    // Turn 5: the observed follow-up settles with a resumable checkpoint and resumes.
     turnStart(harness, 5)
     checkpointCall(harness, resumablePlan('execute the next step'), { turn: 5 })
     turnEnd(harness, COMPLETED, 5)
     await harness.flush()
     expect(countCalls(harness, 'resume')).toBe(2)
+    expect(harness.followups).toHaveLength(1)
     expect(harness.goals.goal?.phase).toBe('active')
     expect(harness.goals.goal?.activation).toBe('armed')
     expect(harness.goals.goal?.blockedReason).toBeUndefined()

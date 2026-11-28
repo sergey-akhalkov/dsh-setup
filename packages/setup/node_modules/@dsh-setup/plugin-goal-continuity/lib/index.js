@@ -2771,6 +2771,11 @@ const AUTONOMY_STATE_DIR = join('.dsh', 'goal-continuity', 'state');
 const MAX_STATUS_ENTRIES = 40;
 const MAX_STATUS_TEXT_CHARS = 300;
 const MAX_STATE_TEXT_CHARS = 400;
+const MAX_STATE_SUBJECT_CHARS = 80;
+/** Fixed-length identity for exact withholding release matching. */
+function stateSubjectKey(subject) {
+    return createHash('sha256').update(subject).digest('hex').slice(0, 32);
+}
 /** The one state directory for a session under the workspace. */
 export function goalContinuityStateDirectory(workspace, sessionId) {
     return join(workspace, AUTONOMY_STATE_DIR, createHash('sha256').update(sessionId).digest('hex').slice(0, 16));
@@ -2805,16 +2810,47 @@ function readStateRecord(path) {
         return undefined;
     }
 }
+function stateRecordStatus(path) {
+    let raw;
+    try {
+        raw = readFileSync(path, 'utf8');
+    }
+    catch (error) {
+        return error.code === 'ENOENT' ? 'missing' : 'invalid';
+    }
+    try {
+        const value = JSON.parse(raw);
+        return isRecord(value) && value.version === 1 ? 'ok' : 'invalid';
+    }
+    catch {
+        return 'invalid';
+    }
+}
+/** The first safety record that exists but cannot be read, if any. */
+function invalidStateRecord(workspace, sessionId) {
+    const records = [
+        ['known-clear', knownClearPath(workspace, sessionId)],
+        ['stop marker', stopMarkerPath(workspace, sessionId)],
+        ['withholding', withholdingPath(workspace, sessionId)],
+        ['consumed resume', consumedPath(workspace, sessionId)],
+        ['recovery claim', recoveryClaimPath(workspace, sessionId)],
+    ];
+    return records.find(([, path]) => stateRecordStatus(path) === 'invalid')?.[0];
+}
 /** Write one state record atomically; false means the record did not land. */
 function writeStateRecord(path, record) {
+    let temporary;
     try {
         mkdirSync(dirname(path), { recursive: true });
-        const temporary = `${path}.${randomUUID()}.tmp`;
+        temporary = `${path}.${randomUUID()}.tmp`;
         writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
         renameSync(temporary, path);
         return true;
     }
     catch {
+        // A failed replacement must not accumulate complete temporary copies.
+        if (temporary !== undefined)
+            removeStateRecord(temporary);
         return false;
     }
 }
@@ -2874,25 +2910,37 @@ function readWithholding(workspace, sessionId) {
         ? value
         : undefined;
 }
-/** Write the durable withholding; false fails open and is visible in the status line. */
+/** Write the durable withholding; a failed write invalidates known-clear as the fail-safe. */
 function writeWithholding(workspace, sessionId, reason, detail, subject) {
-    return writeStateRecord(withholdingPath(workspace, sessionId), {
+    const subjectText = subject?.subject === undefined ? undefined : bound(subject.subject, MAX_STATE_SUBJECT_CHARS);
+    const written = writeStateRecord(withholdingPath(workspace, sessionId), {
         version: 1,
         reason,
         detail: bound(detail, MAX_STATE_TEXT_CHARS),
         ...(subject?.goalId === undefined ? {} : { goalId: subject.goalId }),
         ...(subject?.revision === undefined ? {} : { revision: subject.revision }),
-        ...(subject?.subject === undefined ? {} : { subject: subject.subject }),
+        ...(subjectText === undefined ? {} : { subject: subjectText }),
+        ...(subject?.subject === undefined ? {} : { subjectKey: stateSubjectKey(subject.subject) }),
         at: new Date().toISOString(),
     });
+    // The in-memory suppression cannot survive a restart; a failed write must leave
+    // the session without a known-clear record so the restart table withholds.
+    if (!written)
+        invalidateKnownClear(workspace, sessionId);
+    return written;
 }
 /** Release a withholding by reason and, when named, by its own subject. */
 function clearWithholding(workspace, sessionId, reasons, subject) {
     const current = readWithholding(workspace, sessionId);
     if (current === undefined || !reasons.includes(current.reason))
         return false;
-    if (subject !== undefined && current.subject !== undefined && current.subject !== subject) {
-        return false;
+    if (subject !== undefined) {
+        const matches = current.subjectKey !== undefined
+            ? current.subjectKey === stateSubjectKey(subject)
+            : current.subject === undefined ||
+                current.subject === bound(subject, MAX_STATE_SUBJECT_CHARS);
+        if (!matches)
+            return false;
     }
     removeStateRecord(withholdingPath(workspace, sessionId));
     return true;
@@ -4574,6 +4622,8 @@ export function apply(ctx, config) {
             return;
         const workspace = workspaceFor(ctx, agent);
         const sessionId = agent.session.id;
+        if (invalidStateRecord(workspace, sessionId) !== undefined)
+            return;
         if (readStopMarker(workspace, sessionId) !== undefined)
             return;
         if (readWithholding(workspace, sessionId) !== undefined)
@@ -4633,6 +4683,18 @@ export function apply(ctx, config) {
     function restartAllowsResume(agent, state, goal) {
         const workspace = workspaceFor(ctx, agent);
         const sessionId = agent.session.id;
+        // An unreadable safety record is not evidence of safety: withhold and repair
+        // the most dangerous boot state instead of treating the file as absent.
+        const invalid = invalidStateRecord(workspace, sessionId);
+        if (invalid !== undefined) {
+            writeWithholding(workspace, sessionId, 'fault', `the ${invalid} record is unreadable`, {
+                goalId: goal.id,
+                revision: goal.revision,
+            });
+            invalidateKnownClear(workspace, sessionId);
+            appendStatus(workspace, sessionId, 'withholding', `unreadable ${invalid} record`);
+            return false;
+        }
         const claim = readRecoveryClaim(workspace, sessionId);
         // A user Stop during the crash window wins over any claim.
         if (readStopMarker(workspace, sessionId) !== undefined) {
@@ -4853,6 +4915,8 @@ export function apply(ctx, config) {
             return;
         const workspace = workspaceFor(ctx, agent);
         const sessionId = agent.session.id;
+        if (invalidStateRecord(workspace, sessionId) !== undefined)
+            return;
         if (readStopMarker(workspace, sessionId) !== undefined)
             return;
         if (readWithholding(workspace, sessionId) !== undefined)
@@ -5211,7 +5275,8 @@ export function apply(ctx, config) {
             return;
         const workspace = workspaceFor(ctx, agent);
         const sessionId = agent.session.id;
-        if (readStopMarker(workspace, sessionId) !== undefined ||
+        if (invalidStateRecord(workspace, sessionId) !== undefined ||
+            readStopMarker(workspace, sessionId) !== undefined ||
             readWithholding(workspace, sessionId) !== undefined ||
             readRecoveryClaim(workspace, sessionId) !== undefined) {
             return;

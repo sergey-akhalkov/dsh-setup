@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join, relative } from 'node:path'
+import { parse } from 'yaml'
 import { HINDSIGHT_PACKAGE } from './lib/hindsight.ts'
 import { type RepositoryFile, scanMachinePaths } from './lib/scan.ts'
 import {
@@ -84,6 +85,33 @@ function rowBlock(dump: string, id: string): string {
 /** Whether a dumped row contains one exact trimmed YAML line (not a prefix). */
 function rowHasLine(row: string, expected: string): boolean {
   return row.split('\n').some((line) => line.trim() === expected)
+}
+
+/** Parse one dumped row's list item and return its complete config object. */
+function rowConfig(row: string): Record<string, unknown> {
+  const parsed: unknown = parse(row)
+  const entry = Array.isArray(parsed) && parsed.length === 1 ? parsed[0] : undefined
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+    throw new Error('the dumped goal-continuity row is not one YAML list item')
+  }
+  const config = (entry as { readonly config?: unknown }).config
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) {
+    throw new Error('the dumped goal-continuity row has no config object')
+  }
+  return config as Record<string, unknown>
+}
+
+/** The nested recovery switch, which a row line check cannot prove. */
+function assertRecoveryEnabled(row: string, label: string): void {
+  const recovery = rowConfig(row).recovery
+  if (
+    typeof recovery !== 'object' ||
+    recovery === null ||
+    Array.isArray(recovery) ||
+    (recovery as { readonly enabled?: unknown }).enabled !== true
+  ) {
+    throw new Error(`${label}: config.recovery.enabled must be true`)
+  }
 }
 
 function failure(result: RunResult): Error {
@@ -293,6 +321,7 @@ function main(): number {
             throw new Error(`goal-continuity row lacks "${expected}"`)
           }
         }
+        assertRecoveryEnabled(row, 'enabled goal-continuity row')
       })
 
       step('mount the read-only goal reviewer preset', () => {
@@ -455,6 +484,7 @@ function main(): number {
             throw new Error(`disabled goal-continuity row lacks "${expected}"`)
           }
         }
+        assertRecoveryEnabled(row, 'disabled goal-continuity row')
       })
 
       const issueTriageDisabled = run(

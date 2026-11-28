@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { goalContinuityStateDirectory } from '../lib/index.js'
 import {
@@ -93,6 +94,10 @@ describe('local autonomy state', () => {
       at: 'now',
     })
     writeRecord(harness, 'consumed.json', { version: 1, resumes: 2, extensions: { 'goal-1': 1 } })
+    writeRecord(harness, 'status.json', {
+      version: 1,
+      entries: [{ at: 'now', text: 'status: testing' }],
+    })
 
     expect(readRecord(harness, 'stop-marker.json')).toMatchObject({ revision: 2, seq: 3 })
     expect(readRecord(harness, 'withholding.json')).toMatchObject({
@@ -100,18 +105,40 @@ describe('local autonomy state', () => {
     })
     expect(readRecord(harness, 'consumed.json')).toMatchObject({ resumes: 2 })
     expect(readRecord(harness, 'known-clear.json')).toMatchObject({ version: 1 })
+    expect(readRecord(harness, 'status.json')).toMatchObject({ version: 1 })
 
-    // Every record is local Harness state, and the repository ignores that root.
-    for (const name of [
+    // Every record is local Harness state under the ignored `.dsh/` root.
+    const recordNames = [
+      'status.json',
       'stop-marker.json',
       'withholding.json',
       'consumed.json',
       'known-clear.json',
-    ]) {
+    ]
+    for (const name of recordNames) {
       const path = join(stateDir(harness), name)
       expect(path.startsWith(join(harness.workspace, '.dsh', 'goal-continuity'))).toBe(true)
     }
-    expect(readFileSync('.gitignore', 'utf8')).toContain('.dsh/')
+    expect(readdirSync(stateDir(harness)).filter((name) => name.endsWith('.tmp'))).toEqual([])
+
+    // Ask Git's effective ignore rules and index, not the `.gitignore` text.
+    execFileSync('git', ['init'], { cwd: harness.workspace, stdio: 'ignore' })
+    writeFileSync(join(harness.workspace, '.gitignore'), '.dsh/\n', 'utf8')
+    execFileSync('git', ['add', '-A'], { cwd: harness.workspace, stdio: 'ignore' })
+    for (const name of recordNames) {
+      const path = relative(harness.workspace, join(stateDir(harness), name))
+      // check-ignore exits non-zero and throws when the path is not ignored.
+      execFileSync('git', ['check-ignore', '-q', '--', path], {
+        cwd: harness.workspace,
+        stdio: 'ignore',
+      })
+    }
+    expect(
+      execFileSync('git', ['ls-files', '--', '.dsh'], {
+        cwd: harness.workspace,
+        encoding: 'utf8',
+      }).trim(),
+    ).toBe('')
   })
 
   it('survives a failed record write without failing the turn', async () => {
@@ -137,6 +164,122 @@ describe('local autonomy state', () => {
     }
     expect(known).toBeUndefined()
     expect(harness.goals.goal?.phase).toBe('active')
+
+    // A retry must not leave a complete marker copy behind; every failed atomic
+    // replacement removes its temporary file.
+    turnStart(harness, 2)
+    goalMessage(harness, goal, 2)
+    turnEnd(harness, USER_ABORT, 2)
+    harness.emitStatus('idle')
+    await harness.flush()
+    expect(readdirSync(stateDir(harness)).filter((name) => name.endsWith('.tmp'))).toEqual([])
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'fault' })
+  })
+
+  it('keeps a goal disarmed when a done withholding write fails across a restart', async () => {
+    const first = createHarness({ sessionId: 'restart-done-withholding' })
+    await first.flush()
+    // A directory where the withholding file belongs forces the atomic replace to fail.
+    mkdirSync(join(stateDir(first), 'withholding.json'), { recursive: true })
+    setGoal(first, { activation: 'disarmed' })
+    const goal = first.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(first)
+    goalMessage(first, goal, 1)
+    checkpointCall(first, { outcome: 'done', next: 'nothing left' })
+    turnEnd(first, COMPLETED)
+    first.emitStatus('idle')
+    await first.flush()
+
+    // The failed withholding must remove known-clear so the restart table withholds.
+    let known: unknown
+    try {
+      known = readRecord(first, 'known-clear.json')
+    } catch {
+      known = undefined
+    }
+    expect(known).toBeUndefined()
+
+    const second = createHarness({
+      sessionId: first.agent.session.id,
+      workspace: first.workspace,
+      restart: true,
+      initialGoal: { activation: 'disarmed' },
+    })
+    await second.flush()
+    expect(countCalls(second, 'resume')).toBe(0)
+    expect(second.goals.goal?.activation).toBe('disarmed')
+  })
+
+  it('withholds on a corrupt safety record even with a valid known-clear', async () => {
+    for (const name of ['stop-marker.json', 'consumed.json']) {
+      const harness = createHarness({
+        sessionId: `corrupt-${name}`,
+        restart: true,
+        knownClear: true,
+        initialGoal: { activation: 'disarmed' },
+      })
+      writeFileSync(join(stateDir(harness), name), '{not-json', 'utf8')
+      await harness.flush()
+      expect(countCalls(harness, 'resume')).toBe(0)
+      expect(harness.goals.goal?.activation).toBe('disarmed')
+      expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'fault' })
+    }
+  })
+
+  it('bounds a long decision identity while still releasing it exactly', async () => {
+    const harness = createHarness()
+    setGoal(harness, { activation: 'disarmed' })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    const longId = 'b'.repeat(5000)
+    const plan = {
+      ...CONTINUE_CHECKPOINT,
+      bottleneck: { ...CONTINUE_CHECKPOINT.bottleneck, id: longId, action: 'user_decision' },
+    }
+    turnStart(harness)
+    goalMessage(harness, goal, 1)
+    checkpointCall(harness, plan)
+    turnEnd(harness, COMPLETED)
+    await harness.flush()
+
+    const raw = readFileSync(join(stateDir(harness), 'withholding.json'), 'utf8')
+    expect(raw.length).toBeLessThan(1024)
+    const withholding = JSON.parse(raw) as {
+      reason?: string
+      subject?: string
+      subjectKey?: string
+    }
+    expect(withholding.reason).toBe('user_decision')
+    expect(withholding.subject?.length).toBeLessThanOrEqual(80)
+    expect(withholding.subjectKey).toMatch(/^[a-f0-9]{32}$/u)
+
+    // The exact long id still releases the withholding through a recorded decision.
+    turnStart(harness, 2)
+    checkpointCall(
+      harness,
+      {
+        ...plan,
+        decisions: [
+          {
+            id: longId,
+            askCallId: 'ask-long',
+            kind: 'answered',
+            option: 'the answer',
+          },
+        ],
+      },
+      { turn: 2 },
+    )
+    turnEnd(harness, COMPLETED, 2)
+    await harness.flush()
+    let present = true
+    try {
+      readRecord(harness, 'withholding.json')
+    } catch {
+      present = false
+    }
+    expect(present).toBe(false)
   })
 })
 

@@ -299,6 +299,8 @@ export interface HarnessOptions {
   readonly missingCreatedAt?: boolean
   /** The workspace directory; a fresh temp directory by default. */
   readonly workspace?: string
+  /** Reuse one session identity, as a restart over the same session does. */
+  readonly sessionId?: string
   /** Seed the versioned known-clear record before the first observation. */
   readonly knownClear?: boolean
   /** Seed durable consumed-resume counters before the first observation. */
@@ -309,6 +311,8 @@ export interface HarnessOptions {
   }
   /** Provide a subagent service, as the question review requires. */
   readonly subagents?: boolean
+  /** A fake question reviewer that returns this verdict text. */
+  readonly reviewVerdict?: string
 }
 
 export async function flush(): Promise<void> {
@@ -317,7 +321,7 @@ export async function flush(): Promise<void> {
 
 export function createHarness(options: HarnessOptions = {}): Harness {
   const ctx = new Context()
-  const sessionId = `session-${randomUUID()}`
+  const sessionId = options.sessionId ?? `session-${randomUUID()}`
   const workspace = options.workspace ?? mkdtempSync(join(tmpdir(), 'dsh-goal-continuity-'))
   // The supervisor and the checkpoint gate read the committed log; the harness
   // keeps every emitted event so those reads see the history the host would.
@@ -385,7 +389,27 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     get: (name: string) => toolDefinitions.get(name),
   } as never)
   if (options.compaction !== undefined) ctx.provide('compaction', options.compaction as never)
-  if (options.subagents === true) ctx.provide('subagents', {} as never)
+  if (options.reviewVerdict !== undefined) {
+    const verdict = options.reviewVerdict
+    ctx.provide('subagents', {
+      getProvider: (provider: string) =>
+        provider === 'spawn'
+          ? {
+              name: 'spawn',
+              capabilities: { agentPreset: true, agentOptions: false },
+              inheritsParentContext: false,
+            }
+          : undefined,
+      startActivation: async () => ({
+        childId: 'reviewer',
+        result: Promise.resolve({
+          output: [{ type: 'text', text: verdict }],
+          stopReason: 'completed',
+        }),
+        dispose: async () => undefined,
+      }),
+    } as never)
+  } else if (options.subagents === true) ctx.provide('subagents', {} as never)
   const mountedAt = Date.now()
   apply(ctx, options.config)
   if (!existing) {
