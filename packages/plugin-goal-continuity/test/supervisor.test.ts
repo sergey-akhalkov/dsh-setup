@@ -320,6 +320,7 @@ describe('pause prevention', () => {
     expect(harness.goals.goal?.activation).toBe('disarmed')
     expect(harness.injected).toHaveLength(1)
     expect(noticeText(harness.injected[0] as UserMessage)).toContain('loop guard')
+    expect(noticeText(harness.injected[0] as UserMessage)).toContain('automatic follow-up')
   })
 
   it('prevents the pause for a final cause and then blocks the goal', async () => {

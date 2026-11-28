@@ -560,4 +560,39 @@ describe('recovery safety vetoes', () => {
     expect(countCalls(harness, 'resume')).toBe(0)
     expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'fault' })
   })
+
+  it('releases a budget withholding on a raised restart budget while staying blocked', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      consumed: { resumes: 5 },
+      config: { maxSessionResumes: 10 },
+      initialGoal: {
+        roundsStarted: 4,
+        activation: 'disarmed',
+        phase: 'blocked',
+        blockedReason: { code: 'continuity-stopped', message: 'budget exhausted' },
+      },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+      ],
+    })
+    writeRecord(harness, 'withholding.json', {
+      version: 1,
+      reason: 'budget',
+      detail: 'the automatic resume budget is exhausted',
+      at: 'now',
+    })
+    await settle(harness)
+    let present = true
+    try {
+      readRecord(harness, 'withholding.json')
+    } catch {
+      present = false
+    }
+    expect(present).toBe(false)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
 })
