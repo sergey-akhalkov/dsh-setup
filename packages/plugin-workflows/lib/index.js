@@ -1541,7 +1541,7 @@ export function apply(ctx, config = {}) {
                         ? record.findings
                         : [];
                     const findings = recordFindings.length;
-                    const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`;
+                    const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix them and start a fresh round`;
                     return setRunStatus(settleStep(run, reviewStep.id, 'blocked', {
                         at: journal.time(),
                         reason,
@@ -1553,7 +1553,7 @@ export function apply(ctx, config = {}) {
                         ? record.findings
                         : [];
                     const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : '';
-                    const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`;
+                    const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix it and start a fresh round`;
                     return setRunStatus(settleStep(run, reviewStep.id, 'blocked', {
                         at: journal.time(),
                         reason,
