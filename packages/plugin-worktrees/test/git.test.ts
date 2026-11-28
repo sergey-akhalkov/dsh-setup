@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   symlink,
@@ -18,6 +19,7 @@ import {
   type CheckoutEntry,
   contentDigest,
   defaultGitRunner,
+  type FileIdentity,
   GitCommandError,
   type GitOptions,
   type GitRunner,
@@ -33,6 +35,7 @@ import {
   readWorktree,
   removeCheckout,
   resolveRepositoryIdentity,
+  sameFilesystemEntry,
   type WorktreeFacts,
 } from '../src/host/git.ts'
 import { planWorktree } from '../src/host/policy.ts'
@@ -546,6 +549,22 @@ describe('nested checkouts', () => {
     expect(result.complete).toBe(true)
   })
 
+  it('compares file IDs above 2^53 without rounding', async () => {
+    const identity = (ino: bigint): FileIdentity => ({
+      dev: 1n,
+      ino,
+      isDirectory: () => true,
+      isFile: () => false,
+      isSymbolicLink: () => false,
+    })
+    const read = async (path: string): Promise<FileIdentity> =>
+      identity(path === 'b' ? 9_007_199_254_740_993n : 9_007_199_254_740_992n)
+    // The numeric Stats fields round these to the same Number.
+    expect(Number(9_007_199_254_740_992n)).toBe(Number(9_007_199_254_740_993n))
+    expect(await sameFilesystemEntry('a', 'b', read)).toBe(false)
+    expect(await sameFilesystemEntry('a', 'a', read)).toBe(true)
+  })
+
   it('traverses a .GIT directory when its filesystem identity is distinct', async () => {
     async function* entries(items: Array<{ name: string; isDirectory: () => boolean }>) {
       for (const item of items) yield item
@@ -561,12 +580,19 @@ describe('nested checkouts', () => {
       if (path === join('root', '.git')) return entries([])
       throw new Error(`unexpected directory: ${path}`)
     }
+    const readIdentity = async (path: string): Promise<FileIdentity> => ({
+      dev: 1n,
+      ino: path.endsWith('.GIT') ? 9_007_199_254_740_993n : 9_007_199_254_740_992n,
+      isDirectory: () => true,
+      isFile: () => false,
+      isSymbolicLink: () => false,
+    })
     const result = await readNestedCheckouts(
       'root',
       openDirectory,
       async (path) => path === join('root', '.GIT', 'nested'),
-      // Distinct reliable IDs mean `.git` and `.GIT` are different objects.
-      async () => false,
+      // Production comparison, with distinct IDs whose Numbers would round equal.
+      (left, right) => sameFilesystemEntry(left, right, readIdentity),
     )
     expect(result.complete).toBe(true)
     expect(result.checkouts).toEqual(['.GIT/nested'])
@@ -619,6 +645,26 @@ describe('creation time', () => {
     expect(facts.createdMs).toBe(expected)
     expect(facts.createdMs).toBeGreaterThan(Date.parse('2021-01-01T00:00:00Z'))
   })
+
+  it.skipIf(process.platform !== 'win32')(
+    'accepts a case-variant worktree registration directory',
+    async (ctx) => {
+      const root = await newRepo()
+      const lane = await laneFor(root, 'case-registration')
+      const adminRoot = join(root, '.git', 'worktrees')
+      const moved = join(root, '.git', 'worktrees-moved')
+      try {
+        await rename(adminRoot, moved)
+        await rename(moved, join(root, '.git', 'WorkTrees'))
+      } catch {
+        ctx.skip('the volume does not allow a case-only rename')
+        return
+      }
+      const facts = await laneFacts(lane)
+      expect(facts.createdComplete).toBe(true)
+      expect(facts.createdIssue).toBeUndefined()
+    },
+  )
 
   it('reports an unproven creation time when the registration cannot be read', async () => {
     const root = await newRepo()
@@ -773,6 +819,79 @@ async function laneFor(root: string, name: string): Promise<string> {
 }
 
 describe('incomplete and opaque reads', () => {
+  it('revalidates an assume-unchanged file after the containment walk', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'flagged-walk')
+    await writeFile(join(lane, 'hidden.txt'), 'committed\n', 'utf8')
+    git(lane, ['add', 'hidden.txt'])
+    git(lane, ['commit', '-qm', 'hidden file'])
+    git(lane, ['update-index', '--assume-unchanged', 'hidden.txt'])
+    let edited = false
+    const runner: GitRunner = async (args, cwd, options) => {
+      // The index listing belongs to the submodule/containment phase, which
+      // runs after the first flagged read and before the status read.
+      if (
+        !edited &&
+        resolve(cwd) === resolve(lane) &&
+        args[0] === 'ls-files' &&
+        args.includes('-s') &&
+        args.includes('-z')
+      ) {
+        edited = true
+        await writeFile(join(lane, 'hidden.txt'), 'edited during the walk\n', 'utf8')
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const facts = await laneFacts(lane, { run: runner })
+    expect(edited).toBe(true)
+    expect(facts.flaggedComplete).toBe(true)
+    expect(facts.flagged).toContainEqual({ path: 'hidden.txt', tag: 'h', differs: true })
+  })
+
+  it('does not overlap an expired worktree read with the next slot', {
+    timeout: 20_000,
+  }, async () => {
+    const root = await newRepo()
+    const lanes = [
+      await laneFor(root, 'timeout-a'),
+      await laneFor(root, 'timeout-b'),
+      await laneFor(root, 'timeout-c'),
+    ]
+    const calls = new Map<string, number>()
+    const slow: GitRunner = async (args, cwd, options) => {
+      if (!lanes.some((lane) => resolve(lane) === resolve(cwd))) {
+        return defaultGitRunner(args, cwd, options)
+      }
+      const key = resolve(cwd)
+      calls.set(key, (calls.get(key) ?? 0) + 1)
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 30)
+        const onAbort = (): void => {
+          clearTimeout(timer)
+          reject(new Error('aborted'))
+        }
+        if (options?.signal?.aborted === true) onAbort()
+        else options?.signal?.addEventListener('abort', onAbort, { once: true })
+      })
+      return defaultGitRunner(args, cwd, options)
+    }
+    const repository = await readRepository(root, {
+      run: slow,
+      worktreeConcurrency: 1,
+      worktreeTimeoutMs: 5,
+      timeoutMs: 20_000,
+    })
+    // Every lane expired after its first command; the slot was retained until
+    // that read stopped, so no lane issued a further Git command.
+    for (const lane of lanes) expect(calls.get(resolve(lane))).toBe(1)
+    for (const lane of lanes) {
+      const row = repository.worktrees.find(
+        (entry) => entry.checkout.path.replaceAll('\\', '/') === lane.replaceAll('\\', '/'),
+      )
+      expect(row?.statusComplete).toBe(false)
+    }
+  })
+
   it('treats a failed index inspection as an opaque checkout', async () => {
     const root = await newRepo()
     const lane = await laneFor(root, 'index-fail')

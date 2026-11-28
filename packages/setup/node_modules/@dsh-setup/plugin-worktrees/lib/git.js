@@ -128,17 +128,21 @@ function optionsWithDefaults(options) {
 }
 /** Run one git command with the per-command timeout; truncation is reported, not thrown. */
 async function git(options, args, cwd, extra = {}) {
+    const outer = extra.signal ?? options.signal;
+    if (outer?.aborted) {
+        throw new GitTimeoutError('the worktree read was cancelled');
+    }
     const controller = new AbortController();
     const abort = (error) => {
         if (!controller.signal.aborted)
             controller.abort(error);
     };
     const onOuterAbort = () => abort(new Error('the worktree read was cancelled'));
-    if (extra.signal !== undefined) {
-        if (extra.signal.aborted)
+    if (outer !== undefined) {
+        if (outer.aborted)
             onOuterAbort();
         else
-            extra.signal.addEventListener('abort', onOuterAbort, { once: true });
+            outer.addEventListener('abort', onOuterAbort, { once: true });
     }
     let timer;
     const timeout = new Promise((_, failed) => {
@@ -175,7 +179,7 @@ async function git(options, args, cwd, extra = {}) {
     finally {
         if (timer !== undefined)
             clearTimeout(timer);
-        extra.signal?.removeEventListener('abort', onOuterAbort);
+        outer?.removeEventListener('abort', onOuterAbort);
     }
 }
 /** Run one git command whose zero exit is required. */
@@ -827,17 +831,18 @@ const DEFAULT_MAX_NESTED_DEPTH = 32;
  * the IDs are unavailable does the canonical path decide, and a failure to
  * establish identity is reported as undefined so the caller can fail closed.
  */
-async function sameFilesystemEntry(left, right) {
+export async function sameFilesystemEntry(left, right, readIdentity = (path) => lstat(path, { bigint: true })) {
     let leftStats;
     let rightStats;
     try {
         ;
-        [leftStats, rightStats] = await Promise.all([lstat(left), lstat(right)]);
+        [leftStats, rightStats] = await Promise.all([readIdentity(left), readIdentity(right)]);
     }
     catch {
         return undefined;
     }
-    if (leftStats.ino !== 0 && rightStats.ino !== 0) {
+    // BigInt file IDs are exact; the numeric Stats fields round above 2^53-1.
+    if (leftStats.ino !== 0n && rightStats.ino !== 0n) {
         return leftStats.dev === rightStats.dev && leftStats.ino === rightStats.ino;
     }
     // Without reliable IDs, an entry-type difference is still decisive.
@@ -870,13 +875,20 @@ export async function readNestedCheckouts(root, openDirectory = opendir, markerE
             return false;
         throw error;
     }
-}, sameEntry = sameFilesystemEntry) {
+}, sameEntry = sameFilesystemEntry, signal) {
     const pending = [
         { absolute: root, relative: '', depth: 0 },
     ];
     const checkouts = [];
     let discovered = 1;
     for (let index = 0; index < pending.length; index += 1) {
+        if (signal?.aborted) {
+            return {
+                checkouts,
+                complete: false,
+                issue: 'the nested-checkout scan was cancelled',
+            };
+        }
         const current = pending[index];
         // Probe the marker before opening the directory: a nested checkout is not
         // descended into, and its directory width is never loaded.
@@ -995,8 +1007,11 @@ export async function readNestedCheckouts(root, openDirectory = opendir, markerE
 }
 /** One bounded, failure-safe read of one linked checkout. */
 export async function readWorktree(checkout, identity, options = {}, signal) {
-    const resolved = optionsWithDefaults(options);
+    const resolved = { ...optionsWithDefaults(options), signal };
     const cwd = checkout.path;
+    if (signal?.aborted) {
+        return incompleteWorktreeFacts(checkout, 'the worktree read was cancelled');
+    }
     const [created, commit] = await Promise.all([
         creationMs(checkout, identity),
         readCommitTime(resolved, cwd, checkout.head),
@@ -1065,8 +1080,25 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
     }
     const [submodule, nested] = await Promise.all([
         readSubmodule(resolved, cwd),
-        readNestedCheckouts(cwd),
+        readNestedCheckouts(cwd, undefined, undefined, undefined, signal),
     ]);
+    // Revalidate after the containment walk: an assume-unchanged edit made while
+    // the walk enumerates is invisible to the status read that follows. Only a
+    // checkout with a flagged file can hide such an edit.
+    if (flagged.length > 0) {
+        try {
+            const reread = await readFlagged(resolved, cwd);
+            flagged = reread.flagged;
+            if (!reread.complete)
+                flaggedComplete = false;
+            if (flaggedIssue === undefined && reread.issue !== undefined)
+                flaggedIssue = reread.issue;
+        }
+        catch (error) {
+            flaggedComplete = false;
+            flaggedIssue ??= `the flagged-file state could not be revalidated: ${errorText(error)}`;
+        }
+    }
     const status = await readStatus(resolved, cwd, signal);
     const activityMs = await activityMsFor(cwd, [
         ...status.changed.map((file) => file.path),
@@ -1240,7 +1272,16 @@ async function registrationMs(checkoutPath, commonDir) {
     if (named === '')
         return { issue: "the checkout's .git marker names no Git directory" };
     const adminDir = await canonical(isAbsolute(named) ? named : resolve(checkoutPath, named));
-    if (!isCanonicalInside(join(commonDir, 'worktrees'), adminDir)) {
+    let registrations;
+    try {
+        // Git always registers under `<commonDir>/worktrees`, but the on-disk
+        // casing can differ; compare the canonical parent, not a literal suffix.
+        registrations = await canonical(join(commonDir, 'worktrees'));
+    }
+    catch (error) {
+        return { issue: `the worktree registration directory could not be read: ${errorText(error)}` };
+    }
+    if (dirname(adminDir) !== registrations) {
         return {
             issue: `the worktree registration "${adminDir}" is outside the repository's worktrees directory`,
         };
@@ -1347,19 +1388,25 @@ export async function readRepository(workspace, options = {}) {
     const identity = await resolveRepositoryIdentity(workspace, options);
     const checkouts = await listCheckouts(workspace, options);
     const facts = await mapLimit(checkouts, resolved.worktreeConcurrency, async (checkout) => {
-        let timer;
-        const timeout = new Promise((resolve) => {
-            timer = setTimeout(() => {
-                resolve(incompleteWorktreeFacts(checkout, `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms`));
-            }, resolved.worktreeTimeoutMs);
-        });
-        const read = readWorktree(checkout, identity, options).catch((error) => incompleteWorktreeFacts(checkout, `the worktree read failed: ${errorText(error)}`));
+        const controller = new AbortController();
+        let expired = false;
+        const timer = setTimeout(() => {
+            expired = true;
+            controller.abort(new Error('the worktree read exceeded its deadline'));
+        }, resolved.worktreeTimeoutMs);
         try {
-            return await Promise.race([read, timeout]);
+            // The slot stays reserved until the aborted read actually settles, so an
+            // expired row cannot overlap the next candidate with more Git calls.
+            const read = await readWorktree(checkout, identity, options, controller.signal);
+            return expired
+                ? incompleteWorktreeFacts(checkout, `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms`)
+                : read;
+        }
+        catch (error) {
+            return incompleteWorktreeFacts(checkout, `the worktree read failed: ${errorText(error)}`);
         }
         finally {
-            if (timer !== undefined)
-                clearTimeout(timer);
+            clearTimeout(timer);
         }
     });
     const canonicalPaths = await Promise.all(facts.map(async (entry) => canonical(entry.checkout.path)));
