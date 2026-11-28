@@ -424,7 +424,7 @@ describe('compaction recovery', () => {
       initialGoal: {
         phase: 'blocked',
         activation: 'disarmed',
-        blockedReason: { code: 'round-limit', detail: 'round cap' },
+        blockedReason: { code: 'round-limit', message: 'round cap' },
       },
     })
     setGoal(harness, { roundsStarted: 3 })
