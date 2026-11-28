@@ -46,6 +46,8 @@ export class FakeGoals {
   failResumeAttempts = 0
   /** Successful edits before forced edit failures begin. */
   failEditAfter = 0
+  /** Test-only publication boundary: the real session rejects goal/change during turn/end. */
+  assertCreateAllowed: (() => void) | undefined
   /** Forced stale edit failures to inject after failEditAfter successes. */
   failEditAttempts = 0
 
@@ -110,6 +112,7 @@ export class FakeGoals {
   }
 
   create(agent: Agent, request: { objective: string; maxGoalRounds?: number }): GoalView {
+    this.assertCreateAllowed?.()
     this.#assertAgent(agent)
     this.calls.push('create')
     if (this.goal !== undefined) throw goalError('GOAL_EXISTS')
@@ -301,6 +304,8 @@ export interface HarnessOptions {
   readonly workspace?: string
   /** Reuse one session identity, as a restart over the same session does. */
   readonly sessionId?: string
+  /** Seed the restored session log before the supervisor observes it. */
+  readonly events?: readonly unknown[]
   /** Seed the versioned known-clear record before the first observation. */
   readonly knownClear?: boolean
   /** Seed durable consumed-resume counters before the first observation. */
@@ -371,6 +376,12 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     },
   } as unknown as Agent
   const goals = new FakeGoals(ctx, agent)
+  let publishingTurnEnd = 0
+  goals.assertCreateAllowed = () => {
+    if (publishingTurnEnd > 0) {
+      throw new Error('goal/change cannot be appended during turn/end publication')
+    }
+  }
   if (options.initialGoal !== undefined) goals.goal = makeGoal(options.initialGoal)
   const existing = options.existing ?? false
   let published = existing
@@ -411,6 +422,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     } as never)
   } else if (options.subagents === true) ctx.provide('subagents', {} as never)
   const mountedAt = Date.now()
+  if (options.events !== undefined) events.push(...options.events)
   apply(ctx, options.config)
   if (!existing) {
     const header = session.header as { createdAt?: number }
@@ -426,7 +438,13 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         ? { ...(event as Record<string, unknown>), seq: eventSeq }
         : event
     events.push(stored)
-    ctx.emit('session/event', session, stored as SessionEvent)
+    const turnEnd = (stored as { type?: string }).type === 'turn/end'
+    if (turnEnd) publishingTurnEnd += 1
+    try {
+      ctx.emit('session/event', session, stored as SessionEvent)
+    } finally {
+      if (turnEnd) publishingTurnEnd -= 1
+    }
   }
   let checkpointCallSeq = 0
   let questionCallSeq = 0

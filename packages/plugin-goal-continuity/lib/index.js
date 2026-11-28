@@ -2559,6 +2559,7 @@ function checkpointPlan(evidence, workspace) {
             bottleneck: input.bottleneck,
             decisions: input.decisions,
             parallelComputed: computesParallel(lanes, workspace),
+            next: input.next,
         };
     }
     catch {
@@ -2872,6 +2873,38 @@ function sessionSequence(agent) {
             return seq;
     }
     return 0;
+}
+/** The turn of the latest settled turn/end, if the session recorded one. */
+function settledTurnOf(agent) {
+    const events = sessionEvents(agent);
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+        const event = events[index];
+        if (event?.type !== 'turn/end')
+            continue;
+        const turn = event.data.turn;
+        return typeof turn === 'number' ? turn : undefined;
+    }
+    return undefined;
+}
+/** A Stop, pause, or clear still later than every direct user message. */
+function unreleasedStopInLog(agent) {
+    let lastDirect = -1;
+    let lastStop = -1;
+    const events = sessionEvents(agent);
+    for (let index = 0; index < events.length; index += 1) {
+        const event = events[index];
+        if (event?.type === 'user/message') {
+            if (event.data.source.kind === 'user')
+                lastDirect = index;
+            continue;
+        }
+        if (event?.type === 'turn/end') {
+            const reason = event.data.reason;
+            if (reason.kind === 'aborted' && reason.reason.kind === 'user')
+                lastStop = index;
+        }
+    }
+    return lastStop > lastDirect;
 }
 /** Read the durable user-stop marker. */
 function readStopMarker(workspace, sessionId) {
@@ -4522,6 +4555,8 @@ export function apply(ctx, config) {
                 lastDirect: undefined,
                 resetFollowupTurn: null,
                 recovering: false,
+                recoveryPending: false,
+                recoveryCause: undefined,
                 pendingLaneStarts: new Map(),
                 laneAssignments: new Map(),
             };
@@ -4596,20 +4631,6 @@ export function apply(ctx, config) {
         return latest.some((item) => !isRecord(item) || item.status !== 'completed');
     }
     /** Whether the settled turn recorded a successful `done` checkpoint. */
-    function hasDoneCheckpoint(evidence) {
-        for (const call of evidence.calls.values()) {
-            if (call.name !== CHECKPOINT_TOOL || call.result !== 'success')
-                continue;
-            try {
-                if (parseCheckpointInput(JSON.parse(call.arguments)).outcome === 'done')
-                    return true;
-            }
-            catch {
-                // An unreadable checkpoint proves no done outcome.
-            }
-        }
-        return false;
-    }
     /**
      * Adopt a goal for an eligible goal-less turn: the continue checkpoint stands
      * on its own, and the substantial route needs the threshold, two written path
@@ -4619,6 +4640,76 @@ export function apply(ctx, config) {
         if (resolved.autoGoal === 'off' || readGoal(agent) !== undefined)
             return;
         if (reason.kind !== 'completed')
+            return;
+        const workspace = workspaceFor(ctx, agent);
+        const sessionId = agent.session.id;
+        // A later recorded decision is the release for a decision wait.
+        if (state.turn !== null) {
+            const plan = latestCheckpointPlan(agent, state.turn);
+            if (plan?.outcome === 'continue') {
+                for (const decision of plan.decisions ?? []) {
+                    const released = clearWithholding(workspace, sessionId, ['pending-decision', 'user_decision'], decision.askCallId) ||
+                        clearWithholding(workspace, sessionId, ['pending-decision', 'user_decision'], decision.id);
+                    if (released &&
+                        state.suppression !== null &&
+                        (state.suppression.cause === 'pending-decision' ||
+                            state.suppression.cause === 'checkpoint-user-decision') &&
+                        (state.suppression.subject === undefined ||
+                            state.suppression.subject === decision.askCallId ||
+                            state.suppression.subject === decision.id)) {
+                        state.suppression = null;
+                    }
+                }
+            }
+        }
+        if (invalidStateRecord(workspace, sessionId) !== undefined)
+            return;
+        if (readStopMarker(workspace, sessionId) !== undefined)
+            return;
+        if (readWithholding(workspace, sessionId) !== undefined)
+            return;
+        if (readRecoveryClaim(workspace, sessionId) !== undefined)
+            return;
+        if (readKnownClear(workspace, sessionId) === undefined)
+            return;
+        // A goal-less turn must not adopt past an unresolved dispatched decision.
+        const ask = unsettledAsk(agent, turn);
+        if (ask !== undefined) {
+            writeWithholding(workspace, sessionId, ask.kind === 'pending' ? 'pending-decision' : 'user_decision', ask.kind === 'pending'
+                ? `a timed question (${bound(ask.questions.join(', ') || 'unnamed', 120)}) is pending with no recorded outcome`
+                : `an answer to ${bound(ask.questions.join(', ') || 'a question', 120)} has no amended checkpoint`, { subject: ask.askCallId });
+            return;
+        }
+        const evidence = checkpointEvidence(agent, turn, workspace, state.shellOutcomes);
+        const plan = checkpointPlan(evidence, workspace);
+        // A done plan declares nothing to adopt.
+        if (plan?.outcome === 'done')
+            return;
+        const continueTrigger = plan?.outcome === 'continue';
+        const thresholdTrigger = evidence.toolCalls >= resolved.autoGoalMinToolCalls &&
+            evidence.groups.length >= 2 &&
+            hasOpenTodo(agent, turn);
+        if (!continueTrigger && !(resolved.autoGoal === 'substantial' && thresholdTrigger))
+            return;
+        const objective = adoptionObjective(agent, plan?.next);
+        if (objective === undefined)
+            return;
+        const trigger = continueTrigger ? 'a continue checkpoint' : 'a substantial turn';
+        // The session forbids appending goal/change during turn/end publication, so
+        // create after the publication and recheck the identity the eligibility saw.
+        queueMicrotask(() => {
+            try {
+                finishAdoption(agent, state, turn, objective, trigger);
+            }
+            catch {
+                // A goal-service refusal leaves the turn a normal answer.
+            }
+        });
+    }
+    function finishAdoption(agent, state, turn, objective, trigger) {
+        if (state.turn !== turn || settledTurnOf(agent) !== turn)
+            return;
+        if (readGoal(agent) !== undefined)
             return;
         const workspace = workspaceFor(ctx, agent);
         const sessionId = agent.session.id;
@@ -4632,19 +4723,6 @@ export function apply(ctx, config) {
             return;
         if (readKnownClear(workspace, sessionId) === undefined)
             return;
-        const evidence = checkpointEvidence(agent, turn, workspace, state.shellOutcomes);
-        if (hasDoneCheckpoint(evidence))
-            return;
-        const plan = latestCheckpointPlan(agent, turn);
-        const continueTrigger = plan?.outcome === 'continue';
-        const thresholdTrigger = evidence.toolCalls >= resolved.autoGoalMinToolCalls &&
-            evidence.groups.length >= 2 &&
-            hasOpenTodo(agent, turn);
-        if (!continueTrigger && !(resolved.autoGoal === 'substantial' && thresholdTrigger))
-            return;
-        const objective = adoptionObjective(agent, plan?.next);
-        if (objective === undefined)
-            return;
         try {
             ctx.goals.create(agent, { objective });
         }
@@ -4653,7 +4731,6 @@ export function apply(ctx, config) {
             return;
         }
         writeKnownClear(workspace, sessionId);
-        const trigger = continueTrigger ? 'a continue checkpoint' : 'a substantial turn';
         appendStatus(workspace, sessionId, 'adopted', `${trigger}: ${objective}`);
         deliverNotice(agent, `Goal continuity adopted a goal from ${trigger}. The driver may start the next round.`, 'goal-continuity: goal adopted');
     }
@@ -4680,6 +4757,27 @@ export function apply(ctx, config) {
         }
     }
     /** Apply the restart table once per process start; false means no resume follows. */
+    /** Restart vetoes that hold for active and blocked goals alike. */
+    function restartVetoes(agent, state) {
+        const workspace = workspaceFor(ctx, agent);
+        const sessionId = agent.session.id;
+        if (invalidStateRecord(workspace, sessionId) !== undefined)
+            return true;
+        if (readStopMarker(workspace, sessionId) !== undefined)
+            return true;
+        if (unreleasedStopInLog(agent))
+            return true;
+        const withholding = readWithholding(workspace, sessionId);
+        if (withholding !== undefined) {
+            if (withholding.reason === 'budget' && state.resumes < resolved.maxSessionResumes) {
+                clearWithholding(workspace, sessionId, ['budget']);
+            }
+            else {
+                return true;
+            }
+        }
+        return readKnownClear(workspace, sessionId) === undefined;
+    }
     function restartAllowsResume(agent, state, goal) {
         const workspace = workspaceFor(ctx, agent);
         const sessionId = agent.session.id;
@@ -4696,13 +4794,56 @@ export function apply(ctx, config) {
             return false;
         }
         const claim = readRecoveryClaim(workspace, sessionId);
+        const settledTurn = settledTurnOf(agent);
         // A user Stop during the crash window wins over any claim.
-        if (readStopMarker(workspace, sessionId) !== undefined) {
+        if (readStopMarker(workspace, sessionId) !== undefined || unreleasedStopInLog(agent)) {
             if (claim !== undefined)
                 removeStateRecord(recoveryClaimPath(workspace, sessionId));
             return false;
         }
-        if (claim !== undefined && claim.goalId === goal.id && claim.revision === goal.revision) {
+        const withholding = readWithholding(workspace, sessionId);
+        if (withholding !== undefined) {
+            if (withholding.reason === 'budget' && state.resumes < resolved.maxSessionResumes) {
+                clearWithholding(workspace, sessionId, ['budget']);
+                appendStatus(workspace, sessionId, 'withholding', 'released the budget withholding after a raise');
+            }
+            else {
+                if (claim !== undefined)
+                    removeStateRecord(recoveryClaimPath(workspace, sessionId));
+                return false;
+            }
+        }
+        if (readKnownClear(workspace, sessionId) === undefined) {
+            writeWithholding(workspace, sessionId, 'fault', 'a restored session had no known-clear state', {
+                goalId: goal.id,
+                revision: goal.revision,
+            });
+            appendStatus(workspace, sessionId, 'withholding', 'missing state on restart');
+            if (claim !== undefined)
+                removeStateRecord(recoveryClaimPath(workspace, sessionId));
+            return false;
+        }
+        if (claim !== undefined) {
+            // A claim is replayable only for the exact goal revision and settled turn
+            // that produced it; an unverifiable claim blocks instead of rearming.
+            if (claim.goalId !== goal.id ||
+                claim.revision !== goal.revision ||
+                settledTurn === undefined ||
+                claim.turn !== settledTurn) {
+                removeStateRecord(recoveryClaimPath(workspace, sessionId));
+                writeWithholding(workspace, sessionId, 'fault', 'an interrupted compaction recovery does not match the restored goal', { goalId: goal.id, revision: goal.revision });
+                terminate(agent, state, goal, 'restart', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume');
+                return false;
+            }
+            if (!resolved.recovery.enabled) {
+                removeStateRecord(recoveryClaimPath(workspace, sessionId));
+                writeWithholding(workspace, sessionId, 'fault', 'compaction recovery is disabled', {
+                    goalId: goal.id,
+                    revision: goal.revision,
+                });
+                terminate(agent, state, goal, 'restart', 'compaction recovery is disabled for the restored claim', 'enable recovery or resume the goal manually');
+                return false;
+            }
             if (claim.phase === 'compacted' && resolved.resumeAfterRestart !== false) {
                 const resumed = resumeWithRetry(agent, goal);
                 if (resumed !== undefined) {
@@ -4720,26 +4861,6 @@ export function apply(ctx, config) {
             removeStateRecord(recoveryClaimPath(workspace, sessionId));
             return false;
         }
-        if (claim !== undefined)
-            removeStateRecord(recoveryClaimPath(workspace, sessionId));
-        const withholding = readWithholding(workspace, sessionId);
-        if (withholding !== undefined) {
-            if (withholding.reason === 'budget' && state.resumes < resolved.maxSessionResumes) {
-                clearWithholding(workspace, sessionId, ['budget']);
-                appendStatus(workspace, sessionId, 'withholding', 'released the budget withholding after a raise');
-            }
-            else {
-                return false;
-            }
-        }
-        if (readKnownClear(workspace, sessionId) === undefined) {
-            writeWithholding(workspace, sessionId, 'fault', 'a restored session had no known-clear state', {
-                goalId: goal.id,
-                revision: goal.revision,
-            });
-            appendStatus(workspace, sessionId, 'withholding', 'missing state on restart');
-            return false;
-        }
         if (resolved.resumeAfterRestart === false) {
             state.restartHold = true;
             appendStatus(workspace, sessionId, 'restart', 'resumeAfterRestart is false; waiting for a user event');
@@ -4747,11 +4868,13 @@ export function apply(ctx, config) {
         }
         return true;
     }
-    /** Schedule the one claimed compaction recovery for a terminal agent stop. */
-    function scheduleRecovery(agent, state, cause) {
-        if (!isRootAgent(agent) || state.recovering)
+    /** Start the claimed compaction once the driver has returned the agent to idle. */
+    function startRecovery(agent, state) {
+        const cause = state.recoveryCause;
+        if (cause === undefined || !state.recoveryPending)
             return;
-        state.recovering = true;
+        state.recoveryPending = false;
+        state.recoveryCause = undefined;
         queueMicrotask(() => {
             void runRecovery(agent, state, cause)
                 .catch(() => undefined)
@@ -4759,6 +4882,18 @@ export function apply(ctx, config) {
                 state.recovering = false;
             });
         });
+    }
+    /** Schedule the one claimed compaction recovery for a terminal agent stop. */
+    function scheduleRecovery(agent, state, cause) {
+        if (!isRootAgent(agent) || state.recovering)
+            return;
+        state.recovering = true;
+        state.recoveryPending = true;
+        state.recoveryCause = cause;
+        // The driver still owns a running agent at turn/end; maintenance would be
+        // rejected, so wait for the idle status event and compact there.
+        if (agent.status !== 'running')
+            startRecovery(agent, state);
     }
     /** One failed recovery: release the claim, write the fault, and block visibly. */
     function recoveryFailure(agent, state, goal, cause, detail) {
@@ -4785,6 +4920,14 @@ export function apply(ctx, config) {
         appendStatus(workspace, sessionId, 'recovery', `vetoed: ${veto.detail}`);
         terminate(agent, state, goal, cause, `the terminal stop cannot resume because ${veto.detail}`, 'answer or withdraw the decision, or record a resumable work_checkpoint, then resume with /goal resume');
     }
+    /** Whether maintenance cancellation was a user Stop rather than a compaction fault. */
+    function compactionWasCancelled(error) {
+        const name = error.name;
+        const code = error.code;
+        return (code === 'cancelled' &&
+            (name === 'ManualCompactionError' ||
+                /manual|compaction/iu.test(typeof name === 'string' ? name : '')));
+    }
     async function runRecovery(agent, state, cause) {
         const goal = readGoal(agent);
         if (goal === undefined || goal.phase !== 'active')
@@ -4804,8 +4947,21 @@ export function apply(ctx, config) {
             stopForBudget(agent, state, goal, cause);
             return;
         }
-        if (goal.roundsStarted >= goal.maxGoalRounds) {
-            recoveryFailure(agent, state, goal, cause, `the round cap (${goal.maxGoalRounds}) is exhausted and recovery does not bypass it`);
+        if (goal.roundsStarted >= goal.maxGoalRounds ||
+            goal.roundsStarted >= resolved.hardMaxGoalRounds) {
+            recoveryFailure(agent, state, goal, cause, `the round cap (${Math.min(goal.maxGoalRounds, resolved.hardMaxGoalRounds)}) is exhausted and recovery does not bypass it`);
+            return;
+        }
+        // A decision or done stop already persisted from an earlier turn vetoes this
+        // terminal recovery even when the terminal policy owns the notice.
+        const persisted = readWithholding(workspace, sessionId);
+        if (persisted !== undefined) {
+            recoveryVeto(agent, state, goal, cause, {
+                cause,
+                reason: persisted.reason,
+                detail: persisted.detail,
+                ...(persisted.subject === undefined ? {} : { subject: persisted.subject }),
+            });
             return;
         }
         preventPause(agent);
@@ -4839,6 +4995,20 @@ export function apply(ctx, config) {
             result = await compaction.compactNow(agent, new AbortController().signal);
         }
         catch (error) {
+            if (compactionWasCancelled(error)) {
+                // Manual maintenance cancellation is a user Stop, not a compaction fault.
+                if (!writeStopMarker(agent, workspace, goal.id, goal.revision)) {
+                    writeWithholding(workspace, sessionId, 'fault', 'the Stop marker could not be written after a cancelled compaction', { goalId: goal.id, revision: goal.revision });
+                }
+                removeStateRecord(recoveryClaimPath(workspace, sessionId));
+                state.suppression = {
+                    cause: 'user-stop-never',
+                    terminal: false,
+                    detail: 'the user cancelled compaction during the recovery',
+                };
+                appendStatus(workspace, sessionId, 'stop', 'user cancelled compaction');
+                return;
+            }
             recoveryFailure(agent, state, goal, cause, `compaction failed: ${bound(errorMessage(error), 300)}`);
             return;
         }
@@ -4850,6 +5020,13 @@ export function apply(ctx, config) {
         const current = readGoal(agent);
         if (current === undefined || current.phase !== 'active') {
             removeStateRecord(recoveryClaimPath(workspace, sessionId));
+            return;
+        }
+        if (current.id !== claim.goalId ||
+            current.revision !== claim.revision ||
+            state.turn !== claim.turn) {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
+            recoveryFailure(agent, state, current, cause, 'the goal or turn changed during compaction, so the recovery cannot be verified');
             return;
         }
         if (result === null || result === undefined) {
@@ -5252,12 +5429,25 @@ export function apply(ctx, config) {
             return;
         const restart = state.restartPending;
         state.restartPending = false;
+        const workspace = workspaceFor(ctx, agent);
+        const sessionId = agent.session.id;
+        if (restart) {
+            // A raised budget releases only the budget withholding, even for a blocked goal.
+            const budget = readWithholding(workspace, sessionId);
+            if (budget?.reason === 'budget' && state.resumes < resolved.maxSessionResumes) {
+                clearWithholding(workspace, sessionId, ['budget']);
+                appendStatus(workspace, sessionId, 'withholding', 'released the budget withholding after a raise');
+            }
+        }
         const goal = readGoal(agent);
         if (goal === undefined)
             return;
         if (goal.phase === 'blocked') {
-            if (goal.blockedReason?.code === 'round-limit')
+            if (goal.blockedReason?.code === 'round-limit') {
+                if (restart && restartVetoes(agent, state))
+                    return;
                 extendBlocked(agent, state, goal);
+            }
             return;
         }
         if (goal.phase !== 'active')
@@ -5273,8 +5463,6 @@ export function apply(ctx, config) {
         releaseForPlan(ctx, agent, state);
         if (state.suppression !== null)
             return;
-        const workspace = workspaceFor(ctx, agent);
-        const sessionId = agent.session.id;
         if (invalidStateRecord(workspace, sessionId) !== undefined ||
             readStopMarker(workspace, sessionId) !== undefined ||
             readWithholding(workspace, sessionId) !== undefined ||
@@ -5325,22 +5513,14 @@ export function apply(ctx, config) {
      * A timed ask that is still pending, or an answer that no later successful
      * checkpoint recorded. Both withhold the next round until the amended record.
      */
-    function unsettledAsk(agent, turn) {
+    function unsettledAsk(agent, _turn) {
         const events = sessionEvents(agent);
-        let start = 0;
-        for (let index = events.length - 1; index >= 0; index -= 1) {
-            const event = events[index];
-            if (event?.type === 'turn/start' && event.data.turn === turn) {
-                start = index;
-                break;
-            }
-        }
         const questions = new Map();
         const answers = new Map();
         const pending = new Map();
         const checkpointCalls = new Map();
         const checkpoints = [];
-        for (let index = start; index < events.length; index += 1) {
+        for (let index = 0; index < events.length; index += 1) {
             const event = events[index];
             if (event?.type === 'tool/call') {
                 const callId = String(event.data.callId);
@@ -5515,8 +5695,16 @@ export function apply(ctx, config) {
      * A stop the continuation decision already set keeps its own cause and notice.
      */
     function stopForReset(agent, state) {
-        if (state.suppression !== null)
+        if (state.suppression !== null) {
+            // The guard reset its own follow-up: transfer ownership to the next follow-up
+            // instead of stranding it behind the first suppression.
+            if (state.suppression.cause === 'loop-guard-reset' &&
+                state.suppression.terminal === false &&
+                state.turn !== null) {
+                state.resetFollowupTurn = state.turn;
+            }
             return;
+        }
         const cause = 'loop-guard-reset';
         const detail = 'the loop guard stopped a repeated reasoning line';
         state.suppression = { cause, terminal: false, detail };
@@ -5528,8 +5716,8 @@ export function apply(ctx, config) {
         // A notice injected inside the turn/end dispatch never reaches the inbox.
         queueMicrotask(() => {
             deliverNotice(agent, stopNotice({ cause, detail }, atCap
-                ? 'Send a message with what to do next; the supervisor raises the round cap and continues. /goal resume is refused until the cap rises.'
-                : undefined), 'goal-continuity: stopped after the loop guard reset');
+                ? "The loop guard's automatic follow-up continues the next turn; the supervisor raises the round cap then. /goal resume is refused until the cap rises."
+                : "The loop guard's automatic follow-up continues the next turn; send what to do next to change it."), 'goal-continuity: stopped after the loop guard reset');
         });
     }
     /**
@@ -5713,6 +5901,18 @@ export function apply(ctx, config) {
         }
         catch {
             // Fail open: supervision must never fail a session.
+        }
+    });
+    ctx.on('agent/status', ({ agent, status }) => {
+        try {
+            if (status !== 'idle')
+                return;
+            const state = states.get(agent);
+            if (state?.recovering === true && state.recoveryPending)
+                startRecovery(agent, state);
+        }
+        catch {
+            // Fail open.
         }
     });
     ctx.on('goal/activation-changed', (payload) => {
