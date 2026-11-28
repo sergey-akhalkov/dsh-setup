@@ -1494,11 +1494,27 @@ export async function readRepository(workspace, options = {}) {
         }, resolved.worktreeTimeoutMs);
         try {
             // The slot stays reserved until the aborted read actually settles, so an
-            // expired row cannot overlap the next candidate with more Git calls.
-            const read = await readWorktree(checkout, identity, options, controller.signal);
-            return expired
-                ? incompleteWorktreeFacts(checkout, `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms`)
-                : read;
+            // expired row cannot overlap the next candidate with more Git calls. A
+            // filesystem call that never observes the signal still gets a hard bound.
+            const read = readWorktree(checkout, identity, options, controller.signal);
+            let hardTimer;
+            const hard = new Promise((settle) => {
+                hardTimer = setTimeout(() => settle(undefined), 2_000);
+            });
+            try {
+                const result = await Promise.race([read, hard]);
+                if (result === undefined) {
+                    expired = true;
+                    return incompleteWorktreeFacts(checkout, `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms`);
+                }
+                return expired
+                    ? incompleteWorktreeFacts(checkout, `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms`)
+                    : result;
+            }
+            finally {
+                if (hardTimer !== undefined)
+                    clearTimeout(hardTimer);
+            }
         }
         catch (error) {
             return incompleteWorktreeFacts(checkout, `the worktree read failed: ${errorText(error)}`);

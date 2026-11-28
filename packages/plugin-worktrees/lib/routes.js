@@ -94,6 +94,13 @@ function statusKey(changed) {
         .sort()
         .join('\u0001');
 }
+/** A changed candidate refusal that still names the refreshed inventory. */
+async function changedCandidateResponse(candidate, host, liveAgents = 0) {
+    const row = planCandidate(candidate.facts, candidate.identity, host, liveAgents);
+    return errorResponse(409, candidate.changedReason ?? 'The checkout changed during verification.', {
+        detail: await detailOf(row, candidate.facts, candidate.identity.baseCommit),
+    });
+}
 /** Whether the Host can review and confirm a force delete for this row. */
 function rowConfirmable(row, facts, baseCommit, liveAgents) {
     if (facts === undefined ||
@@ -451,7 +458,7 @@ export function createWorktreeRoutes(host) {
                         return errorResponse(409, 'That worktree is no longer registered.');
                     }
                     if (fresh.changedReason !== undefined) {
-                        return errorResponse(409, fresh.changedReason);
+                        return changedCandidateResponse(fresh, host, liveAgents);
                     }
                     const row = planCandidate(fresh.facts, fresh.identity, host, liveAgents);
                     const worktree = fresh.facts;
@@ -471,7 +478,7 @@ export function createWorktreeRoutes(host) {
                             return errorResponse(409, 'That worktree is no longer registered.');
                         }
                         if (current.changedReason !== undefined) {
-                            return errorResponse(409, current.changedReason);
+                            return changedCandidateResponse(current, host, 0);
                         }
                         const currentAgents = host.liveAgentCountNow?.(workspace);
                         if (currentAgents === undefined) {
@@ -526,7 +533,7 @@ export function createWorktreeRoutes(host) {
                         return errorResponse(409, 'That worktree is no longer registered.');
                     }
                     if (latest.changedReason !== undefined) {
-                        return errorResponse(409, latest.changedReason);
+                        return changedCandidateResponse(latest, host);
                     }
                     const latestAgents = host.liveAgentCountNow?.(workspace);
                     if (latestAgents === undefined) {
@@ -552,7 +559,7 @@ export function createWorktreeRoutes(host) {
                         return errorResponse(409, 'That worktree is no longer registered.');
                     }
                     if (final.changedReason !== undefined) {
-                        return errorResponse(409, final.changedReason);
+                        return changedCandidateResponse(final, host);
                     }
                     const finalAgents = host.liveAgentCountNow?.(workspace);
                     if (finalAgents === undefined) {
