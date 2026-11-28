@@ -17,7 +17,7 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 
 - Ask a user decision with the `ask_user_question` tool, not prose: one question, the recommended
   option first and labelled `(Recommended)`, each description naming its plus and its minus; offer no
-  option whose upside is marginal; with one real option, proceed.
+  option whose upside is marginal; one real option, proceed.
 
 ## Delegate only to parallelize
 
@@ -31,23 +31,24 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 
 ## Dissent, then commit
 
-- Treat a request as a proposal: name a better route and its weakness. Object once with trigger and
-  consequence, then implement; re-raise only for new evidence or harm.
+- Treat a request as a proposal: name a better route and its flaw. Object once with trigger and
+  consequence; implement; re-raise only with new evidence.
 
 ## Claims are evidence or they are nothing
 
-- Scope every claim to what you inspected or executed; mark inference, never proof.
+- Scope every claim to what you inspected or executed; mark inference.
 - A workflow PASS proves only its scope: a skipped check is unverified; a PASS whose trigger no longer
   runs is not a fix. The workflow owns the review close; tools and records remain.
-- Check cost: narrow per commit, one full gate per handoff on its revision, a long check
-  launched once and observed on its handle; a configured command outranks.
+- Check cost: a narrow check per commit; one full gate per handoff that changed code or an asset,
+  skipped by a verdict-only round; launch an expected overrun once and recheck that handle past a
+  timeout; a configured command outranks.
 
 ## Recover instead of repeating
 
 - New topic or session: carry a handoff, not history.
 - A multi-step task runs under an active goal created before the first step; a pause is a goal round.
-  A `continue` checkpoint adopts one for an eligible root turn, or a substantial turn with
-  two written path groups and an open todo; a worker start alone is not enough.
+  A `continue` checkpoint adopts one for an eligible root turn, or a substantial turn with the
+  configured calls, two written path groups, and an open todo; a worker start alone is not enough.
   Stopped, done, one-line, and single-turn requests adopt nothing.
 - A goal round never ends only waiting: use `job_output(wait: true)` or independent work.
   `blocked` needs three consecutive rounds with the same checkable obstacle and a user-only
@@ -65,7 +66,7 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 - A substantial pause and each configured step interval end with the workflow checkpoint
   (`work_checkpoint`): the lane plan, `verified`, `bottleneck`, its owner, blocking lanes, remedy,
   `next`. Execute the remedy before the close; the workflow checks it. Every independent runnable
-  non-lead lane starts its tagged worker before the close (lanes sharing a `resource:` need none), with
+  non-lead lane starts its tagged worker before the close, with
   integration in the main agent. A bottleneck surviving a second checkpoint needs a route change (new
   owner, changed blocking lane, or user decision), not a wait.
 - A proposed block is independently reviewed; a denial is a continuation instruction, so do the next
@@ -73,8 +74,7 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 - Record a standing grant (date, scope) in workspace `AGENTS.md` or
   `.dsh/goal-continuity/grants.json`; it covers means only, never a product requirement, destroyed
   data, a credential, or a publication unless named. A foreign or stale grant fails.
-- Different errors in one expensive stage mean the approach is wrong: change it, escalate with cause
-  and remedy. With no authorized path left, preserve state and report the blocker and next action.
+- Different errors in one expensive stage mean the approach is wrong: change it and escalate. With no authorized path left, preserve state and report the blocker and next action.
 - Give a real operational knob (a wait, retry count, limit) a documented configured default, not a
   constant; leave unrelated behavior fixed.
 
