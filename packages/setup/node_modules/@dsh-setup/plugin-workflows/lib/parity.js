@@ -864,12 +864,22 @@ function resolveWorkspacePath(value, workspace) {
 }
 /** A destination matches a target when it is the target or lies beneath it. */
 /** A destination matches a target when it is the target or lies beneath it. */
+function argumentStringValues(value) {
+    if (typeof value === 'string')
+        return [value];
+    if (Array.isArray(value))
+        return value.flatMap(argumentStringValues);
+    if (typeof value === 'object' && value !== null) {
+        return Object.values(value).flatMap(argumentStringValues);
+    }
+    return [];
+}
 function exactIdMention(value, id) {
     if (id === '')
         return false;
-    const text = typeof value === 'string' ? value : (JSON.stringify(value) ?? '');
     const escaped = id.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-    return new RegExp(`(?:^|[^A-Za-z0-9_#-])${escaped}(?![A-Za-z0-9_#-])`, 'u').test(text);
+    const pattern = new RegExp(`(?:^|[^A-Za-z0-9_#-])${escaped}(?![A-Za-z0-9_#-])`, 'u');
+    return argumentStringValues(value).some((text) => pattern.test(text));
 }
 function taggedWorkerStart(later, checkpointId, bottleneckId) {
     return later.some((entry) => {

@@ -299,7 +299,7 @@ async function migrateLegacyStore(workspace: string, root: string): Promise<void
     if (text.trim() === '') continue
     const legacy = await readReservations(worktree)
     merged ??= await readReservations(root)
-    let changed = false
+    let added = false
     for (const entry of legacy) {
       if (
         merged.some(
@@ -312,9 +312,12 @@ async function migrateLegacyStore(workspace: string, root: string): Promise<void
         continue
       }
       merged.push(entry)
-      changed = true
+      added = true
     }
-    if (changed) legacyFiles.push(legacyPath)
+    // Remove only a legacy file whose entries were all already present; a file
+    // that contributed new entries stays retryable until the next pass sees only
+    // duplicates.
+    if (!added) legacyFiles.push(legacyPath)
   }
   if (merged !== undefined) {
     await writeReservations(root, merged)
@@ -340,7 +343,7 @@ async function transaction<T>(
 }
 
 export type LaneRootReservationResult =
-  | { readonly ok: true }
+  | { readonly ok: true; readonly store: string }
   | { readonly ok: false; readonly reason: string }
 
 /**
@@ -370,7 +373,7 @@ export async function reserveLaneRoot(
           entry.callId === input.callId &&
           entry.session === input.session,
       )
-      if (same !== undefined) return { ok: true }
+      if (same !== undefined) return { ok: true, store: root }
       const existing = reservations.find(
         (entry) =>
           entry.root === input.root &&
@@ -394,7 +397,7 @@ export async function reserveLaneRoot(
           updatedAt: now,
         },
       ])
-      return { ok: true }
+      return { ok: true, store: root }
     },
     options.ownerWriter,
   )

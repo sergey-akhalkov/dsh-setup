@@ -3751,6 +3751,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   listen(() =>
     ctx.on('tools/result', (exec: Readonly<ToolExecution>, result) => {
       let workspace: string | undefined
+        console.log('TOOLRES', exec.name, (pendingLaneStarts.get(String(exec.agent?.session.id)) ?? []).length)
       try {
         const agent = exec.agent
         if (agent === undefined) return
@@ -3840,11 +3841,23 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             void (async () => {
               const subagents = optionalService<SubagentRuntime>('subagents')
               let resolved: string | undefined
+              console.log('SUBAGENTS', subagents !== undefined)
               if (subagents !== undefined) {
+                const valueName = (
+                  typeof result.value === 'object' && result.value !== null
+                    ? (result.value as { name?: unknown }).name
+                    : undefined
+                )
                 const receipt =
-                  /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(
+                  (typeof valueName === 'string' && /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*$/u.test(valueName)
+                    ? valueName
+                    : undefined) ??
+                  /started\s+(?:subagent\s+)?([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(
                     resultText,
-                  )?.[1] ?? /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(resultText)?.[1]
+                  )?.[1] ??
+                  /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(
+                    resultText,
+                  )?.[1]
                 if (receipt !== undefined && receipt !== 'lead') {
                   try {
                     const id = await subagents.resolveName(
@@ -3853,6 +3866,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                       AbortSignal.timeout(1_000),
                     )
                     if (id !== undefined && id !== '') resolved = String(id)
+                    console.log('LANERECEIPT', receipt, resolved, [...observedLaneChildren.keys()])
                   } catch {
                     // The recognized receipt name is not a catalog member.
                   }
@@ -7218,7 +7232,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             reason: `lane root guard: lane "${target.laneKey}" cannot start in that root: ${reserved.reason}. Nothing was started.`,
           }
         }
-        remember(checked.root, checked.root)
+        remember(checked.root, reserved.store)
         return await next()
       } catch (error) {
         if (error instanceof LaneRootStoreError) {

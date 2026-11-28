@@ -1049,3 +1049,69 @@ it('does not resurrect a worker whose result arrives after its exit', async () =
   await harness.turnStopping()
   expect(workerText(harness)).toContain('Unassigned lane positions: 1')
 })
+
+  it('binds the installed activation receipt before the scoped start', async () => {
+    const harness = await create({
+      availableTools: ['subagent'],
+      resolveName: (name) => (name === 'worker-receipt' ? 'child-receipt' : undefined),
+    })
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'], { mode: 'read' })]))
+    const id = String((await harness.readRecord()).checkpoint)
+    harness.toolCall('subagent', { description: `checkpoint-lane: ${id}/docs. Take it.` })
+    await harness.preExecute(
+      'subagent',
+      { description: `checkpoint-lane: ${id}/docs. Take it.` },
+      'call-receipt',
+    )
+    harness.toolOutcome('subagent', 'call-receipt', {
+      kind: 'activation',
+      name: 'worker-receipt',
+    })
+    harness.toolResult('call-receipt', 'started subagent worker-receipt')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    harness.addChild('child-receipt', harness.workspace)
+    harness.emitAgent('subagent/start', {
+      id: 'child-receipt',
+      runId: 'uuid-receipt',
+      parentSessionId: harness.session.id,
+      provider: 'spawn',
+      local: true,
+    })
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(0)
+  })
+
+  it('binds the installed activation receipt after the scoped start', async () => {
+    const harness = await create({
+      availableTools: ['subagent'],
+      resolveName: (name) => (name === 'worker-receipt' ? 'child-receipt' : undefined),
+    })
+    harness.turnStart()
+    await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'], { mode: 'read' })]))
+    const id = String((await harness.readRecord()).checkpoint)
+    harness.toolCall('subagent', { description: `checkpoint-lane: ${id}/docs. Take it.` })
+    await harness.preExecute(
+      'subagent',
+      { description: `checkpoint-lane: ${id}/docs. Take it.` },
+      'call-receipt',
+    )
+    harness.addChild('child-receipt', harness.workspace)
+    harness.emitAgent('subagent/start', {
+      id: 'child-receipt',
+      runId: 'uuid-receipt',
+      parentSessionId: harness.session.id,
+      provider: 'spawn',
+      local: true,
+    })
+    harness.toolOutcome('subagent', 'call-receipt', {
+      kind: 'activation',
+      name: 'worker-receipt',
+    })
+    harness.toolResult('call-receipt', 'started subagent worker-receipt')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    remedy(harness)
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(0)
+  })

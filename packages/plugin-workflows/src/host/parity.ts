@@ -1197,11 +1197,20 @@ function resolveWorkspacePath(value: string, workspace: string): string {
 /** A destination matches a target when it is the target or lies beneath it. */
 /** A destination matches a target when it is the target or lies beneath it. */
 
+function argumentStringValues(value: unknown): string[] {
+  if (typeof value === 'string') return [value]
+  if (Array.isArray(value)) return value.flatMap(argumentStringValues)
+  if (typeof value === 'object' && value !== null) {
+    return Object.values(value as Record<string, unknown>).flatMap(argumentStringValues)
+  }
+  return []
+}
+
 function exactIdMention(value: unknown, id: string): boolean {
   if (id === '') return false
-  const text = typeof value === 'string' ? value : (JSON.stringify(value) ?? '')
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-  return new RegExp(`(?:^|[^A-Za-z0-9_#-])${escaped}(?![A-Za-z0-9_#-])`, 'u').test(text)
+  const pattern = new RegExp(`(?:^|[^A-Za-z0-9_#-])${escaped}(?![A-Za-z0-9_#-])`, 'u')
+  return argumentStringValues(value).some((text) => pattern.test(text))
 }
 
 function taggedWorkerStart(
