@@ -647,6 +647,34 @@ it('authenticates an assumption after the effective working directory changes', 
   }
 })
 
+it('accepts a skipped batch item without inventing permission', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const call = await harness.question({
+      questions: [
+        { id: 'first', question: 'First?', options: [{ label: 'a' }, { label: 'b' }] },
+        { id: 'second', question: 'Second?', options: [{ label: 'c' }, { label: 'd' }] },
+      ],
+    })
+    harness.dispatchQuestion(call.callId, {
+      answers: [
+        { id: 'first', selected: ['a'] },
+        { id: 'second', selected: [] },
+      ],
+    })
+    const result = await harness.checkpoint(
+      planWith([
+        { id: 'first', askCallId: call.callId, kind: 'answered', option: 'a' },
+        { id: 'second', askCallId: call.callId, kind: 'answered' },
+      ]),
+    )
+    expect(result.text).toContain('decisions: 2')
+  } finally {
+    await cleanup()
+  }
+})
+
 it('withholds an assumption for an ambiguous batch sharing one default label', async () => {
   const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
   try {

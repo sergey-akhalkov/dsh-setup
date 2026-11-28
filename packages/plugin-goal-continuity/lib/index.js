@@ -3912,9 +3912,6 @@ function checkpointDecisions(raw) {
                 throw new Error(`work_checkpoint.${field} is assumed and cannot carry a custom answer or a selection`);
             }
         }
-        else if (option === undefined && answer === undefined && selected === undefined) {
-            throw new Error(`work_checkpoint.${field} must carry the selected option, a custom answer, or a multi-selection`);
-        }
         return {
             id,
             askCallId,
@@ -5705,7 +5702,8 @@ export function apply(ctx, config) {
                 return;
             }
             if (compactionWasCancelled(error)) {
-                const userStop = readStopMarker(workspace, sessionId) !== undefined || unreleasedStopInLog(agent, true);
+                const causeKind = error.cause?.kind;
+                const userStop = causeKind === 'user' || readStopMarker(workspace, sessionId) !== undefined;
                 if (!userStop) {
                     // Agent disposal aborts maintenance with the same cancellation code;
                     // keep the interrupted claim for the next boot instead of inventing a Stop.
@@ -5754,26 +5752,43 @@ export function apply(ctx, config) {
             recoveryVeto(agent, state, current, cause, afterVeto);
             return;
         }
-        if (state.resumes >= resolved.maxSessionResumes && !hasPaidResume(agent, state, goal)) {
+        const pendingResume = readPendingOperation(workspace, sessionId);
+        const paid = pendingResume?.kind === 'resume' &&
+            pendingResume.goalId === goal.id &&
+            (pendingResume.revision === goal.revision ||
+                resumeEventCommitted(agent, goal.id, pendingResume.revision));
+        if (paid && pendingResume !== undefined && state.resumes < pendingResume.resumes) {
+            const extensions = new Map(Object.entries(pendingResume.extensions));
+            if (!writeConsumed(workspace, sessionId, pendingResume.resumes, extensions)) {
+                recoveryFailure(agent, state, goal, cause, 'the paid recovery reservation is unreadable');
+                return;
+            }
+            state.resumes = pendingResume.resumes;
+            state.extensions = extensions;
+        }
+        if (state.resumes >= resolved.maxSessionResumes && !paid) {
             removeStateRecord(recoveryClaimPath(workspace, sessionId));
             stopForBudget(agent, state, goal, cause);
             return;
         }
         // Reserve the resume before the goal mutation so a crash cannot refund it.
-        const reserved = state.resumes + 1;
-        if (!writeConsumed(workspace, sessionId, reserved, state.extensions)) {
+        const reserved = paid ? state.resumes : state.resumes + 1;
+        if (!paid && !writeConsumed(workspace, sessionId, reserved, state.extensions)) {
             recoveryFailure(agent, state, goal, cause, 'the recovery resume reservation could not be written');
             return;
         }
         state.resumes = reserved;
         const compacted = { ...claim, phase: 'compacted' };
         if (!writeStateRecord(recoveryClaimPath(workspace, sessionId), compacted)) {
-            state.resumes = reserved - 1;
-            writeConsumed(workspace, sessionId, state.resumes, state.extensions);
+            if (!paid) {
+                state.resumes = reserved - 1;
+                writeConsumed(workspace, sessionId, state.resumes, state.extensions);
+            }
             recoveryFailure(agent, state, goal, cause, 'the compacted recovery claim could not be recorded');
             return;
         }
         const resumed = resumeWithRetry(agent, current);
+        clearPendingOperation(workspace, sessionId);
         removeStateRecord(recoveryClaimPath(workspace, sessionId));
         if (resumed === undefined) {
             terminate(agent, state, goal, cause, 'compaction succeeded but the goal could not be resumed', 'review the goal and resume with /goal resume');
