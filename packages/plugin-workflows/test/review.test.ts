@@ -3053,6 +3053,102 @@ describe('stored verdict settlement', () => {
     ).toBe(refreshed)
   })
 
+  it('preserves an unchanged step whose reason came from another formatter', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const definition = taskDefinition()
+    const step = definition.steps[0]
+    if (step === undefined) throw new Error('test step missing')
+    const context = { workspace: root, values: { name: 'auth', taskId: TASK_ID } }
+    const findings = [
+      testFinding({ class: 'missing-test' }),
+      testFinding({ class: 'missing-test' }),
+    ]
+    const findingsSettled = {
+      record: settledTaskRecord({ findings }),
+      verdict: 'FINDINGS' as const,
+      digest: TASK_DIGEST,
+      recordPath: taskRecordPath(),
+      covered: [TASK_ID],
+    }
+    const blocked = await settleStoredReviewRound({
+      run: baseRun(definition),
+      definition,
+      step,
+      context,
+      settled: findingsSettled,
+      now: 2_000,
+    })
+    const originalReason = blocked.steps.find((entry) => entry.id === step.id)?.reason ?? ''
+    const suffixStart = originalReason.indexOf('; concentrated classes:')
+    const classSuffix = suffixStart === -1 ? '' : originalReason.slice(suffixStart)
+    const reformatted = {
+      ...blocked,
+      steps: blocked.steps.map((entry) =>
+        entry.id === step.id
+          ? {
+              ...entry,
+              reason: `the recovered review is blocked on FINDINGS${classSuffix}`,
+            }
+          : entry,
+      ),
+    }
+    expect(
+      await settleStoredReviewRound({
+        run: reformatted,
+        definition,
+        step,
+        context,
+        settled: findingsSettled,
+        now: 3_000,
+      }),
+    ).toBe(reformatted)
+    const errorSettled = {
+      record: settledTaskRecord({
+        verdict: 'ERROR',
+        failureClass: 'invalid-output',
+        findings,
+      }),
+      verdict: 'ERROR' as const,
+      digest: TASK_DIGEST,
+      recordPath: taskRecordPath(),
+      covered: [TASK_ID],
+    }
+    const failed = await settleStoredReviewRound({
+      run: baseRun(definition),
+      definition,
+      step,
+      context,
+      settled: errorSettled,
+      now: 2_000,
+    })
+    const failedReason = failed.steps.find((entry) => entry.id === step.id)?.reason ?? ''
+    const failedSuffixStart = failedReason.indexOf('; concentrated classes:')
+    const failedSuffix = failedSuffixStart === -1 ? '' : failedReason.slice(failedSuffixStart)
+    const recovered = {
+      ...failed,
+      steps: failed.steps.map((entry) =>
+        entry.id === step.id
+          ? {
+              ...entry,
+              state: 'blocked' as const,
+              reason: `the recovered review is blocked on ERROR${failedSuffix}`,
+            }
+          : entry,
+      ),
+    }
+    expect(
+      await settleStoredReviewRound({
+        run: recovered,
+        definition,
+        step,
+        context,
+        settled: errorSettled,
+        now: 3_000,
+      }),
+    ).toBe(recovered)
+  })
+
   it('settles a terminal ERROR with its class and keeps an empty-findings text', async () => {
     const root = await workspace()
     roots.push(root)

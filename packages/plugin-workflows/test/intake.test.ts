@@ -786,7 +786,39 @@ describe('change-intake engine', () => {
     expect(review?.reason).toContain('missing-test (2)')
     expect(review?.reason).toContain('fix the findings so the reviewed digest moves')
     expect(review?.reason).toContain('workflows(action: "start"')
+    expect(review?.reason).toContain(`task: "${setup.taskId}"`)
     expect(result.waiting?.stepId).toBe('review')
+  })
+
+  it('refreshes a blocked FINDINGS step when the record is replaced by an ERROR', async () => {
+    const setup = await taskErrorSetup()
+    const blocked = settleStep(setup.run, 'review', 'blocked', {
+      at: 1_500,
+      reason:
+        'the review settled on FINDINGS (2 P0/P1) at digest ' +
+        `${setup.digest} (record ${setup.recordPath}); concentrated classes: api-contract (2)`,
+      evidence: { kind: 'record', path: setup.recordPath, digest: setup.digest },
+    })
+    const result = await advanceIntake({
+      run: blocked,
+      definition: setup.definition,
+      values: { name: 'auth', taskId: setup.taskId },
+      evidenceContext: {
+        workspace: setup.workspace,
+        values: { name: 'auth', taskId: setup.taskId },
+      },
+      owned: new OwnedCalls(),
+      installedLegacy: new Set(),
+      now: 2_000,
+      reviewStep: async () => {
+        throw new Error('a replaced record must settle without starting a reviewer')
+      },
+    })
+    const review = result.run.steps.find((step) => step.id === 'review')
+    expect(review?.state).toBe('blocked')
+    expect(review?.reason).toContain('ERROR')
+    expect(review?.reason).toContain('missing-test (2)')
+    expect(review?.reason).not.toContain('api-contract')
   })
 
   it('keeps create-change open until .openspec.yaml exists without re-dispatching', async () => {
