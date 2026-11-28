@@ -10,6 +10,7 @@ import { IconBranchOutlineRegular, TextShimmer } from '@deepseek-ai/dsh-client-u
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import {
+  type Confirmation,
   type DeleteOutcome,
   type DiffFile,
   type DiffResponse,
@@ -973,14 +974,15 @@ export function RootBody(props: RootBodyProps): ReactNode {
 
   const openCurrentCleanup = (): void => {
     if (list.state.phase !== 'ready') return
-    const sources = [{ target: choice, list: list.state.value }]
+    const value = list.state.value
+    const sources = [{ target: choice, list: value }]
     const selected =
       selection === undefined
         ? safeKeys(sources)
         : selection
             .filter((path) => {
-              const row = list.state.value.worktrees.find((entry) => entry.path === path)
-              return row !== undefined && !rowLocked(row, list.state.value.repo.liveAgents)
+              const row = value.worktrees.find((entry) => entry.path === path)
+              return row !== undefined && !rowLocked(row, value.repo.liveAgents)
             })
             .map((path) => cleanupKey(choice, path))
     beginCleanup(sources, selected)

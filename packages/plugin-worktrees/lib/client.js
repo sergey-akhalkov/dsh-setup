@@ -1225,10 +1225,11 @@ window.__ModuleLoader__.load({
       };
       const openCurrentCleanup = () => {
         if (list.state.phase !== "ready") return;
-        const sources = [{ target: choice, list: list.state.value }];
+        const value = list.state.value;
+        const sources = [{ target: choice, list: value }];
         const selected2 = selection === void 0 ? safeKeys(sources) : selection.filter((path) => {
-          const row = list.state.value.worktrees.find((entry) => entry.path === path);
-          return row !== void 0 && !rowLocked(row, list.state.value.repo.liveAgents);
+          const row = value.worktrees.find((entry) => entry.path === path);
+          return row !== void 0 && !rowLocked(row, value.repo.liveAgents);
         }).map((path) => cleanupKey(choice, path));
         beginCleanup(sources, selected2);
       };
