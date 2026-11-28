@@ -15,13 +15,13 @@ export declare function readReviewThreadSequence(workspace: string, key: string)
 export declare function readReviewThreadEntry(cwd: string, key: string): Promise<ReviewThreadEntry | undefined>;
 /**
  * Merge one unit's thread from the attempt's actual working directory into the
- * durable map. The attempt's preparation sequence orders the write: the entry's
- * own sequence advances past every earlier settlement of the same unit. A
- * replay of an already-applied settlement (the same thread id) is a no-op, so a
- * recovery decision never moves on a duplicate call. Best effort: a missing
- * provider map is a no-op and a write fault never throws.
+ * durable map. A settlement is identified by `settlement` (the run id and
+ * attempt number): replaying that same settlement is a no-op, while a distinct
+ * attempt that resumes the same thread id still advances the sequence so a
+ * stale checkout cannot overwrite it. Best effort: a missing provider map is a
+ * no-op and a write fault never throws.
  */
-export declare function mergeReviewThread(workspace: string, key: string, reviewCwd: string, sequence: number): Promise<void>;
+export declare function mergeReviewThread(workspace: string, key: string, reviewCwd: string, sequence: number, settlement?: string): Promise<void>;
 /**
  * Move one unit's snapshot lease baseline to the durable settlement sequence a
  * merge just established, keeping its key, owner, and renewing expiry. Only the

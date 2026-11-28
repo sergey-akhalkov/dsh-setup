@@ -102,14 +102,16 @@ export interface ReviewSchedulerHost {
   discardSnapshot: (workspace: string, key: string, owner?: string) => Promise<void>
   /**
    * Merge the attempt's unit thread from its actual working directory into the
-   * durable map before the checkout is discarded. Best effort.
+   * durable map before the checkout is discarded. The final argument is the
+   * settlement identity (run id + attempt) used to make a replay idempotent.
+   * Best effort.
    */
   preserveThreads?: (
     workspace: string,
     key: string,
     reviewCwd: string,
     sequence: number,
-    owner?: string,
+    settlement?: string,
   ) => Promise<void>
   /** Persist the bounded attempt facts on the stored review step of a run. */
   persistReviewAttempts?: (
@@ -190,9 +192,8 @@ function reviewCwdOf(entry: ScheduledEntry): string {
 
 function threadIdOf(entry: ReviewThreadEntry | undefined): string | undefined {
   const value = entry?.threadId
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed === '' ? undefined : trimmed
+  // Preserve a provider handle verbatim; trim only decides whether it is usable.
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
 }
 
 /** The bounded wait for a child teardown; an unresponsive dispose is unconfirmed. */
@@ -676,15 +677,21 @@ export class ReviewScheduler {
   private async preserveAttemptThread(entry: ScheduledEntry): Promise<void> {
     if (this.host.preserveThreads === undefined) return
     const sequence = entry.request.prepared.threadSequence ?? 0
-    await this.host
-      .preserveThreads(
+    // A retry of the same run is a distinct settlement even when it resumes the
+    // same provider thread: the run id alone is not an attempt identity.
+    const settlement = `${entry.run.id}\u0000${String(entry.file.attempts ?? 1)}`
+    try {
+      await this.host.preserveThreads(
         entry.workspace,
         entry.snapshotKey,
         reviewCwdOf(entry),
         sequence,
-        entry.run.id,
+        settlement,
       )
-      .catch(() => undefined)
+    } catch {
+      // A failed or synchronously throwing preservation never blocks the
+      // verdict settlement; the map is best effort.
+    }
   }
 
   /** Publish the settled attempt, then release or quarantine the key. */

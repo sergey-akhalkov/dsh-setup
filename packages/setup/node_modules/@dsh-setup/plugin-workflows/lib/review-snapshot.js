@@ -38,6 +38,18 @@ async function readThreadEntries(path) {
         return [];
     }
 }
+/**
+ * Read for a rewrite: undefined only on a real I/O error, [] when the map is
+ * missing. A transient failure must skip the write, never erase other units.
+ */
+async function readThreadEntriesForWrite(path) {
+    try {
+        return parseReviewThreads(await readFile(path, 'utf8'));
+    }
+    catch (error) {
+        return error?.code === 'ENOENT' ? [] : undefined;
+    }
+}
 /** One unit's durable settlement sequence; a map without one predates the guard. */
 function sequenceOf(entries, key) {
     const entry = entries.find((candidate) => candidate.key === key);
@@ -54,23 +66,22 @@ export async function readReviewThreadEntry(cwd, key) {
     const entries = await readThreadEntries(join(cwd, CODEX_THREADS_STATE));
     return entries.find((entry) => entry.key === key);
 }
-/** One unit's nonblank provider thread id, trimmed; undefined when unusable. */
+/** One unit's provider thread id, preserved verbatim; undefined when blank. */
 function threadIdOfEntry(entry) {
     const value = entry?.threadId;
-    if (typeof value !== 'string')
+    if (typeof value !== 'string' || value.trim() === '')
         return undefined;
-    const trimmed = value.trim();
-    return trimmed === '' ? undefined : trimmed;
+    return value;
 }
 /**
  * Merge one unit's thread from the attempt's actual working directory into the
- * durable map. The attempt's preparation sequence orders the write: the entry's
- * own sequence advances past every earlier settlement of the same unit. A
- * replay of an already-applied settlement (the same thread id) is a no-op, so a
- * recovery decision never moves on a duplicate call. Best effort: a missing
- * provider map is a no-op and a write fault never throws.
+ * durable map. A settlement is identified by `settlement` (the run id and
+ * attempt number): replaying that same settlement is a no-op, while a distinct
+ * attempt that resumes the same thread id still advances the sequence so a
+ * stale checkout cannot overwrite it. Best effort: a missing provider map is a
+ * no-op and a write fault never throws.
  */
-export async function mergeReviewThread(workspace, key, reviewCwd, sequence) {
+export async function mergeReviewThread(workspace, key, reviewCwd, sequence, settlement) {
     let incoming;
     try {
         incoming = await readReviewThreadEntry(reviewCwd, key);
@@ -83,16 +94,20 @@ export async function mergeReviewThread(workspace, key, reviewCwd, sequence) {
         return;
     const path = resolve(workspace, REVIEW_THREADS_STATE);
     await withPathLock(threadStateChains, path, async () => {
-        const prior = await readThreadEntries(path);
+        const prior = await readThreadEntriesForWrite(path);
+        if (prior === undefined)
+            return;
         const existing = prior.find((entry) => entry.key === key);
-        // The same settlement applied twice keeps its entry and sequence.
-        if (threadIdOfEntry(existing) === threadId)
+        // Only the same attempt's replay is a no-op; a distinct settlement, even
+        // when it resumes the same thread id, must advance the sequence.
+        if (settlement !== undefined && existing?.settlement === settlement)
             return;
         const merged = new Map(prior.map((entry) => [entry.key, entry]));
         const nextSequence = Math.max(sequenceOf(prior, key), sequence) + 1;
         merged.set(key, {
             ...incoming,
             threadId,
+            ...(settlement === undefined ? {} : { settlement }),
             sequence: nextSequence,
         });
         await writeJsonAtomic(path, { version: 1, threads: [...merged.values()] });
@@ -140,7 +155,9 @@ async function preserveReviewThreads(cwd, worktree, unitKey, leaseSequence) {
         return;
     const path = resolve(cwd, REVIEW_THREADS_STATE);
     await withPathLock(threadStateChains, path, async () => {
-        const prior = await readThreadEntries(path);
+        const prior = await readThreadEntriesForWrite(path);
+        if (prior === undefined)
+            return;
         const durable = sequenceOf(prior, unitKey);
         // A legacy lease has no recorded sequence: it predates the guard, so its
         // baseline is zero and a newer settlement still fences it out.
@@ -171,8 +188,12 @@ function withPathLock(chains, path, work) {
     chains.set(path, next.then(() => undefined, () => undefined));
     return next;
 }
-/** Put the durable thread map into a freshly built checkout before the reviewer starts. */
-async function restoreReviewThreads(cwd, worktree) {
+/**
+ * Put the selected unit's durable thread into a freshly built checkout before
+ * the reviewer starts. Only that unit's entry is copied: the checkout is
+ * review input and must not receive another unit's thread handle.
+ */
+async function restoreReviewThreads(cwd, worktree, key) {
     let state;
     try {
         state = await readFile(resolve(cwd, REVIEW_THREADS_STATE), 'utf8');
@@ -183,7 +204,10 @@ async function restoreReviewThreads(cwd, worktree) {
     try {
         const target = join(worktree, CODEX_THREADS_STATE);
         await mkdir(dirname(target), { recursive: true });
-        await writeFile(target, state, 'utf8');
+        await writeFile(target, `${JSON.stringify({
+            version: 1,
+            threads: parseReviewThreads(state).filter((entry) => entry.key === key),
+        })}\n`, 'utf8');
     }
     catch {
         // A missing restore only costs a fresh thread; it never fails the review.
@@ -631,7 +655,7 @@ export async function createReviewSnapshot(cwd, change, key, runGit, signal, aft
                 .trim();
             await startSnapshotLeaseByName(cwd, name, key, undefined, owner);
             await runGit(['worktree', 'add', '--detach', worktree, commit], root, signal);
-            await restoreReviewThreads(cwd, worktree);
+            await restoreReviewThreads(cwd, worktree, key);
             const frozenChange = resolve(worktree, relChange);
             await mkdir(dirname(frozenChange), { recursive: true });
             await cp(change.dir, frozenChange, { recursive: true, force: true, dereference: true });

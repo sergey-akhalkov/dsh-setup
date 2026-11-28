@@ -34,11 +34,11 @@ function threadMetadataOf(value: unknown): {
   if (typeof value !== 'object' || value === null) return {}
   const record = value as { threadId?: unknown; threadReuse?: unknown }
   // The shared record validator rejects a blank id; never forward evidence a
-  // later reader would have to reject. Both fields are omitted together.
-  const threadId = typeof record.threadId === 'string' ? record.threadId.trim() : ''
-  if (threadId === '') return {}
+  // later reader would have to reject. Both fields are omitted together, and a
+  // nonblank handle is preserved verbatim (it is opaque provider data).
+  if (typeof record.threadId !== 'string' || record.threadId.trim() === '') return {}
   if (record.threadReuse !== 'resumed' && record.threadReuse !== 'created') return {}
-  return { threadId, threadReuse: record.threadReuse }
+  return { threadId: record.threadId, threadReuse: record.threadReuse }
 }
 
 export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): ReviewSubagentRunner {

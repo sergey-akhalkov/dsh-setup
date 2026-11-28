@@ -48,9 +48,11 @@ export interface ReviewSchedulerHost {
     discardSnapshot: (workspace: string, key: string, owner?: string) => Promise<void>;
     /**
      * Merge the attempt's unit thread from its actual working directory into the
-     * durable map before the checkout is discarded. Best effort.
+     * durable map before the checkout is discarded. The final argument is the
+     * settlement identity (run id + attempt) used to make a replay idempotent.
+     * Best effort.
      */
-    preserveThreads?: (workspace: string, key: string, reviewCwd: string, sequence: number, owner?: string) => Promise<void>;
+    preserveThreads?: (workspace: string, key: string, reviewCwd: string, sequence: number, settlement?: string) => Promise<void>;
     /** Persist the bounded attempt facts on the stored review step of a run. */
     persistReviewAttempts?: (workspace: string, runId: string, stepId: string, attempts: number, failureClass?: FailureClass) => Promise<void>;
     onSettled?: (status: {

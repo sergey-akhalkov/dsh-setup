@@ -161,12 +161,14 @@ merge for one unit and a reader for the attempt's actual working directory: the 
 when one exists, otherwise the live worktree the provider used. The scheduler calls the merge when an
 attempt settles, before the snapshot is discarded; the discard-time merge remains the safety net. The
 settlement hook takes the attempt's actual review directory and its sequence
-(`preserveThreads(workspace, key, reviewCwd, sequence, owner?)`), so a snapshot attempt and its
-resumed live fallback cannot share one selection. The snapshot lease records the durable sequence at
-preparation; cleanup merges a checkout's entry only when no newer settlement advanced the durable
-sequence, so an older leftover cannot replace a newer thread and a newer thread created just before a
-crash still survives. The request that ran is used (after any re-preparation), not the original
-prepared inputs.
+(`preserveThreads(workspace, key, reviewCwd, sequence, settlement?)`), so a snapshot attempt and its
+resumed live fallback cannot share one selection. `settlement` is the attempt identity (run id plus
+attempt number): replaying that settlement is a no-op, while a distinct attempt that resumes the same
+provider thread still advances the sequence. The snapshot lease records the durable sequence at
+preparation; a pre-upgrade lease without one is the zero baseline. Cleanup merges a checkout's entry
+only when no newer settlement advanced the durable sequence, so an older leftover cannot replace a
+newer thread and a newer thread created just before a crash still survives. The request that ran is
+used (after any re-preparation), not the original prepared inputs.
 
 ### D5 - Honest thread evidence, validated centrally and forwarded by the adapter
 
@@ -226,10 +228,13 @@ in the same session without another restart.
   fresh thread.
 - **Thread loss vs. disclosure**: losing a thread (missing map, provider rejects the resume, corrupt
   store) is a continuity cost only: the run id, pending step, verdict contract, approval, and archive
-  gate are unchanged, and the record omits the fields or marks them `inferred`. Thread disclosure
-  means a `threadId` appearing outside the local record and `.dsh/workflows/review-threads.json` —
-  the portable approval, prompts, gate messages, status text, tool output, or logs — or a thread
-  attributed to a different unit.
+  gate are unchanged. When the activation supplies no trusted metadata, the record omits the fields or
+  marks them `inferred`; when the provider reports a new thread, the confirmed id and `created` are
+  recorded even if the best-effort map write fails. Thread disclosure means a `threadId` appearing
+  outside three authorized local locations — the local record, `.dsh/workflows/review-threads.json`,
+  and the provider's local `.dsh/delegation/codex-review-threads.json` map for the selected unit — or
+  a thread attributed to a different unit. A review checkout receives only the selected unit's entry;
+  the durable map is never copied whole into it.
 - **Severity budget**: in-posture defects (P0) are a wrong-unit/verdict-less resume, a lost run or
   record, a cancellation or restart safety breach, or confirmed-evidence misattribution. Outside
   posture is P1: cosmetic thread ordering/labeling, an unobservable map-write delay, or a stale
