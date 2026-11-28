@@ -170,3 +170,19 @@ serial-resource rules. The contract stays within 1,575 estimated tokens.
 ## Open Questions
 
 None.
+
+## Risk posture
+
+Supported deployment: one repository, one lead session, and sibling writer checkouts on the same
+filesystem. The lead, its workers, and the shared reservation store are trusted to the same user; a
+foreign process writing the store is outside the model.
+
+Data loss criteria: a writer launching in a checkout another writer owns, or a reservation released
+while its child is still alive. Exposure criteria: a worker steer, refusal, or stored record carrying
+an absolute machine path or a credential-shaped value.
+
+Defect budget: an in-posture P0 blocks the release; an in-posture P1 may ship only with a filed issue
+naming the remedy. Reservation lifetime: a pending reservation is released when its child exits, when
+dispatch fails, and on the next start that can prove the original call can no longer launch (the child
+handle is absent from the durable store), so a host stopped between reservation and dispatch never
+strands an idle checkout.
