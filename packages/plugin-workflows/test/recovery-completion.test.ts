@@ -5,7 +5,13 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { HostAuth } from '../src/host/host-auth.ts'
 import { apply } from '../src/host/index.ts'
-import { createRun, readAuthenticatedRun, settleStep, writeRun } from '../src/host/runs.ts'
+import {
+  createRun,
+  readAuthenticatedRun,
+  settleStep,
+  type WorkflowRun,
+  writeRun,
+} from '../src/host/runs.ts'
 import { sectionRecordId, taskIdOf } from '../src/host/tasks.ts'
 
 /**
@@ -180,6 +186,235 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 10_0
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
 }
+
+/** A workspace with one checked task but no portable approvals. */
+async function plainWorkspace(): Promise<string> {
+  const workspace = await tempWorkspace()
+  await writeFile(join(workspace, '.gitignore'), '.dsh/\n', 'utf8')
+  const changeDir = join(workspace, 'openspec', 'changes', 'auth')
+  await mkdir(join(changeDir, 'specs', 'auth'), { recursive: true })
+  await writeFile(join(changeDir, 'proposal.md'), '# Proposal\n', 'utf8')
+  await writeFile(join(changeDir, 'design.md'), '# Design\n', 'utf8')
+  await writeFile(join(changeDir, 'specs', 'auth', 'spec.md'), '# Spec\n', 'utf8')
+  await writeFile(
+    join(changeDir, 'tasks.md'),
+    '# Tasks\n\n## 1. Engine\n\n- [x] 1.1 Only task\n',
+    'utf8',
+  )
+  const git = (...args: string[]): void => {
+    execFileSync('git', args, { cwd: workspace, stdio: 'ignore' })
+  }
+  git('init')
+  git('config', 'user.name', 'recovery')
+  git('config', 'user.email', 'recovery@example.test')
+  git('add', '-A')
+  git('commit', '-m', 'init')
+  return workspace
+}
+
+/**
+ * The crash window: the local record names the running run but the run file was
+ * never settled. `record` is what recovery must classify.
+ */
+async function crashedReview(
+  workspace: string,
+  record: {
+    verdict: 'PASS' | 'FINDINGS' | 'ERROR'
+    findings?: Array<Record<string, string>>
+    failureClass?: string
+    error?: string
+  },
+): Promise<WorkflowRun> {
+  const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+  const run = createRun({
+    definition: 'task-review',
+    trigger: 'fs.change',
+    session: CRASHED_SESSION,
+    workspace,
+    context: {
+      name: 'auth',
+      taskId: sectionRecordId('1'),
+      section: '1',
+      sectionTitle: '1. Engine',
+      taskIds: [TASK_ID],
+    },
+    steps: ['review', 'complete-review'],
+    now: 1_000,
+  })
+  await writeRun(workspace, run, auth)
+  const path = join(
+    workspace,
+    '.dsh',
+    'workflows',
+    'records',
+    'task-review',
+    'auth',
+    'tasks',
+    `${sectionRecordId('1')}.json`,
+  )
+  await mkdir(join(path, '..'), { recursive: true })
+  await writeFile(
+    path,
+    `${JSON.stringify({
+      definition: 'task-review',
+      rule: 'task-review',
+      change: 'auth',
+      phase: 'task',
+      scope: 'task',
+      taskId: sectionRecordId('1'),
+      taskIds: [TASK_ID],
+      digest: 'a'.repeat(64),
+      verdict: record.verdict,
+      findings: record.findings ?? [],
+      target: { provider: 'codex-subagent' },
+      reviewer: 'codex',
+      runId: run.id,
+      time: '2026-11-28T00:00:00.000Z',
+      ...(record.failureClass === undefined ? {} : { failureClass: record.failureClass }),
+      ...(record.error === undefined ? {} : { error: record.error }),
+    })}\n`,
+    'utf8',
+  )
+  return run
+}
+
+async function waitForRun(
+  workspace: string,
+  runId: string,
+  check: (run: WorkflowRun) => boolean,
+): Promise<WorkflowRun> {
+  const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+  let current = await readAuthenticatedRun(workspace, runId, auth)
+  await waitFor(async () => {
+    current = await readAuthenticatedRun(workspace, runId, auth)
+    return current !== undefined && check(current)
+  })
+  if (current === undefined) throw new Error('the run disappeared')
+  return current
+}
+
+describe('review recovery classes', () => {
+  it('settles an accepted PASS review step and waits for the remaining coverage', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await plainWorkspace()
+    const run = await crashedReview(workspace, { verdict: 'PASS' })
+    const activations: string[] = []
+    apply(
+      fakeHost(workspace, {
+        subagents: {
+          getProvider: () => ({ capabilities: { agentOptions: false } }),
+          startActivation: async () => {
+            activations.push('started')
+            throw new Error('recovery must not start a reviewer')
+          },
+        },
+      }).ctx as never,
+      { reviewers: { codex: { provider: 'codex-subagent' } } },
+    )
+    const settled = await waitForRun(
+      workspace,
+      run.id,
+      (current) => current.steps.find((step) => step.id === 'review')?.state === 'done',
+    )
+    expect(settled.status).toBe('running')
+    expect(settled.steps.find((step) => step.id === 'complete-review')?.state).toBe('open')
+    expect(activations).toEqual([])
+  })
+
+  it('blocks FINDINGS at the crash window without approval and starts no reviewer', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await plainWorkspace()
+    const run = await crashedReview(workspace, {
+      verdict: 'FINDINGS',
+      findings: [
+        {
+          severity: 'P0',
+          class: 'state-persistence',
+          title: 'a finding',
+          evidence: 'the record proves it',
+          fix: 'repair it',
+        },
+      ],
+    })
+    const activations: string[] = []
+    const host = fakeHost(workspace, {
+      subagents: {
+        getProvider: () => ({ capabilities: { agentOptions: false } }),
+        startActivation: async () => {
+          activations.push('started')
+          throw new Error('a blocked FINDINGS must not start a reviewer')
+        },
+      },
+    })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    const settled = await waitForRun(workspace, run.id, (current) => current.status === 'blocked')
+    const review = settled.steps.find((step) => step.id === 'review')
+    expect(review).toMatchObject({ state: 'blocked', evidence: { kind: 'record' } })
+    expect(review?.reason).toContain('FINDINGS')
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    const again = await readAuthenticatedRun(
+      workspace,
+      run.id,
+      HostAuth.fromKey(Buffer.from(KEY, 'hex')),
+    )
+    expect(again?.status).toBe('blocked')
+    expect(again?.steps.find((step) => step.id === 'review')?.state).toBe('blocked')
+    expect(activations).toEqual([])
+  })
+
+  it('keeps a recovered terminal ERROR blocked on the next unchanged close', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await plainWorkspace()
+    const run = await crashedReview(workspace, {
+      verdict: 'ERROR',
+      failureClass: 'invalid-output',
+      error: 'the reviewer returned prose only',
+    })
+    const activations: string[] = []
+    const host = fakeHost(workspace, {
+      subagents: {
+        getProvider: () => ({ capabilities: { agentOptions: false } }),
+        startActivation: async () => {
+          activations.push('started')
+          throw new Error('a terminal ERROR must not start a reviewer')
+        },
+      },
+    })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    const settled = await waitForRun(workspace, run.id, (current) => current.status === 'blocked')
+    expect(settled.steps.find((step) => step.id === 'review')).toMatchObject({
+      state: 'blocked',
+      evidence: { kind: 'record' },
+    })
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    const again = await readAuthenticatedRun(
+      workspace,
+      run.id,
+      HostAuth.fromKey(Buffer.from(KEY, 'hex')),
+    )
+    expect(again?.status).toBe('blocked')
+    expect(again?.steps.find((step) => step.id === 'review')?.state).toBe('blocked')
+    expect(activations).toEqual([])
+  })
+
+  it('keeps a retryable start ERROR retry-eligible instead of blocking it', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await plainWorkspace()
+    const run = await crashedReview(workspace, {
+      verdict: 'ERROR',
+      failureClass: 'provider-not-started',
+      error: 'the provider did not start',
+    })
+    apply(fakeHost(workspace).ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+    })
+    const settled = await waitForRun(workspace, run.id, (current) => current.status !== 'running')
+    // A start/transport ERROR proves no outcome: recovery marks the run
+    // interrupted, keeping the unit eligible for the next close.
+    expect(settled.status).toBe('interrupted')
+    expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('open')
+  })
+})
 
 describe('task review completion recovery', () => {
   it('settles complete-review from portable coverage after a crash with the owner session gone', async () => {

@@ -312,7 +312,7 @@ export function evaluateDefinitionTrigger(definition, event, context) {
  * `would-fire` and starts nothing; an active match asks the run starter and
  * records `run-created`, or `run-suppressed` with the bounded cause.
  */
-export function evaluateDefinitions(definitions, event, context) {
+export async function evaluateDefinitions(definitions, event, context) {
     const rows = [];
     for (const definition of definitions) {
         const applicability = context.resolveApplicability?.(definition, event);
@@ -335,7 +335,9 @@ export function evaluateDefinitions(definitions, event, context) {
             rows.push({ ...row, reason: 'would-fire' });
             continue;
         }
-        const outcome = context.startRun?.(definition, event, row.capture);
+        // The start is awaited: the resume's durable write must commit before the
+        // outcome is recorded and the dedupe key consumed.
+        const outcome = await context.startRun?.(definition, event, row.capture);
         if (outcome === undefined) {
             rows.push({
                 ...row,
@@ -588,9 +590,12 @@ export function checkpointRequired(input) {
  * rest of the turn, or a cancelled review could never be re-run until a restart.
  */
 export function forgetSettledTriggerKey(seen, run) {
-    if (run.dedupeKey === undefined)
-        return;
     if (run.status !== 'cancelled' && run.status !== 'failed')
         return;
-    seen.get(run.session)?.delete(run.dedupeKey);
+    const keys = new Set(run.triggerKeys ?? []);
+    if (run.dedupeKey !== undefined)
+        keys.add(run.dedupeKey);
+    const sessionSeen = seen.get(run.session);
+    for (const key of keys)
+        sessionSeen?.delete(key);
 }

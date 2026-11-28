@@ -23,6 +23,7 @@ import {
   retryDelayMs,
   type SettledRunState,
 } from './review-queue.js'
+import { type ReviewThreadEntry, readReviewThreadEntry } from './review-snapshot.js'
 import { settleStep, type WorkflowRun } from './runs.js'
 
 /**
@@ -89,6 +90,8 @@ interface ScheduledEntry extends QueueRun {
   baseline?: ReviewRecordBaseline
   /** The start hook began an attempt; disposal must await its teardown. */
   started: boolean
+  /** The attempt checkout's unit thread id before the attempt, for evidence fallback. */
+  threadBefore?: string
   reprepare?: (reprepared: boolean) => Promise<ReviewReprepareOutcome>
 }
 
@@ -97,6 +100,17 @@ export interface ReviewSchedulerHost {
   persistRun: (workspace: string, run: WorkflowRun) => Promise<WorkflowRun>
   /** Remove one unit checkout; a different owner in its lease is left alone. */
   discardSnapshot: (workspace: string, key: string, owner?: string) => Promise<void>
+  /**
+   * Merge the attempt's unit thread from its actual working directory into the
+   * durable map before the checkout is discarded. Best effort.
+   */
+  preserveThreads?: (
+    workspace: string,
+    key: string,
+    reviewCwd: string,
+    sequence: number,
+    owner?: string,
+  ) => Promise<void>
   /** Persist the bounded attempt facts on the stored review step of a run. */
   persistReviewAttempts?: (
     workspace: string,
@@ -167,6 +181,16 @@ function coverageOf(request: ReviewRunInput): string[] {
   const section = request.prepared.section
   if (section !== undefined) return section.covered.map((task) => task.id)
   return request.task === undefined ? [] : [request.task.id]
+}
+
+/** The attempt's actual working directory: its checkout, else the live worktree. */
+function reviewCwdOf(entry: ScheduledEntry): string {
+  return entry.request.prepared.reviewCwd ?? entry.workspace
+}
+
+function threadIdOf(entry: ReviewThreadEntry | undefined): string | undefined {
+  const value = entry?.threadId
+  return typeof value === 'string' && value !== '' ? value : undefined
 }
 
 /** The bounded wait for a child teardown; an unresponsive dispose is unconfirmed. */
@@ -485,6 +509,11 @@ export class ReviewScheduler {
     // while it is pending, so ownership is checked again before start.
     if (this.disposed || !this.queue.owns(entry.file.id)) return
     entry.started = true
+    // Capture the checkout's own unit thread before the attempt, so a runtime
+    // without trusted metadata can still only ever claim `inferred`.
+    entry.threadBefore = threadIdOf(
+      await readReviewThreadEntry(reviewCwdOf(entry), entry.snapshotKey).catch(() => undefined),
+    )
     // The attempt's own record carries the transport attempt it settled.
     const attempt = await beginReviewAttempt(this.attemptRequest(entry))
     // Disposal can land while the asynchronous preparation reads its inputs.
@@ -576,10 +605,13 @@ export class ReviewScheduler {
 
   /** Settle a finished attempt: retry (publishing nothing) or publish once. */
   private async finish(entry: ScheduledEntry, attempt: ReviewAttemptHandle): Promise<void> {
-    const outcome = await attempt.result
+    const outcome = await this.withThreadEvidence(entry, await attempt.result)
     // A start failure, cancellation, or re-preparation collision already
     // settled this entry; its attempt must not publish a second verdict.
     if (!this.queue.owns(entry.file.id)) return
+    // The unit's thread entry is durable before the checkout can be discarded;
+    // a failed merge never fails the settlement.
+    await this.preserveAttemptThread(entry)
     if (this.fenced.has(entry.run.id)) {
       // The run settled completed-soft without its review: the late verdict is
       // discarded, never published over the terminal state or retried.
@@ -619,6 +651,38 @@ export class ReviewScheduler {
       ...entry.request,
       attempts: Math.max(1, entry.file.attempts ?? this.queue.attemptsOf(entry.run.id)),
     }
+  }
+
+  /**
+   * Attempt-specific thread evidence: trusted provider metadata wins; without
+   * it the checkout's map is compared (never `resumed`) or the fields are omitted.
+   */
+  private async withThreadEvidence(
+    entry: ScheduledEntry,
+    outcome: ReviewAttemptOutcome,
+  ): Promise<ReviewAttemptOutcome> {
+    if (outcome.thread !== undefined) return outcome
+    const after = await readReviewThreadEntry(reviewCwdOf(entry), entry.snapshotKey).catch(
+      () => undefined,
+    )
+    const id = threadIdOf(after)
+    if (id === undefined || entry.threadBefore === id) return outcome
+    return { ...outcome, thread: { id, reuse: 'inferred' } }
+  }
+
+  /** Merge the attempt's unit thread before the checkout is discarded; best effort. */
+  private async preserveAttemptThread(entry: ScheduledEntry): Promise<void> {
+    if (this.host.preserveThreads === undefined) return
+    const sequence = entry.request.prepared.threadSequence ?? 0
+    await this.host
+      .preserveThreads(
+        entry.workspace,
+        entry.snapshotKey,
+        reviewCwdOf(entry),
+        sequence,
+        entry.run.id,
+      )
+      .catch(() => undefined)
   }
 
   /** Publish the settled attempt, then release or quarantine the key. */

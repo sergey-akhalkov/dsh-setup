@@ -6,6 +6,7 @@ import {
   supersedeInterruptedReviews,
 } from '../src/host/review-restart.ts'
 import { createRun, setRunStatus, type WorkflowRun } from '../src/host/runs.ts'
+import { sectionRecordId } from '../src/host/tasks.ts'
 
 /**
  * The restart cleanup's ordering: candidates are captured first, the run lock is
@@ -37,6 +38,30 @@ function interrupted(): WorkflowRun {
       session: 'session-2',
       workspace: '/workspace',
       context: { name: 'auth', taskId: TASK_ID },
+      steps: ['review', 'complete-review'],
+      now: 1_000,
+    }),
+    'interrupted',
+    2_000,
+    'the Host restarted while this run was unfinished',
+  )
+}
+
+function sectionInterrupted(): WorkflowRun {
+  const oldTask = 'bbbbbbbbbbbbbbbb'
+  return setRunStatus(
+    createRun({
+      definition: 'task-review',
+      trigger: 'turn.stopping',
+      session: 'session-foreign',
+      workspace: '/workspace',
+      context: {
+        name: 'auth',
+        taskId: sectionRecordId('3'),
+        section: '3',
+        sectionTitle: '3. Contract',
+        taskIds: [oldTask],
+      },
       steps: ['review', 'complete-review'],
       now: 1_000,
     }),
@@ -80,6 +105,7 @@ const INPUT = {
   scope: 'task' as const,
   phase: 'task',
   rule: 'task-review',
+  unitKey: `review:auth:task:${TASK_ID}`,
   taskIds: [TASK_ID],
   freshRunId: 'run-fresh',
 }
@@ -107,6 +133,21 @@ describe('restart supersede', () => {
     })
     // The settlement is pure: it carries no record evidence.
     expect(settled?.steps.find((step) => step.id === 'review')?.evidence).toBeUndefined()
+  })
+
+  it('settles a same-section predecessor whose covered tasks were entirely replaced', async () => {
+    const state = harness(sectionInterrupted())
+    // The fresh selection targets a task the predecessor never covered, but the
+    // stable section key still names the same unit.
+    await supersedeInterruptedReviews(state.deps, {
+      ...INPUT,
+      scope: 'task',
+      unitKey: 'review:auth:section:3',
+      taskIds: ['cccccccccccccccc'],
+    })
+    expect(state.writes).toHaveLength(1)
+    expect(state.writes[0]?.status).toBe('cancelled')
+    expect(state.writes[0]?.reason).toBe(RESTART_SUPERSEDE_REASON)
   })
 
   it('preserves a gated workflow that only shares the review identity', async () => {

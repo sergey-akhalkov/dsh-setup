@@ -2,6 +2,7 @@ import { readFile, unlink } from 'node:fs/promises';
 import { reviewDigest } from './evidence.js';
 import { beginReviewAttempt, containedRecordTarget, publishReviewOutcome, readReviewRecordFingerprint, recordReviewFailure, sectionReviewDigest, } from './review.js';
 import { ReviewQueue, retryDelayMs, } from './review-queue.js';
+import { readReviewThreadEntry } from './review-snapshot.js';
 import { settleStep } from './runs.js';
 function liveIdentity(input) {
     return `${input.workspace}\u0000${input.rule}\u0000${input.change}\u0000${input.taskId ?? ''}\u0000${input.phase ?? ''}\u0000${input.digest ?? ''}\u0000${input.reviewer ?? ''}`;
@@ -35,6 +36,14 @@ function coverageOf(request) {
     if (section !== undefined)
         return section.covered.map((task) => task.id);
     return request.task === undefined ? [] : [request.task.id];
+}
+/** The attempt's actual working directory: its checkout, else the live worktree. */
+function reviewCwdOf(entry) {
+    return entry.request.prepared.reviewCwd ?? entry.workspace;
+}
+function threadIdOf(entry) {
+    const value = entry?.threadId;
+    return typeof value === 'string' && value !== '' ? value : undefined;
 }
 /** The bounded wait for a child teardown; an unresponsive dispose is unconfirmed. */
 const MAX_TEARDOWN_WAIT_MS = 30_000;
@@ -335,6 +344,9 @@ export class ReviewScheduler {
         if (this.disposed || !this.queue.owns(entry.file.id))
             return;
         entry.started = true;
+        // Capture the checkout's own unit thread before the attempt, so a runtime
+        // without trusted metadata can still only ever claim `inferred`.
+        entry.threadBefore = threadIdOf(await readReviewThreadEntry(reviewCwdOf(entry), entry.snapshotKey).catch(() => undefined));
         // The attempt's own record carries the transport attempt it settled.
         const attempt = await beginReviewAttempt(this.attemptRequest(entry));
         // Disposal can land while the asynchronous preparation reads its inputs.
@@ -425,11 +437,14 @@ export class ReviewScheduler {
     }
     /** Settle a finished attempt: retry (publishing nothing) or publish once. */
     async finish(entry, attempt) {
-        const outcome = await attempt.result;
+        const outcome = await this.withThreadEvidence(entry, await attempt.result);
         // A start failure, cancellation, or re-preparation collision already
         // settled this entry; its attempt must not publish a second verdict.
         if (!this.queue.owns(entry.file.id))
             return;
+        // The unit's thread entry is durable before the checkout can be discarded;
+        // a failed merge never fails the settlement.
+        await this.preserveAttemptThread(entry);
         if (this.fenced.has(entry.run.id)) {
             // The run settled completed-soft without its review: the late verdict is
             // discarded, never published over the terminal state or retried.
@@ -470,6 +485,28 @@ export class ReviewScheduler {
             ...entry.request,
             attempts: Math.max(1, entry.file.attempts ?? this.queue.attemptsOf(entry.run.id)),
         };
+    }
+    /**
+     * Attempt-specific thread evidence: trusted provider metadata wins; without
+     * it the checkout's map is compared (never `resumed`) or the fields are omitted.
+     */
+    async withThreadEvidence(entry, outcome) {
+        if (outcome.thread !== undefined)
+            return outcome;
+        const after = await readReviewThreadEntry(reviewCwdOf(entry), entry.snapshotKey).catch(() => undefined);
+        const id = threadIdOf(after);
+        if (id === undefined || entry.threadBefore === id)
+            return outcome;
+        return { ...outcome, thread: { id, reuse: 'inferred' } };
+    }
+    /** Merge the attempt's unit thread before the checkout is discarded; best effort. */
+    async preserveAttemptThread(entry) {
+        if (this.host.preserveThreads === undefined)
+            return;
+        const sequence = entry.request.prepared.threadSequence ?? 0;
+        await this.host
+            .preserveThreads(entry.workspace, entry.snapshotKey, reviewCwdOf(entry), sequence, entry.run.id)
+            .catch(() => undefined);
     }
     /** Publish the settled attempt, then release or quarantine the key. */
     async publishAndSettle(entry, outcome, now) {

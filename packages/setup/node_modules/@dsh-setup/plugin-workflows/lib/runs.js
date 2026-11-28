@@ -111,6 +111,8 @@ export function createRun(input) {
         steps: input.steps.map((id) => ({ id, state: 'open' })),
         violations: [],
         ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
+        ...(input.triggerKeys === undefined ? {} : { triggerKeys: input.triggerKeys }),
+        ...(input.reviewKey === undefined ? {} : { reviewKey: input.reviewKey }),
     };
 }
 function errorMessage(error) {

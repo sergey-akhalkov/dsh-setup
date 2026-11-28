@@ -5,6 +5,21 @@ import { type GitRunner } from './git.js';
  */
 export declare const SNAPSHOT_DIR = ".dsh/workflows/snapshots";
 export declare const SCRATCH_DIR = ".dsh/workflows/scratch";
+export interface ReviewThreadEntry {
+    readonly key: string;
+    readonly [name: string]: unknown;
+}
+/** The unit's durable settlement sequence, read from the durable map. */
+export declare function readReviewThreadSequence(workspace: string, key: string): Promise<number>;
+/** One unit's thread entry in a checkout's provider map, or in the live worktree. */
+export declare function readReviewThreadEntry(cwd: string, key: string): Promise<ReviewThreadEntry | undefined>;
+/**
+ * Merge one unit's thread from the attempt's actual working directory into the
+ * durable map. The attempt's preparation sequence orders the write: the entry's
+ * own sequence advances past every earlier settlement of the same unit.
+ * Best effort: a missing provider map is a no-op and a write fault never throws.
+ */
+export declare function mergeReviewThread(workspace: string, key: string, reviewCwd: string, sequence: number): Promise<void>;
 /** One immutable review checkout; the digest binds to `tree`. */
 export interface ReviewSnapshot {
     /** Content tree the task digest binds to. */
@@ -17,6 +32,8 @@ export interface ReviewSnapshot {
     readonly changeDir: string;
     /** Change-artifact digest computed from the frozen copy. */
     readonly specDigest: string;
+    /** The unit's durable settlement sequence this checkout was prepared at. */
+    readonly threadSequence: number;
 }
 /**
  * The stable snapshot directory name for one review unit key: a readable

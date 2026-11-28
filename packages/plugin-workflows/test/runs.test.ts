@@ -125,6 +125,33 @@ describe('run store', () => {
     expect(names).toEqual([`${run.id}.json`])
   })
 
+  it('signs the captured review key and every trigger identity', async () => {
+    const workspace = await tempWorkspace()
+    const run = createRun({
+      definition: 'task-review',
+      trigger: 'turn.stopping',
+      session: 'session-1',
+      workspace,
+      context: { name: 'auth', taskId: 'aaaaaaaaaaaaaaaa' },
+      steps: ['review'],
+      reviewKey: 'review:auth:task:aaaaaaaaaaaaaaaa',
+      dedupeKey: 'task-review\u0000turn\u0000session-1\u00000',
+      triggerKeys: ['task-review\u0000turn\u0000session-1\u00001'],
+      now: 1_000,
+    })
+    await writeRun(workspace, run, auth())
+    expect(await readAuthenticatedRun(workspace, run.id, auth())).toMatchObject({
+      reviewKey: 'review:auth:task:aaaaaaaaaaaaaaaa',
+      triggerKeys: ['task-review\u0000turn\u0000session-1\u00001'],
+    })
+    // The new fields are inside the signature: a hand edit invalidates the run.
+    const file = runPath(workspace, run.id)
+    const parsed = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+    parsed.reviewKey = 'review:auth:task:bbbbbbbbbbbbbbbb'
+    await writeFile(file, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8')
+    expect(await readAuthenticatedRun(workspace, run.id, auth())).toBeUndefined()
+  })
+
   it('refuses an unsigned or modified run for authority', async () => {
     const workspace = await tempWorkspace()
     const run = await writeAndComplete(workspace, 'auth', 1_000)

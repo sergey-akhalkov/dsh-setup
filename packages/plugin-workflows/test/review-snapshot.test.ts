@@ -9,6 +9,9 @@ import {
   changedInputPaths,
   createReviewSnapshot,
   discardReviewSnapshot,
+  mergeReviewThread,
+  readReviewThreadEntry,
+  readReviewThreadSequence,
   reviewedInputs,
   reviewSnapshotName,
   signatureHash,
@@ -572,6 +575,120 @@ describe('snapshot lifecycle', () => {
     await discardReviewSnapshot(dir, key, defaultGit)
   })
 
+  it('restores the durable unit thread into a rebuilt snapshot', async () => {
+    const dir = await repository()
+    await writeFile(join(dir, '.gitignore'), '.dsh/\n')
+    await writeFile(join(dir, 'a.txt'), 'a\n')
+    const changeDir = join(dir, 'openspec', 'changes', 'change-a')
+    await mkdir(changeDir, { recursive: true })
+    await writeFile(join(changeDir, 'tasks.md'), '- [x] 1.1 Task\n')
+    const key = 'review:change-a:task:aaaaaaaaaaaaaaaa'
+    const durable = join(dir, '.dsh', 'workflows', 'review-threads.json')
+    await mkdir(join(dir, '.dsh', 'workflows'), { recursive: true })
+    await writeFile(
+      durable,
+      JSON.stringify({
+        version: 1,
+        threads: [{ key, threadId: 'thread-restored', cwd: '/old', sandbox: 'read-only' }],
+      }),
+    )
+    const snapshot = await createReviewSnapshot(
+      dir,
+      change('change-a', changeDir),
+      key,
+      defaultGit,
+      new AbortController().signal,
+    )
+    if (snapshot === undefined) throw new Error('expected a snapshot')
+    expect(await readReviewThreadEntry(snapshot.worktree, key)).toMatchObject({
+      threadId: 'thread-restored',
+    })
+  })
+
+  it('merges one unit thread idempotently and tolerates a missing or corrupt map', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-merge')
+    const key = 'run-merge'
+    const delegation = join(snapshot.worktree, '.dsh', 'delegation')
+    await mkdir(delegation, { recursive: true })
+    await writeFile(
+      join(delegation, 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key, threadId: 'thread-1', cwd: snapshot.worktree, sandbox: 'read-only' }],
+      }),
+    )
+    const durable = join(dir, '.dsh', 'workflows', 'review-threads.json')
+    await mergeReviewThread(dir, key, snapshot.worktree, 0)
+    await mergeReviewThread(dir, key, snapshot.worktree, 0)
+    const first = JSON.parse(await readFile(durable, 'utf8')) as {
+      threads: Array<{ key: string; threadId: string; sequence?: number }>
+    }
+    expect(first.threads.filter((entry) => entry.key === key)).toHaveLength(1)
+    expect(first.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-1')
+    expect(await readReviewThreadSequence(dir, key)).toBeGreaterThanOrEqual(1)
+    // A corrupt map is best effort: the merge writes a fresh valid map.
+    await writeFile(durable, '{not json', 'utf8')
+    await mergeReviewThread(dir, key, snapshot.worktree, 0)
+    const recovered = JSON.parse(await readFile(durable, 'utf8')) as {
+      threads: Array<{ key: string; threadId: string }>
+    }
+    expect(recovered.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-1')
+    // A missing map is a no-op for a checkout without the entry and a write
+    // when it has one.
+    await rm(durable, { force: true })
+    await mergeReviewThread(dir, key, snapshot.worktree, 0)
+    expect(
+      JSON.parse(await readFile(durable, 'utf8')) as { threads: { key: string }[] },
+    ).toMatchObject({ threads: [{ key }] })
+  })
+
+  it('does not let a leftover checkout replace a newer settlement thread', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-stale')
+    const key = 'run-stale'
+    const delegation = join(snapshot.worktree, '.dsh', 'delegation')
+    await mkdir(delegation, { recursive: true })
+    const writeCheckoutThread = (threadId: string): Promise<void> =>
+      writeFile(
+        join(delegation, 'codex-review-threads.json'),
+        JSON.stringify({
+          version: 1,
+          threads: [{ key, threadId, cwd: snapshot.worktree, sandbox: 'read-only' }],
+        }),
+      )
+    await writeCheckoutThread('thread-old')
+    await mergeReviewThread(dir, key, snapshot.worktree, 0)
+    // A newer settlement exists; the leftover checkout's newer-looking thread
+    // must not replace it when that checkout is discarded.
+    await writeCheckoutThread('thread-newer')
+    await discardReviewSnapshot(dir, key, defaultGit)
+    const durable = JSON.parse(
+      await readFile(join(dir, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
+    ) as { threads: Array<{ key: string; threadId: string }> }
+    expect(durable.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-old')
+  })
+
+  it('keeps a thread created after the last settlement when the host crashes', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-crash')
+    const key = 'run-crash'
+    const delegation = join(snapshot.worktree, '.dsh', 'delegation')
+    await mkdir(delegation, { recursive: true })
+    await writeFile(
+      join(delegation, 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [
+          { key, threadId: 'thread-crashed', cwd: snapshot.worktree, sandbox: 'read-only' },
+        ],
+      }),
+    )
+    // No settlement ran: cleanup must preserve the checkout's newer thread.
+    await discardReviewSnapshot(dir, key, defaultGit)
+    const durable = JSON.parse(
+      await readFile(join(dir, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
+    ) as { threads: Array<{ key: string; threadId: string }> }
+    expect(durable.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-crashed')
+  })
+
   it('sweeps a lease-less checkout without overwriting another lane thread', async () => {
     const dir = await repository()
     await writeFile(join(dir, '.gitignore'), '.dsh/\n')
@@ -670,7 +787,10 @@ describe('snapshot lifecycle', () => {
     await mkdir(join(dir, '.dsh', 'workflows'), { recursive: true })
     await writeFile(
       durable,
-      JSON.stringify({ version: 1, threads: [{ key: keyB, threadId: 'thread-b-new' }] }),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key: keyB, threadId: 'thread-b-new', sequence: 2 }],
+      }),
     )
     await Promise.all([
       discardReviewSnapshot(dir, keyA, defaultGit),
@@ -681,7 +801,8 @@ describe('snapshot lifecycle', () => {
     }
     const byKey = new Map(map.threads.map((entry) => [entry.key, entry.threadId]))
     expect(byKey.get(keyA)).toBe('thread-a-1')
-    expect(byKey.get(keyB)).toBe('thread-b-1')
+    // The newer settlement owns B; neither leftover checkout may replace it.
+    expect(byKey.get(keyB)).toBe('thread-b-new')
   })
 
   it('keeps a valid lease past the review timeout and sweeps it once expired', async () => {

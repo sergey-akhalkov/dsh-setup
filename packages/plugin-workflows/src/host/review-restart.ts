@@ -1,6 +1,9 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { Definition, Step } from './definitions.js'
-import { reviewIdentityOf } from './definitions.js'
-import { reviewPhase } from './review.js'
+import { reviewIdentityOf, reviewStoreOf } from './definitions.js'
+import { pendingStep } from './resume.js'
+import { localReviewRecordPath, reviewPhase, reviewUnitKey } from './review.js'
 import { setRunStatus, settleStep, type WorkflowRun } from './runs.js'
 
 /**
@@ -23,6 +26,119 @@ function reviewStepOf(definition: Definition): Step | undefined {
   return definition.steps.find((step) => step.executor === 'review')
 }
 
+/**
+ * The stable review key a start selection names. A section run's context
+ * carries its section key; a per-task run carries its task id; a whole-scope
+ * run only its phase. Every resume decision compares this one key.
+ */
+export function reviewKeyOfContext(
+  step: Step,
+  context: Readonly<Record<string, unknown>>,
+): string | undefined {
+  const spec = step.review
+  const change = context.name
+  if (spec === undefined || typeof change !== 'string' || change === '') return undefined
+  if (spec.scope !== 'task') return reviewUnitKey({ change, scope: 'whole', phase: spec.phase })
+  if (typeof context.section === 'string' && context.section !== '') {
+    return reviewUnitKey({ change, scope: 'task', section: { key: context.section } })
+  }
+  if (typeof context.taskId === 'string' && context.taskId !== '') {
+    return reviewUnitKey({ change, scope: 'task', task: { id: context.taskId } })
+  }
+  return undefined
+}
+
+/**
+ * The key a stored run actually used: the captured top-level key when present,
+ * else a recomputation allowed only while its recorded definition version is
+ * the loaded one. A version change makes an uncaptured key unverifiable.
+ */
+function reviewKeyOfRun(run: WorkflowRun, step: Step, loadedVersion: number): string | undefined {
+  if (run.reviewKey !== undefined) return run.reviewKey
+  if (run.definition.version !== loadedVersion) return undefined
+  return reviewKeyOfContext(step, run.context)
+}
+
+/** The unit's authoritative local record, read tolerantly; absent or malformed is undefined. */
+export async function readUnitReviewRecord(
+  workspace: string,
+  definition: Definition,
+  step: Step,
+  change: string,
+  recordId?: string,
+): Promise<Record<string, unknown> | undefined> {
+  const spec = step.review
+  if (spec === undefined) return undefined
+  let path: string
+  try {
+    path = localReviewRecordPath({
+      definition: reviewStoreOf(definition, step),
+      change,
+      scope: spec.scope,
+      ...(spec.phase === undefined ? {} : { phase: spec.phase }),
+      ...(recordId === undefined ? {} : { taskId: recordId }),
+    })
+  } catch {
+    return undefined
+  }
+  try {
+    const raw = JSON.parse(await readFile(join(workspace, path), 'utf8')) as unknown
+    return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The run id the unit's authoritative record names as publisher, if readable. */
+export async function publishedReviewRunId(
+  workspace: string,
+  definition: Definition,
+  step: Step,
+  change: string,
+  recordId?: string,
+): Promise<string | undefined> {
+  const record = await readUnitReviewRecord(workspace, definition, step, change, recordId)
+  return typeof record?.runId === 'string' ? record.runId : undefined
+}
+
+/**
+ * The newest interrupted run of one review unit a start may resume in place. A
+ * candidate matches only when its pending step is the requested review step,
+ * that step carries no verdict evidence, and the unit's authoritative record
+ * does not name the run as publisher (a published round is never resumed as
+ * verdict-less). Rechecked under the run lock by the caller.
+ */
+export function resumeCandidateFor(input: {
+  readonly runs: readonly WorkflowRun[]
+  readonly definition: Definition
+  readonly definitionVersion: number
+  readonly session: string
+  readonly step: Step
+  readonly reviewKey: string
+  readonly publishedRunId?: string
+}): WorkflowRun | undefined {
+  const newestFirst = [...input.runs].sort(
+    (left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id),
+  )
+  return newestFirst.find((run) => {
+    if (run.status !== 'interrupted') return false
+    if (run.session !== input.session) return false
+    if (run.definition.id !== input.definition.id) return false
+    if (run.id === input.publishedRunId) return false
+    const stored = run.steps.find((step) => step.id === input.step.id)
+    if (stored === undefined || stored.evidence !== undefined) return false
+    if (pendingStep(run) !== input.step.id) return false
+    return reviewKeyOfRun(run, input.step, input.definitionVersion) === input.reviewKey
+  })
+}
+
+/** The stable review key a non-resumable predecessor stored, if it is known. */
+function storedReviewKeyOf(run: WorkflowRun, step: Step): string | undefined {
+  return run.reviewKey ?? reviewKeyOfContext(step, run.context)
+}
+
 export interface RestartSupersedeDeps {
   readonly definitions: readonly Definition[]
   readonly listRuns: () => Promise<readonly WorkflowRun[]>
@@ -37,6 +153,8 @@ export interface RestartSupersedeInput {
   readonly scope: 'whole' | 'task'
   readonly phase: string
   readonly rule: string
+  /** The stable unit key of the fresh round; a same-section predecessor still matches. */
+  readonly unitKey: string
   readonly taskIds: readonly string[]
   readonly freshRunId: string
 }
@@ -73,7 +191,13 @@ export async function supersedeInterruptedReviews(
         reviewPhase('whole', step.review?.phase) === input.phase
       )
     }
-    return coveredOf(run).some((id) => input.taskIds.includes(id))
+    // The stable unit key covers a same-section predecessor whose stored
+    // covered tasks are disjoint from the fresh selection; coverage
+    // intersection remains the fallback for a run without a recomputable key.
+    return (
+      storedReviewKeyOf(run, step) === input.unitKey ||
+      coveredOf(run).some((id) => input.taskIds.includes(id))
+    )
   })
   for (const candidate of candidates) {
     const at = deps.now()
@@ -90,6 +214,11 @@ export async function supersedeInterruptedReviews(
           return
         const stored = current.steps.find((entry) => entry.id === step.id)
         if (stored === undefined || (stored.state !== 'open' && stored.state !== 'blocked')) return
+        if ((step.review?.scope ?? 'whole') === 'task') {
+          const sameUnit = storedReviewKeyOf(current, step) === input.unitKey
+          const overlap = coveredOf(current).some((id) => input.taskIds.includes(id))
+          if (!sameUnit && !overlap) return
+        }
         const settled = setRunStatus(
           settleStep(current, step.id, 'cancelled', { at, reason: RESTART_SUPERSEDE_REASON }),
           'cancelled',

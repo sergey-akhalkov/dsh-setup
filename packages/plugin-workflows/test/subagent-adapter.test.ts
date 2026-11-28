@@ -71,6 +71,44 @@ describe('host subagent adapter', () => {
     expect(captured.disposed).toBe(0)
   })
 
+  it('forwards trusted provider thread metadata when the activation exposes it', async () => {
+    const captured: Captured = { spec: {}, disposed: 0 }
+    const runner = hostSubagentRunner(
+      fakeRuntime(
+        captured,
+        Promise.resolve({
+          stopReason: 'completed',
+          output: [{ type: 'text', text: 'the verdict' }],
+          threadId: 'thread-1',
+          threadReuse: 'resumed',
+        } as never),
+      ),
+      agent,
+    )
+    const result = await runner.run({ provider: 'codex-subagent', prompt: 'prompt' })
+    expect(result.threadId).toBe('thread-1')
+    expect(result.threadReuse).toBe('resumed')
+  })
+
+  it('drops malformed thread metadata from a runtime that exposes none', async () => {
+    const captured: Captured = { spec: {}, disposed: 0 }
+    const runner = hostSubagentRunner(
+      fakeRuntime(
+        captured,
+        Promise.resolve({
+          stopReason: 'completed',
+          output: [{ type: 'text', text: 'the verdict' }],
+          threadId: 7,
+          threadReuse: 'reused',
+        } as never),
+      ),
+      agent,
+    )
+    const result = await runner.run({ provider: 'codex-subagent', prompt: 'prompt' })
+    expect(result.threadId).toBeUndefined()
+    expect(result.threadReuse).toBeUndefined()
+  })
+
   it('disposes a published activation when the caller times out', async () => {
     const captured: Captured = { spec: {}, disposed: 0 }
     let resolveResult: (value: {

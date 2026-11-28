@@ -34,7 +34,7 @@ const SNAPSHOT_NO_LEASE_GRACE_MS = 10 * 60_000
 const REVIEW_THREADS_STATE = '.dsh/workflows/review-threads.json'
 const CODEX_THREADS_STATE = '.dsh/delegation/codex-review-threads.json'
 
-interface ReviewThreadEntry {
+export interface ReviewThreadEntry {
   readonly key: string
   readonly [name: string]: unknown
 }
@@ -54,52 +54,100 @@ function parseReviewThreads(raw: string): ReviewThreadEntry[] {
   }
 }
 
+async function readThreadEntries(path: string): Promise<ReviewThreadEntry[]> {
+  try {
+    return parseReviewThreads(await readFile(path, 'utf8'))
+  } catch {
+    return []
+  }
+}
+
+/** One unit's durable settlement sequence; a map without one predates the guard. */
+function sequenceOf(entries: readonly ReviewThreadEntry[], key: string): number {
+  const entry = entries.find((candidate) => candidate.key === key)
+  const value = entry?.sequence
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+}
+
+/** The unit's durable settlement sequence, read from the durable map. */
+export async function readReviewThreadSequence(workspace: string, key: string): Promise<number> {
+  const entries = await readThreadEntries(resolve(workspace, REVIEW_THREADS_STATE))
+  return sequenceOf(entries, key)
+}
+
+/** One unit's thread entry in a checkout's provider map, or in the live worktree. */
+export async function readReviewThreadEntry(
+  cwd: string,
+  key: string,
+): Promise<ReviewThreadEntry | undefined> {
+  const entries = await readThreadEntries(join(cwd, CODEX_THREADS_STATE))
+  return entries.find((entry) => entry.key === key)
+}
+
+/**
+ * Merge one unit's thread from the attempt's actual working directory into the
+ * durable map. The attempt's preparation sequence orders the write: the entry's
+ * own sequence advances past every earlier settlement of the same unit.
+ * Best effort: a missing provider map is a no-op and a write fault never throws.
+ */
+export async function mergeReviewThread(
+  workspace: string,
+  key: string,
+  reviewCwd: string,
+  sequence: number,
+): Promise<void> {
+  let incoming: ReviewThreadEntry | undefined
+  try {
+    incoming = await readReviewThreadEntry(reviewCwd, key)
+  } catch {
+    return
+  }
+  if (incoming === undefined) return
+  const path = resolve(workspace, REVIEW_THREADS_STATE)
+  await withPathLock(threadStateChains, path, async () => {
+    const prior = await readThreadEntries(path)
+    const merged = new Map(prior.map((entry) => [entry.key, entry]))
+    merged.set(key, {
+      ...incoming,
+      sequence: Math.max(sequenceOf(prior, key), sequence) + 1,
+    })
+    await writeJsonAtomic(path, { version: 1, threads: [...merged.values()] })
+  })
+}
+
 /**
  * Save one unit's Codex thread entry from the checkout before it is removed, so
  * the next round at the same stable path resumes the thread instead of starting
  * a fresh one. Concurrent lanes settle at once: the read-modify-write of the
  * shared map is serialized, and only this unit's key is merged so a snapshot
  * built before another lane's replacement cannot overwrite its newer thread.
+ * A checkout is merged only when no newer settlement has advanced the unit's
+ * durable sequence; the newest thread created just before a crash still survives.
  */
 async function preserveReviewThreads(
   cwd: string,
   worktree: string,
   unitKey?: string,
+  leaseSequence?: number,
 ): Promise<void> {
-  let incoming: ReviewThreadEntry[]
-  try {
-    incoming = parseReviewThreads(await readFile(join(worktree, CODEX_THREADS_STATE), 'utf8'))
-  } catch {
-    return
-  }
   // Without an owning unit key no entry may be merged: sweeping one lane's stale
   // checkout must never overwrite another lane's newer thread.
   if (unitKey === undefined) return
-  const own = incoming.filter((entry) => entry.key === unitKey)
-  if (own.length === 0) return
+  const incoming = await readReviewThreadEntry(worktree, unitKey)
+  if (incoming === undefined) return
   const path = resolve(cwd, REVIEW_THREADS_STATE)
   await withPathLock(threadStateChains, path, async () => {
-    let prior: ReviewThreadEntry[] = []
-    try {
-      prior = parseReviewThreads(await readFile(path, 'utf8'))
-    } catch {
-      prior = []
-    }
-    const merged = new Map<string, ReviewThreadEntry>()
-    for (const entry of prior) merged.set(entry.key, entry)
-    for (const entry of own) merged.set(entry.key, entry)
-    await mkdir(dirname(path), { recursive: true })
-    const temporary = `${path}.${String(process.pid)}.${String(Date.now())}.tmp`
-    try {
-      await writeFile(
-        temporary,
-        `${JSON.stringify({ version: 1, threads: [...merged.values()] }, null, 2)}\n`,
-        'utf8',
-      )
-      await rename(temporary, path)
-    } finally {
-      await unlink(temporary).catch(() => undefined)
-    }
+    const prior = await readThreadEntries(path)
+    const durable = sequenceOf(prior, unitKey)
+    // A settlement since this checkout was prepared owns the unit's entry; a
+    // leftover checkout must not replace it.
+    if (leaseSequence !== undefined && leaseSequence < durable) return
+    const merged = new Map(prior.map((entry) => [entry.key, entry]))
+    merged.set(unitKey, {
+      ...incoming,
+      sequence: Math.max(durable, leaseSequence ?? 0) + 1,
+    })
+    await writeJsonAtomic(path, { version: 1, threads: [...merged.values()] })
   })
 }
 
@@ -170,6 +218,8 @@ export interface ReviewSnapshot {
   readonly changeDir: string
   /** Change-artifact digest computed from the frozen copy. */
   readonly specDigest: string
+  /** The unit's durable settlement sequence this checkout was prepared at. */
+  readonly threadSequence: number
 }
 
 interface SnapshotLease {
@@ -224,11 +274,13 @@ async function writeSnapshotLease(
   name: string,
   key?: string,
   owner?: string,
+  sequence?: number,
 ): Promise<void> {
   await writeJsonAtomic(snapshotLeasePath(cwd, name), {
     runId: name,
     ...(key === undefined ? {} : { key }),
     ...(owner === undefined ? {} : { owner }),
+    ...(sequence === undefined ? {} : { sequence }),
     expiresAt: Date.now() + SNAPSHOT_LEASE_MS,
   })
 }
@@ -238,6 +290,18 @@ async function readSnapshotLeaseOwner(path: string): Promise<string | undefined>
   try {
     const value = JSON.parse(await readFile(path, 'utf8')) as { owner?: unknown }
     return typeof value.owner === 'string' ? value.owner : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The unit's durable settlement sequence a checkout was prepared at. */
+async function readSnapshotLeaseSequence(path: string): Promise<number | undefined> {
+  try {
+    const value = JSON.parse(await readFile(path, 'utf8')) as { sequence?: unknown }
+    return typeof value.sequence === 'number' && Number.isSafeInteger(value.sequence)
+      ? value.sequence
+      : undefined
   } catch {
     return undefined
   }
@@ -269,11 +333,17 @@ async function startSnapshotLeaseByName(
   refreshMs = SNAPSHOT_REFRESH_MS,
   owner?: string,
 ): Promise<void> {
-  const state: SnapshotLease = { stopped: false, writes: writeSnapshotLease(cwd, name, key, owner) }
+  // Record the unit's durable settlement sequence at preparation. A settlement
+  // that lands later advances the durable sequence and fences this checkout out.
+  const sequence = await readReviewThreadSequence(cwd, key)
+  const state: SnapshotLease = {
+    stopped: false,
+    writes: writeSnapshotLease(cwd, name, key, owner, sequence),
+  }
   const timer = setInterval(() => {
     if (state.stopped) return
     state.writes = state.writes
-      .then(() => writeSnapshotLease(cwd, name, key, owner))
+      .then(() => writeSnapshotLease(cwd, name, key, owner, sequence))
       .catch(() => undefined)
   }, refreshMs)
   timer.unref()
@@ -426,7 +496,8 @@ async function discardSnapshotUnlocked(
   }
   await stopSnapshotLeaseByName(cwd, name)
   const worktree = resolve(cwd, SNAPSHOT_DIR, name)
-  await preserveReviewThreads(cwd, worktree, unitKey).catch(() => undefined)
+  const leaseSequence = await readSnapshotLeaseSequence(snapshotLeasePath(cwd, name))
+  await preserveReviewThreads(cwd, worktree, unitKey, leaseSequence).catch(() => undefined)
   try {
     await runGit(['worktree', 'remove', '--force', worktree], cwd)
   } catch {
@@ -664,7 +735,14 @@ export async function createReviewSnapshot(
       await cp(change.dir, frozenChange, { recursive: true, force: true, dereference: true })
       if (afterCopy !== undefined) await afterCopy()
       const frozenSpec = await specDigest(frozenChange)
-      return { tree, commit, worktree, changeDir: frozenChange, specDigest: frozenSpec }
+      return {
+        tree,
+        commit,
+        worktree,
+        changeDir: frozenChange,
+        specDigest: frozenSpec,
+        threadSequence: await readReviewThreadSequence(cwd, key),
+      }
     } catch {
       await discardSnapshotUnlocked(cwd, name, key, runGit)
       onUnavailable?.(

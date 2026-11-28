@@ -46,6 +46,11 @@ export interface ReviewSchedulerHost {
     persistRun: (workspace: string, run: WorkflowRun) => Promise<WorkflowRun>;
     /** Remove one unit checkout; a different owner in its lease is left alone. */
     discardSnapshot: (workspace: string, key: string, owner?: string) => Promise<void>;
+    /**
+     * Merge the attempt's unit thread from its actual working directory into the
+     * durable map before the checkout is discarded. Best effort.
+     */
+    preserveThreads?: (workspace: string, key: string, reviewCwd: string, sequence: number, owner?: string) => Promise<void>;
     /** Persist the bounded attempt facts on the stored review step of a run. */
     persistReviewAttempts?: (workspace: string, runId: string, stepId: string, attempts: number, failureClass?: FailureClass) => Promise<void>;
     onSettled?: (status: {
@@ -139,6 +144,13 @@ export declare class ReviewScheduler {
     private finish;
     /** The request stamped with the transport attempts this settlement used. */
     private attemptRequest;
+    /**
+     * Attempt-specific thread evidence: trusted provider metadata wins; without
+     * it the checkout's map is compared (never `resumed`) or the fields are omitted.
+     */
+    private withThreadEvidence;
+    /** Merge the attempt's unit thread before the checkout is discarded; best effort. */
+    private preserveAttemptThread;
     /** Publish the settled attempt, then release or quarantine the key. */
     private publishAndSettle;
     /** The request's live-input guard, treated as a failure when it throws. */

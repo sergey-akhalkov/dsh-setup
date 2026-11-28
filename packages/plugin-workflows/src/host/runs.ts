@@ -144,6 +144,16 @@ export interface WorkflowRun {
   readonly violations: readonly RunViolation[]
   /** The trigger identity that produced this run, for dedupe after reload. */
   readonly dedupeKey?: string
+  /**
+   * Every trigger identity a resumed run has accepted: the scalar `dedupeKey`
+   * plus each later resume's key. Seeded and released as one set.
+   */
+  readonly triggerKeys?: readonly string[]
+  /**
+   * The stable review key captured at start, outside the bounded context whose
+   * truncation could drop it. A resume only matches this captured key.
+   */
+  readonly reviewKey?: string
   /** The turn whose maxBlocks budget the current turnBlocks count belongs to. */
   readonly turnBlocksTurn?: number
 }
@@ -181,6 +191,8 @@ export interface CreateRunInput {
   readonly now?: number
   readonly id?: string
   readonly dedupeKey?: string
+  readonly triggerKeys?: readonly string[]
+  readonly reviewKey?: string
 }
 
 /** Normalize an input or stored definition identity to the persisted object. */
@@ -226,6 +238,8 @@ export function createRun(input: CreateRunInput): WorkflowRun {
     steps: input.steps.map((id) => ({ id, state: 'open' })),
     violations: [],
     ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
+    ...(input.triggerKeys === undefined ? {} : { triggerKeys: input.triggerKeys }),
+    ...(input.reviewKey === undefined ? {} : { reviewKey: input.reviewKey }),
   }
 }
 

@@ -1,4 +1,4 @@
-import type { Definition } from './definitions.js';
+import type { Definition, Step } from './definitions.js';
 import { type WorkflowRun } from './runs.js';
 /**
  * The restart cleanup: a fresh review round supersedes the interrupted runs of
@@ -9,6 +9,32 @@ import { type WorkflowRun } from './runs.js';
  */
 /** The bounded reason a fresh round records when it supersedes a restart. */
 export declare const RESTART_SUPERSEDE_REASON = "superseded by a fresh review round after a host restart";
+/**
+ * The stable review key a start selection names. A section run's context
+ * carries its section key; a per-task run carries its task id; a whole-scope
+ * run only its phase. Every resume decision compares this one key.
+ */
+export declare function reviewKeyOfContext(step: Step, context: Readonly<Record<string, unknown>>): string | undefined;
+/** The unit's authoritative local record, read tolerantly; absent or malformed is undefined. */
+export declare function readUnitReviewRecord(workspace: string, definition: Definition, step: Step, change: string, recordId?: string): Promise<Record<string, unknown> | undefined>;
+/** The run id the unit's authoritative record names as publisher, if readable. */
+export declare function publishedReviewRunId(workspace: string, definition: Definition, step: Step, change: string, recordId?: string): Promise<string | undefined>;
+/**
+ * The newest interrupted run of one review unit a start may resume in place. A
+ * candidate matches only when its pending step is the requested review step,
+ * that step carries no verdict evidence, and the unit's authoritative record
+ * does not name the run as publisher (a published round is never resumed as
+ * verdict-less). Rechecked under the run lock by the caller.
+ */
+export declare function resumeCandidateFor(input: {
+    readonly runs: readonly WorkflowRun[];
+    readonly definition: Definition;
+    readonly definitionVersion: number;
+    readonly session: string;
+    readonly step: Step;
+    readonly reviewKey: string;
+    readonly publishedRunId?: string;
+}): WorkflowRun | undefined;
 export interface RestartSupersedeDeps {
     readonly definitions: readonly Definition[];
     readonly listRuns: () => Promise<readonly WorkflowRun[]>;
@@ -22,6 +48,8 @@ export interface RestartSupersedeInput {
     readonly scope: 'whole' | 'task';
     readonly phase: string;
     readonly rule: string;
+    /** The stable unit key of the fresh round; a same-section predecessor still matches. */
+    readonly unitKey: string;
     readonly taskIds: readonly string[];
     readonly freshRunId: string;
 }

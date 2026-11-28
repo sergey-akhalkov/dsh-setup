@@ -504,6 +504,13 @@ export interface ReviewRecord {
   readonly worktreeDigest?: string
   /** The snapshot tree the verdict was rendered from; a focused re-review diffs from it. */
   readonly reviewedTree?: string
+  /**
+   * Trusted attempt thread evidence. `resumed` and `created` are written only
+   * from attempt-specific provider metadata; a best-effort map comparison is
+   * `inferred`, never `resumed`.
+   */
+  readonly threadId?: string
+  readonly threadReuse?: 'resumed' | 'created' | 'inferred'
   /** The focused re-review confirmations; local only, never in the committed approval. */
   readonly previous?: readonly ReviewConfirmation[]
   readonly verdict: ReviewVerdict
@@ -1182,6 +1189,8 @@ export interface ReviewRunInput {
     readonly artifactDigest?: string
     /** The frozen checkout to run in; absent means the live worktree. */
     readonly reviewCwd?: string
+    /** The unit's durable settlement sequence this attempt's checkout was prepared at. */
+    readonly threadSequence?: number
     /** The authoritative section coverage of a section-scope task review. */
     readonly section?: SectionReview
     /** Re-check the reviewed input set after the run; a reason discards the verdict. */
@@ -1673,7 +1682,7 @@ export async function settleStoredReviewRound(input: {
       evidence,
     })
   }
-  if (existing?.state === 'failed' && carries) return run
+  if ((existing?.state === 'failed' || existing?.state === 'blocked') && carries) return run
   const failureClass = settled.record.failureClass
   const detail = settled.record.error === undefined ? '' : `: ${settled.record.error.slice(0, 160)}`
   return settleStep(run, step.id, 'failed', {
@@ -1756,6 +1765,11 @@ export type ReviewAttemptResult =
 /** One executed attempt, unpublished: the scheduler decides whether it settles. */
 export interface ReviewAttemptOutcome {
   readonly record?: ReviewRecordBase
+  /** Trusted provider thread evidence from this attempt, when it was exposed. */
+  readonly thread?: {
+    readonly id: string
+    readonly reuse: 'resumed' | 'created' | 'inferred'
+  }
   readonly result: ReviewAttemptResult
 }
 
@@ -2111,6 +2125,12 @@ async function executeAttempt(
     // differently; the scheduler retries only the transient classes.
     return { record, result: resultFailure(error, 'provider-not-started') }
   }
+  const thread =
+    child.threadId !== undefined && child.threadReuse !== undefined
+      ? { id: child.threadId, reuse: child.threadReuse }
+      : undefined
+  const withThread = (outcome: ReviewAttemptOutcome): ReviewAttemptOutcome =>
+    thread === undefined ? outcome : { ...outcome, thread }
   if (!child.completed) {
     // The provider reported a terminal stop: classify its diagnostic rather
     // than assuming every non-completion is a transient start failure.
@@ -2123,10 +2143,10 @@ async function executeAttempt(
       `review target "${input.reviewer.id}" (provider "${input.reviewer.provider}") did not complete${diagnostic}; check the provider, then re-run the review`,
       providerMessage,
     )
-    return { record, result: resultFailure(failure, 'unknown') }
+    return withThread({ record, result: resultFailure(failure, 'unknown') })
   }
   if (child.text === undefined || child.text.trim() === '') {
-    return {
+    return withThread({
       record,
       result: {
         kind: 'failure',
@@ -2134,11 +2154,11 @@ async function executeAttempt(
         failureClass: 'invalid-output',
         transient: false,
       },
-    }
+    })
   }
   const parsed = parseReviewVerdict(child.text, record.digest, priorIds)
   if (!parsed.ok) {
-    return {
+    return withThread({
       record,
       result: {
         kind: 'failure',
@@ -2146,7 +2166,7 @@ async function executeAttempt(
         failureClass: 'invalid-output',
         transient: false,
       },
-    }
+    })
   }
   // A frozen snapshot is authoritative: a write during the run belongs to the
   // next round and makes the record stale, never discards this verdict. The
@@ -2163,10 +2183,10 @@ async function executeAttempt(
       const failure = new InputMutationError(
         `reviewed inputs changed during the run (${changed}); finish the writes and re-run the review`,
       )
-      return { record, result: resultFailure(failure, 'reviewed-inputs-changed') }
+      return withThread({ record, result: resultFailure(failure, 'reviewed-inputs-changed') })
     }
   }
-  return {
+  return withThread({
     record,
     result: {
       kind: 'verdict',
@@ -2174,7 +2194,7 @@ async function executeAttempt(
       findings: parsed.findings,
       ...(parsed.previous === undefined ? {} : { previous: parsed.previous }),
     },
-  }
+  })
 }
 
 /**
@@ -2355,13 +2375,28 @@ export async function publishReviewOutcome(
     }
   }
   if (result.kind === 'failure') {
-    return writeErrorRecord(input, record, result.error, result.failureClass, now)
+    return writeErrorRecord(
+      input,
+      outcome.thread === undefined
+        ? record
+        : {
+            ...record,
+            threadId: outcome.thread.id,
+            threadReuse: outcome.thread.reuse,
+          },
+      result.error,
+      result.failureClass,
+      now,
+    )
   }
   const published: ReviewRecord = {
     ...record,
     verdict: result.verdict,
     findings: result.findings,
     ...(result.previous === undefined ? {} : { previous: result.previous }),
+    ...(outcome.thread === undefined
+      ? {}
+      : { threadId: outcome.thread.id, threadReuse: outcome.thread.reuse }),
   }
   if (published.scope === 'task' && published.verdict === 'PASS') {
     // The committed approval is written first; a failed publish publishes no PASS.

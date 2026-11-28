@@ -122,14 +122,14 @@ export interface StartRunOutcome {
 export interface DefinitionRouterContext extends DefinitionEvaluationContext {
     readonly resolveApplicability?: (definition: Definition, event: DefinitionEvent) => boolean | undefined;
     readonly markKey?: (key: string, definition: Definition) => void;
-    readonly startRun?: (definition: Definition, event: DefinitionEvent, capture?: string) => StartRunOutcome;
+    readonly startRun?: (definition: Definition, event: DefinitionEvent, capture?: string) => StartRunOutcome | Promise<StartRunOutcome>;
 }
 /**
  * Evaluate every loaded definition for one event. A shadow match records
  * `would-fire` and starts nothing; an active match asks the run starter and
  * records `run-created`, or `run-suppressed` with the bounded cause.
  */
-export declare function evaluateDefinitions(definitions: readonly Definition[], event: DefinitionEvent, context: DefinitionRouterContext): DefinitionEvaluation[];
+export declare function evaluateDefinitions(definitions: readonly Definition[], event: DefinitionEvent, context: DefinitionRouterContext): Promise<DefinitionEvaluation[]>;
 /** The bounded result a classifier returns; it is data, never a command. */
 export interface IntentClassification {
     readonly intent: string;
@@ -192,5 +192,6 @@ export declare function checkpointRequired(input: CheckpointApplicabilityInput):
 export declare function forgetSettledTriggerKey(seen: Map<string, Map<string, number>>, run: {
     readonly session: string;
     readonly dedupeKey?: string;
+    readonly triggerKeys?: readonly string[];
     readonly status: string;
 }): void;
