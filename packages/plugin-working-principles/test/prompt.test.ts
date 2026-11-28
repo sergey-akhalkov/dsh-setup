@@ -104,9 +104,9 @@ describe('effective defaultOnPending in the working contract', () => {
     const { ctx, prompt } = fakeContext(true, 'operational')
     apply(ctx)
     const assembled = assemble(prompt, 'enabled').replace(/\s+/gu, ' ')
-    expect(assembled).toContain('Check cost: narrow per commit')
-    expect(assembled).toContain('one full gate per handoff on its revision')
-    expect(assembled).toContain('a long check launched once and observed on its handle')
+    expect(assembled).toContain('Check cost: a narrow check per commit')
+    expect(assembled).toContain('one full gate per handoff that changed code or an asset')
+    expect(assembled).toContain('launch an expected overrun once and recheck that handle past a timeout')
     expect(assembled).toContain('a configured command outranks')
   })
 
