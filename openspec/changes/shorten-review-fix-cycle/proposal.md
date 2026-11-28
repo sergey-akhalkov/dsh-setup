@@ -36,9 +36,7 @@ every commit. This change closes the verification-cost gap and bounds the suites
   `job_output(wait: true)`; it sets no bound on `wait_agent`, so the measured waits are evidence for a
   deferred worker-wait policy, not a violated rule.
 - **Not in this change**: no new contract text for the wait bound. The accepted rule covers a background job observed through `job_output(wait: true)`; it sets no bound on `wait_agent`, so the measured waits are evidence for a deferred policy, not a violated rule.
-  requirement already prescribes `job_output(wait: true)` or independent work, and the session deviated
-  from it — 133 waits and 12 full timeouts are an enforcement question, not a missing sentence, and the
-  contract has no byte budget left for a restatement.
+    contract has no byte budget left for a restatement.
 - **Not in this change**: review acceptance (`PASS` requires every prior finding closed and no new
   findings) stays exactly as specified — the evidence above rejects relaxing it. Also excluded: freezing
   the integration branch for a wave (the repeat-round correlation is not proven), queuing newly added

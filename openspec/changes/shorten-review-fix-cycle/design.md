@@ -5,7 +5,7 @@
 See `proposal.md` — Why. Two constraints shape the approach.
 
 - The shipped contract is measured: `packages/plugin-working-principles/test/budget.test.ts` holds the
-  ruleset section to a 6 000-byte limit, and `test/prompt.test.ts` asserts the assembled prompt. Any
+  ruleset section to a 6 300-byte limit, and `test/prompt.test.ts` asserts the assembled prompt. Any
   guidance added here is budgeted text, not free documentation.
 - The repository's full gate is documentation, not a spec: `AGENTS.md` and `docs/contributing.md` name
   `pnpm check`; no capability requirement does. `.github/workflows/validate.yml` runs on a push to `main`,
@@ -49,9 +49,7 @@ exclusively P0/P1, so the gate would change nothing except the label.
 
 The measured cost was agent policy — 133 `wait_agent` calls totalling 7 h 29 m, with 12 full 15-minute
 timeouts and nothing arriving — but the accepted `Goal-round wait handling` requirement already prescribes
-`job_output(wait: true)` or independent work, and a timeout is explicitly not a blocker. That requirement governs a pending background job; it sets no bound on `wait_agent`, so the measured waits show a policy gap rather than a violated rule. The contract also has nine bytes
-of slack, so a restatement would cost behavior elsewhere. This change therefore adds no wait text and the
-gap is treated as enforcement, not specification.
+`job_output(wait: true)` or independent work, and a timeout is explicitly not a blocker. That requirement governs a pending background job; it sets no bound on `wait_agent`, so the measured waits show a policy gap rather than a violated rule. The contract has an approved 6 300-byte ceiling, so no rule has to be removed.
 
 Alternative considered: a new contract sentence plus a cut pass on unrelated behavior. Rejected: it would
 trade a real rule for a duplicate of an existing one.
