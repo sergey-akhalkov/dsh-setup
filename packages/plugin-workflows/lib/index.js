@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { adoptChange } from './adoption.js';
@@ -6821,9 +6821,13 @@ export function apply(ctx, config = {}) {
                 // above kept its stored state, and the close owes it nothing.
                 if (archivedReviewRun(current, definition))
                     continue;
-                if (definition.steps.some((step) => step.executor === 'review') &&
-                    typeof current.context.name === 'string' &&
-                    !involved.has(current.context.name)) {
+                // A command-started intake has no change directory yet during its
+                // requirements step; only an existing change can be foreign to the
+                // watcher, so an absent directory keeps the gate active.
+                const foreignChange = typeof current.context.name === 'string' &&
+                    existsSync(join(workspace, 'openspec', 'changes', current.context.name)) &&
+                    !involved.has(current.context.name);
+                if (definition.steps.some((step) => step.executor === 'review') && foreignChange) {
                     if (owner !== undefined && run.id === owner.id)
                         mainStepOwners.delete(sessionId);
                     continue;
