@@ -17,11 +17,13 @@ import type { SubagentRunner, SubagentRunResult } from '../src/host/executors.ts
 import { defaultGit, type GitRunner } from '../src/host/git.ts'
 import { portableRecordError } from '../src/host/projection.ts'
 import {
+  beginReviewAttempt,
   concentratedClassText,
   concentratedFindingClasses,
   localReviewRecordPath,
   parseReviewVerdict,
   portableApprovalPath,
+  publishReviewOutcome,
   type ReviewFinding,
   type ReviewRecord,
   readSettledReviewRound,
@@ -29,8 +31,6 @@ import {
   resolveReviewer,
   resolveReviewers,
   reviewDigest,
-  beginReviewAttempt,
-  publishReviewOutcome,
   runReviewStep,
   type SectionReview,
   sectionReviewDigest,
