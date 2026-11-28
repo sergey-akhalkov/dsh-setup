@@ -324,7 +324,7 @@ describe('pause prevention', () => {
   })
 
   it('prevents the pause for a final cause and then blocks the goal', async () => {
-    const harness = createHarness()
+    const harness = createHarness({ config: { recovery: { maxContinuityStops: 0 } } })
     setGoal(harness, { roundsStarted: 4 })
     await goalRoundAbort(harness, FINAL)
     expect(countCalls(harness, 'pause')).toBe(0)
@@ -335,7 +335,7 @@ describe('pause prevention', () => {
   })
 
   it('prevents the pause for an unrecognized hook cause', async () => {
-    const harness = createHarness()
+    const harness = createHarness({ config: { recovery: { maxContinuityStops: 0 } } })
     setGoal(harness, { roundsStarted: 4 })
     await goalRoundAbort(harness, UNKNOWN_HOOK)
     expect(countCalls(harness, 'pause')).toBe(0)
@@ -584,7 +584,7 @@ describe('reset stop and round-cap extension', () => {
 
 describe('terminal stops', () => {
   it('blocks a goal on a final hook cause outside a goal round', async () => {
-    const harness = createHarness()
+    const harness = createHarness({ config: { recovery: { maxContinuityStops: 0 } } })
     setGoal(harness)
     await nonGoalAbort(harness, FINAL)
     expect(countCalls(harness, 'resume')).toBe(0)
@@ -598,7 +598,7 @@ describe('terminal stops', () => {
   })
 
   it('blocks a goal on an unrecognized hook cause outside a goal round', async () => {
-    const harness = createHarness()
+    const harness = createHarness({ config: { recovery: { maxContinuityStops: 0 } } })
     setGoal(harness)
     await nonGoalAbort(harness, UNKNOWN_HOOK)
     expect(countCalls(harness, 'resume')).toBe(0)
@@ -607,7 +607,7 @@ describe('terminal stops', () => {
   })
 
   it('blocks a goal on max tokens', async () => {
-    const harness = createHarness()
+    const harness = createHarness({ config: { recovery: { maxContinuityStops: 0 } } })
     setGoal(harness)
     await nonGoalAbort(harness, MAX_TOKENS)
     expect(countCalls(harness, 'resume')).toBe(0)
@@ -616,7 +616,7 @@ describe('terminal stops', () => {
   })
 
   it('blocks a goal on an agent error', async () => {
-    const harness = createHarness()
+    const harness = createHarness({ config: { recovery: { maxContinuityStops: 0 } } })
     await harness.flush()
     setGoal(harness)
     harness.emitError()
@@ -638,7 +638,7 @@ describe('terminal stops', () => {
   })
 
   it('lets a manual resume clear the terminal block', async () => {
-    const harness = createHarness()
+    const harness = createHarness({ config: { recovery: { maxContinuityStops: 0 } } })
     setGoal(harness)
     await goalRoundAbort(harness, FINAL)
     const blocked = harness.goals.goal
@@ -758,7 +758,7 @@ describe('visible bounded notices', () => {
   })
 
   it('keeps the block reason bounded', async () => {
-    const harness = createHarness()
+    const harness = createHarness({ config: { recovery: { maxContinuityStops: 0 } } })
     setGoal(harness)
     await nonGoalAbort(harness, FINAL)
     const reason = harness.goals.goal?.blockedReason

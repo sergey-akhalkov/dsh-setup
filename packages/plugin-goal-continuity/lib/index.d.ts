@@ -42,6 +42,8 @@ export interface BlockReviewConfig {
 export interface RecoveryConfig {
     /** Recover a terminal agent stop with one compaction and resume (default true). */
     enabled?: boolean;
+    /** Changed-route retries before a block (0-10, default 3; 0 blocks as before). */
+    maxContinuityStops?: number;
 }
 /** Work-checkpoint policy nested under `checkpoint`. */
 export interface CheckpointConfig {
@@ -89,6 +91,12 @@ export interface Config {
     watchdogGraceSeconds?: number;
     /** Allow an authenticated assumed default on a timed `pending` result (default true). */
     defaultOnPending?: boolean;
+    /**
+     * Which declared defaults an assumption may take (default `operational`):
+     * `operational` admits a workspace means only, `reversible` also admits a
+     * reversible restore-after change to a resource a covering grant names.
+     */
+    assumptionPolicy?: 'operational' | 'reversible';
     /** Compaction recovery of terminal agent stops (default enabled). */
     recovery?: RecoveryConfig;
     /** Automatic resumes allowed per session (default 20). */
@@ -140,6 +148,7 @@ export interface ResolvedCheckpointConfig {
 /** Fully resolved compaction-recovery policy. */
 export interface ResolvedRecoveryConfig {
     readonly enabled: boolean;
+    readonly maxContinuityStops: number;
 }
 /** Fully resolved configuration; the plugin never runs on partial values. */
 export interface ResolvedConfig {
@@ -151,6 +160,7 @@ export interface ResolvedConfig {
     readonly watchdogSeconds: number;
     readonly watchdogGraceSeconds: number;
     readonly defaultOnPending: boolean;
+    readonly assumptionPolicy: 'operational' | 'reversible';
     readonly recovery: ResolvedRecoveryConfig;
     readonly maxSessionResumes: number;
     readonly roundExtension: number;

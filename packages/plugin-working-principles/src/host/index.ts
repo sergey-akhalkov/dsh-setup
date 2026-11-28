@@ -146,15 +146,19 @@ function createSkillProvider(note: string): SkillProvider {
 /** The goal-continuity status this plugin reads without depending on its package. */
 interface GoalContinuityStatus {
   readonly defaultOnPending?: boolean
+  readonly assumptionPolicy?: 'operational' | 'reversible'
 }
 
 /** Read the effective policy; absent goal-continuity means an unauthenticated default. */
-function effectiveDefaultOnPending(ctx: Context): 'enabled' | 'disabled' {
+function effectiveDefaultOnPending(ctx: Context): string {
   try {
     const status = (ctx as unknown as { get(name: string): unknown }).get('goalContinuityStatus') as
       | GoalContinuityStatus
       | undefined
-    return status?.defaultOnPending === true ? 'enabled' : 'disabled'
+    if (status?.defaultOnPending !== true) return 'disabled'
+    return status.assumptionPolicy === 'reversible'
+      ? 'enabled (reversible)'
+      : 'enabled (operational)'
   } catch {
     return 'disabled'
   }

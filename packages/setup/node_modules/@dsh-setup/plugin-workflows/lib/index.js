@@ -5389,8 +5389,24 @@ export function apply(ctx, config = {}) {
                     replies,
                 };
             })();
-            const effectiveDefaultOnPending = optionalService('goalContinuityStatus')
-                ?.defaultOnPending === true;
+            const goalContinuity = optionalService('goalContinuityStatus');
+            const effectiveDefaultOnPending = goalContinuity?.defaultOnPending === true;
+            const isGoalEpoch = (value) => {
+                if (typeof value !== 'object' || value === null)
+                    return false;
+                const epoch = value;
+                return (typeof epoch.goalId === 'string' &&
+                    typeof epoch.objectiveDigest === 'string' &&
+                    typeof epoch.materialCounter === 'number');
+            };
+            const goalEpoch = (() => {
+                try {
+                    return goalContinuity?.epochFor?.(payload.agent);
+                }
+                catch {
+                    return undefined;
+                }
+            })();
             const checkpointOptions = (turn) => ({
                 ...checkpointFreshness(sessionId, turn),
                 workerVisible: workerToolVisible(payload.agent),
@@ -5403,6 +5419,7 @@ export function apply(ctx, config = {}) {
                     ? {}
                     : { checkpointOrder: replyEvidence.checkpointOrder }),
                 defaultOnPending: effectiveDefaultOnPending,
+                ...(isGoalEpoch(goalEpoch) ? { epoch: goalEpoch } : {}),
             });
             const checkpointTurnOf = (path) => {
                 const name = path.replaceAll('\\', '/').split('/').at(-1) ?? '';

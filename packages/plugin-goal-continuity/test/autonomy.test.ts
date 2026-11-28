@@ -12,6 +12,7 @@ import {
   directMessageText,
   goalMessage,
   type Harness,
+  lateAnswer,
   noticeText,
   setGoal,
   todoWrite,
@@ -444,6 +445,13 @@ describe('local autonomy state', () => {
     })
 
     turnStart(harness, 2)
+    lateAnswer(
+      harness,
+      callId,
+      JSON.stringify({
+        answers: [{ id: 'stand-mode-context', selected: ['standalone'] }],
+      }),
+    )
     checkpointCall(
       harness,
       {
@@ -452,9 +460,8 @@ describe('local autonomy state', () => {
           {
             id: 'stand-mode-context',
             askCallId: callId,
-            kind: 'assumed',
+            kind: 'answered',
             option: 'standalone',
-            reversible: true,
           },
         ],
       },

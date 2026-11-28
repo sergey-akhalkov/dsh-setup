@@ -71,22 +71,39 @@ At the deadline the tool returns `{pending: true, callId}` with a message and th
 question stays answerable, so a pending result is not a lost question. It is neither a pause nor
 permission:
 
-- a goal-round question that offers a default marks it `(Recommended)` and states that the choice is
-  reversible; only a reversible **operational** choice (an equivalent tool, order, or retry timing)
-  may become a default;
-- on `pending`, do independent work and record an **assumed** decision with the question's `askCallId`
-  and the declared default in the next `work_checkpoint`; an authenticated assumption lets the goal
-  continue, and the same decision is never asked again;
-- a late answer supersedes the assumption; record it as an **answered** decision in an amended
-  checkpoint;
-- question without a reversible default: use `timeout: -1` and leave the dependent work withheld;
-- scope, product, new-feature, publication, credential, physical, and destructive choices never take a
-  default.
+- a question that offers a default marks it `(Recommended)`, declares that the choice is reversible,
+  and names its `resource`: `workspace` for a reversible means inside the agent's own workspace (an
+  equivalent tool, order, retry timing, test-only flag, helper, or fixture), or `granted` for a
+  reversible restore-after change to a user-owned resource a dated standing grant covers. A grant
+  that does not name the resource and scope is not coverage;
+- on a single-question, goal-scoped, agent-initiated `pending` result the **host** records the
+  assumption and confirms it for that ask when the effective `assumptionPolicy` admits the resource:
+  `workspace` under either policy, `granted` only under `reversible` with the unchanged covering
+  grant. The record is
+  `.dsh/goal-continuity/state/<session-hash>/assumptions/<ask-call-id>.json`; only the in-process
+  confirmation releases dependent work, so the file alone never does. The next `work_checkpoint`
+  merges it as an `assumed` decision with the goal epoch (goal id, objective digest, material-change
+  counter). Continue without restating the assumption, and never ask the same decision again;
+- a late answer supersedes the assumption: the next checkpoint records the actual answer form as an
+  `answered` decision and the assumption is marked superseded. A contradictory answer changes the
+  next round's route; it is not a repeat of the already-restored action;
+- a direct-user turn, a turn with no active goal, a failed assumption write, and a multi-question call
+  get no host confirmation: do independent work and leave the dependent action waiting. A call
+  carrying several questions takes no default, so ask each reversible question on its own;
+- a question without a reversible default: use `timeout: -1` and leave the dependent work withheld;
+- scope, product, new-feature, publication, credential, destructive, and user-performed physical
+  choices never take a default.
 
-The effective `defaultOnPending` policy is rendered into the always-on contract before the call:
-enabled only when the row allows it, the question review is on, the checkpoint tool is registered, and
-the reviewer service is available; otherwise the contract directs `timeout: -1`. The rule lives in the
-`Recover instead of repeating` section of the
+An armed goal that restarts with an unresolved pending ask is disarmed before the withholding is
+written; the supervisor runs one fresh review for the restored ask (charged to the per-goal review
+bound, never restored from the cached file alone) and re-arms only after it succeeds. A restored
+direct-user ask consumes no review and stays withheld.
+
+The effective policy is rendered into the always-on contract before the call as
+`enabled (operational)`, `enabled (reversible)`, or `disabled`: enabled only when the row allows it,
+the question review is on, the checkpoint tool is registered, and the reviewer service is available;
+otherwise the contract directs `timeout: -1`. The rule lives in the `Recover instead of repeating`
+section of the
 [working contract](../packages/plugin-working-principles/assets/working-principles/contract.md), so a
 profile that mounts that plugin follows it in every session; [principles.md](principles.md) describes
 the plugin.
@@ -103,8 +120,13 @@ The supervisor re-arms an active, idle, disarmed goal after `watchdogGraceSecond
 `known-clear` state is present and no user-stop marker, withholding, or recovery claim applies. A user
 Stop, pause, or clear writes the durable marker and only a later direct message clears it. Missing
 state on a restored session withholds instead of resuming; `resumeAfterRestart` is `false`, `true`, or
-`unattended` (shipped `unattended`). Terminal stops attempt one compaction resume, and a failed or
-unavailable compaction blocks with `continuity-stopped`.
+`unattended` (shipped `unattended`). A terminal stop attempts one compaction; when compaction is
+unavailable or the resume fails, the supervisor retries with a changed-route directive up to
+`recovery.maxContinuityStops` (0-10, shipped `3`; `0` restores the immediate block), with the count
+keyed by goal id and reset by an effective round. At the bound it steers one wall question with 2-4
+options and one recommended reversible default; a pending default continues the work, a failed steer
+blocks once with the options in the reason, and a terminal stop that recurs after a dispatched wall
+question without progress blocks with the options.
 
 ## Acceptance check
 
@@ -121,11 +143,13 @@ proceeding. An already-returned pending result is never converted into an indefi
 
 - In `legacy` mode, or on a preset with its own profile override, the turn still blocks until the
   user answers; the pending policy describes only the timed result.
-- The goal-continuity question review applies to goal-round questions only; a question on a direct turn
-  is not reviewed.
+- The goal-continuity question review applies to any agent-initiated turn of an active goal, not only a
+  goal round; a question on a direct-user turn is not reviewed, and an ask made before the first
+  adoption stays unguarded.
 - A `loop-guard` reset is still owned by the guard's automatic follow-up; the supervisor starts no
   second turn. A final stop, token limit, agent error, or exhausted transport gets one compaction
-  resume, then blocks if it cannot be verified.
+  resume, then the bounded changed-route ladder above.
 - An assumption is a recorded assumption, never a fabricated human answer; the question stays
-  answerable and a late answer supersedes it.
+  answerable and a late answer supersedes it. A stale goal epoch (an objective edit, including an edit
+  and revert) makes the merged decision stale: the close refuses until an amended checkpoint.
 - The setup ships no auto-answer plugin: nothing selects an option on the user's behalf.

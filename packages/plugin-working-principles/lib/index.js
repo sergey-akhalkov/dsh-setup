@@ -115,7 +115,11 @@ function createSkillProvider(note) {
 function effectiveDefaultOnPending(ctx) {
     try {
         const status = ctx.get('goalContinuityStatus');
-        return status?.defaultOnPending === true ? 'enabled' : 'disabled';
+        if (status?.defaultOnPending !== true)
+            return 'disabled';
+        return status.assumptionPolicy === 'reversible'
+            ? 'enabled (reversible)'
+            : 'enabled (operational)';
     }
     catch {
         return 'disabled';

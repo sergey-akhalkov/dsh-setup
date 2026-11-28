@@ -15,7 +15,10 @@ interface FakePrompt {
   readonly variables: Map<string, (context: unknown) => string | undefined>
 }
 
-function fakeContext(defaultOnPending: boolean | undefined): {
+function fakeContext(
+  defaultOnPending: boolean | undefined,
+  assumptionPolicy?: 'operational' | 'reversible',
+): {
   ctx: Context
   prompt: FakePrompt
 } {
@@ -34,7 +37,11 @@ function fakeContext(defaultOnPending: boolean | undefined): {
     },
     get: (name: string) =>
       name === 'goalContinuityStatus' && defaultOnPending !== undefined
-        ? { automation: true, defaultOnPending }
+        ? {
+            automation: true,
+            defaultOnPending,
+            ...(assumptionPolicy === undefined ? {} : { assumptionPolicy }),
+          }
         : undefined,
   } as unknown as Context
   return { ctx, prompt }
@@ -70,30 +77,38 @@ describe('effective defaultOnPending in the working contract', () => {
     expect(prompt.variables.has(DEFAULT_ON_PENDING_VARIABLE)).toBe(true)
   })
 
-  it('renders the enabled policy only from a true effective status', () => {
-    const enabled = fakeContext(true)
-    apply(enabled.ctx)
-    const enabledPrompt = assemble(enabled.prompt, 'enabled').replace(/\s+/gu, ' ')
-    expect(enabledPrompt).toContain('Effective `defaultOnPending` is enabled')
+  it('renders the enabled policy with its assumption policy, or disabled', () => {
+    const operational = fakeContext(true, 'operational')
+    apply(operational.ctx)
+    const operationalPrompt = assemble(operational.prompt, 'enabled').replace(/\s+/gu, ' ')
+    expect(operationalPrompt).toContain('enabled (operational)')
+
+    const reversible = fakeContext(true, 'reversible')
+    apply(reversible.ctx)
+    const reversiblePrompt = assemble(reversible.prompt, 'enabled').replace(/\s+/gu, ' ')
+    expect(reversiblePrompt).toContain('enabled (reversible)')
 
     const disabled = fakeContext(false)
     apply(disabled.ctx)
     const disabledPrompt = assemble(disabled.prompt, 'disabled').replace(/\s+/gu, ' ')
-    expect(disabledPrompt).toContain('Effective `defaultOnPending` is disabled')
-    expect(disabledPrompt).toContain('when disabled, use `timeout: -1`')
+    expect(disabledPrompt).toContain('assumptionPolicy`: disabled')
+    expect(disabledPrompt).toContain('off `timeout: -1`')
 
     const absent = fakeContext(undefined)
     apply(absent.ctx)
     const absentPrompt = assemble(absent.prompt, 'disabled').replace(/\s+/gu, ' ')
-    expect(absentPrompt).toContain('Effective `defaultOnPending` is disabled')
+    expect(absentPrompt).toContain('assumptionPolicy`: disabled')
   })
 
   it('keeps the policy and adoption clauses inside the contract', () => {
     const normalized = contract.replace(/\s+/gu, ' ')
-    expect(normalized).toContain('declared reversible operational default')
-    expect(normalized).toContain('record an `assumed` decision')
-    expect(normalized).toContain('late answer supersedes it')
-    expect(normalized).toContain('have no default: use `timeout: -1`')
+    expect(normalized).toContain('A reversible default is marked `(Recommended)`')
+    expect(normalized).toContain("the host confirms that ask's assumption")
+    expect(normalized).toContain('late answer supersedes')
+    expect(normalized).toContain('a multi-question ask takes no default')
+    expect(normalized).toContain('`workspace` under either policy')
+    expect(normalized).toContain('a `granted` reversible fixture only under `reversible`')
+    expect(normalized).toContain('choices never default: `timeout: -1`')
     expect(normalized).toContain('A `continue` checkpoint adopts one')
     expect(normalized).toContain('a worker start alone is not enough')
     expect(normalized).toContain('Stopped, done, one-line, and single-turn requests adopt nothing')
