@@ -13,7 +13,7 @@ import {
   resolveReviewers,
 } from '../src/host/review.ts'
 import { ReviewScheduler } from '../src/host/review-scheduler.ts'
-import { mergeReviewThread } from '../src/host/review-snapshot.ts'
+import { mergeReviewThread, readReviewThreadSequence } from '../src/host/review-snapshot.ts'
 import { createRun, type WorkflowRun } from '../src/host/runs.ts'
 
 /**
@@ -392,6 +392,107 @@ describe('thread record evidence', () => {
     expect(record.threadReuse).toBeUndefined()
     expect(localRecordError({ ...record })).toBeUndefined()
     scheduler.dispose()
+  })
+
+  it('updates a reused thread after a restart and leaves its replay sequence unchanged', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const def = definition()
+    const run = runFor(def)
+    const unitKey = run.id
+    const durablePath = join(root, '.dsh', 'workflows', 'review-threads.json')
+    const providerMap = join(root, '.dsh', 'delegation', 'codex-review-threads.json')
+    const writeThread = async (threadId: string): Promise<void> => {
+      await mkdir(join(root, '.dsh', 'delegation'), { recursive: true })
+      await writeFile(
+        providerMap,
+        JSON.stringify({
+          version: 1,
+          threads: [{ key: unitKey, threadId, cwd: root, sandbox: 'read-only' }],
+        }),
+        'utf8',
+      )
+    }
+    const durableThread = async (): Promise<string | undefined> => {
+      const text = await readFile(durablePath, 'utf8').catch(() => undefined)
+      if (text === undefined) return undefined
+      const map = JSON.parse(text) as { threads: Array<{ key: string; threadId: string }> }
+      return map.threads.find((entry) => entry.key === unitKey)?.threadId
+    }
+    const host = {
+      persistRun: async (_workspace: string, entry: WorkflowRun) => entry,
+      discardSnapshot: async () => undefined,
+      preserveThreads: (
+        workspace: string,
+        key: string,
+        reviewCwd: string,
+        sequence: number,
+        settlement?: string,
+      ) => mergeReviewThread(workspace, key, reviewCwd, sequence, settlement),
+    }
+    const first = new ReviewScheduler(
+      { enabled: true, maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+      host,
+    )
+    const failing: SubagentRunner = {
+      run: async () => {
+        await writeThread('thread-X')
+        // A verdict-less result takes the normal settlement path, which
+        // preserves the thread before the retry decision.
+        return { childId: 'child-1', completed: false, text: 'no verdict' }
+      },
+    }
+    const firstAdmission = await first.enqueue({
+      workspace: root,
+      run,
+      request: requestFor(def, run, root, digest, failing),
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    expect(firstAdmission.kind).toBe('accepted')
+    await waitFor(async () => (await durableThread()) === 'thread-X')
+    first.dispose()
+    // A fresh scheduler restarts the queue at attempt one; its live fallback
+    // creates Y, which must replace X rather than look like the prior replay.
+    const tokens: string[] = []
+    const second = new ReviewScheduler(
+      { enabled: true, maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+      {
+        ...host,
+        preserveThreads: async (workspace, key, reviewCwd, sequence, settlement) => {
+          if (settlement !== undefined) tokens.push(settlement)
+          await mergeReviewThread(workspace, key, reviewCwd, sequence, settlement)
+        },
+      },
+    )
+    const passing: SubagentRunner = {
+      run: async () => {
+        await writeThread('thread-Y')
+        return { childId: 'child-2', completed: true, text: fencedPASS(digest) }
+      },
+    }
+    const secondAdmission = await second.enqueue({
+      workspace: root,
+      run,
+      request: requestFor(def, run, root, digest, passing),
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    expect(secondAdmission.kind).toBe('accepted')
+    await waitFor(async () => {
+      const text = await readFile(
+        join(root, '.dsh/workflows/records/spec-review/auth/spec.json'),
+        'utf8',
+      ).catch(() => undefined)
+      return text !== undefined
+    })
+    expect(await durableThread()).toBe('thread-Y')
+    const sequence = await readReviewThreadSequence(root, unitKey)
+    expect(tokens).toHaveLength(1)
+    await mergeReviewThread(root, unitKey, root, 1, tokens[0])
+    expect(await readReviewThreadSequence(root, unitKey)).toBe(sequence)
+    second.dispose()
   })
 
   it('uses a unique settlement token per provider attempt', async () => {
