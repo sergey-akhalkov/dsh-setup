@@ -193,14 +193,14 @@ function main(argv: readonly string[]): number {
     return 2
   }
   const requested = parsed.paths.map((path) => resolve(rootDir, path))
-  // Validate the selectors before Vitest starts: a directory would otherwise run
-  // every suite it contains and only then report that the argument is unusable.
+  // Validate the selectors before Vitest starts: a directory or a missing path would otherwise run
+  // unrelated suites (Vitest treats a bare selector as a substring filter) and only then fail.
   const unusable = requested.filter(
-    (path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true,
+    (path) => statSync(path, { throwIfNoEntry: false })?.isFile() !== true,
   )
   if (unusable.length > 0) {
     for (const path of unusable) {
-      console.error(`verify-runtime: "${path}" is a directory; pass the test files to measure`)
+      console.error(`verify-runtime: "${path}" is not an existing test file; pass the test files to measure`)
     }
     return 2
   }
