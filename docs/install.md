@@ -31,6 +31,11 @@ to "fix" an install: it destroys every session;
 - A DeepSeek API key for Hindsight: `DEEPSEEK_API_KEY`, `%USERPROFILE%\.hindsight\deepseek.key`, an
   existing Hindsight profile, or a secure prompt during the Hindsight phase.
 
+The one authoritative list of dependency pins and documented prerequisites is
+[`packages/plugin-dependencies/dependencies.yml`](../packages/plugin-dependencies/dependencies.yml).
+The **Dependencies** page in Settings reports each row against upstream; this page keeps the
+per-tool prerequisite instructions below and does not restate the pins.
+
 ## One command
 
 Run this from an ordinary PowerShell window:
@@ -481,6 +486,9 @@ release yourself; the setup does not install runtime prerequisites:
 npm install -g @fission-ai/openspec@1.15.0
 ```
 
+The command's version and the vendored skill version are one upstream record; both are listed in the
+dependency inventory, and validation fails when the command drifts from the vendored assets.
+
 Without the CLI, the skills stay listed and every command fails with a "command not found" error.
 First use in a workspace runs `openspec init --tools none` at the workspace root. If the workspace
 already has `.dsh/skills/openspec-*` copies from an earlier skill-installing init, delete them so the
@@ -489,10 +497,14 @@ packaged definitions win. See [openspec.md](openspec.md) for the full workflow a
 ## Hindsight memory
 
 The setup ships `@dsh-setup/plugin-hindsight`, which mounts the official native
-`@vectorize-io/hindsight-coding-agents@0.8.2` DSH entry point and defaults it to a local
-`hindsight-embed` daemon at `http://127.0.0.1:8888`. The one-command installer provisions that local
-runtime as a second phase, after the profile is installed and verified. The runtime is machine-level
-and lives under `%USERPROFILE%\.hindsight`; the setup bundle only mounts the row.
+`@vectorize-io/hindsight-coding-agents` DSH entry point and defaults it to a local
+`hindsight-embed` daemon at `http://127.0.0.1:8888`. The pinned release of each is recorded once in
+the dependency inventory
+([`packages/plugin-dependencies/dependencies.yml`](../packages/plugin-dependencies/dependencies.yml));
+the installer owns the `hindsight-embed` pin (`$ToolVersion` in `install.ps1`). The one-command
+installer provisions that local runtime as a second phase, after the profile is installed and
+verified. The runtime is machine-level and lives under `%USERPROFILE%\.hindsight`; the setup bundle
+only mounts the row.
 
 Prerequisites: Windows PowerShell 5.1+, `uv` on `PATH`, network access, and a DeepSeek API key. The
 key comes from `-DeepSeekApiKey`, `DEEPSEEK_API_KEY`, `%USERPROFILE%\.hindsight\deepseek.key`, the

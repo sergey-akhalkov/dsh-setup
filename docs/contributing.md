@@ -231,6 +231,51 @@ because the Loader ignores a same-layer disable override. Then `pnpm gen`, commi
 possible). The profile's own `cordis.patch.yml` always outranks these defaults; machine-local values
 (credentials, proxy, personal model list) belong there, never in this repo.
 
+## Dependency inventory
+
+`packages/plugin-dependencies/dependencies.yml` is the one machine-readable inventory of the setup's
+third-party pins and documented prerequisites. `pnpm gen` embeds its parsed value into
+`packages/plugin-dependencies/src/host/inventory.generated.ts`; both files are committed.
+`pnpm validate:repo` derives the required upstream set from the owning documents and fails when a
+derived upstream has no row or a row disagrees with its owner. The inventory itself is not a source
+of truth: the lockfile, manifest, installer, NOTICE, or document named as each row's owner is.
+
+A row has one of five shapes, and only that shape's comparison is asked for:
+
+- `release`: newest published release inside the declared range (or the pinned major series when no
+  range is declared); the shipped copy's concrete version is the baseline for a range-only manifest
+  pin such as `@deepseek-ai/schemastery`.
+- `commit`: the newest release tag's commit, compared by GitHub ancestry. A strict descendant is an
+  update; a divergence is a decision; a pin that is the descendant is current.
+- `fork`: the newest published upstream package version versus the fork version in its NOTICE.
+- `range`: the running runtime against the declared window; this row is never selected for a plan.
+- `presence`: the declared installation locations for a command with no pin.
+
+Refresh a release row with a `script` when the repository has an update script (`pnpm
+openspec:update`, `pnpm ponytail:update`, `pnpm answer-page:update`), with `edit` when the pin lives
+in a manifest, NOTICE, defaults file, or installer, and with `machine` only for a global install.
+Follow-ups that make the change effective belong on the same row. Do not add a row for a build-only
+devDependency or for a host shell requirement; name both classes in the inventory's `exclusions`
+with the reason. A package keeps its production row whenever any shipped package depends on it, even
+if the root also lists it in `devDependencies`.
+
+Ranges are normalized, not interpreted by a full semver library: the accepted forms are `>=a <b`,
+`~x.y.z`, `^x.y.z`, a major-only bound (`<25`), and a major.minor bound (`>=24.18`). Any other
+syntax fails validation rather than being evaluated; the local evaluator keeps node-semver's
+prerelease gate, and only the engine row declares the include mode. A row that needs an OR-range or an
+exclusion is the trigger to adopt `semver` and record it as a row here.
+
+Prerequisite coverage is inventory-owned: every documented prerequisite the setup relies on has a
+coverage entry naming a row, the document that teaches its command, and the exact command text. Add a
+coverage entry and a row when documenting a new prerequisite, and remove both together. Validation
+proves the row exists and the document still contains the command; it cannot detect a brand-new
+prerequisite written only into a document, so review the coverage list when the documents change.
+
+After a pin change, add or adjust the row, update the owning document, run `pnpm gen`, `pnpm build`,
+and `pnpm validate:repo`, commit the generated files, and release the version that carries the pin. A
+bundled row becomes current only after that release is installed; a range row is evaluated from the
+running runtime and needs no release.
+
 ## Review approval and the archive gate
 
 A checked task is approved only by a committed `openspec/changes/<change>/reviews/<taskId>.json`

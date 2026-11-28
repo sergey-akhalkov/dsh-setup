@@ -988,6 +988,54 @@ applied before the confirmation and refuses even a matching one. The cleanup pre
 rows, leaves review rows explicit, disables in-use and permanently protected rows, and reports each
 row's outcome for a partial bulk removal.
 
+## Dependencies dashboard
+
+[`packages/plugin-dependencies`](../packages/plugin-dependencies) adds a root-scoped **Dependencies**
+section to Settings (order 17, after Plugins). It needs no session and no workspace, so it renders
+before a chat exists; the section is absent from a profile whose row is disabled or whose bundle is
+uninstalled.
+
+**The inventory.** `packages/plugin-dependencies/dependencies.yml` is the one committed list of every
+third-party upstream the setup relies on: each row names the upstream source, the document that owns
+its value, the shape's comparison, an update class (`script`, `edit`, or `machine`), the exact
+command or edit that refreshes it, the follow-ups, and a one-line risk. A release row compares
+against the newest admissible release (the declared range, or the pinned major series when no range
+is declared); a commit row against the newest release tag's commit by ancestry; a fork row against
+its upstream package version; a range row against the running runtime; and a presence row against
+its declared installation locations. `pnpm validate:repo` derives the required set from the
+lockfiles, `dsh.json`, `defaults.yml`, package manifests, the vendored copies, `install.ps1`, the
+NOTICE files, and the inventory's prerequisite coverage, and fails when a derived upstream has no row
+or a row disagrees with its owner.
+
+**What the page shows.** Rows are grouped into bundled assets and pins, runtime prerequisites, and
+engine and toolchain. Each row states its condition in words — current, update available, needs a
+decision, not pinned, installed, not installed, needs attention, or could not check — and a versioned
+row reports machine presence as a separate fact. The navigation label carries the count from the last
+completed check, or says that no check has run; the page shows the check's timestamp. An update row
+expands to its owner, refresh command, follow-ups, release link, and risk.
+
+**The check.** The first client registration starts one check, and a plain read shares it; **Check
+now** starts exactly one new check. Each check sends at most one request per release, fork, or range
+row and at most four per commit row, at most four in flight, ten seconds per request, and twenty
+seconds in total. Every request refuses redirects. A failed source makes the row that depends on it
+`Could not check`, never current; a range row keeps its locally decided state and marks its release
+information unavailable; and a failed later check keeps the previous snapshot with its timestamp. An
+all-source failure renders the degraded state with a retry.
+
+**Selection and handoff.** Release, commit, and fork rows reporting an update are selectable; current,
+decision, unknown, unpinned, not-installed, and needs-attention rows, and every range or presence row,
+are never selected by hand, by select-all, or by the announced count. The one primary action builds an
+ordered plan — repository work first, then machine work — and shows it with the effects it will not
+cause. Confirming writes one composer draft to the live session, appending after any text the composer
+already holds; with no live session both draft actions are disabled with the reason. The page never
+installs a package, writes a pin, restarts the app, or marks a row current: the update happens in the
+agent turn the user sends, under the existing change, review, and release flow. A decision row offers
+one secondary action that writes an assessment request, and nothing else.
+
+The page is read-only against the repository and needs no network beyond its own check. The inventory
+is validated offline; see the refresh recipe and the range, coverage, and exclusion rules in
+[contributing.md](contributing.md#dependency-inventory).
+
 ## Adding a package
 
 1. Copy the closest existing package shape (`packages/plugin-rust` for a Host-only bundle,
