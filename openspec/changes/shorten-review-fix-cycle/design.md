@@ -8,8 +8,13 @@ See `proposal.md` — Why. Two constraints shape the approach.
   ruleset section to a 6 000-byte limit, and `test/prompt.test.ts` asserts the assembled prompt. Any
   guidance added here is budgeted text, not free documentation.
 - The repository's full gate is documentation, not a spec: `AGENTS.md` and `docs/contributing.md` name
-  `pnpm check`; no capability requirement does. CI repeats the gate on every push, so a local full gate
-  is a convenience, not the authority.
+  `pnpm check`; no capability requirement does. `.github/workflows/validate.yml` runs on a push to `main`,
+  on a pull request, and on manual dispatch — a lane branch without a pull request gets no run — so the
+  local handoff gate is the authority for that lane, not CI.
+- Two shipped mechanisms bound the new rules. The accepted `Owned verification` requirement takes a
+  foreground zero-exit result after the last code write, so configured verification wins over the default
+  cadence. `Review unit thread continuity` sends the same lane back through review after a `FINDINGS`,
+  so the full-gate result needs a revision it covers.
 
 ## Goals / Non-Goals
 
@@ -65,12 +70,24 @@ for the same wall-clock. The work is to measure per-file runtime, then cut the o
 
 A small script records per-file runtime for the suites that dominate a round and prints the slowest files.
 The budget is a configured default set from the first measurement, not a constant guessed here. The same
-script makes the claim falsifiable on another machine.
+script makes the claim falsifiable on another machine. It succeeds only when Vitest exited 0 *and* every
+requested file was measured under budget: a fast failing suite and an empty selection are not cheap
+rounds, they are missing evidence.
+
+### D6: Configured verification wins, and the full gate covers a revision
+
+A profile that requires a foreground command after a code write would otherwise be unsatisfiable by the
+new cadence: `Owned verification` accepts only a foreground zero-exit result, so a successful background
+run of `pnpm check` proves nothing there. The contract therefore states the precedence explicitly — a
+configured command runs as written. The full gate covers the revision it ran on, so a lane that changes
+code after it passed runs it again before integration, while a verdict-only round runs nothing: that split
+is what stops the repeated full gates without weakening the evidence.
 
 ## Risks / Trade-offs
 
-- A narrow check can miss cross-package breakage → the full gate still runs once per lane, and CI runs it
-  on every push. A missed break fails the lane, not the release.
+- A narrow check can miss cross-package breakage → the full gate still runs once per lane handoff, and CI
+  runs it on a pull request or a `main` push. A lane branch without a pull request relies on the local
+  handoff gate, which task 2.1 states.
 - Contract text can exceed the 6 000-byte section budget → the budget test measures the largest provider
   value, and the added sentences replace redundant wording rather than extend it.
 - Bounding a suite can weaken it → assertions stay; only the fixture cost changes, and the suite keeps its

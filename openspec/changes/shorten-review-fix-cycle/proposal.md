@@ -30,7 +30,10 @@ every commit. This change closes those two gaps and bounds the suites that make 
   turn end instead of a second 15-minute block.
 - The always-on contract SHALL separate verification cost from verification depth: a narrow check for the
   touched scope on an intermediate commit, the full repository gate once per lane before handoff, and
-  every long-running check started as a background job and awaited once.
+  every long-running check launched once and observed on the same job handle.
+- The contract SHALL state that a configured verification command takes precedence over that cadence, and
+  that a full-gate result covers only the revision it ran on: a lane that changes code runs it again,
+  a verdict-only round runs nothing.
 - The contributor gate documentation SHALL state the same split, so the documented command and the
   contract agree.
 - The suites that dominate a round SHALL be bounded and measured, so the narrow check stays cheap and a
@@ -50,9 +53,9 @@ None.
 
 ### Modified Capabilities
 
-- `session-guidance`: `Goal-round wait handling` gains the agent-wait bound, and a new
-  `Verification cost per round` requirement states the narrow-check/full-gate split and the
-  background-run rule.
+- `session-guidance`: `Goal-round wait handling` gains the agent-wait bound, and three new requirements —
+  `Verification cost per round`, `Configured verification precedence`, and `Full gate lifetime` — state the
+  narrow-check/handoff split, the precedence of a configured command, and the revision a gate covers.
 
 ## Impact
 
