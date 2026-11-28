@@ -185,6 +185,18 @@ describe('derived status', () => {
     expect(row.reason).toContain('autoRemove: off')
   })
 
+  it('keeps an otherwise clean lane with an ignored local file', () => {
+    const row = plan(
+      facts('/repo/main/../wt-ignored', {
+        ignored: ['local.log'],
+        ignoredComplete: true,
+      }),
+    )
+    expect(row.safe).toBe(false)
+    expect(row.eligible).toBe(false)
+    expect(row.reason).toContain('ignored local file')
+  })
+
   it('keeps the zero-agent idle-window row confirmable', () => {
     const idle = facts('/repo/main/../wt-idle', { lastActivityMs: NOW - 60_000 })
     const row = plan(idle)
