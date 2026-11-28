@@ -173,7 +173,11 @@ export function taskLanes(markdown: string): TaskLaneView[] {
         owned,
         unchecked: [],
         checked: [],
-        serial: /(^|[^A-Za-z0-9_])serial(?![A-Za-z0-9_])/iu.test(title.replace(/`[^`]*`/gu, ' ')),
+        serial: /(^|[^A-Za-z0-9_])serial(?![A-Za-z0-9_])/iu.test(
+          title.replace(/`([^`]*)`/gu, (_match, token: string) =>
+            token.trim().toLowerCase() === 'serial' ? ' serial ' : ' ',
+          ),
+        ),
         mode,
         resources,
       }

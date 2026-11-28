@@ -144,11 +144,7 @@ function readerGuardHost(repo: string) {
   const emitAgent = async (name: string, info: Record<string, unknown>): Promise<void> => {
     for (const listener of agentListeners.get(name) ?? []) await listener(info)
   }
-  const preExecute = async (
-    description: string,
-    callId: string,
-    cwd = '.',
-  ): Promise<unknown> => {
+  const preExecute = async (description: string, callId: string, cwd = '.'): Promise<unknown> => {
     let result: unknown
     for (const listener of listeners.get('tools/pre-execute') ?? []) {
       result = await listener(

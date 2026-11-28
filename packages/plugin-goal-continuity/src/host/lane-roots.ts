@@ -67,7 +67,14 @@ async function acquireLock(workspace: string): Promise<() => Promise<void>> {
   for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
     try {
       await mkdir(lock)
-      await writeFile(ownerPath, JSON.stringify({ token, pid: process.pid }), 'utf8')
+      try {
+        await writeFile(ownerPath, JSON.stringify({ token, pid: process.pid }), 'utf8')
+      } catch (error) {
+        await rm(lock, { recursive: true, force: true })
+        throw new LaneRootStoreError(
+          `the lane root lock owner could not be written: ${String(error)}`,
+        )
+      }
       return async () => {
         // Release only the lock this transaction acquired: a holder that was
         // recovered by a later transaction must not remove its successor.
@@ -86,7 +93,22 @@ async function acquireLock(workspace: string): Promise<() => Promise<void>> {
         throw new LaneRootStoreError(`the lane root lock could not be taken: ${String(error)}`)
       }
       if (await lockIsStale(lock, ownerPath)) {
-        await rm(lock, { recursive: true, force: true })
+        // Reclaim under a second, exclusive claim: two hosts that both saw the
+        // dead owner must not remove each other's replacement lock.
+        const claim = `${lock}.reclaim`
+        try {
+          await mkdir(claim)
+        } catch {
+          await sleep(LOCK_RETRY_MS)
+          continue
+        }
+        try {
+          if (await lockIsStale(lock, ownerPath)) {
+            await rm(lock, { recursive: true, force: true })
+          }
+        } finally {
+          await rm(claim, { recursive: true, force: true })
+        }
         continue
       }
       await sleep(LOCK_RETRY_MS)
@@ -108,8 +130,9 @@ async function lockIsStale(lock: string, ownerPath: string): Promise<boolean> {
   try {
     owner = JSON.parse(await readFile(ownerPath, 'utf8'))
   } catch {
-    // A lock without readable ownership cannot be proven abandoned.
-    return false
+    // A crash between directory creation and owner publication leaves no
+    // readable owner; under the reclaim claim, age is the only evidence.
+    return Date.now() - info.mtimeMs > LOCK_STALE_MS
   }
   const pid =
     typeof owner === 'object' && owner !== null ? (owner as { pid?: unknown }).pid : undefined
@@ -162,11 +185,12 @@ async function readReservations(workspace: string): Promise<LaneRootReservation[
     if (record.status !== 'pending' && record.status !== 'live') {
       throw new LaneRootStoreError('a lane root reservation has an unknown status')
     }
-    if (typeof record.at !== 'number' || typeof record.updatedAt !== 'number') {
+    if (typeof record.at !== 'number') {
       throw new LaneRootStoreError('a lane root reservation has no verifiable timestamp')
     }
+    // Version-1 writers persisted only t; it remains a valid timestamp.
     const at = record.at
-    const updatedAt = record.updatedAt
+    const updatedAt = typeof record.updatedAt === 'number' ? record.updatedAt : at
     // A pending reservation is retained while its call can still launch.
     // Only a confirmed failure or cancellation releases it; age is not
     // evidence that the original call can no longer start.

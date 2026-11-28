@@ -600,6 +600,7 @@ describe('owned checkpoint decisions', () => {
             handle: 'child-a',
             callId: 'call-a',
             mode: 'write',
+            scope: ['src'],
             root: '/tmp/wt-a',
           },
         ],
@@ -752,6 +753,7 @@ describe('owned checkpoint decisions', () => {
             handle: 'child-a',
             callId: 'call-a',
             mode: 'write',
+            scope: ['src'],
             root: '/tmp/wt-a',
           },
         ],
@@ -2411,7 +2413,7 @@ describe('review-round checkpoint close regressions', () => {
     await mkdir(change, { recursive: true })
     await writeFile(
       join(change, 'tasks.md'),
-      '# Tasks\n\n## 1. Same\n\n- [ ] 1.1 A\n\n## 2. Same\n\n- [ ] 2.1 B\n',
+      '# Tasks\n\n## Same\n\n- [ ] 1.1 A\n\n## Same\n\n- [ ] 2.1 B\n',
       'utf8',
     )
     const issue = checkpointCloseIssue({
@@ -2433,10 +2435,10 @@ describe('review-round checkpoint close regressions', () => {
       workspace: root,
       assignments: [
         {
-          laneKey: '1. Same',
+          laneKey: 'Same',
           planTag: 'demo#1',
           change: 'demo',
-          fingerprint: planHeadingFingerprint('demo', { title: '1. Same', owned: [] }),
+          fingerprint: planHeadingFingerprint('demo', { title: 'Same', owned: [] }),
           handle: 'child-a',
           callId: 'call-a',
           mode: 'write',
@@ -2475,6 +2477,7 @@ describe('review-round checkpoint close regressions', () => {
             handle: 'child-a',
             callId: 'call-a',
             mode: 'write',
+            scope: ['src'],
             root: '/tmp/wt-a',
           },
         ],
@@ -2488,7 +2491,11 @@ describe('review-round checkpoint close regressions', () => {
   })
 })
 
-it('reconciles a live plan assignment with an omitted or lead-relabelled lane', () => {
+it('reconciles a live plan assignment with an omitted or lead-relabelled lane', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'retire-relabel-'))
+  const change = join(root, 'openspec', 'changes', 'demo')
+  await mkdir(change, { recursive: true })
+  await writeFile(join(change, 'tasks.md'), '# Tasks\n\n## 1. Engine\n\n- [ ] 1.1 A\n', 'utf8')
   const assignment = {
     laneKey: '1. Engine',
     planTag: 'demo#1',
@@ -2502,7 +2509,7 @@ it('reconciles a live plan assignment with an omitted or lead-relabelled lane', 
     record: {
       checkpoint: 'checkpoint-1-aaaaaaaa',
       outcome: 'continue',
-      lanes: [{ id: 'demo#2', owner: 'lane-b', scope: ['src/b.ts'], state: 'running' }],
+      lanes: [],
       bottleneck: undefined,
     },
     checkpointId: 'checkpoint-1-aaaaaaaa',
@@ -2528,8 +2535,29 @@ it('reconciles a live plan assignment with an omitted or lead-relabelled lane', 
     fresh: true,
     workerVisible: true,
     enforceParallel: true,
-    workspace: '/workspace',
+    workspace: root,
     assignments: [assignment],
   })
   expect(relabelled).toContain('relabels the live worker lane "demo#1" as lead-owned')
+})
+
+it('redacts a credential-shaped missing lane id and keeps the checkpoint id', () => {
+  const issue = checkpointCloseIssue({
+    record: {
+      checkpoint: 'checkpoint-1-aaaaaaaa',
+      outcome: 'continue',
+      lanes: [{ id: 'sk-abcdefghij', owner: 'lane-a', scope: ['src'], state: 'running' }],
+      bottleneck: undefined,
+    },
+    checkpointId: 'checkpoint-1-aaaaaaaa',
+    observations: [],
+    bottleneckAge: 2,
+    fresh: true,
+    workerVisible: true,
+    enforceParallel: true,
+    workspace: '/workspace',
+  })
+  expect(issue).not.toContain('sk-abcdefghij')
+  expect(issue).toContain('positions 1')
+  expect(issue).toContain('checkpoint-1-aaaaaaaa')
 })

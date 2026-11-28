@@ -116,7 +116,7 @@ export function taskLanes(markdown) {
                 owned,
                 unchecked: [],
                 checked: [],
-                serial: /(^|[^A-Za-z0-9_])serial(?![A-Za-z0-9_])/iu.test(title.replace(/`[^`]*`/gu, ' ')),
+                serial: /(^|[^A-Za-z0-9_])serial(?![A-Za-z0-9_])/iu.test(title.replace(/`([^`]*)`/gu, (_match, token) => token.trim().toLowerCase() === 'serial' ? ' serial ' : ' ')),
                 mode,
                 resources,
             };

@@ -994,6 +994,16 @@ function assignmentCovers(assignment, identity) {
         assignment.fingerprint === identity.fingerprint &&
         (identity.change === '' || assignment.change === identity.change));
 }
+/** The checkpoint's credential-shaped text redaction, for rendered lane ids. */
+function redactedLaneId(id, workspace) {
+    return id
+        .split(workspace)
+        .join('[workspace]')
+        .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gu, '[redacted]')
+        .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/giu, 'Bearer [redacted]')
+        .replace(/\bAuthorization\s*:\s*[A-Za-z]+\s+[^\s,;]+/giu, 'Authorization: [redacted]')
+        .replace(/"([^"\\]*(?:secret|token|key|password|passwd|credential)[^"\\]*)("\s*:\s*)"(?:[^"\\]|\\.)*"/giu, (_match, key, separator) => `"${key}"${separator}"[redacted]"`);
+}
 /**
  * The planning rules the shipped checkpoint close enforces: at most one
  * runnable lead lane, no overlapping path scopes (a shared resource never
@@ -1023,6 +1033,11 @@ export function checkpointLaneIssue(record, workspace, assignments, stored) {
     const planChanges = new Set(lanes
         .map((lane) => PLAN_LANE_ID.exec(lane.id)?.[1])
         .filter((change) => change !== undefined));
+    for (const assignment of assignments) {
+        const plan = PLAN_LANE_ID.exec(assignment.planTag ?? '');
+        if (plan?.[1] !== undefined)
+            planChanges.add(plan[1]);
+    }
     // A live plan worker must keep its lane in every amendment: an omitted lane
     // or a relabelled lead-owned copy would orphan the running child.
     for (const assignment of assignments) {
@@ -1032,6 +1047,13 @@ export function checkpointLaneIssue(record, workspace, assignments, stored) {
         const lane = lanes.find((entry) => entry.id === assignment.planTag);
         if (lane === undefined) {
             return `the checkpoint omits the live worker lane "${assignment.planTag}"; amend the checkpoint in a new work_checkpoint before the close`;
+        }
+        // An obsolete assignment cannot veto a replacement lead lane.
+        const identity = currentLaneIdentity(lane, workspace);
+        if (identity === undefined ||
+            'stale' in identity ||
+            !assignmentCovers(assignment, identity)) {
+            continue;
         }
         if (lane.owner === 'lead') {
             return `the checkpoint relabels the live worker lane "${assignment.planTag}" as lead-owned; amend the checkpoint in a new work_checkpoint before the close`;
@@ -1051,14 +1073,14 @@ export function checkpointLaneIssue(record, workspace, assignments, stored) {
             missing.push(lane);
     }
     if (missing.length > 0) {
-        const adHoc = missing.every((lane) => PLAN_LANE_ID.exec(lane.id) === null);
-        const named = adHoc && missing.every((lane) => LANE_ID.test(lane.id) && lane.id.length <= 40);
-        const detail = named
-            ? ` (checkpoint ${record.checkpoint ?? ''}; missing: ${missing
-                .map((lane) => `"${lane.id}"`)
-                .join(', ')})`
-            : '';
-        return `the checkpoint has runnable non-lead lanes without a live tagged worker at positions ${positions(missing)}${detail}; start one tagged worker per lane whose name or description carries its lane tag, or amend the plan in a new work_checkpoint`;
+        const base = `the checkpoint has runnable non-lead lanes without a live tagged worker at positions ${positions(missing)}`;
+        const safe = missing.every((lane) => LANE_ID.test(lane.id) && redactedLaneId(lane.id, workspace) === lane.id);
+        const ids = missing.map((lane) => `"${lane.id}"`).join(', ');
+        const checkpointId = record.checkpoint ?? '';
+        const withIds = `${base} (checkpoint ${checkpointId}; missing: ${ids}); start one tagged worker per lane whose name or description carries its lane tag, or amend the plan in a new work_checkpoint`;
+        if (safe && withIds.length <= 400)
+            return withIds;
+        return `${base} (checkpoint ${checkpointId}); start one tagged worker per lane whose name or description carries its lane tag, or amend the plan in a new work_checkpoint`;
     }
     return undefined;
 }
@@ -1184,22 +1206,24 @@ export function checkpointCloseIssue(input) {
         }
     }
     else if (action === 'lead_action') {
-        const workerLanes = lanesOf(record);
+        // Only a live assignment holds a worker's scope; use the scope captured at
+        // start, not a submitted checkpoint scope that may have changed.
+        const workerScopes = (input.assignments ?? []).flatMap((assignment) => assignment.scope ?? []);
         const targetInsideWorker = (target) => {
             const targetParts = scopeParts(target, workspace);
-            return workerLanes.some((lane) => lane.owner !== 'lead' &&
-                lane.scope.some((scope) => {
-                    if (isResourceScope(scope))
-                        return false;
-                    const parts = scopeParts(scope, workspace);
-                    if (parts.length === 0 ||
-                        parts.length > targetParts.length + (parts.at(-1) === '**' ? 1 : 0)) {
-                        return false;
-                    }
-                    return parts.every((part, index) => part === '**' || part === targetParts[index]);
-                }));
+            return workerScopes.some((scope) => {
+                if (isResourceScope(scope))
+                    return false;
+                const parts = scopeParts(scope, workspace);
+                if (parts.length === 0 ||
+                    parts.length > targetParts.length + (parts.at(-1) === '**' ? 1 : 0)) {
+                    return false;
+                }
+                return parts.every((part, index) => part === '**' || part === targetParts[index]);
+            });
         };
-        if (stringList(bottleneck.targets).some((target) => targetInsideWorker(target.trim()))) {
+        if (input.workerVisible !== false &&
+            stringList(bottleneck.targets).some((target) => targetInsideWorker(target.trim()))) {
             return `bottleneck "${id}" is a lead_action whose target is inside a live worker lane; use worker_start or choose a target outside every worker scope`;
         }
         const workerOwned = owner !== 'lead' && workerVisible;

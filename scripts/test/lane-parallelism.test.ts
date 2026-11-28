@@ -435,8 +435,15 @@ describe('session-1950ab52 replay', () => {
       laneKey: 'd',
       session: 's',
     })
+    const pendingWf = await wfReserveLaneRoot(root, {
+      root: '/tmp/aged-pending',
+      callId: 'wf-new-pending',
+      laneKey: 'd',
+      session: 's',
+    })
     expect(live.ok).toBe(false)
     expect(pending.ok).toBe(false)
+    expect(pendingWf.ok).toBe(false)
     // A confirmed failure/cancellation releases the pending reservation.
     await goalReleaseLaneRoot(root, 'old-pending-call')
     const retried = await wfReserveLaneRoot(root, {
@@ -585,4 +592,87 @@ it('rejects a linked checkout nested inside the lead tree', async () => {
   expect(await wfLinkedWorktreeRoot(repo, '.agents/nested')).toHaveProperty('reason')
   const sibling = await wfLinkedWorktreeRoot(repo, '../sibling')
   expect(sibling).toHaveProperty('root')
+})
+
+it('recovers a lock interrupted before its owner was published', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lane-interrupted-'))
+  cleanups.push(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  })
+  const lock = join(root, '.dsh', 'lane-roots.lock')
+  await mkdir(lock, { recursive: true })
+  const old = new Date(Date.now() - 60_000)
+  await utimes(lock, old, old)
+  const result = await wfReserveLaneRoot(root, {
+    root: '/tmp/interrupted-root',
+    callId: 'after-crash',
+    laneKey: 'a',
+    session: 's',
+  })
+  expect(result.ok).toBe(true)
+  await wfReleaseLaneRoot(root, 'after-crash')
+})
+
+it('accepts a version-1 reservation and releases it', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lane-v1-'))
+  cleanups.push(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  })
+  await mkdir(join(root, '.dsh'), { recursive: true })
+  await writeFile(
+    join(root, '.dsh', 'lane-roots.json'),
+    JSON.stringify({
+      version: 1,
+      reservations: [
+        {
+          root: '/tmp/v1-root',
+          callId: 'legacy-call',
+          laneKey: 'a',
+          session: 's',
+          status: 'live',
+          at: Date.now() - 1_000,
+        },
+      ],
+    }),
+    'utf8',
+  )
+  const other = await wfReserveLaneRoot(root, {
+    root: '/tmp/v1-other',
+    callId: 'new-call',
+    laneKey: 'b',
+    session: 's',
+  })
+  expect(other.ok).toBe(true)
+  await wfReleaseLaneRoot(root, 'legacy-call')
+  const stored = JSON.parse(await readFile(join(root, '.dsh', 'lane-roots.json'), 'utf8')) as {
+    reservations: Array<{ callId: string }>
+  }
+  expect(stored.reservations.some((entry) => entry.callId === 'legacy-call')).toBe(false)
+})
+
+it('serializes two stale-lock reclaimers into one reservation', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lane-reclaim-'))
+  cleanups.push(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  })
+  const lock = join(root, '.dsh', 'lane-roots.lock')
+  await mkdir(lock, { recursive: true })
+  await writeFile(join(lock, 'owner.json'), JSON.stringify({ token: 'dead', pid: 999_999 }), 'utf8')
+  const old = new Date(Date.now() - 60_000)
+  await utimes(lock, old, old)
+  const outcomes = await Promise.all([
+    wfReserveLaneRoot(root, {
+      root: '/tmp/reclaim-same',
+      callId: 'one',
+      laneKey: 'a',
+      session: 's',
+    }),
+    goalReserveLaneRoot(root, {
+      root: '/tmp/reclaim-same',
+      callId: 'two',
+      laneKey: 'b',
+      session: 's',
+    }),
+  ])
+  expect(outcomes.filter((entry) => entry.ok)).toHaveLength(1)
 })

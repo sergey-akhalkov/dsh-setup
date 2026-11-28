@@ -27,6 +27,8 @@ export interface CheckpointHarnessOptions {
   readonly goal?: Record<string, unknown>
   /** Reuse an existing workspace instead of creating a throwaway one. */
   readonly workspace?: string
+  /** Session events restored before the harness starts. */
+  readonly history?: readonly SessionEvent[]
 }
 
 /**
@@ -64,6 +66,7 @@ export class CheckpointHarness {
   private constructor(workspace: string, options: CheckpointHarnessOptions) {
     this.workspace = workspace
     this.snapshotError = options.snapshotError ?? false
+    this.events.push(...(options.history ?? []))
     this.availableTools = new Set(options.availableTools ?? [])
     this.goal = options.goal === undefined ? undefined : { ...options.goal }
     this.sessionId =
@@ -394,7 +397,7 @@ export class CheckpointHarness {
       id: child,
       local: true,
     })
-    this.toolResult(callId, options.resultText ?? 'started')
+    this.toolResult(callId, options.resultText ?? `started ${child}`)
     return { callId, child, decision }
   }
 
