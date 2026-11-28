@@ -323,7 +323,7 @@ async function workspaceFor(host, target) {
         if (found === undefined) {
             return { response: errorResponse(400, 'That workspace is not known in this host.') };
         }
-        return { workspace: found.workspace, commonDir: found.commonDir };
+        return { workspace: found.workspace, commonDir: found.commonDir, commonId: found.commonId };
     }
     if (target.session === undefined || target.session === '') {
         return { response: errorResponse(400, 'A session id or workspace id is required.') };
@@ -392,7 +392,7 @@ export function createWorktreeRoutes(host) {
                 if ('response' in resolved)
                     return resolved.response;
                 try {
-                    return jsonResponse(200, await host.reports(resolved.workspace, resolved.commonDir));
+                    return jsonResponse(200, await host.reports(resolved.workspace, resolved.commonDir, resolved.commonId));
                 }
                 catch (error) {
                     return errorResponse(500, errorText(error));
@@ -409,7 +409,7 @@ export function createWorktreeRoutes(host) {
                 if ('response' in resolved)
                     return resolved.response;
                 try {
-                    const outcome = await host.sweep(resolved.workspace, 'manual', resolved.commonDir);
+                    const outcome = await host.sweep(resolved.workspace, 'manual', resolved.commonDir, resolved.commonId);
                     if (outcome.status === 'already-running') {
                         return errorResponse(409, 'A sweep is already running for this workspace.');
                     }
@@ -585,7 +585,8 @@ export function createWorktreeRoutes(host) {
                     if (recheck.changedReason !== undefined) {
                         return changedCandidateResponse(recheck, host);
                     }
-                    const recheckAttempt = await confirmationAttempt(planCandidate(recheck.facts, recheck.identity, host, 0), recheck.facts, recheck.identity.baseCommit);
+                    const recheckRow = planCandidate(recheck.facts, recheck.identity, host, 0);
+                    const recheckAttempt = await confirmationAttempt(recheckRow, recheck.facts, recheck.identity.baseCommit);
                     if (recheckAttempt.confirmation === undefined ||
                         recheckAttempt.confirmation.fingerprint !== fingerprint ||
                         recheck.identity.base !== final.identity.base ||
@@ -613,6 +614,18 @@ export function createWorktreeRoutes(host) {
                                     }),
                             });
                         }
+                    }
+                    // A same-path edit during the status read is invisible to status;
+                    // re-read the contents once more and bind the removal to that result.
+                    const afterStatusAttempt = await confirmationAttempt(recheckRow, recheck.facts, recheck.identity.baseCommit);
+                    if (afterStatusAttempt.confirmation === undefined ||
+                        afterStatusAttempt.confirmation.fingerprint !== fingerprint) {
+                        return errorResponse(409, 'The worktree changed after the confirmation; review the refreshed details.', {
+                            ...(afterStatusAttempt.confirmation === undefined
+                                ? {}
+                                : { confirmation: afterStatusAttempt.confirmation }),
+                            detail: await detailOf(recheckRow, recheck.facts, recheck.identity.baseCommit),
+                        });
                     }
                     const afterHashAgents = host.liveAgentCountNow?.(workspace);
                     if (afterHashAgents === undefined) {

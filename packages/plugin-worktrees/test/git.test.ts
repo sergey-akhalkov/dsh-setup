@@ -202,6 +202,30 @@ describe('worktree inventory', () => {
     expect(facts.statusIssue).toContain('timed out')
   })
 
+  it('refuses a flagged regular file replaced by a leaf symlink before hashing', async ({
+    skip,
+  }) => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'flagged-symlink')
+    await writeFile(join(lane, 'leaf.txt'), 'tracked\n', 'utf8')
+    git(lane, ['add', 'leaf.txt'])
+    git(lane, ['commit', '-qm', 'leaf'])
+    git(lane, ['update-index', '--assume-unchanged', 'leaf.txt'])
+    const outside = await mkdtemp(join(tmpdir(), 'git-symlink-'))
+    temporary.push(outside)
+    await writeFile(join(outside, 'target.txt'), 'outside\n', 'utf8')
+    await rm(join(lane, 'leaf.txt'))
+    try {
+      await symlink(join(outside, 'target.txt'), join(lane, 'leaf.txt'))
+    } catch {
+      skip()
+      return
+    }
+    const facts = await laneFacts(lane)
+    expect(facts.flaggedComplete).toBe(false)
+    expect(facts.flaggedIssue).toContain('symlink')
+  })
+
   it('detects an edited assume-unchanged file', async () => {
     const root = await newRepo()
     const lane = join(root, '..', `${root.split(/[\\/]/u).pop() ?? 'repo'}-flag`)

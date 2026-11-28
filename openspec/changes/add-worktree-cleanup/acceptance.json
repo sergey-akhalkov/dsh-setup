@@ -611,7 +611,8 @@
         "reason": "installed DSH app is 0.2.2-rc.2; its app.asar profile boot exits before the acceptance script can drive a session, and the CLI host has no live session for the plugin routes (The session is not live in this host). The earlier rc.5 live record is preserved and is not relabeled as this revision."
       },
       "parity": "six renders regenerated from the current built Client and stored under acceptance-evidence/parity",
-      "reportStore": "The 2026-11-27 live record names the superseded checkout report path. The approved mechanism now stores reports under ~/.dsh-setup/worktree-reports/<stable id>/ keyed by the canonical common directory and filesystem identity; report/host unit tests cover shape, retention, restart, per-repository isolation, failed writes, and replacement refusal. The old live paths are preserved as historical evidence, not relabeled."
+      "reportStore": "The 2026-11-27 live record names the superseded checkout report path. The approved mechanism now stores reports under ~/.dsh-setup/worktree-reports/<stable id>/ keyed by the canonical common directory and filesystem identity; report/host unit tests cover shape, retention, restart, per-repository isolation, failed writes, and replacement refusal. The old live paths are preserved as historical evidence, not relabeled.",
+      "storeExercise": "The recorded rc.5 live run predates the machine-local report store and exercised only the superseded checkout-local path; the machine-local store, containment refusal, collision handling, and legacy read-only compatibility are covered by report/host tests, not by that live record."
     }
   }
 }

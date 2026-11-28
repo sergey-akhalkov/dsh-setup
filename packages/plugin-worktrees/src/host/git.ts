@@ -854,7 +854,7 @@ export async function readStatusSnapshot(
   return readStatus(optionsWithDefaults(options), cwd)
 }
 
-/** Detect ignored local files; `.dsh/` is Host-owned state, not user data. */
+/** Detect ignored local files; every ignored path is owner data for removal. */
 async function readIgnored(
   options: ResolvedGitOptions,
   cwd: string,
@@ -884,25 +884,10 @@ async function readIgnored(
         issue: 'the ignored-file list ended mid-record',
       }
     }
-    const files: string[] = []
-    for (const path of text.split('\u0000')) {
-      if (path === '' || path.startsWith('.dsh/')) continue
-      if (path === '.dsh') {
-        try {
-          // Only the Host-owned `.dsh` directory is exempt; a regular file
-          // with that name is user data and still requires acknowledgement.
-          if ((await lstat(join(cwd, path))).isDirectory()) continue
-        } catch {
-          return {
-            files,
-            complete: false,
-            issue: 'the ignored-file state of ".dsh" could not be classified',
-          }
-        }
-      }
-      files.push(path)
+    return {
+      files: text.split('\u0000').filter((path) => path !== ''),
+      complete: true,
     }
-    return { files, complete: true }
   } catch (error) {
     return {
       files: [],
@@ -985,7 +970,8 @@ async function readFlagged(
   // Verify containment before Git hashes a flagged path: hash-object follows an
   // intermediate junction even though the leaf itself is a plain file.
   for (const entry of flaggedPaths) {
-    if ((await containedLeaf(cwd, entry.path)) === undefined) {
+    const leaf = await containedLeaf(cwd, entry.path)
+    if (leaf === undefined) {
       return {
         flagged: flaggedPaths.map((item) => ({
           path: item.path,
@@ -994,6 +980,30 @@ async function readFlagged(
         })),
         complete: false,
         issue: `flagged file "${entry.path}" resolves outside the checkout through a symlink or junction`,
+      }
+    }
+    try {
+      const stats = await lstat(leaf.path)
+      if ((indexEntries.get(entry.path)?.mode ?? '') !== '120000' && stats.isSymbolicLink()) {
+        return {
+          flagged: flaggedPaths.map((item) => ({
+            path: item.path,
+            tag: item.tag,
+            differs: true,
+          })),
+          complete: false,
+          issue: `flagged file "${entry.path}" changed to a symlink before hashing`,
+        }
+      }
+    } catch (error) {
+      return {
+        flagged: flaggedPaths.map((item) => ({
+          path: item.path,
+          tag: item.tag,
+          differs: false,
+        })),
+        complete: false,
+        issue: `flagged file "${entry.path}" could not be inspected: ${errorText(error)}`,
       }
     }
   }
@@ -2362,8 +2372,7 @@ export async function readCandidateWorktree(
     contains: lastContains,
   }
   const identityLost =
-    initialCommonId !== undefined &&
-    (lastCommonId === undefined || lastCommonId !== initialCommonId)
+    initialCommonId === undefined || lastCommonId === undefined || lastCommonId !== initialCommonId
   const registrationMoved =
     registrationChange(afterEntry, lastEntry) !== undefined ||
     lastRepository.base !== finalBase.base ||
