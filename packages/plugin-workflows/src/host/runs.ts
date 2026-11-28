@@ -298,7 +298,7 @@ export async function writeRun(
   run: WorkflowRun,
   auth: HostAuth,
   options: WriteRunAsyncOptions = {},
-): Promise<void> {
+): Promise<boolean> {
   const directory = runsDirectory(workspace)
   await mkdir(directory, { recursive: true })
   if (!isInside(await realpath(workspace), await realpath(directory))) {
@@ -315,7 +315,7 @@ export async function writeRun(
   // publish the run file after it.
   if (options.cancelled?.() === true) {
     await unlink(temporary).catch(() => undefined)
-    return
+    return false
   }
   try {
     await (options.rename ?? rename)(temporary, target)
@@ -323,6 +323,7 @@ export async function writeRun(
     await unlink(temporary).catch(() => undefined)
     throw error
   }
+  return true
 }
 
 interface ParsedRun {
