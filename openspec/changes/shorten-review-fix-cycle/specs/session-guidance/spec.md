@@ -58,3 +58,13 @@ Each always-on contribution SHALL NOT exceed the estimated-token budget document
 
 - **WHEN** an edit grows an always-on contribution past its documented budget
 - **THEN** validation fails and reports the owning plugin and the measured size
+
+### Requirement: Goal guidance stays in the bounded contract
+
+The goal guidance SHALL be part of the existing working-principles always-on section, not a second
+section, and the contract MUST remain within its documented 1575 estimated-token budget.
+
+#### Scenario: Single bounded section
+
+- **WHEN** the contract is assembled and repository validation measures it
+- **THEN** the goal guidance appears in the working-principles section and the measured size stays within the documented budget

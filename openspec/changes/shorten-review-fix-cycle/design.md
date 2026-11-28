@@ -49,8 +49,7 @@ exclusively P0/P1, so the gate would change nothing except the label.
 
 The measured cost was agent policy — 133 `wait_agent` calls totalling 7 h 29 m, with 12 full 15-minute
 timeouts and nothing arriving — but the accepted `Goal-round wait handling` requirement already prescribes
-`job_output(wait: true)` or independent work, and a timeout is explicitly not a blocker. The session
-deviated from shipped text; restating it would not have changed the run. The contract also has nine bytes
+`job_output(wait: true)` or independent work, and a timeout is explicitly not a blocker. That requirement governs a pending background job; it sets no bound on `wait_agent`, so the measured waits show a policy gap rather than a violated rule. The contract also has nine bytes
 of slack, so a restatement would cost behavior elsewhere. This change therefore adds no wait text and the
 gap is treated as enforcement, not specification.
 
