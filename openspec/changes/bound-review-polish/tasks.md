@@ -23,11 +23,11 @@ either order. Docs and the integration gate are the serial tail and run only aft
 
 ## 3. Docs and integration gate (serial) — `docs/workflows.md`, `AGENTS.md` — `resource:repo-gate`
 
-- [ ] 3.1 Document the `## Risk posture` section, its five expected contents, the P0/P1 calibration, the absent-section behavior, and the refusal with the two intended next actions; verify every documented path exists.
-- [ ] 3.2 Add one bullet to the review paragraph in `AGENTS.md` §5 naming both rules, and keep the file inside its byte budget.
-- [ ] 3.3 Run `pnpm lint:fix` for the changed Markdown and confirm no generated file was hand-edited.
-- [ ] 3.4 Run `pnpm build`, `pnpm gen`, `pnpm check`, `pnpm validate:repo`, and `pnpm gen:check`; verify the workflows tests pass and the built `lib/**` plus the vendored asset copies are committed with no drift.
-- [ ] 3.5 Run `openspec validate bound-review-polish --strict`; verify it exits zero with the delta spec present.
+- [x] 3.1 Document the `## Risk posture` section, its five expected contents, the P0/P1 calibration, the absent-section behavior, and the refusal with the two intended next actions; verify every documented path exists.
+- [x] 3.2 Add one bullet to the review paragraph in `AGENTS.md` §5 naming both rules, and keep the file inside its byte budget.
+- [x] 3.3 Run `pnpm lint:fix` for the changed Markdown and confirm no generated file was hand-edited.
+- [x] 3.4 Run `pnpm build`, `pnpm gen`, `pnpm check`, `pnpm validate:repo`, and `pnpm gen:check`; verify the workflows tests pass and the built `lib/**` plus the vendored asset copies are committed with no drift.
+- [x] 3.5 Run `openspec validate bound-review-polish --strict`; verify it exits zero with the delta spec present.
 
 ### Workflow follow-up
 
