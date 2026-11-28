@@ -1,0 +1,115 @@
+/** The settings page's Client locale dictionary. */
+
+/** The dictionary namespace this plugin owns. */
+export const NS = 'dsh-setup-settings'
+
+/** Translate one key of this page's dictionary. */
+export type Translate = (key: string, params?: Record<string, unknown>) => string
+
+/** Resolve a template's `{name}` placeholders. */
+export function translate(
+  dictionary: Readonly<Record<string, string>>,
+  key: string,
+  params?: Record<string, unknown>,
+): string {
+  const template = dictionary[key] ?? key
+  if (params === undefined) return template
+  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+    Object.hasOwn(params, name) ? String(params[name]) : match,
+  )
+}
+
+/** English copy; other locales fall back to it. */
+export const EN: Readonly<Record<string, string>> = {
+  nav: 'DSH setup',
+  title: 'Setup settings',
+  intro:
+    'Live settings for the rows this setup installs. Each change applies to the running plugin without a reload.',
+  readOnly:
+    'This profile does not accept writes. Saving, resetting, and importing are disabled; export still works.',
+  loading: 'Loading settings…',
+  retry: 'Retry',
+  error: 'The settings could not be read: {message}',
+  searchLabel: 'Search setup rows',
+  searchPlaceholder: 'Search by name or row id',
+  rowsLabel: 'Setup rows',
+  listEmpty: 'No setup-owned row exposes a live setting in this profile.',
+  noMatch: 'No setup row matches this search.',
+  explicit: 'Explicit value',
+  explicitDefault: 'Explicit default (same as inherited)',
+  rowLabel: 'Open settings for {name}',
+  fileOnlyTitle: 'Configuration that stays in the profile file',
+  fileOnlyIntro:
+    'These fields are registration-bound, mirrored, or read by a timer, so a live edit would not describe the effective behavior. Edit them in the profile patch instead.',
+  fileOnlyQuestionTimeout:
+    'The question timeout and its preset switch: the timeout is derived into the preset rows during apply.',
+  fileOnlyHindsight:
+    'The Hindsight server address, server mode, autostart switch, and export timers: the export timer is created during apply, and the machine-local hindsight-export.json overrides them.',
+  fileOnlyGoalSwitches:
+    'The goal-continuity checkpoint enable, automation, and periodic switches: they install tools, guards, and listeners during apply.',
+  fileOnlyWatchdogs:
+    'The goal-continuity idle watchdog timers: the timer is created only when its initial value is positive.',
+  fileOnlyMirrored:
+    'The mirrored checkpoint thresholds: goal-continuity checkpoint.minToolCalls, requireWrite, stepInterval, bottleneckAge, enforceParallel, and the workflows checkpointApplicability copies must agree, so both sides stay file-only.',
+  fileOnlyWorkflowMirror:
+    'The workflow checkpoint mirror and the verify commands and reviewers: the engine caches these structural definitions.',
+  fileOnlySweepAt: 'The worktree sweep time: changing it cannot re-arm the running daily timer.',
+  fileOnlyMcpServers: 'The MCP server fleet: the lazy proxy resolves its servers when it starts.',
+  fileOnlyObservability:
+    'The observability rows and hypotheses: they are the shipped signal map, not user preference.',
+  formExplicit: 'Explicit value in the profile',
+  formExplicitDefault: 'Explicit default (same as inherited)',
+  formInherited: 'Inherited: {value}',
+  formInheritingNone: 'No inherited value',
+  formResetNote:
+    'Reset restores the inherited values in one write and never removes the row from the profile. A secret field is never named, so a configured secret stays configured.',
+  formResetDefaultNote:
+    'A field still recorded equal to its inherited value is shown as an explicit default.',
+  formUnsupported: '{count} value(s) are read-only because their shape cannot be edited here.',
+  formExpressions: '{count} unevaluated expression(s) are read-only and excluded from export.',
+  formSecretConfigured: 'Configured',
+  formSecretMissing: 'Not configured',
+  formSecretHint: 'Secret values are never shown, edited, exported, or imported.',
+  formReasonExpression: 'Unevaluated expression; edit it in the profile file.',
+  formReasonArray: 'A list cannot be edited in this form.',
+  formReasonMap: 'A map cannot be edited in this form.',
+  formReasonObjectUnion: 'A union of object shapes cannot be edited in this form.',
+  formReasonUnsupported: 'This schema shape cannot be edited in this form.',
+  formReasonSecret: 'Secret values are never shown.',
+  formInvalidNumber: 'Enter a finite number.',
+  formSave: 'Save',
+  formSaving: 'Saving…',
+  formReset: 'Reset values',
+  formResetting: 'Resetting…',
+  formDiscard: 'Discard changes',
+  formSaved: 'Saved and applied to the running plugin.',
+  formNoChanges: 'No change to save.',
+  formConflict:
+    'Another writer changed this row. The stored value is unchanged and your draft is kept.',
+  formRefused: 'The Host refused the write. The stored value is unchanged and your draft is kept.',
+  formUnconfirmed:
+    'The write may have been applied, but its response was lost. Re-read the row and check the values: {message}',
+  formResetDone: 'Inherited values restored.',
+  formResetConflict:
+    'Another writer changed this row, so the reset was refused. Your draft is kept.',
+  formResetRefused: 'The Host refused the reset. Your draft is kept.',
+  formResetUnconfirmed:
+    'The reset may have been applied, but its response was lost. Re-read the row: {message}',
+  formResetNothing: 'No explicit editable value to reset.',
+  exportButton: 'Export settings',
+  exportEmpty: 'No value exists: the exported document has an empty settings object.',
+  exportDone: 'Exported the setup settings; {count} non-portable value(s) were excluded.',
+  importButton: 'Apply settings file',
+  importHint:
+    'Import applies only the values the file names and never removes a value; a re-import of an export is a no-op. Each row is written atomically, and a rejected row does not block the others.',
+  importInvalid: 'The file was not applied: {reason}',
+  importMissingFile: 'Choose a JSON settings file first.',
+  importReport: 'Import report',
+  importApplied: 'applied',
+  importUnchanged: 'unchanged',
+  importMissing: 'missing',
+  importRejected: 'rejected',
+  importUnconfirmed: 'unconfirmed',
+  importConflict: 'conflict',
+  importRefused: 'refused',
+}

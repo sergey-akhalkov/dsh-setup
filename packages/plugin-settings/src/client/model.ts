@@ -1,0 +1,395 @@
+/**
+ * Projected settings schema → the page's read-only form model.
+ *
+ * `dsh-settings` already narrowed each entry to its volatile subtrees and
+ * stripped the volatile marker, so every field below is one the page may edit
+ * live. The model carries the effective value, the inherited (`base`) value,
+ * and whether the raw `user` layer names the field, because presence — not a
+ * value comparison — is what marks an explicit value.
+ */
+
+/** Prefix of every setup-owned row id. */
+export const SETUP_PREFIX = 'dsh-setup-'
+
+/** One schema-declared secret slot, redacted by the Host. */
+export interface SecretView {
+  readonly path: readonly string[]
+  readonly set: boolean
+}
+
+/** One namespace view as the settings mirror serves it. */
+export interface NamespaceView {
+  readonly ns: string
+  readonly schema: unknown
+  readonly value: unknown
+  readonly base?: unknown
+  readonly user?: unknown
+  readonly secrets?: readonly SecretView[]
+  readonly revision: number
+}
+
+/** The mirror snapshot the page renders from. */
+export interface MirrorSnapshot {
+  readonly status: 'idle' | 'loading' | 'ready'
+  readonly view?: {
+    readonly writable: boolean
+    readonly hasDocument: boolean
+    readonly namespaces: readonly NamespaceView[]
+  }
+  readonly error: string | null
+}
+
+/** Why a value is shown read-only. */
+export type ReadOnlyReason =
+  | 'expression'
+  | 'array'
+  | 'map'
+  | 'object-union'
+  | 'unsupported'
+  | 'secret'
+
+/** One rendered field. */
+export interface FieldModel {
+  readonly path: readonly string[]
+  readonly label: string
+  readonly description?: string
+  readonly kind: 'boolean' | 'number' | 'string' | 'choice' | 'group' | 'expression' | 'unsupported'
+  /** The effective value (schema default → composition base → user layer). */
+  readonly value: unknown
+  /** The inherited value the field returns to on reset. */
+  readonly inherited: unknown
+  /** The raw user layer names this field. */
+  readonly explicit: boolean
+  /** Explicit and equal to the inherited value. */
+  readonly explicitDefault: boolean
+  readonly reason?: ReadOnlyReason
+  readonly secret: boolean
+  readonly secretConfigured: boolean
+  readonly min?: number
+  readonly max?: number
+  readonly step?: number
+  readonly choices?: readonly string[]
+  readonly children?: readonly FieldModel[]
+}
+
+/** The whole form for one row. */
+export interface FormModel {
+  readonly fields: readonly FieldModel[]
+  /** Editable, non-secret scalar leaves. */
+  readonly editable: readonly FieldModel[]
+  /** Explicit values that cannot travel in an export (expressions and containers). */
+  readonly excluded: number
+  readonly expressions: number
+  readonly unsupported: number
+  readonly hasExplicit: boolean
+}
+
+/** One listed setup row. */
+export interface SettingsRow {
+  readonly id: string
+  readonly name: string
+  readonly revision: number
+  readonly value: unknown
+  readonly base: unknown
+  readonly user: unknown
+  readonly writable: boolean
+  readonly model: FormModel
+}
+
+/** The page's derived view over one mirror snapshot. */
+export interface SettingsView {
+  readonly status: MirrorSnapshot['status']
+  readonly writable: boolean
+  readonly error: string | null
+  readonly rows: readonly SettingsRow[]
+}
+
+interface SchemaNode {
+  readonly type?: string
+  readonly meta?: {
+    readonly default?: unknown
+    readonly description?: string
+    readonly min?: number
+    readonly max?: number
+    readonly step?: number
+    readonly role?: string
+    readonly hidden?: boolean
+  }
+  readonly dict?: Readonly<Record<string, unknown>>
+  readonly list?: readonly unknown[]
+  readonly value?: unknown
+}
+
+interface SchemaEnvelope {
+  readonly uid: unknown
+  readonly refs: Readonly<Record<string, unknown>>
+}
+
+/** The stable draft key of one field path. */
+export function pathKey(path: readonly string[]): string {
+  return path.join('.')
+}
+
+/** Whether a value is a plain data object (not an array or class instance). */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+/** Whether a value is an unevaluated `!!js` expression kept whole by the mirror. */
+export function isExpression(value: unknown): value is { readonly __jsExpr: string } {
+  return (
+    isPlainObject(value) && Object.keys(value).length === 1 && typeof value.__jsExpr === 'string'
+  )
+}
+
+/** Read a nested value by its string path. */
+export function getPath(value: unknown, path: readonly string[]): unknown {
+  let current: unknown = value
+  for (const key of path) {
+    if (!isPlainObject(current) && !Array.isArray(current)) return undefined
+    current = (current as Record<string, unknown>)[key]
+  }
+  return current
+}
+
+/** Whether a path exists independently of its value. */
+export function hasPath(value: unknown, path: readonly string[]): boolean {
+  if (path.length === 0) return value !== undefined
+  const parent = getPath(value, path.slice(0, -1))
+  if (Array.isArray(parent)) return Number(path[path.length - 1]) < parent.length
+  return isPlainObject(parent) && Object.hasOwn(parent, path[path.length - 1] as string)
+}
+
+/** A human label derived from a schema key or a setup row id. */
+export function humanize(key: string): string {
+  const words = key.replaceAll('-', ' ').replaceAll('_', ' ').trim()
+  return words === '' ? key : `${words.charAt(0).toUpperCase()}${words.slice(1)}`
+}
+
+/** The display name of one setup row, derived from its global row id. */
+export function displayName(id: string): string {
+  return humanize(id.startsWith(SETUP_PREFIX) ? id.slice(SETUP_PREFIX.length) : id)
+}
+
+/** Resolve one schema reference inside a serialized envelope. */
+function nodeOf(envelope: SchemaEnvelope, ref: unknown): SchemaNode | undefined {
+  if (typeof ref !== 'number' && typeof ref !== 'string') return undefined
+  return envelope.refs[String(ref)] as SchemaNode | undefined
+}
+
+/** Whether a schema node is a scalar literal union (an enum rendered as a menu). */
+function literalsOf(envelope: SchemaEnvelope, node: SchemaNode): readonly string[] | undefined {
+  if (node.type === 'const') return typeof node.value === 'string' ? [node.value] : undefined
+  if (node.type !== 'union') return undefined
+  const values: string[] = []
+  for (const member of node.list ?? []) {
+    const child = nodeOf(envelope, member)
+    if (child?.type !== 'const' || typeof child.value !== 'string') return undefined
+    values.push(child.value)
+  }
+  return values.length === 0 ? undefined : values
+}
+
+/** Map a non-visit shape to its read-only reason. */
+function unsupportedReason(node: SchemaNode, envelope: SchemaEnvelope): ReadOnlyReason {
+  if (node.type === 'array') return 'array'
+  if (node.type === 'dict') return 'map'
+  if (node.type === 'union') {
+    const members = (node.list ?? []).map((member) => nodeOf(envelope, member))
+    return members.every((member) => member?.type === 'object') ? 'object-union' : 'unsupported'
+  }
+  return 'unsupported'
+}
+
+/** The configured state of a secret path, from the Host's redacted slot list. */
+function secretConfigured(secrets: readonly SecretView[], path: readonly string[]): boolean {
+  const key = pathKey(path)
+  return secrets.some((secret) => pathKey(secret.path) === key && secret.set)
+}
+
+/** Whether one node addresses a secret slot at or above this path. */
+function secretAt(secrets: readonly SecretView[], path: readonly string[]): boolean {
+  const key = pathKey(path)
+  return secrets.some((secret) => {
+    const entry = pathKey(secret.path)
+    return key === entry || key.startsWith(`${entry}.`)
+  })
+}
+
+/**
+ * Build one row's form model from its projected schema and mirror layers.
+ * @param namespace - the row view the settings mirror serves.
+ * @returns the fields and the counts the page reports.
+ */
+export function buildFormModel(namespace: NamespaceView): FormModel {
+  const editable: FieldModel[] = []
+  let excluded = 0
+  let expressions = 0
+  let unsupported = 0
+  let hasExplicit = false
+  const secrets = namespace.secrets ?? []
+  const empty = (): FormModel =>
+    Object.freeze({
+      fields: [],
+      editable: [],
+      excluded: 0,
+      expressions: 0,
+      unsupported: 0,
+      hasExplicit: false,
+    })
+  if (typeof namespace.schema !== 'object' || namespace.schema === null) return empty()
+  const envelope = namespace.schema as Partial<SchemaEnvelope>
+  if (typeof envelope.refs !== 'object' || envelope.refs === null) return empty()
+  const schema = envelope as SchemaEnvelope
+  const root = nodeOf(schema, schema.uid)
+
+  const fieldsOf = (node: SchemaNode, path: readonly string[]): FieldModel[] => {
+    const children: FieldModel[] = []
+    for (const [key, ref] of Object.entries(node.dict ?? {})) {
+      const child = nodeOf(schema, ref)
+      if (child === undefined || child.meta?.hidden === true) continue
+      children.push(...fieldOf(child, [...path, key]))
+    }
+    return children
+  }
+
+  const fieldOf = (node: SchemaNode, path: readonly string[]): FieldModel[] => {
+    const user = getPath(namespace.user, path)
+    const value = getPath(namespace.value, path)
+    const inherited = getPath(namespace.base, path)
+    const explicit = hasPath(namespace.user, path)
+    const secret = node.meta?.role === 'secret' || secretAt(secrets, path)
+    const label = humanize(path[path.length - 1] ?? '')
+    const common = {
+      path,
+      label,
+      ...(node.meta?.description === undefined ? {} : { description: node.meta.description }),
+      value,
+      inherited,
+      explicit,
+      explicitDefault:
+        explicit &&
+        (typeof user === 'boolean' || typeof user === 'number' || typeof user === 'string') &&
+        user === inherited,
+      secret,
+      secretConfigured: secretConfigured(secrets, path),
+    }
+    if (secret) {
+      return [{ ...common, kind: 'unsupported', reason: 'secret' }]
+    }
+    if (isExpression(user) || isExpression(value)) {
+      expressions += 1
+      return [{ ...common, kind: 'expression', reason: 'expression' }]
+    }
+    if (node.type === 'object') {
+      return [{ ...common, kind: 'group', children: fieldsOf(node, path) }]
+    }
+    const literals = literalsOf(schema, node)
+    if (literals !== undefined) {
+      return [{ ...common, kind: 'choice', choices: literals }]
+    }
+    if (node.type === 'boolean') return [{ ...common, kind: 'boolean' }]
+    if (node.type === 'number') {
+      return [
+        {
+          ...common,
+          kind: 'number',
+          ...(node.meta?.min === undefined ? {} : { min: node.meta.min }),
+          ...(node.meta?.max === undefined ? {} : { max: node.meta.max }),
+          ...(node.meta?.step === undefined ? {} : { step: node.meta.step }),
+        },
+      ]
+    }
+    if (node.type === 'string') return [{ ...common, kind: 'string' }]
+    unsupported += 1
+    return [{ ...common, kind: 'unsupported', reason: unsupportedReason(node, schema) }]
+  }
+
+  const flatten = (list: readonly FieldModel[]): void => {
+    for (const field of list) {
+      if (field.kind === 'group') {
+        flatten(field.children ?? [])
+        continue
+      }
+      if (field.explicit) hasExplicit = true
+      if (field.kind === 'expression' || field.kind === 'unsupported') {
+        if (field.explicit && !field.secret) excluded += 1
+        continue
+      }
+      if (field.secret) continue
+      editable.push(field)
+    }
+  }
+
+  const fields: FieldModel[] = []
+  for (const [key, ref] of Object.entries(root?.dict ?? {})) {
+    const node = nodeOf(schema, ref)
+    if (node === undefined || node.meta?.hidden === true) continue
+    const list = fieldOf(node, [key])
+    fields.push(...list)
+    flatten(list)
+  }
+
+  return Object.freeze({
+    fields,
+    editable,
+    excluded,
+    expressions,
+    unsupported,
+    hasExplicit,
+  })
+}
+
+/** Build the page view from one mirror snapshot. */
+export function settingsView(snapshot: MirrorSnapshot): SettingsView {
+  const view = snapshot.view
+  if (view === undefined) {
+    return { status: snapshot.status, writable: false, error: snapshot.error, rows: [] }
+  }
+  const rows: SettingsRow[] = []
+  for (const namespace of view.namespaces) {
+    if (!namespace.ns.startsWith(SETUP_PREFIX)) continue
+    const model = buildFormModel(namespace)
+    // A row with no editable field would be a dead page; dsh-settings normally
+    // drops it, and this guard keeps the list honest if a schema changes.
+    if (model.editable.length === 0) continue
+    rows.push({
+      id: namespace.ns,
+      name: displayName(namespace.ns),
+      revision: namespace.revision,
+      value: namespace.value,
+      base: namespace.base,
+      user: namespace.user,
+      writable: view.writable,
+      model,
+    })
+  }
+  rows.sort((left, right) => left.id.localeCompare(right.id))
+  return {
+    status: snapshot.status,
+    writable: view.writable,
+    error: snapshot.error,
+    rows,
+  }
+}
+
+/** Whether a row matches a display-name or id search. */
+export function matchesQuery(row: SettingsRow, query: string): boolean {
+  const text = query.trim().toLowerCase()
+  return text === '' || row.name.toLowerCase().includes(text) || row.id.toLowerCase().includes(text)
+}
+
+/** Whether a scalar value equals the field's effective value. */
+export function sameScalar(field: FieldModel, value: unknown): boolean {
+  if (field.kind === 'number') {
+    return typeof value === 'number' && value === field.value
+  }
+  return value === field.value
+}
+
+/** The explicit, editable, non-secret paths a value reset unsets. */
+export function resetPaths(row: SettingsRow): readonly (readonly string[])[] {
+  return row.model.editable.filter((field) => field.explicit).map((field) => field.path)
+}

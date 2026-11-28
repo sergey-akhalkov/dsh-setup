@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
+import z from '@deepseek-ai/schemastery';
 import type { ContextFormed } from '@deepseek-ai/dsh-llm';
 declare module '@deepseek-ai/dsh-llm' {
     interface MessageSourceMap {
@@ -182,6 +183,16 @@ export declare const DEFAULT_CONFIG: ResolvedConfig;
  * @throws when a field is unknown, mistyped, or outside its allowed range.
  */
 export declare function resolveConfig(raw: unknown): ResolvedConfig;
+/**
+ * Cordis's schema hook. Four decision-time fields are volatile, so a settings
+ * write updates them in place: `defaultOnPending` is read per ask answer, and
+ * `checkpoint.maxBlocks`, `maxMessageChars`, and `laneStaleCheckpoints` are
+ * read per checkpoint close and request. The remaining fields stay ordinary
+ * because changing them at runtime cannot be honored (registration-bound
+ * switches, mirrored thresholds, timers), and `resolveConfig` still validates
+ * every value fail-loud at load.
+ */
+export declare const Config: ReturnType<typeof z.object>;
 /** Lane states a checkpoint plan can carry. */
 declare const LANE_STATES: readonly string[];
 type LaneState = (typeof LANE_STATES)[number];

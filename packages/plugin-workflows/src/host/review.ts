@@ -354,6 +354,15 @@ const REVIEW_QUEUE_KEYS = new Set([
   'waitTimeoutMs',
 ])
 
+/** Current snapshot of a possibly-live Schema volatile reference. */
+function current<T>(value: T | { get(): T } | undefined): T | undefined {
+  return typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { get?: unknown }).get === 'function'
+    ? (value as { get(): T }).get()
+    : (value as T | undefined)
+}
+
 function integerIn(value: unknown, field: string, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
     throw new Error(
@@ -363,6 +372,11 @@ function integerIn(value: unknown, field: string, min: number, max: number): num
   return value
 }
 
+/**
+ * Read the retry budget. `maxAttempts`, `baseDelayMs`, and `maxDelayMs` are
+ * live: the scheduler and the queue read them again on every attempt and
+ * retry, so a settings edit applies without a remount.
+ */
 export function resolveReviewQueue(raw: unknown): ReviewQueueConfig {
   if (raw === undefined) return DEFAULT_REVIEW_QUEUE
   if (!isRecord(raw)) throw new Error('workflows reviewQueue must be an object')
@@ -371,10 +385,21 @@ export function resolveReviewQueue(raw: unknown): ReviewQueueConfig {
       throw new Error(`workflows reviewQueue has an unknown field "${key}"`)
     }
   }
-  const enabled = raw.enabled
+  const enabled = current(raw.enabled)
   if (enabled !== undefined && typeof enabled !== 'boolean') {
     throw new Error('workflows reviewQueue.enabled must be a boolean')
   }
+  const integer = (field: 'maxAttempts' | 'baseDelayMs' | 'maxDelayMs'): number => {
+    const value = current(raw[field])
+    if (value === undefined) return DEFAULT_REVIEW_QUEUE[field]
+    const [min, max] =
+      field === 'maxAttempts' ? [1, 10] : field === 'baseDelayMs' ? [0, 3_600_000] : [0, 3_600_000]
+    return integerIn(value, field, min, max)
+  }
+  // Validate the live fields once so a bad profile still fails the load.
+  integer('maxAttempts')
+  integer('baseDelayMs')
+  integer('maxDelayMs')
   return {
     enabled: enabled ?? DEFAULT_REVIEW_QUEUE.enabled,
     concurrency:
@@ -385,18 +410,15 @@ export function resolveReviewQueue(raw: unknown): ReviewQueueConfig {
       raw.maxQueued === undefined
         ? DEFAULT_REVIEW_QUEUE.maxQueued
         : integerIn(raw.maxQueued, 'maxQueued', 1, 100),
-    maxAttempts:
-      raw.maxAttempts === undefined
-        ? DEFAULT_REVIEW_QUEUE.maxAttempts
-        : integerIn(raw.maxAttempts, 'maxAttempts', 1, 10),
-    baseDelayMs:
-      raw.baseDelayMs === undefined
-        ? DEFAULT_REVIEW_QUEUE.baseDelayMs
-        : integerIn(raw.baseDelayMs, 'baseDelayMs', 0, 3_600_000),
-    maxDelayMs:
-      raw.maxDelayMs === undefined
-        ? DEFAULT_REVIEW_QUEUE.maxDelayMs
-        : integerIn(raw.maxDelayMs, 'maxDelayMs', 0, 3_600_000),
+    get maxAttempts(): number {
+      return integer('maxAttempts')
+    },
+    get baseDelayMs(): number {
+      return integer('baseDelayMs')
+    },
+    get maxDelayMs(): number {
+      return integer('maxDelayMs')
+    },
     waitTimeoutMs:
       raw.waitTimeoutMs === undefined
         ? DEFAULT_REVIEW_QUEUE.waitTimeoutMs
@@ -413,8 +435,24 @@ export function resolveReviewTimeout(raw: unknown): number {
   for (const key of Object.keys(raw)) {
     if (key !== 'review') throw new Error(`workflows timeouts has an unknown field "${key}"`)
   }
-  if (raw.review === undefined) return DEFAULT_REVIEW_TIMEOUT_MS
-  return integerIn(raw.review, 'review', 1_000, 3_600_000)
+  const review = current(raw.review)
+  if (review === undefined) return DEFAULT_REVIEW_TIMEOUT_MS
+  return integerIn(review, 'review', 1_000, 3_600_000)
+}
+
+/**
+ * A live `timeouts.review` reader for the engine. It validates the profile once
+ * at load and re-reads the reference per review attempt, so a settings edit
+ * applies to the next review without a remount.
+ */
+export function resolveReviewTimeoutSource(raw: unknown): () => number {
+  resolveReviewTimeout(raw)
+  if (!isRecord(raw)) return () => DEFAULT_REVIEW_TIMEOUT_MS
+  const review = raw.review
+  return () =>
+    review === undefined
+      ? DEFAULT_REVIEW_TIMEOUT_MS
+      : integerIn(current(review), 'review', 1_000, 3_600_000)
 }
 
 /** The review step's record phase; a task-scoped record is always phase "task". */

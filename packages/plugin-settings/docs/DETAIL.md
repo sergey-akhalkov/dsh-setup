@@ -1,0 +1,152 @@
+# DSH setup settings page
+
+The `@dsh-setup/plugin-settings` bundle adds one `DSH setup` section to
+**Settings**. The section lists every active profile row whose id starts with
+`dsh-setup-` and whose configuration exposes at least one live (volatile) field,
+and renders one form per selected row from the Host's projected form schema.
+Rows outside that prefix are never listed, exported, or written.
+
+The page is generated, not hand-built per plugin: a setup row that later
+declares a live field appears without new page code. Rows whose fields cannot
+apply live stay out of the forms and are named in the file-only note.
+
+## What the page shows
+
+- The row display name (derived from the row id), the exact row id, and an
+  `Explicit value` marker when the profile layer carries at least one field.
+- A form with boolean, bounded-number, string, and scalar-literal-choice
+  controls, plus one nested plain-object group. A field control shows its
+  inherited value and whether the profile records an explicit value.
+- Read-only entries with their reason for arrays, maps, object unions, other
+  unsupported schema shapes, secret slots, and unevaluated `!!js` expressions.
+  The page counts the expressions and unsupported values it had to leave out.
+- Saving writes only the changed leaf paths through the shared
+  `configForms.get(id).mutate` service, in one revision-fenced mutation. A
+  refusal is reported as a conflict when the revision advanced and as a generic
+  refusal otherwise; a request that raises is reported as unconfirmed. The
+  draft stays visible in every failure case.
+- When the profile is read-only the form disables save, reset, and import and
+  says so; export remains available.
+
+## The visible layer is the limit
+
+The settings seam projects only the volatile subtrees of a row. Ordinary
+configuration is dropped before the client sees it, so the page cannot show,
+edit, reset, or export it. This is intentional: a field whose live change
+cannot be honored is not rendered, and the page states which configuration
+stays in the profile file.
+
+Configuration that stays in the profile file (the same list rendered on the
+page):
+
+1. The question timeout and its preset switch: the timeout is derived into the
+   preset rows during apply.
+2. The Hindsight server address, server mode, autostart switch, and export
+   timers: the export timer is created during apply, and the machine-local
+   `hindsight-export.json` overrides these fields.
+3. The goal-continuity checkpoint enable, automation, and periodic switches:
+   they install tools, guards, and listeners during apply.
+4. The goal-continuity idle watchdog timers: the timer is created only when its
+   initial value is positive.
+5. The mirrored checkpoint thresholds: goal-continuity
+   `checkpoint.minToolCalls`, `requireWrite`, `stepInterval`, `bottleneckAge`,
+   `enforceParallel`, and the workflows `checkpointApplicability` copies must
+   agree, so both sides stay file-only.
+6. The workflow checkpoint mirror and the verify commands and reviewers: the
+   engine caches these structural definitions.
+7. The worktree sweep time: changing it cannot re-arm the running daily timer.
+8. The MCP server fleet: the lazy proxy resolves its servers when it starts.
+9. The observability rows and hypotheses: they are the shipped signal map, not
+   user preference.
+
+Live fields are the worktree cleanup thresholds (`staleDays`,
+`minIdleMinutes`, `autoRemove`), four goal-continuity decision fields
+(`defaultOnPending`, `checkpoint.maxBlocks`, `checkpoint.maxMessageChars`,
+`checkpoint.laneStaleCheckpoints`), and four workflows review fields
+(`reviewQueue.maxAttempts`, `baseDelayMs`, `maxDelayMs`, `timeouts.review`).
+
+## Value reset
+
+**Reset values** submits one revision-fenced mutation whose `unset` operations
+name every editable, non-secret path that carries an explicit value. The Host
+resolves each path against the current inherited configuration inside the
+write, so the effective value becomes the current inherited value — including a
+base change that an active override had masked — or becomes absent when the
+inherited layer has no value. A secret path is never named, so a configured
+secret stays configured.
+
+Reset is a value reset, not a row removal: the profile stores whole row configs,
+and the profile entry can remain. A field still recorded equal to its inherited
+value is labelled `Explicit default (same as inherited)` instead of pretending
+the record is gone.
+
+## Export
+
+**Export settings** downloads `dsh-setup-settings.json`, a deterministic
+version-1 document:
+
+```json
+{
+  "version": 1,
+  "settings": {
+    "<row id>": {
+      "<field>": "<portable value>"
+    }
+  }
+}
+```
+
+- Only `dsh-setup-` rows are read. Entries and keys are sorted; the formatting
+  is stable, so two exports without a change are byte-identical.
+- Only the mirror's explicit (`user`-layer) values travel. The file never
+  contains a secret, an unevaluated expression, an array, a map, an object
+  union, a timestamp, or a host name. Arrays, maps, object unions, and
+  expressions are counted and reported as excluded values.
+- Portable values are scalars, scalar literal choices (an enum choice such as
+  the worktree cleanup policy), and scalar leaves of nested plain-object
+  groups.
+- With no explicit portable value the document is
+  `{ "version": 1, "settings": {} }` and the page states that no value exists.
+
+The file is a personal preferences artifact, not a backup of the profile: it
+can never reproduce expressions, container values, secrets, or ordinary
+configuration.
+
+## Apply-only import
+
+**Apply settings file** validates the whole document before writing
+(`version` exactly `1`, a `settings` object), then per named row:
+
+- Reject the row when any supplied path is not an editable, non-secret,
+  portable field of that row (Schemastery accepts extra keys, so the key check
+  is strict), when a supplied value is an unevaluated expression, or when a
+  value's shape fails before schema validation: `null` is always rejected,
+  booleans/numbers/strings are type-checked, a number must be finite, and a
+  literal choice must be one of the schema's literals.
+- Compute only `set` operations for values that differ from the current
+  effective value, and submit one atomic revision-fenced mutation per row.
+  Import never emits `unset` and never touches a row or value the document does
+  not name, so re-importing an unchanged export is a no-op and a sparse
+  document cannot erase configuration.
+- Report every named row as `applied`, `unchanged`, `missing` (the profile has
+  no such setup row), `rejected` (a conflict when the revision advanced, a
+  refusal otherwise), or `unconfirmed` (the write raised, so the outcome is
+  unknown). A rejected row does not block the others.
+
+Import preserves **effective values**, not stored override records. When a
+write makes a row equal to its inherited config, the Host may drop explicit
+defaults recorded equal to the default; their effective values stay the
+inherited ones and the row is reported as applied.
+
+Imported values can change destructive behavior: worktree cleanup
+(`staleDays`, `autoRemove`), review retry budgets, and checkpoint limits are
+real configuration. Treat the file as untrusted input even when it is
+self-authored.
+
+## Installation
+
+A setup installation already ships this bundle through `@dsh-setup/setup`.
+Update the setup bundle; do not also select `@dsh-setup/plugin-settings` for the
+same profile, because both mount the `dsh-setup-settings` row. A profile
+without the settings stack never shows the section, and disabling the row (or
+downgrading the set) turns the page off while written values stay valid.

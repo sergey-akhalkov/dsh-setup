@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import z from '@deepseek-ai/schemastery';
 import { adoptChange } from './adoption.js';
 import { registerWorkflowRoutes } from './api.js';
 import { installDefinition, loadApprovedDefinitions } from './approval-store.js';
@@ -30,7 +31,7 @@ import { registerActiveRunsContext } from './prompt.js';
 import { issueCompletionReceipt, listReceipts } from './receipts.js';
 import { definitionsRegistry } from './registry.js';
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js';
-import { concentratedClassSuffix, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
+import { concentratedClassSuffix, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_QUEUE, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeoutSource, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, reviewedInputs, reviewInputTree, signatureHash, specInputs, } from './review-snapshot.js';
@@ -929,6 +930,33 @@ function resolveSectionReview(markdown, run, change, frozen) {
     }
     return sectionReviewOf(coverage.section, coverage.covered, run.recordId);
 }
+/**
+ * Cordis's schema hook. The review budget and timeout are volatile, so an
+ * admission, retry, or attempt re-reads them through `resolveReviewQueue` /
+ * `resolveReviewTimeoutSource` without a remount. The structural fields stay
+ * ordinary: the mirror, verify commands, and reviewers cannot change behavior
+ * of an already-running engine this way. `apply` still validates every value
+ * fail-loud at load.
+ */
+export const Config = z.object({
+    allowIntent: z.boolean().default(false),
+    maxRuns: z.natural().default(DEFAULT_MAX_RUNS),
+    checkpointApplicability: z.any(),
+    verify: z.any(),
+    reviewers: z.any(),
+    reviewQueue: z.object({
+        enabled: z.boolean().default(DEFAULT_REVIEW_QUEUE.enabled),
+        concurrency: z.any(),
+        maxQueued: z.any(),
+        maxAttempts: z.natural().default(DEFAULT_REVIEW_QUEUE.maxAttempts).volatile(),
+        baseDelayMs: z.natural().default(DEFAULT_REVIEW_QUEUE.baseDelayMs).volatile(),
+        maxDelayMs: z.natural().default(DEFAULT_REVIEW_QUEUE.maxDelayMs).volatile(),
+        waitTimeoutMs: z.any(),
+    }),
+    timeouts: z.object({
+        review: z.natural().default(DEFAULT_REVIEW_TIMEOUT_MS).volatile(),
+    }),
+});
 export function apply(ctx, config = {}) {
     if (config.allowIntent !== undefined && typeof config.allowIntent !== 'boolean') {
         throw new Error('workflows allowIntent must be a boolean');
@@ -953,7 +981,8 @@ export function apply(ctx, config = {}) {
         }
     };
     const reviewers = resolveReviewers(config.reviewers, providerOptionsSupport);
-    const reviewTimeoutMs = resolveReviewTimeout(config.timeouts);
+    // Live: every review attempt and settlement read re-reads the reference.
+    const reviewTimeoutMs = resolveReviewTimeoutSource(config.timeouts);
     // Resolve the queue now so an invalid range fails the load; admission is
     // wired after the guarded run writer exists. The retired concurrency,
     // maxQueued, and waitTimeoutMs values are accepted and ignored.
@@ -2220,7 +2249,7 @@ export function apply(ctx, config = {}) {
                             (definition.trigger.condition === undefined ? undefined : currentChange);
                         if (suppressedChange === undefined)
                             continue;
-                        const settled = await settledWholeScopeOf(workspace, definition, suppressedStep, suppressedChange, reviewTimeoutMs);
+                        const settled = await settledWholeScopeOf(workspace, definition, suppressedStep, suppressedChange, reviewTimeoutMs());
                         if (settled !== undefined)
                             suppressed.set(definition.id, { change: suppressedChange, settled });
                     }
@@ -4061,7 +4090,7 @@ export function apply(ctx, config = {}) {
                 // path and the covered checked-task set. See `readSettledReviewRound`.
                 const wholeDigests = async () => {
                     const snapshotTree = bindsWorktree
-                        ? await reviewInputTree(workspace, { dir: changeDir }, defaultGit, AbortSignal.timeout(reviewTimeoutMs)).catch(() => undefined)
+                        ? await reviewInputTree(workspace, { dir: changeDir }, defaultGit, AbortSignal.timeout(reviewTimeoutMs())).catch(() => undefined)
                         : undefined;
                     return [
                         reviewDigest({
@@ -4356,7 +4385,7 @@ export function apply(ctx, config = {}) {
                                 specDigest,
                                 ...(liveTree === undefined ? {} : { tree: liveTree }),
                             });
-                            const snapshot = await createReviewSnapshot(workspace, { dir: changeDir }, unitKey, defaultGit, AbortSignal.timeout(reviewTimeoutMs), undefined, (reason) => fallbackReasons.set(reviewRun.id, reason.slice(0, 200)), reviewRun.id).catch(() => {
+                            const snapshot = await createReviewSnapshot(workspace, { dir: changeDir }, unitKey, defaultGit, AbortSignal.timeout(reviewTimeoutMs()), undefined, (reason) => fallbackReasons.set(reviewRun.id, reason.slice(0, 200)), reviewRun.id).catch(() => {
                                 fallbackReasons.set(reviewRun.id, 'the snapshot could not be built');
                                 return undefined;
                             });
@@ -4401,7 +4430,7 @@ export function apply(ctx, config = {}) {
                                     return `${String(changed.length)} change artifact(s) changed: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ', …' : ''}`;
                                 };
                             const fallbackTree = bindsWorktree
-                                ? await reviewInputTree(workspace, { dir: changeDir }, defaultGit, AbortSignal.timeout(reviewTimeoutMs)).catch(() => undefined)
+                                ? await reviewInputTree(workspace, { dir: changeDir }, defaultGit, AbortSignal.timeout(reviewTimeoutMs())).catch(() => undefined)
                                 : undefined;
                             return {
                                 prepared: {
@@ -4419,7 +4448,7 @@ export function apply(ctx, config = {}) {
                         }
                         // The snapshot freezes the reviewed tree; when it cannot be built,
                         // the live worktree is reviewed under the mutation guard.
-                        const snapshot = await createReviewSnapshot(workspace, { dir: changeDir }, unitKey, defaultGit, AbortSignal.timeout(reviewTimeoutMs), undefined, (reason) => fallbackReasons.set(reviewRun.id, reason.slice(0, 200)), reviewRun.id).catch(() => {
+                        const snapshot = await createReviewSnapshot(workspace, { dir: changeDir }, unitKey, defaultGit, AbortSignal.timeout(reviewTimeoutMs()), undefined, (reason) => fallbackReasons.set(reviewRun.id, reason.slice(0, 200)), reviewRun.id).catch(() => {
                             fallbackReasons.set(reviewRun.id, 'the snapshot could not be built');
                             return undefined;
                         });
@@ -4599,7 +4628,7 @@ export function apply(ctx, config = {}) {
                         change,
                         ...(task === undefined ? {} : { task }),
                         prepared: current.prepared,
-                        timeoutMs: reviewTimeoutMs,
+                        timeoutMs: reviewTimeoutMs(),
                         session: sessionId,
                         now: journal.time(),
                     };
@@ -6471,7 +6500,7 @@ export function apply(ctx, config = {}) {
                     : ((liveUnitRun?.id === current.id ? undefined : liveUnitRun?.id) ??
                         startingReviewUnitId(workspace, definition, reviewStep, String(current.context.name), definitions, current.id));
                 const review = reviewOwned && reviewStep !== undefined && typeof current.context.name === 'string'
-                    ? await reviewCloseStatus(workspace, current.context.name, definition, reviewStep, current, reviewOpenRuns, reviewScheduler?.liveRunById(current.id) !== undefined, dispatchFailure, siblingUnitRunId, reviewTimeoutMs)
+                    ? await reviewCloseStatus(workspace, current.context.name, definition, reviewStep, current, reviewOpenRuns, reviewScheduler?.liveRunById(current.id) !== undefined, dispatchFailure, siblingUnitRunId, reviewTimeoutMs())
                     : undefined;
                 const completion = definition.id === 'task-review' && typeof current.context.name === 'string'
                     ? taskReviewCompletion(workspace, current.context.name, { openRuns: reviewOpenRuns })
@@ -6586,7 +6615,7 @@ export function apply(ctx, config = {}) {
                                 undefined) {
                             continue;
                         }
-                        const settled = await settledWholeScopeOf(workspace, definition, settledStep, name, reviewTimeoutMs);
+                        const settled = await settledWholeScopeOf(workspace, definition, settledStep, name, reviewTimeoutMs());
                         if (settled === undefined || settled.verdict === 'PASS')
                             continue;
                         steer(`the close is refused: ${settledWholeScopeText(definition, name, settled)}`);

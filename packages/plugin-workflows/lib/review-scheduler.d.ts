@@ -70,7 +70,6 @@ export type ReviewAdmission = {
 export declare class ReviewScheduler {
     private readonly host;
     private readonly limits;
-    private readonly maxAttempts;
     private readonly queue;
     /** Every admitted entry by run id, so disposal can clean its snapshot up. */
     private readonly admitted;

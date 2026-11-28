@@ -11,6 +11,7 @@ import type {
   SubagentRuntime,
 } from '@deepseek-ai/dsh-subagent'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
+import z from '@deepseek-ai/schemastery'
 import { adoptChange } from './adoption.js'
 import { registerWorkflowRoutes } from './api.js'
 import { installDefinition, loadApprovedDefinitions } from './approval-store.js'
@@ -135,6 +136,7 @@ import {
   concentratedClassSuffix,
   concentratedFindingClasses,
   consumeReviewRequest,
+  DEFAULT_REVIEW_QUEUE,
   DEFAULT_REVIEW_TIMEOUT_MS,
   InputMutationError,
   localReviewRecordPath,
@@ -146,7 +148,7 @@ import {
   resolveReviewer,
   resolveReviewers,
   resolveReviewQueue,
-  resolveReviewTimeout,
+  resolveReviewTimeoutSource,
   reviewDigest,
   reviewPhase,
   reviewUnitKey,
@@ -1353,6 +1355,34 @@ export interface WorkflowsConfig {
   readonly timeouts?: Readonly<Record<string, unknown>>
 }
 
+/**
+ * Cordis's schema hook. The review budget and timeout are volatile, so an
+ * admission, retry, or attempt re-reads them through `resolveReviewQueue` /
+ * `resolveReviewTimeoutSource` without a remount. The structural fields stay
+ * ordinary: the mirror, verify commands, and reviewers cannot change behavior
+ * of an already-running engine this way. `apply` still validates every value
+ * fail-loud at load.
+ */
+export const Config: ReturnType<typeof z.object> = z.object({
+  allowIntent: z.boolean().default(false),
+  maxRuns: z.natural().default(DEFAULT_MAX_RUNS),
+  checkpointApplicability: z.any(),
+  verify: z.any(),
+  reviewers: z.any(),
+  reviewQueue: z.object({
+    enabled: z.boolean().default(DEFAULT_REVIEW_QUEUE.enabled),
+    concurrency: z.any(),
+    maxQueued: z.any(),
+    maxAttempts: z.natural().default(DEFAULT_REVIEW_QUEUE.maxAttempts).volatile(),
+    baseDelayMs: z.natural().default(DEFAULT_REVIEW_QUEUE.baseDelayMs).volatile(),
+    maxDelayMs: z.natural().default(DEFAULT_REVIEW_QUEUE.maxDelayMs).volatile(),
+    waitTimeoutMs: z.any(),
+  }),
+  timeouts: z.object({
+    review: z.natural().default(DEFAULT_REVIEW_TIMEOUT_MS).volatile(),
+  }),
+})
+
 export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   if (config.allowIntent !== undefined && typeof config.allowIntent !== 'boolean') {
     throw new Error('workflows allowIntent must be a boolean')
@@ -1380,7 +1410,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     }
   }
   const reviewers: ReviewerMap = resolveReviewers(config.reviewers, providerOptionsSupport)
-  const reviewTimeoutMs = resolveReviewTimeout(config.timeouts)
+  // Live: every review attempt and settlement read re-reads the reference.
+  const reviewTimeoutMs = resolveReviewTimeoutSource(config.timeouts)
   // Resolve the queue now so an invalid range fails the load; admission is
   // wired after the guarded run writer exists. The retired concurrency,
   // maxQueued, and waitTimeoutMs values are accepted and ignored.
@@ -2848,7 +2879,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               definition,
               suppressedStep,
               suppressedChange,
-              reviewTimeoutMs,
+              reviewTimeoutMs(),
             )
             if (settled !== undefined)
               suppressed.set(definition.id, { change: suppressedChange, settled })
@@ -4914,7 +4945,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 workspace,
                 { dir: changeDir },
                 defaultGit,
-                AbortSignal.timeout(reviewTimeoutMs),
+                AbortSignal.timeout(reviewTimeoutMs()),
               ).catch(() => undefined)
             : undefined
           return [
@@ -5226,7 +5257,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 { dir: changeDir },
                 unitKey,
                 defaultGit,
-                AbortSignal.timeout(reviewTimeoutMs),
+                AbortSignal.timeout(reviewTimeoutMs()),
                 undefined,
                 (reason: string) => fallbackReasons.set(reviewRun.id, reason.slice(0, 200)),
                 reviewRun.id,
@@ -5276,7 +5307,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     workspace,
                     { dir: changeDir },
                     defaultGit,
-                    AbortSignal.timeout(reviewTimeoutMs),
+                    AbortSignal.timeout(reviewTimeoutMs()),
                   ).catch(() => undefined)
                 : undefined
               return {
@@ -5300,7 +5331,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               { dir: changeDir },
               unitKey,
               defaultGit,
-              AbortSignal.timeout(reviewTimeoutMs),
+              AbortSignal.timeout(reviewTimeoutMs()),
               undefined,
               (reason: string) => fallbackReasons.set(reviewRun.id, reason.slice(0, 200)),
               reviewRun.id,
@@ -5511,7 +5542,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             change,
             ...(task === undefined ? {} : { task }),
             prepared: current.prepared,
-            timeoutMs: reviewTimeoutMs,
+            timeoutMs: reviewTimeoutMs(),
             session: sessionId,
             now: journal.time(),
           }
@@ -7675,7 +7706,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   reviewScheduler?.liveRunById(current.id) !== undefined,
                   dispatchFailure,
                   siblingUnitRunId,
-                  reviewTimeoutMs,
+                  reviewTimeoutMs(),
                 )
               : undefined
           const completion =
@@ -7815,7 +7846,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 definition,
                 settledStep,
                 name,
-                reviewTimeoutMs,
+                reviewTimeoutMs(),
               )
               if (settled === undefined || settled.verdict === 'PASS') continue
               steer(`the close is refused: ${settledWholeScopeText(definition, name, settled)}`)

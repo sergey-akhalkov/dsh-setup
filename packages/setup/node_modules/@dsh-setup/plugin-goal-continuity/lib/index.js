@@ -4,6 +4,7 @@ import { mkdir, readdir, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import z from '@deepseek-ai/schemastery';
 import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
 /** Cordis plugin name, equal to the package name. */
 export const name = '@dsh-setup/plugin-goal-continuity';
@@ -78,6 +79,19 @@ const INTEGER_RANGES = {
 /** Render one field diagnostic that names the field and its accepted range. */
 function fieldError(field, requirement) {
     return new Error(`goal-continuity: \`${field}\` ${requirement}`);
+}
+/**
+ * Read one possibly-live Schema volatile reference. A converted field is read
+ * through `.get()` on every decision, so a settings edit reaches the next
+ * checkpoint close, ask assumption, or review without a remount.
+ */
+function current(value) {
+    if (typeof value === 'object' &&
+        value !== null &&
+        typeof value.get === 'function') {
+        return value.get();
+    }
+    return value;
 }
 /** Integer block-review fields and their accepted inclusive range. */
 const BLOCK_REVIEW_INTEGER_RANGES = {
@@ -178,7 +192,7 @@ function resolveCheckpoint(raw) {
         }
     }
     const boolean = (field) => {
-        const value = record[field];
+        const value = current(record[field]);
         if (value === undefined)
             return DEFAULT_CHECKPOINT_CONFIG[field];
         if (typeof value !== 'boolean')
@@ -186,7 +200,7 @@ function resolveCheckpoint(raw) {
         return value;
     };
     const integer = (field) => {
-        const value = record[field];
+        const value = current(record[field]);
         if (value === undefined)
             return DEFAULT_CHECKPOINT_CONFIG[field];
         const [min, max] = CHECKPOINT_INTEGER_RANGES[field];
@@ -195,18 +209,29 @@ function resolveCheckpoint(raw) {
         }
         return value;
     };
+    // Validate the live fields once so a bad profile still fails the load.
+    integer('maxBlocks');
+    integer('maxMessageChars');
+    integer('laneStaleCheckpoints');
     return Object.freeze({
         automation: boolean('automation'),
         periodic: boolean('periodic'),
         enabled: boolean('enabled'),
         minToolCalls: integer('minToolCalls'),
         requireWrite: boolean('requireWrite'),
-        maxBlocks: integer('maxBlocks'),
+        // Live fields: the close gate reads them on every refusal and request.
+        get maxBlocks() {
+            return integer('maxBlocks');
+        },
         enforceParallel: boolean('enforceParallel'),
-        maxMessageChars: integer('maxMessageChars'),
+        get maxMessageChars() {
+            return integer('maxMessageChars');
+        },
         stepInterval: integer('stepInterval'),
         bottleneckAge: integer('bottleneckAge'),
-        laneStaleCheckpoints: integer('laneStaleCheckpoints'),
+        get laneStaleCheckpoints() {
+            return integer('laneStaleCheckpoints');
+        },
     });
 }
 /** Validate the compaction-recovery policy and apply its default. */
@@ -262,7 +287,7 @@ export function resolveConfig(raw) {
         warnLegacySpeedReview();
     }
     const boolean = (field) => {
-        const value = record[field];
+        const value = current(record[field]);
         if (value === undefined)
             return DEFAULT_CONFIG[field];
         if (typeof value !== 'boolean')
@@ -303,6 +328,8 @@ export function resolveConfig(raw) {
     if (assumptionPolicy !== 'operational' && assumptionPolicy !== 'reversible') {
         throw fieldError('assumptionPolicy', 'must be "operational" or "reversible"');
     }
+    // Validate the live field once so a bad profile still fails the load.
+    boolean('defaultOnPending');
     return Object.freeze({
         enabled: boolean('enabled'),
         resumeAfterRestart,
@@ -311,7 +338,10 @@ export function resolveConfig(raw) {
         autoGoalMinToolCalls: integer('autoGoalMinToolCalls'),
         watchdogSeconds: integer('watchdogSeconds'),
         watchdogGraceSeconds: integer('watchdogGraceSeconds'),
-        defaultOnPending: boolean('defaultOnPending'),
+        // Live: an ask answer reads it per decision.
+        get defaultOnPending() {
+            return boolean('defaultOnPending');
+        },
         assumptionPolicy,
         recovery: resolveRecovery(record.recovery),
         maxSessionResumes: integer('maxSessionResumes'),
@@ -322,6 +352,49 @@ export function resolveConfig(raw) {
         checkpoint: resolveCheckpoint(record.checkpoint),
     });
 }
+/**
+ * Cordis's schema hook. Four decision-time fields are volatile, so a settings
+ * write updates them in place: `defaultOnPending` is read per ask answer, and
+ * `checkpoint.maxBlocks`, `maxMessageChars`, and `laneStaleCheckpoints` are
+ * read per checkpoint close and request. The remaining fields stay ordinary
+ * because changing them at runtime cannot be honored (registration-bound
+ * switches, mirrored thresholds, timers), and `resolveConfig` still validates
+ * every value fail-loud at load.
+ */
+export const Config = z.object({
+    enabled: z.boolean().default(DEFAULT_CONFIG.enabled),
+    resumeAfterRestart: z.any(),
+    resumeAfterUserStop: z.any(),
+    autoGoal: z.any(),
+    autoGoalMinToolCalls: z.natural().default(DEFAULT_CONFIG.autoGoalMinToolCalls),
+    watchdogSeconds: z.natural().default(DEFAULT_CONFIG.watchdogSeconds),
+    watchdogGraceSeconds: z.natural().default(DEFAULT_CONFIG.watchdogGraceSeconds),
+    defaultOnPending: z.boolean().default(DEFAULT_CONFIG.defaultOnPending).volatile(),
+    assumptionPolicy: z.any(),
+    recovery: z.any(),
+    maxSessionResumes: z.natural().default(DEFAULT_CONFIG.maxSessionResumes),
+    roundExtension: z.natural().default(DEFAULT_CONFIG.roundExtension),
+    maxRoundExtensions: z.natural().default(DEFAULT_CONFIG.maxRoundExtensions),
+    hardMaxGoalRounds: z.natural().default(DEFAULT_CONFIG.hardMaxGoalRounds),
+    blockReview: z.any(),
+    checkpoint: z.object({
+        automation: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.automation),
+        periodic: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.periodic),
+        enabled: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.enabled),
+        minToolCalls: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.minToolCalls),
+        requireWrite: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.requireWrite),
+        maxBlocks: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.maxBlocks).volatile(),
+        enforceParallel: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.enforceParallel),
+        maxMessageChars: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.maxMessageChars).volatile(),
+        stepInterval: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.stepInterval),
+        bottleneckAge: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.bottleneckAge),
+        laneStaleCheckpoints: z
+            .natural()
+            .default(DEFAULT_CHECKPOINT_CONFIG.laneStaleCheckpoints)
+            .volatile(),
+    }),
+    speedReview: z.any(),
+});
 /** Shell outcomes kept per session; older entries are dropped. */
 const MAX_SHELL_OUTCOMES = 32;
 /** Start the step counter of a turn; in-memory state resets on a new turn. */
