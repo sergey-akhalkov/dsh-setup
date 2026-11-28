@@ -33,7 +33,7 @@ export interface Config {
     crossBlockRepeats?: number;
     /** Recovery notices allowed in one turn before the reset (default 3). */
     maxInterventionsPerTurn?: number;
-    /** Automatic turn resets allowed per session before the final stop (default 2). */
+    /** Consecutive automatic turn resets without a completed tool call before the final stop (default 2). */
     maxResetsPerSession?: number;
     /** Maximum characters of the repeated line quoted in a notice or stop reason (default 80). */
     previewChars?: number;

@@ -32,12 +32,20 @@ Each detection counts as one intervention in the current turn. Recovery is bound
    step's assistant message, tool calls, and results have settled, then cancels the turn with a hook
    cause and `keepInbox`. It removes only its own pending notice and starts exactly one follow-up
    turn whose notice asks for three bullets from the latest tool results (done, verified, next
-   action) and the next concrete action.
-3. **Final stop.** After `maxResetsPerSession` automatic resets (default 2), a persistent loop stops
-   the turn at the same step-end boundary with a reason that names the repeated line (capped) and the
-   limits, and starts no follow-up. This is the rare last resort.
+   action) and the next concrete action. A completed tool call - a settled `tool/result` or a
+   completed `tool-call` block in the guarded stream - restores the reset budget; the notice budget is
+   never refilled mid-turn.
+3. **Final stop.** After `maxResetsPerSession` automatic resets (default 2) with no completed tool call
+   between them, a persistent loop stops the turn at the same step-end boundary with a reason that
+   names the repeated line (capped), the limits, and the missing progress, and starts no follow-up.
+   With `maxResetsPerSession: 0` the first reset point is a final stop whose reason says turn resets
+   are disabled. This is the rare last resort.
 
-A turn that ends cleanly clears the reset budget, so an old failure does not poison later work.
+A turn that ends cleanly clears the reset budget, so an old failure does not poison later work. A
+completed tool call mid-turn clears only the reset budget; the turn keeps the notices it already spent,
+and its follow-up turn starts with a fresh notice budget. The reset-versus-final decision is made at
+the step-end boundary from the current budget, so a result that settles before the step closes still
+resets the turn.
 External cancellation wins over recovery: after the user, the parent, or disposal cancels the turn,
 the guard delivers no notice and starts no follow-up.
 
@@ -70,19 +78,19 @@ patch replaces the whole `config` object, so restate every field the row needs.
     finalFallback: stop
 ```
 
-| Field                     | Default | Meaning                                                                          |
-| ------------------------- | ------- | -------------------------------------------------------------------------------- |
-| `reasoning`               | `true`  | Inspect streamed reasoning.                                                      |
-| `text`                    | `false` | Inspect streamed visible text too.                                               |
-| `subagents`               | `false` | Also guard subagent sessions.                                                    |
-| `minRepeats`              | `5`     | Repetitions of one normalized line within a request that trigger a cut.          |
-| `minLineChars`            | `12`    | Lines shorter than this are ignored.                                             |
-| `crossBlockWindow`        | `10`    | Number of recent reasoning blocks kept for the cross-block signal.               |
-| `crossBlockRepeats`       | `4`     | Blocks containing the line (current block included) that trigger a cut.          |
-| `maxInterventionsPerTurn` | `3`     | Recovery notices before the next detection resets the turn.                      |
-| `maxResetsPerSession`     | `2`     | Automatic turn resets before the final stop; `0` stops at the first reset point. |
-| `previewChars`            | `80`    | Maximum characters of the repeated line quoted in a notice or stop reason.       |
-| `finalFallback`           | `stop`  | Last resort after the reset limit; `stop` is the supported value.                |
+| Field                     | Default | Meaning                                                                                           |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `reasoning`               | `true`  | Inspect streamed reasoning.                                                                       |
+| `text`                    | `false` | Inspect streamed visible text too.                                                                |
+| `subagents`               | `false` | Also guard subagent sessions.                                                                     |
+| `minRepeats`              | `5`     | Repetitions of one normalized line within a request that trigger a cut.                           |
+| `minLineChars`            | `12`    | Lines shorter than this are ignored.                                                              |
+| `crossBlockWindow`        | `10`    | Number of recent reasoning blocks kept for the cross-block signal.                                |
+| `crossBlockRepeats`       | `4`     | Blocks containing the line (current block included) that trigger a cut.                           |
+| `maxInterventionsPerTurn` | `3`     | Recovery notices before the next detection resets the turn.                                       |
+| `maxResetsPerSession`     | `2`     | Consecutive turn resets without a completed tool call before the final stop; `0` disables resets. |
+| `previewChars`            | `80`    | Maximum characters of the repeated line quoted in a notice or stop reason.                        |
+| `finalFallback`           | `stop`  | Last resort after the reset limit; `stop` is the supported value.                                 |
 
 `reasoning` and `text` cannot both be `false`, `crossBlockRepeats` cannot exceed
 `crossBlockWindow`, and every numeric field must be an integer in its documented range. Invalid
@@ -108,10 +116,13 @@ recovery ladder is exhausted, not on an ordinary loop.
 
 ## Final fallback
 
-The final stop is the safety valve against an endless cut/reset cycle. It uses the same step-end
-boundary, cancels synchronously with a hook cause, and writes no follow-up. The turn ends with an
-aborted reason that names the capped repeated line and both limits. Work after that point needs a new
-turn from the owner; the rest of the session and the profile are untouched.
+The final stop is the safety valve against an endless cut/reset cycle. It is reachable only after
+`maxResetsPerSession` resets with no completed tool call between them; the step-end boundary decides it
+from the current budget, so a tool result that settles before the step closes still resets. It uses the
+same step-end boundary, cancels synchronously with a hook cause, and writes no follow-up. The turn ends
+with an aborted reason that names the capped repeated line, both limits, and the absence of a completed
+tool call; with `maxResetsPerSession: 0` the reason says turn resets are disabled instead. Work after
+that point needs a new turn from the owner; the rest of the session and the profile are untouched.
 
 ## Privacy
 
@@ -127,6 +138,10 @@ by `previewChars`. It creates no guard-owned files or logs and registers no syst
   shingle signal only if that pattern is observed.
 - **Tool loops are out of scope.** The shipped `repeat-tool-reminder` covers identical tool calls; this
   guard only watches model output.
+- **Alternating distinct tool calls are not bounded.** Each completed tool call restores the reset
+  budget, so a model that alternates different read calls and repeats its reasoning can keep resetting
+  instead of reaching the final stop. The guard still cuts each repeated response; a hard total-reset
+  cap or a recovery child would be a separate decision.
 - **A tool-call block delays the cut.** Detection during a tool call lets the stream finish, so a long
   call can still burn tokens until it ends; the notice still reaches the next step.
 - **Subagents are excluded by default.** Enable `subagents` when a subagent loop is observed.
