@@ -1279,6 +1279,16 @@ export async function readNestedCheckouts(
   return { checkouts, complete: true }
 }
 
+/** The filesystem identity of a path when the platform provides one. */
+async function fileIdentity(path: string): Promise<string | undefined> {
+  try {
+    const stats = await lstat(path, { bigint: true })
+    return stats.ino === 0n ? undefined : `${String(stats.dev)}:${String(stats.ino)}`
+  } catch {
+    return undefined
+  }
+}
+
 /** One bounded, failure-safe read of one linked checkout. */
 export async function readWorktree(
   checkout: CheckoutEntry,
@@ -2108,6 +2118,7 @@ export async function readCandidateWorktree(
 ): Promise<CandidateRead | undefined> {
   const resolved = optionsWithDefaults(options)
   const identity = await resolveRepositoryIdentity(workspace, options)
+  const initialCommonId = await fileIdentity(identity.commonDir)
   const before = await listCheckouts(workspace, options)
   const beforePaths = await Promise.all(before.map(async (entry) => canonical(entry.path)))
   const entry = before.find(
@@ -2190,6 +2201,7 @@ export async function readCandidateWorktree(
       ? {}
       : await selectBase(resolved, identity.primary, lastPrimary.branch)
   const lastRepository = await resolveRepositoryIdentity(workspace, options)
+  const lastCommonId = await fileIdentity(lastRepository.commonDir)
   const lastIdentity: RepositoryIdentity = {
     primary: lastRepository.primary,
     commonDir: lastRepository.commonDir,
@@ -2201,7 +2213,10 @@ export async function readCandidateWorktree(
     registrationChange(afterEntry, lastEntry) !== undefined ||
     lastBase.base !== finalBase.base ||
     lastBase.baseCommit !== finalBase.baseCommit ||
-    lastRepository.commonDir !== identity.commonDir
+    lastRepository.commonDir !== identity.commonDir ||
+    (initialCommonId !== undefined &&
+      lastCommonId !== undefined &&
+      initialCommonId !== lastCommonId)
   if (
     registrationMoved ||
     (expectedCommonDir !== undefined && lastRepository.commonDir !== expectedCommonDir)
