@@ -20,6 +20,7 @@
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
     "test": "vitest run",
+    "test:runtime": "node scripts/verify-runtime.ts",
     "test:watch": "vitest",
     "check": "pnpm typecheck && pnpm lint && pnpm build && pnpm test",
     "gen": "node scripts/generate.ts",

@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import {
   chmod,
+  cp,
   mkdir,
   mkdtemp,
   readdir,
@@ -63,8 +64,13 @@ function git(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv): str
   })
 }
 
-async function newRepo(branch = 'main'): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), 'worktrees-git-'))
+const templates = new Map<string, string>()
+
+/** One initialized repository per base branch, rebuilt only on first use. */
+async function templateRepo(branch: string): Promise<string> {
+  const cached = templates.get(branch)
+  if (cached !== undefined) return cached
+  const root = await mkdtemp(join(tmpdir(), 'worktrees-git-template-'))
   temporary.push(root)
   git(root, ['init', '-q', '-b', branch])
   git(root, ['config', 'user.email', 'test@example.invalid'])
@@ -74,6 +80,15 @@ async function newRepo(branch = 'main'): Promise<string> {
   await writeFile(join(root, '.gitignore'), '.dsh/\n', 'utf8')
   git(root, ['add', '.'])
   git(root, ['commit', '-qm', 'fixture'])
+  templates.set(branch, root)
+  return root
+}
+
+/** A fresh copy of the branch's fixture, so a case still gets its own repository. */
+async function newRepo(branch = 'main'): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'worktrees-git-'))
+  temporary.push(root)
+  await cp(await templateRepo(branch), root, { recursive: true, preserveTimestamps: true })
   return root
 }
 

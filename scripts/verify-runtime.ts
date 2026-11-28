@@ -1,0 +1,229 @@
+/**
+ * Per-file test runtime reporter and budget gate.
+ *
+ * Runs Vitest once over one test directory or explicit test-file paths with the
+ * repository's JSON reporter, prints the seconds each measured file took
+ * slowest first, and exits 0 only when Vitest exited 0, every requested path was
+ * measured, and every measured file stayed under the per-file budget. A fast
+ * failing suite and an empty selection are refusals, not cheap rounds.
+ *
+ * Baseline measured on one Windows session of this repository, 2026-11-28,
+ * before the fixture cut in this change:
+ *
+ * | test file                                                    | seconds |
+ * | ------------------------------------------------------------ | ------- |
+ * | `packages/plugin-workflows/test/host-wiring.test.ts`          | 310     |
+ * | `packages/plugin-worktrees/test/git.test.ts`                  | 257     |
+ * | `packages/plugin-goal-continuity/test/lane-gate.test.ts`      | 41      |
+ *
+ * After the cut the same files measure 221 s, 66 s, and 15 s; a second run
+ * reproduced each post-cut number within the documented ±25 % tolerance.
+ * The per-file budget is the slowest baseline measurement (310 s) plus about
+ * 16 % headroom, rounded to 360 s. It keeps 63 % headroom over the slowest
+ * post-cut file and sits below the 979 s `git.test.ts` measurement that
+ * motivated the change, so a regression is visible before the 600 s tool
+ * timeout absorbs it. A busy host inflates these numbers several times over
+ * (one concurrent run measured host-wiring at 728 s), so a file over budget is
+ * a slow round to investigate, not by itself proof of a code regression.
+ * Override the budget with `--budget <seconds>` or `DSH_RUNTIME_BUDGET=<seconds>`
+ * on a machine whose measurement differs; the override records another
+ * machine's baseline, not a way to silence a regression.
+ *
+ * usage: node scripts/verify-runtime.ts <directory | test-file>... [--budget <seconds>]
+ */
+
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { rootDir } from './lib/workspace.ts'
+
+/** The documented configured per-file budget; see the tolerance above. */
+export const DEFAULT_BUDGET_SECONDS = 360
+
+const USAGE =
+  'usage: node scripts/verify-runtime.ts <directory | test-file>... [--budget <seconds>]'
+
+export interface FileRuntime {
+  /** The absolute path Vitest measured. */
+  file: string
+  seconds: number
+}
+
+/** One Vitest JSON report, narrowed to the fields this reporter reads. */
+export interface VitestReport {
+  testResults?: Array<{ name: string; startTime?: number; endTime?: number }>
+}
+
+export interface RuntimeRun {
+  /** Vitest's own exit code; a nonzero one is never a measured round. */
+  exitCode: number
+  /** The parsed JSON report, or `undefined` when Vitest wrote none. */
+  report?: VitestReport
+  /** The directories and files the caller asked for, as resolved paths. */
+  requested: readonly string[]
+  budgetSeconds: number
+}
+
+export interface RuntimeVerdict {
+  ok: boolean
+  /** One line per measured file, slowest first, then one line per problem. */
+  lines: string[]
+}
+
+function slashed(file: string): string {
+  const absolute = resolve(file).replaceAll('\\', '/')
+  return process.platform === 'win32' ? absolute.toLowerCase() : absolute
+}
+
+function inside(file: string, directory: string): boolean {
+  return file === directory || file.startsWith(`${directory}/`)
+}
+
+/** Measured files with their per-file wall time, slowest first. */
+export function measuredFiles(report: VitestReport | undefined): FileRuntime[] {
+  const files: FileRuntime[] = []
+  for (const result of report?.testResults ?? []) {
+    if (typeof result.startTime !== 'number' || typeof result.endTime !== 'number') continue
+    files.push({
+      file: result.name,
+      seconds: Math.max(0, (result.endTime - result.startTime) / 1000),
+    })
+  }
+  return files.sort((left, right) => right.seconds - left.seconds)
+}
+
+function requestedProblems(
+  measured: readonly FileRuntime[],
+  requested: readonly string[],
+): string[] {
+  const problems: string[] = []
+  const measuredSet = new Set(measured.map((entry) => slashed(entry.file)))
+  for (const requestedPath of requested) {
+    const target = resolve(requestedPath)
+    const directory = statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false
+    const matched = directory
+      ? measured.some((entry) => inside(slashed(entry.file), slashed(target)))
+      : measuredSet.has(slashed(target))
+    if (matched) continue
+    problems.push(
+      directory
+        ? `no test file was measured under "${requestedPath}"`
+        : `"${requestedPath}" was not measured`,
+    )
+  }
+  return problems
+}
+
+/**
+ * Decide one run from the data it produced: a zero exit, every requested path
+ * measured, and every measured file under the configured budget.
+ */
+export function judgeRuntime(run: RuntimeRun): RuntimeVerdict {
+  const measured = measuredFiles(run.report)
+  const lines = measured.map(
+    (entry) => `${entry.seconds.toFixed(1)} s  ${entry.file.replaceAll('\\', '/')}`,
+  )
+  const problems: string[] = []
+  if (run.exitCode !== 0) problems.push(`Vitest exited with code ${String(run.exitCode)}`)
+  if (run.report === undefined) problems.push('Vitest wrote no JSON report')
+  if (measured.length === 0) {
+    problems.push('Vitest measured no test file; the selection is empty')
+  } else {
+    problems.push(...requestedProblems(measured, run.requested))
+    for (const entry of measured) {
+      if (entry.seconds <= run.budgetSeconds) continue
+      problems.push(
+        `${entry.file.replaceAll('\\', '/')} took ${entry.seconds.toFixed(1)} s, over the ${String(run.budgetSeconds)} s per-file budget`,
+      )
+    }
+  }
+  for (const problem of problems) lines.push(`FAIL ${problem}`)
+  return { ok: problems.length === 0, lines }
+}
+
+interface CliArguments {
+  paths: string[]
+  budgetSeconds: number
+  error?: string
+}
+
+function parseArguments(argv: readonly string[]): CliArguments {
+  const paths: string[] = []
+  let override: string | undefined
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index] as string
+    if (argument === '--budget') {
+      override = argv[index + 1]
+      index += 1
+      if (override === undefined)
+        return { paths, budgetSeconds: 0, error: '--budget needs seconds' }
+      continue
+    }
+    paths.push(argument)
+  }
+  const configured = override ?? process.env.DSH_RUNTIME_BUDGET
+  const budgetSeconds = configured === undefined ? DEFAULT_BUDGET_SECONDS : Number(configured)
+  if (!Number.isFinite(budgetSeconds) || budgetSeconds <= 0) {
+    return {
+      paths,
+      budgetSeconds: 0,
+      error: `the per-file budget must be positive seconds, got "${String(configured)}"`,
+    }
+  }
+  if (paths.length === 0) return { paths, budgetSeconds, error: USAGE }
+  return { paths, budgetSeconds }
+}
+
+function readReport(file: string): VitestReport | undefined {
+  if (!existsSync(file)) return undefined
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as VitestReport
+  } catch {
+    return undefined
+  }
+}
+
+function main(argv: readonly string[]): number {
+  const parsed = parseArguments(argv)
+  if (parsed.error !== undefined) {
+    console.error(`verify-runtime: ${parsed.error}`)
+    return 2
+  }
+  const requested = parsed.paths.map((path) => resolve(rootDir, path))
+  // The report goes to an OS temp directory so a slow run never leaves a
+  // tracked or ignored scratch file behind.
+  const scratch = mkdtempSync(join(tmpdir(), 'dsh-verify-runtime-'))
+  const reportFile = join(scratch, 'vitest.json')
+  const vitest = fileURLToPath(new URL('../node_modules/vitest/vitest.mjs', import.meta.url))
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [vitest, 'run', '--reporter=json', `--outputFile=${reportFile}`, ...parsed.paths],
+      { cwd: rootDir, stdio: 'inherit' },
+    )
+    const report = readReport(reportFile)
+    const verdict = judgeRuntime({
+      exitCode: result.status ?? 1,
+      ...(report === undefined ? {} : { report }),
+      requested,
+      budgetSeconds: parsed.budgetSeconds,
+    })
+    for (const line of verdict.lines) console.log(`verify-runtime: ${line}`)
+    if (!verdict.ok) {
+      console.error(
+        `verify-runtime: failed; the budget is ${String(parsed.budgetSeconds)} s per file`,
+      )
+      return 1
+    }
+    console.log(`verify-runtime: ${String(verdict.lines.length)} file(s) measured under budget`)
+    return 0
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) {
+  process.exitCode = main(process.argv.slice(2))
+}
