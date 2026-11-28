@@ -24,7 +24,11 @@ import {
   retryDelayMs,
   type SettledRunState,
 } from './review-queue.js'
-import { type ReviewThreadEntry, readReviewThreadEntry } from './review-snapshot.js'
+import {
+  type ReviewThreadEntry,
+  readReviewThreadEntry,
+  readReviewThreadSequence,
+} from './review-snapshot.js'
 import { settleStep, type WorkflowRun } from './runs.js'
 
 /**
@@ -698,6 +702,19 @@ export class ReviewScheduler {
     } catch {
       // A failed or synchronously throwing preservation never blocks the
       // verdict settlement; the map is best effort.
+    }
+    // The settlement may have advanced the durable sequence; a retry of this
+    // admission must prepare from the committed baseline, not the original 0.
+    try {
+      const committed = await readReviewThreadSequence(entry.workspace, entry.snapshotKey)
+      if (committed > sequence) {
+        entry.request = {
+          ...entry.request,
+          prepared: { ...entry.request.prepared, threadSequence: committed },
+        }
+      }
+    } catch {
+      // A transient map read leaves the prepared sequence as it was.
     }
   }
 

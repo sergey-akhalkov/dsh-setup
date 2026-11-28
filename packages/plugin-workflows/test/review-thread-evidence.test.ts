@@ -7,6 +7,7 @@ import { currentSpecDigest } from '../src/host/evidence.ts'
 import type { SubagentRunner } from '../src/host/executors.ts'
 import { localRecordError } from '../src/host/projection.ts'
 import {
+  ProviderStartError,
   portableApprovalOf,
   type ReviewRecord,
   type ReviewRunInput,
@@ -394,6 +395,84 @@ describe('thread record evidence', () => {
     scheduler.dispose()
   })
 
+  it('advances the retry sequence after a transient attempt and keeps the live retry thread', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const def = definition()
+    const run = runFor(def)
+    const unitKey = run.id
+    const durablePath = join(root, '.dsh', 'workflows', 'review-threads.json')
+    const providerMap = join(root, '.dsh', 'delegation', 'codex-review-threads.json')
+    const writeThread = async (threadId: string): Promise<void> => {
+      await mkdir(join(root, '.dsh', 'delegation'), { recursive: true })
+      await writeFile(
+        providerMap,
+        JSON.stringify({
+          version: 1,
+          threads: [{ key: unitKey, threadId, cwd: root, sandbox: 'read-only' }],
+        }),
+        'utf8',
+      )
+    }
+    const durable = async (): Promise<{ threadId: string; sequence?: number } | undefined> => {
+      const text = await readFile(durablePath, 'utf8').catch(() => undefined)
+      if (text === undefined) return undefined
+      const map = JSON.parse(text) as {
+        threads: Array<{ key: string; threadId: string; sequence?: number }>
+      }
+      return map.threads.find((entry) => entry.key === unitKey)
+    }
+    let durableAtDiscard: { threadId: string; sequence?: number } | undefined
+    const tokens: string[] = []
+    let calls = 0
+    const scheduler = new ReviewScheduler(
+      { enabled: true, maxAttempts: 2, baseDelayMs: 10, maxDelayMs: 10 },
+      {
+        persistRun: async (_workspace, entry) => entry,
+        discardSnapshot: async () => {
+          durableAtDiscard = await durable()
+        },
+        preserveThreads: async (workspace, key, reviewCwd, sequence, settlement) => {
+          if (settlement !== undefined) tokens.push(settlement)
+          await mergeReviewThread(workspace, key, reviewCwd, sequence, settlement)
+        },
+      },
+    )
+    const runner: SubagentRunner = {
+      run: async () => {
+        calls += 1
+        await writeThread(calls === 1 ? 'thread-X' : 'thread-Y')
+        if (calls === 1) {
+          // A thrown provider start error is the classified transient failure
+          // the retry path handles.
+          throw new ProviderStartError('the provider did not start')
+        }
+        return { childId: 'child-2', completed: true, text: fencedPASS(digest) }
+      },
+    }
+    const admission = await scheduler.enqueue({
+      workspace: root,
+      run,
+      request: requestFor(def, run, root, digest, runner),
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    expect(admission.kind).toBe('accepted')
+    const recordPath = join(root, '.dsh/workflows/records/spec-review/auth/spec.json')
+    await waitFor(async () => {
+      const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+      if (text === undefined) return false
+      return (JSON.parse(text) as { verdict?: string }).verdict === 'PASS'
+    })
+    expect(calls).toBe(2)
+    // The retry prepared from the sequence the first settlement committed.
+    expect(durableAtDiscard).toMatchObject({ threadId: 'thread-Y', sequence: 2 })
+    expect(tokens).toHaveLength(2)
+    await mergeReviewThread(root, unitKey, root, 0, tokens[0])
+    expect(await durable()).toMatchObject({ threadId: 'thread-Y', sequence: 2 })
+    scheduler.dispose()
+  })
+
   it('updates a reused thread after a restart and leaves its replay sequence unchanged', async () => {
     const { root, digest } = await reviewWorkspace()
     const def = definition()
@@ -429,25 +508,32 @@ describe('thread record evidence', () => {
         settlement?: string,
       ) => mergeReviewThread(workspace, key, reviewCwd, sequence, settlement),
     }
+    let preservePaused = false
+    let releasePreserve: (() => void) | undefined
     const first = new ReviewScheduler(
       { enabled: true, maxAttempts: 2, baseDelayMs: 60_000, maxDelayMs: 60_000 },
-      host,
+      {
+        ...host,
+        preserveThreads: async (workspace, key, reviewCwd, sequence, settlement) => {
+          await mergeReviewThread(workspace, key, reviewCwd, sequence, settlement)
+          if (!preservePaused) {
+            // Hold the attempt after its real merge but before any publication
+            // or retry; disposal is the host crash in that window.
+            preservePaused = true
+            await new Promise<void>((resolve) => {
+              releasePreserve = resolve
+            })
+          }
+        },
+      },
     )
     const failing: SubagentRunner = {
       run: async () => {
         await writeThread('thread-X')
-        // A classified transient start failure: the attempt preserves its
-        // thread, publishes the ERROR, and enters retry backoff.
-        return {
-          childId: 'child-1',
-          completed: true,
-          text: `\`\`\`json\n${JSON.stringify({
-            digest,
-            verdict: 'ERROR',
-            failureClass: 'provider-not-started',
-            error: 'the provider did not start',
-          })}\n\`\`\``,
-        }
+        // A thrown provider start error is a classified transient failure; the
+        // paused preserve means no verdict/retry publication happens before
+        // disposal.
+        throw new ProviderStartError('the provider did not start')
       },
     }
     const firstAdmission = await first.enqueue({
@@ -459,16 +545,14 @@ describe('thread record evidence', () => {
       digest,
     })
     expect(firstAdmission.kind).toBe('accepted')
-    const recordPath = join(root, '.dsh/workflows/records/spec-review/auth/spec.json')
-    await waitFor(async () => {
-      const text = await readFile(recordPath, 'utf8').catch(() => undefined)
-      if (text === undefined) return false
-      return (JSON.parse(text) as { verdict?: string }).verdict === 'ERROR'
-    })
+    await waitFor(() => preservePaused)
     expect(await durableThread()).toBe('thread-X')
-    // The first attempt is in retry-wait (its 60s backoff); disposing is the
-    // host restart before the retry fires.
+    const recordPath = join(root, '.dsh/workflows/records/spec-review/auth/spec.json')
+    expect(await readFile(recordPath, 'utf8').catch(() => undefined)).toBeUndefined()
     first.dispose()
+    releasePreserve?.()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(await readFile(recordPath, 'utf8').catch(() => undefined)).toBeUndefined()
     // A fresh scheduler restarts the queue at attempt one; its live fallback
     // creates Y, which must replace X rather than look like the prior replay.
     const tokens: string[] = []
