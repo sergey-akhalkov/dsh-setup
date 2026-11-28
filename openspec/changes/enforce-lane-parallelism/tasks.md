@@ -27,7 +27,7 @@ fixture is the only cross-package artifact. The integration group is the last he
 
 ## 4. Contract, documentation, and gate card — `packages/plugin-working-principles/assets/working-principles/contract.md`, `docs/workflows.md`, `packages/plugin-workflows/src/client/locale.ts`
 
-- [x] 4.1 Rewrite the work-checkpoint and work-stream clauses to the one-lead, one-tag, mode/worktree, and serial-tail form within the 1,500-token budget; verify the budget test and `pnpm validate:repo`.
+- [x] 4.1 Rewrite the work-checkpoint and work-stream clauses to the one-lead, one-tag, mode/worktree, and serial-tail form within the 1,575-token budget; verify the budget test and `pnpm validate:repo`.
 - [x] 4.2 Update `docs/workflows.md` and the gate card locale: one-lane trigger, both tag forms and their applicability, the worktree reservation and serial-resource rules; verify the displayed example matches the gate.
 
 ## 5. Integration and release gate (serial) — `packages/setup/**`, `scripts/**` — `resource:merge-gate`
