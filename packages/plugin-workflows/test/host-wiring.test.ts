@@ -3888,7 +3888,8 @@ describe('turn-close lane dispatch', () => {
     if (specDigest === undefined) throw new Error('the change digest is missing')
     const digest = reviewDigest({ scope: 'whole', specDigest })
     const recordPath = '.dsh/workflows/records/spec-review/auth/spec.json'
-    await mkdir(join(recordPath, '..'), { recursive: true })
+    // engineGateHost's seeded PASS already creates the record directory inside
+    // the temporary workspace; the error record overwrites that seeded file.
     const writeError = async (findings: readonly Record<string, unknown>[]): Promise<void> => {
       await writeFile(
         join(workspace, recordPath),
