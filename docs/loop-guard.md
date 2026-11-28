@@ -131,9 +131,10 @@ disabled instead.
 
 The guard itself starts no turn after a final stop. In the setup bundle, the goal-continuity supervisor
 treats `loop-guard:final:` as a terminal stop and claims one compaction recovery: when recovery is
-enabled and compaction succeeds it re-arms the goal and resumes once, while a disabled, unavailable, or
-failed recovery blocks the goal with `continuity-stopped` until a direct user message. Without the
-supervisor, the rest of the session and the profile are untouched.
+enabled and compaction succeeds it re-arms the goal and resumes once. When recovery is disabled,
+unavailable, or fails, the goal stays blocked with `continuity-stopped`; its notice directs the owner to
+review the cause and use `/goal resume` to restart goal rounds, and an ordinary later message does not
+resume the blocked goal. Without the supervisor, the rest of the session and the profile are untouched.
 
 ## Privacy
 
