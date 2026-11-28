@@ -103,15 +103,17 @@ function requestedProblems(
   for (const requestedPath of requested) {
     const target = resolve(requestedPath)
     const directory = statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false
-    const matched = directory
-      ? measured.some((entry) => inside(slashed(entry.file), slashed(target)))
-      : measuredSet.has(slashed(target))
-    if (matched) continue
-    problems.push(
-      directory
-        ? `no test file was measured under "${requestedPath}"`
-        : `"${requestedPath}" was not measured`,
-    )
+    // A directory cannot prove that every selected suite was measured: the report only lists
+    // suites that produced timings, so one timing would pass an unchecked selection.
+    if (directory) {
+      const timed = measured.filter((entry) => inside(slashed(entry.file), slashed(target))).length
+      problems.push(
+        `"${requestedPath}" is a directory; ${String(timed)} file(s) carried a timing — pass the test files to measure`,
+      )
+      continue
+    }
+    if (measuredSet.has(slashed(target))) continue
+    problems.push(`"${requestedPath}" was not measured`)
   }
   return problems
 }
