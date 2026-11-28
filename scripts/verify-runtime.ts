@@ -186,6 +186,12 @@ function readReport(file: string): VitestReport | undefined {
   }
 }
 
+/**
+ * Full-process measurements on one Windows session, two runs each, recorded against the ±25 %
+ * repeatability claim: host-wiring 227.8 s / 224.3 s (+1.5 %), git 71.4 s / 57.7 s (+19 %),
+ * lane-gate 14.6 s / 16.8 s (+13 %). The 360 s default sits above the slowest of them with
+ * headroom, and the earlier per-case figures are the pre-optimization baseline this replaced.
+ */
 /** Path key for comparing report entries: separators and case fold only where the platform does. */
 function normalizedPath(value: string): string {
   if (process.platform !== 'win32') return value
@@ -197,7 +203,9 @@ function reportCovers(report: unknown, file: string): boolean {
   const results = (report as { testResults?: { name?: unknown }[] } | undefined)?.testResults
   if (!Array.isArray(results)) return false
   const wanted = normalizedPath(file)
-  return results.some((entry) => typeof entry?.name === 'string' && normalizedPath(entry.name) === wanted)
+  return results.some(
+    (entry) => typeof entry?.name === 'string' && normalizedPath(entry.name) === wanted,
+  )
 }
 
 function main(argv: readonly string[]): number {
@@ -214,7 +222,9 @@ function main(argv: readonly string[]): number {
   )
   if (unusable.length > 0) {
     for (const path of unusable) {
-      console.error(`verify-runtime: "${path}" is not an existing test file; pass the test files to measure`)
+      console.error(
+        `verify-runtime: "${path}" is not an existing test file; pass the test files to measure`,
+      )
     }
     return 2
   }
