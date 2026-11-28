@@ -44,8 +44,9 @@ Each detection counts as one intervention in the current turn. Recovery is bound
 A turn that ends cleanly clears the reset budget, so an old failure does not poison later work. A
 completed tool call mid-turn clears only the reset budget; the turn keeps the notices it already spent,
 and its follow-up turn starts with a fresh notice budget. The reset-versus-final decision is made at
-the step-end boundary from the current budget, so a result that settles before the step closes still
-resets the turn.
+the step-end boundary from the current budget: with a positive `maxResetsPerSession`, a result that
+settles before the step closes restores the budget and resets the turn; with `maxResetsPerSession: 0`
+there is no budget to restore, so the same result leaves the first reset point as the final stop.
 External cancellation wins over recovery: after the user, the parent, or disposal cancels the turn,
 the guard delivers no notice and starts no follow-up.
 
@@ -108,21 +109,31 @@ Do not install both the setup bundle and this plugin individually: the row id wo
 
 ## Goal-pause trade-off
 
-The recovery notice is ordinary steering, so it does not cancel the turn and does not touch a goal. The
-automatic turn reset is a cancellation: `dsh-goal-round-driver` pauses a goal when its round is
-cancelled, and the follow-up turn is a normal user turn. The goal stays paused until the owner resumes
-it. That one residual manual action is the documented cost of the reset, and it happens only after the
-recovery ladder is exhausted, not on an ordinary loop.
+Run alone, the guard does not touch a goal: the recovery notice is ordinary steering, and the
+automatic turn reset is a cancellation that `dsh-goal-round-driver` would otherwise record as a paused
+goal round. The setup bundle ships [`@dsh-setup/plugin-goal-continuity`](goal-continuity.md) enabled by
+default, and its reset handoff keeps the goal `active` (disarmed) across a `loop-guard:reset:`
+cancellation instead of pausing it. The guard's own follow-up turn runs with the goal still active; a
+resumable settlement of that follow-up re-arms the goal, and a follow-up that does not qualify leaves
+the goal active and disarmed for a later direct user message. The reset itself requires no manual
+resume, and it happens only after the recovery ladder is exhausted, not on an ordinary loop.
 
 ## Final fallback
 
 The final stop is the safety valve against an endless cut/reset cycle. It is reachable only after
 `maxResetsPerSession` resets with no completed tool call between them; the step-end boundary decides it
-from the current budget, so a tool result that settles before the step closes still resets. It uses the
-same step-end boundary, cancels synchronously with a hook cause, and writes no follow-up. The turn ends
-with an aborted reason that names the capped repeated line, both limits, and the absence of a completed
-tool call; with `maxResetsPerSession: 0` the reason says turn resets are disabled instead. Work after
-that point needs a new turn from the owner; the rest of the session and the profile are untouched.
+from the current budget, so with a positive limit a tool result that settles before the step closes
+still resets, while at `maxResetsPerSession: 0` the first reset point is the final stop and the same
+result changes nothing. It uses the same step-end boundary, cancels synchronously with a hook cause,
+and writes no follow-up. The turn ends with an aborted reason that names the capped repeated line, both
+limits, and the absence of a completed tool call; with a zero limit the reason says turn resets are
+disabled instead.
+
+The guard itself starts no turn after a final stop. In the setup bundle, the goal-continuity supervisor
+treats `loop-guard:final:` as a terminal stop and claims one compaction recovery: when recovery is
+enabled and compaction succeeds it re-arms the goal and resumes once, while a disabled, unavailable, or
+failed recovery blocks the goal with `continuity-stopped` until a direct user message. Without the
+supervisor, the rest of the session and the profile are untouched.
 
 ## Privacy
 
