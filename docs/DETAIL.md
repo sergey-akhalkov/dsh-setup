@@ -60,9 +60,10 @@ only the automatic sweep and leave the explicit manual path.
 The `sizes` route measures each checkout of one Host-issued workspace scope. The walk does not follow
 symlinks or junctions; it stops at 20,000 files, 5 seconds, an unreadable directory, or another
 registered checkout root, and a stopped scan is marked `partial` with the reason instead of being
-reported as zero. Measurements are cached for two minutes; `Rescan sizes` bypasses a fresh cache and
-keeps the previous values on screen until the new ones replace them. The `list` and `overview` routes
-read the cache and never scan, so a workspace with no measurement shows `null` rather than `0`.
+reported as zero. Measurements are cached for two minutes; `Rescan sizes` bypasses a fresh cache,
+rescans every workspace listed in the overview (not only ones with an unknown total), and keeps the
+previous values on screen until the new ones replace them. The `list` and `overview` routes read the
+cache and never scan, so a workspace with no measurement shows `null` rather than `0`.
 
 The `overview` route accepts only the current live session or a Host-issued workspace identifier, never
 a path. It maps each retained workspace to its primary checkout, dedupes by Git common directory, and
@@ -75,13 +76,16 @@ identifier for `detail`, `diff`, `reports`, `sweep`, and `remove`.
 The `diff` route is read-only and runs fixed Git arguments against a path re-resolved from a fresh
 inventory. It returns the commits outside the base branch and the working-tree changes (staged and
 unstaged kept apart), with file statuses, line stats, and a unified diff. Output is capped at 256 KiB,
-2000 lines, and 50 files per view; a capped response sets `truncated` and `truncatedReason`. Files are
-read only through a path that canonicalizes inside the checkout, so an intermediate symlink or junction
-that escapes it is refused and named as not reviewable. Binary files, submodules, opaque directories,
-an unknown base, and unverifiable flagged files remain readable but issue no fingerprint; force delete
-is then unavailable. When the loss set is verifiable, the route returns the same fingerprint the
-`remove` route recomputes. Fingerprinting enforces a 16 MiB input budget before hashing any whole file,
-so a small diff over large content still disables force delete.
+2000 lines, and 50 files across the response; a capped response sets `truncated` and
+`truncatedReason`. Files are read only through a path that canonicalizes inside the checkout, so an
+intermediate symlink or junction that escapes it is refused and named as not reviewable. Binary files
+are readable and have no text diff, but their content is still fingerprinted, so a binary within the
+input budget can be force-deleted after confirmation. Submodules, opaque directories, an unknown base,
+and unverifiable flagged files remain readable but issue no fingerprint; force delete is then
+unavailable. When the loss set is verifiable, the route returns the same fingerprint the `remove` route
+recomputes. Fingerprinting enforces a 16 MiB input budget before hashing any whole file, so a changed
+file whose complete content exceeds the budget disables force delete; the Host names that file in the
+refusal.
 
 The panel opens on the current workspace: a measured linked size and a safe/review/in-use bar, a
 protected primary strip, selectable rows, and a sticky bulk bar. Safe rows are preselected; review
@@ -140,8 +144,12 @@ decision.
   confirmation presented for a row that has since become safe is refused as stale. Only a matching
   confirmation passes `--force`, and the branch remains.
 - **Bulk cleanup**: the preview preselects safe rows, leaves review rows explicit, disables in-use and
-  permanently protected rows, and removes each selected row through its own re-validation. The UI
-  reports per-row outcomes, so one refusal does not roll back the others.
+  permanently protected rows, and removes each selected row through its own re-validation. Selecting a
+  review row loads its confirmation and shows the exact loss before a force run; the force action stays
+  disabled until every selected confirmation is loaded and the owner acknowledges them, and it submits
+  those stored fingerprints rather than a fresh one. A refused fingerprint closes that row to a new
+  review, and the UI reports per-row removed, failed, skipped, and protected outcomes, so one refusal
+  does not roll back the others.
 - **Ignored files**: they are not part of the status read, do not appear in the confirmation and are
   not fingerprinted; they are removed together with an eligible checkout. The default `managed` scope
   keeps that exposure to agent-created lane worktrees, while `autoRemove: all` extends it to manual

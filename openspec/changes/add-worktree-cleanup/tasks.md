@@ -36,7 +36,13 @@
 
 - [x] 5.1 Add the plugin to `packages/setup/defaults.yml` and the setup composition, run `pnpm build` and then `pnpm gen`, and commit the regenerated setup dependency tree, vendored package, and patch; verify `pnpm build` emits both the Host and Client outputs after lanes 3 and 4 merged, `pnpm gen:check` reports no drift, and the vendored package loads its Host modules and registered Client entry.
 - [x] 5.2 Document the bundle in `docs/plugins.md`, `README.md`, and `docs/DETAIL.md`, including the four config defaults, the permanent-versus-advisory protection split, and the report path; verify `pnpm lint` passes on the edited Markdown and the documented config keys match the schema.
-- [x] 5.3 Verify the market and installer path: the setup bundle declares the new package dependency, the installer bundle lists are unchanged, `pnpm validate:repo`, `pnpm validate:composition`, and `pnpm validate:installer` pass, and the installer validator has run the installer against a throwaway Windows profile for this revision.
+- [ ] 5.3 Verify the market and installer path: the setup bundle declares the new package dependency, the installer bundle lists are unchanged, `pnpm validate:repo`, `pnpm validate:composition`, and `pnpm validate:installer` pass, and the installer validator has run the installer against a throwaway Windows profile for this revision.
+
+  Remediation dependency (2026-11-28): the installer pass is still blocked on the lane-owned
+  `plugin-goal-continuity` publish-list fix. This branch's source package still omits `lane-roots.js`,
+  so `pnpm gen` regenerates a vendored Host entry that cannot import; the setup tree cannot be
+  validated as loadable. Re-run the installer evidence after the lead regenerates the vendored
+  setup bundle from the corrected package and record its tree ID here.
 
 ## Historical: first panel acceptance (superseded)
 
@@ -132,15 +138,29 @@
   `pnpm lint` passes on the edited Markdown.
 - [x] 9.2 Run `pnpm build` and `pnpm gen`; verify `pnpm gen:check` reports no drift and the vendored
   `@dsh-setup/plugin-worktrees` serves the new Host routes and Client bundle.
-- [x] 9.3 Run the live acceptance in a throwaway `DSH_HOME` with a seeded repository: measured sizes
+- [ ] 9.3 Run the live acceptance in a throwaway `DSH_HOME` with a seeded repository: measured sizes
   (including a partial scan), the overview with per-workspace totals, a diff for an unmerged commit
   and a dirty file, a confirmed force delete that keeps the branch, an in-use refusal, a bulk partial
   outcome, History after a sweep, a retained workspace after its last session ends, a direct in-use remove refusal, a dirty checkout whose turn starts after confirmation, a staged-only edit, a nested checkout counted once, a rescan before cache expiry, a same-path edit between diff and confirmation, an unknown-base review with force unavailable, an intermediate symlink that reads no external file, a fingerprint input budget exceeded by small-diff binaries with force unavailable, the ignored-files warning for a manual worktree, and History with `Sweep now` on the selected retained workspace. Record the before/after `git worktree list`, report files, and
   the key screenshots in `acceptance.json`.
+
+  Remediation status (2026-11-28): the code and regression suite now cover the review findings
+  (review-bound bulk fingerprints, junction containment, workspace-scoped History, overview rescan,
+  per-row bulk outcomes, pre-turn confirmation, and the preserved recorder fields). The live rerun
+  could not run in this environment: the installed DSH app is `0.2.2-rc.2`, whose packaged
+  `app.asar` profile boot exits before the acceptance script can drive a session, and the installed
+  CLI host has no live session to address (the plugin routes return `The session is not live in this
+  host`). The earlier rc.5 live record is preserved, not relabeled as this revision. The task stays
+  unchecked until the live walkthrough is rerun with a working DSH host.
 - [x] 9.4 Check mockup parity: render the panel and overview at 718px and at a narrow width and compare
   the hierarchy, labels, states, and spacing with `mockups/worktrees-c-cleanup.png`,
   `worktrees-c-workspaces.png`, `worktrees-d-diff.png`, and `worktrees-review-sheet.png`; record any
   intentional deviation in `design.md` before closing.
+
+  Remediation (2026-11-28): the six parity renders were regenerated from the current built Client
+  (`cleanup` at 718 and 360 px, `workspaces` at 718 and 360 px, the diff sheet, and the cleanup sheet)
+  and stored with the change under `acceptance-evidence/parity/`; `acceptance.json` now references the
+  committed files rather than the absent `.tmp` paths.
 - [ ] 9.5 Run the full gate (`pnpm build`, `git diff --exit-code`, `pnpm gen:check`, `pnpm
   typecheck`, `pnpm lint`, `pnpm test`, `pnpm validate:repo`, `pnpm validate:composition`, `pnpm
   validate:installer`) and record the result.
