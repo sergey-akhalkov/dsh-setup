@@ -124,7 +124,9 @@ export declare function createRun(input: CreateRunInput): WorkflowRun;
 export interface WriteRunOptions {
     readonly renameSync?: typeof renameSync;
 }
-export declare function writeRunSync(workspace: string, run: WorkflowRun, auth: HostAuth, options?: WriteRunOptions): void;
+export declare function writeRunSync(workspace: string, run: WorkflowRun, auth: HostAuth, options?: WriteRunOptions & {
+    cancelled?: () => boolean;
+}): void;
 export interface WriteRunAsyncOptions {
     readonly rename?: typeof rename;
     /** Checked immediately before the run file is published. */

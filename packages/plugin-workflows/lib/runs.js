@@ -131,6 +131,10 @@ export function writeRunSync(workspace, run, auth, options = {}) {
     const target = runPath(workspace, run.id);
     const temporary = `${target}.${String(process.pid)}.${randomBytes(4).toString('hex')}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(stored, null, 2)}\n`, 'utf8');
+    if (options.cancelled?.() === true) {
+        unlinkSync(temporary);
+        return;
+    }
     try {
         ;
         (options.renameSync ?? renameSync)(temporary, target);

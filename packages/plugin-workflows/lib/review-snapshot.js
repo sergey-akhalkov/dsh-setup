@@ -38,6 +38,18 @@ async function readThreadEntries(path) {
         return [];
     }
 }
+/**
+ * Read for a rewrite: undefined only on a real I/O error, [] when the map is
+ * missing. A transient failure must skip the write, never erase other units.
+ */
+async function readThreadEntriesForWrite(path) {
+    try {
+        return parseReviewThreads(await readFile(path, 'utf8'));
+    }
+    catch (error) {
+        return error?.code === 'ENOENT' ? [] : undefined;
+    }
+}
 /** One unit's durable settlement sequence; a map without one predates the guard. */
 function sequenceOf(entries, key) {
     const entry = entries.find((candidate) => candidate.key === key);
@@ -82,7 +94,9 @@ export async function mergeReviewThread(workspace, key, reviewCwd, sequence, set
         return;
     const path = resolve(workspace, REVIEW_THREADS_STATE);
     await withPathLock(threadStateChains, path, async () => {
-        const prior = await readThreadEntries(path);
+        const prior = await readThreadEntriesForWrite(path);
+        if (prior === undefined)
+            return;
         const existing = prior.find((entry) => entry.key === key);
         // Only the same attempt's replay is a no-op; a distinct settlement, even
         // when it resumes the same thread id, must advance the sequence.
@@ -141,7 +155,9 @@ async function preserveReviewThreads(cwd, worktree, unitKey, leaseSequence) {
         return;
     const path = resolve(cwd, REVIEW_THREADS_STATE);
     await withPathLock(threadStateChains, path, async () => {
-        const prior = await readThreadEntries(path);
+        const prior = await readThreadEntriesForWrite(path);
+        if (prior === undefined)
+            return;
         const durable = sequenceOf(prior, unitKey);
         // A legacy lease has no recorded sequence: it predates the guard, so its
         // baseline is zero and a newer settlement still fences it out.
@@ -172,8 +188,12 @@ function withPathLock(chains, path, work) {
     chains.set(path, next.then(() => undefined, () => undefined));
     return next;
 }
-/** Put the durable thread map into a freshly built checkout before the reviewer starts. */
-async function restoreReviewThreads(cwd, worktree) {
+/**
+ * Put the selected unit's durable thread into a freshly built checkout before
+ * the reviewer starts. Only that unit's entry is copied: the checkout is
+ * review input and must not receive another unit's thread handle.
+ */
+async function restoreReviewThreads(cwd, worktree, key) {
     let state;
     try {
         state = await readFile(resolve(cwd, REVIEW_THREADS_STATE), 'utf8');
@@ -184,7 +204,10 @@ async function restoreReviewThreads(cwd, worktree) {
     try {
         const target = join(worktree, CODEX_THREADS_STATE);
         await mkdir(dirname(target), { recursive: true });
-        await writeFile(target, state, 'utf8');
+        await writeFile(target, `${JSON.stringify({
+            version: 1,
+            threads: parseReviewThreads(state).filter((entry) => entry.key === key),
+        })}\n`, 'utf8');
     }
     catch {
         // A missing restore only costs a fresh thread; it never fails the review.
@@ -632,7 +655,7 @@ export async function createReviewSnapshot(cwd, change, key, runGit, signal, aft
                 .trim();
             await startSnapshotLeaseByName(cwd, name, key, undefined, owner);
             await runGit(['worktree', 'add', '--detach', worktree, commit], root, signal);
-            await restoreReviewThreads(cwd, worktree);
+            await restoreReviewThreads(cwd, worktree, key);
             const frozenChange = resolve(worktree, relChange);
             await mkdir(dirname(frozenChange), { recursive: true });
             await cp(change.dir, frozenChange, { recursive: true, force: true, dereference: true });
