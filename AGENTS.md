@@ -39,7 +39,7 @@ pnpm install
 
 pnpm check                   # full gate: typecheck -> lint -> build -> test; one per lane handoff
 pnpm exec vitest run <file>  # narrow check for the touched paths on an intermediate commit
-pnpm verify:runtime          # per-file suite runtime against the budget (script lands with this change)
+pnpm test:runtime <file>          # per-file suite runtime against the budget (script lands with this change)
 pnpm gen:check               # generated YAML/manifest/vendored tree matches its sources
 pnpm validate:repo
 pnpm dogfood                 # Windows: verify install.ps1 against a copy of the live desktop profile
@@ -49,7 +49,7 @@ An intermediate commit runs a narrow check for its touched paths; one full `pnpm
 handoff on the revision it covers. A code or shipped-asset change after a passing gate needs a fresh
 gate; a verdict-only round runs nothing. `.github/workflows/validate.yml` runs only on a push to
 `main`, a pull request, or manual dispatch, so a lane branch without a pull request gets no run and the
-local handoff gate covers it. `pnpm verify:runtime` is the narrow check for a change touching the
+local handoff gate covers it. `pnpm test:runtime <file>` is the narrow check for a change touching the
 three dominant suites (`git`, `host-wiring`, `lane-gate`); on one Windows session, one review run is
 ~2 min, one fix handoff p50 ~19 min, and the suites run 979 s and 5-10 min. Command reference and CI
 sequence: [docs/contributing.md](docs/contributing.md#commands-reference).

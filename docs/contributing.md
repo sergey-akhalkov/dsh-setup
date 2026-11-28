@@ -53,7 +53,7 @@ rebuild (`git diff --exit-code` after `pnpm build`, plus `pnpm gen:check`).
 | `pnpm exec vitest run <file>`                 | One test file                                                                                                                         | focused work                                                                    |
 | `pnpm exec vitest run -t "<name>"`            | One test by name                                                                                                                      | focused work                                                                    |
 | `pnpm check`                                  | The full local gate: `typecheck` -> `lint` -> `build` -> `test`                                                                       | one per lane handoff                                                            |
-| `pnpm verify:runtime`                         | Per-file Vitest runtime, slowest first, against the configured budget (the package script lands with this change)                     | a change touching a dominant suite                                              |
+| `pnpm test:runtime <file>`                         | Per-file Vitest runtime, slowest first, against the configured budget (the package script lands with this change)                     | a change touching a dominant suite                                              |
 | `pnpm validate:repo`                          | Static manifests, fragments, defaults, installer metadata copy, machine-path/secret scan, `AGENTS.md` budget                          | before commit                                                                   |
 | `pnpm validate:composition`                   | Installs `packages/setup` into a throwaway `ci` profile with the published DSH CLI and checks the composed `--dump-config`            | setup/plugin composition change                                                 |
 | `pnpm validate:installer`                     | Runs `install.ps1` against a throwaway profile (Windows only; skipped elsewhere)                                                      | installer or composition change                                                 |
@@ -72,14 +72,14 @@ Useful environment variables: `DSH_CLI` (CLI command to use instead of `pnpm dlx
 ### Verification cadence and measured baseline
 
 An intermediate commit runs a narrow check for its touched paths: `pnpm typecheck`, `pnpm lint:fix`,
-`pnpm exec vitest run <file>`, or `pnpm verify:runtime`. One full `pnpm check` runs at a lane handoff
+`pnpm exec vitest run <file>`, or `pnpm test:runtime <file>`. One full `pnpm check` runs at a lane handoff
 on the revision it covers. A code or shipped-asset change after a passing gate needs a fresh gate; a
 verdict-only round changes neither and runs nothing.
 
 `.github/workflows/validate.yml` runs only on a push to `main`, a pull request, or manual dispatch, so
 a lane branch without a pull request gets no run and the local handoff gate is its authority.
 
-`pnpm verify:runtime` is the per-file Vitest runtime reporter: it prints seconds per file, slowest
+`pnpm test:runtime <file>` is the per-file Vitest runtime reporter: it prints seconds per file, slowest
 first, and succeeds only when Vitest exited 0, every requested file was measured, and every file is
 under the configured budget (the package script lands with this change). It is the narrow check for a
 change touching `packages/plugin-worktrees/test/git.test.ts`,
