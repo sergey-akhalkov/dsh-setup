@@ -138,7 +138,7 @@ The two always-on clauses name one lead lane, one tag, a shared `resource:` tail
 exception, and the worktree root. The Workflows gate card in
 `packages/plugin-workflows/src/client/locale.ts` states the same trigger (one lane, not two), the
 same accepted tag field (name or description, never the prompt alone), and the worktree and
-serial-resource rules. The contract stays within 1,500 estimated tokens.
+serial-resource rules. The contract stays within 1,575 estimated tokens.
 
 ## Risks / Trade-offs
 
