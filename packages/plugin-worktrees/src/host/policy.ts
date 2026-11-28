@@ -107,6 +107,18 @@ function isStale(facts: WorktreeFacts, now: number, staleDays: number): boolean 
   return now - facts.lastActivityMs >= staleDays * DAY_MS
 }
 
+/** Name the idle threshold whenever the row is escalated to `stalled`. */
+function stalledReason(
+  reason: string,
+  facts: WorktreeFacts,
+  now: number,
+  staleDays: number,
+): string {
+  if (!isStale(facts, now, staleDays)) return reason
+  const idle = Math.floor((now - facts.lastActivityMs) / DAY_MS)
+  return `${reason}; inactive for ${plural(idle, 'day')} (staleDays ${String(staleDays)})`
+}
+
 /** The idle window compares the checkout's creation with last activity, per the design. */
 function idleWindowOpen(facts: WorktreeFacts, now: number, minIdleMinutes: number): boolean {
   const activity = Math.max(facts.lastActivityMs, facts.createdMs)
@@ -285,7 +297,10 @@ export function planWorktree(
     // A zero timestamp from a failed activity read is not proof of idleness, so
     // only a complete read may escalate the row to `stalled`.
     const stalled = facts.activityComplete && isStale(facts, now, config.staleDays)
-    return row(stalled ? 'stalled' : 'modified', unsafe)
+    return row(
+      stalled ? 'stalled' : 'modified',
+      stalled ? stalledReason(unsafe, facts, now, config.staleDays) : unsafe,
+    )
   }
 
   if (facts.merged === undefined) {
@@ -299,13 +314,19 @@ export function planWorktree(
       facts.unmerged.length === 0
         ? `the branch is not merged into ${baseName}`
         : `${commits} ${where}${facts.unmergedComplete ? '' : ' (list truncated)'}`
-    return row(isStale(facts, now, config.staleDays) ? 'stalled' : 'unmerged', reason)
+    const stalled = isStale(facts, now, config.staleDays)
+    return row(
+      stalled ? 'stalled' : 'unmerged',
+      stalled ? stalledReason(reason, facts, now, config.staleDays) : reason,
+    )
   }
 
   if (facts.changed.length > 0) {
+    const stalled = isStale(facts, now, config.staleDays)
+    const reason = plural(facts.changed.length, 'uncommitted or untracked file')
     return row(
-      isStale(facts, now, config.staleDays) ? 'stalled' : 'modified',
-      plural(facts.changed.length, 'uncommitted or untracked file'),
+      stalled ? 'stalled' : 'modified',
+      stalled ? stalledReason(reason, facts, now, config.staleDays) : reason,
     )
   }
 

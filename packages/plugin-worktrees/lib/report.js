@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readdir, readFile, realpath, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 /**
  * The persistent sweep report: one JSON file per sweep under the machine-local
  * Host state directory
@@ -59,24 +59,24 @@ export class ReportStore {
         }
         const root = this.options.root ?? join(homedir(), '.dsh-setup', 'worktree-reports');
         const target = join(root, this.options.repositoryId);
-        let primary;
         let rootReal;
+        let checkouts;
         try {
             ;
-            [primary, rootReal] = await Promise.all([
-                realpath(this.primary).catch(() => resolve(this.primary)),
+            [rootReal, checkouts] = await Promise.all([
                 realpath(root).catch(() => resolve(root)),
+                Promise.all([this.primary, ...(this.options.checkouts ?? [])].map(async (path) => realpath(path).catch(() => resolve(path)))),
             ]);
         }
         catch (error) {
             this.storeFailure = `the report store could not be resolved: ${errorText(error)}`;
             return undefined;
         }
-        const inside = (candidate) => {
-            const rel = relative(primary, candidate);
-            return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+        const inside = (base, candidate) => {
+            const rel = relative(base, candidate);
+            return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
         };
-        if (inside(rootReal)) {
+        if (checkouts.some((checkout) => inside(checkout, rootReal))) {
             this.storeFailure = 'the report store resolves inside a checkout, so nothing was written';
             return undefined;
         }
@@ -97,8 +97,14 @@ export class ReportStore {
             // A missing directory is not a write target; create mode would have made it.
             return undefined;
         }
-        if (inside(targetReal)) {
+        if (checkouts.some((checkout) => inside(checkout, targetReal))) {
             this.storeFailure = 'the report store resolves inside a checkout, so nothing was written';
+            return undefined;
+        }
+        // Each repository id must be a direct child of the canonical Host root; a
+        // junction to a sibling id would otherwise share one physical store.
+        if (relative(rootReal, targetReal) !== this.options.repositoryId) {
+            this.storeFailure = 'the report store directory is redirected, so nothing was written';
             return undefined;
         }
         return targetReal;
@@ -204,6 +210,12 @@ export class ReportStore {
                 names = [];
             }
         }
+        if (!(await this.identityHolds())) {
+            if (this.failure === undefined) {
+                this.fail(new Date().toISOString(), 'the repository identity changed, so no history was read');
+            }
+            return [];
+        }
         const reports = [];
         for (const name of names) {
             try {
@@ -219,7 +231,7 @@ export class ReportStore {
         // remain visible, but are never written, migrated, or pruned by this store.
         const legacy = await this.legacyDirectory();
         if (legacy !== undefined) {
-            for (const name of (await readdir(legacy, { withFileTypes: true }))
+            for (const name of (await readdir(legacy, { withFileTypes: true }).catch(() => []))
                 .filter((entry) => entry.isFile() && REPORT_NAME.test(entry.name))
                 .map((entry) => entry.name)
                 .sort()
@@ -234,6 +246,10 @@ export class ReportStore {
                 }
             }
         }
+        if (!(await this.identityHolds())) {
+            this.fail(new Date().toISOString(), 'the repository identity changed, so no history was returned');
+            return [];
+        }
         return reports.sort((left, right) => right.at.localeCompare(left.at));
     }
     /** The former checkout-local reports directory, only when it is inside the primary. */
@@ -244,10 +260,11 @@ export class ReportStore {
                 realpath(this.primary),
                 realpath(candidate),
             ]);
-            const rel = relative(primaryReal, legacyReal);
-            if (rel.startsWith('..') || isAbsolute(rel))
-                return undefined;
-            return legacyReal;
+            const expected = resolve(primaryReal, '.dsh', 'worktrees', 'reports');
+            const same = process.platform === 'win32'
+                ? legacyReal.toLowerCase() === expected.toLowerCase()
+                : legacyReal === expected;
+            return same ? legacyReal : undefined;
         }
         catch {
             return undefined;

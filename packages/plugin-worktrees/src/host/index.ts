@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { resolveConfig, type WorktreesConfig } from './config.js'
 import {
   type GitRunner,
+  listCheckouts,
   type RepositoryFacts,
   type RepositoryIdentity,
   readCandidateWorktree,
@@ -204,8 +205,13 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
   let generation = 0
 
   /** A report store bound to the enrolled checkout and its Git common directory. */
-  const storeFor = (identity: RepositoryIdentity, commonId: string | undefined): ReportStore =>
+  const storeFor = (
+    identity: RepositoryIdentity,
+    commonId: string | undefined,
+    checkouts: readonly string[] = [],
+  ): ReportStore =>
     new ReportStore(identity.primary, {
+      ...(checkouts.length === 0 ? {} : { checkouts }),
       ...(options.reportRoot === undefined ? {} : { root: options.reportRoot }),
       ...(commonId === undefined
         ? { unavailable: true }
@@ -258,8 +264,13 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       targets.delete(identity.commonDir)
       existing = undefined
     }
-    const reports = storeFor(identity, commonId)
     const primary = identity.primary
+    const checkouts = await listCheckouts(primary).catch(() => [])
+    const reports = storeFor(
+      identity,
+      commonId,
+      checkouts.map((checkout) => checkout.path),
+    )
     const liveAgentsNow = options.liveAgentCountNow
     const sweeper = new WorkspaceSweeper({
       config: options.config,
