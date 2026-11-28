@@ -266,40 +266,43 @@ export async function reserveLaneRoot(
   },
   options: { readonly ownerWriter?: (path: string, text: string) => Promise<void> } = {},
 ): Promise<LaneRootReservationResult> {
-  return transaction(workspace, async (reservations, root) => {
-    const same = reservations.find(
-      (entry) =>
-        entry.root === input.root &&
-        entry.callId === input.callId &&
-        entry.session === input.session,
-    )
-    if (same !== undefined) return { ok: true }
-    const existing = reservations.find(
-      (entry) =>
-        entry.root === input.root &&
-        !(entry.callId === input.callId && entry.session === input.session),
-    )
-    if (existing !== undefined) {
-      return {
-        ok: false,
-        reason: `the worktree root is already reserved by lane "${existing.laneKey}" (${existing.status}); the first valid write start keeps the root`,
+  return transaction(
+    workspace,
+    async (reservations, root) => {
+      const same = reservations.find(
+        (entry) =>
+          entry.root === input.root &&
+          entry.callId === input.callId &&
+          entry.session === input.session,
+      )
+      if (same !== undefined) return { ok: true }
+      const existing = reservations.find(
+        (entry) =>
+          entry.root === input.root &&
+          !(entry.callId === input.callId && entry.session === input.session),
+      )
+      if (existing !== undefined) {
+        return {
+          ok: false,
+          reason: `the worktree root is already reserved by lane "${existing.laneKey}" (${existing.status}); the first valid write start keeps the root`,
+        }
       }
-    }
-    const now = Date.now()
-    await writeReservations(root, [
-
-      ...reservations.filter(
-        (entry) => entry.callId !== input.callId || entry.session !== input.session,
-      ),
-      {
-        ...input,
-        status: 'pending',
-        at: now,
-        updatedAt: now,
-      },
-    ])
-    return { ok: true }
-  }, options.ownerWriter)
+      const now = Date.now()
+      await writeReservations(root, [
+        ...reservations.filter(
+          (entry) => entry.callId !== input.callId || entry.session !== input.session,
+        ),
+        {
+          ...input,
+          status: 'pending',
+          at: now,
+          updatedAt: now,
+        },
+      ])
+      return { ok: true }
+    },
+    options.ownerWriter,
+  )
 }
 
 /** Bind the reserved root to the live child handle once the start is observed. */
