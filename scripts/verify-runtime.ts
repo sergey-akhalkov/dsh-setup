@@ -210,26 +210,46 @@ function main(argv: readonly string[]): number {
   const reportFile = join(scratch, 'vitest.json')
   const vitest = fileURLToPath(new URL('../node_modules/vitest/vitest.mjs', import.meta.url))
   try {
-    const result = spawnSync(
-      process.execPath,
-      [vitest, 'run', '--reporter=json', `--outputFile=${reportFile}`, ...parsed.paths],
-      { cwd: rootDir, stdio: 'inherit' },
-    )
-    const report = readReport(reportFile)
-    const verdict = judgeRuntime({
-      exitCode: result.status ?? 1,
-      ...(report === undefined ? {} : { report }),
-      requested,
-      budgetSeconds: parsed.budgetSeconds,
-    })
-    for (const line of verdict.lines) console.log(`verify-runtime: ${line}`)
-    if (!verdict.ok) {
+    // One Vitest process per file: its wall clock includes the module's afterAll hooks, which a
+    // JSON-report interval (first test case to last) leaves out.
+    const lines: string[] = []
+    let failures = 0
+    for (const file of requested) {
+      const began = process.hrtime.bigint()
+      const result = spawnSync(
+        process.execPath,
+        [vitest, 'run', '--reporter=json', `--outputFile=${reportFile}`, file],
+        { cwd: rootDir, stdio: 'inherit' },
+      )
+      const seconds = Number(process.hrtime.bigint() - began) / 1e9
+      const shown = file.replaceAll('\\', '/')
+      lines.push(`${seconds.toFixed(1)} s  ${shown}`)
+      const exit = result.status ?? 1
+      if (exit !== 0) {
+        failures += 1
+        lines.push(`FAIL ${shown}: Vitest exited with code ${String(exit)}`)
+        continue
+      }
+      if (readReport(reportFile) === undefined) {
+        failures += 1
+        lines.push(`FAIL ${shown}: Vitest wrote no JSON report`)
+        continue
+      }
+      if (seconds >= parsed.budgetSeconds) {
+        failures += 1
+        lines.push(
+          `FAIL ${shown} took ${seconds.toFixed(1)} s, at or over the ${String(parsed.budgetSeconds)} s per-file budget`,
+        )
+      }
+    }
+    for (const line of lines) console.log(`verify-runtime: ${line}`)
+    if (failures > 0) {
       console.error(
         `verify-runtime: failed; the budget is ${String(parsed.budgetSeconds)} s per file`,
       )
       return 1
     }
-    console.log(`verify-runtime: ${String(verdict.lines.length)} file(s) measured under budget`)
+    console.log(`verify-runtime: ${String(requested.length)} file(s) measured under budget`)
     return 0
   } finally {
     rmSync(scratch, { recursive: true, force: true })
