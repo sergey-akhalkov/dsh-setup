@@ -2021,8 +2021,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           )
         }
         if (verdict === 'FINDINGS') {
-          const findings = Array.isArray(record.findings) ? record.findings.length : 0
-          const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath}); fix them and start a fresh round`
+          const recordFindings = Array.isArray(record.findings)
+            ? (record.findings as Array<{ class?: unknown }>)
+            : []
+          const findings = recordFindings.length
+          const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`
           return setRunStatus(
             settleStep(run, reviewStep.id, 'blocked', {
               at: journal.time(),
@@ -2035,8 +2038,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           )
         }
         if (verdict === 'ERROR' && record.failureClass === 'invalid-output') {
+          const recordFindings = Array.isArray(record.findings)
+            ? (record.findings as Array<{ class?: unknown }>)
+            : []
           const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : ''
-          const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}; fix it and start a fresh round`
+          const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`
           return setRunStatus(
             settleStep(run, reviewStep.id, 'blocked', {
               at: journal.time(),
@@ -3032,7 +3038,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                         : reviewKeyOfContext(reviewStep, run.context)
                     return (
                       key !== undefined &&
-                      resumedReviewUnits.get(`${workspace}\u0000${key}`) === run.id
+                      resumedReviewUnits.get(`${workspace}\u0000${definition.id}\u0000${key}`) ===
+                        run.id
                     )
                   })
                   const attempted = new Set<string>()
@@ -4590,10 +4597,16 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     run: WorkflowRun,
     auth: HostAuth,
     cancelled?: () => boolean,
-  ): Promise<void> => {
-    await writeRun(workspace, run, auth, cancelled === undefined ? {} : { cancelled })
+  ): Promise<boolean> => {
+    const published = await writeRun(
+      workspace,
+      run,
+      auth,
+      cancelled === undefined ? {} : { cancelled },
+    )
     storeRevision += 1
     lifecycleEpoch += 1
+    return published
   }
   /** Persist an advance unless the run's snapshot, session or state moved. */
   /** A bounded snapshot-fallback cause per run id, kept until the step settles. */
@@ -5388,7 +5401,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         // whole prepare-then-enqueue span, not only once a snapshot exists.
         reviewStarting.set(reviewRun.id, reviewRun)
         // The admission now carries the run's liveness; the resume hint is spent.
-        resumedReviewUnits.delete(`${workspace}\u0000${unitKey}`)
+        resumedReviewUnits.delete(`${workspace}\u0000${reviewRun.definition.id}\u0000${unitKey}`)
         try {
           // Capture the complete reviewed input set before preparing it: a stat
           // signature survives an edit-read-restore that a content digest hides.
@@ -6380,14 +6393,17 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               journal.time(),
             )
             const prior = current
-            await writeCommit(input.workspace, nextRun, input.auth, stoppedNow)
+            const published = await writeCommit(input.workspace, nextRun, input.auth, stoppedNow)
             if (stoppedNow()) {
-              await writeCommit(
-                input.workspace,
-                interruptEndedRun(prior, true, journal.time()) ?? prior,
-                input.auth,
-                stoppedNow,
-              ).catch(() => undefined)
+              // The forward rename may have completed before the stop: restore
+              // the prior interrupted state without the forward guard.
+              if (published) {
+                await writeCommit(
+                  input.workspace,
+                  interruptEndedRun(prior, true, journal.time()) ?? prior,
+                  input.auth,
+                ).catch(() => undefined)
+              }
               bumpRunGeneration(current.id)
               decision = { kind: 'stopped' }
               return
@@ -6434,15 +6450,17 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           context: { ...current.context, ...refreshed.context },
           ...(accepted.length === 0 ? {} : { triggerKeys: accepted }),
         }
-        await writeCommit(input.workspace, rebound, input.auth, stoppedNow)
+        const published = await writeCommit(input.workspace, rebound, input.auth, stoppedNow)
         if (stoppedNow()) {
-          // A disposal landed during the write: keep the run resumable.
-          await writeCommit(
-            input.workspace,
-            interruptEndedRun(prior, true, journal.time()) ?? prior,
-            input.auth,
-            stoppedNow,
-          ).catch(() => undefined)
+          // A disposal landed during the write: keep the run resumable. If the
+          // forward rename already published, restore it without the guard.
+          if (published) {
+            await writeCommit(
+              input.workspace,
+              interruptEndedRun(prior, true, journal.time()) ?? prior,
+              input.auth,
+            ).catch(() => undefined)
+          }
           bumpRunGeneration(current.id)
           decision = { kind: 'stopped' }
           return
@@ -7656,7 +7674,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   const key = reviewKeyOfContext(taskReviewStep, run.context)
                   return (
                     key !== undefined &&
-                    resumedReviewUnits.get(`${workspace}\u0000${key}`) === run.id
+                    resumedReviewUnits.get(`${workspace}\u0000${taskReview.id}\u0000${key}`) ===
+                      run.id
                   )
                 })
               const dispatched: WorkflowRun[] = []
@@ -8632,6 +8651,17 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             ...(await reviewStartContext(workspace, definition, selection)),
             explicitReview: true,
           }
+          // The selection helper bounds the request before the explicit flag:
+          // check the complete signed context that will be created.
+          if (Buffer.byteLength(JSON.stringify(context), 'utf8') > MAX_CONTEXT_BYTES) {
+            const label =
+              typeof context.section === 'string'
+                ? `section "${context.section}"`
+                : `task "${String(context.taskId ?? '')}"`
+            throw new Error(
+              `${label} of change "${String(context.name)}" is over the ${String(MAX_CONTEXT_BYTES)}-byte context limit; split the section or review tasks individually`,
+            )
+          }
         }
         if (typeof context.name === 'string') {
           await rememberInvolvement(workspace, sessionId, context.name)
@@ -8684,7 +8714,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               const candidateKey = reviewKeyOfContext(reviewStep, candidate.context)
               return (
                 candidateKey !== undefined &&
-                resumedReviewUnits.get(`${workspace}\u0000${candidateKey}`) === candidate.id
+                resumedReviewUnits.get(
+                  `${workspace}\u0000${definition.id}\u0000${candidateKey}`,
+                ) === candidate.id
               )
             })
             const covered = (candidate: WorkflowRun): string[] => idsOf(candidate.context)

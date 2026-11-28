@@ -430,15 +430,24 @@ describe('thread record evidence', () => {
       ) => mergeReviewThread(workspace, key, reviewCwd, sequence, settlement),
     }
     const first = new ReviewScheduler(
-      { enabled: true, maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+      { enabled: true, maxAttempts: 2, baseDelayMs: 60_000, maxDelayMs: 60_000 },
       host,
     )
     const failing: SubagentRunner = {
       run: async () => {
         await writeThread('thread-X')
-        // A verdict-less result takes the normal settlement path, which
-        // preserves the thread before the retry decision.
-        return { childId: 'child-1', completed: false, text: 'no verdict' }
+        // A classified transient start failure: the attempt preserves its
+        // thread, publishes the ERROR, and enters retry backoff.
+        return {
+          childId: 'child-1',
+          completed: true,
+          text: `\`\`\`json\n${JSON.stringify({
+            digest,
+            verdict: 'ERROR',
+            failureClass: 'provider-not-started',
+            error: 'the provider did not start',
+          })}\n\`\`\``,
+        }
       },
     }
     const firstAdmission = await first.enqueue({
@@ -450,7 +459,15 @@ describe('thread record evidence', () => {
       digest,
     })
     expect(firstAdmission.kind).toBe('accepted')
-    await waitFor(async () => (await durableThread()) === 'thread-X')
+    const recordPath = join(root, '.dsh/workflows/records/spec-review/auth/spec.json')
+    await waitFor(async () => {
+      const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+      if (text === undefined) return false
+      return (JSON.parse(text) as { verdict?: string }).verdict === 'ERROR'
+    })
+    expect(await durableThread()).toBe('thread-X')
+    // The first attempt is in retry-wait (its 60s backoff); disposing is the
+    // host restart before the retry fires.
     first.dispose()
     // A fresh scheduler restarts the queue at attempt one; its live fallback
     // creates Y, which must replace X rather than look like the prior replay.
@@ -474,18 +491,21 @@ describe('thread record evidence', () => {
     const secondAdmission = await second.enqueue({
       workspace: root,
       run,
-      request: requestFor(def, run, root, digest, passing),
+      request: {
+        ...requestFor(def, run, root, digest, passing),
+        // The restarted admission reads the durable sequence before preparing.
+        prepared: { specDigest: digest, threadSequence: 1 },
+      },
       rule: 'spec-review',
       change: 'auth',
       digest,
     })
     expect(secondAdmission.kind).toBe('accepted')
     await waitFor(async () => {
-      const text = await readFile(
-        join(root, '.dsh/workflows/records/spec-review/auth/spec.json'),
-        'utf8',
-      ).catch(() => undefined)
-      return text !== undefined
+      const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+      if (text === undefined) return false
+      const record = JSON.parse(text) as { verdict?: string; runId?: string }
+      return record.verdict === 'PASS' && record.runId === run.id
     })
     expect(await durableThread()).toBe('thread-Y')
     const sequence = await readReviewThreadSequence(root, unitKey)

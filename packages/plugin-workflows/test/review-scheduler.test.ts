@@ -1318,12 +1318,16 @@ describe('review scheduler queued re-preparation', () => {
       releaseFirst = resolve
     })
     const prompts: string[] = []
+    const preserved: Array<{ cwd?: string; sequence?: number }> = []
     const scheduler = new ReviewScheduler(limitsFor({ maxAttempts: 1, waitTimeoutMs: 10_000 }), {
       persistRun: async (_workspace, run) => {
         persisted.push(run)
         return run
       },
       discardSnapshot: async () => undefined,
+      preserveThreads: async (_workspace, _key, cwd, sequence) => {
+        preserved.push({ cwd, sequence })
+      },
     })
     const first = requestFor(root, digest, {
       runner: {
@@ -1352,8 +1356,11 @@ describe('review scheduler queued re-preparation', () => {
     })
     const queuedDigest = 'b'.repeat(64)
     const replacedDigest = 'c'.repeat(64)
+    const originalDir = join(root, 'original-live')
+    const replacedDir = join(root, 'replaced-live')
     const queued = requestFor(root, queuedDigest, {
       run: queuedRun,
+      prepared: { specDigest: queuedDigest, reviewCwd: originalDir, threadSequence: 4 },
       renderPrompt: (prompt) => prompt.digest,
       runner: {
         run: async (request) => {
@@ -1374,7 +1381,7 @@ describe('review scheduler queued re-preparation', () => {
         preparings.push(already)
         return {
           kind: 'replaced',
-          prepared: { specDigest: replacedDigest },
+          prepared: { specDigest: replacedDigest, reviewCwd: replacedDir, threadSequence: 9 },
           digest: replacedDigest,
           liveDigest: replacedDigest,
         }
@@ -1388,6 +1395,9 @@ describe('review scheduler queued re-preparation', () => {
     await waitFor(async () => persisted.length === 2)
     const record = JSON.parse(await readFile(recordPath(root), 'utf8')) as ReviewRecord
     expect(record.digest).toBe(replacedDigest)
+    // Preservation after the run uses the replacement request's live cwd and
+    // preparation sequence, not the queued request's original pair.
+    expect(preserved).toContainEqual({ cwd: replacedDir, sequence: 9 })
     scheduler.dispose()
   })
 
