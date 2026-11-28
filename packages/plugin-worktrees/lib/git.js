@@ -169,11 +169,14 @@ async function git(options, args, cwd, extra = {}) {
     }
     catch (error) {
         // A mutating call must not return while its Git process is still exiting,
-        // or the next candidate could start a removal over the previous one.
+        // or the next candidate could start a removal over the previous one. A
+        // cancelled inventory read has the same slot-retention requirement: the
+        // runner must settle before the next checkout starts.
         // shortcut: a runner that ignores its abort signal makes this wait unbounded;
         // upgrade if an injected runner becomes untrusted.
-        if (extra.waitForExit === true)
+        if (extra.waitForExit === true || outer?.aborted === true || error instanceof GitTimeoutError) {
             await call.catch(() => undefined);
+        }
         throw error;
     }
     finally {
@@ -926,6 +929,13 @@ export async function readNestedCheckouts(root, openDirectory = opendir, markerE
             const childStart = pending.length;
             let markerSeen = false;
             for await (const entry of directory) {
+                if (signal?.aborted) {
+                    return {
+                        checkouts,
+                        complete: false,
+                        issue: 'the nested-checkout scan was cancelled',
+                    };
+                }
                 if (entry.name.toLowerCase() === '.git') {
                     // The exact name is a marker. A case variant at the scan root is a
                     // marker only when it is the same filesystem object as `.git`; a
@@ -1078,26 +1088,38 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
         flaggedComplete = false;
         flaggedIssue = `the flagged-file state could not be read: ${errorText(error)}`;
     }
-    const [submodule, nested] = await Promise.all([
+    const [submodule, initialNested] = await Promise.all([
         readSubmodule(resolved, cwd),
         readNestedCheckouts(cwd, undefined, undefined, undefined, signal),
     ]);
+    let nested = initialNested;
     // Revalidate after the containment walk: an assume-unchanged edit made while
-    // the walk enumerates is invisible to the status read that follows. Only a
-    // checkout with a flagged file can hide such an edit.
-    if (flagged.length > 0) {
-        try {
-            const reread = await readFlagged(resolved, cwd);
-            flagged = reread.flagged;
-            if (!reread.complete)
-                flaggedComplete = false;
-            if (flaggedIssue === undefined && reread.issue !== undefined)
-                flaggedIssue = reread.issue;
-        }
-        catch (error) {
+    // the walk enumerates is invisible to the status read that follows. Refresh
+    // even when the first listing was empty: a tracked file can become flagged
+    // during the walk.
+    try {
+        const reread = await readFlagged(resolved, cwd);
+        flagged = reread.flagged;
+        if (!reread.complete)
             flaggedComplete = false;
-            flaggedIssue ??= `the flagged-file state could not be revalidated: ${errorText(error)}`;
-        }
+        if (flaggedIssue === undefined && reread.issue !== undefined)
+            flaggedIssue = reread.issue;
+    }
+    catch (error) {
+        flaggedComplete = false;
+        flaggedIssue ??= `the flagged-file state could not be revalidated: ${errorText(error)}`;
+    }
+    // The revalidation hashes flagged content after the walk, so a nested marker
+    // can appear during that pass. Re-scan containment after the final hash.
+    if (flagged.length > 0) {
+        const after = await readNestedCheckouts(cwd, undefined, undefined, undefined, signal);
+        nested = {
+            checkouts: [...new Set([...nested.checkouts, ...after.checkouts])],
+            complete: nested.complete && after.complete,
+            ...((nested.issue ?? after.issue) === undefined
+                ? {}
+                : { issue: nested.issue ?? after.issue }),
+        };
     }
     const status = await readStatus(resolved, cwd, signal);
     const activityMs = await activityMsFor(cwd, [
@@ -1273,15 +1295,21 @@ async function registrationMs(checkoutPath, commonDir) {
         return { issue: "the checkout's .git marker names no Git directory" };
     const adminDir = await canonical(isAbsolute(named) ? named : resolve(checkoutPath, named));
     let registrations;
+    let commonReal;
     try {
         // Git always registers under `<commonDir>/worktrees`, but the on-disk
-        // casing can differ; compare the canonical parent, not a literal suffix.
-        registrations = await canonical(join(commonDir, 'worktrees'));
+        // casing can differ; compare canonical paths and reject a junction that
+        // resolves outside the enrolled common directory.
+        ;
+        [registrations, commonReal] = await Promise.all([
+            canonical(join(commonDir, 'worktrees')),
+            canonical(commonDir),
+        ]);
     }
     catch (error) {
         return { issue: `the worktree registration directory could not be read: ${errorText(error)}` };
     }
-    if (dirname(adminDir) !== registrations) {
+    if (!isCanonicalInside(commonReal, registrations) || dirname(adminDir) !== registrations) {
         return {
             issue: `the worktree registration "${adminDir}" is outside the repository's worktrees directory`,
         };

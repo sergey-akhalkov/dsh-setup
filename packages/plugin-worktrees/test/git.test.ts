@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
@@ -513,6 +514,28 @@ describe('nested checkouts', () => {
     expect(consumed).toBeLessThan(entries.length)
   })
 
+  it('stops a wide directory walk when cancellation arrives mid-directory', async () => {
+    const controller = new AbortController()
+    let consumed = 0
+    async function* stream() {
+      for (const name of ['a', 'b', 'c', 'd']) {
+        consumed += 1
+        if (consumed === 2) controller.abort()
+        yield { name, isDirectory: () => true }
+      }
+    }
+    const result = await readNestedCheckouts(
+      'root',
+      async () => stream(),
+      async () => false,
+      async () => false,
+      controller.signal,
+    )
+    expect(result.complete).toBe(false)
+    expect(result.issue).toContain('cancelled')
+    expect(consumed).toBeLessThan(4)
+  })
+
   it('records a Git marker that appears during enumeration', async () => {
     async function* entries(items: Array<{ name: string; isDirectory: () => boolean }>) {
       for (const item of items) yield item
@@ -660,9 +683,53 @@ describe('creation time', () => {
         ctx.skip('the volume does not allow a case-only rename')
         return
       }
+      const [id] = await readdir(join(root, '.git', 'WorkTrees'))
+      if (id === undefined) {
+        ctx.skip('the worktree registration is missing')
+        return
+      }
+      try {
+        // The linked checkout's gitfile still spells the parent in lowercase;
+        // a case-sensitive directory would fail before the reader is tested.
+        await realpath(join(root, '.git', 'worktrees', id))
+      } catch {
+        ctx.skip('the lowercase registration path does not resolve on this volume')
+        return
+      }
       const facts = await laneFacts(lane)
       expect(facts.createdComplete).toBe(true)
       expect(facts.createdIssue).toBeUndefined()
+    },
+  )
+
+  it.skipIf(process.platform !== 'win32')(
+    'refuses a worktree registration junction outside the common directory',
+    async (ctx) => {
+      const root = await newRepo()
+      const lane = await laneFor(root, 'registration-junction')
+      const identity = await resolveRepositoryIdentity(root)
+      const checkouts = await listCheckouts(root)
+      const entry = checkouts.find(
+        (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
+      )
+      if (entry === undefined) {
+        ctx.skip('the worktree registration is missing')
+        return
+      }
+      const outside = join(root, '..', `${root.split(/[\\/]/u).pop() ?? 'repo'}-admin`)
+      temporary.push(outside)
+      await mkdir(outside, { recursive: true })
+      const adminRoot = join(root, '.git', 'worktrees')
+      try {
+        await rename(adminRoot, join(outside, 'worktrees'))
+        await symlink(join(outside, 'worktrees'), adminRoot, 'junction')
+      } catch {
+        ctx.skip('the volume does not allow a junction')
+        return
+      }
+      const facts = await readWorktree(entry, identity)
+      expect(facts.createdComplete).toBe(false)
+      expect(facts.createdIssue).toContain('outside')
     },
   )
 
@@ -848,8 +915,64 @@ describe('incomplete and opaque reads', () => {
     expect(facts.flagged).toContainEqual({ path: 'hidden.txt', tag: 'h', differs: true })
   })
 
+  it('detects a file that becomes flagged and edited during the walk', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'flagged-late')
+    await writeFile(join(lane, 'late.txt'), 'committed\n', 'utf8')
+    git(lane, ['add', 'late.txt'])
+    git(lane, ['commit', '-qm', 'late flagged file'])
+    let changed = false
+    const runner: GitRunner = async (args, cwd, options) => {
+      if (
+        !changed &&
+        resolve(cwd) === resolve(lane) &&
+        args[0] === 'ls-files' &&
+        args.includes('-s') &&
+        args.includes('-z')
+      ) {
+        changed = true
+        git(lane, ['update-index', '--assume-unchanged', 'late.txt'])
+        await writeFile(join(lane, 'late.txt'), 'edited after becoming flagged\n', 'utf8')
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const facts = await laneFacts(lane, { run: runner })
+    expect(changed).toBe(true)
+    expect(facts.changed).toEqual([])
+    expect(facts.flaggedComplete).toBe(true)
+    expect(facts.flagged).toContainEqual({ path: 'late.txt', tag: 'h', differs: true })
+  })
+
+  it('finds a nested checkout created during the final flagged-file hash', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'flag-hash-nested')
+    await writeFile(join(lane, 'flagged.txt'), 'committed\n', 'utf8')
+    git(lane, ['add', 'flagged.txt'])
+    git(lane, ['commit', '-qm', 'flagged file'])
+    git(lane, ['update-index', '--assume-unchanged', 'flagged.txt'])
+    await writeFile(join(lane, 'flagged.txt'), 'edited\n', 'utf8')
+    let hashes = 0
+    let created = false
+    const runner: GitRunner = async (args, cwd, options) => {
+      if (resolve(cwd) === resolve(lane) && args[0] === 'hash-object') {
+        hashes += 1
+        if (hashes === 2 && !created) {
+          created = true
+          const nested = join(lane, '.dsh', 'nested')
+          await mkdir(nested, { recursive: true })
+          git(nested, ['init', '-q'])
+        }
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const facts = await laneFacts(lane, { run: runner })
+    expect(created).toBe(true)
+    expect(facts.nestedComplete).toBe(true)
+    expect(facts.nestedCheckouts).toContain('.dsh/nested')
+  })
+
   it('does not overlap an expired worktree read with the next slot', {
-    timeout: 20_000,
+    timeout: 60_000,
   }, async () => {
     const root = await newRepo()
     const lanes = [
@@ -858,22 +981,31 @@ describe('incomplete and opaque reads', () => {
       await laneFor(root, 'timeout-c'),
     ]
     const calls = new Map<string, number>()
+    let active = 0
+    let peak = 0
     const slow: GitRunner = async (args, cwd, options) => {
       if (!lanes.some((lane) => resolve(lane) === resolve(cwd))) {
         return defaultGitRunner(args, cwd, options)
       }
       const key = resolve(cwd)
       calls.set(key, (calls.get(key) ?? 0) + 1)
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, 30)
-        const onAbort = (): void => {
-          clearTimeout(timer)
-          reject(new Error('aborted'))
-        }
-        if (options?.signal?.aborted === true) onAbort()
-        else options?.signal?.addEventListener('abort', onAbort, { once: true })
-      })
-      return defaultGitRunner(args, cwd, options)
+      active += 1
+      peak = Math.max(peak, active)
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 30)
+          const onAbort = (): void => {
+            clearTimeout(timer)
+            // Delayed shutdown: the command stays active after its abort.
+            setTimeout(() => reject(new Error('aborted')), 50)
+          }
+          if (options?.signal?.aborted === true) onAbort()
+          else options?.signal?.addEventListener('abort', onAbort, { once: true })
+        })
+        return await defaultGitRunner(args, cwd, options)
+      } finally {
+        active -= 1
+      }
     }
     const repository = await readRepository(root, {
       run: slow,
@@ -884,6 +1016,8 @@ describe('incomplete and opaque reads', () => {
     // Every lane expired after its first command; the slot was retained until
     // that read stopped, so no lane issued a further Git command.
     for (const lane of lanes) expect(calls.get(resolve(lane))).toBe(1)
+    expect(peak).toBe(1)
+    expect(active).toBe(0)
     for (const lane of lanes) {
       const row = repository.worktrees.find(
         (entry) => entry.checkout.path.replaceAll('\\', '/') === lane.replaceAll('\\', '/'),
