@@ -192,7 +192,9 @@ function optionsWithDefaults(options: GitOptions): Required<Omit<GitOptions, 'ru
   }
 }
 
-type ResolvedGitOptions = ReturnType<typeof optionsWithDefaults>
+type ResolvedGitOptions = ReturnType<typeof optionsWithDefaults> & {
+  readonly signal?: AbortSignal
+}
 
 /** Run one git command with the per-command timeout; truncation is reported, not thrown. */
 async function git(
@@ -206,14 +208,18 @@ async function git(
     readonly waitForExit?: boolean
   } = {},
 ): Promise<GitResult> {
+  const outer = extra.signal ?? options.signal
+  if (outer?.aborted) {
+    throw new GitTimeoutError('the worktree read was cancelled')
+  }
   const controller = new AbortController()
   const abort = (error: Error): void => {
     if (!controller.signal.aborted) controller.abort(error)
   }
   const onOuterAbort = (): void => abort(new Error('the worktree read was cancelled'))
-  if (extra.signal !== undefined) {
-    if (extra.signal.aborted) onOuterAbort()
-    else extra.signal.addEventListener('abort', onOuterAbort, { once: true })
+  if (outer !== undefined) {
+    if (outer.aborted) onOuterAbort()
+    else outer.addEventListener('abort', onOuterAbort, { once: true })
   }
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, failed) => {
@@ -248,7 +254,7 @@ async function git(
     throw error
   } finally {
     if (timer !== undefined) clearTimeout(timer)
-    extra.signal?.removeEventListener('abort', onOuterAbort)
+    outer?.removeEventListener('abort', onOuterAbort)
   }
 }
 
@@ -1035,6 +1041,15 @@ async function readSubmodule(
 const DEFAULT_MAX_NESTED_DIRECTORIES = 2_000
 const DEFAULT_MAX_NESTED_DEPTH = 32
 
+/** The file-ID fields and entry type the marker comparison needs. */
+export interface FileIdentity {
+  readonly dev: bigint
+  readonly ino: bigint
+  isDirectory(): boolean
+  isFile(): boolean
+  isSymbolicLink(): boolean
+}
+
 /**
  * Whether two names are the same filesystem object (case variants). Equal,
  * reliable file IDs prove identity; different reliable IDs prove distinct
@@ -1042,15 +1057,20 @@ const DEFAULT_MAX_NESTED_DEPTH = 32
  * the IDs are unavailable does the canonical path decide, and a failure to
  * establish identity is reported as undefined so the caller can fail closed.
  */
-async function sameFilesystemEntry(left: string, right: string): Promise<boolean | undefined> {
-  let leftStats: Awaited<ReturnType<typeof lstat>>
-  let rightStats: Awaited<ReturnType<typeof lstat>>
+export async function sameFilesystemEntry(
+  left: string,
+  right: string,
+  readIdentity: (path: string) => Promise<FileIdentity> = (path) => lstat(path, { bigint: true }),
+): Promise<boolean | undefined> {
+  let leftStats: FileIdentity
+  let rightStats: FileIdentity
   try {
-    ;[leftStats, rightStats] = await Promise.all([lstat(left), lstat(right)])
+    ;[leftStats, rightStats] = await Promise.all([readIdentity(left), readIdentity(right)])
   } catch {
     return undefined
   }
-  if (leftStats.ino !== 0 && rightStats.ino !== 0) {
+  // BigInt file IDs are exact; the numeric Stats fields round above 2^53-1.
+  if (leftStats.ino !== 0n && rightStats.ino !== 0n) {
     return leftStats.dev === rightStats.dev && leftStats.ino === rightStats.ino
   }
   // Without reliable IDs, an entry-type difference is still decisive.
@@ -1089,6 +1109,7 @@ export async function readNestedCheckouts(
     }
   },
   sameEntry: (left: string, right: string) => Promise<boolean | undefined> = sameFilesystemEntry,
+  signal?: AbortSignal,
 ): Promise<{ checkouts: string[]; complete: boolean; issue?: string }> {
   const pending: { absolute: string; relative: string; depth: number }[] = [
     { absolute: root, relative: '', depth: 0 },
@@ -1096,6 +1117,13 @@ export async function readNestedCheckouts(
   const checkouts: string[] = []
   let discovered = 1
   for (let index = 0; index < pending.length; index += 1) {
+    if (signal?.aborted) {
+      return {
+        checkouts,
+        complete: false,
+        issue: 'the nested-checkout scan was cancelled',
+      }
+    }
     const current = pending[index] as { absolute: string; relative: string; depth: number }
     // Probe the marker before opening the directory: a nested checkout is not
     // descended into, and its directory width is never loaded.
@@ -1218,8 +1246,11 @@ export async function readWorktree(
   options: GitOptions = {},
   signal?: AbortSignal,
 ): Promise<WorktreeFacts> {
-  const resolved = optionsWithDefaults(options)
+  const resolved = { ...optionsWithDefaults(options), signal }
   const cwd = checkout.path
+  if (signal?.aborted) {
+    return incompleteWorktreeFacts(checkout, 'the worktree read was cancelled')
+  }
   const [created, commit] = await Promise.all([
     creationMs(checkout, identity),
     readCommitTime(resolved, cwd, checkout.head),
@@ -1291,8 +1322,22 @@ export async function readWorktree(
   }
   const [submodule, nested] = await Promise.all([
     readSubmodule(resolved, cwd),
-    readNestedCheckouts(cwd),
+    readNestedCheckouts(cwd, undefined, undefined, undefined, signal),
   ])
+  // Revalidate after the containment walk: an assume-unchanged edit made while
+  // the walk enumerates is invisible to the status read that follows. Only a
+  // checkout with a flagged file can hide such an edit.
+  if (flagged.length > 0) {
+    try {
+      const reread = await readFlagged(resolved, cwd)
+      flagged = reread.flagged
+      if (!reread.complete) flaggedComplete = false
+      if (flaggedIssue === undefined && reread.issue !== undefined) flaggedIssue = reread.issue
+    } catch (error) {
+      flaggedComplete = false
+      flaggedIssue ??= `the flagged-file state could not be revalidated: ${errorText(error)}`
+    }
+  }
   const status = await readStatus(resolved, cwd, signal)
   const activityMs = await activityMsFor(cwd, [
     ...status.changed.map((file) => file.path),
@@ -1476,7 +1521,15 @@ async function registrationMs(
   const named = line.slice(GITDIR_PREFIX.length)
   if (named === '') return { issue: "the checkout's .git marker names no Git directory" }
   const adminDir = await canonical(isAbsolute(named) ? named : resolve(checkoutPath, named))
-  if (!isCanonicalInside(join(commonDir, 'worktrees'), adminDir)) {
+  let registrations: string
+  try {
+    // Git always registers under `<commonDir>/worktrees`, but the on-disk
+    // casing can differ; compare the canonical parent, not a literal suffix.
+    registrations = await canonical(join(commonDir, 'worktrees'))
+  } catch (error) {
+    return { issue: `the worktree registration directory could not be read: ${errorText(error)}` }
+  }
+  if (dirname(adminDir) !== registrations) {
     return {
       issue: `the worktree registration "${adminDir}" is outside the repository's worktrees directory`,
     }
@@ -1593,24 +1646,26 @@ export async function readRepository(
   const identity = await resolveRepositoryIdentity(workspace, options)
   const checkouts = await listCheckouts(workspace, options)
   const facts = await mapLimit(checkouts, resolved.worktreeConcurrency, async (checkout) => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const timeout = new Promise<WorktreeFacts>((resolve) => {
-      timer = setTimeout(() => {
-        resolve(
-          incompleteWorktreeFacts(
+    const controller = new AbortController()
+    let expired = false
+    const timer = setTimeout(() => {
+      expired = true
+      controller.abort(new Error('the worktree read exceeded its deadline'))
+    }, resolved.worktreeTimeoutMs)
+    try {
+      // The slot stays reserved until the aborted read actually settles, so an
+      // expired row cannot overlap the next candidate with more Git calls.
+      const read = await readWorktree(checkout, identity, options, controller.signal)
+      return expired
+        ? incompleteWorktreeFacts(
             checkout,
             `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms`,
-          ),
-        )
-      }, resolved.worktreeTimeoutMs)
-    })
-    const read = readWorktree(checkout, identity, options).catch((error) =>
-      incompleteWorktreeFacts(checkout, `the worktree read failed: ${errorText(error)}`),
-    )
-    try {
-      return await Promise.race([read, timeout])
+          )
+        : read
+    } catch (error) {
+      return incompleteWorktreeFacts(checkout, `the worktree read failed: ${errorText(error)}`)
     } finally {
-      if (timer !== undefined) clearTimeout(timer)
+      clearTimeout(timer)
     }
   })
   const canonicalPaths = await Promise.all(

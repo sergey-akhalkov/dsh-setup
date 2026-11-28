@@ -900,7 +900,8 @@ cleanup-first view: a measured linked size with a safe/review/in-use bar, a prot
 selectable rows, and a bulk bar. `All workspaces` opens a vertical overview with per-workspace sizes
 and counts; `History` holds the sweep log and `Sweep now`; there is no peer `Report` segment and no
 horizontal workspace tab strip. `View changes` opens a read-only review of the commits outside the
-base branch and the working-tree changes, capped at 256 KiB / 2000 lines / 50 files per view. The
+base branch and the working-tree changes, capped at 256 KiB / 2000 lines / 50 files across the
+response. The
 Host reads `git worktree list --porcelain` plus each checkout's status, merge-base, log, birth time,
 and `git ls-files -v`; no plugin-owned registry is authoritative, so a checkout changed outside DSH
 is reflected on the next read. It never modifies the existing workflow or OpenSpec plugins.
