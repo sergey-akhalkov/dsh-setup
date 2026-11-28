@@ -202,17 +202,19 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
   let generation = 0
 
   /** A report store bound to the enrolled checkout and its Git common directory. */
-  const storeFor = (identity: RepositoryIdentity): ReportStore =>
+  const storeFor = (identity: RepositoryIdentity, commonId: string | undefined): ReportStore =>
     new ReportStore(identity.primary, {
       ...(identity.bare ? { noCheckout: true } : {}),
       verify: async () => {
         const current = await options.readIdentity(identity.primary).catch(() => undefined)
-        // The bare flag is part of the identity: a transition to a bare
-        // repository must stop writes and pruning under the former checkout.
+        if (current === undefined) return false
+        const currentId = await filesystemId(current.commonDir)
+        // The common directory's filesystem identity, not only its pathname, is
+        // part of the enrolled repository; an unverifiable ID refuses writes.
         return (
-          current !== undefined &&
           current.commonDir === identity.commonDir &&
-          current.bare === identity.bare
+          current.bare === identity.bare &&
+          (commonId === undefined || (currentId !== undefined && currentId === commonId))
         )
       },
     })
@@ -232,9 +234,26 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
   const targetFor = async (workspace: string): Promise<Target> => {
     const identity = await identityFor(workspace)
     if (disposed) throw new Error('the worktree host is disposed')
-    const existing = targets.get(identity.commonDir)
-    if (existing !== undefined) return existing
-    const reports = storeFor(identity)
+    const commonId = await filesystemId(identity.commonDir)
+    let replaced = false
+    let existing = targets.get(identity.commonDir)
+    if (existing !== undefined) {
+      // A fresh discovery may be the only way to enroll a replacement at the
+      // same pathname; retire the old target instead of returning it.
+      if (commonId === undefined || existing.commonId === undefined) {
+        if (commonId === undefined) return existing
+        replaced = true
+      } else if (commonId === existing.commonId) {
+        return existing
+      } else {
+        replaced = true
+      }
+      existing.schedule?.dispose()
+      existing.sweeper.dispose()
+      targets.delete(identity.commonDir)
+      existing = undefined
+    }
+    const reports = storeFor(identity, commonId)
     const primary = identity.primary
     const liveAgentsNow = options.liveAgentCountNow
     const sweeper = new WorkspaceSweeper({
@@ -306,9 +325,17 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       },
       candidateTimeoutMs: options.candidateTimeoutMs,
     })
-    const commonId = await filesystemId(identity.commonDir)
+    const raced = targets.get(identity.commonDir)
+    if (raced !== undefined) {
+      sweeper.dispose()
+      return raced
+    }
     const target: Target = {
-      id: workspaceId(identity.commonDir),
+      id: workspaceId(
+        replaced && commonId !== undefined
+          ? `${identity.commonDir}\0${commonId}`
+          : identity.commonDir,
+      ),
       identity,
       ...(commonId === undefined ? {} : { commonId }),
       workspace: primary,
@@ -459,12 +486,20 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       // Reading history never enrolls a workspace: a new target would start a
       // catch-up sweep for a repository no live agent has identified.
       const identity = await identityFor(workspace)
+      const commonId = await filesystemId(identity.commonDir)
       if (expectedCommonDir !== undefined && identity.commonDir !== expectedCommonDir) {
         throw new Error('the workspace no longer resolves to its enrolled repository')
       }
       const target = targets.get(identity.commonDir)
+      if (
+        target !== undefined &&
+        target.commonId !== undefined &&
+        (commonId === undefined || commonId !== target.commonId)
+      ) {
+        throw new Error('the workspace no longer resolves to its enrolled repository')
+      }
       if (target === undefined) {
-        return { reports: await storeFor(identity).list() }
+        return { reports: await storeFor(identity, commonId).list() }
       }
       const reports = await target.reports.list()
       return {

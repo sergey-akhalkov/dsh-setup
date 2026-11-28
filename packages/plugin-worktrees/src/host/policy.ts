@@ -135,6 +135,13 @@ export function unsafeReason(facts: WorktreeFacts): string | undefined {
   if (facts.submodulePopulated) {
     return facts.submoduleIssue ?? 'the checkout contains a populated submodule'
   }
+  if (facts.ignoredComplete === false) {
+    return facts.ignoredIssue ?? 'the ignored-file state could not be verified'
+  }
+  if ((facts.ignored?.length ?? 0) > 0) {
+    const count = facts.ignored?.length ?? 0
+    return `${String(count)} ignored local ${count === 1 ? 'file requires' : 'files require'} an acknowledged force delete`
+  }
   return undefined
 }
 

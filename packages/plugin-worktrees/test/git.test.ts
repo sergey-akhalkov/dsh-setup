@@ -978,6 +978,30 @@ describe('incomplete and opaque reads', () => {
     expect(facts.nestedCheckouts).toContain('.dsh/nested')
   })
 
+  it('does not expire a healthy read before its configured deadline', {
+    timeout: 120_000,
+  }, async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'slow-healthy')
+    let delayed = false
+    const slow: GitRunner = async (args, cwd, options) => {
+      if (!delayed && resolve(cwd) === resolve(lane)) {
+        delayed = true
+        await new Promise((resolve) => setTimeout(resolve, 2_400))
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const repository = await readRepository(root, {
+      run: slow,
+      worktreeTimeoutMs: 60_000,
+      timeoutMs: 20_000,
+    })
+    const row = repository.worktrees.find(
+      (entry) => entry.checkout.path.replaceAll('\\', '/') === lane.replaceAll('\\', '/'),
+    )
+    expect(row?.statusComplete).toBe(true)
+  })
+
   it('does not overlap an expired worktree read with the next slot', {
     timeout: 60_000,
   }, async () => {

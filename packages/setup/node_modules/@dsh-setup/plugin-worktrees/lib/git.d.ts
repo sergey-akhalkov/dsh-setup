@@ -111,6 +111,10 @@ export interface WorktreeFacts {
     readonly flagged: readonly FlaggedFile[];
     readonly flaggedComplete: boolean;
     readonly flaggedIssue?: string;
+    /** Ignored files (except DSH-owned `.dsh/`) present in the checkout. */
+    readonly ignored?: readonly string[];
+    readonly ignoredComplete?: boolean;
+    readonly ignoredIssue?: string;
     readonly submodulePopulated: boolean;
     readonly submoduleIssue?: string;
     /**
