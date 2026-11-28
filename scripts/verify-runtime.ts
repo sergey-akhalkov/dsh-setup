@@ -133,9 +133,9 @@ export function judgeRuntime(run: RuntimeRun): RuntimeVerdict {
   } else {
     problems.push(...requestedProblems(measured, run.requested))
     for (const entry of measured) {
-      if (entry.seconds <= run.budgetSeconds) continue
+      if (entry.seconds < run.budgetSeconds) continue
       problems.push(
-        `${entry.file.replaceAll('\\', '/')} took ${entry.seconds.toFixed(1)} s, over the ${String(run.budgetSeconds)} s per-file budget`,
+        `${entry.file.replaceAll('\\', '/')} took ${entry.seconds.toFixed(1)} s, at or over the ${String(run.budgetSeconds)} s per-file budget`,
       )
     }
   }
