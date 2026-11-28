@@ -14,8 +14,12 @@ import { alwaysOnFooter } from '../lib/index.js'
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
 const contractPath = join(packageDir, 'assets', 'working-principles', 'contract.md')
 const contract = readFileSync(contractPath, 'utf8')
-// The longest effective policy value is the rendered worst case for the budget.
-const renderedContract = contract.replace('{{goal_default_on_pending}}', 'disabled')
+// Every value the goal-continuity provider can render; the longest is the budget worst case.
+const POLICY_VALUES = ['disabled', 'enabled (reversible)', 'enabled (operational)'] as const
+const longestPolicy = POLICY_VALUES.reduce((longest, value) =>
+  Buffer.byteLength(value, 'utf8') > Buffer.byteLength(longest, 'utf8') ? value : longest,
+)
+const renderedContract = contract.replace('{{goal_default_on_pending}}', longestPolicy)
 const sectionBytes = Buffer.byteLength(`${renderedContract}${alwaysOnFooter()}`, 'utf8')
 const contractBytes = Buffer.byteLength(contract, 'utf8')
 const estimatedTokens = sectionBytes / 4
@@ -29,13 +33,19 @@ describe('always-on contract budget', () => {
   it('stays inside the documented per-step budget', () => {
     expect(
       estimatedTokens,
-      `the registered working-principles section is ${sectionBytes} bytes (~${Math.round(estimatedTokens)} estimated tokens), over the ${BUDGET_TOKENS}-token budget`,
+      `the registered working-principles section with "${longestPolicy}" is ${sectionBytes} bytes (~${Math.round(estimatedTokens)} estimated tokens), over the ${BUDGET_TOKENS}-token budget`,
     ).toBeLessThanOrEqual(BUDGET_TOKENS)
   })
 
   it('stays within the reviewed contract size range', () => {
-    expect(contractBytes).toBeGreaterThanOrEqual(MINIMUM_BYTES)
-    expect(contractBytes).toBeLessThanOrEqual(MAXIMUM_BYTES)
+    expect(
+      contractBytes,
+      `contract.md is ${contractBytes} bytes, outside the ${MINIMUM_BYTES}..${MAXIMUM_BYTES} byte range`,
+    ).toBeGreaterThanOrEqual(MINIMUM_BYTES)
+    expect(
+      contractBytes,
+      `contract.md is ${contractBytes} bytes, outside the ${MINIMUM_BYTES}..${MAXIMUM_BYTES} byte range`,
+    ).toBeLessThanOrEqual(MAXIMUM_BYTES)
   })
 
   it('states the quiz rule for a user decision', () => {
