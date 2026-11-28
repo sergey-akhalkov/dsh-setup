@@ -691,7 +691,22 @@ describe('change-intake engine', () => {
         taskId,
         digest,
         verdict: 'ERROR',
-        findings: [],
+        findings: [
+          {
+            severity: 'P1',
+            class: 'missing-test',
+            title: 'No test',
+            evidence: 'the change has no test',
+            fix: 'add the test',
+          },
+          {
+            severity: 'P1',
+            class: 'missing-test',
+            title: 'No second test',
+            evidence: 'the second path has no test',
+            fix: 'add the second test',
+          },
+        ],
         time: '2026-11-08T00:00:00.000Z',
         target: { provider: 'codex-subagent' },
       })}\n`,
@@ -768,6 +783,9 @@ describe('change-intake engine', () => {
     const review = result.run.steps.find((step) => step.id === 'review')
     expect(review?.state).toBe('failed')
     expect(review?.evidence).toMatchObject({ path: setup.recordPath, digest: setup.digest })
+    expect(review?.reason).toContain('missing-test (2)')
+    expect(review?.reason).toContain('fix the findings so the reviewed digest moves')
+    expect(review?.reason).toContain('workflows(action: "start"')
     expect(result.waiting?.stepId).toBe('review')
   })
 

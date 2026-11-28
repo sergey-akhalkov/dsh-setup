@@ -3002,6 +3002,57 @@ describe('stored verdict settlement', () => {
     ).toBe(blocked)
   })
 
+  it('refreshes the class summary when the record changes at the same digest', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const definition = taskDefinition()
+    const step = definition.steps[0]
+    if (step === undefined) throw new Error('test step missing')
+    const context = { workspace: root, values: { name: 'auth', taskId: TASK_ID } }
+    const settled = (className: ReviewFinding['class']) => ({
+      record: settledTaskRecord({
+        findings: [testFinding({ class: className }), testFinding({ class: className })],
+      }),
+      verdict: 'FINDINGS' as const,
+      digest: TASK_DIGEST,
+      recordPath: taskRecordPath(),
+      covered: [TASK_ID],
+    })
+    const first = await settleStoredReviewRound({
+      run: baseRun(definition),
+      definition,
+      step,
+      context,
+      settled: settled('missing-test'),
+      now: 2_000,
+    })
+    expect(first.steps.find((entry) => entry.id === 'review')?.reason).toContain('missing-test (2)')
+    const replacement = settled('api-contract')
+    const refreshed = await settleStoredReviewRound({
+      run: first,
+      definition,
+      step,
+      context,
+      settled: replacement,
+      now: 3_000,
+    })
+    const reason = refreshed.steps.find((entry) => entry.id === 'review')?.reason ?? ''
+    expect(reason).toContain('api-contract (2)')
+    expect(reason).not.toContain('missing-test (2)')
+    // The refreshed step is now the current settlement: an unchanged repeat
+    // writes nothing.
+    expect(
+      await settleStoredReviewRound({
+        run: refreshed,
+        definition,
+        step,
+        context,
+        settled: replacement,
+        now: 4_000,
+      }),
+    ).toBe(refreshed)
+  })
+
   it('settles a terminal ERROR with its class and keeps an empty-findings text', async () => {
     const root = await workspace()
     roots.push(root)
