@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { readFile, unlink } from 'node:fs/promises'
 import { reviewDigest } from './evidence.js'
 import {
@@ -92,6 +93,8 @@ interface ScheduledEntry extends QueueRun {
   started: boolean
   /** The attempt checkout's unit thread id before the attempt, for evidence fallback. */
   threadBefore?: string
+  /** Unique token for this provider attempt, stable across its settlement replay. */
+  settlementId?: string
   reprepare?: (reprepared: boolean) => Promise<ReviewReprepareOutcome>
 }
 
@@ -512,6 +515,10 @@ export class ReviewScheduler {
     // while it is pending, so ownership is checked again before start.
     if (this.disposed || !this.queue.owns(entry.file.id)) return
     entry.started = true
+    // A fresh provider attempt needs a fresh settlement identity. A resumed run
+    // keeps its run id, and a restarted queue restarts its attempt count, so
+    // neither is unique across process boundaries.
+    entry.settlementId = randomUUID()
     // Capture the checkout's own unit thread before the attempt, so a runtime
     // without trusted metadata can still only ever claim `inferred`.
     entry.threadBefore = threadIdOf(
@@ -679,7 +686,7 @@ export class ReviewScheduler {
     const sequence = entry.request.prepared.threadSequence ?? 0
     // A retry of the same run is a distinct settlement even when it resumes the
     // same provider thread: the run id alone is not an attempt identity.
-    const settlement = `${entry.run.id}\u0000${String(entry.file.attempts ?? 1)}`
+    const settlement = entry.settlementId ?? randomUUID()
     try {
       await this.host.preserveThreads(
         entry.workspace,

@@ -394,6 +394,48 @@ describe('thread record evidence', () => {
     scheduler.dispose()
   })
 
+  it('uses a unique settlement token per provider attempt', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const def = definition()
+    const run = runFor(def)
+    const tokens: string[] = []
+    const scheduler = new ReviewScheduler(
+      { enabled: true, maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+      {
+        persistRun: async (_workspace, entry) => entry,
+        discardSnapshot: async () => undefined,
+        preserveThreads: async (_workspace, _key, _cwd, _sequence, settlement) => {
+          if (settlement !== undefined) tokens.push(settlement)
+        },
+      },
+    )
+    const runner: SubagentRunner = {
+      run: async () => ({ childId: 'child-1', completed: true, text: fencedPASS(digest) }),
+    }
+    const admission = await scheduler.enqueue({
+      workspace: root,
+      run,
+      request: requestFor(def, run, root, digest, runner),
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    expect(admission.kind).toBe('accepted')
+    await waitFor(async () => {
+      const text = await readFile(
+        join(root, '.dsh/workflows/records/spec-review/auth/spec.json'),
+        'utf8',
+      ).catch(() => undefined)
+      return text !== undefined
+    })
+    // A resumed run keeps its id and a restarted queue restarts its attempt
+    // count, so the settlement token must not be either of those.
+    expect(tokens).toHaveLength(1)
+    expect(tokens[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u)
+    expect(tokens[0]).not.toContain(run.id)
+    scheduler.dispose()
+  })
+
   it('records a fresh trusted thread when the rejected-resume map write fails', async () => {
     const { root, digest } = await reviewWorkspace()
     const def = definition()
