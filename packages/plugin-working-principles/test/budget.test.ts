@@ -100,9 +100,9 @@ describe('always-on contract budget', () => {
       /\s+/gu,
       ' ',
     )
-    expect(claims).toContain('Check cost: narrow per commit')
-    expect(claims).toContain('one full gate per handoff on its revision')
-    expect(claims).toContain('launched once and observed on its handle')
+    expect(claims).toContain('Check cost: a narrow check per commit')
+    expect(claims).toContain('one full gate per handoff that changed code or an asset')
+    expect(claims).toContain('launch an expected overrun once and recheck that handle past a timeout')
     expect(claims).toContain('a configured command outranks')
   })
 
