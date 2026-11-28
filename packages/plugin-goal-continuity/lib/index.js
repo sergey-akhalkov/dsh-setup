@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, } from 'node:fs';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync, } from 'node:fs';
 import { mkdir, readdir, rename, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
@@ -514,9 +515,51 @@ function workspaceFor(ctx, agent) {
     return agent.session.header.cwd ?? process.cwd();
 }
 /** Continuity records stay at the session's creation directory, not the mutable cwd. */
+function sessionRootsPath() {
+    return join(homedir(), '.dsh-setup', 'goal-continuity-session-roots.json');
+}
+function readSessionRoot(sessionId) {
+    try {
+        const value = JSON.parse(readFileSync(sessionRootsPath(), 'utf8'));
+        const root = value.roots?.[sessionId];
+        return typeof root === 'string' && isAbsolute(root) ? root : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+function rememberSessionRoot(sessionId, root) {
+    if (!isAbsolute(root))
+        return;
+    let roots = {};
+    try {
+        const value = JSON.parse(readFileSync(sessionRootsPath(), 'utf8'));
+        for (const [id, path] of Object.entries(value.roots ?? {})) {
+            if (typeof path === 'string' && isAbsolute(path))
+                roots[id] = path;
+        }
+    }
+    catch {
+        roots = {};
+    }
+    const entries = Object.entries(roots).filter(([id]) => id !== sessionId);
+    roots = Object.fromEntries([...entries.slice(-499), [sessionId, root]]);
+    const file = sessionRootsPath();
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    writeFileSync(temporary, `${JSON.stringify({ version: 1, roots })}\n`, 'utf8');
+    renameSync(temporary, file);
+}
 function stateWorkspaceFor(ctx, agent) {
     const cwd = agent.session.header.cwd;
-    return typeof cwd === 'string' && cwd !== '' ? cwd : workspaceFor(ctx, agent);
+    if (typeof cwd === 'string' && cwd !== '')
+        return cwd;
+    const mapped = readSessionRoot(agent.session.id);
+    if (mapped !== undefined)
+        return mapped;
+    const current = workspaceFor(ctx, agent);
+    rememberSessionRoot(agent.session.id, current);
+    return current;
 }
 /** True when a quoted value looks like an absolute machine path. */
 function quotedPathShape(body) {
@@ -833,6 +876,75 @@ function questionReviewKey(goalId, askCallId, digest, decisionDigest, classifica
         classification?.kind === 'operational' ? String(classification.reversible ?? '') : '',
     ].join('\u0000');
 }
+function reviewKeyPath() {
+    return join(homedir(), '.dsh-setup', 'goal-continuity-review.key');
+}
+let cachedReviewKey;
+function reviewKey() {
+    if (cachedReviewKey !== undefined)
+        return cachedReviewKey;
+    const file = reviewKeyPath();
+    try {
+        const raw = readFileSync(file, 'utf8').trim();
+        if (!/^[a-f0-9]{64}$/u.test(raw))
+            throw new Error('invalid goal-continuity review key');
+        cachedReviewKey = Buffer.from(raw, 'hex');
+        return cachedReviewKey;
+    }
+    catch (error) {
+        if (error.code !== 'ENOENT')
+            throw error;
+    }
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const generated = randomBytes(32).toString('hex');
+    try {
+        const fd = openSync(file, 'wx', 0o600);
+        try {
+            writeSync(fd, `${generated}\n`);
+        }
+        finally {
+            closeSync(fd);
+        }
+        cachedReviewKey = Buffer.from(generated, 'hex');
+        return cachedReviewKey;
+    }
+    catch (error) {
+        if (error.code !== 'EEXIST')
+            throw error;
+        const raw = readFileSync(file, 'utf8').trim();
+        if (!/^[a-f0-9]{64}$/u.test(raw))
+            throw new Error('invalid goal-continuity review key');
+        cachedReviewKey = Buffer.from(raw, 'hex');
+        return cachedReviewKey;
+    }
+}
+function reviewPayload(record) {
+    return JSON.stringify({
+        goalId: record.goalId,
+        askCallId: record.askCallId,
+        digest: record.digest,
+        decisionDigest: record.decisionDigest,
+        reviewed: record.reviewed,
+        classification: record.classification ?? null,
+    });
+}
+function reviewSignature(record) {
+    return createHmac('sha256', reviewKey())
+        .update(`goal-continuity/question-review\n${reviewPayload(record)}`)
+        .digest('hex');
+}
+function reviewAuthentic(record) {
+    if (typeof record.auth !== 'string' || !/^[a-f0-9]{64}$/u.test(record.auth))
+        return false;
+    try {
+        const expected = Buffer.from(reviewSignature(record), 'hex');
+        const actual = Buffer.from(record.auth, 'hex');
+        return expected.length === actual.length && timingSafeEqual(expected, actual);
+    }
+    catch {
+        return false;
+    }
+}
 function questionReviewDirectory(workspace, goalId) {
     return join(recordDirectory(workspace, goalId), 'questions');
 }
@@ -841,7 +953,7 @@ function questionReviewPathFor(workspace, goalId, callId) {
 }
 /** Persist the authenticated question classification for checkpoint write-time checks. */
 function writeQuestionReview(workspace, goal, askCallId, digest, decisionDigest, reviewed, classification) {
-    writeStateRecord(questionReviewPathFor(workspace, goal.id, askCallId), {
+    const record = {
         version: 1,
         goalId: goal.id,
         revision: goal.revision,
@@ -851,6 +963,10 @@ function writeQuestionReview(workspace, goal, askCallId, digest, decisionDigest,
         reviewed,
         ...(classification === undefined ? {} : { classification }),
         at: new Date().toISOString(),
+    };
+    writeStateRecord(questionReviewPathFor(workspace, goal.id, askCallId), {
+        ...record,
+        auth: reviewSignature(record),
     });
 }
 /** Read one persisted question classification; absent or malformed is no record. */
@@ -861,7 +977,8 @@ function readQuestionReview(workspace, goalId, askCallId) {
         value.askCallId !== askCallId ||
         typeof value.digest !== 'string' ||
         typeof value.decisionDigest !== 'string' ||
-        value.reviewed !== true) {
+        value.reviewed !== true ||
+        !reviewAuthentic(value)) {
         return undefined;
     }
     const classification = storedQuestionClassification(value.classification);
@@ -3676,11 +3793,6 @@ function composeParallelRequest(id, missing, max, lanes) {
     // Positions only: a lane id is user-authored text and is never copied into a
     // close steer, where the checkpoint record would have redacted it.
     const positions = missing.map((lane) => String(lanes.indexOf(lane) + 1)).join(', ');
-    const safe = missing.every((lane) => LANE_ID.test(lane.id) && lane.id.length <= 24);
-    const ids = missing.map((lane) => `"${lane.id}"`).join(', ');
-    const fullWithIds = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned ${missing.length === 1 ? 'lane' : 'lanes'}: ${ids}. Start each in its own call and keep the lead lane for integration (goal-continuity).`;
-    if (safe && fullWithIds.length <= max)
-        return fullWithIds;
     const full = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned lane positions: ${positions}. Start each in its own call and keep the lead lane for integration (goal-continuity).`;
     if (full.length <= max)
         return full;
@@ -4248,7 +4360,8 @@ function authenticateDecisions(agent, workspace, goal, decisions, config, truste
             throw new Error(`work_checkpoint.${field} is assumed but the question review did not authenticate this reversible operational default`);
         }
         if (review === undefined ||
-            !trustedReviews.has(questionReviewKey(goal.id, decision.askCallId, review.digest, review.decisionDigest, review.classification))) {
+            (review.auth === undefined &&
+                !trustedReviews.has(questionReviewKey(goal.id, decision.askCallId, review.digest, review.decisionDigest, review.classification)))) {
             throw new Error(`work_checkpoint.${field} is assumed but its persisted question review is not host-authenticated in this process`);
         }
         return { ...decision, option: declared };

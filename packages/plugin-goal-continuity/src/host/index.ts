@@ -1,13 +1,17 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import {
+  closeSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs'
 import { mkdir, readdir, rename, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
@@ -948,9 +952,52 @@ function workspaceFor(ctx: Context, agent: Agent): string {
 }
 
 /** Continuity records stay at the session's creation directory, not the mutable cwd. */
+function sessionRootsPath(): string {
+  return join(homedir(), '.dsh-setup', 'goal-continuity-session-roots.json')
+}
+
+function readSessionRoot(sessionId: string): string | undefined {
+  try {
+    const value = JSON.parse(readFileSync(sessionRootsPath(), 'utf8')) as {
+      roots?: Record<string, unknown>
+    }
+    const root = value.roots?.[sessionId]
+    return typeof root === 'string' && isAbsolute(root) ? root : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function rememberSessionRoot(sessionId: string, root: string): void {
+  if (!isAbsolute(root)) return
+  let roots: Record<string, string> = {}
+  try {
+    const value = JSON.parse(readFileSync(sessionRootsPath(), 'utf8')) as {
+      roots?: Record<string, unknown>
+    }
+    for (const [id, path] of Object.entries(value.roots ?? {})) {
+      if (typeof path === 'string' && isAbsolute(path)) roots[id] = path
+    }
+  } catch {
+    roots = {}
+  }
+  const entries = Object.entries(roots).filter(([id]) => id !== sessionId)
+  roots = Object.fromEntries([...entries.slice(-499), [sessionId, root]])
+  const file = sessionRootsPath()
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const temporary = `${file}.${randomUUID()}.tmp`
+  writeFileSync(temporary, `${JSON.stringify({ version: 1, roots })}\n`, 'utf8')
+  renameSync(temporary, file)
+}
+
 function stateWorkspaceFor(ctx: Context, agent: Agent): string {
   const cwd = agent.session.header.cwd
-  return typeof cwd === 'string' && cwd !== '' ? cwd : workspaceFor(ctx, agent)
+  if (typeof cwd === 'string' && cwd !== '') return cwd
+  const mapped = readSessionRoot(agent.session.id)
+  if (mapped !== undefined) return mapped
+  const current = workspaceFor(ctx, agent)
+  rememberSessionRoot(agent.session.id, current)
+  return current
 }
 
 /** True when a quoted value looks like an absolute machine path. */
@@ -1373,7 +1420,73 @@ interface QuestionReviewRecord {
   readonly decisionDigest: string
   readonly reviewed: boolean
   readonly classification?: QuestionClassification
+  readonly auth?: string
   readonly at: string
+}
+
+function reviewKeyPath(): string {
+  return join(homedir(), '.dsh-setup', 'goal-continuity-review.key')
+}
+
+let cachedReviewKey: Buffer | undefined
+
+function reviewKey(): Buffer {
+  if (cachedReviewKey !== undefined) return cachedReviewKey
+  const file = reviewKeyPath()
+  try {
+    const raw = readFileSync(file, 'utf8').trim()
+    if (!/^[a-f0-9]{64}$/u.test(raw)) throw new Error('invalid goal-continuity review key')
+    cachedReviewKey = Buffer.from(raw, 'hex')
+    return cachedReviewKey
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const generated = randomBytes(32).toString('hex')
+  try {
+    const fd = openSync(file, 'wx', 0o600)
+    try {
+      writeSync(fd, `${generated}\n`)
+    } finally {
+      closeSync(fd)
+    }
+    cachedReviewKey = Buffer.from(generated, 'hex')
+    return cachedReviewKey
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    const raw = readFileSync(file, 'utf8').trim()
+    if (!/^[a-f0-9]{64}$/u.test(raw)) throw new Error('invalid goal-continuity review key')
+    cachedReviewKey = Buffer.from(raw, 'hex')
+    return cachedReviewKey
+  }
+}
+
+function reviewPayload(record: QuestionReviewRecord): string {
+  return JSON.stringify({
+    goalId: record.goalId,
+    askCallId: record.askCallId,
+    digest: record.digest,
+    decisionDigest: record.decisionDigest,
+    reviewed: record.reviewed,
+    classification: record.classification ?? null,
+  })
+}
+
+function reviewSignature(record: QuestionReviewRecord): string {
+  return createHmac('sha256', reviewKey())
+    .update(`goal-continuity/question-review\n${reviewPayload(record)}`)
+    .digest('hex')
+}
+
+function reviewAuthentic(record: QuestionReviewRecord): boolean {
+  if (typeof record.auth !== 'string' || !/^[a-f0-9]{64}$/u.test(record.auth)) return false
+  try {
+    const expected = Buffer.from(reviewSignature(record), 'hex')
+    const actual = Buffer.from(record.auth, 'hex')
+    return expected.length === actual.length && timingSafeEqual(expected, actual)
+  } catch {
+    return false
+  }
 }
 
 function questionReviewDirectory(workspace: string, goalId: string): string {
@@ -1394,7 +1507,7 @@ function writeQuestionReview(
   reviewed: boolean,
   classification?: QuestionClassification,
 ): void {
-  writeStateRecord(questionReviewPathFor(workspace, goal.id, askCallId), {
+  const record: QuestionReviewRecord = {
     version: 1,
     goalId: goal.id,
     revision: goal.revision,
@@ -1404,7 +1517,11 @@ function writeQuestionReview(
     reviewed,
     ...(classification === undefined ? {} : { classification }),
     at: new Date().toISOString(),
-  } satisfies QuestionReviewRecord)
+  }
+  writeStateRecord(questionReviewPathFor(workspace, goal.id, askCallId), {
+    ...record,
+    auth: reviewSignature(record),
+  })
 }
 
 /** Read one persisted question classification; absent or malformed is no record. */
@@ -1422,7 +1539,8 @@ function readQuestionReview(
     value.askCallId !== askCallId ||
     typeof value.digest !== 'string' ||
     typeof value.decisionDigest !== 'string' ||
-    value.reviewed !== true
+    value.reviewed !== true ||
+    !reviewAuthentic(value)
   ) {
     return undefined
   }
@@ -4947,10 +5065,6 @@ function composeParallelRequest(
   // Positions only: a lane id is user-authored text and is never copied into a
   // close steer, where the checkpoint record would have redacted it.
   const positions = missing.map((lane) => String(lanes.indexOf(lane) + 1)).join(', ')
-  const safe = missing.every((lane) => LANE_ID.test(lane.id) && lane.id.length <= 24)
-  const ids = missing.map((lane) => `"${lane.id}"`).join(', ')
-  const fullWithIds = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned ${missing.length === 1 ? 'lane' : 'lanes'}: ${ids}. Start each in its own call and keep the lead lane for integration (goal-continuity).`
-  if (safe && fullWithIds.length <= max) return fullWithIds
   const full = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned lane positions: ${positions}. Start each in its own call and keep the lead lane for integration (goal-continuity).`
   if (full.length <= max) return full
   return bound(
@@ -5644,15 +5758,16 @@ function authenticateDecisions(
     }
     if (
       review === undefined ||
-      !trustedReviews.has(
-        questionReviewKey(
-          goal.id,
-          decision.askCallId,
-          review.digest,
-          review.decisionDigest,
-          review.classification,
-        ),
-      )
+      (review.auth === undefined &&
+        !trustedReviews.has(
+          questionReviewKey(
+            goal.id,
+            decision.askCallId,
+            review.digest,
+            review.decisionDigest,
+            review.classification,
+          ),
+        ))
     ) {
       throw new Error(
         `work_checkpoint.${field} is assumed but its persisted question review is not host-authenticated in this process`,
