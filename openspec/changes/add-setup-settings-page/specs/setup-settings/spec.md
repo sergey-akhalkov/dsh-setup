@@ -36,12 +36,17 @@ Saving a listed field SHALL apply the new value to the running plugin without re
 
 ### Requirement: Value reset
 
-Resetting a row SHALL write the inherited value of every editable field in one revision-guarded operation and the form MUST show the inherited values afterwards. The page MUST NOT claim that reset removes the row from the profile, because the profile layer stores whole row configs and an explicit value may remain recorded while equal to the default.
+Resetting a row SHALL write the inherited value of every editable, non-secret field that carries an explicit value in one revision-guarded mutation, and the form MUST show the inherited values afterwards. Reset MUST NOT write a secret slot and MUST NOT claim that it removes the row from the profile, because the profile layer stores whole row configs.
 
 #### Scenario: Reset restores inherited values
 
 - **WHEN** the user resets a row that has explicit values
-- **THEN** one write sets the editable fields to their inherited values and the form shows those values
+- **THEN** one mutation sets the editable non-secret fields to their inherited values and the form shows those values
+
+#### Scenario: Reset preserves a secret
+
+- **WHEN** the row has a configured secret field and the user resets the row
+- **THEN** the reset writes only the non-secret fields and the stored secret is unchanged
 
 #### Scenario: Explicit default is labelled
 
@@ -50,7 +55,7 @@ Resetting a row SHALL write the inherited value of every editable field in one r
 
 ### Requirement: Revision-guarded writes
 
-Every write SHALL carry the configuration revision the page read. A refused write MUST NOT overwrite the stored value and MUST keep the user's draft visible; the page SHALL report a conflict when the revision advanced and a generic refusal otherwise.
+Every interactive save or reset SHALL carry the configuration revision the page read. A refused write MUST NOT overwrite the stored value and MUST keep the user's draft visible; the page SHALL report a conflict when the revision advanced, a generic refusal otherwise, and an unconfirmed outcome when the write raises rather than returning a result.
 
 #### Scenario: Concurrent change conflicts
 
@@ -62,6 +67,11 @@ Every write SHALL carry the configuration revision the page read. A refused writ
 - **WHEN** the write is refused and the revision did not advance
 - **THEN** the page reports the refusal without claiming a conflict and keeps the draft
 
+#### Scenario: Lost response is reported as unconfirmed
+
+- **WHEN** an interactive write raises after the Host may have persisted it
+- **THEN** the page reports the write as unconfirmed, re-reads the row when possible, and keeps the draft
+
 #### Scenario: Read-only profile disables writes
 
 - **WHEN** the profile reports that it does not accept writes
@@ -69,16 +79,21 @@ Every write SHALL carry the configuration revision the page read. A refused writ
 
 ### Requirement: Deterministic export
 
-The page SHALL export the values that the settings surface exposes for setup rows as one JSON document with `version` 1 and a `settings` object keyed by row id. The document MUST contain only portable plain values: no secret, no unevaluated expression, no array or other shape the page cannot reproduce, no timestamp, and no host name; entries and keys MUST be sorted and formatting MUST be stable.
+The page SHALL export the values that the settings surface exposes for setup rows as one JSON document with `version` 1 and a `settings` object keyed by row id. The document MUST contain only portable plain values — scalars, scalar literals including an enum choice, and nested plain-object groups — and MUST NOT contain a secret, an unevaluated expression, an array, a container union, a timestamp, or a host name. Entries and keys MUST be sorted and formatting MUST be stable.
 
 #### Scenario: Export contains only exposed portable values
 
 - **WHEN** the user exports settings
 - **THEN** the file contains one entry per setup row with an exposed value and no entry for any other row
 
+#### Scenario: Enum choice is portable
+
+- **WHEN** an editable field is a scalar literal choice such as the worktree cleanup policy
+- **THEN** its value is exported and can be applied to a profile holding another choice
+
 #### Scenario: Non-portable value is excluded
 
-- **WHEN** an exposed value is an unevaluated expression or an unsupported container
+- **WHEN** an exposed value is an unevaluated expression, an array, or a container union
 - **THEN** the file omits that value and the page reports how many values were excluded
 
 #### Scenario: Repeated export is identical
@@ -93,22 +108,36 @@ The page SHALL export the values that the settings surface exposes for setup row
 
 ### Requirement: Apply-only import with per-row report
 
-Import SHALL validate the whole document before writing, apply only values it names as one atomic revision-guarded write each, and NEVER remove or unset a stored value. A row or field absent from the document MUST stay untouched; re-importing an unchanged export MUST produce no write. An invalid document MUST cause no write; a rejected row MUST NOT block the others.
+Import SHALL validate the whole document before writing, apply only values it names as one atomic revision-guarded write each, and NEVER remove or unset a stored value. A field or row absent from the document MUST keep its effective value, re-importing an unchanged export MUST produce no write, an invalid document MUST cause no write, and a rejected row MUST NOT block the others.
 
 #### Scenario: Valid document applies
 
 - **WHEN** the user imports a valid document whose rows exist in the profile
 - **THEN** each changed row is written atomically and reported as applied, and each identical row is reported as unchanged
 
-#### Scenario: Absent rows and fields are untouched
+#### Scenario: Absent values keep their effective value
 
-- **WHEN** a configured row or a stored field is absent from the imported document, including an empty document
-- **THEN** its stored value is not changed
+- **WHEN** a configured row or field is absent from the imported document, including an empty document
+- **THEN** its effective value is unchanged
+
+### Requirement: Import preserves effective values
+
+Import SHALL preserve effective values rather than stored override records: when applying the document makes a row equal to its inherited config, the Host may drop explicit defaults recorded equal to the default, their effective values MUST remain the inherited ones, and the row MUST be reported as applied.
+
+#### Scenario: Equal-to-inherited write drops explicit records only
+
+- **WHEN** applying the document makes a row equal to its inherited config while unnamed explicit defaults were recorded
+- **THEN** the Host may drop those records, the effective values stay as inherited, and the row is reported as applied
 
 #### Scenario: Unknown path rejects the row
 
 - **WHEN** a named row's section contains a path that is not an editable field of that row
 - **THEN** the whole row is rejected before any diff and no value of it is written
+
+#### Scenario: Null value rejects the row
+
+- **WHEN** a named field's supplied value is null or has a type outside the field's schema type and literals
+- **THEN** the whole row is rejected before validation normalizes the value and no field of it is written
 
 #### Scenario: Unsupported document is refused
 
@@ -151,7 +180,7 @@ The section SHALL state which configuration stays in the profile layer and SHALL
 #### Scenario: File-only categories are named
 
 - **WHEN** the user opens the section
-- **THEN** it names the question timeout and its preset switch, the Hindsight server address and export timers, the goal-continuity checkpoint enable, automation, and periodic switches, mirrored checkpoint thresholds, and watchdog timers, the workflow checkpoint mirror, verify commands and reviewers, the worktree sweep time, the MCP server fleet, and observability rows
+- **THEN** it names the question timeout and its preset switch, the Hindsight server address and export timers, the goal-continuity checkpoint enable, automation, and periodic switches, the mirrored checkpoint thresholds, and the watchdog timers, the workflow checkpoint mirror, verify commands and reviewers, the worktree sweep time, the MCP server fleet, and observability rows
 
 ### Requirement: Setup scope isolation
 

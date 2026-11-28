@@ -22,17 +22,20 @@ the settings seam and volatile configuration fields. The setup's own rows are ab
   running plugin without a page reload or an app restart: worktree cleanup thresholds, two
   goal-continuity checkpoint limits, and workflow review retry limits. Each converted field gets a
   test proving the next operation observes the new value, including the final deletion decision.
-- Reset restores the visible fields to their inherited values in one revision-guarded write. It does
-  not claim to remove the row from the profile: the profile layer stores whole row configs, so an
-  explicit value may stay recorded while equal to the default, and the page says so.
+- Reset restores the visible non-secret fields to their inherited values in one revision-guarded
+  write and never touches a secret. It does not claim to remove the row from the profile: the profile
+  layer stores whole row configs, and the Host may drop explicit values recorded equal to the
+  default, so the page describes the result as a value reset.
 - Add deterministic export and import of the setup's visible user values as one JSON file
   (`{ "version": 1, "settings": { "<row id>": { ... } } }`). The file contains only portable plain
   values the settings surface exposes for `dsh-setup-*` rows: sorted, no secrets, no unevaluated
   expressions, no timestamps, no arrays or other shapes the page cannot reproduce. Import **applies
   values only**: it never removes or unsets anything, so re-importing an export is a no-op and an
-  omitted field keeps its current value. Each row is validated strictly against its form schema,
-  written as one revision-guarded operation, and reported as applied, unchanged, missing, rejected,
-  or unconfirmed.
+  omitted field keeps its current effective value. Import preserves effective values, not stored
+  override records: when a write makes a row equal to its inherited config, the Host drops that row's
+  explicit defaults, and their effective values are unchanged anyway. Each row is validated strictly
+  against its form schema, written as one revision-guarded operation, and reported as applied,
+  unchanged, missing, rejected, or unconfirmed.
 - Keep configuration whose live change cannot be honored out of the forms, and name it on the page:
   the question-timeout preset switch and timeout (derived into preset rows at apply), Hindsight
   server address and export timers (a timer is created at apply), goal-continuity checkpoint

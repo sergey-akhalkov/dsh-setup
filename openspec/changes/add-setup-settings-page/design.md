@@ -9,16 +9,19 @@ repository, and they shape the design:
   schema, `value`, and `user` contain only volatile subtrees; ordinary configuration is dropped before
   the client sees it. The client therefore cannot see ordinary overrides or prove their absence.
 - `plainSchema` strips the volatile marker and secret defaults; `redactSecrets` removes secret values
-  from `value`, `base`, and `user`, leaving presence markers.
+  from `value`, `base`, and `user`, leaving presence markers — but that redaction is a client-view
+  rule and does not restrict a Host write.
 - An unevaluated `!!js` expression in `user` is kept whole (`{ __jsExpr: "…" }`) rather than resolved.
 - A single-path `unset` writes the inherited value back instead of deleting the key. The config editor
-  removes a row's profile config only when the whole row equals its inherited value.
-- `SettingsForms.replace` resets the projected volatile fields and merges the ordinary config back;
-  the settings controller exposes `replace(ns, section, expectedRevision)`.
+  deletes a row's profile config when the resulting row equals its inherited config, which can drop
+  explicit defaults the write did not name.
+- `SettingsForms.replace` resets every projected volatile field to its base, secrets included; the
+  settings controller exposes `replace(ns, section, expectedRevision)`.
 - The client `configForms.mutate` returns a boolean on refusal and may reject on transport failure; it
   carries no structured refusal, and a lost response may follow a persisted write.
-- Schemastery object schemas accept extra keys, so schema validation alone does not reject a
-  misspelled field.
+- Schemastery object schemas accept extra keys, a literal enum is a union schema, and
+  `Schema.resolve` can treat `null` as absent for an optional field and substitute the default before
+  type or enum validation, so client validation alone does not reject `null`.
 - Hindsight creates its export timer during `apply`; the machine-local `hindsight-export.json`
   overrides those fields. Goal continuity creates its watchdog timer during `apply`, installs
   checkpoint tools, guards, and the close listener from `checkpoint.enabled` and `automation`, and
@@ -46,6 +49,8 @@ repository, and they shape the design:
 
 - Editing ordinary (non-volatile) configuration from the page.
 - Removing a row's profile config or arbitrary ordinary overrides from the page.
+- Preserving stored explicit defaults across an import that makes the row equal to its inherited
+  config; import preserves effective values.
 - Live re-arming of timers, preset derivation, or gate registration in this change.
 - Secrets, credentials, or per-browser preferences.
 - A Host service, wire endpoint, or storage addition.
@@ -88,8 +93,7 @@ Excluded, each with the reason the page states:
   initial value is positive.
 - Mirrored checkpoint thresholds (`goal-continuity.checkpoint.minToolCalls`, `requireWrite`,
   `stepInterval`, `bottleneckAge`, `enforceParallel`, and the workflows `checkpointApplicability.*`
-  copies): the accepted workflows spec requires the two rows to agree, and independent edits would
-  break that invariant, so both sides stay file-only.
+  copies): the accepted workflows spec requires the two rows to agree, so both sides stay file-only.
 - Structural or restart-bound rows: `workflows.verify.commands`, `workflows.reviewers`,
   `mcp-lazy.servers`, `observability.rows`/`hypotheses`, `worktrees.sweepAt` (timer re-arm).
 
@@ -97,44 +101,54 @@ No change-notification subscription is needed for the converted fields: each is 
 (per sweep decision including the final removal check, per close, per ask answer, per review attempt).
 Live timer re-arm is a named follow-up change.
 
-### Reset is a value reset
+### Reset is a value reset that never touches a secret
 
-The page cannot promise to clear a row's profile config: the client cannot see ordinary overrides,
-and the profile layer stores whole row configs. Promising "reset removes the override" would be false
-whenever an ordinary field is also overridden.
+`replace(ns, {}, revision)` is the wrong primitive: it resets every projected volatile field,
+including a configured secret, because redaction is a client-view rule. It would also erase a secret
+the page never showed.
 
-Reset calls `settings.replace(ns, {}, revision)`: the Host resets the projected volatile fields to
-their inherited values and merges the ordinary config back. The page therefore labels the result as a
-value reset, shows the inherited values, and marks a field that is still recorded as an explicit
-default. Clearing the profile row entirely stays a file-level operation and is out of scope.
+Reset instead submits one `mutate` carrying set ops for the editable, non-secret paths that currently
+carry an explicit value, each set to its inherited value from `base`. Secret slots are never named.
+When the row's inherited value for a path is unavailable, the page skips that path and reports it
+rather than guessing. The result is a value reset: the effective values return to the defaults. The
+page does not claim the row's profile entry disappears, and it labels a field still recorded equal to
+its inherited value as an explicit default.
 
 ### Export is the visible portable layer
 
 The file is `{ "version": 1, "settings": { "<row id>": <portable visible values> } }`, entries and
 keys sorted, two-space indent, trailing newline, no timestamp, host name, or secret. It covers only
-what the settings surface exposes — the volatile subtrees of setup rows. Values that cannot be
-reproduced are excluded and counted: unevaluated expressions, arrays, maps, and object unions. A
-nested plain-object group is exported because its scalar leaves are portable. JSON rather than YAML:
-native to the client, already the wire shape, and diffable.
+what the settings surface exposes — the volatile subtrees of setup rows. A scalar literal union is a
+portable value (the worktree cleanup policy is one), while arrays, maps, object unions, and
+unevaluated expressions cannot be reproduced and are excluded with a count. A nested plain-object
+group is exported because its scalar leaves are portable. JSON rather than YAML: native to the client,
+already the wire shape, and diffable.
 
-### Import applies values and never removes them
+### Import applies effective values and never removes them
 
 The document is a set of values to apply, not a full state: rows absent from it stay untouched, and so
-does every stored value the document does not name. This makes a re-import of an export a no-op,
-erases no expression the export had to omit, and makes a misspelled field harmless after strict
-validation rejects the row.
+does every stored value the document does not name. This makes a re-import of an export a no-op and
+erases no expression the export had to omit.
+
+Import preserves **effective values**, not stored override records. The config editor deletes the
+row's profile config when the result equals its inherited config, so a write that makes a row equal to
+its inherited config can drop explicit defaults recorded equal to the default. Their effective values
+are unchanged by definition, and the page reports the row as applied. This limitation is stated in
+the docs and on the page.
 
 Steps: parse and shape-check the whole document (`version` exactly 1, a `settings` object); for each
 named row, reject the row if any supplied path is not an editable, non-secret, portable field of that
-row (strict key check, because Schemastery accepts extra keys); validate each value against the field
-schema; compute the set ops for values that differ from the current effective value; submit one atomic
+row (strict key check, because Schemastery accepts extra keys); check the supplied JSON value's shape
+against the field before schema validation — `null` is always rejected, a boolean must be a boolean, a
+number must be a finite number, a string must be a string, and a literal choice must be one of the
+schema's literals (this order matters because schema resolution can normalize `null` to the default);
+compute set ops only for values that differ from the current effective value; submit one atomic
 `configForms.mutate` with the revision read. No `unset` is ever emitted.
 
-Classification: a mutation returning true is `applied`; no differing value is `unchanged`; an unknown
-row is `missing`; a validation, shape, or write refusal is `rejected` (a conflict when the revision
-advanced, otherwise `refused`); a rejected promise is `unconfirmed` — the page re-reads the row and
-keeps the uncertainty rather than reporting a failure that may not have happened. Every other row
-still receives a report.
+Classification: `applied` on success; `unchanged` when no value differs; `missing` for an unknown row;
+`rejected` on any validation, shape, or write refusal (a conflict when the revision advanced,
+otherwise `refused`); `unconfirmed` when the write raises — the page re-reads the row and keeps the
+uncertainty. Every other row still receives a report.
 
 ### Dependencies, migration, and rollback
 
@@ -154,8 +168,8 @@ reading version 1.
   `autoRemove` → deletions), review retry budgets, and checkpoint limits that can block turns. The
   change adds no network, publication, credential, or production effect; Hindsight timers and Git
   push paths are out of the editable set.
-- **Secrets**: never exported or imported; the import refuses a secret path; reset writes only
-  projected non-secret fields and the Host merges ordinary config back, so a secret cannot be cleared.
+- **Secrets**: never exported or imported; reset names only non-secret paths; the import refuses a
+  secret path. A configured secret survives a reset and an import.
 - **Defect budget**: P0 in posture. A converted field that keeps a cached value after a live change is
   P0; an import that removes or alters a value it does not name is P0; any other defect is P1 and
   outside this change's posture.
@@ -167,25 +181,27 @@ reading version 1.
   worktree removal re-check that runs after the candidate refresh.
 - **The editable field set drifts** when a schema field is renamed → one test per converted plugin
   pins its projected field set against the design table.
-- **An import changes destructive behavior** → whole-document validation, strict per-row keys, no
-  removals, and a per-row report that never blocks the remaining rows.
-- **Another writer changes the row between read and write** → revision on every write; a conflict is
-  reported and the draft kept.
+- **An import changes destructive behavior** → whole-document validation, strict per-row keys, value
+  shape checks before schema normalization, no removals, and a per-row report that never blocks the
+  remaining rows.
+- **A write equal to the inherited config drops unnamed explicit defaults** → documented as
+  effective-value semantics and covered by a test against the real editor behavior.
+- **Another writer changes the row between read and write** → revision on every write; a conflict or
+  an unconfirmed outcome is reported and the draft kept.
 - **The page shows less than the user expects** → the section names the file-only categories and the
   export states that it covers only exposed values.
-- **An explicit value equal to the default does not follow a future default change** → the page labels
-  it and the docs state the limit.
 - **The client bundle grows** → one page and a small field generator; no dependency is added there.
 
 ## Testing Strategy
 
 - Unit: form-field mapping from a projected schema (primitives, enum, nested group, unsupported shape,
-  expression value); export ordering, determinism, and portability filtering with its count; import
-  strict-key rejection, value validation, set-only diff, classifications including `unconfirmed`, and
-  an export-then-import no-op including a row whose export omitted an expression.
+  expression value); export ordering, determinism, enum inclusion, and portability filtering with its
+  count; import strict-key rejection, null and type rejection, value diff, set-only write, equal-row
+  drop, classifications including `unconfirmed`, and an export-then-import no-op including a row whose
+  export omitted an expression.
 - Integration: fake `configForms` plus a fake settings controller; assert section registration,
-  revision-guarded save, value reset via `replace`, sparse re-import producing `unchanged` and no
-  write, and that no non-setup row is read or written.
+  revision-guarded save, reset as a non-secret mutate that leaves a configured secret untouched,
+  sparse re-import producing `unchanged` and no write, and that no non-setup row is read or written.
 - Per plugin: a live-read test for every converted field, a worktree test that changes `autoRemove` to
   `off` during an in-flight candidate refresh and asserts the final check keeps the checkout, and a
   standalone-package test that each converted package loads without the setup bundle and projects its
