@@ -305,9 +305,7 @@ describe('thread record evidence', () => {
           join(nested, '.dsh', 'delegation', 'codex-review-threads.json'),
           JSON.stringify({
             version: 1,
-            threads: [
-              { key: unitKey, threadId: 'thread-live', cwd: nested, sandbox: 'read-only' },
-            ],
+            threads: [{ key: unitKey, threadId: 'thread-live', cwd: nested, sandbox: 'read-only' }],
           }),
           'utf8',
         )
