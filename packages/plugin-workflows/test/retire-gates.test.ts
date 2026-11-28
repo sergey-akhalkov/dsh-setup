@@ -2561,3 +2561,78 @@ it('redacts a credential-shaped missing lane id and keeps the checkpoint id', ()
   expect(issue).toContain('positions 1')
   expect(issue).toContain('checkpoint-1-aaaaaaaa')
 })
+
+  it('uses the live assignment scope, not a changed checkpoint scope, for lead targets', () => {
+    expect(
+      checkpointCloseIssue({
+        record: {
+          outcome: 'continue',
+          lanes: [{ id: 'a', owner: 'lane-a', scope: ['elsewhere'], state: 'running' }],
+          bottleneck: {
+            id: 'guard',
+            owner: 'lead',
+            action: 'lead_action',
+            blockingLanes: [],
+            targets: ['src/app.ts'],
+          },
+        },
+        checkpointId: 'checkpoint-1-aaaaaaaa',
+        observations: [{ toolName: 'write', arguments: { file_path: 'src/app.ts' }, ok: true }],
+        assignments: [
+          {
+            laneKey: 'a',
+            fingerprint: adHocLaneFingerprint({
+              id: 'a',
+              owner: 'lane-a',
+              scope: ['elsewhere'],
+              mode: 'write',
+            }),
+            handle: 'child-a',
+            callId: 'call-a',
+            mode: 'write',
+            scope: ['src'],
+            root: '/tmp/wt-a',
+          },
+        ],
+        bottleneckAge: 2,
+        fresh: true,
+        workerVisible: true,
+        enforceParallel: true,
+        workspace: '/workspace',
+      }),
+    ).toContain('lead_action whose target is inside a live worker lane')
+  })
+
+  it('ignores an obsolete assignment when the heading was replaced', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'retire-replaced-'))
+    const change = join(root, 'openspec', 'changes', 'demo')
+    await mkdir(change, { recursive: true })
+    await writeFile(join(change, 'tasks.md'), '# Tasks\n\n## 1. Runtime\n\n- [ ] 1.1 A\n', 'utf8')
+    const issue = checkpointCloseIssue({
+      record: {
+        checkpoint: 'checkpoint-1-aaaaaaaa',
+        outcome: 'continue',
+        lanes: [{ id: 'demo#1', owner: 'lead', scope: ['src/a.ts'], state: 'running' }],
+        bottleneck: undefined,
+      },
+      checkpointId: 'checkpoint-1-aaaaaaaa',
+      observations: [],
+      bottleneckAge: 2,
+      fresh: true,
+      workerVisible: true,
+      enforceParallel: true,
+      workspace: root,
+      assignments: [
+        {
+          laneKey: '1. Engine',
+          planTag: 'demo#1',
+          change: 'demo',
+          fingerprint: planHeadingFingerprint('demo', { title: '1. Engine', owned: [] }),
+          handle: 'child-old',
+          callId: 'call-old',
+          mode: 'write',
+        },
+      ],
+    })
+    expect(issue).not.toContain('relabels the live worker lane')
+  })
