@@ -298,7 +298,14 @@ describe('local autonomy state', () => {
     await harness.flush()
     expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'user_decision' })
     turnStart(harness, 2)
-    directMessageText(harness, 'Use the standalone context.')
+    directMessageText(harness, `Use ${'d'.repeat(80)}.`)
+    let cleared = true
+    try {
+      readRecord(harness, 'withholding.json')
+    } catch {
+      cleared = false
+    }
+    expect(cleared).toBe(false)
     checkpointCall(harness, CONTINUE_CHECKPOINT, { turn: 2 })
     turnEnd(harness, COMPLETED, 2)
     await harness.flush()
@@ -542,7 +549,7 @@ describe('local autonomy state', () => {
       at: 'now',
     })
     turnStart(harness, 2)
-    directMessageText(harness, 'Use the standalone context.')
+    directMessageText(harness, 'Use pick.')
     checkpointCall(harness, CONTINUE_CHECKPOINT, { turn: 2 })
     turnEnd(harness, COMPLETED, 2)
     harness.emitStatus('idle')
@@ -1242,7 +1249,7 @@ describe('decision outcomes in continuation', () => {
     await answered.flush()
     expect(readRecord(answered, 'withholding.json')).toMatchObject({ reason: 'user_decision' })
     turnStart(answered, 2)
-    directMessageText(answered, 'Use the standalone context.')
+    directMessageText(answered, 'Use stand-mode-context.')
     checkpointCall(answered, CONTINUE_CHECKPOINT, { turn: 2 })
     turnEnd(answered, COMPLETED, 2)
     answered.emitStatus('idle')

@@ -164,10 +164,25 @@ describe('compaction recovery', () => {
     const harness = createHarness({
       restart: true,
       knownClear: true,
-      initialGoal: { roundsStarted: 2, activation: 'armed', revision: 2 },
+      initialGoal: {
+        id: 'goal-fixed',
+        roundsStarted: 2,
+        activation: 'disarmed',
+        revision: 2,
+      },
       events: [
         { type: 'turn/start', data: { turn: 1 }, seq: 1 },
         { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+        {
+          type: 'goal/change',
+          data: {
+            kind: 'goal/change',
+            operation: 'resume',
+            goal: { id: 'goal-fixed', revision: 2, phase: 'active' },
+            roundsStarted: 2,
+          },
+          seq: 3,
+        },
       ],
     })
     const goal = harness.goals.goal

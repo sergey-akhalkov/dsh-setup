@@ -93,6 +93,7 @@ export class BlockReviewHarness {
   private questionSeq = 0
   private readonly questionArgs = new Map<string, Record<string, unknown>>()
   private readonly workspaceDirectory: string
+  private effectiveDirectory: string
   private readonly options: FakeSubagentsOptions
   private readonly capabilities: SubagentCapabilities
   private readonly provider: FakeSubagentProvider
@@ -104,6 +105,7 @@ export class BlockReviewHarness {
     goal?: Partial<FakeGoal>,
   ) {
     this.workspaceDirectory = workspace
+    this.effectiveDirectory = workspace
     this.options = options
     this.capabilities = {
       agentOptions: true,
@@ -164,7 +166,7 @@ export class BlockReviewHarness {
     } as never)
     this.ctx.provide('goals', { get: () => this.goalView() } as never)
     this.ctx.provide('subagents', subagents as never)
-    this.ctx.provide('workingDirectory', { get: () => this.workspaceDirectory } as never)
+    this.ctx.provide('workingDirectory', { get: () => this.effectiveDirectory } as never)
     this.ctx.provide('tools', {
       register: (definition: import('@deepseek-ai/dsh-tools').ToolDefinition) => {
         this.toolDefinitions.set(definition.name, definition)
@@ -193,6 +195,10 @@ export class BlockReviewHarness {
 
   get workspace(): string {
     return this.workspaceDirectory
+  }
+
+  changeWorkingDirectory(directory: string): void {
+    this.effectiveDirectory = directory
   }
 
   private createRootAgent(goal: Partial<FakeGoal> | undefined): Agent {

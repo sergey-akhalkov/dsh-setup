@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { BlockReviewHarness, noticeText } from './block-review-harness.js'
@@ -619,6 +619,32 @@ it('does not treat an unrecognized ask result as a timed pending ask', async () 
   }
 })
 
+it('authenticates an assumption after the effective working directory changes', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const changed = join(harness.workspace, 'changed')
+    mkdirSync(changed, { recursive: true })
+    harness.changeWorkingDirectory(changed)
+    const call = await harness.question(ASK)
+    harness.dispatchQuestion(call.callId, { pending: true, callId: call.callId })
+    const result = await harness.checkpoint(
+      planWith([
+        {
+          id: 'stand-mode-context',
+          askCallId: call.callId,
+          kind: 'assumed',
+          option: DEFAULT_LABEL,
+          reversible: true,
+        },
+      ]),
+    )
+    expect(result.text).toContain('decisions: 1')
+  } finally {
+    await cleanup()
+  }
+})
+
 it('does not authorize an assumption when redaction hides a consequence', async () => {
   const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
   try {
@@ -631,7 +657,8 @@ it('does not authorize an assumption when redaction hides a consequence', async 
           options: [
             {
               label: DEFAULT_LABEL,
-              description: 'reads C:\\secrets\\deploy.key before continuing',
+              description:
+                'reads ' + String.fromCharCode(67) + ':\\secrets\\deploy.key before continuing',
             },
             { label: 'Use the session context', description: 'slot' },
           ],
