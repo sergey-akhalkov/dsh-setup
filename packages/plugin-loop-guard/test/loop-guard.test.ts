@@ -4,7 +4,7 @@ import { createRequire, registerHooks } from 'node:module'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentRegistry } from '@deepseek-ai/dsh-agent'
 import type { GenerateOptions, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm'
-import type { Session } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { describe, expect, it } from 'vitest'
 import { apply, DEFAULT_CONFIG, type ResolvedConfig } from '../lib/index.js'
 
@@ -78,7 +78,8 @@ interface Harness {
     consumed: number
     closed: boolean
   }>
-  readonly finishStep: (turn: number, step: number, withCall: boolean) => void
+  readonly finishStep: (turn: number, step: number, call: boolean | string) => void
+  readonly emitSessionEvent: (event: unknown) => void
 }
 
 /** Resolve one complete test configuration from overrides. */
@@ -343,9 +344,9 @@ function createHarness(
     return { collected, consumed, closed }
   }
 
-  function finishStep(turn: number, step: number, withCall: boolean): void {
-    if (withCall) {
-      const callId = 'call-1'
+  function finishStep(turn: number, step: number, call: boolean | string): void {
+    if (call) {
+      const callId = typeof call === 'string' ? call : 'call-1'
       session.append('tool/call', {
         turn,
         step,
@@ -372,7 +373,12 @@ function createHarness(
     session.append('step/end', { turn, step })
   }
 
-  return { agent: fake, session, preStep, runStream, finishStep }
+  /** Dispatch one session event without going through the session store. */
+  function emitSessionEvent(event: unknown): void {
+    ctx.emit('session/event', session, event as SessionEvent)
+  }
+
+  return { agent: fake, session, preStep, runStream, finishStep, emitSessionEvent }
 }
 
 /** Let the deferred reset microtask run. */
@@ -387,7 +393,7 @@ async function runStep(
   turn: number,
   step: number,
   chunks: readonly StreamChunk[],
-  withCall: boolean,
+  withCall: boolean | string,
 ): Promise<void> {
   await harness.preStep(turn, step)
   await harness.runStream(chunks)
@@ -565,6 +571,19 @@ describe('loop guard stream', () => {
       { type: 'reasoning-delta', index: 0, text: 'The same repeated planning line.\n' },
       { type: 'reasoning-delta', index: 0, text: 'The same repeated planning line.\n' },
       { type: 'finish', reason: { kind: 'stop' } },
+    ]
+    const result = await harness.runStream(chunks)
+    expect(result.collected).toEqual(chunks)
+    expect(harness.agent.steers).toHaveLength(0)
+  })
+
+  it('forwards a malformed block-end instead of aborting the guarded stream', async () => {
+    const harness = createHarness()
+    await harness.preStep(1, 1)
+    const chunks = [
+      { type: 'block-start' as const, index: 0, blockType: 'reasoning' as const },
+      { type: 'block-end' as const, index: 0 } as unknown as StreamChunk,
+      { type: 'finish' as const, reason: { kind: 'stop' as const } },
     ]
     const result = await harness.runStream(chunks)
     expect(result.collected).toEqual(chunks)
@@ -760,8 +779,8 @@ describe('loop guard step-end reset', () => {
     expect(harness.agent.cancels).toHaveLength(2)
 
     // The turn-62 pattern: five completed calls, then a repetition, still resets.
-    await runStep(harness, 3, 1, callThenLoop(5), true)
-    await runStep(harness, 3, 2, repeatedReasoning(), true)
+    await runStep(harness, 3, 1, callThenLoop(5), 'call-0')
+    await runStep(harness, 3, 2, repeatedReasoning(), false)
     await flushMicrotasks()
 
     expect(harness.agent.cancels).toHaveLength(3)
@@ -773,6 +792,30 @@ describe('loop guard step-end reset', () => {
     expect(notice).toContain('- done:')
     expect(notice).toContain('- verified:')
     expect(notice).toContain('- next:')
+  })
+
+  it('resets a second every-step-call turn instead of reaching the final stop', async () => {
+    const harness = createHarness(
+      { maxInterventionsPerTurn: 1, maxResetsPerSession: 1 },
+      { realSession: true },
+    )
+
+    // Turn 1 completes a call before each repetition and spends its one reset.
+    await runStep(harness, 1, 1, callThenLoop(), 'call-0')
+    await runStep(harness, 1, 2, callThenLoop(), 'call-0')
+    await flushMicrotasks()
+    expect(harness.agent.cancels).toHaveLength(1)
+    expect(harness.agent.cancels[0]?.cause.reason).toMatch(/^loop-guard:reset:/u)
+    expect(harness.agent.followups).toHaveLength(1)
+
+    // Turn 2 does the same: the completed call restores the spent budget, so the
+    // second cancellation is another reset with one additional follow-up.
+    await runStep(harness, 2, 1, callThenLoop(), 'call-0')
+    await runStep(harness, 2, 2, callThenLoop(), 'call-0')
+    await flushMicrotasks()
+    expect(harness.agent.cancels).toHaveLength(2)
+    expect(harness.agent.cancels[1]?.cause.reason).toMatch(/^loop-guard:reset:/u)
+    expect(harness.agent.followups).toHaveLength(2)
   })
 
   it('turns a pending final into a reset when the result settles before step end', async () => {
@@ -790,8 +833,8 @@ describe('loop guard step-end reset', () => {
     expect(harness.agent.steers).toHaveLength(2)
 
     // Both budgets are spent when the repetition is detected during the open
-    // tool call; its result settles before step end, so the turn still resets.
-    await runStep(harness, 2, 2, openCallThenLoop(), true)
+    // tool call; its own result settles before step end, so the turn still resets.
+    await runStep(harness, 2, 2, openCallThenLoop(), 'call-open')
     await flushMicrotasks()
 
     expect(harness.agent.cancels).toHaveLength(2)
@@ -852,8 +895,8 @@ describe('loop guard step-end reset', () => {
       { realSession: true },
     )
 
-    await runStep(harness, 1, 1, callThenLoop(), true)
-    await runStep(harness, 1, 2, repeatedReasoning(), true)
+    await runStep(harness, 1, 1, callThenLoop(), 'call-0')
+    await runStep(harness, 1, 2, repeatedReasoning(), false)
     await flushMicrotasks()
 
     expect(harness.agent.cancels).toHaveLength(1)
@@ -878,8 +921,8 @@ describe('loop guard step-end reset', () => {
 
     // Turn 2: block end, detection, result, then a no-tool detection. The two
     // completions are one budget restoration and the spent notice stays spent.
-    await runStep(harness, 2, 1, callThenLoop(), true)
-    await runStep(harness, 2, 2, repeatedReasoning(), true)
+    await runStep(harness, 2, 1, callThenLoop(), 'call-0')
+    await runStep(harness, 2, 2, repeatedReasoning(), false)
     await flushMicrotasks()
 
     expect(harness.agent.steers).toHaveLength(2)
@@ -958,6 +1001,81 @@ describe('loop guard privacy', () => {
     expect(reason).toContain('abcdefghi…')
     expect(reason).not.toContain(longLine)
     expect(reason).toContain('turn resets are disabled')
+  })
+
+  it('observes only that a tool call completed, never its arguments or result', async () => {
+    const reads = { arguments: 0, content: 0 }
+    const completedCall = {
+      get type() {
+        return 'tool-call' as const
+      },
+      get id() {
+        return 'call-guard' as never
+      },
+      get name() {
+        return 'write'
+      },
+      get arguments() {
+        reads.arguments += 1
+        return '{"path":"secret.txt"}'
+      },
+    }
+    const chunks: StreamChunk[] = [
+      { type: 'block-start', index: 0, blockType: 'tool-call' },
+      {
+        type: 'tool-call-delta',
+        index: 0,
+        id: 'call-guard' as never,
+        name: 'write',
+        argumentsDelta: '{"path":"secret.txt"}',
+      },
+      { type: 'block-end', index: 0, block: completedCall as never },
+      { type: 'block-start', index: 1, blockType: 'reasoning' },
+      { type: 'reasoning-delta', index: 1, text: 'The same repeated planning line.\n' },
+      { type: 'reasoning-delta', index: 1, text: 'The same repeated planning line.\n' },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ]
+    const resultEvent = {
+      type: 'tool/result',
+      data: {
+        turn: 2,
+        step: 2,
+        message: {
+          id: randomUUID() as never,
+          role: 'tool' as const,
+          get content() {
+            reads.content += 1
+            return [{ type: 'text' as const, text: 'the guard must not read this' }]
+          },
+          source: { kind: 'tool' as const, callId: 'call-guard' as never },
+          toolCallId: 'call-guard' as never,
+        },
+      },
+    }
+    const harness = createHarness(
+      { maxInterventionsPerTurn: 1, maxResetsPerSession: 1 },
+      { realSession: true },
+    )
+
+    // Spend the reset budget, then the next turn's notice budget.
+    await runStep(harness, 1, 1, repeatedReasoning(), false)
+    await runStep(harness, 1, 2, repeatedReasoning(), false)
+    await flushMicrotasks()
+    expect(harness.agent.followups).toHaveLength(1)
+    await runStep(harness, 2, 1, repeatedReasoning(), false)
+
+    // The block end restores the budget, and the settled result is one more
+    // completion observation. Neither field may be read by the guard.
+    await harness.preStep(2, 2)
+    await harness.runStream(chunks)
+    harness.emitSessionEvent(resultEvent)
+    harness.finishStep(2, 2, false)
+    await flushMicrotasks()
+
+    expect(reads).toEqual({ arguments: 0, content: 0 })
+    expect(harness.agent.cancels).toHaveLength(2)
+    expect(harness.agent.cancels[1]?.cause.reason).toMatch(/^loop-guard:reset:/u)
+    expect(harness.agent.followups).toHaveLength(2)
   })
 
   it('ships no file-writing or logging path for reasoning', () => {

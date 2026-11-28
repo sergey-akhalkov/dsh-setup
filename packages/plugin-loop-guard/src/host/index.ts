@@ -496,6 +496,13 @@ function hasOpenToolCall(open: Map<number, ContentBlockType>): boolean {
   return false
 }
 
+/** A completed tool-call block is progress; a malformed block-end is neither read nor treated as one. */
+function isCompletedToolCall(chunk: StreamChunk): boolean {
+  if (chunk.type !== 'block-end') return false
+  const block = (chunk as { block?: { type?: unknown } }).block
+  return block?.type === 'tool-call'
+}
+
 /** Only the guard's own hook cancellation may start the reset turn. */
 function isOwnHook(reason: unknown, expected: string): boolean {
   if (typeof reason !== 'object' || reason === null) return false
@@ -633,7 +640,7 @@ export function apply(ctx: Context, config?: Config): void {
     try {
       for await (const chunk of stream) {
         // A completed tool-call block is progress even after a detection disabled the guard.
-        if (chunk.type === 'block-end' && chunk.block.type === 'tool-call') markProgress(state)
+        if (isCompletedToolCall(chunk)) markProgress(state)
         if (!disabled) {
           try {
             trackBlocks(open, chunk)
