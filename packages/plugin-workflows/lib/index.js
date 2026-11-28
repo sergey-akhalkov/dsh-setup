@@ -3756,7 +3756,7 @@ export function apply(ctx, config = {}) {
         // A successor that already prepared this stable path owns the checkout;
         // the predecessor's delayed cleanup leaves it alone (lease guard).
         discardReviewSnapshot(targetWorkspace, key, defaultGit, undefined, owner),
-        preserveThreads: (targetWorkspace, key, reviewCwd, sequence) => mergeReviewThread(targetWorkspace, key, reviewCwd, sequence),
+        preserveThreads: (targetWorkspace, key, reviewCwd, sequence, settlement) => mergeReviewThread(targetWorkspace, key, reviewCwd, sequence, settlement),
         persistReviewAttempts: async (targetWorkspace, runId, stepId, attempts, failureClass) => {
             const auth = storedAuth;
             if (auth === undefined)

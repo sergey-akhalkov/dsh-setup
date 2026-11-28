@@ -84,27 +84,27 @@ export async function readReviewThreadEntry(
   return entries.find((entry) => entry.key === key)
 }
 
-/** One unit's nonblank provider thread id, trimmed; undefined when unusable. */
+/** One unit's provider thread id, preserved verbatim; undefined when blank. */
 function threadIdOfEntry(entry: ReviewThreadEntry | undefined): string | undefined {
   const value = entry?.threadId
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed === '' ? undefined : trimmed
+  if (typeof value !== 'string' || value.trim() === '') return undefined
+  return value
 }
 
 /**
  * Merge one unit's thread from the attempt's actual working directory into the
- * durable map. The attempt's preparation sequence orders the write: the entry's
- * own sequence advances past every earlier settlement of the same unit. A
- * replay of an already-applied settlement (the same thread id) is a no-op, so a
- * recovery decision never moves on a duplicate call. Best effort: a missing
- * provider map is a no-op and a write fault never throws.
+ * durable map. A settlement is identified by `settlement` (the run id and
+ * attempt number): replaying that same settlement is a no-op, while a distinct
+ * attempt that resumes the same thread id still advances the sequence so a
+ * stale checkout cannot overwrite it. Best effort: a missing provider map is a
+ * no-op and a write fault never throws.
  */
 export async function mergeReviewThread(
   workspace: string,
   key: string,
   reviewCwd: string,
   sequence: number,
+  settlement?: string,
 ): Promise<void> {
   let incoming: ReviewThreadEntry | undefined
   try {
@@ -118,13 +118,15 @@ export async function mergeReviewThread(
   await withPathLock(threadStateChains, path, async () => {
     const prior = await readThreadEntries(path)
     const existing = prior.find((entry) => entry.key === key)
-    // The same settlement applied twice keeps its entry and sequence.
-    if (threadIdOfEntry(existing) === threadId) return
+    // Only the same attempt's replay is a no-op; a distinct settlement, even
+    // when it resumes the same thread id, must advance the sequence.
+    if (settlement !== undefined && existing?.settlement === settlement) return
     const merged = new Map(prior.map((entry) => [entry.key, entry]))
     const nextSequence = Math.max(sequenceOf(prior, key), sequence) + 1
     merged.set(key, {
       ...incoming,
       threadId,
+      ...(settlement === undefined ? {} : { settlement }),
       sequence: nextSequence,
     })
     await writeJsonAtomic(path, { version: 1, threads: [...merged.values()] })

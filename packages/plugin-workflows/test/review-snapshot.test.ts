@@ -18,6 +18,7 @@ import {
   startSnapshotLease,
   stopSnapshotLease,
   sweepReviewSnapshots,
+  syncSnapshotLeaseSequence,
 } from '../src/host/review-snapshot.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -618,7 +619,7 @@ describe('snapshot lifecycle', () => {
       }),
     )
     const durable = join(dir, '.dsh', 'workflows', 'review-threads.json')
-    await mergeReviewThread(dir, key, snapshot.worktree, 0)
+    await mergeReviewThread(dir, key, snapshot.worktree, 0, 'settlement-a')
     const first = JSON.parse(await readFile(durable, 'utf8')) as {
       threads: Array<{ key: string; threadId: string; sequence?: number }>
     }
@@ -626,7 +627,7 @@ describe('snapshot lifecycle', () => {
     expect(firstEntry?.threadId).toBe('thread-1')
     // Replaying the same settlement must not move the entry or its sequence:
     // a recovery decision depends on the sequence staying put.
-    await mergeReviewThread(dir, key, snapshot.worktree, 0)
+    await mergeReviewThread(dir, key, snapshot.worktree, 0, 'settlement-a')
     const replay = JSON.parse(await readFile(durable, 'utf8')) as {
       threads: Array<{ key: string; threadId: string; sequence?: number }>
     }
@@ -635,7 +636,7 @@ describe('snapshot lifecycle', () => {
     expect(await readReviewThreadSequence(dir, key)).toBe(firstEntry?.sequence)
     // A corrupt map is best effort: the merge writes a fresh valid map.
     await writeFile(durable, '{not json', 'utf8')
-    await mergeReviewThread(dir, key, snapshot.worktree, 0)
+    await mergeReviewThread(dir, key, snapshot.worktree, 0, 'settlement-b')
     const recovered = JSON.parse(await readFile(durable, 'utf8')) as {
       threads: Array<{ key: string; threadId: string }>
     }
@@ -643,10 +644,70 @@ describe('snapshot lifecycle', () => {
     // A missing map is a no-op for a checkout without the entry and a write
     // when it has one.
     await rm(durable, { force: true })
-    await mergeReviewThread(dir, key, snapshot.worktree, 0)
+    await mergeReviewThread(dir, key, snapshot.worktree, 0, 'settlement-c')
     expect(
       JSON.parse(await readFile(durable, 'utf8')) as { threads: { key: string }[] },
     ).toMatchObject({ threads: [{ key }] })
+  })
+
+  it('advances the sequence for a distinct settlement that resumes the same thread', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-same-thread')
+    const key = 'run-same-thread'
+    const liveA = join(dir, 'live-a')
+    await mkdir(join(liveA, '.dsh', 'delegation'), { recursive: true })
+    const writeLiveThread = (live: string): Promise<void> =>
+      writeFile(
+        join(live, '.dsh', 'delegation', 'codex-review-threads.json'),
+        JSON.stringify({
+          version: 1,
+          threads: [{ key, threadId: 'thread-X', cwd: live, sandbox: 'read-only' }],
+        }),
+      )
+    await writeLiveThread(liveA)
+    await mergeReviewThread(dir, key, liveA, 0, 'settle-a')
+    // The stale checkout's lease is at the same sequence as the durable entry.
+    await syncSnapshotLeaseSequence(dir, key, 1, snapshot.worktree)
+    const delegation = join(snapshot.worktree, '.dsh', 'delegation')
+    await mkdir(delegation, { recursive: true })
+    await writeFile(
+      join(delegation, 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key, threadId: 'thread-Y', cwd: snapshot.worktree, sandbox: 'read-only' }],
+      }),
+    )
+    // A later live fallback resumes the durable thread X and settles as a
+    // distinct attempt; the sequence must advance so cleanup keeps X.
+    const liveB = join(dir, 'live-b')
+    await mkdir(join(liveB, '.dsh', 'delegation'), { recursive: true })
+    await writeLiveThread(liveB)
+    await mergeReviewThread(dir, key, liveB, 1, 'settle-b')
+    await discardReviewSnapshot(dir, key, defaultGit)
+    const durable = JSON.parse(
+      await readFile(join(dir, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
+    ) as { threads: Array<{ key: string; threadId: string; sequence?: number }> }
+    const entry = durable.threads.find((candidate) => candidate.key === key)
+    expect(entry?.threadId).toBe('thread-X')
+    expect(entry?.sequence).toBe(2)
+  })
+
+  it('preserves a nonblank provider handle verbatim', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-padded-handle')
+    const key = 'run-padded-handle'
+    const delegation = join(snapshot.worktree, '.dsh', 'delegation')
+    await mkdir(delegation, { recursive: true })
+    await writeFile(
+      join(delegation, 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key, threadId: ' thread-7 ', cwd: snapshot.worktree, sandbox: 'read-only' }],
+      }),
+    )
+    await mergeReviewThread(dir, key, snapshot.worktree, 0, 'settle-padded')
+    const durable = JSON.parse(
+      await readFile(join(dir, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
+    ) as { threads: Array<{ key: string; threadId: string }> }
+    expect(durable.threads.find((entry) => entry.key === key)?.threadId).toBe(' thread-7 ')
   })
 
   it('does not let a leftover checkout replace a newer settlement thread', async () => {

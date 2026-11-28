@@ -128,6 +128,25 @@ describe('host subagent adapter', () => {
     expect(result.threadReuse).toBeUndefined()
   })
 
+  it('preserves a nonblank provider handle verbatim', async () => {
+    const captured: Captured = { spec: {}, disposed: 0 }
+    const runner = hostSubagentRunner(
+      fakeRuntime(
+        captured,
+        Promise.resolve({
+          stopReason: 'completed',
+          output: [{ type: 'text', text: 'the verdict' }],
+          threadId: ' thread-7 ',
+          threadReuse: 'resumed',
+        } as never),
+      ),
+      agent,
+    )
+    const result = await runner.run({ provider: 'codex-subagent', prompt: 'prompt' })
+    expect(result.threadId).toBe(' thread-7 ')
+    expect(result.threadReuse).toBe('resumed')
+  })
+
   it('disposes a published activation when the caller times out', async () => {
     const captured: Captured = { spec: {}, disposed: 0 }
     let resolveResult: (value: {

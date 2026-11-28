@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Definition, Step } from '../src/host/definitions.ts'
 import { HostAuth } from '../src/host/host-auth.ts'
 import { apply } from '../src/host/index.ts'
-import { reviewUnitKey } from '../src/host/review.ts'
+import { type ReviewRecord, reviewUnitKey } from '../src/host/review.ts'
 import {
   publishedReviewRunId,
   resumeCandidateFor,
@@ -360,6 +360,8 @@ function resumeHost(
     delayed?: boolean
     threadId?: string
     threadReuse?: 'created' | 'resumed'
+    liveCwd?: string
+    onActivation?: (cwd: string | undefined) => Promise<void> | void
   } = {},
 ): ResumeHost {
   const activations: Array<{ prompt: string; digest: string }> = []
@@ -391,7 +393,7 @@ function resumeHost(
   const ctx = {
     get(name: string): unknown {
       if (name === 'agents') return { get: () => agent, list: () => [agent] }
-      if (name === 'workingDirectory') return { get: () => workspace }
+      if (name === 'workingDirectory') return { get: () => options.liveCwd ?? workspace }
       if (name === 'fs') {
         return {
           resolve: async (path: string) => ({ targetKey: path }),
@@ -402,10 +404,11 @@ function resumeHost(
       if (name === 'subagents') {
         return {
           getProvider: (provider: string) => (provider === 'codex-subagent' ? {} : undefined),
-          startActivation: async (spec: { prompt: Array<{ text: string }> }) => {
+          startActivation: async (spec: { prompt: Array<{ text: string }>; cwd?: string }) => {
             const prompt = spec.prompt.map((block) => block.text).join('\n')
             const digest = /- Digest: ([a-f0-9]{64})/u.exec(prompt)?.[1] ?? ''
             activations.push({ prompt, digest })
+            await options.onActivation?.(spec.cwd)
             const payload = payloadFor(digest)
             const result = options.delayed
               ? new Promise((resolve) => releases.push(() => resolve(payload)))
@@ -586,6 +589,70 @@ describe('resume start paths', () => {
       const runs = await listAuthenticatedRuns(workspace, auth)
       expect(runs.find((entry) => entry.id === older.id)?.status).toBe('interrupted')
       expect(host.activations).toHaveLength(1)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('keeps the nested live thread when snapshot preparation fails', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    const nested = join(workspace, 'nested')
+    await mkdir(nested, { recursive: true })
+    const unitKey = 'review:auth:section:1'
+    const durable = join(workspace, '.dsh', 'workflows', 'review-threads.json')
+    await mkdir(join(workspace, '.dsh', 'workflows'), { recursive: true })
+    await writeFile(
+      durable,
+      JSON.stringify({
+        version: 1,
+        threads: [{ key: unitKey, threadId: 'thread-leftover', sequence: 2 }],
+      }),
+      'utf8',
+    )
+    // Force snapshot preparation to fail: the snapshots parent is a file.
+    await writeFile(join(workspace, '.dsh', 'workflows', 'snapshots'), 'not a directory\n', 'utf8')
+    let seenCwd: string | undefined
+    const host = resumeHost(workspace, {
+      liveCwd: nested,
+      onActivation: async (cwd) => {
+        seenCwd = cwd
+        if (cwd === undefined) return
+        await mkdir(join(cwd, '.dsh', 'delegation'), { recursive: true })
+        await writeFile(
+          join(cwd, '.dsh', 'delegation', 'codex-review-threads.json'),
+          JSON.stringify({
+            version: 1,
+            threads: [{ key: unitKey, threadId: 'thread-live', cwd, sandbox: 'read-only' }],
+          }),
+          'utf8',
+        )
+      },
+    })
+    try {
+      apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+      await startWorkflows(host, {
+        action: 'start',
+        definitionId: 'task-review',
+        change: 'auth',
+        section: '1',
+      })
+      const recordPath = await recordPathOf(workspace)
+      await waitFor(async () => {
+        const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+        return text !== undefined
+      })
+      const record = JSON.parse(await readFile(recordPath, 'utf8')) as ReviewRecord
+      expect(record).toMatchObject({
+        verdict: 'PASS',
+        threadId: 'thread-live',
+        threadReuse: 'inferred',
+      })
+      const map = JSON.parse(await readFile(durable, 'utf8')) as {
+        threads: Array<{ key: string; threadId: string }>
+      }
+      expect(map.threads.find((entry) => entry.key === unitKey)?.threadId).toBe('thread-live')
+      expect(seenCwd).toBe(nested)
     } finally {
       delete process.env.DSH_WORKFLOWS_HOST_KEY
     }

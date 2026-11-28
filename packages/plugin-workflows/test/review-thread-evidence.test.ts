@@ -343,19 +343,10 @@ describe('thread record evidence', () => {
     scheduler.dispose()
   })
 
-  it('publishes a valid verdict when the map carries a whitespace-only thread id', async () => {
+  it('publishes a valid verdict when the provider writes a whitespace-only id during the attempt', async () => {
     const { root, digest } = await reviewWorkspace()
     const def = definition()
     const run = runFor(def)
-    await mkdir(join(root, '.dsh', 'delegation'), { recursive: true })
-    await writeFile(
-      join(root, '.dsh', 'delegation', 'codex-review-threads.json'),
-      JSON.stringify({
-        version: 1,
-        threads: [{ key: run.id, threadId: '   ', cwd: root, sandbox: 'read-only' }],
-      }),
-      'utf8',
-    )
     const scheduler = new ReviewScheduler(
       { enabled: true, maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
       {
@@ -365,8 +356,21 @@ describe('thread record evidence', () => {
           mergeReviewThread(workspace, key, reviewCwd, sequence),
       },
     )
+    // The map is absent before the attempt; the provider writes a blank handle
+    // while it runs, so the before/after comparison cannot simply match.
     const runner: SubagentRunner = {
-      run: async () => ({ childId: 'child-1', completed: true, text: fencedPASS(digest) }),
+      run: async () => {
+        await mkdir(join(root, '.dsh', 'delegation'), { recursive: true })
+        await writeFile(
+          join(root, '.dsh', 'delegation', 'codex-review-threads.json'),
+          JSON.stringify({
+            version: 1,
+            threads: [{ key: run.id, threadId: '   ', cwd: root, sandbox: 'read-only' }],
+          }),
+          'utf8',
+        )
+        return { childId: 'child-1', completed: true, text: fencedPASS(digest) }
+      },
     }
     const admission = await scheduler.enqueue({
       workspace: root,
@@ -385,6 +389,7 @@ describe('thread record evidence', () => {
     const record = JSON.parse(await readFile(recordPath, 'utf8')) as ReviewRecord
     expect(record.verdict).toBe('PASS')
     expect(record.threadId).toBeUndefined()
+    expect(record.threadReuse).toBeUndefined()
     expect(localRecordError({ ...record })).toBeUndefined()
     scheduler.dispose()
   })
