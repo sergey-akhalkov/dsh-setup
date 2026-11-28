@@ -575,13 +575,35 @@ export function createWorktreeRoutes(host) {
                     // a same-path edit, or a staged-blob change that the path/status
                     // comparison cannot see.
                     const finalAttempt = await confirmationAttempt(finalRow, final.facts, final.identity.baseCommit);
+                    // Hashing is the last long read. Re-read the candidate after it so a
+                    // same-path edit made during the hash is judged against the submitted
+                    // fingerprint; the status-only check below then covers a new path.
+                    const recheck = await host.readCandidate(workspace, planned.path, resolved.commonDir);
+                    if (recheck === undefined) {
+                        return errorResponse(409, 'That worktree is no longer registered.');
+                    }
+                    if (recheck.changedReason !== undefined) {
+                        return changedCandidateResponse(recheck, host);
+                    }
+                    const recheckAttempt = await confirmationAttempt(planCandidate(recheck.facts, recheck.identity, host, 0), recheck.facts, recheck.identity.baseCommit);
+                    if (recheckAttempt.confirmation === undefined ||
+                        recheckAttempt.confirmation.fingerprint !== fingerprint ||
+                        recheck.identity.base !== final.identity.base ||
+                        recheck.identity.baseCommit !== final.identity.baseCommit) {
+                        return errorResponse(409, 'The worktree changed after the confirmation; review the refreshed details.', {
+                            ...(recheckAttempt.confirmation === undefined
+                                ? {}
+                                : { confirmation: recheckAttempt.confirmation }),
+                            detail: await detailOf(planCandidate(recheck.facts, recheck.identity, host, 0), recheck.facts, recheck.identity.baseCommit),
+                        });
+                    }
                     // Hashing is the last long read. A bounded status recheck after it
                     // catches a file created while the fingerprint was computed; the
                     // final live-agent sample then happens after every await.
                     if (host.readStatus !== undefined) {
                         const afterHash = await host.readStatus(final.facts.checkout.path);
                         if (!afterHash.complete ||
-                            statusKey(afterHash.changed) !== statusKey(final.facts.changed)) {
+                            statusKey(afterHash.changed) !== statusKey(recheck.facts.changed)) {
                             const refreshed = await host.readCandidate(workspace, planned.path, resolved.commonDir);
                             return errorResponse(409, 'The worktree changed after the confirmation; review the refreshed details.', {
                                 ...(refreshed === undefined

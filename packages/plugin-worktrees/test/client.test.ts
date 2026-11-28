@@ -49,6 +49,7 @@ import {
   cleanupBucket,
   cleanupItems,
   cleanupKey,
+  cleanupSelectionSignature,
   filterWorkspaces,
   formatBytes,
   HistoryView,
@@ -802,6 +803,20 @@ describe('cleanup preview', () => {
   })
 })
 
+it('binds the cleanup acknowledgement to selected keys and fingerprints', () => {
+  const sources: CleanupSource[] = [{ target: { session: 's' }, list: listFixture() }]
+  const items = cleanupItems(sources)
+  const safeKey = cleanupKey({ session: 's' }, worktree().path)
+  const reviewKey = cleanupKey({ session: 's' }, reviewRow().path)
+  const first = cleanupSelectionSignature(items, [safeKey, reviewKey], {
+    [reviewKey]: { confirmation: { ...diffFixture().confirmation, fingerprint: 'a'.repeat(64) } },
+  })
+  const second = cleanupSelectionSignature(items, [safeKey, reviewKey], {
+    [reviewKey]: { confirmation: { ...diffFixture().confirmation, fingerprint: 'b'.repeat(64) } },
+  })
+  expect(first).not.toBe(second)
+  expect(cleanupSelectionSignature(items, [safeKey], {})).not.toContain(reviewKey)
+})
 describe('review-bound cleanup', () => {
   const sources: CleanupSource[] = [{ target: { session: 's' }, list: listFixture() }]
   const reviewKey = cleanupKey({ session: 's' }, reviewRow().path)

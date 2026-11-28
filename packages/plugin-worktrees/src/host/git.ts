@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import { lstat, open, opendir, readdir, readlink, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -902,6 +903,21 @@ async function readFlagged(
   const regular = flaggedPaths.filter(
     (entry) => (indexEntries.get(entry.path)?.mode ?? '') !== '120000',
   )
+  // Verify containment before Git hashes a flagged path: hash-object follows an
+  // intermediate junction even though the leaf itself is a plain file.
+  for (const entry of flaggedPaths) {
+    if ((await containedLeaf(cwd, entry.path)) === undefined) {
+      return {
+        flagged: flaggedPaths.map((item) => ({
+          path: item.path,
+          tag: item.tag,
+          differs: false,
+        })),
+        complete: false,
+        issue: `flagged file "${entry.path}" resolves outside the checkout through a symlink or junction`,
+      }
+    }
+  }
   let hashes: string[] = []
   if (regular.length > 0) {
     try {
@@ -1886,9 +1902,9 @@ export async function digestInside(
       `"${relative}" resolves outside the checkout through a symlink or junction`,
     )
   }
-  let stats: Awaited<ReturnType<typeof lstat>>
+  let stats: BigIntStats
   try {
-    stats = await lstat(leaf.path)
+    stats = await lstat(leaf.path, { bigint: true })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'deleted'
     throw error
@@ -1900,13 +1916,17 @@ export async function digestInside(
   }
   if (stats.isDirectory()) return 'directory'
   if (!stats.isFile()) throw new ContentBoundaryError(`"${relative}" is not a regular file`)
-  if (stats.size > budget.remaining) {
+  if (stats.size > BigInt(budget.remaining)) {
     throw new ContentBudgetError(
       `"${relative}" is larger than the remaining fingerprint input budget`,
     )
   }
   const handle = await open(leaf.path, 'r')
   try {
+    const opened = await handle.stat({ bigint: true })
+    if (opened.dev !== stats.dev || opened.ino !== stats.ino || !opened.isFile()) {
+      throw new ContentBoundaryError(`"${relative}" changed while its fingerprint was read`)
+    }
     const hash = createHash('sha256')
     const buffer = Buffer.alloc(64 * 1024)
     for (;;) {

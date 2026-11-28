@@ -237,6 +237,14 @@ export function createWorktreeHost(options) {
             const rows = [];
             for (const target of targets.values()) {
                 try {
+                    const current = await options.readIdentity(target.identity.primary);
+                    const currentId = await filesystemId(current.commonDir);
+                    if (current.commonDir !== target.identity.commonDir ||
+                        (target.commonId !== undefined &&
+                            currentId !== undefined &&
+                            currentId !== target.commonId)) {
+                        continue;
+                    }
                     const facts = await trackedRepository(target.identity.primary);
                     const plan = planRepository(facts, options.config, now(), await options.liveAgentCount(target.identity.primary));
                     rows.push({ id: target.id, plan, sizeOf: (path) => sizes.get(path) });
