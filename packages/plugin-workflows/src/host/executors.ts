@@ -1067,6 +1067,9 @@ export interface SubagentRunResult {
   /** The child's final assistant text; a review verdict is parsed from it. */
   readonly text?: string
   readonly error?: string
+  /** Trusted provider thread evidence, when the activation exposes it. */
+  readonly threadId?: string
+  readonly threadReuse?: 'resumed' | 'created'
 }
 
 export interface SubagentRunner {

@@ -1230,7 +1230,7 @@ export async function settleStoredReviewRound(input) {
             evidence,
         });
     }
-    if (existing?.state === 'failed' && carries)
+    if ((existing?.state === 'failed' || existing?.state === 'blocked') && carries)
         return run;
     const failureClass = settled.record.failureClass;
     const detail = settled.record.error === undefined ? '' : `: ${settled.record.error.slice(0, 160)}`;
@@ -1541,6 +1541,10 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
         // differently; the scheduler retries only the transient classes.
         return { record, result: resultFailure(error, 'provider-not-started') };
     }
+    const thread = child.threadId !== undefined && child.threadReuse !== undefined
+        ? { id: child.threadId, reuse: child.threadReuse }
+        : undefined;
+    const withThread = (outcome) => thread === undefined ? outcome : { ...outcome, thread };
     if (!child.completed) {
         // The provider reported a terminal stop: classify its diagnostic rather
         // than assuming every non-completion is a transient start failure.
@@ -1549,10 +1553,10 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
             ? 'the reviewer stopped without completing'
             : `the reviewer stopped without completing: ${child.error}`;
         const failure = new ProviderResultError(`review target "${input.reviewer.id}" (provider "${input.reviewer.provider}") did not complete${diagnostic}; check the provider, then re-run the review`, providerMessage);
-        return { record, result: resultFailure(failure, 'unknown') };
+        return withThread({ record, result: resultFailure(failure, 'unknown') });
     }
     if (child.text === undefined || child.text.trim() === '') {
-        return {
+        return withThread({
             record,
             result: {
                 kind: 'failure',
@@ -1560,11 +1564,11 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
                 failureClass: 'invalid-output',
                 transient: false,
             },
-        };
+        });
     }
     const parsed = parseReviewVerdict(child.text, record.digest, priorIds);
     if (!parsed.ok) {
-        return {
+        return withThread({
             record,
             result: {
                 kind: 'failure',
@@ -1572,7 +1576,7 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
                 failureClass: 'invalid-output',
                 transient: false,
             },
-        };
+        });
     }
     // A frozen snapshot is authoritative: a write during the run belongs to the
     // next round and makes the record stale, never discards this verdict. The
@@ -1585,10 +1589,10 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
             : 'the reviewed inputs could not be re-checked');
         if (changed !== undefined) {
             const failure = new InputMutationError(`reviewed inputs changed during the run (${changed}); finish the writes and re-run the review`);
-            return { record, result: resultFailure(failure, 'reviewed-inputs-changed') };
+            return withThread({ record, result: resultFailure(failure, 'reviewed-inputs-changed') });
         }
     }
-    return {
+    return withThread({
         record,
         result: {
             kind: 'verdict',
@@ -1596,7 +1600,7 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
             findings: parsed.findings,
             ...(parsed.previous === undefined ? {} : { previous: parsed.previous }),
         },
-    };
+    });
 }
 /**
  * Prepare one review attempt and return only after the target actually started.
@@ -1746,13 +1750,22 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
         };
     }
     if (result.kind === 'failure') {
-        return writeErrorRecord(input, record, result.error, result.failureClass, now);
+        return writeErrorRecord(input, outcome.thread === undefined
+            ? record
+            : {
+                ...record,
+                threadId: outcome.thread.id,
+                threadReuse: outcome.thread.reuse,
+            }, result.error, result.failureClass, now);
     }
     const published = {
         ...record,
         verdict: result.verdict,
         findings: result.findings,
         ...(result.previous === undefined ? {} : { previous: result.previous }),
+        ...(outcome.thread === undefined
+            ? {}
+            : { threadId: outcome.thread.id, threadReuse: outcome.thread.reuse }),
     };
     if (published.scope === 'task' && published.verdict === 'PASS') {
         // The committed approval is written first; a failed publish publishes no PASS.

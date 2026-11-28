@@ -51,6 +51,15 @@ missing or mismatched entry starts a fresh persistent thread. The review result 
 serialized by the review engine, and a persistent Codex thread's rollout lives in Codex's own session
 store.
 
+The workflow runner forwards those two result fields as trusted attempt metadata, and the local review
+record writes `threadId`/`threadReuse` only from them. When the activation exposes neither, the engine
+may compare the checkout's durable entry and records `inferred` or omits both fields; it never claims
+`resumed` without provider evidence. The unit's entry is merged into
+`.dsh/workflows/review-threads.json` when the attempt settles, before the disposable snapshot is
+discarded, and the checkout lease carries the unit's durable settlement sequence so an older leftover
+cannot replace a newer thread. The committed portable approval keeps its fixed whitelist and carries
+neither field, so it stays byte-identical.
+
 ## Discovery
 
 Resolution order for every run and for the status tool:

@@ -1,0 +1,551 @@
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { Definition, Step } from '../src/host/definitions.ts'
+import { HostAuth } from '../src/host/host-auth.ts'
+import { apply } from '../src/host/index.ts'
+import { reviewUnitKey } from '../src/host/review.ts'
+import {
+  publishedReviewRunId,
+  resumeCandidateFor,
+  reviewKeyOfContext,
+} from '../src/host/review-restart.ts'
+import {
+  boundContext,
+  createRun,
+  listAuthenticatedRuns,
+  MAX_CONTEXT_BYTES,
+  readAuthenticatedRun,
+  setRunStatus,
+  type WorkflowRun,
+  writeRun,
+} from '../src/host/runs.ts'
+import { sectionRecordId, taskIdOf } from '../src/host/tasks.ts'
+
+/**
+ * The resume contracts frozen before the two lanes: the captured review key is
+ * a top-level run field, so a full section context keeps the existing 4096-byte
+ * bound and the key never competes with it for space.
+ */
+
+const TASK_ID = 'aaaaaaaaaaaaaaaa'
+const SESSION = 'session-1'
+const roots: string[] = []
+
+afterEach(async () => {
+  for (const root of roots.splice(0))
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+})
+
+function step(phase = 'spec'): Step {
+  return {
+    id: 'review',
+    executor: 'review',
+    review: { scope: 'whole', phase },
+  } as unknown as Step
+}
+
+function definition(version = 1, phase = 'spec'): Definition {
+  return {
+    id: 'spec-review',
+    name: 'Spec review',
+    version,
+    settings: { gate: 'review' },
+    steps: [step(phase), { id: 'done', executor: 'gate' }],
+  } as unknown as Definition
+}
+
+function interrupted(
+  context: Readonly<Record<string, unknown>>,
+  options: {
+    session?: string
+    definitionId?: string
+    version?: number
+    reviewKey?: string
+    createdAt?: number
+  } = {},
+): WorkflowRun {
+  const run = createRun({
+    definition: {
+      id: options.definitionId ?? 'spec-review',
+      name: 'Spec review',
+      version: options.version ?? 1,
+    },
+    trigger: 'turn.stopping',
+    session: options.session ?? SESSION,
+    workspace: '/workspace',
+    context,
+    steps: ['review', 'done'],
+    now: options.createdAt ?? 1_000,
+    ...(options.reviewKey === undefined ? {} : { reviewKey: options.reviewKey }),
+  })
+  return setRunStatus(run, 'interrupted', 2_000, 'restart')
+}
+
+function candidateOf(
+  runs: readonly WorkflowRun[],
+  overrides: Partial<{
+    definition: Definition
+    definitionVersion: number
+    session: string
+    reviewKey: string
+    publishedRunId: string
+  }> = {},
+): WorkflowRun | undefined {
+  const definitionValue = overrides.definition ?? definition()
+  return resumeCandidateFor({
+    runs,
+    definition: definitionValue,
+    definitionVersion: overrides.definitionVersion ?? 1,
+    session: overrides.session ?? SESSION,
+    step: step(),
+    reviewKey: overrides.reviewKey ?? 'review:auth:whole:spec',
+    ...(overrides.publishedRunId === undefined ? {} : { publishedRunId: overrides.publishedRunId }),
+  })
+}
+
+describe('resume contract', () => {
+  it('keeps a full section context and the captured key within the context bound', () => {
+    const change = 'auth'
+    const covered = Array.from({ length: 16 }, (_, index) => taskIdOf(`Task ${String(index)}`))
+    const recordId = sectionRecordId('1. Resume')
+    const context = {
+      name: change,
+      taskId: recordId,
+      section: '1. Resume',
+      sectionTitle: 'Resume',
+      taskIds: covered,
+    }
+    const key = reviewUnitKey({ change, scope: 'task', section: { key: '1. Resume' } })
+    expect(boundContext(context)).toEqual(context)
+    expect(
+      Buffer.byteLength(JSON.stringify({ ...context, taskKeys: [key] }), 'utf8'),
+    ).toBeLessThanOrEqual(MAX_CONTEXT_BYTES)
+    // The key is a signed top-level run field, not part of the bounded context.
+    expect(key).toBe('review:auth:section:1. Resume')
+  })
+
+  it('computes the stable key from a run context for every review unit shape', () => {
+    const whole = step()
+    const task = {
+      id: 'review',
+      executor: 'review',
+      review: { scope: 'task' },
+    } as unknown as Step
+    expect(reviewKeyOfContext(whole, { name: 'auth' })).toBe('review:auth:whole:spec')
+    expect(reviewKeyOfContext(task, { name: 'auth', taskId: TASK_ID })).toBe(
+      `review:auth:task:${TASK_ID}`,
+    )
+    expect(
+      reviewKeyOfContext(task, {
+        name: 'auth',
+        taskId: sectionRecordId('3'),
+        section: '3',
+        taskIds: [TASK_ID],
+      }),
+    ).toBe('review:auth:section:3')
+    expect(reviewKeyOfContext(whole, {})).toBeUndefined()
+  })
+})
+
+describe('resume matcher', () => {
+  const KEY = 'review:auth:whole:spec'
+
+  it('returns the newest interrupted run of the same session, definition, and key', () => {
+    const older = interrupted({ name: 'auth' }, { reviewKey: KEY, createdAt: 1_000 })
+    const newer = interrupted({ name: 'auth' }, { reviewKey: KEY, createdAt: 2_000 })
+    expect(candidateOf([older, newer])?.id).toBe(newer.id)
+  })
+
+  it('rejects another session, another definition, and a published publisher', () => {
+    const otherSession = interrupted({ name: 'auth' }, { reviewKey: KEY, session: 'session-2' })
+    const otherDefinition = interrupted(
+      { name: 'auth' },
+      { reviewKey: KEY, definitionId: 'other-review' },
+    )
+    const published = interrupted({ name: 'auth' }, { reviewKey: KEY })
+    expect(candidateOf([otherSession])).toBeUndefined()
+    expect(candidateOf([otherDefinition])).toBeUndefined()
+    expect(candidateOf([published], { publishedRunId: published.id })).toBeUndefined()
+  })
+
+  it('rejects a candidate whose pending step is earlier than the review step', () => {
+    const run = interrupted({ name: 'auth' }, { reviewKey: KEY })
+    const earlier = setRunStatus({ ...run, branchPath: ['done'] }, 'interrupted', 2_000, 'restart')
+    expect(candidateOf([earlier])).toBeUndefined()
+  })
+
+  it('rejects a review step that still carries its own verdict evidence', () => {
+    const run = interrupted({ name: 'auth' }, { reviewKey: KEY })
+    const carried = setRunStatus(
+      {
+        ...run,
+        steps: run.steps.map((entry) =>
+          entry.id === 'review'
+            ? {
+                ...entry,
+                state: 'blocked',
+                evidence: { kind: 'record', path: 'record.json', digest: 'a'.repeat(64) },
+              }
+            : entry,
+        ),
+      },
+      'interrupted',
+      2_000,
+      'restart',
+    )
+    expect(candidateOf([carried])).toBeUndefined()
+  })
+
+  it('uses the captured key, not a recomputation, across definition versions', () => {
+    const captured = interrupted({ name: 'auth' }, { reviewKey: 'review:auth:whole:integration' })
+    expect(candidateOf([captured])).toBeUndefined()
+    // A new version that changed the whole-review phase does not match the old
+    // unit even though the ids and step id are unchanged.
+    const sameIds = interrupted({ name: 'auth' }, { reviewKey: undefined, version: 1 })
+    expect(
+      candidateOf([sameIds], { definition: definition(2, 'integration'), definitionVersion: 2 }),
+    ).toBeUndefined()
+  })
+
+  it('recomputes a missing captured key only at the recorded definition version', () => {
+    const legacy = interrupted({ name: 'auth' })
+    expect(candidateOf([legacy])?.id).toBe(legacy.id)
+    expect(
+      candidateOf([legacy], { definition: definition(2), definitionVersion: 2 }),
+    ).toBeUndefined()
+  })
+
+  it('matches a section unit by its stable section key', () => {
+    const sectionStep = {
+      id: 'review',
+      executor: 'review',
+      review: { scope: 'task' },
+    } as unknown as Step
+    const run = interrupted({
+      name: 'auth',
+      taskId: sectionRecordId('3'),
+      section: '3',
+      sectionTitle: '3. Contract',
+      taskIds: [TASK_ID],
+    })
+    expect(
+      resumeCandidateFor({
+        runs: [run],
+        definition: {
+          ...definition(),
+          steps: [sectionStep, { id: 'done', executor: 'gate' }],
+        } as Definition,
+        definitionVersion: 1,
+        session: SESSION,
+        step: sectionStep,
+        reviewKey: 'review:auth:section:3',
+      })?.id,
+    ).toBe(run.id)
+  })
+
+  it('reads the authoritative publisher from the unit record and tolerates a missing one', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'workflows-resume-'))
+    roots.push(workspace)
+    const target = join(workspace, '.dsh', 'workflows', 'records', 'spec-review', 'auth')
+    await mkdir(target, { recursive: true })
+    const definitionValue = definition()
+    const stepValue = definitionValue.steps[0] as Step
+    expect(
+      await publishedReviewRunId(workspace, definitionValue, stepValue, 'auth'),
+    ).toBeUndefined()
+    await writeFile(
+      join(target, 'spec.json'),
+      JSON.stringify({ runId: 'run-publisher', verdict: 'PASS' }),
+      'utf8',
+    )
+    expect(await publishedReviewRunId(workspace, definitionValue, stepValue, 'auth')).toBe(
+      'run-publisher',
+    )
+    await writeFile(join(target, 'spec.json'), '{not json', 'utf8')
+    expect(
+      await publishedReviewRunId(workspace, definitionValue, stepValue, 'auth'),
+    ).toBeUndefined()
+  })
+})
+
+const KEY = 'a'.repeat(64)
+const ONLY_TASK = taskIdOf('Only task')
+
+async function gitWorkspace(): Promise<string> {
+  const workspace = await mkdtemp(join(tmpdir(), 'workflows-resume-host-'))
+  roots.push(workspace)
+  await writeFile(join(workspace, '.gitignore'), '.dsh/\n', 'utf8')
+  const changeDir = join(workspace, 'openspec', 'changes', 'auth')
+  await mkdir(join(changeDir, 'specs', 'auth'), { recursive: true })
+  await writeFile(join(changeDir, 'proposal.md'), '# Proposal\n', 'utf8')
+  await writeFile(join(changeDir, 'design.md'), '# Design\n', 'utf8')
+  await writeFile(join(changeDir, 'specs', 'auth', 'spec.md'), '# Spec\n', 'utf8')
+  await writeFile(
+    join(changeDir, 'tasks.md'),
+    '# Tasks\n\n## 1. Engine\n\n- [x] 1.1 Only task\n',
+    'utf8',
+  )
+  const git = (...args: string[]): void => {
+    execFileSync('git', args, { cwd: workspace, stdio: 'ignore' })
+  }
+  git('init')
+  git('config', 'user.name', 'resume-test')
+  git('config', 'user.email', 'resume@example.test')
+  git('add', '-A')
+  git('commit', '-m', 'init')
+  await mkdir(join(workspace, '.dsh', 'workflows', 'involvement'), { recursive: true })
+  await writeFile(
+    join(workspace, '.dsh', 'workflows', 'involvement', 'session-1.json'),
+    JSON.stringify({ changes: ['auth'] }),
+    'utf8',
+  )
+  return workspace
+}
+
+interface ResumeHost {
+  readonly ctx: Record<string, unknown>
+  readonly agent: Record<string, unknown>
+  readonly activations: Array<{ prompt: string; digest: string }>
+  readonly releases: Array<() => void>
+  readonly toolDefinitions: Array<Record<string, unknown>>
+}
+
+function resumeHost(
+  workspace: string,
+  options: {
+    delayed?: boolean
+    threadId?: string
+    threadReuse?: 'created' | 'resumed'
+  } = {},
+): ResumeHost {
+  const activations: Array<{ prompt: string; digest: string }> = []
+  const releases: Array<() => void> = []
+  const toolDefinitions: Array<Record<string, unknown>> = []
+  const agent = {
+    id: 'session-1',
+    session: {
+      id: 'session-1',
+      header: { origin: 'root' as const },
+      snapshotEvents: () => [],
+    },
+    ctx: { on: () => () => {} },
+    steer: () => {},
+    inject: () => {},
+    inbox: { remove: () => true },
+  }
+  const payloadFor = (digest: string) => ({
+    output: [
+      {
+        type: 'text',
+        text: `\`\`\`json\n${JSON.stringify({ digest, verdict: 'PASS', findings: [] })}\n\`\`\``,
+      },
+    ],
+    stopReason: 'completed',
+    ...(options.threadId === undefined ? {} : { threadId: options.threadId }),
+    ...(options.threadReuse === undefined ? {} : { threadReuse: options.threadReuse }),
+  })
+  const ctx = {
+    get(name: string): unknown {
+      if (name === 'agents') return { get: () => agent, list: () => [agent] }
+      if (name === 'workingDirectory') return { get: () => workspace }
+      if (name === 'fs') {
+        return {
+          resolve: async (path: string) => ({ targetKey: path }),
+          watch: async () => async () => {},
+        }
+      }
+      if (name === 'connection') return { fetch: { register: () => () => {} } }
+      if (name === 'subagents') {
+        return {
+          getProvider: (provider: string) => (provider === 'codex-subagent' ? {} : undefined),
+          startActivation: async (spec: { prompt: Array<{ text: string }> }) => {
+            const prompt = spec.prompt.map((block) => block.text).join('\n')
+            const digest = /- Digest: ([a-f0-9]{64})/u.exec(prompt)?.[1] ?? ''
+            activations.push({ prompt, digest })
+            const payload = payloadFor(digest)
+            const result = options.delayed
+              ? new Promise((resolve) => releases.push(() => resolve(payload)))
+              : Promise.resolve(payload)
+            return {
+              childId: `child-${String(activations.length)}`,
+              result,
+              dispose: async () => undefined,
+            }
+          },
+        }
+      }
+      if (name === 'systemPrompt') return { context: () => () => {} }
+      if (name === 'tools') {
+        return {
+          get: () => undefined,
+          register: (definition: unknown) => {
+            toolDefinitions.push(definition as Record<string, unknown>)
+            return () => {}
+          },
+        }
+      }
+      return undefined
+    },
+    provide: () => {},
+    on: () => () => {},
+    effect(callback: () => () => void): () => void {
+      callback()
+      return () => {}
+    },
+  }
+  return { ctx, agent, activations, releases, toolDefinitions }
+}
+
+async function startWorkflows(host: ResumeHost, args: Record<string, unknown>): Promise<void> {
+  const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
+    | {
+        execute: (input: Record<string, unknown>, context: { agent: unknown }) => Promise<unknown>
+      }
+    | undefined
+  if (tool === undefined) throw new Error('the workflows tool was not registered')
+  await tool.execute(args, { agent: host.agent })
+}
+
+async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 20_000): Promise<void> {
+  const started = Date.now()
+  while (!(await check())) {
+    if (Date.now() - started > timeoutMs) throw new Error('the host did not settle in time')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+function interruptedReview(workspace: string): WorkflowRun {
+  return setRunStatus(
+    createRun({
+      definition: { id: 'task-review', name: 'Task review', version: 1 },
+      trigger: 'fs.change',
+      session: 'session-1',
+      workspace,
+      context: {
+        name: 'auth',
+        taskId: sectionRecordId('1'),
+        section: '1',
+        sectionTitle: '1. Engine',
+        taskIds: [ONLY_TASK],
+      },
+      steps: ['review', 'complete-review'],
+      now: 1_000,
+      reviewKey: 'review:auth:section:1',
+    }),
+    'interrupted',
+    2_000,
+    'the host restarted',
+  )
+}
+
+async function recordPathOf(workspace: string): Promise<string> {
+  return join(
+    workspace,
+    '.dsh',
+    'workflows',
+    'records',
+    'task-review',
+    'auth',
+    'tasks',
+    `${sectionRecordId('1')}.json`,
+  )
+}
+
+describe('resume start paths', () => {
+  it('resumes an interrupted same-key run from the tool start instead of a second run', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    const host = resumeHost(workspace)
+    try {
+      apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+      const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      const run = interruptedReview(workspace)
+      await writeRun(workspace, run, auth)
+      await startWorkflows(host, {
+        action: 'start',
+        definitionId: 'task-review',
+        change: 'auth',
+        section: '1',
+      })
+      const recordPath = await recordPathOf(workspace)
+      await waitFor(async () => {
+        const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+        return text !== undefined
+      })
+      const record = JSON.parse(await readFile(recordPath, 'utf8')) as { runId?: string }
+      expect(record.runId).toBe(run.id)
+      expect(host.activations).toHaveLength(1)
+      const runs = await listAuthenticatedRuns(workspace, auth)
+      expect(runs).toHaveLength(1)
+      expect(runs[0]?.id).toBe(run.id)
+      expect(runs[0]?.status).not.toBe('cancelled')
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('writes no record at resume time; only the reviewer publishes', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    const host = resumeHost(workspace, { delayed: true })
+    try {
+      apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+      const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      const run = interruptedReview(workspace)
+      await writeRun(workspace, run, auth)
+      await startWorkflows(host, {
+        action: 'start',
+        definitionId: 'task-review',
+        change: 'auth',
+        section: '1',
+      })
+      await waitFor(() => host.activations.length === 1)
+      const recordPath = await recordPathOf(workspace)
+      expect(await readFile(recordPath, 'utf8').catch(() => undefined)).toBeUndefined()
+      const current = await readAuthenticatedRun(workspace, run.id, auth)
+      expect(current?.id).toBe(run.id)
+      host.releases[0]?.()
+      await waitFor(async () => {
+        const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+        return text !== undefined
+      })
+      expect(host.activations).toHaveLength(1)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('creates a fresh run when the only candidate moved before the close', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    const host = resumeHost(workspace)
+    try {
+      apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+      const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      const moved = setRunStatus(interruptedReview(workspace), 'cancelled', 2_500, 'user cancelled')
+      await writeRun(workspace, moved, auth)
+      await startWorkflows(host, {
+        action: 'start',
+        definitionId: 'task-review',
+        change: 'auth',
+        section: '1',
+      })
+      const recordPath = await recordPathOf(workspace)
+      await waitFor(async () => {
+        const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+        return text !== undefined
+      })
+      const record = JSON.parse(await readFile(recordPath, 'utf8')) as { runId?: string }
+      expect(record.runId).not.toBe(moved.id)
+      expect(host.activations).toHaveLength(1)
+      const runs = await listAuthenticatedRuns(workspace, auth)
+      expect(runs.map((entry) => entry.id)).toContain(moved.id)
+      expect(runs.find((entry) => entry.id === record.runId)?.definition.id).toBe('task-review')
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+})

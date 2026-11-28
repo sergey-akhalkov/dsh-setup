@@ -1,0 +1,271 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { type Definition, validateDefinition } from '../src/host/definitions.ts'
+import { currentSpecDigest } from '../src/host/evidence.ts'
+import type { SubagentRunner } from '../src/host/executors.ts'
+import { localRecordError } from '../src/host/projection.ts'
+import {
+  portableApprovalOf,
+  type ReviewRecord,
+  type ReviewRunInput,
+  resolveReviewers,
+} from '../src/host/review.ts'
+import { ReviewScheduler } from '../src/host/review-scheduler.ts'
+import { createRun, type WorkflowRun } from '../src/host/runs.ts'
+
+/**
+ * Thread evidence at settlement: a confirmed provider value reaches the local
+ * record and the portable approval stays byte-identical; the unit's thread is
+ * merged before its checkout is discarded; a missing or corrupt map never
+ * becomes a claimed reuse and never fails the review.
+ */
+
+const roots: string[] = []
+
+async function workspace(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'workflows-thread-evidence-'))
+  roots.push(root)
+  return root
+}
+
+afterEach(async () => {
+  for (const root of roots.splice(0)) {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+function definition(): Definition {
+  return validateDefinition({
+    v: 1,
+    id: 'spec-review',
+    name: 'Spec review',
+    version: 1,
+    trigger: { kind: 'turn.stopping', match: {}, mode: 'active', dedupe: 'turn' },
+    settings: {
+      allowModelStart: true,
+      risk: 'low',
+      gateOwnership: 'own',
+      maxBlocks: 3,
+      allowIntent: false,
+      gate: 'review',
+      gateIdentity: 'spec-review',
+    },
+    steps: [
+      {
+        id: 'review',
+        title: 'Review the whole spec',
+        executor: 'review',
+        review: { target: 'codex', instruction: 'review-spec', scope: 'whole', phase: 'spec' },
+        evidence: {
+          kind: 'record',
+          rule: 'spec-review',
+          change: '{name}',
+          scope: 'whole',
+          phase: 'spec',
+          verdicts: ['PASS', 'ERROR'],
+          digest: 'current',
+          path: '.dsh/workflows/records/spec-review/{name}/spec.json',
+        },
+        next: 'end',
+        blockTurnClose: true,
+      },
+    ],
+  })
+}
+
+function reviewers() {
+  const map = resolveReviewers({ codex: { provider: 'codex-subagent' } })
+  const found = map.codex
+  if (found === undefined) throw new Error('test reviewer missing')
+  return { id: 'codex', ...found }
+}
+
+function fencedPASS(digest: string): string {
+  return `Review.\n\n\`\`\`json\n${JSON.stringify({ digest, verdict: 'PASS', findings: [] })}\n\`\`\``
+}
+
+async function reviewWorkspace(): Promise<{ root: string; digest: string }> {
+  const root = await workspace()
+  const changeDir = join(root, 'openspec', 'changes', 'auth')
+  await mkdir(changeDir, { recursive: true })
+  await writeFile(join(changeDir, 'proposal.md'), '# Proposal\n', 'utf8')
+  const digest = await currentSpecDigest(root, 'auth')
+  if (digest === undefined) throw new Error('test change digest missing')
+  return { root, digest }
+}
+
+function runFor(def: Definition): WorkflowRun {
+  return createRun({
+    definition: def.id,
+    trigger: 'turn.stopping',
+    session: 'session-1',
+    workspace: '/workspace',
+    context: { name: 'auth' },
+    steps: ['review'],
+    now: 1_000,
+  })
+}
+
+function requestFor(
+  def: Definition,
+  run: WorkflowRun,
+  root: string,
+  digest: string,
+  runner: SubagentRunner,
+): ReviewRunInput {
+  return {
+    run,
+    definition: def,
+    step: def.steps[0] as Definition['steps'][number],
+    reviewer: reviewers(),
+    runner,
+    context: { workspace: root, values: { name: 'auth' } },
+    change: 'auth',
+    prepared: { specDigest: digest },
+    timeoutMs: 5_000,
+    session: 'session-1',
+  }
+}
+
+async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 5_000): Promise<void> {
+  const started = Date.now()
+  while (!(await check())) {
+    if (Date.now() - started > timeoutMs) throw new Error('condition did not settle in time')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+const BASE_RECORD: ReviewRecord = {
+  definition: 'spec-review',
+  rule: 'spec-review',
+  change: 'auth',
+  phase: 'spec',
+  scope: 'whole',
+  digest: 'a'.repeat(64),
+  verdict: 'PASS',
+  findings: [],
+  previous: undefined,
+  target: { provider: 'codex-subagent' },
+  reviewer: 'codex',
+  time: '2026-11-28T00:00:00.000Z',
+} as ReviewRecord
+
+describe('thread record evidence', () => {
+  it('validates the optional thread fields and keeps older records valid', () => {
+    expect(localRecordError({ ...BASE_RECORD })).toBeUndefined()
+    expect(
+      localRecordError({ ...BASE_RECORD, threadId: 'thread-1', threadReuse: 'resumed' }),
+    ).toBeUndefined()
+    expect(localRecordError({ ...BASE_RECORD, threadId: '', threadReuse: 'inferred' })).toContain(
+      'threadId',
+    )
+    expect(localRecordError({ ...BASE_RECORD, threadReuse: 'reused' })).toContain('threadReuse')
+    expect(localRecordError({ ...BASE_RECORD, threadId: 7 })).toContain('threadId')
+  })
+
+  it('keeps the portable approval byte-identical with thread evidence present', () => {
+    const plain = JSON.stringify(portableApprovalOf(BASE_RECORD))
+    const threaded = JSON.stringify(
+      portableApprovalOf({ ...BASE_RECORD, threadId: 'thread-1', threadReuse: 'created' }),
+    )
+    expect(threaded).toBe(plain)
+    expect(threaded).not.toContain('thread')
+  })
+
+  it('merges the confirmed thread before the snapshot is discarded', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const def = definition()
+    const events: string[] = []
+    const scheduler = new ReviewScheduler(
+      {
+        enabled: true,
+        maxAttempts: 1,
+        baseDelayMs: 0,
+        maxDelayMs: 0,
+      },
+      {
+        persistRun: async (_workspace, run) => run,
+        discardSnapshot: async () => {
+          events.push('discard')
+        },
+        preserveThreads: async () => {
+          events.push('preserve')
+        },
+      },
+    )
+    const run = runFor(def)
+    const runner: SubagentRunner = {
+      run: async () => ({
+        childId: 'child-1',
+        completed: true,
+        text: fencedPASS(digest),
+        threadId: 'thread-created',
+        threadReuse: 'created',
+      }),
+    }
+    const request = requestFor(def, run, root, digest, runner)
+    const admission = await scheduler.enqueue({
+      workspace: root,
+      run,
+      request,
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    expect(admission.kind).toBe('accepted')
+    await waitFor(() => events.includes('discard'))
+    expect(events.indexOf('preserve')).toBeGreaterThanOrEqual(0)
+    expect(events.indexOf('preserve')).toBeLessThan(events.indexOf('discard'))
+    const record = JSON.parse(
+      await readFile(join(root, '.dsh/workflows/records/spec-review/auth/spec.json'), 'utf8'),
+    ) as ReviewRecord
+    expect(record).toMatchObject({
+      verdict: 'PASS',
+      threadId: 'thread-created',
+      threadReuse: 'created',
+    })
+    scheduler.dispose()
+  })
+
+  it('publishes with no claimed reuse when the map is missing or corrupt and preserve fails', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const def = definition()
+    const scheduler = new ReviewScheduler(
+      { enabled: true, maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+      {
+        persistRun: async (_workspace, run) => run,
+        discardSnapshot: async () => undefined,
+        preserveThreads: async () => {
+          throw new Error('the map write failed')
+        },
+      },
+    )
+    await mkdir(join(root, '.dsh', 'workflows'), { recursive: true })
+    await writeFile(join(root, '.dsh', 'workflows', 'review-threads.json'), '{corrupt', 'utf8')
+    const run = runFor(def)
+    const runner: SubagentRunner = {
+      run: async () => ({ childId: 'child-1', completed: true, text: fencedPASS(digest) }),
+    }
+    const admission = await scheduler.enqueue({
+      workspace: root,
+      run,
+      request: requestFor(def, run, root, digest, runner),
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    expect(admission.kind).toBe('accepted')
+    const recordPath = join(root, '.dsh/workflows/records/spec-review/auth/spec.json')
+    await waitFor(async () => {
+      const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+      return text !== undefined
+    })
+    const record = JSON.parse(await readFile(recordPath, 'utf8')) as ReviewRecord
+    expect(record.verdict).toBe('PASS')
+    expect(record.threadId).toBeUndefined()
+    expect(record.threadReuse).toBeUndefined()
+    scheduler.dispose()
+  })
+})

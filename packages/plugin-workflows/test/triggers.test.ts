@@ -21,7 +21,7 @@ import {
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
 
 describe('shadow trigger catalog', () => {
-  it('loads the shipped generic catalog with every supported event kind', () => {
+  it('loads the shipped generic catalog with every supported event kind', async () => {
     const triggers = loadCatalog()
     expect(triggers).toHaveLength(4)
     expect(new Set(triggers.map((trigger) => trigger.id)).size).toBe(triggers.length)
@@ -44,7 +44,7 @@ describe('shadow trigger catalog', () => {
     expect(module.loadCatalog()).toHaveLength(loadCatalog().length)
   })
 
-  it('accepts a valid trigger without a filter', () => {
+  it('accepts a valid trigger without a filter', async () => {
     const triggers = validateCatalog({
       triggers: [{ id: 'worker', event: 'subagent.start', mode: 'shadow', dedupe: 'none' }],
     })
@@ -53,7 +53,7 @@ describe('shadow trigger catalog', () => {
     ])
   })
 
-  it('refuses an unknown event and names the trigger and field', () => {
+  it('refuses an unknown event and names the trigger and field', async () => {
     expect(() =>
       validateCatalog({
         triggers: [{ id: 'bad', event: 'intent.change', mode: 'shadow', dedupe: 'none' }],
@@ -61,7 +61,7 @@ describe('shadow trigger catalog', () => {
     ).toThrow(/trigger "bad".*field "event"/u)
   })
 
-  it('refuses an empty id, an invalid filter, a mode, and a duplicate', () => {
+  it('refuses an empty id, an invalid filter, a mode, and a duplicate', async () => {
     expect(() =>
       validateCatalog({
         triggers: [{ id: '', event: 'tool.result', mode: 'shadow', dedupe: 'none' }],
@@ -147,7 +147,7 @@ function stopEvent(overrides: Partial<DefinitionEvent> = {}): DefinitionEvent {
 }
 
 describe('definition triggers', () => {
-  it('records a shadow match without creating a run', () => {
+  it('records a shadow match without creating a run', async () => {
     const definition = obligation('shadow-def', {
       kind: 'turn.stopping',
       match: {},
@@ -155,7 +155,7 @@ describe('definition triggers', () => {
       dedupe: 'turn',
     })
     const runs: string[] = []
-    const rows = evaluateDefinitions([definition], stopEvent(), {
+    const rows = await evaluateDefinitions([definition], stopEvent(), {
       isDuplicate: () => false,
       startRun: (matched) => {
         runs.push(matched.id)
@@ -168,7 +168,7 @@ describe('definition triggers', () => {
     expect(runs).toEqual([])
   })
 
-  it('creates one run for an active match and suppresses a duplicate', () => {
+  it('creates one run for an active match and suppresses a duplicate', async () => {
     const definition = obligation('active-def', {
       kind: 'turn.stopping',
       match: {},
@@ -185,11 +185,11 @@ describe('definition triggers', () => {
         return { ok: true }
       },
     }
-    expect(evaluateDefinitions([definition], stopEvent(), context)[0]).toMatchObject({
+    expect((await evaluateDefinitions([definition], stopEvent(), context))[0]).toMatchObject({
       matched: true,
       reason: 'run-created',
     })
-    expect(evaluateDefinitions([definition], stopEvent(), context)[0]).toEqual({
+    expect((await evaluateDefinitions([definition], stopEvent(), context))[0]).toEqual({
       definition: 'active-def',
       trigger: 'turn.stopping',
       matched: false,
@@ -198,7 +198,7 @@ describe('definition triggers', () => {
     expect(runs).toEqual(['created'])
   })
 
-  it('honors the repeat flag for the same subject', () => {
+  it('honors the repeat flag for the same subject', async () => {
     const definition = obligation('repeat-def', {
       kind: 'turn.stopping',
       match: {},
@@ -216,12 +216,16 @@ describe('definition triggers', () => {
         return { ok: true }
       },
     }
-    expect(evaluateDefinitions([definition], stopEvent(), context)[0]?.reason).toBe('run-created')
-    expect(evaluateDefinitions([definition], stopEvent(), context)[0]?.reason).toBe('run-created')
+    expect((await evaluateDefinitions([definition], stopEvent(), context))[0]?.reason).toBe(
+      'run-created',
+    )
+    expect((await evaluateDefinitions([definition], stopEvent(), context))[0]?.reason).toBe(
+      'run-created',
+    )
     expect(created).toBe(2)
   })
 
-  it('records a filter mismatch and a non-applicable evaluation', () => {
+  it('records a filter mismatch and a non-applicable evaluation', async () => {
     const filtered = obligation('tasks-def', {
       kind: 'fs.change',
       match: { path: 'openspec/changes/**/tasks.md' },
@@ -250,23 +254,23 @@ describe('definition triggers', () => {
       dedupe: 'turn',
       applicability: 'checkpoint-required',
     })
-    const rows = evaluateDefinitions([retro], stopEvent(), {
+    const rows = await evaluateDefinitions([retro], stopEvent(), {
       isDuplicate: () => false,
       resolveApplicability: () => false,
     })
     expect(rows[0]).toMatchObject({ matched: false, reason: 'not-applicable' })
-    const unknown = evaluateDefinitions([retro], stopEvent(), { isDuplicate: () => false })
+    const unknown = await evaluateDefinitions([retro], stopEvent(), { isDuplicate: () => false })
     expect(unknown[0]).toMatchObject({ matched: false, reason: 'not-ready' })
   })
 
-  it('reports a suppressed run with its bounded cause and an engine off switch', () => {
+  it('reports a suppressed run with its bounded cause and an engine off switch', async () => {
     const definition = obligation('active-def', {
       kind: 'turn.stopping',
       match: {},
       mode: 'active',
       dedupe: 'turn',
     })
-    const suppressed = evaluateDefinitions([definition], stopEvent(), {
+    const suppressed = await evaluateDefinitions([definition], stopEvent(), {
       isDuplicate: () => false,
       startRun: () => ({ ok: false, reason: 'maxRuns reached' }),
     })
@@ -282,7 +286,7 @@ describe('definition triggers', () => {
     expect(disabled).toMatchObject({ matched: false, reason: 'disabled' })
   })
 
-  it('keys dedupe by definition, policy, session, and subject', () => {
+  it('keys dedupe by definition, policy, session, and subject', async () => {
     const definition = obligation('key-def', {
       kind: 'turn.stopping',
       match: {},
@@ -342,7 +346,7 @@ function optedInIntent(id: string, dedupe: string): Definition {
 }
 
 describe('intent trigger', () => {
-  it('records the classifier, confidence, and reason while staying shadow', () => {
+  it('records the classifier, confidence, and reason while staying shadow', async () => {
     let created = 0
     const rows = evaluateIntents([intentDefinition('active')], INTENT, {
       allowIntent: false,
@@ -366,7 +370,7 @@ describe('intent trigger', () => {
     expect(rows[0]?.detail).toContain('allowIntent is false')
   })
 
-  it('refuses an active run without a user-confirmed definition', () => {
+  it('refuses an active run without a user-confirmed definition', async () => {
     let created = 0
     const rows = evaluateIntents([intentDefinition('active')], INTENT, {
       allowIntent: true,
@@ -382,7 +386,7 @@ describe('intent trigger', () => {
     expect(rows[0]?.detail).toContain('user-confirmed')
   })
 
-  it('starts one run for a confirmed, opted-in definition', () => {
+  it('starts one run for a confirmed, opted-in definition', async () => {
     let created = 0
     const rows = evaluateIntents([intentDefinition('active')], INTENT, {
       allowIntent: true,
@@ -397,7 +401,7 @@ describe('intent trigger', () => {
     expect(rows[0]?.reason).toBe('run-created')
   })
 
-  it('records a classifier or intent mismatch as a filter mismatch', () => {
+  it('records a classifier or intent mismatch as a filter mismatch', async () => {
     const shadow = evaluateIntents([intentDefinition('shadow')], INTENT, {
       allowIntent: false,
       confirmed: false,
@@ -415,7 +419,7 @@ describe('intent trigger', () => {
 })
 
 describe('definition trigger wiring regressions', () => {
-  it('matches a workspace filter with the resolved workspace', () => {
+  it('matches a workspace filter with the resolved workspace', async () => {
     const definition = obligation('workspace-def', {
       kind: 'turn.stopping',
       match: { workspace: '/workspace/**' },
@@ -436,7 +440,7 @@ describe('definition trigger wiring regressions', () => {
     expect(mismatch).toMatchObject({ matched: false, reason: 'filter-mismatch' })
   })
 
-  it('does not consume the dedupe key for a suppressed active start', () => {
+  it('does not consume the dedupe key for a suppressed active start', async () => {
     const definition = obligation('retry-def', {
       kind: 'turn.stopping',
       match: {},
@@ -455,23 +459,23 @@ describe('definition trigger wiring regressions', () => {
           : { ok: true, runId: 'run-9' }
       },
     }
-    expect(evaluateDefinitions([definition], stopEvent(), context)[0]).toMatchObject({
+    expect((await evaluateDefinitions([definition], stopEvent(), context))[0]).toMatchObject({
       matched: true,
       reason: 'run-suppressed',
     })
-    const retried = evaluateDefinitions([definition], stopEvent(), context)[0]
+    const retried = (await evaluateDefinitions([definition], stopEvent(), context))[0]
     expect(retried).toMatchObject({ matched: true, reason: 'run-created', runId: 'run-9' })
     expect(attempts).toBe(2)
   })
 
-  it('carries the created run id on the run-created evaluation', () => {
+  it('carries the created run id on the run-created evaluation', async () => {
     const definition = obligation('runid-def', {
       kind: 'turn.stopping',
       match: {},
       mode: 'active',
       dedupe: 'turn',
     })
-    const rows = evaluateDefinitions([definition], stopEvent(), {
+    const rows = await evaluateDefinitions([definition], stopEvent(), {
       isDuplicate: () => false,
       startRun: () => ({ ok: true, runId: 'run-created-1' }),
     })
@@ -479,7 +483,7 @@ describe('definition trigger wiring regressions', () => {
   })
 })
 
-it('matches a Windows workspace path after separator normalization', () => {
+it('matches a Windows workspace path after separator normalization', async () => {
   const definition = obligation('win-workspace', {
     kind: 'turn.stopping',
     match: { workspace: 'work/**' },
@@ -496,7 +500,7 @@ it('matches a Windows workspace path after separator normalization', () => {
   expect(mismatch).toMatchObject({ matched: false, reason: 'filter-mismatch' })
 })
 
-it('does not collapse a missing dedupe identity onto an empty value', () => {
+it('does not collapse a missing dedupe identity onto an empty value', async () => {
   const named = obligation('missing-name', {
     kind: 'tool.pre-execute',
     match: { tool: 'read' },
@@ -527,7 +531,7 @@ it('does not collapse a missing dedupe identity onto an empty value', () => {
   ).toBeUndefined()
 })
 
-it('respects dedupe none for repeated intent classifications', () => {
+it('respects dedupe none for repeated intent classifications', async () => {
   const definition = optedInIntent('intent-none', 'none')
   let created = 0
   const context = {
@@ -551,7 +555,7 @@ it('respects dedupe none for repeated intent classifications', () => {
   expect(created).toBe(2)
 })
 
-it('dedupes an intent within a turn and allows another turn', () => {
+it('dedupes an intent within a turn and allows another turn', async () => {
   const definition = optedInIntent('intent-turn', 'turn')
   const seen = new Set<string>()
   const contextFor = (turn: number) => ({
@@ -568,7 +572,7 @@ it('dedupes an intent within a turn and allows another turn', () => {
   expect(evaluateIntents([definition], INTENT, contextFor(2))[0]?.reason).toBe('run-created')
 })
 
-it('retries a suppressed intent start and keeps the classification detail', () => {
+it('retries a suppressed intent start and keeps the classification detail', async () => {
   const definition = optedInIntent('intent-retry', 'turn')
   const seen = new Set<string>()
   let attempts = 0
@@ -595,7 +599,7 @@ it('retries a suppressed intent start and keeps the classification detail', () =
   expect(attempts).toBe(2)
 })
 
-it('keeps the classification detail when no start is registered', () => {
+it('keeps the classification detail when no start is registered', async () => {
   const definition = optedInIntent('intent-no-starter', 'turn')
   const row = evaluateIntents([definition], INTENT, {
     allowIntent: true,
@@ -609,7 +613,7 @@ it('keeps the classification detail when no start is registered', () => {
   expect(String(row?.detail)).toContain('no run starter')
 })
 
-it('does not start an opted-out intent because another definition opted in', () => {
+it('does not start an opted-out intent because another definition opted in', async () => {
   const optedOut = obligation('intent-out', {
     kind: 'intent',
     match: { intent: 'new-change' },
@@ -635,7 +639,7 @@ it('does not start an opted-out intent because another definition opted in', () 
   expect(created).toBe(1)
 })
 
-it('enforces an intent session filter', () => {
+it('enforces an intent session filter', async () => {
   const definition = obligation('intent-session', {
     kind: 'intent',
     match: { intent: 'new-change', session: 'another-session' },
@@ -656,7 +660,7 @@ it('enforces an intent session filter', () => {
   })
 })
 
-it('captures the name from a command template and keys dedupe by it', () => {
+it('captures the name from a command template and keys dedupe by it', async () => {
   const definition = obligation('deploy-def', {
     kind: 'tool.pre-execute',
     match: { tool: 'shell', command: 'acme deploy {name}' },
@@ -672,7 +676,7 @@ it('captures the name from a command template and keys dedupe by it', () => {
   }
   const seen = new Map<string, number>()
   const captures: Array<string | undefined> = []
-  const rows = evaluateDefinitions([definition], event, {
+  const rows = await evaluateDefinitions([definition], event, {
     isDuplicate: (key) => seen.has(key),
     markKey: (key) => seen.set(key, 1),
     startRun: (_definition, _event, capture) => {
@@ -685,7 +689,7 @@ it('captures the name from a command template and keys dedupe by it', () => {
   const key = obligationDedupeKey(definition.id, definition.trigger, event, 'auth')
   expect(key).toContain('auth')
   expect(obligationDedupeKey(definition.id, definition.trigger, event)).toBeUndefined()
-  const second = evaluateDefinitions([definition], event, {
+  const second = await evaluateDefinitions([definition], event, {
     isDuplicate: (key) => seen.has(key),
     markKey: (key) => seen.set(key, 1),
     startRun: () => ({ ok: true }),
@@ -693,7 +697,7 @@ it('captures the name from a command template and keys dedupe by it', () => {
   expect(second[0]).toMatchObject({ matched: false, reason: 'dedupe' })
 })
 
-it('captures the name from a path glob and passes it to the run start', () => {
+it('captures the name from a path glob and passes it to the run start', async () => {
   const definition = obligation('path-def', {
     kind: 'fs.change',
     match: { path: 'openspec/changes/{name}/tasks.md' },
@@ -701,7 +705,7 @@ it('captures the name from a path glob and passes it to the run start', () => {
     dedupe: 'path+content-hash',
   })
   const captures: Array<string | undefined> = []
-  const rows = evaluateDefinitions(
+  const rows = await evaluateDefinitions(
     [definition],
     {
       kind: 'fs.change',
@@ -723,7 +727,7 @@ it('captures the name from a path glob and passes it to the run start', () => {
 })
 
 describe('trigger capture for a settlement pre-pass', () => {
-  it('captures the change a path trigger names and matches its event kind and filter', () => {
+  it('captures the change a path trigger names and matches its event kind and filter', async () => {
     const definition = validateDefinition({
       v: 1,
       id: 'path-review',
@@ -790,7 +794,7 @@ describe('trigger capture for a settlement pre-pass', () => {
 })
 
 describe('settled trigger keys', () => {
-  it('forgets a cancelled or failed run key and keeps a live or completed one', () => {
+  it('forgets a cancelled or failed run key and keeps a live or completed one', async () => {
     const seen = new Map<string, Map<string, number>>()
     const key = 'turn-8'
     const session = 'session-1'

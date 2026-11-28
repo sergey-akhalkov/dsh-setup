@@ -22,6 +22,27 @@ interface StartWaiter {
   reject(error: unknown): void
 }
 
+/**
+ * The provider's trusted thread evidence. The runtime seam is schema-agnostic,
+ * so a provider that reuses review threads carries these extra result fields;
+ * a runtime without them yields none and the record stays inferred-or-omitted.
+ */
+function threadMetadataOf(value: unknown): {
+  threadId?: string
+  threadReuse?: 'resumed' | 'created'
+} {
+  if (typeof value !== 'object' || value === null) return {}
+  const record = value as { threadId?: unknown; threadReuse?: unknown }
+  return {
+    ...(typeof record.threadId === 'string' && record.threadId !== ''
+      ? { threadId: record.threadId }
+      : {}),
+    ...(record.threadReuse === 'resumed' || record.threadReuse === 'created'
+      ? { threadReuse: record.threadReuse }
+      : {}),
+  }
+}
+
 export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): ReviewSubagentRunner {
   const pendingTeardowns: PendingTeardown[] = []
   let startState: 'idle' | 'started' | 'failed' = 'idle'
@@ -202,6 +223,7 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
           ...(text === '' ? {} : { text }),
           ...(result.structured === undefined ? {} : { result: result.structured }),
           ...(result.diagnostic === undefined ? {} : { error: result.diagnostic }),
+          ...threadMetadataOf(result),
         }
       } finally {
         controller.removeEventListener('abort', stop)

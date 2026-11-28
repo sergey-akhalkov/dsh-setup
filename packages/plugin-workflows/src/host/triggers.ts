@@ -440,7 +440,7 @@ export interface DefinitionRouterContext extends DefinitionEvaluationContext {
     definition: Definition,
     event: DefinitionEvent,
     capture?: string,
-  ) => StartRunOutcome
+  ) => StartRunOutcome | Promise<StartRunOutcome>
 }
 
 /**
@@ -448,11 +448,11 @@ export interface DefinitionRouterContext extends DefinitionEvaluationContext {
  * `would-fire` and starts nothing; an active match asks the run starter and
  * records `run-created`, or `run-suppressed` with the bounded cause.
  */
-export function evaluateDefinitions(
+export async function evaluateDefinitions(
   definitions: readonly Definition[],
   event: DefinitionEvent,
   context: DefinitionRouterContext,
-): DefinitionEvaluation[] {
+): Promise<DefinitionEvaluation[]> {
   const rows: DefinitionEvaluation[] = []
   for (const definition of definitions) {
     const applicability = context.resolveApplicability?.(definition, event)
@@ -474,7 +474,9 @@ export function evaluateDefinitions(
       rows.push({ ...row, reason: 'would-fire' })
       continue
     }
-    const outcome = context.startRun?.(definition, event, row.capture)
+    // The start is awaited: the resume's durable write must commit before the
+    // outcome is recorded and the dedupe key consumed.
+    const outcome = await context.startRun?.(definition, event, row.capture)
     if (outcome === undefined) {
       rows.push({
         ...row,
@@ -792,9 +794,16 @@ export function checkpointRequired(input: CheckpointApplicabilityInput): boolean
  */
 export function forgetSettledTriggerKey(
   seen: Map<string, Map<string, number>>,
-  run: { readonly session: string; readonly dedupeKey?: string; readonly status: string },
+  run: {
+    readonly session: string
+    readonly dedupeKey?: string
+    readonly triggerKeys?: readonly string[]
+    readonly status: string
+  },
 ): void {
-  if (run.dedupeKey === undefined) return
   if (run.status !== 'cancelled' && run.status !== 'failed') return
-  seen.get(run.session)?.delete(run.dedupeKey)
+  const keys = new Set<string>(run.triggerKeys ?? [])
+  if (run.dedupeKey !== undefined) keys.add(run.dedupeKey)
+  const sessionSeen = seen.get(run.session)
+  for (const key of keys) sessionSeen?.delete(key)
 }

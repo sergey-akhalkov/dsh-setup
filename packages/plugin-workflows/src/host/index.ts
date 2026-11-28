@@ -28,6 +28,7 @@ import {
   KNOWN_LEGACY_SOURCES,
   resolveOwnership,
   reviewIdentityOf,
+  reviewStoreOf,
   type Step,
   workspaceDefinitionsDirectory,
 } from './definitions.js'
@@ -136,6 +137,7 @@ import {
   consumeReviewRequest,
   DEFAULT_REVIEW_TIMEOUT_MS,
   InputMutationError,
+  localReviewRecordPath,
   provisionalReviewSteps,
   type ReviewerMap,
   type ReviewRunInput,
@@ -155,13 +157,20 @@ import {
   settleStoredReviewRound,
   TASK_ID_PATTERN,
 } from './review.js'
-import { supersedeInterruptedReviews } from './review-restart.js'
+import {
+  publishedReviewRunId,
+  readUnitReviewRecord,
+  resumeCandidateFor,
+  reviewKeyOfContext,
+  supersedeInterruptedReviews,
+} from './review-restart.js'
 import { type ReviewReprepareOutcome, ReviewScheduler } from './review-scheduler.js'
 import {
   changedInputPaths,
   createReviewSnapshot,
   discardReviewSnapshot,
   type InputSignature,
+  mergeReviewThread,
   reviewedInputs,
   reviewInputTree,
   signatureHash,
@@ -1729,19 +1738,24 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           : dedupeKey
       const session = event.session ?? ''
       const entryGeneration = sessionGeneration(session)
+      const runContext = {
+        ...(event.name === undefined ? {} : { name: event.name }),
+        ...extraContext,
+      }
+      const reviewStep = definition.steps.find((step) => step.executor === 'review')
+      const capturedReviewKey =
+        reviewStep === undefined ? undefined : reviewKeyOfContext(reviewStep, runContext)
       const run = createRun({
         definition: { id: definition.id, name: definition.name, version: definition.version },
 
         trigger: definition.trigger.kind,
         session: event.session ?? '',
         workspace,
-        context: {
-          ...(event.name === undefined ? {} : { name: event.name }),
-          ...extraContext,
-        },
+        context: runContext,
         steps: definition.steps.map((step) => step.id),
         now: journal.time(),
         ...(scopedKey === undefined ? {} : { dedupeKey: scopedKey }),
+        ...(capturedReviewKey === undefined ? {} : { reviewKey: capturedReviewKey }),
       })
       // A queued trigger evaluation can run after the session was disposed.
       creationCounter += 1
@@ -1851,13 +1865,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     }
   }
   /**
-   * The recovery reconciliation: every pending step of a review run whose
-   * authoritative evidence already verifies settles from that evidence instead
-   * of the run being interrupted. The review step needs its record, or the
-   * portable approval when publication was interrupted; the shipped task-review
-   * completion step needs portable coverage, including when the review step was
-   * already done before the crash. Only verified evidence counts; no PASS is
-   * synthesized.
+   * The recovery reconciliation: a review run whose authoritative record names
+   * it is classified by what the record proves - an accepted PASS settles the
+   * review step without completing the run, a settling non-PASS blocks it
+   * without approval, and a start/transport/discarded-input ERROR proves no
+   * outcome and keeps the retry eligibility. Pending steps after the review
+   * still settle from their own evidence (completion coverage, owner approval);
+   * a run interrupted before the review keeps its pending step and interrupted
+   * status. No PASS is synthesized and no record is written.
    */
   const reconcileRecoveredRun = async (
     workspace: string,
@@ -1869,39 +1884,174 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     // Only a review workflow is reconciled from records; every other unfinished
     // run keeps the documented interrupted recovery.
     if (definition === undefined || definition.settings.gate !== 'review') return undefined
-    let settled = run
-    let changed = false
-    for (const step of definition.steps) {
-      const stored = settled.steps.find((entry) => entry.id === step.id)
-      if (stored === undefined || (stored.state !== 'open' && stored.state !== 'blocked')) continue
-      if (step.evidence === undefined) continue
-      const check = await verifyEvidence(step.evidence, {
-        workspace,
-        values: settled.context,
-        // A whole-worktree review needs the same worktree digest it was gated on.
-        runGit: defaultGit,
-      })
-      if (!check.ok) {
-        const recovered = portableRecoveredEvidence(workspace, step.evidence, settled.context)
-        if (recovered === undefined) continue
+    const reviewStep = definition.steps.find((step) => step.executor === 'review')
+    if (reviewStep === undefined) return undefined
+    const pending = pendingStep(run)
+    const reviewIndex = definition.steps.indexOf(reviewStep)
+    const pendingIndex =
+      pending === undefined ? -1 : definition.steps.findIndex((step) => step.id === pending)
+    /** Settle every pending step whose own evidence verifies; the run waits on the rest. */
+    const settleRemaining = async (current: WorkflowRun): Promise<WorkflowRun | undefined> => {
+      let settled = current
+      let changed = false
+      for (const step of definition.steps) {
+        const stored = settled.steps.find((entry) => entry.id === step.id)
+        if (stored === undefined || (stored.state !== 'open' && stored.state !== 'blocked'))
+          continue
+        if (step.evidence === undefined) continue
+        const check = await verifyEvidence(step.evidence, {
+          workspace,
+          values: settled.context,
+          // A whole-worktree review needs the same worktree digest it was gated on.
+          runGit: defaultGit,
+        })
+        if (!check.ok) {
+          const recovered = portableRecoveredEvidence(workspace, step.evidence, settled.context)
+          if (recovered === undefined) continue
+          settled = settleStep(settled, step.id, 'done', {
+            at: journal.time(),
+            evidence: recovered,
+          })
+          changed = true
+          continue
+        }
         settled = settleStep(settled, step.id, 'done', {
           at: journal.time(),
-          evidence: recovered,
+          evidence: check.evidence,
         })
         changed = true
-        continue
       }
-      settled = settleStep(settled, step.id, 'done', {
-        at: journal.time(),
-        evidence: check.evidence,
-      })
-      changed = true
+      if (!changed) return current
+      const pendingAfter = settled.steps.some(
+        (entry) => entry.state === 'open' || entry.state === 'blocked',
+      )
+      return setRunStatus(settled, pendingAfter ? 'running' : 'completed', journal.time())
     }
-    if (!changed) return undefined
-    const pending = settled.steps.some(
-      (entry) => entry.state === 'open' || entry.state === 'blocked',
-    )
-    return setRunStatus(settled, pending ? 'running' : 'completed', journal.time())
+    if (pending === reviewStep.id) {
+      const change = typeof run.context.name === 'string' ? run.context.name : undefined
+      if (change === undefined) return undefined
+      const recordId = typeof run.context.taskId === 'string' ? run.context.taskId : undefined
+      let recordPath: string | undefined
+      try {
+        recordPath = localReviewRecordPath({
+          definition: reviewStoreOf(definition, reviewStep),
+          change,
+          scope: reviewStep.review?.scope ?? 'whole',
+          ...(reviewStep.review?.phase === undefined ? {} : { phase: reviewStep.review.phase }),
+          ...(recordId === undefined ? {} : { taskId: recordId }),
+        })
+      } catch {
+        recordPath = undefined
+      }
+      const record =
+        recordPath === undefined
+          ? undefined
+          : await readUnitReviewRecord(workspace, definition, reviewStep, change, recordId)
+      if (record !== undefined && record.runId === run.id && recordPath !== undefined) {
+        const stored = run.steps.find((entry) => entry.id === reviewStep.id)
+        const verdict = record.verdict
+        const digest = typeof record.digest === 'string' ? record.digest : undefined
+        if (
+          stored?.state === 'blocked' &&
+          stored.evidence?.kind === 'record' &&
+          stored.evidence.path === recordPath &&
+          stored.evidence.digest === digest
+        ) {
+          // Recovery already classified this record; a later close must not
+          // re-settle it (a terminal ERROR stays blocked, never failed).
+          return undefined
+        }
+        const evidence = { kind: 'record', path: recordPath, digest: digest ?? '' }
+        if (verdict === 'PASS' && digest !== undefined) {
+          const declared = reviewStep.evidence ?? { kind: 'declaration' as const }
+          const check = await verifyEvidence(declared, {
+            workspace,
+            values: run.context,
+            runGit: defaultGit,
+          })
+          if (check.ok && check.evidence.path === recordPath && check.evidence.digest === digest) {
+            return settleRemaining(
+              setRunStatus(
+                settleStep(run, reviewStep.id, 'done', {
+                  at: journal.time(),
+                  evidence: check.evidence,
+                }),
+                'running',
+                journal.time(),
+              ),
+            )
+          }
+          const reason = `the stored PASS at ${recordPath} does not satisfy the step: ${
+            check.ok ? 'the verified evidence is not this record' : check.failure.detail
+          }`
+          return setRunStatus(
+            settleStep(run, reviewStep.id, 'blocked', {
+              at: journal.time(),
+              reason: reason.slice(0, 400),
+              evidence,
+            }),
+            'blocked',
+            journal.time(),
+            reason.slice(0, 400),
+          )
+        }
+        if (verdict === 'FINDINGS') {
+          const findings = Array.isArray(record.findings) ? record.findings.length : 0
+          const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath}); fix them and start a fresh round`
+          return setRunStatus(
+            settleStep(run, reviewStep.id, 'blocked', {
+              at: journal.time(),
+              reason,
+              evidence,
+            }),
+            'blocked',
+            journal.time(),
+            reason,
+          )
+        }
+        if (verdict === 'ERROR' && record.failureClass === 'invalid-output') {
+          const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : ''
+          const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}; fix it and start a fresh round`
+          return setRunStatus(
+            settleStep(run, reviewStep.id, 'blocked', {
+              at: journal.time(),
+              reason,
+              evidence,
+              failureClass: 'invalid-output',
+            }),
+            'blocked',
+            journal.time(),
+            reason,
+          )
+        }
+        // A start/transport/discarded-input ERROR proves no attempt outcome: it
+        // keeps the existing retry eligibility instead of settling the unit.
+        return undefined
+      }
+      // The local record was never written (the crash fell between the
+      // committed approval and the record): portable coverage can still prove
+      // a handled round, exactly as before.
+      if (record === undefined) {
+        const recovered = portableRecoveredEvidence(workspace, reviewStep.evidence, run.context)
+        if (recovered === undefined) return undefined
+        return settleRemaining(
+          setRunStatus(
+            settleStep(run, reviewStep.id, 'done', {
+              at: journal.time(),
+              evidence: recovered,
+            }),
+            'running',
+            journal.time(),
+          ),
+        )
+      }
+      return undefined
+    }
+    // A pending step before the review means the run never reached the review:
+    // keep its pending step and interrupted status.
+    if (pendingIndex !== -1 && pendingIndex < reviewIndex) return undefined
+    const remaining = await settleRemaining(run)
+    return remaining === run ? undefined : remaining
   }
   /**
    * A recovered task review can owe its completion after startup: another lane's
@@ -2642,7 +2792,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             if (settled !== undefined)
               suppressed.set(definition.id, { change: suppressedChange, settled })
           }
-          const rows = evaluateDefinitions(
+          const rows = await evaluateDefinitions(
             suppressed.size === 0
               ? candidates
               : candidates.filter((definition) => !suppressed.has(definition.id)),
@@ -2667,10 +2817,50 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     : key,
                   input.at,
                 ),
-              startRun: (definition, matched, capture) => {
+              startRun: async (definition, matched, capture) => {
                 const limited = (): boolean =>
                   storedAuth !== undefined &&
                   (runLimitReached || liveSlotCount(knownRuns) + startedThisEvent >= maxRuns)
+                const reviewStepOf = (entry: Definition): Step | undefined =>
+                  entry.steps.find((step) => step.executor === 'review')
+                const createRunFor = async (
+                  context: Readonly<Record<string, unknown>>,
+                ): Promise<WorkflowRun> => {
+                  const outcome = startDefinitionRun(
+                    workspace,
+                    definition,
+                    matched,
+                    limited(),
+                    context,
+                  )
+                  if (!outcome.ok || outcome.runId === undefined) {
+                    throw new Error(outcome.reason ?? 'the run was not started')
+                  }
+                  const auth = storedAuth
+                  const created =
+                    auth === undefined
+                      ? undefined
+                      : await readAuthenticatedRun(workspace, outcome.runId, auth)
+                  if (created === undefined) {
+                    throw new Error(
+                      `run "${outcome.runId}" could not be authenticated after it started`,
+                    )
+                  }
+                  return created
+                }
+                const mapOutcome = (started: ReviewStartResult): StartRunOutcome => {
+                  if (started.kind === 'started') {
+                    return { ok: true, runId: started.run.id }
+                  }
+                  if (started.kind === 'live') return { ok: true, runId: started.run.id }
+                  if (started.kind === 'stopped') {
+                    return { ok: false, reason: 'the turn was stopped' }
+                  }
+                  if (started.kind === 'skipped') {
+                    return { ok: false, reason: 'no eligible review unit for this change' }
+                  }
+                  return { ok: false, reason: started.reason }
+                }
                 if (definition.id === 'task-review') {
                   // The watcher coalesces writes, so every newly checked task
                   // reaches one unit start; a section with two or more missing
@@ -2683,32 +2873,60 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   }
                   let first: StartRunOutcome | undefined
                   let suppressed: StartRunOutcome | undefined
-                  // A live review for the same change still owns its obligation;
-                  // a settled or idle-session run must not block the new one.
-                  const liveRuns = knownRuns.filter(
-                    (run) =>
-                      run.definition.id === 'task-review' &&
-                      run.context.name === capture &&
-                      isOpenRun(run) &&
-                      (reviewLive(run) ||
-                        (run.session === input.session && reviewStepOpen(run, definition))),
-                  )
+                  // Live-only coverage: an interrupted run with an open review
+                  // step is never a duplicate here; the start helper resumes it.
+                  const liveRuns = knownRuns.filter((run) => {
+                    if (run.definition.id !== 'task-review') return false
+                    if (run.context.name !== capture) return false
+                    if (run.status !== 'running' && run.status !== 'blocked') return false
+                    if (!reviewStepPending(run, definition)) return false
+                    if (reviewLive(run) || reviewStarting.has(run.id)) return true
+                    const reviewStep = reviewStepOf(definition)
+                    const key =
+                      reviewStep === undefined
+                        ? undefined
+                        : reviewKeyOfContext(reviewStep, run.context)
+                    return (
+                      key !== undefined &&
+                      resumedReviewUnits.get(`${workspace}\u0000${key}`) === run.id
+                    )
+                  })
                   const attempted = new Set<string>()
                   // Task ids a review started by this event already covers: two
                   // sections can share a task (identical text hashes alike), and
                   // the pre-event live list does not see either start.
                   const startedCovered = new Set<string>()
-                  const start = (context: Readonly<Record<string, unknown>>): StartRunOutcome => {
+                  const start = async (
+                    context: Readonly<Record<string, unknown>>,
+                  ): Promise<StartRunOutcome> => {
                     if (stopped()) return { ok: false, reason: 'the turn was stopped' }
-                    const outcome = startDefinitionRun(
+                    const auth = storedAuth
+                    if (auth === undefined) {
+                      return {
+                        ok: false,
+                        reason: 'the host key is unavailable; no run was created',
+                      }
+                    }
+                    const started = await startOrResumeReview({
                       workspace,
+                      sessionId: input.session,
+                      auth,
                       definition,
-                      matched,
-                      limited(),
+                      step: reviewStepOf(definition),
                       context,
-                    )
+                      explicit: false,
+                      cancelled,
+                      dedupeKey: obligationDedupeKey(
+                        definition.id,
+                        definition.trigger,
+                        matched,
+                        typeof context.name === 'string' ? context.name : undefined,
+                      ),
+                      create: createRunFor,
+                    })
+                    const outcome = mapOutcome(started)
+                    if (started.kind === 'started' && !started.resumed) startedThisEvent += 1
                     if (outcome.ok) {
-                      startedThisEvent += 1
                       first ??= outcome
                     } else {
                       suppressed ??= outcome
@@ -2717,7 +2935,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   }
                   // Task identity hashes only the text, so two checked tasks with
                   // the same text share an id and must not start two runs.
-                  const startTask = (taskId: string): void => {
+                  const startTask = async (taskId: string): Promise<void> => {
                     if (attempted.has(taskId) || startedCovered.has(taskId)) return
                     attempted.add(taskId)
                     const duplicate = liveRuns.find(
@@ -2733,11 +2951,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                       }
                       return
                     }
-                    if (start({ name: capture, taskId }).ok) startedCovered.add(taskId)
+                    if ((await start({ name: capture, taskId })).ok) startedCovered.add(taskId)
                   }
                   if (taskReviewUnits === undefined) {
                     // An unreadable plan keeps the per-task start.
-                    for (const taskId of new Set(taskReviewTaskIds)) startTask(taskId)
+                    for (const taskId of new Set(taskReviewTaskIds)) await startTask(taskId)
                   } else {
                     for (const unit of taskReviewUnits) {
                       // A unit starts only when one of its missing tasks is new.
@@ -2746,7 +2964,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                       }
                       const section = unit.section
                       if (section === undefined) {
-                        for (const task of unit.missing) startTask(task.id)
+                        for (const task of unit.missing) await startTask(task.id)
                         continue
                       }
                       const recordId = sectionRecordId(section.key)
@@ -2791,10 +3009,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                       // The section identity is a required run key, not prompt
                       // payload: over the limit the unit falls back per task.
                       if (Buffer.byteLength(JSON.stringify(context), 'utf8') > MAX_CONTEXT_BYTES) {
-                        for (const task of unit.missing) startTask(task.id)
+                        for (const task of unit.missing) await startTask(task.id)
                         continue
                       }
-                      if (start(context).ok) for (const id of coveredIds) startedCovered.add(id)
+                      if ((await start(context)).ok) {
+                        for (const id of coveredIds) startedCovered.add(id)
+                      }
                     }
                   }
                   return (
@@ -2816,14 +3036,31 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   capture ??
                   (definition.trigger.condition === undefined ? undefined : currentChange)
                 if (stopped()) return { ok: false, reason: 'the turn was stopped' }
-                const outcome = startDefinitionRun(
+                const context =
+                  contextName === undefined ? extraContext : { name: contextName, ...extraContext }
+                const auth = storedAuth
+                if (auth === undefined) {
+                  return { ok: false, reason: 'the host key is unavailable; no run was created' }
+                }
+                const started = await startOrResumeReview({
                   workspace,
+                  sessionId: input.session,
+                  auth,
                   definition,
-                  matched,
-                  limited(),
-                  contextName === undefined ? extraContext : { name: contextName, ...extraContext },
-                )
-                if (outcome.ok) startedThisEvent += 1
+                  step: reviewStepOf(definition),
+                  context,
+                  explicit: false,
+                  cancelled,
+                  dedupeKey: obligationDedupeKey(
+                    definition.id,
+                    definition.trigger,
+                    matched,
+                    contextName,
+                  ),
+                  create: createRunFor,
+                })
+                const outcome = mapOutcome(started)
+                if (started.kind === 'started' && !started.resumed) startedThisEvent += 1
                 return outcome
               },
               resolveApplicability: (definition) => {
@@ -2933,6 +3170,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
 
   /** Preserve observation order per session while definitions and keys load. */
   const recordQueues = new Map<string, Promise<void>>()
+  /**
+   * Turns whose stop signal has aborted. A queued watcher event looks this up
+   * when it finally runs, so a user stop during the wait starts nothing.
+   */
+  const stoppedTurnKeys = new Set<string>()
   const record = (
     workspace: string,
     input: JournalInput,
@@ -2972,13 +3214,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         }
         const session = activeSession.get(workspace)
         if (session === undefined) return
+        const turn = turns.get(session)
         const summary = `${event.change} ${event.path}`
         record(
           workspace,
           {
             at: journal.time(),
             session,
-            ...(turns.get(session) === undefined ? {} : { turn: turns.get(session) as number }),
+            ...(turn === undefined ? {} : { turn }),
             kind: 'fs.change',
             subject: event.path,
             summary,
@@ -2991,6 +3234,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             change: event.change,
             ...(event.hash === undefined ? {} : { hash: event.hash }),
           },
+          // The originating turn's cancellation, read when the queued event
+          // finally runs rather than when it was observed.
+          turn === undefined ? undefined : () => stoppedTurnKeys.has(`${session}\u0000${turn}`),
         )
       },
       onError: (error) => {
@@ -4232,6 +4478,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         // A successor that already prepared this stable path owns the checkout;
         // the predecessor's delayed cleanup leaves it alone (lease guard).
         discardReviewSnapshot(targetWorkspace, key, defaultGit, undefined, owner),
+      preserveThreads: (targetWorkspace, key, reviewCwd, sequence) =>
+        mergeReviewThread(targetWorkspace, key, reviewCwd, sequence),
       persistReviewAttempts: async (targetWorkspace, runId, stepId, attempts, failureClass) => {
         const auth = storedAuth
         if (auth === undefined) return
@@ -4286,6 +4534,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
    * settled FINDINGS run or a dead-session run must never block the next round.
    */
   const reviewStarting = new Map<string, WorkflowRun>()
+  /**
+   * A unit whose interrupted run this host resumed, so a competing start sees
+   * the winner before its reviewer is admitted: `workspace\0unitKey` -> run id.
+   * A per-process hint; after a restart the run is interrupted and matched again.
+   */
+  const resumedReviewUnits = new Map<string, string>()
   const reviewLive = (run: { readonly id: string }): boolean =>
     reviewStarting.has(run.id) || reviewScheduler.liveRunById(run.id) !== undefined
   /** A review of the same workspace, unit identity, and change whose admission is in flight. */
@@ -4308,11 +4562,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     )
   /** A unit checkout being prepared, keyed by workspace and unit key, until admission. */
   const preparedUnits = new Map<string, string>()
-  /** A run whose review step is still open: its reviewer start may be in flight. */
-  const reviewStepOpen = (run: WorkflowRun, definition: Definition | undefined): boolean => {
-    const stepId = definition?.steps.find((step) => step.executor === 'review')?.id
-    return stepId !== undefined && run.steps.find((step) => step.id === stepId)?.state === 'open'
-  }
   /** A review step still due to advance: open or blocked, not settled. */
   const reviewStepPending = (run: WorkflowRun, definition: Definition | undefined): boolean => {
     const stepId = definition?.steps.find((step) => step.executor === 'review')?.id
@@ -4813,6 +5062,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               scope: spec.scope,
               phase: reviewPhase(spec.scope, spec.phase),
               rule: reviewRule,
+              unitKey,
               taskIds: coveredIds,
               freshRunId: reviewRun.id,
             },
@@ -4829,6 +5079,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         // concurrent start, trigger, or close must see this run as live for the
         // whole prepare-then-enqueue span, not only once a snapshot exists.
         reviewStarting.set(reviewRun.id, reviewRun)
+        // The admission now carries the run's liveness; the resume hint is spent.
+        resumedReviewUnits.delete(`${workspace}\u0000${unitKey}`)
         try {
           // Capture the complete reviewed input set before preparing it: a stat
           // signature survives an edit-read-restore that a content digest hides.
@@ -4910,6 +5162,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     specDigest: snapshot.specDigest,
                     ...(tree === undefined ? {} : { tree }),
                     reviewCwd: snapshot.worktree,
+                    threadSequence: snapshot.threadSequence,
                   },
                   digest: reviewDigest({
                     scope: spec.scope,
@@ -5010,6 +5263,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     artifactDigest: snapshot.specDigest,
                     tree: snapshot.tree,
                     reviewCwd: snapshot.worktree,
+                    threadSequence: snapshot.threadSequence,
                     section: frozen,
                   },
                   digest: sectionReviewDigest(frozen, snapshot.specDigest, snapshot.tree),
@@ -5047,6 +5301,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   artifactDigest: snapshot.specDigest,
                   tree: snapshot.tree,
                   reviewCwd: snapshot.worktree,
+                  threadSequence: snapshot.threadSequence,
                 },
                 digest: reviewDigest({
                   scope: 'task',
@@ -5296,6 +5551,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     }
     reserveStart(workspace)
     try {
+      const reviewStep = definition.steps.find((step) => step.executor === 'review')
+      const capturedReviewKey =
+        reviewStep === undefined ? undefined : reviewKeyOfContext(reviewStep, context)
       const run = createRun({
         definition: { id: definition.id, name: definition.name, version: definition.version },
 
@@ -5306,6 +5564,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         steps: definition.steps.map((step) => step.id),
         now: journal.time(),
         ...(dedupeKey === undefined ? {} : { dedupeKey }),
+        ...(capturedReviewKey === undefined ? {} : { reviewKey: capturedReviewKey }),
       })
       creationCounter += 1
       runCreationOrder.set(run.id, creationCounter)
@@ -5363,6 +5622,460 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       release()
     }
   }
+
+  /**
+   * The resume-aware review start shared by the model tool, the close, the
+   * tasks.md watcher, and the pre-execute command path. It resumes a resumable
+   * interrupted run of the same session, definition, stable review key, and
+   * pending review step in place, otherwise creates a fresh run through the
+   * caller's own create path. A user stop exits both; a candidate that merely
+   * moved rechecks live coverage before the fresh run.
+   */
+  type ReviewStartResult =
+    | {
+        readonly kind: 'started'
+        readonly run: WorkflowRun
+        readonly generation: number
+        readonly resumed: boolean
+      }
+    | { readonly kind: 'live'; readonly run: WorkflowRun }
+    | { readonly kind: 'skipped' }
+    | { readonly kind: 'refused'; readonly reason: string }
+    | { readonly kind: 'stopped' }
+    | { readonly kind: 'failed'; readonly reason: string }
+
+  type RefreshedSelection =
+    | { readonly kind: 'ok'; readonly context: Record<string, unknown>; readonly ids: string[] }
+    | { readonly kind: 'skipped' }
+    | { readonly kind: 'refused'; readonly reason: string }
+
+  const coveredIdsOf = (context: Readonly<Record<string, unknown>>): string[] =>
+    Array.isArray(context.taskIds)
+      ? context.taskIds.filter((entry): entry is string => typeof entry === 'string')
+      : typeof context.taskId === 'string'
+        ? [context.taskId]
+        : []
+
+  /**
+   * Rebind one start selection to the current tasks plan: a section's checked
+   * coverage, a per-task existence and checked state, or a whole-scope name.
+   * An automatic start skips a now-empty unit; an explicit start keeps the
+   * diagnostic instead of reviewing nothing.
+   */
+  const refreshReviewSelection = async (input: {
+    readonly workspace: string
+    readonly change: string
+    readonly step: Step
+    readonly selection: Readonly<Record<string, unknown>>
+    readonly explicit: boolean
+  }): Promise<RefreshedSelection> => {
+    const spec = input.step.review
+    if (spec === undefined) {
+      return { kind: 'ok', context: { ...input.selection }, ids: coveredIdsOf(input.selection) }
+    }
+    if (spec.scope !== 'task') {
+      return {
+        kind: 'ok',
+        context: { ...input.selection, name: input.change },
+        ids: [],
+      }
+    }
+    let plan: string
+    try {
+      plan = await readTasksPlan(input.workspace, input.change)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      return input.explicit ? { kind: 'refused', reason } : { kind: 'skipped' }
+    }
+    const section =
+      typeof input.selection.section === 'string' ? input.selection.section : undefined
+    if (section !== undefined && section !== '') {
+      let resolved: TaskSection
+      try {
+        resolved = resolveTaskSection(plan, section, input.change)
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        return input.explicit ? { kind: 'refused', reason } : { kind: 'skipped' }
+      }
+      const ids = resolved.covered.map((task) => task.id)
+      return {
+        kind: 'ok',
+        context: {
+          ...input.selection,
+          name: input.change,
+          taskId: sectionRecordId(resolved.key),
+          section: resolved.key,
+          sectionTitle: resolved.title,
+          taskIds: ids,
+        },
+        ids,
+      }
+    }
+    const taskId = typeof input.selection.taskId === 'string' ? input.selection.taskId : undefined
+    if (taskId === undefined) {
+      return { kind: 'ok', context: { ...input.selection, name: input.change }, ids: [] }
+    }
+    const task = findTaskOf(plan, taskId)
+    const checked = numberedTasks(plan).some((entry) => entry.id === taskId && entry.checked)
+    if (task === undefined || !checked) {
+      const reason =
+        task === undefined
+          ? `task "${taskId}" was not found in change "${input.change}"; only checked tasks can be reviewed`
+          : `task "${task.number} ${task.text}" is not checked in change "${input.change}"; only checked tasks can be reviewed`
+      return input.explicit ? { kind: 'refused', reason } : { kind: 'skipped' }
+    }
+    return {
+      kind: 'ok',
+      context: { ...input.selection, name: input.change, taskId },
+      ids: [taskId],
+    }
+  }
+
+  /** Every still-applicable trigger identity a run has accepted, with a resume's own key. */
+  const acceptedTriggerKeys = (run: WorkflowRun, key: string | undefined): string[] => {
+    const keys = new Set<string>(run.triggerKeys ?? [])
+    if (key !== undefined && key !== run.dedupeKey) keys.add(key)
+    return [...keys].slice(-20)
+  }
+
+  /**
+   * The live run already covering the requested unit, and separately a live
+   * partial overlap. A just-resumed run this host owns counts as covering before
+   * its reviewer starts, so two racing starts share the one persisted run.
+   */
+  const liveReviewCoverage = async (input: {
+    readonly workspace: string
+    readonly auth: HostAuth
+    readonly definition: Definition
+    readonly step: Step
+    readonly change: string
+    readonly reviewKey: string
+    readonly ids: readonly string[]
+    readonly excludeRunId: string
+  }): Promise<{ complete?: WorkflowRun; partial?: WorkflowRun }> => {
+    const resumedHere = resumedReviewUnits.get(`${input.workspace}\u0000${input.reviewKey}`)
+    const runs = await listAuthenticatedRuns(input.workspace, input.auth)
+    const live = runs.filter(
+      (run) =>
+        run.id !== input.excludeRunId &&
+        run.definition.id === input.definition.id &&
+        run.context.name === input.change &&
+        (run.status === 'running' || run.status === 'blocked') &&
+        reviewStepPending(run, input.definition) &&
+        (reviewLive(run) || reviewStarting.has(run.id) || resumedHere === run.id),
+    )
+    const sameUnit = (run: WorkflowRun): boolean =>
+      reviewKeyOfContext(input.step, run.context) === input.reviewKey
+    if (input.step.review?.scope !== 'task') {
+      const complete = live.find((run) => sameUnit(run))
+      return complete === undefined ? {} : { complete }
+    }
+    const wanted = [...input.ids]
+    const complete = live.find((run) => {
+      if (wanted.length === 0) return sameUnit(run)
+      const covered = coveredIdsOf(run.context)
+      return covered.length > 0 && wanted.every((id) => covered.includes(id))
+    })
+    if (complete !== undefined) return { complete }
+    const cross = reviewScheduler.liveCovering(input.workspace, input.change, wanted)
+    if (cross !== undefined && cross.id !== input.excludeRunId) return { complete: cross }
+    const partial = live.find((run) => {
+      if (wanted.length === 0) return false
+      const covered = coveredIdsOf(run.context)
+      return covered.some((id) => wanted.includes(id))
+    })
+    return partial === undefined ? {} : { partial }
+  }
+
+  const overlapRefusal = (run: WorkflowRun, section: boolean): string =>
+    `the live review run "${run.id}" overlaps the requested ${section ? 'section' : 'task'} but does not cover it completely; wait for it to settle, then start this review again`
+
+  /**
+   * The shared start decision. `target` pins the explicit retry's own run; a
+   * discovery match otherwise. A resume commits under the per-run lifecycle
+   * lock after a fresh selection refresh and live-coverage check.
+   */
+  const startOrResumeReview = async (input: {
+    readonly workspace: string
+    readonly sessionId: string
+    readonly auth: HostAuth
+    readonly definition: Definition
+    readonly step: Step | undefined
+    readonly context: Readonly<Record<string, unknown>>
+    readonly explicit: boolean
+    readonly signal?: AbortSignal
+    readonly cancelled?: () => boolean
+    readonly dedupeKey?: string
+    readonly target?: WorkflowRun
+    readonly create: (context: Readonly<Record<string, unknown>>) => Promise<WorkflowRun>
+  }): Promise<ReviewStartResult> => {
+    const entryGeneration = sessionGeneration(input.sessionId)
+    const stoppedNow = (): boolean =>
+      input.signal?.aborted === true ||
+      input.cancelled?.() === true ||
+      endedSessionIds.has(input.sessionId) ||
+      entryGeneration !== sessionGeneration(input.sessionId)
+    const createFresh = async (
+      context: Readonly<Record<string, unknown>>,
+    ): Promise<ReviewStartResult> => {
+      if (stoppedNow()) return { kind: 'stopped' }
+      try {
+        const run = await input.create(context)
+        return {
+          kind: 'started',
+          run,
+          generation: runGeneration(run.id),
+          resumed: false,
+        }
+      } catch (error) {
+        return { kind: 'failed', reason: boundedError(error) }
+      }
+    }
+    const change = input.context.name
+    if (
+      input.step === undefined ||
+      input.step.review === undefined ||
+      typeof change !== 'string' ||
+      change === ''
+    ) {
+      return createFresh(input.context)
+    }
+    const step = input.step
+    const reviewKey = reviewKeyOfContext(step, input.context)
+    if (reviewKey === undefined) return createFresh(input.context)
+    const recordId = typeof input.context.taskId === 'string' ? input.context.taskId : undefined
+    let runs: WorkflowRun[]
+    try {
+      runs = await listAuthenticatedRuns(input.workspace, input.auth)
+    } catch {
+      return createFresh(input.context)
+    }
+    const publishedRunId = await publishedReviewRunId(
+      input.workspace,
+      input.definition,
+      step,
+      change,
+      recordId,
+    )
+    const candidate =
+      input.target === undefined
+        ? resumeCandidateFor({
+            runs,
+            definition: input.definition,
+            definitionVersion: input.definition.version,
+            session: input.sessionId,
+            step,
+            reviewKey,
+            ...(publishedRunId === undefined ? {} : { publishedRunId }),
+          })
+        : runs.find((run) => run.id === input.target?.id)
+    if (candidate === undefined) return createFresh(input.context)
+
+    let decision: ReviewStartResult | undefined
+    await withRunLock(candidate.id, async () => {
+      if (stoppedNow()) {
+        decision = { kind: 'stopped' }
+        return
+      }
+      let current: WorkflowRun | undefined
+      try {
+        current = await readAuthenticatedRun(input.workspace, candidate.id, input.auth)
+      } catch {
+        current = undefined
+      }
+      if (current === undefined) return
+      const currentRecordId =
+        typeof current.context.taskId === 'string' ? current.context.taskId : undefined
+      const stillPublished = await publishedReviewRunId(
+        input.workspace,
+        input.definition,
+        step,
+        change,
+        currentRecordId,
+      )
+      const stored = current.steps.find((entry) => entry.id === step.id)
+      const currentKey = reviewKeyOfContext(step, current.context)
+      const resumable =
+        current.status === 'interrupted' &&
+        current.session === input.sessionId &&
+        current.definition.id === input.definition.id &&
+        current.id !== stillPublished &&
+        pendingStep(current) === step.id &&
+        stored !== undefined &&
+        stored.evidence === undefined &&
+        currentKey === reviewKey
+      if (!resumable) return
+      const refreshed = await refreshReviewSelection({
+        workspace: input.workspace,
+        change,
+        step,
+        selection: { ...current.context, ...input.context },
+        explicit: input.explicit,
+      })
+      if (refreshed.kind !== 'ok') {
+        decision =
+          refreshed.kind === 'skipped'
+            ? { kind: 'skipped' }
+            : { kind: 'refused', reason: refreshed.reason }
+        return
+      }
+      // The refreshed selection must still name the same unit key; a moved key
+      // is a different unit and falls back to a fresh run.
+      if (reviewKeyOfContext(step, refreshed.context) !== reviewKey) return
+      const coverage = await liveReviewCoverage({
+        workspace: input.workspace,
+        auth: input.auth,
+        definition: input.definition,
+        step,
+        change,
+        reviewKey,
+        ids: refreshed.ids,
+        excludeRunId: current.id,
+      })
+      if (coverage.complete !== undefined) {
+        decision = { kind: 'live', run: coverage.complete }
+        return
+      }
+      if (coverage.partial !== undefined) {
+        decision = {
+          kind: 'refused',
+          reason: overlapRefusal(coverage.partial, current.context.section !== undefined),
+        }
+        return
+      }
+      if (stoppedNow()) {
+        decision = { kind: 'stopped' }
+        return
+      }
+      // An unconsumed explicit retry against a matching PASS settles from that
+      // record with zero provider activations; only an older FINDINGS or
+      // terminal ERROR falls through to the one-activation resume below.
+      if (
+        step.review?.scope === 'task' &&
+        current.context.explicitReview === true &&
+        current.context.explicitReviewConsumed !== true
+      ) {
+        const settledRound = await readSettledReviewRound({
+          workspace: input.workspace,
+          definition: input.definition,
+          step,
+          change,
+          ...(currentRecordId === undefined ? {} : { recordId: currentRecordId }),
+          settlingRunId: current.id,
+          ...(refreshed.ids.length === 0 ? {} : { covered: refreshed.ids }),
+        })
+        if (settledRound?.verdict === 'PASS') {
+          const settledRun = consumeReviewRequest(
+            await settleStoredReviewRound({
+              run: current,
+              definition: input.definition,
+              step,
+              context: { workspace: input.workspace, values: current.context, runGit: defaultGit },
+              settled: settledRound,
+              now: journal.time(),
+            }),
+          )
+          const running = setRunStatus(settledRun, 'running', journal.time())
+          await writeCommit(input.workspace, running, input.auth)
+          bumpRunGeneration(current.id)
+          resumedReviewUnits.set(`${input.workspace}\u0000${reviewKey}`, current.id)
+          decision = {
+            kind: 'started',
+            run: running,
+            generation: runGeneration(current.id),
+            resumed: true,
+          }
+          return
+        }
+      }
+      const prior = current
+      try {
+        const resumed = await resumeRun(
+          input.workspace,
+          current.id,
+          input.auth,
+          journal.time(),
+          input.sessionId,
+          false,
+        )
+        if (stoppedNow()) {
+          await writeCommit(
+            input.workspace,
+            interruptEndedRun(prior, true, journal.time()) ?? prior,
+            input.auth,
+          ).catch(() => undefined)
+          bumpRunGeneration(current.id)
+          decision = { kind: 'stopped' }
+          return
+        }
+        const accepted = acceptedTriggerKeys(current, input.dedupeKey)
+        const rebound: WorkflowRun = {
+          ...resumed.run,
+          nextStep: step.id,
+          context: { ...current.context, ...refreshed.context },
+          ...(accepted.length === 0 ? {} : { triggerKeys: accepted }),
+        }
+        await writeCommit(input.workspace, rebound, input.auth)
+        if (stoppedNow()) {
+          // A disposal landed during the write: keep the run resumable.
+          await writeCommit(
+            input.workspace,
+            interruptEndedRun(prior, true, journal.time()) ?? prior,
+            input.auth,
+          ).catch(() => undefined)
+          bumpRunGeneration(current.id)
+          decision = { kind: 'stopped' }
+          return
+        }
+        endedRunIds.delete(current.id)
+        disposalFenced.delete(current.id)
+        endedSessionIds.delete(input.sessionId)
+        bumpRunGeneration(current.id)
+        resumedReviewUnits.set(`${input.workspace}\u0000${reviewKey}`, current.id)
+        decision = {
+          kind: 'started',
+          run: rebound,
+          generation: runGeneration(current.id),
+          resumed: true,
+        }
+      } catch {
+        // The candidate moved or could not be read; fall through to the fresh path.
+      }
+    })
+    if (decision !== undefined) return decision
+    // The candidate moved while the lock waited: recheck the refreshed live
+    // coverage, then create only when no live run covers or overlaps.
+    const refreshed = await refreshReviewSelection({
+      workspace: input.workspace,
+      change,
+      step,
+      selection: input.context,
+      explicit: input.explicit,
+    })
+    if (refreshed.kind === 'refused') return { kind: 'refused', reason: refreshed.reason }
+    if (refreshed.kind === 'skipped') return { kind: 'skipped' }
+    const refreshedKey = reviewKeyOfContext(step, refreshed.context)
+    if (refreshedKey !== reviewKey) return createFresh(refreshed.context)
+    const coverage = await liveReviewCoverage({
+      workspace: input.workspace,
+      auth: input.auth,
+      definition: input.definition,
+      step,
+      change,
+      reviewKey,
+      ids: refreshed.ids,
+      excludeRunId: candidate.id,
+    })
+    if (coverage.complete !== undefined) return { kind: 'live', run: coverage.complete }
+    if (coverage.partial !== undefined) {
+      return {
+        kind: 'refused',
+        reason: overlapRefusal(coverage.partial, refreshed.context.section !== undefined),
+      }
+    }
+    return createFresh(refreshed.context)
+  }
+
   const seeding = new Map<string, Promise<void>>()
   /** Restore persisted trigger identities after a reload; one shared read per session. */
   const seedTriggerIdentities = (workspace: string, sessionId: string): Promise<void> => {
@@ -5382,13 +6095,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       const map = seen.get(sessionId) ?? new Map<string, number>()
       seen.set(sessionId, map)
       for (const run of runs) {
-        if (
-          run.session === sessionId &&
-          run.dedupeKey !== undefined &&
-          run.status !== 'cancelled' &&
-          run.status !== 'failed'
-        ) {
-          map.set(run.dedupeKey, run.updatedAt)
+        if (run.session === sessionId && run.status !== 'cancelled' && run.status !== 'failed') {
+          const accepted = new Set<string>(run.triggerKeys ?? [])
+          if (run.dedupeKey !== undefined) accepted.add(run.dedupeKey)
+          for (const key of accepted) map.set(key, run.updatedAt)
         }
       }
     })()
@@ -5726,17 +6436,53 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 continue
               }
               try {
-                const run = await startRunForUnlocked(
+                const context = capture === undefined ? {} : { name: capture }
+                const started = await startOrResumeReview({
                   workspace,
                   sessionId,
                   auth,
                   definition,
-                  capture === undefined ? {} : { name: capture },
+                  step: definition.steps.find((step) => step.executor === 'review'),
+                  context,
+                  explicit: false,
                   dedupeKey,
-                )
-                startedThisEvent += 1
-                if (!repeats && dedupeKey !== undefined) sessionSeen.set(dedupeKey, journal.time())
-                triggerRows.push({ ...row, matched: true, reason: 'run-created', runId: run.id })
+                  create: (selection) =>
+                    startRunForUnlocked(
+                      workspace,
+                      sessionId,
+                      auth,
+                      definition,
+                      selection,
+                      dedupeKey,
+                    ),
+                })
+                if (started.kind === 'started' || started.kind === 'live') {
+                  if (started.kind === 'started' && !started.resumed) startedThisEvent += 1
+                  if (!repeats && dedupeKey !== undefined) {
+                    sessionSeen.set(dedupeKey, journal.time())
+                  }
+                  triggerRows.push({
+                    ...row,
+                    matched: true,
+                    reason: 'run-created',
+                    runId: started.run.id,
+                  })
+                } else {
+                  if (started.kind === 'failed' && reserve && dedupeKey !== undefined) {
+                    sessionSeen.delete(dedupeKey)
+                  }
+                  triggerRows.push({
+                    ...row,
+                    matched: true,
+                    reason: 'run-suppressed',
+                    detail:
+                      started.kind === 'stopped'
+                        ? 'the turn was stopped'
+                        : started.kind === 'skipped'
+                          ? 'no eligible review unit for this change'
+                          : started.reason,
+                  })
+                }
               } catch (error) {
                 if (reserve && dedupeKey !== undefined) sessionSeen.delete(dedupeKey)
                 triggerRows.push({
@@ -6102,6 +6848,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         // when the turn's signal aborts (design D11). A host without the signal
         // keeps the pre-existing behavior.
         const stopSignal: AbortSignal | undefined = payload.signal
+        const stopKey = `${String(payload.agent.session.id)}\u0000${String(payload.turn)}`
+        const markStopped = (): void => {
+          stoppedTurnKeys.add(stopKey)
+        }
+        if (stopSignal?.aborted === true) markStopped()
+        else stopSignal?.addEventListener('abort', markStopped, { once: true })
         // A function, not a narrowed property read: an abort can land during any
         // await of this listener.
         const stopped = (): boolean => stopSignal?.aborted === true
@@ -6438,6 +7190,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         // a synthetic turn event, so neither the trigger's dedupe key nor its
         // per-turn suppression blocks or consumes the start.
         let dispatchFailure: string | undefined
+        const resumeGenerationOverrides = new Map<string, number>()
         const dispatchDueUnits = async (): Promise<void> => {
           if (stopped()) return
           const taskReview = definitions.find((entry) => entry.id === 'task-review')
@@ -6451,26 +7204,63 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               : typeof values.taskId === 'string'
                 ? [values.taskId]
                 : []
+          // Only an admitted reviewer (or this host's just-resumed run) covers a
+          // unit: a stored running/blocked run with no executor and an
+          // interrupted run never suppress the unit's start.
           const liveRuns = (change: string): WorkflowRun[] =>
-            runs.filter(
-              (run) =>
-                run.definition.id === 'task-review' &&
-                run.context.name === change &&
-                (run.status === 'running' || run.status === 'blocked') &&
-                // This session's pending run will be advanced by this close; a
-                // foreign run covers the unit only while its reviewer is live or
-                // its start is still in flight.
-                // This session's run covers the unit only while its review step
-                // is still due; a foreign run only while scheduler-live.
-                ((run.session === sessionId && reviewStepPending(run, taskReview)) ||
-                  reviewLive(run)),
-            )
+            runs.filter((run) => {
+              if (run.definition.id !== 'task-review') return false
+              if (run.context.name !== change) return false
+              if (run.status !== 'running' && run.status !== 'blocked') return false
+              if (!reviewStepPending(run, taskReview)) return false
+              if (reviewLive(run) || reviewStarting.has(run.id)) return true
+              const key = reviewKeyOfContext(taskReviewStep, run.context)
+              return (
+                key !== undefined && resumedReviewUnits.get(`${workspace}\u0000${key}`) === run.id
+              )
+            })
           const dispatched: WorkflowRun[] = []
           const event: DefinitionEvent = {
             kind: 'turn.stopping',
             subject: 'turn-close',
             session: sessionId,
             turn: payload.turn,
+          }
+          const recordStarted = (
+            started: Extract<ReviewStartResult, { kind: 'started' }>,
+          ): void => {
+            dispatched.push(started.run)
+            if (started.resumed) {
+              resumeGenerationOverrides.set(started.run.id, started.generation)
+            }
+          }
+          const createRunFor = async (
+            context: Readonly<Record<string, unknown>>,
+          ): Promise<WorkflowRun> => {
+            const outcome = startDefinitionRun(workspace, taskReview, event, false, context)
+            if (!outcome.ok || outcome.runId === undefined) {
+              throw new Error(outcome.reason ?? 'the review run was not started')
+            }
+            const created = await readAuthenticatedRun(workspace, outcome.runId, auth)
+            if (created === undefined) {
+              throw new Error(`run "${outcome.runId}" could not be authenticated after it started`)
+            }
+            return created
+          }
+          const dispatchOutcome = async (
+            started: ReviewStartResult,
+          ): Promise<'started' | 'covered' | 'stopped' | 'failed'> => {
+            if (started.kind === 'started') {
+              recordStarted(started)
+              return 'started'
+            }
+            if (started.kind === 'live') return 'covered'
+            if (started.kind === 'stopped') return 'stopped'
+            if (started.kind === 'refused' || started.kind === 'failed') {
+              dispatchFailure ??= started.reason
+              return 'failed'
+            }
+            return 'covered'
           }
           for (const change of [
             ...(await involvedChangesOf(workspace, sessionId, payload.turn)),
@@ -6480,6 +7270,40 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             // is per change: two changes with the same task text review apart.
             const startedCovered = new Set<string>()
             if (stopped()) return
+            // An unconsumed explicit retry is resumed before an older verdict
+            // suppresses its unit: a matching PASS settles it with zero
+            // activations, an older FINDINGS or terminal ERROR resumes it once.
+            const explicitRuns = runs.filter(
+              (run) =>
+                run.definition.id === 'task-review' &&
+                run.status === 'interrupted' &&
+                run.session === sessionId &&
+                run.context.name === change &&
+                run.context.explicitReview === true &&
+                run.context.explicitReviewConsumed !== true,
+            )
+            for (const explicit of explicitRuns) {
+              if (stopped()) return
+              const covered = taskIdsOf(explicit.context)
+              if (covered.some((id) => startedCovered.has(id))) continue
+              const started = await startOrResumeReview({
+                workspace,
+                sessionId,
+                auth,
+                definition: taskReview,
+                step: taskReviewStep,
+                context: explicit.context,
+                explicit: false,
+                signal: stopSignal,
+                target: explicit,
+                create: createRunFor,
+              })
+              const outcome = await dispatchOutcome(started)
+              if (outcome === 'stopped') return
+              if (outcome === 'started') {
+                for (const id of covered) startedCovered.add(id)
+              }
+            }
             const units = (await reviewUnits(workspace, change, settledUnitOf)) ?? []
             for (const unit of units) {
               if (stopped()) return
@@ -6510,32 +7334,34 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               let started = false
               for (const context of contexts) {
                 if (stopped()) return
-                const outcome = startDefinitionRun(workspace, taskReview, event, false, context)
-                if (!outcome.ok || outcome.runId === undefined) {
-                  dispatchFailure ??= outcome.reason
-                  continue
-                }
-                const created = await readAuthenticatedRun(workspace, outcome.runId, auth)
-                if (created === undefined) {
-                  dispatchFailure ??= `run "${outcome.runId}" could not be authenticated after it started`
-                  continue
-                }
-                if (stopped()) {
-                  // The start landed while the user stopped: the next close owns
-                  // its advance, and this close must not dispatch or persist it.
-                  return
-                }
-                dispatched.push(created)
-                started = true
+                const outcome = await startOrResumeReview({
+                  workspace,
+                  sessionId,
+                  auth,
+                  definition: taskReview,
+                  step: taskReviewStep,
+                  context,
+                  explicit: false,
+                  signal: stopSignal,
+                  create: createRunFor,
+                })
+                const handled = await dispatchOutcome(outcome)
+                if (handled === 'stopped') return
+                if (handled === 'started') started = true
               }
               if (started) for (const task of unit.covered) startedCovered.add(task.id)
             }
           }
           if (dispatched.length === 0 || stopped()) return
           // The gate's own decision and steer read the same run list; the new
-          // units must be advanced by this close, not only by the next one.
-          runs.push(...dispatched)
-          ordered.push(...dispatched)
+          // units must be advanced by this close, not only by the next one. A
+          // resumed or settled-from-record run replaces its stale snapshot entry.
+          for (const run of dispatched) {
+            const index = runs.findIndex((entry) => entry.id === run.id)
+            if (index === -1) runs.push(run)
+            else runs.splice(index, 1, run)
+            ordered.push(run)
+          }
         }
         await dispatchDueUnits()
         if (stopped()) {
@@ -6563,7 +7389,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           if (stopped()) break
           const definition = definitions.find((entry) => entry.id === run.definition.id)
           if (definition === undefined) continue
-          const generation = runGenerationsAtRead.get(run.id) ?? runGeneration(run.id)
+          const generation =
+            resumeGenerationOverrides.get(run.id) ??
+            runGenerationsAtRead.get(run.id) ??
+            runGeneration(run.id)
           if (archivedReviewRun(run, definition)) {
             // The review can never run for an archived change: settle an
             // unresolved run cancelled once so it stops holding the close (and a
@@ -6644,9 +7473,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           // at the first refusal.
           if (current.status === 'cancelled' && (current.reason ?? '').includes('superseded')) {
             const sessionSeen = seen.get(current.session)
-            if (sessionSeen !== undefined && current.dedupeKey !== undefined) {
-              sessionSeen.delete(current.dedupeKey)
-            }
+            const released = new Set<string>(current.triggerKeys ?? [])
+            if (current.dedupeKey !== undefined) released.add(current.dedupeKey)
+            for (const key of released) sessionSeen?.delete(key)
             // Invalidate the cached checked-task baseline for this change too:
             // a restore may land before the deletion event flushes.
             if (typeof current.context.name === 'string') {
@@ -7289,12 +8118,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         // model start must not create a second open run for the same task. A
         // live covering run is never advanced through this caller.
         let run: WorkflowRun
-        let created = false
+        let dispatchNow = false
         const release = await acquireAdmission(workspace)
         try {
           if (reviewStep === undefined) {
             run = await startRunForUnlocked(workspace, sessionId, auth, definition, context)
-            created = true
+            dispatchNow = true
           } else {
             // Coverage, not the context's synthetic section id, decides a
             // duplicate: a section run covers each task it lists, and a task
@@ -7339,23 +8168,44 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 )
               })
               if (partial !== undefined) {
+                throw new Error(overlapRefusal(partial, context.section !== undefined))
+              }
+              const started = await startOrResumeReview({
+                workspace,
+                sessionId,
+                auth,
+                definition,
+                step: reviewStep,
+                context,
+                explicit: true,
+                create: (selection) =>
+                  startRunForUnlocked(workspace, sessionId, auth, definition, selection),
+              })
+              if (started.kind === 'started') {
+                run = started.run
+                dispatchNow = true
+              } else if (started.kind === 'live') {
+                run = started.run
+              } else if (started.kind === 'stopped') {
+                throw new Error('the review start was stopped by the user')
+              } else if (started.kind === 'refused' || started.kind === 'failed') {
+                throw new Error(started.reason)
+              } else {
                 throw new Error(
-                  `the live review run "${partial.id}" overlaps the requested ${context.section === undefined ? 'task' : 'section'} but does not cover it completely; wait for it to settle, then start this review again`,
+                  `the review start for "${String(context.name)}" has no eligible checked unit`,
                 )
               }
-              run = await startRunForUnlocked(workspace, sessionId, auth, definition, context)
-              created = true
             }
           }
+          // Hold the admission from the moment the run is actionable: the
+          // workspace lock is released next, so a concurrent start sees this
+          // run (fresh or resumed) before its reviewer is admitted.
+          if (dispatchNow && reviewStep !== undefined) reviewStarting.set(run.id, run)
         } finally {
           release()
         }
-        if (!created) return { run, firstStep: definition.steps[0]?.id ?? 'end' }
-        // Hold the admission from the moment the run exists: the workspace lock
-        // is already released, so a concurrent start that acquires it next must
-        // see this run as live before its advance reaches the review executor.
+        if (!dispatchNow) return { run, firstStep: definition.steps[0]?.id ?? 'end' }
         const admitsReview = reviewStep !== undefined
-        if (admitsReview) reviewStarting.set(run.id, run)
         try {
           // A model start executes its first step now: a review dispatch admits
           // the reviewer before the tool returns, so the gate waits on a live

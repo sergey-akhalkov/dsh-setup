@@ -255,7 +255,7 @@ describe('deferred step runtime', () => {
 })
 
 describe('retro applicability', () => {
-  it('records retro applicability and creates observational runs only when applicable', () => {
+  it('records retro applicability and creates observational runs only when applicable', async () => {
     const retro = definition('retro')
     const event: DefinitionEvent = {
       kind: 'turn.stopping',
@@ -263,7 +263,7 @@ describe('retro applicability', () => {
       session: 'session-1',
       turn: 3,
     }
-    const evaluate = (input: {
+    const evaluate = async (input: {
       toolCalls: number
       lastTool?: string
       lastAskOutcome?: 'pending' | 'answered'
@@ -271,9 +271,9 @@ describe('retro applicability', () => {
       workers?: number
       minToolCalls?: number
       requireWrite?: boolean
-    }): { runs: number; reason: string | undefined } => {
+    }): Promise<{ runs: number; reason: string | undefined }> => {
       let runs = 0
-      const rows = evaluateDefinitions([retro], event, {
+      const rows = await evaluateDefinitions([retro], event, {
         isDuplicate: () => false,
         resolveApplicability: () =>
           checkpointRequired({
@@ -292,15 +292,18 @@ describe('retro applicability', () => {
       })
       return { runs, reason: rows[0]?.reason }
     }
-    expect(evaluate({ toolCalls: 2 })).toEqual({ runs: 0, reason: 'not-applicable' })
-    expect(evaluate({ toolCalls: 5, written: 0 })).toEqual({ runs: 0, reason: 'not-applicable' })
-    expect(evaluate({ toolCalls: 5, lastTool: 'ask_user_question', written: 1 })).toEqual({
+    expect(await evaluate({ toolCalls: 2 })).toEqual({ runs: 0, reason: 'not-applicable' })
+    expect(await evaluate({ toolCalls: 5, written: 0 })).toEqual({
+      runs: 0,
+      reason: 'not-applicable',
+    })
+    expect(await evaluate({ toolCalls: 5, lastTool: 'ask_user_question', written: 1 })).toEqual({
       runs: 0,
       reason: 'not-applicable',
     })
     // A final pending ask withholds; a final answer still needs its amendment.
     expect(
-      evaluate({
+      await evaluate({
         toolCalls: 5,
         lastTool: 'ask_user_question',
         lastAskOutcome: 'pending',
@@ -308,7 +311,7 @@ describe('retro applicability', () => {
       }),
     ).toEqual({ runs: 0, reason: 'not-applicable' })
     expect(
-      evaluate({
+      await evaluate({
         toolCalls: 5,
         lastTool: 'ask_user_question',
         lastAskOutcome: 'answered',
@@ -317,7 +320,7 @@ describe('retro applicability', () => {
     ).toEqual({ runs: 1, reason: 'run-created' })
     // A short final-answer turn creates no run.
     expect(
-      evaluate({
+      await evaluate({
         toolCalls: 3,
         lastTool: 'ask_user_question',
         lastAskOutcome: 'answered',
@@ -326,7 +329,7 @@ describe('retro applicability', () => {
     ).toEqual({ runs: 0, reason: 'not-applicable' })
     // A worker-only final-answer turn is applicable.
     expect(
-      evaluate({
+      await evaluate({
         toolCalls: 5,
         lastTool: 'ask_user_question',
         lastAskOutcome: 'answered',
@@ -335,7 +338,7 @@ describe('retro applicability', () => {
     ).toEqual({ runs: 1, reason: 'run-created' })
     // A read-only final-answer turn follows requireWrite.
     expect(
-      evaluate({
+      await evaluate({
         toolCalls: 5,
         lastTool: 'ask_user_question',
         lastAskOutcome: 'answered',
@@ -344,7 +347,7 @@ describe('retro applicability', () => {
       }),
     ).toEqual({ runs: 0, reason: 'not-applicable' })
     expect(
-      evaluate({
+      await evaluate({
         toolCalls: 5,
         lastTool: 'ask_user_question',
         lastAskOutcome: 'answered',
@@ -352,7 +355,7 @@ describe('retro applicability', () => {
         requireWrite: false,
       }),
     ).toEqual({ runs: 1, reason: 'run-created' })
-    expect(evaluate({ toolCalls: 5, written: 1 })).toEqual({ runs: 1, reason: 'run-created' })
+    expect(await evaluate({ toolCalls: 5, written: 1 })).toEqual({ runs: 1, reason: 'run-created' })
   })
 
   it('completes a non-applicable retro run so retention can prune it', async () => {
@@ -378,7 +381,7 @@ describe('retro applicability', () => {
     expect(retro.settings.gateOwnership).toBe('own')
   })
 
-  it('keeps the deferred runs visible and never starts a second run for a duplicate turn', () => {
+  it('keeps the deferred runs visible and never starts a second run for a duplicate turn', async () => {
     const retro = definition('retro')
     const seen = new Map<string, number>()
     let runs = 0
@@ -397,8 +400,8 @@ describe('retro applicability', () => {
       session: 'session-1',
       turn: 7,
     }
-    expect(evaluateDefinitions([retro], event, context)[0]?.reason).toBe('run-created')
-    expect(evaluateDefinitions([retro], event, context)[0]?.reason).toBe('dedupe')
+    expect((await evaluateDefinitions([retro], event, context))[0]?.reason).toBe('run-created')
+    expect((await evaluateDefinitions([retro], event, context))[0]?.reason).toBe('dedupe')
     expect(runs).toBe(1)
   })
 })

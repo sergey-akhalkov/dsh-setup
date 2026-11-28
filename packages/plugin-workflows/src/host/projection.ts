@@ -534,6 +534,22 @@ export function localRecordError(record: Record<string, unknown>): string | unde
   ) {
     return 'field "previous" must be a list of prior-finding confirmations'
   }
+  // Attempt thread evidence is optional; older records omit both fields. A
+  // confirmed reuse is one of the three producer values, never an arbitrary one.
+  if (
+    record.threadId !== undefined &&
+    (typeof record.threadId !== 'string' || record.threadId.trim() === '')
+  ) {
+    return 'field "threadId" must be a non-empty string'
+  }
+  if (
+    record.threadReuse !== undefined &&
+    record.threadReuse !== 'resumed' &&
+    record.threadReuse !== 'created' &&
+    record.threadReuse !== 'inferred'
+  ) {
+    return 'field "threadReuse" must be "resumed", "created", or "inferred"'
+  }
   if (
     record.attempts !== undefined &&
     (typeof record.attempts !== 'number' ||

@@ -173,6 +173,13 @@ export interface ReviewRecord {
     readonly worktreeDigest?: string;
     /** The snapshot tree the verdict was rendered from; a focused re-review diffs from it. */
     readonly reviewedTree?: string;
+    /**
+     * Trusted attempt thread evidence. `resumed` and `created` are written only
+     * from attempt-specific provider metadata; a best-effort map comparison is
+     * `inferred`, never `resumed`.
+     */
+    readonly threadId?: string;
+    readonly threadReuse?: 'resumed' | 'created' | 'inferred';
     /** The focused re-review confirmations; local only, never in the committed approval. */
     readonly previous?: readonly ReviewConfirmation[];
     readonly verdict: ReviewVerdict;
@@ -323,6 +330,8 @@ export interface ReviewRunInput {
         readonly artifactDigest?: string;
         /** The frozen checkout to run in; absent means the live worktree. */
         readonly reviewCwd?: string;
+        /** The unit's durable settlement sequence this attempt's checkout was prepared at. */
+        readonly threadSequence?: number;
         /** The authoritative section coverage of a section-scope task review. */
         readonly section?: SectionReview;
         /** Re-check the reviewed input set after the run; a reason discards the verdict. */
@@ -487,6 +496,11 @@ export type ReviewAttemptResult = {
 /** One executed attempt, unpublished: the scheduler decides whether it settles. */
 export interface ReviewAttemptOutcome {
     readonly record?: ReviewRecordBase;
+    /** Trusted provider thread evidence from this attempt, when it was exposed. */
+    readonly thread?: {
+        readonly id: string;
+        readonly reuse: 'resumed' | 'created' | 'inferred';
+    };
     readonly result: ReviewAttemptResult;
 }
 export interface ReviewAttemptHandle {

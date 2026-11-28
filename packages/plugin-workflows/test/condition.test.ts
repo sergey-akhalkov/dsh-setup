@@ -102,7 +102,7 @@ function plainDefinition(): Definition {
 }
 
 describe('condition schema', () => {
-  it('accepts the bounded context roots', () => {
+  it('accepts the bounded context roots', async () => {
     expect(() =>
       validateCondition({
         and: [
@@ -116,7 +116,7 @@ describe('condition schema', () => {
     ).not.toThrow()
   })
 
-  it('refuses an unknown context field, a path, and a non-JSONLogic operator', () => {
+  it('refuses an unknown context field, a path, and a non-JSONLogic operator', async () => {
     expect(() => validateCondition({ '==': [{ var: 'workspace.path' }, 'x'] })).toThrow(
       /unknown context field/u,
     )
@@ -126,7 +126,7 @@ describe('condition schema', () => {
     expect(() => validateCondition({ nope: [1] })).toThrow(/unknown operator/u)
   })
 
-  it('fails a definition load with the condition field', () => {
+  it('fails a definition load with the condition field', async () => {
     expect(() => definition({ '==': [{ var: 'notAField.x' }, 1] })).toThrow(
       /field "trigger\.condition"/u,
     )
@@ -230,7 +230,7 @@ describe('condition context', () => {
 })
 
 describe('trigger condition evaluation', () => {
-  it('records condition-false, not-ready, and would-fire', () => {
+  it('records condition-false, not-ready, and would-fire', async () => {
     const gated = definition({ '==': [{ var: 'session.changedSpec' }, true] })
     const event = {
       kind: 'turn.stopping' as const,
@@ -256,7 +256,7 @@ describe('trigger condition evaluation', () => {
 })
 
 describe('condition schema completeness', () => {
-  it('refuses an unknown nested field and a forbidden path in every field reference', () => {
+  it('refuses an unknown nested field and a forbidden path in every field reference', async () => {
     for (const condition of [
       { '==': [{ var: 'session.noSuchField' }, true] },
       { '==': [{ var: 'records.spec.unknown' }, true] },
@@ -275,7 +275,7 @@ describe('condition schema completeness', () => {
     }
   })
 
-  it('accepts every documented field including records.spec.pass', () => {
+  it('accepts every documented field including records.spec.pass', async () => {
     expect(() =>
       validateCondition({
         and: [
@@ -356,7 +356,7 @@ describe('condition truthiness and session fields', () => {
 })
 
 describe('condition routing', () => {
-  it('forwards a true condition to a run and suppresses a false one', () => {
+  it('forwards a true condition to a run and suppresses a false one', async () => {
     const made = definition({ '==': [{ var: 'session.completed' }, true] })
     const event = {
       kind: 'turn.stopping' as const,
@@ -365,7 +365,7 @@ describe('condition routing', () => {
       turn: 1,
     }
     const starts: string[] = []
-    const rows = evaluateDefinitions([made], event, {
+    const rows = await evaluateDefinitions([made], event, {
       conditions: new Map([[made.id, true]]),
       isDuplicate: () => false,
       startRun: (entry) => {
@@ -375,7 +375,7 @@ describe('condition routing', () => {
     })
     expect(rows[0]?.reason).toBe('run-created')
     expect(starts).toEqual([made.id])
-    const suppressed = evaluateDefinitions([made], event, {
+    const suppressed = await evaluateDefinitions([made], event, {
       conditions: new Map([[made.id, false]]),
       isDuplicate: () => false,
       startRun: () => {
@@ -387,7 +387,7 @@ describe('condition routing', () => {
 })
 
 describe('condition route and item scopes', () => {
-  it('refuses a condition on a non-turn-close trigger', () => {
+  it('refuses a condition on a non-turn-close trigger', async () => {
     expect(() =>
       validateDefinition({
         ...definition({ '==': [1, 1] }),
@@ -402,7 +402,7 @@ describe('condition route and item scopes', () => {
     ).toThrow(/turn.stopping/u)
   })
 
-  it('accepts indexed lane and task-item fields, and item-relative vars in some', () => {
+  it('accepts indexed lane and task-item fields, and item-relative vars in some', async () => {
     expect(() =>
       validateCondition({
         and: [
@@ -414,7 +414,7 @@ describe('condition route and item scopes', () => {
     ).not.toThrow()
   })
 
-  it('refuses a computed missing name', () => {
+  it('refuses a computed missing name', async () => {
     expect(() => validateCondition({ missing: [{ cat: ['session.', 'noSuchField'] }] })).toThrow(
       /literal field names/u,
     )
@@ -443,7 +443,7 @@ describe('condition route and item scopes', () => {
 })
 
 describe('collection item scopes', () => {
-  it('accepts the fields of the selected collection', () => {
+  it('accepts the fields of the selected collection', async () => {
     expect(() =>
       validateCondition({
         and: [
@@ -454,14 +454,14 @@ describe('collection item scopes', () => {
     ).not.toThrow()
   })
 
-  it('rejects a root field inside a scalar collection predicate', () => {
+  it('rejects a root field inside a scalar collection predicate', async () => {
     expect(() =>
       validateCondition({
         some: [{ var: 'change.tasks.unchecked' }, { var: 'session.involved' }],
       }),
     ).toThrow(/unknown item field/u)
   })
-  it('rejects a root field inside a collection predicate', () => {
+  it('rejects a root field inside a collection predicate', async () => {
     expect(() =>
       validateCondition({
         some: [{ var: 'change.lanes' }, { var: 'session.involved' }],
@@ -469,7 +469,7 @@ describe('collection item scopes', () => {
     ).toThrow(/unknown item field/u)
   })
 
-  it('rejects a task field on a lane and a lane field on a task', () => {
+  it('rejects a task field on a lane and a lane field on a task', async () => {
     expect(() =>
       validateCondition({
         some: [{ var: 'change.lanes' }, { '==': [{ var: 'text' }, null] }],
@@ -535,7 +535,7 @@ describe('scalar item references', () => {
 })
 
 describe('collection var default form', () => {
-  it('derives item scope from the var default-value form and missing item fields', () => {
+  it('derives item scope from the var default-value form and missing item fields', async () => {
     expect(() =>
       validateCondition({
         and: [
@@ -548,7 +548,7 @@ describe('collection var default form', () => {
 })
 
 describe('reduce predicate scope', () => {
-  it('accepts current/accumulator and rejects a root field in the reducer', () => {
+  it('accepts current/accumulator and rejects a root field in the reducer', async () => {
     expect(() => validateCondition({ reduce: [[1, 2], { var: 'current' }, 0] })).not.toThrow()
     expect(() => validateCondition({ reduce: [[1, 2], { var: 'accumulator' }, 0] })).not.toThrow()
     expect(() => validateCondition({ reduce: [[1, 2], { var: 'session.involved' }, 0] })).toThrow(
@@ -860,7 +860,7 @@ describe('condition context path boundary', () => {
     expect(context.change.tasks.items).toHaveLength(1)
   })
 
-  it('bounds implicit coercion in a comparison', () => {
+  it('bounds implicit coercion in a comparison', async () => {
     const context = {
       change: { tasks: { items: [{ text: 'x'.repeat(1001) }] } },
     }
@@ -869,7 +869,7 @@ describe('condition context path boundary', () => {
       /oversized string/u,
     )
   })
-  it('bounds an aggregate cat before joining', () => {
+  it('bounds an aggregate cat before joining', async () => {
     const context = {
       change: { tasks: { items: [{ text: 'x'.repeat(1_000_000) }] } },
     }
@@ -932,7 +932,7 @@ describe('condition context path boundary', () => {
 describe('condition context failure', () => {
   const stopEvent = { kind: 'turn.stopping', subject: 'stop-attempt' } as const
 
-  it('records an error instead of a false condition', () => {
+  it('records an error instead of a false condition', async () => {
     const gated = definition({ var: 'session.involved' })
     const row = evaluateDefinitionTrigger(gated, stopEvent, {
       conditionError: 'the condition context could not be built',
@@ -945,7 +945,7 @@ describe('condition context failure', () => {
     })
   })
 
-  it('still evaluates an unconditional definition', () => {
+  it('still evaluates an unconditional definition', async () => {
     const row = evaluateDefinitionTrigger(plainDefinition(), stopEvent, {
       conditionError: 'the condition context could not be built',
       isDuplicate: () => false,
@@ -953,7 +953,7 @@ describe('condition context failure', () => {
     expect(row).toMatchObject({ matched: true, reason: 'would-fire' })
   })
 
-  it('keeps condition-false for a built context', () => {
+  it('keeps condition-false for a built context', async () => {
     const gated = definition({ var: 'session.involved' })
     const row = evaluateDefinitionTrigger(gated, stopEvent, {
       conditions: new Map([[gated.id, false]]),
