@@ -286,8 +286,16 @@ async function restoreReviewThreads(cwd: string, worktree: string, key: string):
   }
 }
 
-const ignoredForDigest = (path: string): boolean =>
-  path === '.dsh' || path.startsWith('.dsh/') || path === '.tmp' || path.startsWith('.tmp/')
+/**
+ * Harness state exists at the workspace root and under a nested session's own
+ * directory. Every `.dsh`/`.tmp` segment is excluded from reviewed inputs and
+ * from the frozen change copy: a provider thread map must never be review input
+ * or travel into another unit's checkout.
+ */
+const containsHarnessState = (path: string): boolean =>
+  path.split(/[\\/]/u).some((segment) => segment === '.dsh' || segment === '.tmp')
+
+const ignoredForDigest = (path: string): boolean => containsHarnessState(path)
 
 async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
   await mkdir(dirname(path), { recursive: true })
@@ -396,14 +404,22 @@ async function readSnapshotLeaseOwner(path: string): Promise<string | undefined>
 }
 
 /** The unit's durable settlement sequence a checkout was prepared at. */
-async function readSnapshotLeaseSequence(path: string): Promise<number | undefined> {
+async function readSnapshotLeaseSequence(path: string): Promise<number | undefined | 'unreadable'> {
+  let text: string
   try {
-    const value = JSON.parse(await readFile(path, 'utf8')) as { sequence?: unknown }
+    text = await readFile(path, 'utf8')
+  } catch (error) {
+    // A missing lease predates sequencing (baseline zero); any other read
+    // failure cannot prove the checkout's baseline, so removal must defer.
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? undefined : 'unreadable'
+  }
+  try {
+    const value = JSON.parse(text) as { sequence?: unknown }
     return typeof value.sequence === 'number' && Number.isSafeInteger(value.sequence)
       ? value.sequence
       : undefined
   } catch {
-    return undefined
+    return 'unreadable'
   }
 }
 
@@ -598,9 +614,12 @@ async function discardSnapshotUnlocked(
     // this stable path; the predecessor's delayed cleanup must never delete it.
     if (leaseOwner !== undefined && leaseOwner !== owner) return
   }
+  // Read the baseline before the lease is stopped; a transient failure leaves
+  // the checkout in place so a later cleanup can merge its thread.
+  const leaseSequence = await readSnapshotLeaseSequence(snapshotLeasePath(cwd, name))
+  if (leaseSequence === 'unreadable') return
   await stopSnapshotLeaseByName(cwd, name)
   const worktree = resolve(cwd, SNAPSHOT_DIR, name)
-  const leaseSequence = await readSnapshotLeaseSequence(snapshotLeasePath(cwd, name))
   await preserveReviewThreads(cwd, worktree, unitKey, leaseSequence).catch(() => undefined)
   try {
     await runGit(['worktree', 'remove', '--force', worktree], cwd)
@@ -836,7 +855,12 @@ export async function createReviewSnapshot(
       await restoreReviewThreads(cwd, worktree, key)
       const frozenChange = resolve(worktree, relChange)
       await mkdir(dirname(frozenChange), { recursive: true })
-      await cp(change.dir, frozenChange, { recursive: true, force: true, dereference: true })
+      await cp(change.dir, frozenChange, {
+        recursive: true,
+        force: true,
+        dereference: true,
+        filter: (source) => !containsHarnessState(source),
+      })
       if (afterCopy !== undefined) await afterCopy()
       const frozenSpec = await specDigest(frozenChange)
       return {
@@ -905,6 +929,8 @@ async function inputSignature(
       // Exclusions are change-root entries: a nested `reviews/` is an artifact.
       if (prefix === '' && excludes.has(entry.name)) continue
       const name = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      // A nested session's harness state is not change input at any depth.
+      if (ignoredForDigest(name)) continue
       const absolute = join(directory, entry.name)
       if (entry.isDirectory()) {
         await walk(absolute, name)

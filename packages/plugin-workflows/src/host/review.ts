@@ -1308,10 +1308,16 @@ export async function recordReviewFailure(input: {
   readonly baseline?: ReviewRecordBaseline
   /** True once the run was stopped; a cancelled publication writes no record. */
   readonly cancelled?: () => boolean
+  /** The settled provider thread, so an engine ERROR still carries it. */
+  readonly thread?: { readonly id: string; readonly reuse: 'resumed' | 'created' | 'inferred' }
 }): Promise<ReviewRunResult> {
   const now = input.now ?? Date.now()
   const request: ReviewRunInput = { ...input, runner: {} as SubagentRunner, timeoutMs: 0 }
-  const record = baseRecord(request, now)
+  const base = baseRecord(request, now)
+  const record =
+    input.thread === undefined
+      ? base
+      : { ...base, threadId: input.thread.id, threadReuse: input.thread.reuse }
   return writeErrorRecord(request, record, input.error, input.failureClass, now)
 }
 

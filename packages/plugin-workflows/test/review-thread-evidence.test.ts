@@ -11,6 +11,7 @@ import {
   portableApprovalOf,
   type ReviewRecord,
   type ReviewRunInput,
+  recordReviewFailure,
   resolveReviewers,
 } from '../src/host/review.ts'
 import { ReviewScheduler } from '../src/host/review-scheduler.ts'
@@ -491,9 +492,7 @@ describe('thread record evidence', () => {
     const unitKey = run.id
     const durablePath = join(root, '.dsh', 'workflows', 'review-threads.json')
     const providerMap = join(root, '.dsh', 'delegation', 'codex-review-threads.json')
-    const durable = async (): Promise<
-      { threadId: string; sequence?: number } | undefined
-    > => {
+    const durable = async (): Promise<{ threadId: string; sequence?: number } | undefined> => {
       const text = await readFile(durablePath, 'utf8').catch(() => undefined)
       if (text === undefined) return undefined
       const map = JSON.parse(text) as {
@@ -690,6 +689,30 @@ describe('thread record evidence', () => {
     await mergeReviewThread(root, unitKey, root, 1, tokens[0])
     expect(await readReviewThreadSequence(root, unitKey)).toBe(sequence)
     second.dispose()
+  })
+
+  it('keeps confirmed thread evidence in a scheduler-generated ERROR record', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const def = definition()
+    const run = runFor(def)
+    const request = requestFor(def, run, root, digest, {
+      run: async () => ({ childId: 'child-1', completed: true, text: fencedPASS(digest) }),
+    })
+    await recordReviewFailure({
+      ...request,
+      error: 'reviewed inputs changed after the reviewer finished',
+      failureClass: 'reviewed-inputs-changed',
+      thread: { id: 'thread-confirmed', reuse: 'created' },
+    })
+    const record = JSON.parse(
+      await readFile(join(root, '.dsh/workflows/records/spec-review/auth/spec.json'), 'utf8'),
+    ) as ReviewRecord
+    expect(record).toMatchObject({
+      verdict: 'ERROR',
+      failureClass: 'reviewed-inputs-changed',
+      threadId: 'thread-confirmed',
+      threadReuse: 'created',
+    })
   })
 
   it('uses a unique settlement token per provider attempt', async () => {

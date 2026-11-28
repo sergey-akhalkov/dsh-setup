@@ -757,6 +757,7 @@ export class ReviewScheduler {
           error:
             'the reviewer teardown could not be confirmed, so its verdict is not published; the review slot stays held until teardown completes',
           failureClass: 'timeout',
+          thread: outcome.thread,
         }).catch(() => undefined)
         if (failure !== undefined) {
           await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined)
@@ -779,6 +780,7 @@ export class ReviewScheduler {
           ...this.attemptRequest(entry),
           error: `reviewed inputs changed after the reviewer finished: ${reason}`,
           failureClass: 'reviewed-inputs-changed',
+          thread: outcome.thread,
         }).catch(() => undefined)
         if (failure !== undefined) {
           await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined)
