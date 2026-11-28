@@ -1,0 +1,5 @@
+# Generated from cordis.fragment.yml by scripts/generate.ts; do not edit.
+# Bundle layer for @dsh-setup/plugin-telegram.
+- insert:
+    - id: dsh-setup-telegram
+      name: "@dsh-setup/plugin-telegram"

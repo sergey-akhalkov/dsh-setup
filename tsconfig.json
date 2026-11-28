@@ -19,6 +19,7 @@
     { "path": "./packages/plugin-rtk" },
     { "path": "./packages/plugin-rust" },
     { "path": "./packages/plugin-serena" },
+    { "path": "./packages/plugin-telegram" },
     { "path": "./packages/plugin-verification-gate" },
     { "path": "./packages/plugin-workflows" },
     { "path": "./packages/plugin-worktrees" },

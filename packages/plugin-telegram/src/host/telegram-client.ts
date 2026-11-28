@@ -1,0 +1,347 @@
+/**
+ * Outbound-only Telegram Bot API client over `fetch`. It opens no listener and
+ * never places the token in a message, error, or log.
+ */
+
+/** Stable client failure classes the bridge reacts to. */
+export type TelegramErrorCode =
+  | 'unauthorized'
+  | 'forbidden'
+  | 'bad-request'
+  | 'thread-not-found'
+  | 'conflict'
+  | 'rate-limited'
+  | 'server'
+  | 'network'
+  | 'aborted'
+  | 'suspended'
+  | 'unknown-creation'
+
+/** One classified Telegram failure. Messages never carry the bot token. */
+export class TelegramError extends Error {
+  override readonly name = 'TelegramError'
+
+  constructor(
+    readonly code: TelegramErrorCode,
+    message: string,
+    readonly retryAfterMs?: number,
+    readonly status?: number,
+  ) {
+    super(message)
+  }
+}
+
+/** Minimal Telegram user. */
+export interface TelegramUser {
+  readonly id: number
+  readonly is_bot?: boolean
+  readonly username?: string
+  readonly first_name?: string
+}
+
+/** Minimal Telegram chat. */
+export interface TelegramChat {
+  readonly id: number
+  readonly type?: string
+  readonly title?: string
+  readonly is_forum?: boolean
+}
+
+/** Minimal Telegram message. */
+export interface TelegramMessage {
+  readonly message_id: number
+  readonly date?: number
+  readonly chat: TelegramChat
+  readonly from?: TelegramUser
+  readonly text?: string
+  readonly message_thread_id?: number
+  readonly is_topic_message?: boolean
+  readonly reply_to_message?: TelegramMessage
+  readonly forum_topic_created?: { readonly name: string }
+}
+
+/** One inline keyboard button. */
+export interface InlineKeyboardButton {
+  readonly text: string
+  readonly callback_data: string
+}
+
+/** One inline keyboard: rows of buttons. */
+export type InlineKeyboard = readonly (readonly InlineKeyboardButton[])[]
+
+/** Minimal callback query. */
+export interface TelegramCallbackQuery {
+  readonly id: string
+  readonly from: TelegramUser
+  readonly message?: TelegramMessage
+  readonly data?: string
+}
+
+/** One chat member. */
+export interface TelegramChatMember {
+  readonly status: string
+  readonly user: TelegramUser
+}
+
+/** One membership update. */
+export interface TelegramChatMemberUpdated {
+  readonly chat: TelegramChat
+  readonly from: TelegramUser
+  readonly date: number
+  readonly old_chat_member: TelegramChatMember
+  readonly new_chat_member: TelegramChatMember
+}
+
+/** One update page item. */
+export interface TelegramUpdate {
+  readonly update_id: number
+  readonly message?: TelegramMessage
+  readonly edited_message?: TelegramMessage
+  readonly callback_query?: TelegramCallbackQuery
+  readonly chat_member?: TelegramChatMemberUpdated
+  readonly my_chat_member?: TelegramChatMemberUpdated
+}
+
+/** The update kinds polling asks for; membership events are required for the audience gate. */
+export const ALLOWED_UPDATES = [
+  'message',
+  'callback_query',
+  'chat_member',
+  'my_chat_member',
+] as const
+
+/** Client options; `fetchImpl` and `baseUrl` exist for the local fake server test. */
+export interface TelegramClientOptions {
+  readonly token: string
+  readonly baseUrl?: string
+  readonly fetchImpl?: typeof fetch
+  readonly requestTimeoutMs?: number
+}
+
+/** Message options shared by send and edit. */
+export interface SendOptions {
+  readonly threadId?: number
+  readonly replyMarkup?: InlineKeyboard | null
+  readonly replyToMessageId?: number
+}
+
+interface TelegramEnvelope {
+  readonly ok: boolean
+  readonly result?: unknown
+  readonly description?: string
+  readonly error_code?: number
+  readonly parameters?: { readonly retry_after?: number }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Stable request-timeout classification without leaking the request URL. */
+function isTimeout(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+}
+
+/** The disabled link-preview object required on every session-text send and edit. */
+export const LINK_PREVIEW_DISABLED = { is_disabled: true } as const
+
+/** One Bot API client. */
+export class TelegramClient {
+  private readonly token: string
+  private readonly baseUrl: string
+  private readonly fetchImpl: typeof fetch
+  private readonly requestTimeoutMs: number
+
+  constructor(options: TelegramClientOptions) {
+    this.token = options.token
+    this.baseUrl = (options.baseUrl ?? 'https://api.telegram.org').replace(/\/+$/, '')
+    this.fetchImpl = options.fetchImpl ?? fetch
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 20_000
+  }
+
+  private async call<T>(
+    method: string,
+    params: Readonly<Record<string, unknown>>,
+    signal?: AbortSignal,
+    timeoutMs?: number,
+  ): Promise<T> {
+    const timeout = AbortSignal.timeout(timeoutMs ?? this.requestTimeoutMs)
+    const composed = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
+    let response: Response
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}/bot${this.token}/${method}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(params),
+        signal: composed,
+      })
+    } catch (error) {
+      if (signal?.aborted) throw new TelegramError('aborted', `${method}: request aborted`)
+      if (isTimeout(error)) throw new TelegramError('network', `${method}: request timed out`)
+      throw new TelegramError('network', `${method}: request failed`)
+    }
+    let payload: TelegramEnvelope | undefined
+    try {
+      const parsed: unknown = await response.json()
+      if (isRecord(parsed)) payload = parsed as unknown as TelegramEnvelope
+    } catch {
+      payload = undefined
+    }
+    if (payload?.ok === true) return payload.result as T
+    const description =
+      payload !== undefined && typeof payload.description === 'string'
+        ? payload.description
+        : `HTTP ${String(response.status)}`
+    const status = payload?.error_code ?? response.status
+    const retryAfter = payload?.parameters?.retry_after
+    if (status === 401)
+      throw new TelegramError('unauthorized', `${method}: unauthorized`, undefined, status)
+    if (status === 403)
+      throw new TelegramError('forbidden', `${method}: ${description}`, undefined, status)
+    if (status === 409)
+      throw new TelegramError('conflict', `${method}: ${description}`, undefined, status)
+    if (status === 429) {
+      const seconds = typeof retryAfter === 'number' ? retryAfter : 1
+      throw new TelegramError(
+        'rate-limited',
+        `${method}: rate limited`,
+        Math.max(1, seconds) * 1000,
+        status,
+      )
+    }
+    if (status >= 500)
+      throw new TelegramError('server', `${method}: ${description}`, undefined, status)
+    if (/message thread not found/i.test(description)) {
+      throw new TelegramError(
+        'thread-not-found',
+        `${method}: message thread not found`,
+        undefined,
+        status,
+      )
+    }
+    if (status >= 400)
+      throw new TelegramError('bad-request', `${method}: ${description}`, undefined, status)
+    throw new TelegramError('network', `${method}: unexpected response`, undefined, status)
+  }
+
+  /** Confirm the bot identity; the id keys the stored state. */
+  getMe(): Promise<{ readonly id: number; readonly is_bot: boolean; readonly username?: string }> {
+    return this.call('getMe', {})
+  }
+
+  /** Count the humans and bots in the served group. */
+  getChatMemberCount(chatId: number): Promise<number> {
+    return this.call<number>('getChatMemberCount', { chat_id: chatId })
+  }
+
+  /** Read one member, including the bot itself. */
+  getChatMember(chatId: number, userId: number): Promise<TelegramChatMember> {
+    return this.call<TelegramChatMember>('getChatMember', { chat_id: chatId, user_id: userId })
+  }
+
+  /** Long-poll one update page with the stored offset. */
+  getUpdates(
+    offset: number | undefined,
+    timeoutSec: number,
+    signal?: AbortSignal,
+  ): Promise<TelegramUpdate[]> {
+    return this.call<TelegramUpdate[]>(
+      'getUpdates',
+      {
+        ...(offset === undefined ? {} : { offset }),
+        timeout: timeoutSec,
+        limit: 100,
+        allowed_updates: [...ALLOWED_UPDATES],
+      },
+      signal,
+      (timeoutSec + 15) * 1000,
+    )
+  }
+
+  /** Send one new message; session-derived text always disables link previews. */
+  sendMessage(chatId: number, text: string, options: SendOptions = {}): Promise<TelegramMessage> {
+    return this.call<TelegramMessage>('sendMessage', {
+      chat_id: chatId,
+      text,
+      link_preview_options: LINK_PREVIEW_DISABLED,
+      ...(options.threadId === undefined ? {} : { message_thread_id: options.threadId }),
+      ...(options.replyToMessageId === undefined
+        ? {}
+        : { reply_parameters: { message_id: options.replyToMessageId } }),
+      ...(options.replyMarkup === undefined || options.replyMarkup === null
+        ? {}
+        : { reply_markup: { inline_keyboard: options.replyMarkup } }),
+    })
+  }
+
+  /** Edit one message quietly; a null keyboard removes the inline keyboard. */
+  editMessageText(
+    chatId: number,
+    messageId: number,
+    text: string,
+    options: SendOptions = {},
+  ): Promise<boolean> {
+    return this.call<boolean | TelegramMessage>('editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      link_preview_options: LINK_PREVIEW_DISABLED,
+      ...(options.replyMarkup === undefined
+        ? {}
+        : { reply_markup: { inline_keyboard: options.replyMarkup ?? [] } }),
+    }).then((result) => result === true || isRecord(result))
+  }
+
+  /** Delete one message (used for deduplicated failures). */
+  deleteMessage(chatId: number, messageId: number): Promise<boolean> {
+    return this.call<boolean>('deleteMessage', { chat_id: chatId, message_id: messageId })
+  }
+
+  /** Acknowledge a button press so the client stops its spinner. */
+  answerCallbackQuery(callbackQueryId: string, text?: string): Promise<boolean> {
+    return this.call<boolean>('answerCallbackQuery', {
+      callback_query_id: callbackQueryId,
+      ...(text === undefined ? {} : { text }),
+    })
+  }
+
+  /** Show the typing state while a turn runs. */
+  sendChatAction(chatId: number, threadId?: number): Promise<boolean> {
+    return this.call<boolean>('sendChatAction', {
+      chat_id: chatId,
+      action: 'typing',
+      ...(threadId === undefined ? {} : { message_thread_id: threadId }),
+    })
+  }
+
+  /**
+   * Create a forum topic. A network or 5xx outcome is reported as
+   * `unknown-creation`, because Telegram offers neither an idempotency key nor
+   * a listing endpoint to tell whether the topic exists.
+   */
+  async createForumTopic(
+    chatId: number,
+    name: string,
+  ): Promise<{ readonly message_thread_id: number; readonly name: string }> {
+    try {
+      return await this.call('createForumTopic', { chat_id: chatId, name })
+    } catch (error) {
+      if (error instanceof TelegramError) {
+        if (error.code === 'network' || error.code === 'server' || error.code === 'aborted') {
+          throw new TelegramError('unknown-creation', 'createForumTopic: outcome unknown')
+        }
+        throw error
+      }
+      throw new TelegramError('unknown-creation', 'createForumTopic: outcome unknown')
+    }
+  }
+
+  /** Rename a forum topic; Telegram never notifies on an edit. */
+  editForumTopic(chatId: number, threadId: number, name: string): Promise<boolean> {
+    return this.call<boolean>('editForumTopic', {
+      chat_id: chatId,
+      message_thread_id: threadId,
+      name,
+    })
+  }
+}

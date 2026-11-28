@@ -1,0 +1,67 @@
+/**
+ * One forum topic per root session: the single name formatter, create with a
+ * durable in-progress state, the recorded one-shot automatic retry, explicit
+ * panel retry, quiet state renames, archive markers, and one missing-thread
+ * replacement.
+ */
+import type { Outbox } from './outbox.js';
+import type { StateStore, TopicRecord } from './state.js';
+/** Telegram's topic-name limit. */
+export declare const TOPIC_NAME_LIMIT = 128;
+/** The three topic states shown by the name marker. */
+export type TopicState = 'working' | 'idle' | 'archived';
+/** One formatter owns every topic name: room for the state icon, then the title. */
+export declare function topicName(title: string, state: TopicState): string;
+/** The subset of the client a topic needs. */
+export interface TopicClient {
+    createForumTopic(chatId: number, name: string): Promise<{
+        readonly message_thread_id: number;
+        readonly name: string;
+    }>;
+}
+/** Topic manager seams. */
+export interface TopicManagerOptions {
+    readonly state: StateStore;
+    readonly client: TopicClient;
+    readonly outbox: Outbox;
+    /** The bound group, or undefined before binding. */
+    readonly chatId: () => number | undefined;
+    readonly titleFor: (sessionId: string) => string | undefined;
+    readonly now?: () => number;
+    readonly warn?: (message: string) => void;
+    /** Whether topic edits and creation are allowed right now (audience gate). */
+    readonly canAct?: () => boolean;
+}
+/** The topic manager. */
+export declare class TopicManager {
+    private readonly options;
+    private readonly now;
+    private readonly creating;
+    constructor(options: TopicManagerOptions);
+    /** The stored mapping for one session. */
+    record(sessionId: string): TopicRecord | undefined;
+    /** Every stored mapping. */
+    records(): readonly TopicRecord[];
+    /** Read or create the topic for one session; an archived or failed one is not recreated. */
+    ensure(sessionId: string, title?: string): Promise<TopicRecord | undefined>;
+    /** Run the one recorded automatic retry at startup or after connectivity recovers. */
+    runRecordedRetries(): Promise<void>;
+    /** An explicit owner retry from the panel; it starts a fresh, owner-driven attempt. */
+    explicitRetry(sessionId: string): Promise<TopicRecord | undefined>;
+    /** Rename an active topic with the state icon on a quiet edit. */
+    rename(sessionId: string, state: 'working' | 'idle'): void;
+    /** Mark one session archived: rename with the marker and stop routing. */
+    archive(sessionId: string): TopicRecord | undefined;
+    /** Refresh the raw session title used by later names. */
+    setTitle(sessionId: string, title: string): void;
+    /**
+     * Replace a thread Telegram reports as missing, at most once per mapping.
+     * A second missing thread marks the topic failed instead of looping.
+     */
+    replaceMissingThread(sessionId: string): Promise<TopicRecord | undefined>;
+    private startCreating;
+    private create;
+    private rememberCreating;
+    private markFailed;
+    private resolveTitle;
+}
