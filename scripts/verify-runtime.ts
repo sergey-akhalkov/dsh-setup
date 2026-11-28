@@ -42,8 +42,7 @@ import { rootDir } from './lib/workspace.ts'
 /** The documented configured per-file budget; see the tolerance above. */
 export const DEFAULT_BUDGET_SECONDS = 360
 
-const USAGE =
-  'usage: node scripts/verify-runtime.ts <test-file>... [--budget <seconds>]'
+const USAGE = 'usage: node scripts/verify-runtime.ts <test-file>... [--budget <seconds>]'
 
 export interface FileRuntime {
   /** The absolute path Vitest measured. */
@@ -196,7 +195,9 @@ function main(argv: readonly string[]): number {
   const requested = parsed.paths.map((path) => resolve(rootDir, path))
   // Validate the selectors before Vitest starts: a directory would otherwise run
   // every suite it contains and only then report that the argument is unusable.
-  const unusable = requested.filter((path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true)
+  const unusable = requested.filter(
+    (path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true,
+  )
   if (unusable.length > 0) {
     for (const path of unusable) {
       console.error(`verify-runtime: "${path}" is a directory; pass the test files to measure`)

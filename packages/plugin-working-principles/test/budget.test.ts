@@ -199,7 +199,10 @@ describe('always-on contract budget', () => {
     expect(section).toContain('blocking lanes, remedy')
   })
   it('bounds the cost of a verification round', () => {
-    const claims = (contract.split('## Claims are evidence or they are nothing')[1] ?? '').replace(/\s+/gu, ' ')
+    const claims = (contract.split('## Claims are evidence or they are nothing')[1] ?? '').replace(
+      /\s+/gu,
+      ' ',
+    )
     expect(claims).toContain('Check cost: a narrow check per commit')
     expect(claims).toContain('one full gate at the first handoff')
     expect(claims).toContain('a configured command outranks')
