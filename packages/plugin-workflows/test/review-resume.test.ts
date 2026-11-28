@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Definition, Step } from '../src/host/definitions.ts'
 import { HostAuth } from '../src/host/host-auth.ts'
 import { apply } from '../src/host/index.ts'
@@ -12,6 +12,8 @@ import {
   resumeCandidateFor,
   reviewKeyOfContext,
 } from '../src/host/review-restart.ts'
+import * as reviewSnapshot from '../src/host/review-snapshot.ts'
+import { reviewSnapshotName } from '../src/host/review-snapshot.ts'
 import {
   boundContext,
   createRun,
@@ -361,6 +363,7 @@ function resumeHost(
     threadId?: string
     threadReuse?: 'created' | 'resumed'
     liveCwd?: string
+    verdict?: 'PASS' | 'FINDINGS'
     onActivation?: (cwd: string | undefined) => Promise<void> | void
   } = {},
 ): ResumeHost {
@@ -383,7 +386,22 @@ function resumeHost(
     output: [
       {
         type: 'text',
-        text: `\`\`\`json\n${JSON.stringify({ digest, verdict: 'PASS', findings: [] })}\n\`\`\``,
+        text: `\`\`\`json\n${JSON.stringify({
+          digest,
+          verdict: options.verdict ?? 'PASS',
+          findings:
+            options.verdict === 'FINDINGS'
+              ? [
+                  {
+                    severity: 'P0',
+                    class: 'state-persistence',
+                    title: 'a finding',
+                    evidence: 'the resumed round found it',
+                    fix: 'repair it',
+                  },
+                ]
+              : [],
+        })}\n\`\`\``,
       },
     ],
     stopReason: 'completed',
@@ -622,6 +640,97 @@ describe('resume start paths', () => {
     }
   }, 120_000)
 
+  it('starts a fresh reviewer after a resumed FINDINGS settlement', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    const host = resumeHost(workspace, { verdict: 'FINDINGS' })
+    try {
+      apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+      const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      const base = interruptedReview(workspace)
+      const run: WorkflowRun = {
+        ...base,
+        context: { ...base.context, explicitReview: true },
+      }
+      await writeRun(workspace, run, auth)
+      const recordPath = await recordPathOf(workspace)
+      await startWorkflows(host, {
+        action: 'start',
+        definitionId: 'task-review',
+        change: 'auth',
+        section: '1',
+      })
+      await waitFor(async () => {
+        const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+        if (text === undefined) return false
+        return (JSON.parse(text) as { verdict?: string }).verdict === 'FINDINGS'
+      })
+      // The resumed executor has exited; its marker must not make the settled
+      // run count as live coverage for the explicit retry. A fresh run (not the
+      // old blocked handle) is the proof the retry was not suppressed.
+      await new Promise((resolve) => setTimeout(resolve, 5_000))
+      await startWorkflows(host, {
+        action: 'start',
+        definitionId: 'task-review',
+        change: 'auth',
+        section: '1',
+      })
+      await waitFor(async () => {
+        const runs = await listAuthenticatedRuns(workspace, auth)
+        return runs.some(
+          (entry) =>
+            entry.id !== run.id &&
+            entry.definition.id === 'task-review' &&
+            entry.context.name === 'auth',
+        )
+      })
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('bounds the complete explicit section context before creating the run', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    const host = resumeHost(workspace)
+    try {
+      apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+      const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      const title = `1. ${'A'.repeat(3_700)}`
+      const tasks = Array.from(
+        { length: 210 },
+        (_, index) => `- [x] 1.${String(index + 1)} Task ${String(index + 1)}`,
+      )
+      await writeFile(
+        join(workspace, 'openspec', 'changes', 'auth', 'tasks.md'),
+        `## ${title}\n\n${tasks.join('\n')}\n`,
+        'utf8',
+      )
+      let failure: unknown
+      try {
+        await startWorkflows(host, {
+          action: 'start',
+          definitionId: 'task-review',
+          change: 'auth',
+          section: '1',
+        })
+      } catch (error) {
+        failure = error
+      }
+      if (failure !== undefined) {
+        expect(String(failure)).toContain('over the 4096-byte context limit')
+        return
+      }
+      const runs = await listAuthenticatedRuns(workspace, auth)
+      const created = runs.find(
+        (entry) => entry.definition.id === 'task-review' && entry.context.section === '1',
+      )
+      expect(created?.context.taskIds).toHaveLength(210)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
   it('resumes the newest interrupted run without cancelling the other', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
@@ -654,7 +763,7 @@ describe('resume start paths', () => {
     }
   }, 120_000)
 
-  it('keeps the nested live thread when snapshot preparation fails', async () => {
+  it('keeps the nested live thread over a stale checkout when snapshot preparation fails', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
     const nested = join(workspace, 'nested')
@@ -670,8 +779,40 @@ describe('resume start paths', () => {
       }),
       'utf8',
     )
-    // Force snapshot preparation to fail: the snapshots parent is a file.
-    await writeFile(join(workspace, '.dsh', 'workflows', 'snapshots'), 'not a directory\n', 'utf8')
+    // A stale checkout from an earlier attempt: its lease is at sequence 2 and
+    // holds a different thread. It must survive preparation failure and then
+    // fail cleanup because the live settlement advances the sequence first.
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const run = interruptedReview(workspace)
+    await writeRun(workspace, run, auth)
+    const stale = join(workspace, '.dsh', 'workflows', 'snapshots', reviewSnapshotName(unitKey))
+    await mkdir(join(stale, '.dsh', 'delegation'), { recursive: true })
+    await writeFile(
+      join(stale, '.dsh', 'delegation', 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key: unitKey, threadId: 'thread-stale', cwd: stale, sandbox: 'read-only' }],
+      }),
+      'utf8',
+    )
+    await writeFile(
+      `${stale}.lease`,
+      JSON.stringify({
+        key: unitKey,
+        owner: run.id,
+        sequence: 2,
+        expiresAt: Date.now() + 3_600_000,
+        worktree: stale,
+      }),
+      'utf8',
+    )
+    // Fail preparation before it can discard the stale checkout: .dsh is no
+    // longer ignored and its exclude file cannot be written. The nested live
+    // cwd stays a git-ignored output path so its provider map is not reviewed
+    // input.
+    await writeFile(join(workspace, '.gitignore'), 'nested/\n', 'utf8')
+    await rm(join(workspace, '.git', 'info', 'exclude'), { force: true })
+    await mkdir(join(workspace, '.git', 'info', 'exclude'), { recursive: true })
     let seenCwd: string | undefined
     const host = resumeHost(workspace, {
       liveCwd: nested,
@@ -690,6 +831,7 @@ describe('resume start paths', () => {
       },
     })
     try {
+      const mergeSpy = vi.spyOn(reviewSnapshot, 'mergeReviewThread')
       apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
       await startWorkflows(host, {
         action: 'start',
@@ -708,10 +850,18 @@ describe('resume start paths', () => {
         threadId: 'thread-live',
         threadReuse: 'inferred',
       })
+      // The scheduler's own owner-checked cleanup removes the stale checkout
+      // after the settlement; its lease sequence (2) must be below the durable
+      // sequence (3), so the live thread survives.
+      await waitFor(async () => (await stat(stale).catch(() => undefined)) === undefined)
+      expect(mergeSpy).toHaveBeenCalledWith(workspace, unitKey, nested, 2, expect.any(String))
+      mergeSpy.mockRestore()
       const map = JSON.parse(await readFile(durable, 'utf8')) as {
-        threads: Array<{ key: string; threadId: string }>
+        threads: Array<{ key: string; threadId: string; sequence?: number }>
       }
-      expect(map.threads.find((entry) => entry.key === unitKey)?.threadId).toBe('thread-live')
+      const entry = map.threads.find((candidate) => candidate.key === unitKey)
+      expect(entry?.threadId).toBe('thread-live')
+      expect(entry?.sequence).toBe(3)
       expect(seenCwd).toBe(nested)
     } finally {
       delete process.env.DSH_WORKFLOWS_HOST_KEY

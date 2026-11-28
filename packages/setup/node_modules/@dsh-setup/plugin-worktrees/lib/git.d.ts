@@ -181,7 +181,7 @@ export interface RepositoryIdentity {
  * The base is `main` when it exists, else the primary checkout's branch; when
  * neither resolves the repository has no ancestry to measure against.
  */
-export declare function resolveRepositoryIdentity(workspace: string, options?: GitOptions): Promise<RepositoryIdentity>;
+export declare function resolveRepositoryIdentity(workspace: string, options?: GitOptions, knownCheckouts?: readonly CheckoutEntry[]): Promise<RepositoryIdentity>;
 /** One bounded status-only inventory for the route's post-hash recheck. */
 export declare function readStatusSnapshot(cwd: string, options?: GitOptions): Promise<{
     changed: ChangedFile[];
@@ -220,7 +220,7 @@ export declare function readNestedCheckouts(root: string, openDirectory?: (path:
     issue?: string;
 }>;
 /** One bounded, failure-safe read of one linked checkout. */
-export declare function readWorktree(checkout: CheckoutEntry, identity: RepositoryIdentity, options?: GitOptions, signal?: AbortSignal): Promise<WorktreeFacts>;
+export declare function readWorktree(checkout: CheckoutEntry, identity: RepositoryIdentity, options?: GitOptions, signal?: AbortSignal, inventorySlot?: boolean): Promise<WorktreeFacts>;
 /** Read at most MAX+1 bytes from one open handle, proving EOF or overflow. */
 export declare function readBoundedMarker(handle: Pick<FileHandle, 'read'>): Promise<string | undefined>;
 /** Read every linked worktree of the workspace's repository. */

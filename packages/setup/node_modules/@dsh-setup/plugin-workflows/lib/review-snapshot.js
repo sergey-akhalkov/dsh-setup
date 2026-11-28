@@ -98,15 +98,26 @@ export async function mergeReviewThread(workspace, key, reviewCwd, sequence, set
         if (prior === undefined)
             return;
         const existing = prior.find((entry) => entry.key === key);
-        // Only the same attempt's replay is a no-op; a distinct settlement, even
-        // when it resumes the same thread id, must advance the sequence.
-        if (settlement !== undefined && existing?.settlement === settlement)
+        const durable = sequenceOf(prior, key);
+        // A settlement is identified by its attempt token. The supported tokenless
+        // form falls back to the thread id and preparation sequence, which makes an
+        // immediate replay a no-op. A preparation sequence below the durable one is
+        // stale and can never replace a newer settlement.
+        const identity = settlement ?? `tokenless:${threadId}:${String(sequence)}`;
+        const applied = new Set(Array.isArray(existing?.settlements)
+            ? existing.settlements.filter((value) => typeof value === 'string')
+            : []);
+        if (typeof existing?.settlement === 'string')
+            applied.add(existing.settlement);
+        if (applied.has(identity) || sequence < durable)
             return;
+        applied.add(identity);
         const merged = new Map(prior.map((entry) => [entry.key, entry]));
-        const nextSequence = Math.max(sequenceOf(prior, key), sequence) + 1;
+        const nextSequence = Math.max(durable, sequence) + 1;
         merged.set(key, {
             ...incoming,
             threadId,
+            settlements: [...applied].slice(-8),
             ...(settlement === undefined ? {} : { settlement }),
             sequence: nextSequence,
         });

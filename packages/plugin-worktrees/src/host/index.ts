@@ -13,7 +13,7 @@ import {
 } from './git.js'
 import { overviewPayload, workspaceId } from './overview.js'
 import { planRepository } from './policy.js'
-import { ReportStore } from './report.js'
+import { ReportStore, reportStoreId } from './report.js'
 import {
   createWorktreeRoutes,
   type FetchRoute,
@@ -123,6 +123,8 @@ export interface WorktreeHostOptions {
   /** Per-candidate deadline covering revalidation and removal. */
   readonly candidateTimeoutMs?: number
   /** Start one schedule per repository; tests turn this off. */
+  /** Override the machine-local report root; tests use a throwaway directory. */
+  readonly reportRoot?: string
   readonly startSchedules?: boolean
   readonly catchUpDelayMs?: number
   /** Timer seam for the schedules; tests inject a fake clock. */
@@ -204,7 +206,10 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
   /** A report store bound to the enrolled checkout and its Git common directory. */
   const storeFor = (identity: RepositoryIdentity, commonId: string | undefined): ReportStore =>
     new ReportStore(identity.primary, {
-      ...(identity.bare ? { noCheckout: true } : {}),
+      ...(options.reportRoot === undefined ? {} : { root: options.reportRoot }),
+      ...(commonId === undefined
+        ? { unavailable: true }
+        : { repositoryId: reportStoreId(identity.commonDir, commonId) }),
       verify: async () => {
         const current = await options.readIdentity(identity.primary).catch(() => undefined)
         if (current === undefined) return false
@@ -266,9 +271,8 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
         const currentId = await filesystemId(current.commonDir)
         if (
           current.commonDir !== identity.commonDir ||
-          (target.commonId !== undefined &&
-            currentId !== undefined &&
-            currentId !== target.commonId)
+          target.commonId === undefined ||
+          currentId !== target.commonId
         ) {
           throw new Error('the primary checkout no longer resolves to this repository')
         }
@@ -301,8 +305,8 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
         }
         const refreshedId = await filesystemId(refreshed.identity.commonDir)
         if (
-          refreshedId !== undefined &&
-          target.commonId !== undefined &&
+          target.commonId === undefined ||
+          refreshedId === undefined ||
           refreshedId !== target.commonId
         ) {
           throw new Error('the repository identity changed during the focused read')
@@ -372,14 +376,12 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       // listing, review, sweep, or removal can target the replacement.
       if (current === undefined || current.commonDir !== target.identity.commonDir) return undefined
       const currentId = await filesystemId(current.commonDir)
-      if (
-        target.commonId !== undefined &&
-        currentId !== undefined &&
-        currentId !== target.commonId
-      ) {
-        return undefined
+      if (target.commonId === undefined || currentId !== target.commonId) return undefined
+      return {
+        workspace: target.identity.primary,
+        commonDir: target.identity.commonDir,
+        commonId: target.commonId,
       }
-      return { workspace: target.identity.primary, commonDir: target.identity.commonDir }
     },
     async overview(currentWorkspace) {
       // The current session's workspace is always part of the overview; an
@@ -469,11 +471,16 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       workspace: string,
       trigger: SweepTrigger,
       expectedCommonDir?: string,
+      expectedCommonId?: string,
     ): Promise<SweepOutcome> => {
       // A request never makes the workspace a target: it uses the repository's
       // shared sweeper, and only live-agent discovery arms a schedule.
       const target = await targetFor(workspace)
-      if (expectedCommonDir !== undefined && target.identity.commonDir !== expectedCommonDir) {
+      if (
+        target.commonId === undefined ||
+        (expectedCommonDir !== undefined && target.identity.commonDir !== expectedCommonDir) ||
+        (expectedCommonId !== undefined && target.commonId !== expectedCommonId)
+      ) {
         throw new Error('the workspace no longer resolves to its enrolled repository')
       }
       const outcome = await target.sweeper.sweep(trigger)
@@ -482,7 +489,11 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       if (trigger === 'manual' && outcome.status === 'ran') target.schedule?.rearm()
       return outcome
     },
-    reports: async (workspace: string, expectedCommonDir?: string): Promise<ReportsPayload> => {
+    reports: async (
+      workspace: string,
+      expectedCommonDir?: string,
+      expectedCommonId?: string,
+    ): Promise<ReportsPayload> => {
       // Reading history never enrolls a workspace: a new target would start a
       // catch-up sweep for a repository no live agent has identified.
       const identity = await identityFor(workspace)
@@ -493,13 +504,25 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       const target = targets.get(identity.commonDir)
       if (
         target !== undefined &&
-        target.commonId !== undefined &&
-        (commonId === undefined || commonId !== target.commonId)
+        (target.commonId === undefined ||
+          commonId !== target.commonId ||
+          (expectedCommonId !== undefined && target.commonId !== expectedCommonId))
       ) {
+        return {
+          reports: [],
+          ...(target.reports.failure === undefined ? {} : { failure: target.reports.failure }),
+        }
+      }
+      if (target === undefined && expectedCommonId !== undefined) {
         throw new Error('the workspace no longer resolves to its enrolled repository')
       }
       if (target === undefined) {
-        return { reports: await storeFor(identity, commonId).list() }
+        const store = storeFor(identity, commonId)
+        const reports = await store.list()
+        return {
+          reports,
+          ...(store.failure === undefined ? {} : { failure: store.failure }),
+        }
       }
       const reports = await target.reports.list()
       return {
@@ -743,6 +766,9 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     readRepository: (workspace) => readRepository(workspace),
     liveAgentCount: (workspace) => liveAgents.resolve(workspace),
     liveAgentCountNow: (workspace) => liveAgents.now(workspace),
+    ...(process.env.DSH_SETUP_WORKTREE_REPORT_ROOT === undefined
+      ? {}
+      : { reportRoot: process.env.DSH_SETUP_WORKTREE_REPORT_ROOT }),
     remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
     onError: (error) => {
       console.error(`[${name}] a sweep failed: ${errorText(error)}`)

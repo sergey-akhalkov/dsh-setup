@@ -166,7 +166,7 @@ export async function writeRun(workspace, run, auth, options = {}) {
     // publish the run file after it.
     if (options.cancelled?.() === true) {
         await unlink(temporary).catch(() => undefined);
-        return;
+        return false;
     }
     try {
         await (options.rename ?? rename)(temporary, target);
@@ -175,6 +175,7 @@ export async function writeRun(workspace, run, auth, options = {}) {
         await unlink(temporary).catch(() => undefined);
         throw error;
     }
+    return true;
 }
 /**
  * Read one stored record. Legacy files wrote `definition` as an id string plus

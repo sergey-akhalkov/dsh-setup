@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { RepositoryFacts, RepositoryIdentity, WorktreeFacts } from '../src/host/git.ts'
 import {
@@ -194,14 +195,17 @@ function mountPlugin(services: MockAgentServices): {
 }
 
 async function reports(primary: string): Promise<SweepReport[]> {
+  const root = join(primary, '..', basename(primary) + '-reports')
   try {
-    const directory = join(primary, '.dsh', 'worktrees', 'reports')
-    const names = (await readdir(directory)).sort()
     const parsed: SweepReport[] = []
-    for (const name of names) {
-      parsed.push(JSON.parse(await readFile(join(directory, name), 'utf8')) as SweepReport)
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const directory = join(root, entry.name)
+      for (const name of (await readdir(directory)).sort()) {
+        parsed.push(JSON.parse(await readFile(join(directory, name), 'utf8')) as SweepReport)
+      }
     }
-    return parsed
+    return parsed.sort((left, right) => left.at.localeCompare(right.at))
   } catch {
     return []
   }
@@ -254,7 +258,9 @@ function repository(
 }
 
 function identityOf(primary: string, bare = false): RepositoryIdentity {
-  return { primary, commonDir: join(primary, '.git'), bare }
+  const commonDir = bare ? primary : join(primary, '.git')
+  mkdirSync(commonDir, { recursive: true })
+  return { primary, commonDir, bare }
 }
 
 function repositoryHost(
@@ -269,6 +275,7 @@ function repositoryHost(
     readRepository: async () => facts,
     liveAgentCount: async () => 0,
     remove: async () => undefined,
+    reportRoot: join(identity.primary, '..', basename(identity.primary) + '-reports'),
     startSchedules: false,
     ...extra,
   })
@@ -356,7 +363,7 @@ describe('manual sweep enrollment', () => {
 })
 
 describe('report root', () => {
-  it('writes and prunes nothing for a bare repository and surfaces the failure', async () => {
+  it('stores a bare repository report in the machine-local state root', async () => {
     const primary = await newDirectory()
     const identity = identityOf(primary, true)
     const host = repositoryHost(identity, {
@@ -367,11 +374,11 @@ describe('report root', () => {
     try {
       const outcome = await host.routes.sweep(primary, 'manual')
       expect(outcome.status).toBe('ran')
-      if (outcome.status === 'ran') expect(outcome.reportError).toBeTruthy()
-      expect(await readdir(primary)).toEqual([])
+      if (outcome.status === 'ran') expect(outcome.reportError).toBeUndefined()
+      expect(await reports(primary)).toHaveLength(1)
       const payload = await host.routes.reports(primary)
-      expect(payload.reports).toEqual([])
-      expect(payload.failure?.message).toContain('no checkout')
+      expect(payload.reports).toHaveLength(1)
+      expect(payload.failure).toBeUndefined()
     } finally {
       host.dispose()
     }
@@ -434,6 +441,7 @@ describe('candidate refresh', () => {
         throw new Error('a changed registration must never be removed')
       },
       runGit: recording,
+      reportRoot: join(root, '..', basename(root) + '-reports'),
       startSchedules: false,
     })
     try {
@@ -708,7 +716,7 @@ describe('retained target', () => {
       catchUp.callback()
       await waitFor(() => clock.timers.length === 1, 'the failed sweep to settle')
       // The retained store refused the inventory-error report.
-      expect(await readdir(primary)).toEqual([])
+      expect(await reports(primary)).toEqual([])
     } finally {
       host.dispose()
     }

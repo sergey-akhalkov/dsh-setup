@@ -173,8 +173,16 @@ async function sleep(ms: number): Promise<void> {
 }
 
 async function reportFiles(root: string): Promise<string[]> {
+  const stateRoot = join(root, '..', basename(root) + '-reports')
   try {
-    return (await readdir(join(root, '.dsh', 'worktrees', 'reports'))).sort()
+    const names: string[] = []
+    for (const entry of await readdir(stateRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      names.push(
+        ...(await readdir(join(stateRoot, entry.name))).map((name) => `${entry.name}/${name}`),
+      )
+    }
+    return names.sort()
   } catch {
     return []
   }
@@ -346,6 +354,7 @@ function harnessFor(
     readRepository: (workspace) => readRepository(workspace),
     liveAgentCount: async () => (live.running ? 1 : 0),
     remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
+    reportRoot: join(root, '..', basename(root) + '-reports'),
     startSchedules: false,
   })
   return {
@@ -411,9 +420,11 @@ async function applyHarness(root: string): Promise<ApplyHarness> {
     },
   }
   const previousHome = process.env.DSH_HOME
+  const previousReportRoot = process.env.DSH_SETUP_WORKTREE_REPORT_ROOT
   const home = await mkdtemp(join(tmpdir(), 'worktrees-acceptance-home-'))
   temporary.push(home)
   process.env.DSH_HOME = home
+  process.env.DSH_SETUP_WORKTREE_REPORT_ROOT = join(root, '..', basename(root) + '-reports')
   try {
     apply(ctx as never, {
       staleDays: 7,
@@ -424,6 +435,8 @@ async function applyHarness(root: string): Promise<ApplyHarness> {
   } finally {
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome
+    if (previousReportRoot === undefined) delete process.env.DSH_SETUP_WORKTREE_REPORT_ROOT
+    else process.env.DSH_SETUP_WORKTREE_REPORT_ROOT = previousReportRoot
   }
   return {
     routes,
@@ -558,7 +571,7 @@ describe('acceptance: worktree cleanup', { retry: 0 }, () => {
       expect(reports.length).toBeGreaterThanOrEqual(1)
       const payload = JSON.parse(
         await readFile(
-          join(lateRoot, '.dsh', 'worktrees', 'reports', reports[0] as string),
+          join(lateRoot, '..', basename(lateRoot) + '-reports', reports[0] as string),
           'utf8',
         ),
       ) as { trigger?: string }

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { decodeDiff } from '../src/client/panel.ts'
 import { readRepository, removeCheckout, resolveRepositoryIdentity } from '../src/host/git.ts'
@@ -69,6 +69,7 @@ function hostFor(root: string, options: { liveAgents?: number } = {}): WorktreeH
     liveAgentCount: async () => options.liveAgents ?? 0,
     liveAgentCountNow: () => options.liveAgents ?? 0,
     remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
+    reportRoot: join(root, '..', basename(root) + '-reports'),
     startSchedules: false,
   })
 }

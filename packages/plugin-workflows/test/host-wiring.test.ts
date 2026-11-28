@@ -4314,6 +4314,45 @@ describe('turn-close lane dispatch', () => {
     expect(await taskRuns(workspace)).toHaveLength(0)
   })
 
+  it('does not refuse a close for a review run the session only saw from the watcher', async () => {
+    const workspace = await gitGateWorkspace()
+    // A foreign change with a checked task and no review record.
+    const foreignDir = join(workspace, 'openspec', 'changes', 'other')
+    await mkdir(foreignDir, { recursive: true })
+    await writeFile(join(foreignDir, 'tasks.md'), '# Tasks\n\n- [x] 1.1 Foreign task\n', 'utf8')
+    await seedSpecPass(workspace, 'other')
+    const host = await engineGateHost(workspace)
+    // Only `auth` is this session's work: the watcher named this session for a
+    // foreign change's run, and that run must not hold this close.
+    await gateWrite(host, 'openspec/changes/auth/proposal.md')
+    const runs = await import('../src/host/runs.ts')
+    const { HostAuth } = await import('../src/host/host-auth.ts')
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const { taskIdOf } = await import('../src/host/tasks.ts')
+    const foreign = runs.createRun({
+      definition: 'task-review',
+      trigger: 'fs.change',
+      session: 'session-1',
+      workspace,
+      context: { name: 'other', taskId: taskIdOf('Foreign task') },
+      steps: ['review', 'complete-review'],
+      id: 'run-foreign',
+      now: 1_000,
+    })
+    await runs.writeRun(
+      workspace,
+      runs.settleStep(foreign, 'review', 'blocked', { at: 1_100 }),
+      auth,
+    )
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    expect(steered(host)).not.toContain('due review unit(s)')
+    // Once this session writes that change, the same run holds the close.
+    await gateWrite(host, 'openspec/changes/other/proposal.md')
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+    expect(steered(host)).toContain('due review unit(s)')
+    expect(steered(host)).toContain('"other"')
+  })
+
   it('names a settled task FINDINGS with its concentrated class and both next actions', async () => {
     const workspace = await gitGateWorkspace(`# Tasks
 

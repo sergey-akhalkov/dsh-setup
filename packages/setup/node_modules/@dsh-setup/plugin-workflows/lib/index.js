@@ -1537,8 +1537,11 @@ export function apply(ctx, config = {}) {
                     }), 'blocked', journal.time(), reason.slice(0, 400));
                 }
                 if (verdict === 'FINDINGS') {
-                    const findings = Array.isArray(record.findings) ? record.findings.length : 0;
-                    const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath}); fix them and start a fresh round`;
+                    const recordFindings = Array.isArray(record.findings)
+                        ? record.findings
+                        : [];
+                    const findings = recordFindings.length;
+                    const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`;
                     return setRunStatus(settleStep(run, reviewStep.id, 'blocked', {
                         at: journal.time(),
                         reason,
@@ -1546,8 +1549,11 @@ export function apply(ctx, config = {}) {
                     }), 'blocked', journal.time(), reason);
                 }
                 if (verdict === 'ERROR' && record.failureClass === 'invalid-output') {
+                    const recordFindings = Array.isArray(record.findings)
+                        ? record.findings
+                        : [];
                     const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : '';
-                    const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}; fix it and start a fresh round`;
+                    const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`;
                     return setRunStatus(settleStep(run, reviewStep.id, 'blocked', {
                         at: journal.time(),
                         reason,
@@ -2375,7 +2381,8 @@ export function apply(ctx, config = {}) {
                                         ? undefined
                                         : reviewKeyOfContext(reviewStep, run.context);
                                     return (key !== undefined &&
-                                        resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) === run.id);
+                                        resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) ===
+                                            run.id);
                                 });
                                 const attempted = new Set();
                                 // Task ids a review started by this event already covers: two
@@ -3806,9 +3813,10 @@ export function apply(ctx, config = {}) {
     };
     /** Write one run without a lock/expected check; commits use the guards below. */
     const writeCommit = async (workspace, run, auth, cancelled) => {
-        await writeRun(workspace, run, auth, cancelled === undefined ? {} : { cancelled });
+        const published = await writeRun(workspace, run, auth, cancelled === undefined ? {} : { cancelled });
         storeRevision += 1;
         lifecycleEpoch += 1;
+        return published;
     };
     /** Persist an advance unless the run's snapshot, session or state moved. */
     /** A bounded snapshot-fallback cause per run id, kept until the step settles. */
@@ -4507,7 +4515,7 @@ export function apply(ctx, config = {}) {
                 // whole prepare-then-enqueue span, not only once a snapshot exists.
                 reviewStarting.set(reviewRun.id, reviewRun);
                 // The admission now carries the run's liveness; the resume hint is spent.
-                resumedReviewUnits.delete(`${workspace}\u0000${unitKey}`);
+                resumedReviewUnits.delete(`${workspace}\u0000${reviewRun.definition.id}\u0000${unitKey}`);
                 try {
                     // Capture the complete reviewed input set before preparing it: a stat
                     // signature survives an edit-read-restore that a content digest hides.
@@ -5335,9 +5343,13 @@ export function apply(ctx, config = {}) {
                             ? settled
                             : { ...settled, triggerKeys: acceptedTriggerKeys(settled, input.dedupeKey) }, 'running', journal.time());
                         const prior = current;
-                        await writeCommit(input.workspace, nextRun, input.auth, stoppedNow);
+                        const published = await writeCommit(input.workspace, nextRun, input.auth, stoppedNow);
                         if (stoppedNow()) {
-                            await writeCommit(input.workspace, interruptEndedRun(prior, true, journal.time()) ?? prior, input.auth, stoppedNow).catch(() => undefined);
+                            // The forward rename may have completed before the stop: restore
+                            // the prior interrupted state without the forward guard.
+                            if (published) {
+                                await writeCommit(input.workspace, interruptEndedRun(prior, true, journal.time()) ?? prior, input.auth).catch(() => undefined);
+                            }
                             bumpRunGeneration(current.id);
                             decision = { kind: 'stopped' };
                             return;
@@ -5374,10 +5386,13 @@ export function apply(ctx, config = {}) {
                     context: { ...current.context, ...refreshed.context },
                     ...(accepted.length === 0 ? {} : { triggerKeys: accepted }),
                 };
-                await writeCommit(input.workspace, rebound, input.auth, stoppedNow);
+                const published = await writeCommit(input.workspace, rebound, input.auth, stoppedNow);
                 if (stoppedNow()) {
-                    // A disposal landed during the write: keep the run resumable.
-                    await writeCommit(input.workspace, interruptEndedRun(prior, true, journal.time()) ?? prior, input.auth, stoppedNow).catch(() => undefined);
+                    // A disposal landed during the write: keep the run resumable. If the
+                    // forward rename already published, restore it without the guard.
+                    if (published) {
+                        await writeCommit(input.workspace, interruptEndedRun(prior, true, journal.time()) ?? prior, input.auth).catch(() => undefined);
+                    }
                     bumpRunGeneration(current.id);
                     decision = { kind: 'stopped' };
                     return;
@@ -6485,7 +6500,8 @@ export function apply(ctx, config = {}) {
                                 return true;
                             const key = reviewKeyOfContext(taskReviewStep, run.context);
                             return (key !== undefined &&
-                                resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) === run.id);
+                                resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) ===
+                                    run.id);
                         });
                         const dispatched = [];
                         const event = {
@@ -6789,6 +6805,11 @@ export function apply(ctx, config = {}) {
                     }
                 }
             }
+            // A review run is owed only by a session that created or modified its
+            // change. The change watcher can only name the session active at
+            // delivery time, so a foreign change's run must never hold this close
+            // (spec: "Session-scoped review triggers", "Foreign session not steered").
+            const involved = await involvedChangesOf(workspace, sessionId, payload.turn);
             for (const run of ordered) {
                 if (stopped())
                     break;
@@ -6800,6 +6821,13 @@ export function apply(ctx, config = {}) {
                 // above kept its stored state, and the close owes it nothing.
                 if (archivedReviewRun(current, definition))
                     continue;
+                if (definition.steps.some((step) => step.executor === 'review') &&
+                    typeof current.context.name === 'string' &&
+                    !involved.has(current.context.name)) {
+                    if (owner !== undefined && run.id === owner.id)
+                        mainStepOwners.delete(sessionId);
+                    continue;
+                }
                 // A prior turn's retro obligation is obsolete: work_checkpoint only
                 // writes the current turn's record, so supersede it (keeping its
                 // violation history) instead of demanding the old record forever.
@@ -6956,7 +6984,6 @@ export function apply(ctx, config = {}) {
             // reviewer starts until the reviewed digest or coverage moves or a fresh
             // round is explicitly requested.
             if (!refusedThisClose && !stopped()) {
-                const involved = await involvedChangesOf(workspace, sessionId, payload.turn);
                 const ownedReviewStep = (definition, step) => resolveOwnership(definition, legacy.installed, legacy.enabled).steps.some((entry) => entry.id === step.id && entry.ownership === 'own');
                 for (const definition of definitions) {
                     const settledStep = wholeScopeReviewStepOf(definition);
@@ -7262,6 +7289,14 @@ export function apply(ctx, config = {}) {
                         ...(await reviewStartContext(workspace, definition, selection)),
                         explicitReview: true,
                     };
+                    // The selection helper bounds the request before the explicit flag:
+                    // check the complete signed context that will be created.
+                    if (Buffer.byteLength(JSON.stringify(context), 'utf8') > MAX_CONTEXT_BYTES) {
+                        const label = typeof context.section === 'string'
+                            ? `section "${context.section}"`
+                            : `task "${String(context.taskId ?? '')}"`;
+                        throw new Error(`${label} of change "${String(context.name)}" is over the ${String(MAX_CONTEXT_BYTES)}-byte context limit; split the section or review tasks individually`);
+                    }
                 }
                 if (typeof context.name === 'string') {
                     await rememberInvolvement(workspace, sessionId, context.name);

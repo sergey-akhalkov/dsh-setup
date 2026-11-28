@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 
 /**
@@ -197,6 +197,7 @@ function hostFor(root: string): WorktreeHost {
     liveAgentCount: async () => 0,
     liveAgentCountNow: () => 0,
     remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
+    reportRoot: join(root, '..', basename(root) + '-reports'),
     startSchedules: false,
   })
 }

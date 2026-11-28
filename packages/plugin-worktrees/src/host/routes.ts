@@ -255,7 +255,9 @@ export interface WorktreeViews {
    * The Host verifies the path still resolves to that repository; undefined
    * means the identifier is unknown or the path now holds another repository.
    */
-  workspaceById(id: string): Promise<{ workspace: string; commonDir: string } | undefined>
+  workspaceById(
+    id: string,
+  ): Promise<{ workspace: string; commonDir: string; commonId: string } | undefined>
   /** Every retained workspace with its cached sizes and category counts. */
   overview(currentWorkspace: string | undefined): Promise<OverviewPayload>
   /** Measure one workspace's checkouts; a rescan bypasses a fresh cache. */
@@ -295,9 +297,18 @@ export interface WorktreeRoutesHost {
    */
   liveAgentCountNow?(workspace: string): number
   /** Run (or refuse as already running) one sweep for the workspace's repository. */
-  sweep(workspace: string, trigger: SweepTrigger, expectedCommonDir?: string): Promise<SweepOutcome>
+  sweep(
+    workspace: string,
+    trigger: SweepTrigger,
+    expectedCommonDir?: string,
+    expectedCommonId?: string,
+  ): Promise<SweepOutcome>
   /** The stored reports and the latest in-memory report-write failure. */
-  reports(workspace: string, expectedCommonDir?: string): Promise<ReportsPayload>
+  reports(
+    workspace: string,
+    expectedCommonDir?: string,
+    expectedCommonId?: string,
+  ): Promise<ReportsPayload>
   /** Remove one checkout; the caller has already applied the delete policy. */
   remove(primary: string, path: string, force: boolean): Promise<void>
   /** The Host's Git seam for review reads; tests inject a recording runner. */
@@ -701,6 +712,7 @@ async function bodyOf(request: Request): Promise<Record<string, unknown> | undef
 interface ResolvedWorkspace {
   readonly workspace: string
   readonly commonDir?: string
+  readonly commonId?: string
 }
 
 async function workspaceFor(
@@ -712,7 +724,7 @@ async function workspaceFor(
     if (found === undefined) {
       return { response: errorResponse(400, 'That workspace is not known in this host.') }
     }
-    return { workspace: found.workspace, commonDir: found.commonDir }
+    return { workspace: found.workspace, commonDir: found.commonDir, commonId: found.commonId }
   }
   if (target.session === undefined || target.session === '') {
     return { response: errorResponse(400, 'A session id or workspace id is required.') }
@@ -780,7 +792,10 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
         const resolved = await workspaceFor(host, queryTarget(request))
         if ('response' in resolved) return resolved.response
         try {
-          return jsonResponse(200, await host.reports(resolved.workspace, resolved.commonDir))
+          return jsonResponse(
+            200,
+            await host.reports(resolved.workspace, resolved.commonDir, resolved.commonId),
+          )
         } catch (error) {
           return errorResponse(500, errorText(error))
         }
@@ -795,7 +810,12 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
         const resolved = await workspaceFor(host, bodyTarget(body))
         if ('response' in resolved) return resolved.response
         try {
-          const outcome = await host.sweep(resolved.workspace, 'manual', resolved.commonDir)
+          const outcome = await host.sweep(
+            resolved.workspace,
+            'manual',
+            resolved.commonDir,
+            resolved.commonId,
+          )
           if (outcome.status === 'already-running') {
             return errorResponse(409, 'A sweep is already running for this workspace.')
           }
@@ -1018,8 +1038,9 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
           if (recheck.changedReason !== undefined) {
             return changedCandidateResponse(recheck, host)
           }
+          const recheckRow = planCandidate(recheck.facts, recheck.identity, host, 0)
           const recheckAttempt = await confirmationAttempt(
-            planCandidate(recheck.facts, recheck.identity, host, 0),
+            recheckRow,
             recheck.facts,
             recheck.identity.baseCommit,
           )
@@ -1074,6 +1095,28 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
                 },
               )
             }
+          }
+          // A same-path edit during the status read is invisible to status;
+          // re-read the contents once more and bind the removal to that result.
+          const afterStatusAttempt = await confirmationAttempt(
+            recheckRow,
+            recheck.facts,
+            recheck.identity.baseCommit,
+          )
+          if (
+            afterStatusAttempt.confirmation === undefined ||
+            afterStatusAttempt.confirmation.fingerprint !== fingerprint
+          ) {
+            return errorResponse(
+              409,
+              'The worktree changed after the confirmation; review the refreshed details.',
+              {
+                ...(afterStatusAttempt.confirmation === undefined
+                  ? {}
+                  : { confirmation: afterStatusAttempt.confirmation }),
+                detail: await detailOf(recheckRow, recheck.facts, recheck.identity.baseCommit),
+              },
+            )
           }
           const afterHashAgents = host.liveAgentCountNow?.(workspace)
           if (afterHashAgents === undefined) {

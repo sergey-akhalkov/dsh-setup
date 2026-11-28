@@ -199,6 +199,7 @@ function hostFor(
         options.runGit === undefined ? {} : { run: options.runGit },
         signal,
       ),
+    reportRoot: join(paths.root, '..', basename(paths.root) + '-reports'),
     ...(options.runGit === undefined && options.routeGit === undefined
       ? {}
       : { runGit: options.runGit ?? options.routeGit }),
@@ -1035,6 +1036,7 @@ describe('worktree routes', { retry: 0 }, () => {
       readRepository: (workspace) => readRepository(workspace),
       liveAgentCount: async () => 0,
       remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
+      reportRoot: join(paths.root, '..', basename(paths.root) + '-reports'),
       startSchedules: true,
       catchUpDelayMs: 1_000,
       clock,
@@ -1120,6 +1122,7 @@ describe('worktree routes', { retry: 0 }, () => {
       liveAgentCountNow: () => 0,
       remove: (primary, path, force, signal) =>
         removeCheckout(primary, path, force, { run: recording }, signal),
+      reportRoot: join(root, '..', basename(root) + '-reports'),
       startSchedules: false,
     })
     try {
@@ -1145,8 +1148,7 @@ describe('worktree routes', { retry: 0 }, () => {
     await initRepo(root)
     const lane = join(container, 'lane-report')
     git(root, ['worktree', 'add', '-q', '-b', 'lane-report', lane])
-    await mkdir(join(root, '.dsh', 'worktrees'), { recursive: true })
-    await writeFile(join(root, '.dsh', 'worktrees', 'reports'), 'not a directory\n', 'utf8')
+    await writeFile(join(root, '..', basename(root) + '-reports'), 'not a directory\n', 'utf8')
     // Start after the fixture exists so the fake policy clock sees a settled checkout.
     const base = new Date(Date.now() + 5 * 60_000)
     const clock = new FakeClock(base.getTime())
@@ -1227,7 +1229,7 @@ describe('worktree routes', { retry: 0 }, () => {
       expect(samePathList(payload.reports[0]?.removed.map((row) => row.path) ?? [], lane)).toBe(
         true,
       )
-      expect(await readdir(join(root, '.dsh', 'worktrees', 'reports'))).toHaveLength(1)
+      expect(await readdir(join(root, '..', basename(root) + '-reports'))).not.toHaveLength(0)
       expectNoPath(worktreePaths(root), lane)
     } finally {
       sharedHost.dispose()

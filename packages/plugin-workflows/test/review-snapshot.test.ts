@@ -682,6 +682,9 @@ describe('snapshot lifecycle', () => {
     await mkdir(join(liveB, '.dsh', 'delegation'), { recursive: true })
     await writeLiveThread(liveB)
     await mergeReviewThread(dir, key, liveB, 1, 'settle-b')
+    // A stale replay of A must not restore its older thread or move the
+    // sequence past B's settlement.
+    await mergeReviewThread(dir, key, liveA, 0, 'settle-a')
     await discardReviewSnapshot(dir, key, defaultGit)
     const durable = JSON.parse(
       await readFile(join(dir, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
@@ -689,6 +692,12 @@ describe('snapshot lifecycle', () => {
     const entry = durable.threads.find((candidate) => candidate.key === key)
     expect(entry?.threadId).toBe('thread-X')
     expect(entry?.sequence).toBe(2)
+    // A tokenless settlement is idempotent for the same thread and preparation
+    // sequence; only the first call advances.
+    await mergeReviewThread(dir, key, liveB, 2)
+    const tokenless = await readReviewThreadSequence(dir, key)
+    await mergeReviewThread(dir, key, liveB, 2)
+    expect(await readReviewThreadSequence(dir, key)).toBe(tokenless)
   })
 
   it('preserves a nonblank provider handle verbatim', async () => {

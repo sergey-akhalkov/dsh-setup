@@ -337,6 +337,13 @@ describe('review recovery classes', () => {
           evidence: 'the record proves it',
           fix: 'repair it',
         },
+        {
+          severity: 'P1',
+          class: 'state-persistence',
+          title: 'a second finding',
+          evidence: 'the record proves it twice',
+          fix: 'repair both',
+        },
       ],
     })
     const activations: string[] = []
@@ -354,6 +361,9 @@ describe('review recovery classes', () => {
     const review = settled.steps.find((step) => step.id === 'review')
     expect(review).toMatchObject({ state: 'blocked', evidence: { kind: 'record' } })
     expect(review?.reason).toContain('FINDINGS')
+    expect(settled.reason).toContain('state-persistence (2)')
+    expect(settled.reason).toContain('fix the findings so the reviewed digest moves')
+    expect(settled.reason).toContain('workflows(action: "start"')
     // The run belongs to the crashed session; its owning-session close must
     // exercise the ordinary advance branch, not a foreign-session refusal.
     const ownerAgent = {
@@ -412,6 +422,22 @@ describe('review recovery classes', () => {
       verdict: 'ERROR',
       failureClass: 'invalid-output',
       error: 'the reviewer returned prose only',
+      findings: [
+        {
+          severity: 'P0',
+          class: 'state-persistence',
+          title: 'first persistence finding',
+          evidence: 'first evidence',
+          fix: 'first fix',
+        },
+        {
+          severity: 'P1',
+          class: 'state-persistence',
+          title: 'second persistence finding',
+          evidence: 'second evidence',
+          fix: 'second fix',
+        },
+      ],
     })
     const activations: string[] = []
     const host = fakeHost(workspace, {
@@ -429,6 +455,10 @@ describe('review recovery classes', () => {
       state: 'blocked',
       evidence: { kind: 'record' },
     })
+    expect(settled.reason).toContain('invalid-output')
+    expect(settled.reason).toContain('state-persistence (2)')
+    expect(settled.reason).toContain('fix the findings so the reviewed digest moves')
+    expect(settled.reason).toContain('workflows(action: "start"')
     // The run belongs to the crashed session; its owning-session close must
     // exercise the ordinary advance branch, not a foreign-session refusal.
     const ownerAgent = {

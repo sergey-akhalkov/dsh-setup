@@ -1,12 +1,15 @@
 /**
- * The persistent sweep report: one JSON file per sweep under
- * `<primary checkout>/.dsh/worktrees/reports/`, named by the sweep time in a
- * Windows-safe form, pruned to the last {@link REPORT_RETENTION} recognized
- * reports.
+ * The persistent sweep report: one JSON file per sweep under the machine-local
+ * Host state directory
+ * `~/.dsh-setup/worktree-reports/<stable repository id>/`, named by the sweep
+ * time in a Windows-safe form, pruned to the last {@link REPORT_RETENTION}
+ * recognized reports.
  *
- * The store never follows a report directory outside the primary checkout: a
- * junction or symlink that escapes it writes and prunes nothing. A failed write
- * is remembered in memory and never changes a removal decision.
+ * The directory is keyed by the enrolled repository's canonical common
+ * directory and filesystem identity. It is never inside a workspace checkout,
+ * so a checkout path, junction, or replacement cannot redirect publication,
+ * pruning, or History reads. A repository whose identity cannot be established
+ * writes nothing and surfaces the failure.
  */
 /** The number of reports the store keeps across restarts. */
 export declare const REPORT_RETENTION = 14;
@@ -38,48 +41,42 @@ export interface ReportFailure {
 }
 /** Derive the stored filename from the sweep timestamp. */
 export declare function reportName(at: Date): string;
+/** A stable directory id from the canonical common directory and its file ID. */
+export declare function reportStoreId(canonicalCommonDir: string, fileId: string): string;
 /** Construction options for one retained store. */
 export interface ReportStoreOptions {
-    /** The primary path is a bare repository, so no checkout can hold reports. */
-    readonly noCheckout?: boolean;
-    /**
-     * Re-prove the enrolled repository identity (checkout plus Git common
-     * directory) before writing or pruning; false writes and prunes nothing.
-     */
+    /** Override the machine-local state root; tests use a throwaway directory. */
+    readonly root?: string;
+    /** The stable enrolled-repository id; absent means the identity is unproven. */
+    readonly repositoryId?: string;
+    /** Refuse every write and read because the repository identity is unknown. */
+    readonly unavailable?: boolean;
+    /** Re-prove the enrolled repository identity before writing or pruning. */
     readonly verify?: () => Promise<boolean>;
     /** Test seam: runs after the directory check and before a publish or prune step. */
     readonly beforeStep?: (step: 'publish' | 'prune', name: string) => Promise<void>;
 }
-/** One repository's report directory; constructed once per Git common directory. */
+/** One repository's machine-local report directory. */
 export declare class ReportStore {
     readonly primary: string;
     /** The latest write failure; cleared by a later successful write. */
     failure: ReportFailure | undefined;
     private readonly options;
-    /** The canonical primary captured at enrollment; a later identity change refuses. */
-    private readonly boundRoot;
+    /** A store-level failure such as an unwritable or checkout-local directory. */
+    private storeFailure;
     constructor(primary: string, options?: ReportStoreOptions);
-    /** Refuse the store once the canonical primary path resolves somewhere else. */
-    private root;
+    private fail;
+    private unavailableMessage;
+    /** The Host-owned directory for this repository; undefined when unproven. */
+    private directory;
     /** Re-prove the enrolled repository identity supplied by the Host wiring. */
     private identityHolds;
-    /** The reports directory when it is provably inside the primary checkout. */
-    private directory;
-    private fail;
     /** Write one report; returns false and records the failure instead of throwing. */
     write(report: SweepReport): Promise<boolean>;
-    /** The filesystem identity of the validated directory, when available. */
-    private directoryIdentity;
-    /**
-     * Whether the directory still resolves to the path and the filesystem object
-     * validated for this write. The inode catches a directory swapped for a new
-     * one at the same canonical pathname.
-     */
-    private unchanged;
     /** The stored reports, newest first. */
     list(): Promise<SweepReport[]>;
+    /** The former checkout-local reports directory, only when it is inside the primary. */
+    private legacyDirectory;
     /** Keep only the newest {@link REPORT_RETENTION} recognized regular files. */
     private prune;
 }
-/** A stored report the store is willing to show. */
-export declare function isSweepReport(value: unknown): value is SweepReport;

@@ -162,9 +162,11 @@ when one exists, otherwise the live worktree the provider used. The scheduler ca
 attempt settles, before the snapshot is discarded; the discard-time merge remains the safety net. The
 settlement hook takes the attempt's actual review directory and its sequence
 (`preserveThreads(workspace, key, reviewCwd, sequence, settlement?)`), so a snapshot attempt and its
-resumed live fallback cannot share one selection. `settlement` is the attempt identity (run id plus
-attempt number): replaying that settlement is a no-op, while a distinct attempt that resumes the same
-provider thread still advances the sequence. The snapshot lease records the durable sequence at
+resumed live fallback cannot share one selection. `settlement` is a unique token allocated when the
+provider attempt starts — not the run id or the queue attempt number, which a resumed run and a
+restarted queue can repeat: replaying that attempt's settlement is a no-op, while a distinct attempt
+that resumes the same provider thread still advances the sequence. The snapshot lease records the
+durable sequence at
 preparation; a pre-upgrade lease without one is the zero baseline. Cleanup merges a checkout's entry
 only when no newer settlement advanced the durable sequence, so an older leftover cannot replace a
 newer thread and a newer thread created just before a crash still survives. The request that ran is

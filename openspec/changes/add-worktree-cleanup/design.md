@@ -120,21 +120,20 @@ protected.
 
 ### Report store
 
-Each sweep attempts one report write to `.dsh/worktrees/reports/<YYYYMMDDTHHMMSSmmmZ>.json` with `at`,
-`trigger`, `base`, and the `removed`, `kept`, and `failed` arrays. One report root per Git common
-directory is `<primary checkout>/.dsh/worktrees/reports/`, directly under the canonical primary
-checkout, so no OpenSpec ancestor is required and two independent repositories below one OpenSpec
-project never share a report root. It is independent of session registration order, so a restart
-cannot move the history. Before writing or pruning, the Host resolves the canonical report directory
-and refuses to touch it unless it stays inside that primary checkout; a junction or symlink that
-escapes it is not followed. Pruning removes only regular files it recognizes as reports (the
-timestamp pattern) inside that canonical directory. A report write failure never changes a removal
-decision: it is logged, the sweep result is still returned to a panel that asked, and the Host keeps
-the latest failure in memory per repository for the Host lifetime and exposes it through the
-`reports` route, so a background sweep's failure reaches History. The full timestamp is
-kept in `at`, so the filename stays valid on Windows. When the repository has no checkout-backed
-primary checkout (a linked worktree of a bare repository), the store writes and prunes nothing and
-surfaces the write failure through the existing in-memory path.
+Each sweep attempts one report write to
+`~/.dsh-setup/worktree-reports/<stable repository id>/<YYYYMMDDTHHMMSSmmmZ>.json` with `at`, `trigger`,
+`base`, and the `removed`, `kept`, and `failed` arrays. The stable id derives from the enrolled Git
+common directory's canonical path and filesystem identity, so session registration order cannot move
+the history and two repositories never share a store. The store is machine-local Host state: the Host
+writes no report files into a checkout, so no checkout path, junction, or replacement can redirect
+publication, pruning, or History reads. Before writing or pruning, the Host re-proves the enrolled
+identity and refuses when it cannot be established. Pruning removes only regular files it recognizes
+as reports (the timestamp pattern) inside the Host-owned directory. A report write failure never
+changes a removal decision: it is logged, the sweep result is still returned to a panel that asked,
+and the Host keeps the latest failure in memory per repository for the Host lifetime and exposes it
+through the `reports` route, so a background sweep's failure reaches History. The full timestamp is
+kept in `at`, so the filename stays valid on Windows. A repository whose identity is unavailable
+writes and prunes nothing and surfaces the failure through the existing in-memory path.
 
 ### Route and panel shape
 
