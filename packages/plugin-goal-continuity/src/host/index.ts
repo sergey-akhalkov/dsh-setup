@@ -7331,11 +7331,10 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         const subagents = optionalService<SubagentRuntime>(ctx, 'subagents')
         let resolved: string | undefined
         if (subagents !== undefined) {
-          const valueName = (
+          const valueName =
             typeof result.value === 'object' && result.value !== null
               ? (result.value as { name?: unknown }).name
               : undefined
-          )
           const receipt =
             (typeof valueName === 'string' &&
             /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*$/u.test(valueName)
@@ -7353,7 +7352,8 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
               // The recognized receipt name is not a catalog member.
             }
           }
-        }        const pending = state.pendingLaneStarts.get(callId)
+        }
+        const pending = state.pendingLaneStarts.get(callId)
         if (pending === undefined) return
         if (resolved !== undefined && state.retiredLaneChildren.has(resolved)) {
           state.pendingLaneStarts.delete(callId)

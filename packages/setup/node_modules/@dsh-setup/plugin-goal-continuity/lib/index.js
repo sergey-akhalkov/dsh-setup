@@ -5564,9 +5564,9 @@ function installLaneLifecycle(ctx, stateFor) {
                 const subagents = optionalService(ctx, 'subagents');
                 let resolved;
                 if (subagents !== undefined) {
-                    const valueName = (typeof result.value === 'object' && result.value !== null
+                    const valueName = typeof result.value === 'object' && result.value !== null
                         ? result.value.name
-                        : undefined);
+                        : undefined;
                     const receipt = (typeof valueName === 'string' &&
                         /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*$/u.test(valueName)
                         ? valueName
