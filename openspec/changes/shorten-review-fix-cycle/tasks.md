@@ -13,17 +13,17 @@ on every earlier group because the contract asset change regenerates the vendore
 
 ## 2. Contributor gate documentation — `AGENTS.md`, `docs/contributing.md`
 
-- [ ] 2.1 State the split in both the first-commands section and the CI-gate section: a narrow check for the touched scope on an intermediate commit, one full `pnpm check` before a lane handoff on a revised worktree, and the real CI triggers (push to `main`, pull request, manual dispatch — a lane branch without a pull request gets no run); verify the two files say the same thing and `pnpm lint:fix` leaves them formatted.
-- [ ] 2.2 Name the runtime reporter as the documented narrow check for a change touching `packages/plugin-worktrees/test/git.test.ts`, `packages/plugin-workflows/test/host-wiring.test.ts`, or `packages/plugin-goal-continuity/test/lane-gate.test.ts`; verify the commands reference names that command and `pnpm validate:repo` passes.
-- [ ] 2.3 Record the measured baseline beside the commands reference — one review run, one fix handoff, and the three dominant suite runtimes — with the note that they come from one Windows session; verify `pnpm validate:repo` passes and no absolute machine path enters the tracked file.
+- [x] 2.1 State the split in both the first-commands section and the CI-gate section: a narrow check for the touched scope on an intermediate commit, one full `pnpm check` before a lane handoff on a revised worktree, and the real CI triggers (push to `main`, pull request, manual dispatch — a lane branch without a pull request gets no run); verify the two files say the same thing and `pnpm lint:fix` leaves them formatted.
+- [x] 2.2 Name the runtime reporter as the documented narrow check for a change touching `packages/plugin-worktrees/test/git.test.ts`, `packages/plugin-workflows/test/host-wiring.test.ts`, or `packages/plugin-goal-continuity/test/lane-gate.test.ts`; verify the commands reference names that command and `pnpm validate:repo` passes.
+- [x] 2.3 Record the measured baseline beside the commands reference — one review run, one fix handoff, and the three dominant suite runtimes — with the note that they come from one Windows session; verify `pnpm validate:repo` passes and no absolute machine path enters the tracked file.
 
 ## 3. Bounded verification — `scripts/`, `packages/plugin-worktrees/test/git.test.ts`, `packages/plugin-workflows/test/host-wiring.test.ts`, `packages/plugin-goal-continuity/test/lane-gate.test.ts`
 
-- [ ] 3.1 Add the per-file runtime reporter as a script that runs one test directory and prints seconds per file, slowest first; verify it succeeds only when Vitest exited 0, the requested files were measured, and every file is under the configured budget, and verify a fast failing suite, an empty selection, and an over-budget passing suite each exit non-zero.
-- [ ] 3.2 Measure `git.test.ts`, `host-wiring.test.ts`, and `lane-gate.test.ts` and record the baseline in the script's documentation; verify a second run reproduces each number within the documented tolerance.
-- [ ] 3.3 Cut the dominating fixture cost in `git.test.ts` — repeated temporary repository and checkout creation — without dropping an assertion; verify the file's assertion set is unchanged and its runtime falls under the configured budget.
-- [ ] 3.4 Cut the same cost in `host-wiring.test.ts` and `lane-gate.test.ts`; verify each file keeps its current pass/fail set and falls under the budget.
-- [ ] 3.5 Give the per-file budget a documented configured default in the script and set it from the group-3 measurement; verify the documented value drives the exit status instead of a constant in the code.
+- [x] 3.1 Add the per-file runtime reporter as a script that runs one test directory and prints seconds per file, slowest first; verify it succeeds only when Vitest exited 0, the requested files were measured, and every file is under the configured budget, and verify a fast failing suite, an empty selection, and an over-budget passing suite each exit non-zero.
+- [x] 3.2 Measure `git.test.ts`, `host-wiring.test.ts`, and `lane-gate.test.ts` and record the baseline in the script's documentation; verify a second run reproduces each number within the documented tolerance.
+- [x] 3.3 Cut the dominating fixture cost in `git.test.ts` — repeated temporary repository and checkout creation — without dropping an assertion; verify the file's assertion set is unchanged and its runtime falls under the configured budget.
+- [x] 3.4 Cut the same cost in `host-wiring.test.ts` and `lane-gate.test.ts`; verify each file keeps its current pass/fail set and falls under the budget.
+- [x] 3.5 Give the per-file budget a documented configured default in the script and set it from the group-3 measurement; verify the documented value drives the exit status instead of a constant in the code.
 
 ## 4. Repository gate (serial, `resource:setup-generation`) — `packages/setup/**`, `pnpm-lock.yaml`
 
