@@ -16,6 +16,7 @@ import {
   startTagsOf,
   tagNamesLane,
 } from './lanes.js'
+import type { ConcentratedClassSummary } from './review.js'
 import { type NumberedTaskLine, sectionSelectable, taskLanes, taskSections } from './tasks.js'
 
 /**
@@ -782,6 +783,8 @@ export interface ReviewUnitSettlement {
   readonly recordPath: string
   /** The terminal ERROR's failure class, when the verdict is `ERROR`. */
   readonly failureClass?: string
+  /** The settled record's repeated finding classes, when any class repeats. */
+  readonly classes?: ConcentratedClassSummary
 }
 
 /** One open task-review run the review-unit text may point at. */

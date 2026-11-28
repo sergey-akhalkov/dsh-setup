@@ -16,6 +16,7 @@ import {
   pruneLaneDecisions,
   type ReviewUnit,
   reviewRunSteer,
+  reviewUnitSummary,
   reviewUnits,
   reviewUnitText,
   taskReviewEvidence,
@@ -23,7 +24,7 @@ import {
 } from '../src/host/engine-gates.ts'
 import type { GitRunner } from '../src/host/git.ts'
 import { notePathFor, readProgressNote, writeProgressNote } from '../src/host/notes.ts'
-import { taskReviewCompletion } from '../src/host/parity.ts'
+import { type ReviewUnitSettlement, taskReviewCompletion } from '../src/host/parity.ts'
 import { sectionRecordId, taskIdOf, taskLanes } from '../src/host/tasks.ts'
 
 /**
@@ -1356,6 +1357,71 @@ describe('the review unit steer', () => {
     expect(text).toContain('settled on ERROR (invalid-output)')
     expect(text).toContain('digest dddddddddddd…')
     expect(text).toContain('start a fresh round')
+  })
+
+  it('names a concentrated class with both next actions in a task and a section refusal', () => {
+    const task = { id: '0123456789abcdef', number: '1.1', text: 'Task', checked: true }
+    const recordPath = '.dsh/workflows/records/task-review/change-a/tasks/0123456789abcdef.json'
+    const settled: ReviewUnitSettlement = {
+      verdict: 'FINDINGS',
+      digest: 'd'.repeat(64),
+      recordPath,
+      classes: {
+        classes: [
+          { class: 'path-boundary', count: 3 },
+          { class: 'missing-test', count: 2 },
+        ],
+        remainder: 0,
+      },
+    }
+    const taskUnit: ReviewUnit = { covered: [task], missing: [task], settled }
+    const sectionUnit: ReviewUnit = {
+      section: { key: '1', title: '1. Engine' },
+      covered: [task],
+      missing: [task],
+      settled,
+    }
+    for (const text of [
+      reviewUnitText('change-a', taskUnit),
+      reviewUnitText('change-a', sectionUnit),
+    ]) {
+      expect(text).toContain('concentrated classes: path-boundary (3), missing-test (2)')
+      expect(text).toContain('design change')
+      expect(text).toContain('owner decision')
+      expect(text).toContain('filed issue')
+    }
+  })
+
+  it('adds no class line to a settled unit whose classes do not repeat', () => {
+    const task = { id: '0123456789abcdef', number: '1.1', text: 'Task', checked: true }
+    const unit: ReviewUnit = {
+      covered: [task],
+      missing: [task],
+      settled: {
+        verdict: 'FINDINGS',
+        digest: 'd'.repeat(64),
+        recordPath: '.dsh/workflows/records/task-review/change-a/tasks/0123456789abcdef.json',
+      },
+    }
+    expect(reviewUnitText('change-a', unit)).not.toContain('concentrated classes')
+  })
+
+  it('keeps the compact status text byte-identical to the pre-class-line form', () => {
+    const task = { id: '0123456789abcdef', number: '1.1', text: 'Task', checked: true }
+    const recordPath = '.dsh/workflows/records/task-review/change-a/tasks/0123456789abcdef.json'
+    const unit: ReviewUnit = {
+      covered: [task],
+      missing: [task],
+      settled: {
+        verdict: 'FINDINGS',
+        digest: 'd'.repeat(64),
+        recordPath,
+        classes: { classes: [{ class: 'path-boundary', count: 2 }], remainder: 0 },
+      },
+    }
+    expect(reviewUnitSummary('change-a', unit)).toBe(
+      `change "change-a" task "1.1 Task" (0123456789abcdef): settled on FINDINGS at digest ${'d'.repeat(12)}… (record ${recordPath}); start a fresh round explicitly only after fixing it`,
+    )
   })
 
   it('points the status line at a live section run instead of a new start', async () => {

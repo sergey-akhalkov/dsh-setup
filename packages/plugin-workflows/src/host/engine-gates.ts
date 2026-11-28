@@ -20,6 +20,7 @@ import {
   reviewerBinding,
   taskReviewCoverage,
 } from './parity.js'
+import { concentratedClassText } from './review.js'
 import {
   checkedTaskIds,
   heldSerialTail,
@@ -435,15 +436,19 @@ export function reviewUnitText(
     settled === undefined
       ? undefined
       : `is settled on ${settled.verdict}${settled.failureClass === undefined ? '' : ` (${settled.failureClass})`} at digest ${settled.digest.slice(0, 12)}… (record ${settled.recordPath})`
+  const classLine =
+    settled?.classes === undefined ? undefined : concentratedClassText(settled.classes)
+  const classSuffix = classLine === undefined ? '' : `; ${classLine}`
   if (section === undefined) {
     const task = unit.missing[0]
     if (task === undefined) return `change "${change}" has no outstanding review unit`
     // The settlement note leads the head: a long task text is what clampUnitText
-    // truncates, never the verdict, digest, or record the refusal must name.
+    // truncates, never the verdict, digest, record, or class line the refusal
+    // must name.
     const head =
       settledNote === undefined
         ? `task "${task.number} ${task.text}" (${task.id}) has no ${rule} PASS`
-        : `task (${task.id}) ${settledNote}; "${clipped(task.text, 80)}"`
+        : `task (${task.id}) ${settledNote}${classSuffix}; "${clipped(task.text, 80)}"`
     const selector = `task: "${task.id}"`
     return settled === undefined
       ? clampUnitText(head, action(selector))
@@ -452,7 +457,7 @@ export function reviewUnitText(
   const head =
     settledNote === undefined
       ? `section "${clipped(section.key, 40)}" (${clipped(section.title, 60)}) is one lane unit; covered checked tasks ${boundedNumbers(unit.covered)}; missing a ${rule} PASS: ${boundedNumbers(unit.missing)}`
-      : `section "${clipped(section.key, 40)}" ${settledNote}; "${clipped(section.title, 60)}"; covered checked tasks ${boundedNumbers(unit.covered)}`
+      : `section "${clipped(section.key, 40)}" ${settledNote}${classSuffix}; "${clipped(section.title, 60)}"; covered checked tasks ${boundedNumbers(unit.covered)}`
   const selector = `section: "${section.key}"`
   return settled === undefined
     ? clampUnitText(head, action(selector))

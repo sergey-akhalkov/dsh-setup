@@ -30,7 +30,7 @@ import { registerActiveRunsContext } from './prompt.js';
 import { issueCompletionReceipt, listReceipts } from './receipts.js';
 import { definitionsRegistry } from './registry.js';
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js';
-import { consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
+import { concentratedClassSuffix, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
 import { supersedeInterruptedReviews } from './review-restart.js';
 import { ReviewScheduler } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, reviewedInputs, reviewInputTree, signatureHash, specInputs, } from './review-snapshot.js';
@@ -688,7 +688,7 @@ export function startingReviewUnitIdOf(entries, workspace, definition, step, cha
 function settledWholeScopeText(definition, change, settled) {
     const remedy = `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`;
     if (settled.verdict === 'FINDINGS') {
-        return `the ${definition.id} review is settled on FINDINGS (${String(settled.record.findings.length)} P0/P1) at digest ${settled.digest} (record ${settled.recordPath}); ${remedy}`;
+        return `the ${definition.id} review is settled on FINDINGS (${String(settled.record.findings.length)} P0/P1) at digest ${settled.digest} (record ${settled.recordPath})${concentratedClassSuffix(settled.record.findings)}; ${remedy}`;
     }
     if (settled.verdict === 'ERROR') {
         const failureClass = settled.record.failureClass;
@@ -748,6 +748,7 @@ function taskUnitSettlementOf(workspace, definition, step) {
         });
         if (settled === undefined || settled.verdict === 'PASS')
             return undefined;
+        const classes = concentratedFindingClasses(settled.record.findings);
         return {
             verdict: settled.verdict,
             digest: settled.digest,
@@ -755,6 +756,7 @@ function taskUnitSettlementOf(workspace, definition, step) {
             ...(settled.record.failureClass === undefined
                 ? {}
                 : { failureClass: settled.record.failureClass }),
+            ...(classes.classes.length === 0 ? {} : { classes }),
         };
     };
 }

@@ -17,6 +17,8 @@ import type { SubagentRunner, SubagentRunResult } from '../src/host/executors.ts
 import { defaultGit, type GitRunner } from '../src/host/git.ts'
 import { portableRecordError } from '../src/host/projection.ts'
 import {
+  concentratedClassText,
+  concentratedFindingClasses,
   localReviewRecordPath,
   parseReviewVerdict,
   portableApprovalPath,
@@ -2959,7 +2961,12 @@ describe('stored verdict settlement', () => {
     if (step === undefined) throw new Error('test step missing')
     const run = baseRun(definition)
     const settled = {
-      record: settledTaskRecord(),
+      record: settledTaskRecord({
+        findings: [
+          testFinding({ class: 'path-boundary' }),
+          testFinding({ class: 'path-boundary' }),
+        ],
+      }),
       verdict: 'FINDINGS' as const,
       digest: TASK_DIGEST,
       recordPath: taskRecordPath(),
@@ -2978,6 +2985,9 @@ describe('stored verdict settlement', () => {
     expect(stored).toMatchObject({ state: 'blocked', evidence: { path: taskRecordPath() } })
     expect(stored?.reason).toContain('FINDINGS')
     expect(stored?.reason).toContain('start a fresh round')
+    expect(stored?.reason).toContain('concentrated classes: path-boundary (2)')
+    expect(stored?.reason).toContain('design change')
+    expect(stored?.reason).toContain('owner decision')
     expect(
       await settleStoredReviewRound({
         run: blocked,
@@ -3048,5 +3058,72 @@ describe('stored verdict settlement', () => {
       now: 2_000,
     })
     expect(done.steps.find((entry) => entry.id === 'review')).toMatchObject({ state: 'done' })
+    // A PASS is approved as today: no settlement reason (and so no class line).
+    expect(done.steps.find((entry) => entry.id === 'review')?.reason).toBeUndefined()
+  })
+})
+
+describe('concentrated finding classes', () => {
+  it('counts repeated classes in count order', () => {
+    const summary = concentratedFindingClasses([
+      testFinding({ class: 'path-boundary' }),
+      testFinding({ class: 'missing-test' }),
+      testFinding({ class: 'path-boundary' }),
+      testFinding({ class: 'path-boundary' }),
+      testFinding({ class: 'missing-test' }),
+      testFinding({ class: 'security' }),
+    ])
+    expect(summary.classes).toEqual([
+      { class: 'path-boundary', count: 3 },
+      { class: 'missing-test', count: 2 },
+    ])
+    expect(summary.remainder).toBe(0)
+    const line = concentratedClassText(summary) ?? ''
+    expect(line).toContain('path-boundary (3)')
+    expect(line).toContain('missing-test (2)')
+    expect(line).not.toContain('security')
+    expect(line).toContain('design change')
+    expect(line).toContain('owner decision')
+    expect(line).toContain('accept or defer')
+    expect(line).toContain('filed issue')
+  })
+
+  it('adds no line for a single-instance round or an empty findings list', () => {
+    expect(
+      concentratedClassText(concentratedFindingClasses([testFinding({ class: 'security' })])),
+    ).toBeUndefined()
+    expect(concentratedClassText(concentratedFindingClasses([]))).toBeUndefined()
+  })
+
+  it('normalizes a missing or unknown stored class to other', () => {
+    const summary = concentratedFindingClasses([
+      { class: 'made-up' },
+      {},
+      { class: 'state-persistence' },
+    ])
+    expect(summary.classes).toEqual([{ class: 'other', count: 2 }])
+    expect(concentratedClassText(summary)).toContain('other (2)')
+  })
+
+  it('bounds four repeated classes to three named and a summarized remainder', () => {
+    const summary = concentratedFindingClasses(
+      ['api-contract', 'missing-test', 'path-boundary', 'security'].flatMap((findingClass) => [
+        { class: findingClass },
+        { class: findingClass },
+      ]),
+    )
+    expect(summary.classes).toHaveLength(3)
+    expect(summary.remainder).toBe(1)
+    expect(concentratedClassText(summary)).toContain('and 1 more')
+  })
+
+  it('never renders a stored class string', () => {
+    const spoof = 'x'.repeat(5_000)
+    const summary = concentratedFindingClasses([{ class: spoof }, { class: spoof }])
+    const line = concentratedClassText(summary) ?? ''
+    expect(summary.classes).toEqual([{ class: 'other', count: 2 }])
+    expect(line).toContain('other (2)')
+    expect(line).not.toContain('xxxx')
+    expect(line.length).toBeLessThan(400)
   })
 })

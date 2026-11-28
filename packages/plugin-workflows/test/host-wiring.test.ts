@@ -3661,10 +3661,17 @@ describe('turn-close lane dispatch', () => {
         findings: [
           {
             severity: 'P1',
-            class: 'missing-test',
+            class: 'path-boundary',
             title: 'No regression',
             evidence: 'the change has no test',
             fix: 'add the test',
+          },
+          {
+            severity: 'P1',
+            class: 'path-boundary',
+            title: 'No regression for the second path',
+            evidence: 'the second path has no test',
+            fix: 'add the second test',
           },
         ],
         target: { provider: 'codex-subagent' },
@@ -3693,6 +3700,11 @@ describe('turn-close lane dispatch', () => {
     )
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     expect(steered(host)).toContain('settled on FINDINGS')
+    // The delivered close refusal names the concentrated class and both next actions.
+    expect(steered(host)).toContain('concentrated classes: path-boundary (2)')
+    expect(steered(host)).toContain('design change')
+    expect(steered(host)).toContain('owner decision')
+    expect(steered(host)).toContain('filed issue')
     const maximum = definitionsRegistry.installed('spec-review')?.definition.settings.maxBlocks ?? 3
     const settledSteers = (): number => steered(host).split('settled on FINDINGS').length - 1
     // A code write makes the verification obligation due; the settled review
@@ -3880,10 +3892,24 @@ describe('turn-close lane dispatch', () => {
         findings: [
           {
             severity: 'P1',
-            class: 'missing-test',
+            class: 'path-boundary',
             title: 'No lane test',
             evidence: 'the lane has no test',
             fix: 'add the test',
+          },
+          {
+            severity: 'P1',
+            class: 'path-boundary',
+            title: 'No lane boundary test',
+            evidence: 'the lane path boundary has no test',
+            fix: 'add the boundary test',
+          },
+          {
+            severity: 'P1',
+            class: 'missing-test',
+            title: 'No lane cleanup test',
+            evidence: 'the lane cleanup has no test',
+            fix: 'add the cleanup test',
           },
         ],
         // Published by another session's run: the settlement validates the
@@ -3941,6 +3967,11 @@ describe('turn-close lane dispatch', () => {
     expect(steered(host)).toContain('due review unit(s)')
     expect(steered(host)).toContain('settled on FINDINGS')
     expect(steered(host)).toContain('start a fresh round')
+    expect(steered(host)).toContain('concentrated classes: path-boundary (2)')
+    expect(steered(host)).toContain('design change')
+    expect(steered(host)).toContain('owner decision')
+    expect(steered(host)).toContain('filed issue')
+    expect(steered(host)).not.toContain('missing-test (1)')
     expect(await taskRuns(workspace)).toHaveLength(1)
     // An unrelated later write does not reopen the lane verdict.
     await writeFile(join(workspace, 'README.md'), 'an unrelated write\n', 'utf8')
@@ -4068,6 +4099,62 @@ describe('turn-close lane dispatch', () => {
     const text = steered(host)
     expect(text).toContain('settled on ERROR (invalid-output)')
     expect(text).toContain('start a fresh round')
+    expect(await taskRuns(workspace)).toHaveLength(0)
+  })
+
+  it('names a settled task FINDINGS with its concentrated class and both next actions', async () => {
+    const workspace = await gitGateWorkspace(`# Tasks
+
+- [x] 0.1 Lane findings task
+- [ ] 0.2 Later task
+`)
+    const host = await engineGateHost(workspace)
+    // Attribute the change to this session so its due lanes are evaluated.
+    await gateWrite(host, 'openspec/changes/auth/proposal.md')
+    const { taskIdOf } = await import('../src/host/tasks.ts')
+    const taskId = taskIdOf('Lane findings task')
+    const recordPath = `.dsh/workflows/records/task-review/auth/tasks/${taskId}.json`
+    await mkdir(join(workspace, '.dsh', 'workflows', 'records', 'task-review', 'auth', 'tasks'), {
+      recursive: true,
+    })
+    await writeFile(
+      join(workspace, recordPath),
+      `${JSON.stringify({
+        rule: 'task-review',
+        change: 'auth',
+        phase: 'task',
+        scope: 'task',
+        taskId,
+        digest: 'f'.repeat(64),
+        verdict: 'FINDINGS',
+        findings: [
+          {
+            severity: 'P1',
+            class: 'state-persistence',
+            title: 'Lost write',
+            evidence: 'the first write is lost',
+            fix: 'persist the write',
+          },
+          {
+            severity: 'P1',
+            class: 'state-persistence',
+            title: 'Lost second write',
+            evidence: 'the second write is lost',
+            fix: 'persist the write',
+          },
+        ],
+        target: { provider: 'codex-subagent' },
+        time: '2026-11-20T00:00:00.000Z',
+      })}\n`,
+      'utf8',
+    )
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    const text = steered(host)
+    expect(text).toContain(`task (${taskId}) is settled on FINDINGS`)
+    expect(text).toContain('concentrated classes: state-persistence (2)')
+    expect(text).toContain('design change')
+    expect(text).toContain('owner decision')
+    expect(text).toContain('filed issue')
     expect(await taskRuns(workspace)).toHaveLength(0)
   })
 
@@ -13585,6 +13672,8 @@ describe('agent archive integration review requirement', () => {
     const missing = await archive('archive-missing-integration')
     expect(missing?.kind).toBe('deny')
     expect(missing?.reason).toContain('integration-review')
+    // The archive diagnostic never renders a concentrated-class line.
+    expect(missing?.reason).not.toContain('concentrated classes')
     const integrationRecord = join(
       workspace,
       '.dsh',
@@ -13614,6 +13703,7 @@ describe('agent archive integration review requirement', () => {
     const stale = await archive('archive-stale-integration')
     expect(stale?.kind).toBe('deny')
     expect(stale?.reason).toContain('integration-review')
+    expect(stale?.reason).not.toContain('concentrated classes')
   })
 })
 
