@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   judgeRuntime,
@@ -71,5 +73,16 @@ describe('verify-runtime', () => {
     const verdict = judgeRuntime({ requested: ['/repo/a.test.ts'], budgetSeconds: 60, exitCode: 1 })
     expect(verdict.ok).toBe(false)
     expect(verdict.lines.join('\n')).toContain('Vitest wrote no JSON report')
+  })
+})
+
+describe('cli pre-flight', () => {
+  const cli = fileURLToPath(new URL('../verify-runtime.ts', import.meta.url))
+  const runCli = (args: readonly string[]): number =>
+    spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' }).status ?? 1
+
+  it('refuses a directory and a missing file before launching Vitest', () => {
+    expect(runCli(['packages/plugin-workflows/test'])).toBe(2)
+    expect(runCli(['no-such-file.test.ts'])).toBe(2)
   })
 })
