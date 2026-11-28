@@ -676,3 +676,37 @@ it('serializes two stale-lock reclaimers into one reservation', async () => {
   ])
   expect(outcomes.filter((entry) => entry.ok)).toHaveLength(1)
 })
+
+it('scopes reservation ownership by session and call id', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lane-session-'))
+  cleanups.push(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  })
+  const first = await wfReserveLaneRoot(root, {
+    root: '/tmp/session-root',
+    callId: 'same-call',
+    laneKey: 'a',
+    session: 'session-a',
+  })
+  const repeat = await wfReserveLaneRoot(root, {
+    root: '/tmp/session-root',
+    callId: 'same-call',
+    laneKey: 'a',
+    session: 'session-a',
+  })
+  expect(first.ok).toBe(true)
+  expect(repeat.ok).toBe(true)
+  const collision = await goalReserveLaneRoot(root, {
+    root: '/tmp/session-root',
+    callId: 'same-call',
+    laneKey: 'b',
+    session: 'session-b',
+  })
+  expect(collision.ok).toBe(false)
+  await wfReleaseLaneRoot(root, 'same-call', 'session-b')
+  const stored = JSON.parse(await readFile(join(root, '.dsh', 'lane-roots.json'), 'utf8')) as {
+    reservations: Array<{ session: string }>
+  }
+  expect(stored.reservations.some((entry) => entry.session === 'session-a')).toBe(true)
+  await wfReleaseLaneRoot(root, 'same-call', 'session-a')
+})

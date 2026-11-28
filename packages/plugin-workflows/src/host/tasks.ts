@@ -215,11 +215,22 @@ export function taskLanes(markdown: string): TaskLaneView[] {
  * is positional, so a middle serial lane and a peer that drops its own resource
  * but stays unfinished both hold the tail.
  */
-export function heldSerialTail(lanes: readonly TaskLaneView[]): TaskLaneView | undefined {
+export function heldSerialTail(
+  lanes: readonly TaskLaneView[],
+  preambleUnchecked = 0,
+): TaskLaneView | undefined {
   const tail = lanes.findLast((lane) => lane.tail)
   if (tail === undefined) return undefined
-  const held = lanes.some((lane) => lane.n < tail.n && lane.unchecked.length > 0)
+  const held =
+    preambleUnchecked > 0 || lanes.some((lane) => lane.n < tail.n && lane.unchecked.length > 0)
   return held ? tail : undefined
+}
+
+/** Unchecked numbered tasks that appear before the first level-2 heading. */
+export function unfinishedPreambleTasks(markdown: string): number {
+  const first = markdown.search(/^## /mu)
+  const preamble = first < 0 ? markdown : markdown.slice(0, first)
+  return numberedTasks(preamble).filter((task) => !task.checked).length
 }
 
 const normalizeText = (text: string): string => text.replace(/\s+/gu, ' ').trim()

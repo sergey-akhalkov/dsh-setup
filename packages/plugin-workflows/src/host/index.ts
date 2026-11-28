@@ -2129,7 +2129,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       ...(pending.root === undefined ? {} : { root: pending.root }),
     })
     if (pending.mode === 'write') {
-      void markLaneRootLive(workspace, pending.callId, handle).catch(() => undefined)
+      void markLaneRootLive(workspace, pending.callId, handle, session).catch(() => undefined)
     }
   }
 
@@ -2200,7 +2200,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         if (
           lane.id !== tag.laneId &&
           lane.idDigest !==
-            createHash('sha256').update(tag.laneId ?? '').digest('hex').slice(0, 16)
+            createHash('sha256')
+              .update(tag.laneId ?? '')
+              .digest('hex')
+              .slice(0, 16)
         ) {
           continue
         }
@@ -3415,7 +3418,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           }
           // Only a call the lane module knows can hold a reservation; an
           // unrelated failed tool call must not touch the lane store.
-          if (affected) void releaseLaneRoot(workspace, callId).catch(() => undefined)
+          if (affected) {
+            void releaseLaneRoot(workspace, callId, sessionId).catch(() => undefined)
+          }
         }
         // A successful worker result names the child it started; join it to the
         // pending tagged call (the provider run id is an independent UUID).
@@ -3694,7 +3699,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               if (workspace !== undefined) {
                 // Release the reservation this child held even when a
                 // replacement worker has since overwritten the lane.
-                void releaseLaneRoot(workspace, reservedCall).catch(() => undefined)
+                void releaseLaneRoot(workspace, reservedCall, session).catch(() => undefined)
                 void releaseLaneRootByChild(workspace, handle).catch(() => undefined)
               }
             }

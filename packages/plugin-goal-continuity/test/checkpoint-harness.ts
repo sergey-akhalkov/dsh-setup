@@ -59,12 +59,15 @@ export class CheckpointHarness {
   readonly agentListeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
   sessionId: string
   readonly workspace: string
+  /** The effective session cwd the plugin resolves from. */
+  private cwd: string
   private readonly snapshotError: boolean
   private readonly goal: Record<string, unknown> | undefined
   private readonly agentRegistry: Map<string, Agent>
 
   private constructor(workspace: string, options: CheckpointHarnessOptions) {
     this.workspace = workspace
+    this.cwd = workspace
     this.snapshotError = options.snapshotError ?? false
     this.events.push(...(options.history ?? []))
     this.availableTools = new Set(options.availableTools ?? [])
@@ -145,7 +148,7 @@ export class CheckpointHarness {
         return this.goal
       },
     } as never)
-    this.ctx.provide('workingDirectory', { get: () => this.workspace } as never)
+    this.ctx.provide('workingDirectory', { get: () => this.cwd } as never)
     this.ctx.provide('tools', {
       register: (definition: ToolDefinition) => {
         this.tools.set(definition.name, definition)
@@ -399,6 +402,11 @@ export class CheckpointHarness {
     })
     this.toolResult(callId, options.resultText ?? `started ${child}`)
     return { callId, child, decision }
+  }
+
+  /** Change the effective working directory the plugin reads. */
+  setCwd(cwd: string): void {
+    this.cwd = cwd
   }
 
   /** End one live child so its lane assignment no longer counts. */

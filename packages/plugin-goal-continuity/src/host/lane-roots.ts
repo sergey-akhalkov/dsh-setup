@@ -255,8 +255,17 @@ export async function reserveLaneRoot(
   },
 ): Promise<LaneRootReservationResult> {
   return transaction(workspace, async (reservations) => {
+    const same = reservations.find(
+      (entry) =>
+        entry.root === input.root &&
+        entry.callId === input.callId &&
+        entry.session === input.session,
+    )
+    if (same !== undefined) return { ok: true }
     const existing = reservations.find(
-      (entry) => entry.root === input.root && entry.callId !== input.callId,
+      (entry) =>
+        entry.root === input.root &&
+        !(entry.callId === input.callId && entry.session === input.session),
     )
     if (existing !== undefined) {
       return {
@@ -266,7 +275,9 @@ export async function reserveLaneRoot(
     }
     const now = Date.now()
     await writeReservations(workspace, [
-      ...reservations.filter((entry) => entry.callId !== input.callId),
+      ...reservations.filter(
+        (entry) => entry.callId !== input.callId || entry.session !== input.session,
+      ),
       {
         ...input,
         status: 'pending',
@@ -283,9 +294,12 @@ export async function markLaneRootLive(
   workspace: string,
   callId: string,
   child: string,
+  session?: string,
 ): Promise<void> {
   await transaction(workspace, async (reservations) => {
-    const found = reservations.find((entry) => entry.callId === callId)
+    const found = reservations.find(
+      (entry) => entry.callId === callId && (session === undefined || entry.session === session),
+    )
     if (found === undefined) return
     await writeReservations(
       workspace,
@@ -299,9 +313,15 @@ export async function markLaneRootLive(
 }
 
 /** Release one call's reservation on failure or exit. */
-export async function releaseLaneRoot(workspace: string, callId: string): Promise<void> {
+export async function releaseLaneRoot(
+  workspace: string,
+  callId: string,
+  session?: string,
+): Promise<void> {
   await transaction(workspace, async (reservations) => {
-    const next = reservations.filter((entry) => entry.callId !== callId)
+    const next = reservations.filter(
+      (entry) => entry.callId !== callId || (session !== undefined && entry.session !== session),
+    )
     if (next.length !== reservations.length) await writeReservations(workspace, next)
   })
 }

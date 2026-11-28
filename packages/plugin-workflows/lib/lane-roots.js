@@ -217,7 +217,13 @@ async function transaction(workspace, action) {
  */
 export async function reserveLaneRoot(workspace, input) {
     return transaction(workspace, async (reservations) => {
-        const existing = reservations.find((entry) => entry.root === input.root && entry.callId !== input.callId);
+        const same = reservations.find((entry) => entry.root === input.root &&
+            entry.callId === input.callId &&
+            entry.session === input.session);
+        if (same !== undefined)
+            return { ok: true };
+        const existing = reservations.find((entry) => entry.root === input.root &&
+            !(entry.callId === input.callId && entry.session === input.session));
         if (existing !== undefined) {
             return {
                 ok: false,
@@ -226,7 +232,7 @@ export async function reserveLaneRoot(workspace, input) {
         }
         const now = Date.now();
         await writeReservations(workspace, [
-            ...reservations.filter((entry) => entry.callId !== input.callId),
+            ...reservations.filter((entry) => entry.callId !== input.callId || entry.session !== input.session),
             {
                 ...input,
                 status: 'pending',
@@ -238,9 +244,9 @@ export async function reserveLaneRoot(workspace, input) {
     });
 }
 /** Bind the reserved root to the live child handle once the start is observed. */
-export async function markLaneRootLive(workspace, callId, child) {
+export async function markLaneRootLive(workspace, callId, child, session) {
     await transaction(workspace, async (reservations) => {
-        const found = reservations.find((entry) => entry.callId === callId);
+        const found = reservations.find((entry) => entry.callId === callId && (session === undefined || entry.session === session));
         if (found === undefined)
             return;
         await writeReservations(workspace, reservations.map((entry) => entry.callId === callId
@@ -249,9 +255,9 @@ export async function markLaneRootLive(workspace, callId, child) {
     });
 }
 /** Release one call's reservation on failure or exit. */
-export async function releaseLaneRoot(workspace, callId) {
+export async function releaseLaneRoot(workspace, callId, session) {
     await transaction(workspace, async (reservations) => {
-        const next = reservations.filter((entry) => entry.callId !== callId);
+        const next = reservations.filter((entry) => entry.callId !== callId || (session !== undefined && entry.session !== session));
         if (next.length !== reservations.length)
             await writeReservations(workspace, next);
     });

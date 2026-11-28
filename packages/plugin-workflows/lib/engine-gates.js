@@ -7,7 +7,7 @@ import { evaluateLaneParity, evaluateProgressParity, } from './gates.js';
 import { defaultGit, worktreeDigest } from './git.js';
 import { notePathFor, readProgressNote } from './notes.js';
 import { reviewerBinding, taskReviewCoverage, } from './parity.js';
-import { checkedTaskIds, heldSerialTail, numberedTasks, sectionSelectable, taskLanes, taskSections, } from './tasks.js';
+import { checkedTaskIds, heldSerialTail, numberedTasks, sectionSelectable, taskLanes, taskSections, unfinishedPreambleTasks, } from './tasks.js';
 import { normalizedWorkspacePath } from './write-attribution.js';
 /** The plan markdown of one change, or undefined when it is unreadable. */
 async function readPlan(workspace, change) {
@@ -534,7 +534,9 @@ function laneWorkerCall(change, lane, sharedResources, options) {
         `Do not tick tasks.md; report the branch, the files changed, and the commands you ran.`;
     return {
         ...(lane.mode === 'write'
-            ? { checkout: `git worktree add ${relativeCheckout} -b ${branch}` }
+            ? {
+                checkout: `git worktree add ${relativeCheckout} -b ${branch} || git worktree add ${relativeCheckout} ${branch}`,
+            }
             : {}),
         call: `subagent(description: "${quotedArg(`${planLaneTag(change, lane)}. Take lane ${String(lane.n)}.`.slice(0, 160))}", cwd: "${cwd}", prompt: "${quotedArg(prompt)}")`,
         ...(sharedResources.length === 0 ? {} : { note: `resource:${sharedResources[0] ?? ''}` }),
@@ -672,7 +674,7 @@ async function readCheckpointLaneViews(workspace, session, turn, checkpointRoot 
 }
 /** The `resource:` entry a note's reason names, when it names one. */
 function noteResource(reason) {
-    return /resource:\s*([A-Za-z0-9_.:-]+)/u.exec(reason)?.[1];
+    return /resource:\s*([^\s,;]+)/u.exec(reason)?.[1];
 }
 /**
  * The current, blocked, and serial lane evidence for one close. The newest
@@ -723,7 +725,7 @@ export async function lanePlanEvidence(workspace, change, session, turn, note, c
         const resource = noteResource(note.reason);
         const heading = headings.find((entry) => entry.title === note.lane);
         const resourceEntry = resource === undefined ? undefined : `resource:${resource}`;
-        const heldTail = heldSerialTail(headings);
+        const heldTail = heldSerialTail(headings, unfinishedPreambleTasks(plan));
         if (resourceEntry !== undefined &&
             heading !== undefined &&
             heading.resources.includes(resourceEntry)) {

@@ -6171,7 +6171,9 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         ...(pending.root === undefined ? {} : { root: pending.root }),
       })
       if (pending.mode === 'write') {
-        void markLaneRootLive(workspace(), pending.callId, handle).catch(() => undefined)
+        void markLaneRootLive(workspace(), pending.callId, handle, String(agent.session.id)).catch(
+          () => undefined,
+        )
       }
     }
     const joinLaneStart = (
@@ -6223,7 +6225,9 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
           state.laneRootChildren.delete(handle)
           // Release the reservation this child held even when a replacement
           // worker has since overwritten the lane assignment.
-          void releaseLaneRoot(workspace(), reservedCall).catch(() => undefined)
+          void releaseLaneRoot(workspace(), reservedCall, String(agent.session.id)).catch(
+            () => undefined,
+          )
           void releaseLaneRootByChild(workspace(), handle).catch(() => undefined)
         }
         for (const [key, assignment] of [...state.laneAssignments]) {
@@ -6274,7 +6278,9 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         })
         if (pending.mode === 'write') {
           const workspace = workspaceFor(ctx, agent)
-          void markLaneRootLive(workspace, callId, child.handle).catch(() => undefined)
+          void markLaneRootLive(workspace, callId, child.handle, String(agent.session.id)).catch(
+            () => undefined,
+          )
         }
       } else {
         state.laneStartResults.set(callId, text)

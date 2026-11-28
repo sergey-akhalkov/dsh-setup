@@ -4,11 +4,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
 import { CHANGE_NAME } from './command-parse.js'
 import type { Definition } from './definitions.js'
 import { lastCodeWriteAt, type ToolCallObservation } from './evidence.js'
-import {
-  evaluateLaneParity,
-  evaluateProgressParity,
-  type LaneParityLane,
-} from './gates.js'
+import { evaluateLaneParity, evaluateProgressParity, type LaneParityLane } from './gates.js'
 import { defaultGit, type GitRunner, worktreeDigest } from './git.js'
 import { notePathFor, type ProgressNote, readProgressNote } from './notes.js'
 import {
@@ -28,6 +24,7 @@ import {
   type TaskLaneView,
   taskLanes,
   taskSections,
+  unfinishedPreambleTasks,
 } from './tasks.js'
 import { normalizedWorkspacePath } from './write-attribution.js'
 
@@ -685,7 +682,9 @@ function laneWorkerCall(
     `Do not tick tasks.md; report the branch, the files changed, and the commands you ran.`
   return {
     ...(lane.mode === 'write'
-      ? { checkout: `git worktree add ${relativeCheckout} -b ${branch}` }
+      ? {
+          checkout: `git worktree add ${relativeCheckout} -b ${branch} || git worktree add ${relativeCheckout} ${branch}`,
+        }
       : {}),
     call: `subagent(description: "${quotedArg(`${planLaneTag(change, lane)}. Take lane ${String(lane.n)}.`.slice(0, 160))}", cwd: "${cwd}", prompt: "${quotedArg(prompt)}")`,
     ...(sharedResources.length === 0 ? {} : { note: `resource:${sharedResources[0] ?? ''}` }),
@@ -894,7 +893,7 @@ async function readCheckpointLaneViews(
 
 /** The `resource:` entry a note's reason names, when it names one. */
 function noteResource(reason: string): string | undefined {
-  return /resource:\s*([A-Za-z0-9_.:-]+)/u.exec(reason)?.[1]
+  return /resource:\s*([^\s,;]+)/u.exec(reason)?.[1]
 }
 
 /**
@@ -950,7 +949,7 @@ export async function lanePlanEvidence(
     const resource = noteResource(note.reason)
     const heading = headings.find((entry) => entry.title === note.lane)
     const resourceEntry = resource === undefined ? undefined : `resource:${resource}`
-    const heldTail = heldSerialTail(headings)
+    const heldTail = heldSerialTail(headings, unfinishedPreambleTasks(plan))
     if (
       resourceEntry !== undefined &&
       heading !== undefined &&

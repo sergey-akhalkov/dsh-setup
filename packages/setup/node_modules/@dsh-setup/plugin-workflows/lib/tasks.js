@@ -157,12 +157,19 @@ export function taskLanes(markdown) {
  * is positional, so a middle serial lane and a peer that drops its own resource
  * but stays unfinished both hold the tail.
  */
-export function heldSerialTail(lanes) {
+export function heldSerialTail(lanes, preambleUnchecked = 0) {
     const tail = lanes.findLast((lane) => lane.tail);
     if (tail === undefined)
         return undefined;
-    const held = lanes.some((lane) => lane.n < tail.n && lane.unchecked.length > 0);
+    const held = preambleUnchecked > 0 ||
+        lanes.some((lane) => lane.n < tail.n && lane.unchecked.length > 0);
     return held ? tail : undefined;
+}
+/** Unchecked numbered tasks that appear before the first level-2 heading. */
+export function unfinishedPreambleTasks(markdown) {
+    const first = markdown.search(/^## /mu);
+    const preamble = first < 0 ? markdown : markdown.slice(0, first);
+    return numberedTasks(preamble).filter((task) => !task.checked).length;
 }
 const normalizeText = (text) => text.replace(/\s+/gu, ' ').trim();
 /** The leading heading number (`1`, `2.1`) of a level-2 title, when it has one. */

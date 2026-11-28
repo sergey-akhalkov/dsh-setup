@@ -3,7 +3,7 @@ import { resolveOwnership } from './definitions.js';
 import { requestMainStep } from './executors.js';
 import { addViolation, incrementTurnBlocks, resetStepAttempts, setRunStatus, settleStep, } from './runs.js';
 import { renderMainSteer } from './steer.js';
-import { heldSerialTail, taskLanes } from './tasks.js';
+import { heldSerialTail, taskLanes, unfinishedPreambleTasks } from './tasks.js';
 /**
  * One site's view of the session's per-turn review-refusal budget. The cap
  * belongs to the first site that actually submits a refusal: reading
@@ -764,12 +764,20 @@ export function evaluateProgressParity(input) {
     };
 }
 function scopeSegments(path) {
-    return path
+    const parts = path
         .replaceAll('\\', '/')
         .replace(/^\.\/+/u, '')
         .replace(/\/+$/u, '')
         .split('/')
         .filter((part) => part !== '' && part !== '.');
+    const normalized = [];
+    for (const part of parts) {
+        if (part === '..')
+            normalized.pop();
+        else
+            normalized.push(part);
+    }
+    return normalized;
 }
 /** Whether one owned path covers the other, with a `**` segment matching any depth. */
 export function laneScopeContains(outer, inner) {
@@ -814,7 +822,7 @@ export function evaluateLaneParity(input) {
             reason: 'the turn ticked no task and changed no implementation file',
         };
     }
-    const heldTail = heldSerialTail(lanes);
+    const heldTail = heldSerialTail(lanes, unfinishedPreambleTasks(input.plan));
     const blocked = new Set(input.blocked ?? []);
     const serial = new Set(input.serial ?? []);
     // Resource-note exemptions apply only after the overlap check: a shared
