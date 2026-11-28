@@ -1,11 +1,11 @@
 /**
  * Per-file test runtime reporter and budget gate.
  *
- * Runs Vitest once over one test directory or explicit test-file paths with the
- * repository's JSON reporter, prints the seconds each measured file took
- * slowest first, and exits 0 only when Vitest exited 0, every requested path was
- * measured, and every measured file stayed under the per-file budget. A fast
- * failing suite and an empty selection are refusals, not cheap rounds.
+ * Runs one Vitest process per requested test file with the repository's JSON
+ * reporter, prints the seconds each measured file took slowest first, and exits 0
+ * only when Vitest exited 0, every requested file's own report named it, and every
+ * measured file stayed under the per-file budget. A fast failing suite and an empty
+ * selection are refusals, not cheap rounds.
  *
  * Baseline measured on one Windows session of this repository, 2026-11-28,
  * before the fixture cut in this change:

@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   judgeRuntime,
   main,
@@ -120,4 +120,40 @@ describe('cli decisions through an injected spawn', () => {
     expect(run(['--budget', '0.001'], fake())).toBe(1)
     expect(run(['--budget', '600'], fake())).toBe(0)
   })
+})
+
+it('orders the printed timings slowest first and refuses a foreign report', () => {
+  const longer = fileURLToPath(new URL('./verify-runtime.test.ts', import.meta.url))
+  const shorter = fileURLToPath(new URL('../../scripts/lib/workspace.ts', import.meta.url))
+  const files = [longer, shorter]
+  const seen: string[] = []
+  const spawn = (_command: string, args: readonly string[]): { status: number } => {
+    const flag = args.find((value) => value.startsWith('--outputFile='))
+    const output = flag?.slice('--outputFile='.length)
+    const requested = args[args.length - 1] as string
+    const name = process.env.FOREIGN === '1' ? files[0] : requested
+    if (output !== undefined) {
+      writeFileSync(output, JSON.stringify({ testResults: [{ name, startTime: 0, endTime: 1 }] }))
+    }
+    const wait = requested === files[0] ? 200 : 10
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait)
+    return { status: 0 }
+  }
+  const log = vi.spyOn(console, 'log').mockImplementation((line: string) => {
+    seen.push(String(line))
+  })
+  try {
+    expect(main(files, { spawn: spawn as never })).toBe(0)
+  } finally {
+    log.mockRestore()
+  }
+  const timings = seen.filter((line) => line.includes(' s  '))
+  expect(timings[0]).toContain('verify-runtime.test.ts')
+
+  process.env.FOREIGN = '1'
+  try {
+    expect(main([shorter], { spawn: spawn as never })).toBe(1)
+  } finally {
+    delete process.env.FOREIGN
+  }
 })
