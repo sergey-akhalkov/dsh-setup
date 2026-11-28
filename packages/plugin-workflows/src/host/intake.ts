@@ -19,7 +19,13 @@ import {
 import { runDeferredStep } from './gates.js'
 import type { HostAuth } from './host-auth.js'
 import { issueCompletionReceipt } from './receipts.js'
-import { concentratedClassSuffix, errorContractOf, passContractOf } from './review.js'
+import {
+  concentratedClassSuffix,
+  concentratedClassText,
+  concentratedFindingClasses,
+  errorContractOf,
+  passContractOf,
+} from './review.js'
 import { readUnitReviewRecord } from './review-restart.js'
 import {
   MAX_TOOL_STEP_ATTEMPTS,
@@ -513,65 +519,77 @@ export async function advanceIntake(input: IntakeAdvanceInput): Promise<IntakeAd
                 recordId,
               )
         // The verification above and this read must describe one publication;
-        // a successor that landed in between is left to the next advance.
+        // a successor with a different failure class is left to the review
+        // step, which verifies the current record itself.
+        const existingStep = run.steps.find((entry) => entry.id === step.id)
         if (
           record !== undefined &&
           record.verdict === 'ERROR' &&
-          record.digest === existingError.evidence.digest
+          record.digest === existingError.evidence.digest &&
+          (existingStep?.failureClass === undefined ||
+            record.failureClass === undefined ||
+            record.failureClass === existingStep.failureClass)
         ) {
           const recordFindings = Array.isArray(record.findings)
             ? (record.findings as Array<{ class?: unknown }>)
             : []
-          const classSummary = concentratedClassSuffix(recordFindings)
-          const existingStep = run.steps.find((entry) => entry.id === step.id)
-          // The same publication keeps its original message (and a recovered
-          // blocked state) even when another formatter wrote it; only a changed
-          // verdict or repeated-class summary is refreshed.
-          const unchanged =
-            existingStep?.reason?.includes('ERROR') === true &&
-            (classSummary === '' || existingStep.reason.includes(classSummary))
-          if (existingStep?.state === 'blocked' && unchanged) {
+          const classText = concentratedClassText(concentratedFindingClasses(recordFindings)) ?? ''
+          const signature = {
+            verdict: 'ERROR' as const,
+            findings: recordFindings.length,
+            classes: classText,
+          }
+          const currentSettlement = existingStep?.settlement
+          const sameSettlement =
+            currentSettlement?.verdict === signature.verdict &&
+            currentSettlement.findings === signature.findings &&
+            currentSettlement.classes === signature.classes
+          if (classText === '') {
+            // Distinct classes add no line: preserve an unchanged original
+            // ERROR text, otherwise let the review step settle the current
+            // record with its own formatter.
+            if (existingStep?.state === 'blocked' && sameSettlement) {
+              return { run, completed: false, waiting: waitingFor(step, stepContext) }
+            }
+          } else {
+            if (existingStep?.state === 'blocked' && sameSettlement) {
+              return { run, completed: false, waiting: waitingFor(step, stepContext) }
+            }
+            const failureClass =
+              typeof record.failureClass === 'string' ? ` (${record.failureClass})` : ''
+            const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : ''
+            const selector =
+              section === undefined
+                ? recordId === undefined
+                  ? ''
+                  : `, task: "${recordId}"`
+                : `, section: "${section}"`
+            const remedy =
+              change === undefined
+                ? 'fix them and start a fresh round'
+                : `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${input.definition.id}", change: "${change}"${selector})`
+            const reason = `the current review record is an ERROR${failureClass} at digest ${record.digest} (record ${existingError.evidence.path})${detail}${concentratedClassSuffix(recordFindings)}; ${remedy}; the step stays incomplete without approval or completion, the close is allowed with the failure visible, and the next close retries the review`
+            const evidence = {
+              kind: 'record' as const,
+              path: existingError.evidence.path,
+              digest: existingError.evidence.digest,
+            }
+            run = settleStep(
+              run,
+              step.id,
+              existingStep?.state === 'blocked' ? 'blocked' : 'failed',
+              {
+                at,
+                reason,
+                evidence,
+                settlement: signature,
+                ...(typeof record.failureClass === 'string'
+                  ? { failureClass: record.failureClass }
+                  : {}),
+              },
+            )
             return { run, completed: false, waiting: waitingFor(step, stepContext) }
           }
-          const failureClass =
-            typeof record.failureClass === 'string' ? ` (${record.failureClass})` : ''
-          const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : ''
-          const selector =
-            section === undefined
-              ? recordId === undefined
-                ? ''
-                : `, task: "${recordId}"`
-              : `, section: "${section}"`
-          const remedy =
-            change === undefined
-              ? 'fix them and start a fresh round'
-              : `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${input.definition.id}", change: "${change}"${selector})`
-          const reason = `the current review record is an ERROR${failureClass} at digest ${record.digest} (record ${existingError.evidence.path})${detail}${classSummary}; ${remedy}; the step stays incomplete without approval or completion, the close is allowed with the failure visible, and the next close retries the review`
-          const evidence = {
-            kind: 'record' as const,
-            path: existingError.evidence.path,
-            digest: existingError.evidence.digest,
-          }
-          if (existingStep?.state === 'blocked') {
-            run = settleStep(run, step.id, 'blocked', {
-              at,
-              reason,
-              evidence,
-              ...(typeof record.failureClass === 'string'
-                ? { failureClass: record.failureClass }
-                : {}),
-            })
-            return { run, completed: false, waiting: waitingFor(step, stepContext) }
-          }
-          run = settleStep(run, step.id, 'failed', {
-            at,
-            reason,
-            evidence,
-            ...(typeof record.failureClass === 'string'
-              ? { failureClass: record.failureClass }
-              : {}),
-          })
-          return { run, completed: false, waiting: waitingFor(step, stepContext) }
         }
       }
       if (input.reviewStep === undefined) {

@@ -821,6 +821,67 @@ describe('change-intake engine', () => {
     expect(review?.reason).not.toContain('api-contract')
   })
 
+  it('keeps the original ERROR text when no finding class repeats', async () => {
+    const setup = await taskErrorSetup()
+    await writeFile(
+      join(setup.workspace, setup.recordPath),
+      `${JSON.stringify({
+        rule: 'task-review',
+        change: 'auth',
+        phase: 'task',
+        scope: 'task',
+        taskId: setup.taskId,
+        digest: setup.digest,
+        verdict: 'ERROR',
+        findings: [
+          {
+            severity: 'P1',
+            class: 'missing-test',
+            title: 'No test',
+            evidence: 'the change has no test',
+            fix: 'add the test',
+          },
+          {
+            severity: 'P1',
+            class: 'api-contract',
+            title: 'Contract drift',
+            evidence: 'the API differs',
+            fix: 'align the API',
+          },
+        ],
+        time: '2026-11-08T00:00:00.000Z',
+        target: { provider: 'codex-subagent' },
+      })}\n`,
+      'utf8',
+    )
+    const blocked = settleStep(setup.run, 'review', 'blocked', {
+      at: 1_500,
+      reason: 'the original review returned ERROR: the reviewer saw it',
+      evidence: { kind: 'record', path: setup.recordPath, digest: setup.digest },
+    })
+    let reviewed = 0
+    const result = await advanceIntake({
+      run: blocked,
+      definition: setup.definition,
+      values: { name: 'auth', taskId: setup.taskId },
+      evidenceContext: {
+        workspace: setup.workspace,
+        values: { name: 'auth', taskId: setup.taskId },
+      },
+      owned: new OwnedCalls(),
+      installedLegacy: new Set(),
+      now: 2_000,
+      reviewStep: async ({ run: current }) => {
+        reviewed += 1
+        return current
+      },
+    })
+    const review = result.run.steps.find((step) => step.id === 'review')
+    expect(reviewed).toBe(1)
+    expect(review?.reason).toBe('the original review returned ERROR: the reviewer saw it')
+    expect(review?.reason).not.toContain('concentrated classes:')
+  })
+
   it('keeps create-change open until .openspec.yaml exists without re-dispatching', async () => {
     const workspace = await tempWorkspace()
     const definition = intakeDefinition()

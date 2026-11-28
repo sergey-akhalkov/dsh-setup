@@ -70,6 +70,16 @@ export interface RunStep {
   readonly fallbackReason?: string
   /** The producer-owned failure class of a blocked or failed step. */
   readonly failureClass?: string
+  /** The structured review settlement this step was last written from. */
+  readonly settlement?: StepSettlement
+}
+
+/** The review verdict/findings identity of a settlement, free of rendered text. */
+export interface StepSettlement {
+  readonly verdict: 'PASS' | 'FINDINGS' | 'ERROR'
+  readonly findings: number
+  /** The normalized repeated-class line, or the empty string when none repeat. */
+  readonly classes: string
 }
 
 /**
@@ -502,6 +512,7 @@ export function settleStep(
     readonly reason?: string
     readonly failureClass?: string
     readonly attempts?: number
+    readonly settlement?: StepSettlement
   } = {},
 ): WorkflowRun {
   if (!run.steps.some((step) => step.id === stepId)) {
@@ -520,13 +531,19 @@ export function settleStep(
     updatedAt: at,
     steps: run.steps.map((step) =>
       step.id === stepId
-        ? (({ failureClass: _oldClass, reason: _oldReason, ...base }) => ({
+        ? (({
+            failureClass: _oldClass,
+            reason: _oldReason,
+            settlement: _oldSettlement,
+            ...base
+          }) => ({
             ...base,
             state,
             at,
             ...(evidence === undefined ? {} : { evidence }),
             ...(patch.attempts === undefined ? {} : { attempts: patch.attempts }),
             ...(reason === undefined ? {} : { reason }),
+            ...(patch.settlement === undefined ? {} : { settlement: patch.settlement }),
             ...(failureClass === undefined ? {} : { failureClass }),
           }))(step)
         : step,
