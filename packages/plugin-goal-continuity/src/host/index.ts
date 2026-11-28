@@ -1323,14 +1323,21 @@ function decisionDigestOf(argumentsValue: unknown): string {
 interface ReviewTrust {
   readonly keys: Set<string>
   readonly digests: Set<string>
+  readonly classifications: Map<string, string>
 }
 
 const reviewTrust = new WeakMap<Context, ReviewTrust>()
 
+function classificationFingerprint(classification: QuestionClassification | undefined): string {
+  return classification?.kind === 'operational'
+    ? `${classification.kind}\u0000${classification.default}\u0000${String(classification.reversible)}`
+    : (classification?.kind ?? '')
+}
+
 function reviewTrustFor(ctx: Context): ReviewTrust {
   let trust = reviewTrust.get(ctx)
   if (trust === undefined) {
-    trust = { keys: new Set(), digests: new Set() }
+    trust = { keys: new Set(), digests: new Set(), classifications: new Map() }
     reviewTrust.set(ctx, trust)
   }
   return trust
@@ -1558,7 +1565,9 @@ function reconcileDecisionGuard(
     } else if (event.type === 'tool/result') {
       const callId = String(event.data.message.toolCallId)
       const state = calls.get(callId) ?? { dispatched: true }
-      const repaired = /TOOL_OUTCOME_UNKNOWN/u.test(toolResultText(event))
+      const repaired =
+        (event.data as { readonly error?: { readonly code?: unknown } }).error?.code ===
+          'TOOL_OUTCOME_UNKNOWN' || /TOOL_OUTCOME_UNKNOWN/u.test(toolResultText(event))
       state.result = event.data.message.isError !== true || repaired
       calls.set(callId, state)
     }
@@ -2344,9 +2353,9 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
       subjectComplete = questionSubjectComplete(exec.arguments, workspace)
       decisionDigest = decisionDigestOf(exec.arguments)
       const bottleneckId = currentBottleneckId(agent)
-      reconcileDecisionGuard(workspace, goal.id, sessionEvents(agent))
+      reconcileDecisionGuard(reviewWorkspace, goal.id, sessionEvents(agent))
       const key = decisionGuardKey(decisionDigest, bottleneckId)
-      const open = readDecisionGuard(workspace, goal.id).entries.filter(
+      const open = readDecisionGuard(reviewWorkspace, goal.id).entries.filter(
         (entry) => entry.phase !== 'outcome',
       )
       if (!open.some((entry) => entry.key === key) && open.length >= MAX_DECISION_GUARD_ENTRIES) {
@@ -2356,14 +2365,14 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
           'goal-question-review',
         )
       }
-      const reserved = reserveDecisionGuard(workspace, goal.id, {
+      const reserved = reserveDecisionGuard(reviewWorkspace, goal.id, {
         key,
         decisionDigest,
         askCallId: String(exec.callId),
         ...(bottleneckId === undefined ? {} : { bottleneckId }),
       })
       if (!reserved) {
-        const existing = readDecisionGuard(workspace, goal.id).entries.find(
+        const existing = readDecisionGuard(reviewWorkspace, goal.id).entries.find(
           (entry) => entry.key === decisionGuardKey(decisionDigest as string, bottleneckId),
         )
         return denyWith(
@@ -2396,7 +2405,7 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
     const callId = String(exec.callId)
     /** Release a provisional decision when the review or dispatch refuses it. */
     const releaseGuard = (): void => {
-      if (guarded) releaseDecisionGuard(workspace, goal.id, callId)
+      if (guarded) releaseDecisionGuard(reviewWorkspace, goal.id, callId)
     }
     const cached = cachedVerdict(workspace, goal.id, digest)
     if (cached !== undefined) {
@@ -2413,7 +2422,11 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
         // A cache entry is trusted only if this process obtained the same review
         // and the reviewer saw every decision-bearing field.
         const trust = reviewTrustFor(ctx)
-        if (subjectComplete && trust.digests.has(digest)) {
+        if (
+          subjectComplete &&
+          trust.digests.has(digest) &&
+          trust.classifications.get(digest) === classificationFingerprint(cached.classification)
+        ) {
           trust.keys.add(
             questionReviewKey(goal.id, callId, digest, decisionDigest, cached.classification),
           )
@@ -2610,6 +2623,7 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
       if (subjectComplete && outcome.verdict.classification !== undefined) {
         const trust = reviewTrustFor(ctx)
         trust.digests.add(digest)
+        trust.classifications.set(digest, classificationFingerprint(outcome.verdict.classification))
         trust.keys.add(
           questionReviewKey(
             goal.id,
@@ -2630,7 +2644,7 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
       if (exec.name !== ASK_USER_QUESTION_TOOL || exec.agent === undefined) return
       const goal = readCurrentGoal(ctx, exec.agent)
       if (goal === undefined) return
-      const workspace = workspaceFor(ctx, exec.agent)
+      const workspace = stateWorkspaceFor(ctx, exec.agent)
       if (result.isError === true) {
         releaseDecisionGuard(workspace, goal.id, String(exec.callId))
       } else {
@@ -5291,6 +5305,14 @@ function normalizedOption(label: string): string {
     .toLowerCase()
 }
 
+/** Resolve a recorded label to its exact offered spelling, rejecting ambiguity. */
+function canonicalOption(offered: readonly string[], value: string): string | undefined {
+  if (offered.includes(value)) return value
+  const normalized = normalizedOption(value)
+  const candidates = offered.filter((label) => normalizedOption(label) === normalized)
+  return candidates.length === 1 ? candidates[0] : undefined
+}
+
 /** One offered question option. */
 interface AskOption {
   readonly label: string
@@ -5452,20 +5474,23 @@ function authenticateDecisions(
           `work_checkpoint.${field} claims an answer that ask call "${decision.askCallId}" did not return or receive`,
         )
       }
-      const offered = question.options?.map((option) => normalizedOption(option.label)) ?? []
-      if (decision.option !== undefined) {
-        const normalized = normalizedOption(decision.option)
-        if (!offered.includes(normalized)) {
-          throw new Error(`work_checkpoint.${field}.option is not an offered option`)
-        }
-        if (!answer.selected.some((label) => normalizedOption(label) === normalized)) {
+      const offered = question.options?.map((option) => option.label) ?? []
+      const option =
+        decision.option === undefined ? undefined : canonicalOption(offered, decision.option)
+      if (option !== undefined) {
+        if (!answer.selected.includes(option)) {
           throw new Error(`work_checkpoint.${field}.option contradicts the actual answer`)
         }
+      } else if (decision.option !== undefined) {
+        throw new Error(`work_checkpoint.${field}.option is not an offered option`)
       }
-      const actualSelected = answer.selected.map(normalizedOption).sort()
+      const actualSelected = [...answer.selected].sort()
       if (decision.selected !== undefined) {
-        const recorded = [...decision.selected].map(normalizedOption).sort()
-        if (JSON.stringify(actualSelected) !== JSON.stringify(recorded)) {
+        const recorded = decision.selected.map((value) => canonicalOption(offered, value))
+        if (recorded.some((value) => value === undefined)) {
+          throw new Error(`work_checkpoint.${field}.selected is not an offered option`)
+        }
+        if (JSON.stringify(actualSelected) !== JSON.stringify([...recorded].sort())) {
           throw new Error(`work_checkpoint.${field}.selected contradicts the actual answer`)
         }
       } else if (actualSelected.length > 1) {
@@ -5485,7 +5510,11 @@ function authenticateDecisions(
       } else if (decision.answer !== undefined) {
         throw new Error(`work_checkpoint.${field}.answer contradicts the actual custom answer`)
       }
-      return decision
+      return {
+        ...decision,
+        ...(option === undefined ? {} : { option }),
+        ...(decision.selected === undefined ? {} : { selected: actualSelected }),
+      }
     }
 
     // An assumption is only the declared reversible operational default of a
@@ -5511,10 +5540,7 @@ function authenticateDecisions(
         `work_checkpoint.${field} is assumed but the question declares no (Recommended) default`,
       )
     }
-    if (
-      decision.option === undefined ||
-      normalizedOption(decision.option) !== normalizedOption(declared)
-    ) {
+    if (decision.option === undefined || decision.option !== declared) {
       throw new Error(`work_checkpoint.${field}.option must be the declared default "${declared}"`)
     }
     if (goal === undefined) {
@@ -5525,7 +5551,7 @@ function authenticateDecisions(
     if (
       classification?.kind !== 'operational' ||
       classification.reversible !== true ||
-      normalizedOption(classification.default) !== normalizedOption(declared)
+      classification.default !== declared
     ) {
       throw new Error(
         `work_checkpoint.${field} is assumed but the question review did not authenticate this reversible operational default`,

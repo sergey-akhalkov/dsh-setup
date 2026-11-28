@@ -1501,14 +1501,13 @@ export function checkpointCloseIssue(input: {
         ? record.outcome
         : ''
   if (outcome !== 'continue') {
-    // A done plan is stale once a newer human answer is in the log; the owned
-    // close cannot prove that answer was considered without an amendment.
-    const latest = input.checkpointOrder
-    const newer = (input.questionReplies ?? []).find(
-      (reply) => latest === undefined || reply.order > latest,
+    // A done plan is stale while any human answer lacks its authenticated amendment.
+    const decisions = persistedDecisions(record)
+    const uncovered = (input.questionReplies ?? []).find(
+      (reply) => !decisions.some((decision) => decision.askCallId === reply.askCallId),
     )
-    if (!stale && newer !== undefined) {
-      return `a newer answer to ask ${newer.askCallId} arrived after this checkpoint; record an amended work_checkpoint naming it before the close`
+    if (!stale && uncovered !== undefined) {
+      return `an answer to ask ${uncovered.askCallId} has no authenticated amendment; record one before the close`
     }
     return stale
       ? 'the checkpoint is older than the configured step interval; call work_checkpoint again before the close'
@@ -1552,6 +1551,12 @@ export function checkpointCloseIssue(input: {
     }
   } else if (action === 'user_decision') {
     const decisions = persistedDecisions(record)
+    const uncovered = (input.questionReplies ?? []).find(
+      (reply) => !decisions.some((decision) => decision.askCallId === reply.askCallId),
+    )
+    if (uncovered !== undefined) {
+      return `an answer to ask ${uncovered.askCallId} has no authenticated amendment; record one before the close`
+    }
     const decision = decisions.find((entry) => entry.id === id || entry.askCallId === id)
     if (decision === undefined) {
       return `bottleneck "${id}" needs the authenticated answer or assumption recorded in an amended work_checkpoint; a dispatched or pending question alone does not satisfy it`

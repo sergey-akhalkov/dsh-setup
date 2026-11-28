@@ -1208,7 +1208,7 @@ describe('owned checkpoint decisions', () => {
         checkpointOrder: 1,
         questionReplies: [{ askCallId: 'ask-2', order: 2 }],
       }),
-    ).toContain('newer answer')
+    ).toContain('authenticated amendment')
     const decisions = [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }]
     const digest = createHash('sha256')
       .update(JSON.stringify({ checkpointId: 'checkpoint-1-aaaaaaaa', revision: 1, decisions }))
@@ -1250,7 +1250,7 @@ describe('owned checkpoint decisions', () => {
         ],
         defaultOnPending: true,
       }),
-    ).toContain('newer answer')
+    ).toContain('authenticated amendment')
   })
 
   it('rejects decisions edited after the write-time digest', () => {

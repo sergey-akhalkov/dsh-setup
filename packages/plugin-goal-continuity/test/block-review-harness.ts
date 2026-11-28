@@ -361,12 +361,18 @@ export class BlockReviewHarness {
     return callId
   }
 
-  toolResult(callId: string, text: string, isError = false): void {
+  toolResult(
+    callId: string,
+    text: string,
+    isError = false,
+    error?: { readonly code: string },
+  ): void {
     this.append({
       type: 'tool/result',
       data: {
         turn: 1,
         step: 1,
+        ...(error === undefined ? {} : { error }),
         message: {
           id: `result-${this.events.length}`,
           role: 'tool',

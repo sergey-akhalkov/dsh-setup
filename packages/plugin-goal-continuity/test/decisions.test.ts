@@ -587,7 +587,9 @@ it('keeps a reservation answerable after a TOOL_OUTCOME_UNKNOWN repair', async (
     roundTurn(harness)
     const first = await harness.question(ASK)
     harness.dispatchOnly(first.callId)
-    harness.toolResult(first.callId, 'TOOL_OUTCOME_UNKNOWN', true)
+    harness.toolResult(first.callId, 'the timed question outcome is unknown', true, {
+      code: 'TOOL_OUTCOME_UNKNOWN',
+    })
     const second = await harness.question(ASK)
     expect(JSON.stringify(second.decision)).toContain('GOAL_DECISION_ALREADY_ASKED')
   } finally {
