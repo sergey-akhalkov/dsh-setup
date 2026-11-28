@@ -1500,9 +1500,37 @@ export function apply(ctx, config = {}) {
                     stored.evidence?.kind === 'record' &&
                     stored.evidence.path === recordPath &&
                     stored.evidence.digest === digest) {
-                    // Recovery already classified this record; keep the blocked run so a
-                    // later restart does not interrupt it.
-                    return run;
+                    // Recovery already classified this record; keep the blocked run and
+                    // populate the structured settlement an older run predates, so the
+                    // next unchanged close reuses it instead of demoting it to failed.
+                    const recordFindings = Array.isArray(record.findings)
+                        ? record.findings
+                        : [];
+                    const settlement = {
+                        verdict: verdict === 'FINDINGS'
+                            ? 'FINDINGS'
+                            : verdict === 'ERROR'
+                                ? 'ERROR'
+                                : 'PASS',
+                        findings: recordFindings.length,
+                        classes: concentratedClassText(concentratedFindingClasses(recordFindings)) ?? '',
+                    };
+                    const current = stored.settlement;
+                    if (current?.verdict === settlement.verdict &&
+                        current.findings === settlement.findings &&
+                        current.classes === settlement.classes) {
+                        return run;
+                    }
+                    const settled = settleStep(run, reviewStep.id, 'blocked', {
+                        at: journal.time(),
+                        reason: stored.reason,
+                        evidence: stored.evidence,
+                        settlement,
+                        ...(typeof record.failureClass === 'string'
+                            ? { failureClass: record.failureClass }
+                            : {}),
+                    });
+                    return setRunStatus(settled, 'blocked', journal.time(), stored.reason);
                 }
                 const evidence = { kind: 'record', path: recordPath, digest: digest ?? '' };
                 if (verdict === 'PASS' && digest !== undefined) {
@@ -1518,9 +1546,15 @@ export function apply(ctx, config = {}) {
                             evidence: check.evidence,
                         }), 'running', journal.time());
                         // A gated flow settles only its owned review here; subsequent
-                        // steps belong to normal advancement.
-                        if (definition.settings.gate !== 'review')
-                            return reviewedRun;
+                        // steps belong to normal advancement. A final required review that
+                        // leaves every step done completes the run instead of leaving a
+                        // running run for the next restart to interrupt.
+                        if (definition.settings.gate !== 'review') {
+                            const incomplete = definition.steps.some((step) => reviewedRun.steps.find((entry) => entry.id === step.id)?.state !== 'done');
+                            return incomplete
+                                ? reviewedRun
+                                : setRunStatus(reviewedRun, 'completed', journal.time());
+                        }
                         const reviewed = await settleRemaining(reviewedRun);
                         if (reviewed === undefined)
                             return undefined;
@@ -5539,7 +5573,12 @@ export function apply(ctx, config = {}) {
                 return await next();
             // Capture the session lifecycle before any await: a disposal during the
             // receipt/change reads must invalidate this call's gate.
-            const sessionGenerationAtEntry = sessionGeneration(String(agent.session.id));
+            const sessionId = String(agent.session.id);
+            const sessionGenerationAtEntry = sessionGeneration(sessionId);
+            // Capture the originating turn before any await: a later turn's
+            // cancellation state must not decide this start.
+            const entryTurn = turns.get(sessionId);
+            const cancelled = () => turnCancelled(sessionId, entryTurn);
             // Invocation order: a call that started before a checkpoint amendment
             // but returned after it must not count as a later remedy call.
             if (workspaceFor(services, agent.session) !== undefined) {
@@ -5558,13 +5597,7 @@ export function apply(ctx, config = {}) {
                 }
             }
             const command = shellCommandOf(exec);
-            const sessionId = String(agent.session.id);
-            // Capture the originating turn before any await: a later turn's
-            // cancellation state must not decide this start.
-            const entryTurn = turns.get(sessionId);
-            const cancelled = () => turnCancelled(sessionId, entryTurn);
             const definitions = await definitionsFor(workspace);
-            await recoverIfNeeded(workspace);
             await seedTriggerIdentities(workspace, sessionId).catch(() => undefined);
             const releaseAdmission = await acquireAdmission(workspace);
             try {
@@ -7272,12 +7305,12 @@ export function apply(ctx, config = {}) {
                 return readAuthenticatedRun(workspace, runId, auth);
             },
             startRun: async (definition, _at, selection) => {
-                await recoverIfNeeded(workspace);
                 const sessionId = String(agent.session.id);
-                // Bind the start to the turn that entered it: a queued start must not
-                // observe a later turn's cancellation state.
+                // Bind the start to the turn that entered it before any await: a queued
+                // start must not observe a later turn's cancellation state.
                 const entryTurn = turnMetrics.get(sessionId)?.turn ?? turns.get(sessionId);
                 const cancelled = () => turnCancelled(sessionId, entryTurn);
+                await recoverIfNeeded(workspace);
                 const reviewStep = definition.steps.find((step) => step.executor === 'review');
                 let context = {};
                 if (reviewStep === undefined) {

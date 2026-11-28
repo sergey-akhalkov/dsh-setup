@@ -405,6 +405,11 @@ export declare function recordReviewFailure(input: {
     readonly baseline?: ReviewRecordBaseline;
     /** True once the run was stopped; a cancelled publication writes no record. */
     readonly cancelled?: () => boolean;
+    /** The settled provider thread, so an engine ERROR still carries it. */
+    readonly thread?: {
+        readonly id: string;
+        readonly reuse: 'resumed' | 'created' | 'inferred';
+    };
 }): Promise<ReviewRunResult>;
 /**
  * The step's record contract narrowed to the ERROR verdict, when it is one.
