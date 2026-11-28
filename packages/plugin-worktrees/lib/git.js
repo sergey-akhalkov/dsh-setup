@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, open, opendir, readdir, readlink, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 /** A git invocation exited non-zero. */
 export class GitCommandError extends Error {
     exitCode;
@@ -46,7 +46,7 @@ function gitEnvironment() {
 /** The production runner: spawn git, stream stdout, enforce the optional byte cap. */
 export function defaultGitRunner(args, cwd, options = {}) {
     return new Promise((done, failed) => {
-        const child = spawn('git', [...args], {
+        const child = spawn('git', ['--no-optional-locks', ...args], {
             cwd,
             env: gitEnvironment(),
             windowsHide: true,
@@ -113,6 +113,7 @@ const DEFAULT_MAX_CHANGED_FILES = 5_000;
 const DEFAULT_MAX_FLAGGED_FILES = 500;
 const DEFAULT_MAX_UNMERGED_COMMITS = 500;
 const DEFAULT_WORKTREE_CONCURRENCY = 4;
+const DEFAULT_WORKTREE_TIMEOUT_MS = 60_000;
 function optionsWithDefaults(options) {
     return {
         run: options.run ?? defaultGitRunner,
@@ -122,6 +123,7 @@ function optionsWithDefaults(options) {
         maxFlaggedFiles: options.maxFlaggedFiles ?? DEFAULT_MAX_FLAGGED_FILES,
         maxUnmergedCommits: options.maxUnmergedCommits ?? DEFAULT_MAX_UNMERGED_COMMITS,
         worktreeConcurrency: options.worktreeConcurrency ?? DEFAULT_WORKTREE_CONCURRENCY,
+        worktreeTimeoutMs: options.worktreeTimeoutMs ?? DEFAULT_WORKTREE_TIMEOUT_MS,
     };
 }
 /** Run one git command with the per-command timeout; truncation is reported, not thrown. */
@@ -226,6 +228,41 @@ export function isInside(parent, child) {
         return false;
     const prefix = normalizedBase.endsWith(sep) ? normalizedBase : `${normalizedBase}${sep}`;
     return normalizedTarget.startsWith(prefix);
+}
+/**
+ * Exact containment for paths that were already canonicalized with `realpath`.
+ * On Windows the host path comparison folds case; two siblings that differ only
+ * by case on a case-sensitive volume are still distinct, so containment checks
+ * must compare the canonical names case-sensitively.
+ */
+export function isCanonicalInside(parent, child) {
+    if (child === parent)
+        return false;
+    const prefix = parent.endsWith(sep) ? parent : `${parent}${sep}`;
+    return child.startsWith(prefix);
+}
+/**
+ * Resolve one checkout-relative path's parent with `realpath`, keeping the leaf
+ * itself unfollowed. undefined means the parent resolves outside the checkout
+ * (an intermediate symlink or junction), or the parent does not exist.
+ */
+export async function containedLeaf(root, relative) {
+    const clean = relative.replace(/[\\/]+$/u, '');
+    if (clean === '')
+        return undefined;
+    let rootReal;
+    let parentReal;
+    try {
+        rootReal = await realpath(root);
+        const parentRelative = dirname(clean);
+        parentReal = await realpath(parentRelative === '.' ? rootReal : join(rootReal, parentRelative));
+    }
+    catch {
+        return undefined;
+    }
+    if (parentReal !== rootReal && !isCanonicalInside(rootReal, parentReal))
+        return undefined;
+    return { path: join(parentReal, basename(clean)) };
 }
 /** Decode UTF-8 losslessly; undefined when the bytes are not valid UTF-8. */
 function decodeUtf8(bytes) {
@@ -563,7 +600,7 @@ async function readFlagged(options, cwd) {
             issue: `more than ${String(options.maxFlaggedFiles)} flagged files; their contents were not verified`,
         };
     }
-    const indexListing = await git(options, ['ls-files', '-s', '-z', '--', ...flaggedPaths.map((e) => e.path)], cwd, { maxBytes: 4 * 1024 * 1024 });
+    const indexListing = await git(options, ['--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...flaggedPaths.map((e) => e.path)], cwd, { maxBytes: 4 * 1024 * 1024 });
     if (indexListing.truncated) {
         return {
             flagged: flaggedPaths.map((entry) => ({ path: entry.path, tag: entry.tag, differs: false })),
@@ -783,16 +820,40 @@ async function readSubmodule(options, cwd) {
 }
 const DEFAULT_MAX_NESTED_DIRECTORIES = 2_000;
 const DEFAULT_MAX_NESTED_DEPTH = 32;
-/** Whether two names resolve to the same filesystem object (case variants). */
+/**
+ * Whether two names are the same filesystem object (case variants). Equal,
+ * reliable file IDs prove identity; different reliable IDs prove distinct
+ * objects (a case-sensitive volume may hold both `.git` and `.GIT`). Only when
+ * the IDs are unavailable does the canonical path decide, and a failure to
+ * establish identity is reported as undefined so the caller can fail closed.
+ */
 async function sameFilesystemEntry(left, right) {
-    const [leftStats, rightStats] = await Promise.all([lstat(left), lstat(right)]);
-    if (leftStats.ino !== 0 && leftStats.dev === rightStats.dev && leftStats.ino === rightStats.ino) {
-        return true;
+    let leftStats;
+    let rightStats;
+    try {
+        ;
+        [leftStats, rightStats] = await Promise.all([lstat(left), lstat(right)]);
     }
-    const [leftReal, rightReal] = await Promise.all([realpath(left), realpath(right)]);
-    return process.platform === 'win32'
-        ? leftReal.toLowerCase() === rightReal.toLowerCase()
-        : leftReal === rightReal;
+    catch {
+        return undefined;
+    }
+    if (leftStats.ino !== 0 && rightStats.ino !== 0) {
+        return leftStats.dev === rightStats.dev && leftStats.ino === rightStats.ino;
+    }
+    // Without reliable IDs, an entry-type difference is still decisive.
+    if (leftStats.isDirectory() !== rightStats.isDirectory())
+        return false;
+    if (leftStats.isFile() !== rightStats.isFile())
+        return false;
+    if (leftStats.isSymbolicLink() !== rightStats.isSymbolicLink())
+        return false;
+    try {
+        const [leftReal, rightReal] = await Promise.all([realpath(left), realpath(right)]);
+        return leftReal === rightReal;
+    }
+    catch {
+        return undefined;
+    }
 }
 /**
  * Find Git checkouts nested below one working tree, ignored directories
@@ -809,7 +870,7 @@ export async function readNestedCheckouts(root, openDirectory = opendir, markerE
             return false;
         throw error;
     }
-}) {
+}, sameEntry = sameFilesystemEntry) {
     const pending = [
         { absolute: root, relative: '', depth: 0 },
     ];
@@ -861,10 +922,17 @@ export async function readNestedCheckouts(root, openDirectory = opendir, markerE
                     let sameMarker = entry.name === '.git';
                     if (!sameMarker) {
                         try {
-                            sameMarker =
-                                current.relative === ''
-                                    ? await sameFilesystemEntry(join(current.absolute, '.git'), join(current.absolute, entry.name))
-                                    : await markerExists(current.absolute);
+                            const identity = current.relative === ''
+                                ? await sameEntry(join(current.absolute, '.git'), join(current.absolute, entry.name))
+                                : await markerExists(current.absolute);
+                            if (identity === undefined) {
+                                return {
+                                    checkouts,
+                                    complete: false,
+                                    issue: `the nested-checkout scan could not establish whether "${current.relative === '' ? '.' : current.relative}" holds a Git marker`,
+                                };
+                            }
+                            sameMarker = identity;
                         }
                         catch (error) {
                             return {
@@ -929,9 +997,8 @@ export async function readNestedCheckouts(root, openDirectory = opendir, markerE
 export async function readWorktree(checkout, identity, options = {}, signal) {
     const resolved = optionsWithDefaults(options);
     const cwd = checkout.path;
-    const [created, status, commit] = await Promise.all([
+    const [created, commit] = await Promise.all([
         creationMs(checkout, identity),
-        readStatus(resolved, cwd, signal),
         readCommitTime(resolved, cwd, checkout.head),
     ]);
     const commitMs = commit.ms;
@@ -978,12 +1045,11 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
         if (merged === undefined)
             unmergedComplete = false;
     }
-    const [submodule, nested] = await Promise.all([
-        readSubmodule(resolved, cwd),
-        readNestedCheckouts(cwd),
-    ]);
-    // Verify flagged files after the containment walk: an assume-unchanged edit
-    // made during that slow read must not survive an earlier clean verdict.
+    // Verify flagged files first and containment/submodules after them: a flagged
+    // edit made during the expensive hashing is followed by the containment walk,
+    // and a nested checkout created during that hashing is seen by it. The status
+    // inventory is the final bounded read, so a new file created during the slow
+    // scans is not missed.
     let flagged = [];
     let flaggedComplete = true;
     let flaggedIssue;
@@ -997,12 +1063,22 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
         flaggedComplete = false;
         flaggedIssue = `the flagged-file state could not be read: ${errorText(error)}`;
     }
+    const [submodule, nested] = await Promise.all([
+        readSubmodule(resolved, cwd),
+        readNestedCheckouts(cwd),
+    ]);
+    const status = await readStatus(resolved, cwd, signal);
     const activityMs = await activityMsFor(cwd, [
         ...status.changed.map((file) => file.path),
         // Only a verified differing flagged file is activity; touching an
         // unchanged flagged file must not postpone cleanup.
         ...flagged.filter((file) => file.differs).map((file) => file.path),
     ]);
+    // A stalled row needs a complete inactivity proof: a timed-out status read can
+    // omit a recently edited path, so an incomplete status can never establish it.
+    const activityComplete = commit.complete && status.complete;
+    const activityIssue = commit.issue ??
+        (status.complete ? undefined : (status.issue ?? 'the status read is incomplete'));
     // A tracked gitlink's checkout is a submodule, not another repository's
     // checkout; the policy keeps the two reasons apart.
     const gitlinks = new Set(submodule.gitlinks);
@@ -1014,8 +1090,8 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
         createdComplete: created.complete,
         ...(created.issue === undefined ? {} : { createdIssue: created.issue }),
         lastActivityMs: Math.max(commitMs, activityMs),
-        activityComplete: commit.complete,
-        ...(commit.issue === undefined ? {} : { activityIssue: commit.issue }),
+        activityComplete,
+        ...(activityIssue === undefined ? {} : { activityIssue }),
         changed: status.changed,
         statusComplete: status.complete,
         ...(status.issue === undefined ? {} : { statusIssue: status.issue }),
@@ -1164,7 +1240,7 @@ async function registrationMs(checkoutPath, commonDir) {
     if (named === '')
         return { issue: "the checkout's .git marker names no Git directory" };
     const adminDir = await canonical(isAbsolute(named) ? named : resolve(checkoutPath, named));
-    if (!isInside(join(commonDir, 'worktrees'), adminDir)) {
+    if (!isCanonicalInside(join(commonDir, 'worktrees'), adminDir)) {
         return {
             issue: `the worktree registration "${adminDir}" is outside the repository's worktrees directory`,
         };
@@ -1238,16 +1314,58 @@ async function activityMsFor(root, paths) {
 function errorText(error) {
     return error instanceof Error ? error.message : String(error);
 }
+/** A kept row for a worktree whose initial inventory read did not finish. */
+function incompleteWorktreeFacts(checkout, issue) {
+    return {
+        checkout,
+        createdMs: 0,
+        createdComplete: false,
+        createdIssue: issue,
+        lastActivityMs: 0,
+        activityComplete: false,
+        activityIssue: issue,
+        changed: [],
+        statusComplete: false,
+        statusIssue: issue,
+        unmerged: [],
+        unmergedComplete: false,
+        flagged: [],
+        flaggedComplete: false,
+        flaggedIssue: issue,
+        submodulePopulated: true,
+        submoduleIssue: issue,
+        nestedCheckouts: [],
+        submoduleCheckouts: [],
+        nestedComplete: false,
+        nestedIssue: issue,
+        contains: [],
+    };
+}
 /** Read every linked worktree of the workspace's repository. */
 export async function readRepository(workspace, options = {}) {
     const resolved = optionsWithDefaults(options);
     const identity = await resolveRepositoryIdentity(workspace, options);
     const checkouts = await listCheckouts(workspace, options);
-    const facts = await mapLimit(checkouts, resolved.worktreeConcurrency, async (checkout) => readWorktree(checkout, identity, options));
+    const facts = await mapLimit(checkouts, resolved.worktreeConcurrency, async (checkout) => {
+        let timer;
+        const timeout = new Promise((resolve) => {
+            timer = setTimeout(() => {
+                resolve(incompleteWorktreeFacts(checkout, `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms`));
+            }, resolved.worktreeTimeoutMs);
+        });
+        const read = readWorktree(checkout, identity, options).catch((error) => incompleteWorktreeFacts(checkout, `the worktree read failed: ${errorText(error)}`));
+        try {
+            return await Promise.race([read, timeout]);
+        }
+        finally {
+            if (timer !== undefined)
+                clearTimeout(timer);
+        }
+    });
     const canonicalPaths = await Promise.all(facts.map(async (entry) => canonical(entry.checkout.path)));
     const worktrees = facts.map((entry, index) => {
         const own = canonicalPaths[index] ?? entry.checkout.path;
-        const contains = canonicalPaths.filter((other, otherIndex) => otherIndex !== index && isInside(own, other));
+        const contains = canonicalPaths.filter((other, otherIndex) => otherIndex !== index && isCanonicalInside(own, other));
         return { ...entry, contains };
     });
     return {
@@ -1280,6 +1398,79 @@ export class ContentBudgetError extends Error {
     constructor(message) {
         super(message);
         this.name = 'ContentBudgetError';
+    }
+}
+/** The loss set changed while it was being fingerprinted. */
+export class ContentBoundaryError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'ContentBoundaryError';
+    }
+}
+/** One shared byte budget across every file in one fingerprint calculation. */
+export class DigestBudget {
+    limit;
+    used = 0;
+    constructor(limit) {
+        this.limit = limit;
+    }
+    get remaining() {
+        return Math.max(0, this.limit - this.used);
+    }
+    charge(bytes) {
+        this.used += bytes;
+        if (this.used > this.limit) {
+            throw new ContentBudgetError(`the changed files exceed the ${String(this.limit)}-byte fingerprint input budget, so force delete is unavailable`);
+        }
+    }
+}
+/**
+ * Hash one checkout-relative path under a shared budget. Intermediate symlinks
+ * and junctions are resolved before the leaf is inspected, so a parent that
+ * points outside the checkout is refused without opening the external file. A
+ * leaf symlink keeps its raw-target-byte digest and is never followed.
+ */
+export async function digestInside(root, relative, budget) {
+    const leaf = await containedLeaf(root, relative);
+    if (leaf === undefined) {
+        throw new ContentBoundaryError(`"${relative}" resolves outside the checkout through a symlink or junction`);
+    }
+    let stats;
+    try {
+        stats = await lstat(leaf.path);
+    }
+    catch (error) {
+        if (error.code === 'ENOENT')
+            return 'deleted';
+        throw error;
+    }
+    if (stats.isSymbolicLink()) {
+        const target = await readlink(leaf.path, { encoding: 'buffer' });
+        budget.charge(target.length);
+        return `symlink:${createHash('sha256').update(target).digest('hex')}`;
+    }
+    if (stats.isDirectory())
+        return 'directory';
+    if (!stats.isFile())
+        throw new ContentBoundaryError(`"${relative}" is not a regular file`);
+    if (stats.size > budget.remaining) {
+        throw new ContentBudgetError(`"${relative}" is larger than the remaining fingerprint input budget`);
+    }
+    const handle = await open(leaf.path, 'r');
+    try {
+        const hash = createHash('sha256');
+        const buffer = Buffer.alloc(64 * 1024);
+        for (;;) {
+            const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+            if (bytesRead === 0)
+                break;
+            budget.charge(bytesRead);
+            hash.update(buffer.subarray(0, bytesRead));
+        }
+        return hash.digest('hex');
+    }
+    finally {
+        await handle.close();
     }
 }
 /**
@@ -1401,6 +1592,28 @@ function registrationChange(before, after) {
         return undefined;
     return `the worktree registration changed while it was read: ${changes.join('; ')}`;
 }
+/** Whether two reads describe the same removable candidate state. */
+function sameSafetySnapshot(left, right) {
+    const changed = (facts) => facts.changed
+        .map((file) => `${file.path}\u0000${file.code}\u0000${file.untracked ? 'u' : 't'}`)
+        .sort()
+        .join('\u0001');
+    const flagged = (facts) => facts.flagged
+        .map((file) => `${file.path}\u0000${file.differs ? 'differs' : 'same'}`)
+        .sort()
+        .join('\u0001');
+    const paths = (list) => [...list].sort().join('\u0001');
+    return (left.checkout.head === right.checkout.head &&
+        (left.checkout.branch ?? '') === (right.checkout.branch ?? '') &&
+        left.statusComplete === right.statusComplete &&
+        changed(left) === changed(right) &&
+        left.flaggedComplete === right.flaggedComplete &&
+        flagged(left) === flagged(right) &&
+        left.submodulePopulated === right.submodulePopulated &&
+        left.nestedComplete === right.nestedComplete &&
+        paths(left.nestedCheckouts) === paths(right.nestedCheckouts) &&
+        paths(left.contains) === paths(right.contains));
+}
 /**
  * Re-read one worktree only, without waiting for unrelated checkouts: Git
  * registration, the candidate's own safety facts, and containment of every
@@ -1427,7 +1640,7 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
         return undefined;
     const afterEntry = after[current];
     const own = afterPaths[current];
-    const contains = afterPaths.filter((other, otherIndex) => otherIndex !== current && other !== undefined && isInside(own, other));
+    const contains = afterPaths.filter((other, otherIndex) => otherIndex !== current && other !== undefined && isCanonicalInside(own, other));
     // The final registration owns the lock state: a lock that appeared during
     // the facts read must still protect the checkout.
     let freshFacts = { ...facts, checkout: afterEntry, contains };
@@ -1443,10 +1656,30 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
     const finalBase = primaryEntry === undefined
         ? {}
         : await selectBase(resolved, identity.primary, primaryEntry.branch);
-    if (finalBase.base !== identity.base || finalBase.baseCommit !== identity.baseCommit) {
+    const finalIdentity = {
+        primary: identity.primary,
+        commonDir: identity.commonDir,
+        bare: identity.bare,
+        ...(finalBase.base === undefined ? {} : { base: finalBase.base }),
+        ...(finalBase.baseCommit === undefined ? {} : { baseCommit: finalBase.baseCommit }),
+    };
+    const baseChanged = finalBase.base !== identity.base || finalBase.baseCommit !== identity.baseCommit;
+    if (baseChanged) {
         // The ancestry was measured against a base that has since changed, so it
         // cannot prove the candidate merged; drop it to unknown.
         freshFacts = withoutAncestry(freshFacts);
     }
-    return { identity, facts: freshFacts };
+    // The registration and base reads above are the last shared reads before a
+    // removal. Re-read the candidate and refuse if any safety fact moved during
+    // them; the sweep and the direct route both treat changedReason as "keep".
+    const verify = await readWorktree(afterEntry, finalIdentity, options, signal);
+    const verified = { ...verify, contains };
+    if (!sameSafetySnapshot(freshFacts, verified)) {
+        return {
+            identity: finalIdentity,
+            facts: verified,
+            changedReason: 'the checkout changed during the final verification',
+        };
+    }
+    return { identity: finalIdentity, facts: baseChanged ? withoutAncestry(verified) : verified };
 }

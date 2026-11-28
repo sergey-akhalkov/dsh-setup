@@ -106,7 +106,7 @@ describe('session 1950ab52 replay', () => {
     turnStart(harness, 1)
     directMessage(harness)
     toolCall(harness, 'write', { file_path: 'src/a.ts', content: 'x' })
-    checkpointCall(harness, continuePlan('keep the first step'), { turn: 1 })
+    checkpointCall(harness, resumablePlan('keep the first step'), { turn: 1 })
     turnEnd(harness, COMPLETED, 1)
     await harness.flush()
     expect(countCalls(harness, 'create')).toBe(1)
@@ -116,10 +116,7 @@ describe('session 1950ab52 replay', () => {
     // Turn 2: the same decision is asked twice in one goal round.
     turnStart(harness, 2)
     goalMessage(harness, goal, goal.roundsStarted)
-    const first = await harness.questionGate(ASK, {
-      pending: true,
-      callId: 'call-pending',
-    })
+    const first = await harness.questionGate(ASK, { pending: true })
     expect(first.allowed).toBe(true)
 
     // The reviewer returned the operational classification; the gate persisted it
@@ -144,10 +141,7 @@ describe('session 1950ab52 replay', () => {
       reversible: true,
     })
 
-    const second = await harness.questionGate(ASK, {
-      pending: true,
-      callId: 'call-pending',
-    })
+    const second = await harness.questionGate(ASK, { pending: true })
     expect(second.allowed).toBe(false)
     expect(JSON.stringify(second.decision)).toContain('GOAL_DECISION_ALREADY_ASKED')
 

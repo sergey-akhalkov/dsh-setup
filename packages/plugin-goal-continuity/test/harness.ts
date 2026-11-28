@@ -325,6 +325,8 @@ export interface HarnessOptions {
     readonly agentPreset?: boolean
     readonly inheritsParentContext?: boolean
   }
+  /** Preset ids the fake agent-preset roster exposes. */
+  readonly presets?: readonly string[]
 }
 
 export async function flush(): Promise<void> {
@@ -433,6 +435,11 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         dispose: async () => undefined,
       }),
     } as never)
+    ctx.provide('agentPresets', {
+      remoteExportList: async () => ({
+        presets: (options.presets ?? ['goal-reviewer']).map((id) => ({ id })),
+      }),
+    } as never)
   } else if (options.subagents === true) ctx.provide('subagents', {} as never)
   const mountedAt = Date.now()
   if (options.events !== undefined) events.push(...options.events)
@@ -519,6 +526,8 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     )
     const allowed = (decision as { kind?: string }).kind !== 'deny'
     if (allowed) {
+      const payload =
+        result.pending === true && result.callId === undefined ? { ...result, callId } : result
       emitSession({
         type: 'tool/call',
         time: Date.now(),
@@ -540,7 +549,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
             role: 'tool',
             source: { kind: 'tool', callId },
             toolCallId: callId,
-            content: [{ type: 'text', text: JSON.stringify(result) }],
+            content: [{ type: 'text', text: JSON.stringify(payload) }],
             isError: false,
           },
         },
@@ -611,6 +620,10 @@ export function lateAnswer(harness: Harness, callId = 'call-pending', text = 'th
   } as never)
 }
 export function directMessage(harness: Harness): void {
+  directMessageText(harness, 'keep going')
+}
+
+export function directMessageText(harness: Harness, text: string): void {
   harness.emitSession({
     type: 'user/message',
     seq: 1,
@@ -618,7 +631,7 @@ export function directMessage(harness: Harness): void {
     data: {
       id: randomUUID(),
       role: 'user',
-      content: [{ type: 'text', text: 'keep going' }],
+      content: [{ type: 'text', text }],
       source: { kind: 'user' },
     },
   })
@@ -659,9 +672,25 @@ export function toolCall(
   harness: Harness,
   name: string,
   args: Record<string, unknown>,
-  options: { isError?: boolean; turn?: number; result?: string } = {},
+  options: { isError?: boolean; turn?: number; result?: string; callId?: string } = {},
 ): string {
-  const callId = `call-${randomUUID()}`
+  const callId = options.callId ?? `call-${randomUUID()}`
+  let resultText = options.result
+  if (name === 'ask_user_question' && resultText !== undefined) {
+    try {
+      const value: unknown = JSON.parse(resultText)
+      if (
+        typeof value === 'object' &&
+        value !== null &&
+        (value as { pending?: unknown }).pending === true &&
+        (value as { callId?: unknown }).callId === undefined
+      ) {
+        resultText = JSON.stringify({ ...(value as Record<string, unknown>), callId })
+      }
+    } catch {
+      // A non-JSON ask result is emitted unchanged.
+    }
+  }
   const turn = options.turn ?? 1
   harness.emitSession({
     type: 'tool/call',
@@ -681,7 +710,10 @@ export function toolCall(
         source: { kind: 'tool', callId },
         toolCallId: callId,
         content: [
-          { type: 'text', text: options.isError === true ? 'failed' : (options.result ?? 'ok') },
+          {
+            type: 'text',
+            text: options.isError === true ? 'failed' : (resultText ?? 'ok'),
+          },
         ],
         isError: options.isError === true,
       },
@@ -711,9 +743,13 @@ export function askCall(
   result: Record<string, unknown>,
   options: { isError?: boolean; turn?: number } = {},
 ): string {
+  const callId = `call-${randomUUID()}`
+  const payload =
+    result.pending === true && result.callId === undefined ? { ...result, callId } : result
   return toolCall(harness, 'ask_user_question', args, {
     ...options,
-    result: JSON.stringify(result),
+    callId,
+    result: JSON.stringify(payload),
   })
 }
 

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { goalContinuityStateDirectory } from '../lib/index.js'
@@ -9,6 +9,7 @@ import {
   createHarness,
   goalMessage,
   type Harness,
+  lateAnswer,
   noticeText,
   setGoal,
   turnEnd,
@@ -132,6 +133,276 @@ describe('compaction recovery', () => {
     expect(harness.injected).toHaveLength(1)
   })
 
+  it('does not bypass the hard cap when replaying a compacted claim', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      config: { hardMaxGoalRounds: 10 },
+      initialGoal: { roundsStarted: 11, maxGoalRounds: 20, activation: 'disarmed' },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+      ],
+    })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    writeRecord(harness, 'recovery.json', {
+      version: 1,
+      goalId: goal.id,
+      revision: goal.revision,
+      turn: 1,
+      cause: 'agent-error',
+      phase: 'compacted',
+      at: 'now',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+
+  it('settles a claim whose resume already committed before the crash', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: {
+        id: 'goal-fixed',
+        roundsStarted: 2,
+        activation: 'disarmed',
+        revision: 2,
+      },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+        {
+          type: 'goal/change',
+          data: {
+            kind: 'goal/change',
+            operation: 'resume',
+            goal: { id: 'goal-fixed', revision: 2, phase: 'active' },
+            roundsStarted: 2,
+          },
+          seq: 3,
+        },
+      ],
+    })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    writeRecord(harness, 'recovery.json', {
+      version: 1,
+      goalId: goal.id,
+      revision: 1,
+      turn: 1,
+      cause: 'agent-error',
+      phase: 'compacted',
+      at: 'now',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    let claim = true
+    try {
+      readRecord(harness, 'recovery.json')
+    } catch {
+      claim = false
+    }
+    expect(claim).toBe(false)
+  })
+
+  it('blocks visibly when compaction rejects with a non-error value', async () => {
+    const harness = createHarness({
+      compaction: { compactNow: vi.fn(async () => Promise.reject(null)) },
+    })
+    setGoal(harness, { roundsStarted: 2 })
+    await terminalAbort(harness, FINAL)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    let claim = true
+    try {
+      readRecord(harness, 'recovery.json')
+    } catch {
+      claim = false
+    }
+    expect(claim).toBe(false)
+  })
+
+  it('claims the settled identity before waiting for idle', async () => {
+    const compaction = compactionFake()
+    const harness = createHarness({ compaction })
+    setGoal(harness, { roundsStarted: 2 })
+    harness.emitStatus('running')
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness)
+    goalMessage(harness, goal, 1)
+    turnEnd(harness, FINAL)
+    expect(readRecord(harness, 'recovery.json')).toMatchObject({ phase: 'claimed', turn: 1 })
+    goal.revision += 1
+    harness.emitStatus('idle')
+    await settle(harness)
+    expect(compaction.compactNow).not.toHaveBeenCalled()
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+
+  it('releases a late answer before the terminal recovery veto', async () => {
+    const compaction = compactionFake()
+    const harness = createHarness({ compaction })
+    setGoal(harness, { roundsStarted: 2 })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    const question = askCall(
+      harness,
+      { questions: [{ id: 'which', question: 'Which?' }] },
+      { pending: true },
+      { turn: 1 },
+    )
+    turnEnd(harness, COMPLETED, 1)
+    await settle(harness)
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'pending-decision' })
+    turnStart(harness, 2)
+    lateAnswer(harness, question, JSON.stringify({ answers: [{ id: 'which', selected: ['a'] }] }))
+    checkpointCall(
+      harness,
+      {
+        outcome: 'continue',
+        verified: ['the answer is available'],
+        lanes: [{ id: 'main', owner: 'lead', scope: ['src'], state: 'running' }],
+        bottleneck: {
+          id: 'next',
+          owner: 'lead',
+          action: 'lead_action',
+          blockingLanes: [],
+          targets: ['src/a.ts'],
+        },
+        decisions: [{ id: 'which', askCallId: question, kind: 'answered', option: 'a' }],
+        next: 'continue',
+      },
+      { turn: 2 },
+    )
+    turnEnd(harness, FINAL, 2)
+    await settle(harness)
+    let present = true
+    try {
+      readRecord(harness, 'withholding.json')
+    } catch {
+      present = false
+    }
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(present).toBe(false)
+    expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
+  it('keeps a logged Stop from the watchdog after a failed marker write', async () => {
+    vi.useFakeTimers()
+    try {
+      const harness = createHarness({
+        restart: true,
+        knownClear: true,
+        config: { watchdogSeconds: 5, watchdogGraceSeconds: 0 },
+        initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+        events: [
+          { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+          {
+            type: 'user/message',
+            data: { source: { kind: 'goal' } },
+            seq: 2,
+          },
+          {
+            type: 'turn/end',
+            data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } },
+            seq: 3,
+          },
+        ],
+      })
+      await harness.flush()
+      expect(countCalls(harness, 'resume')).toBe(0)
+      await vi.advanceTimersByTimeAsync(5_000)
+      await harness.flush()
+      expect(countCalls(harness, 'resume')).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('replays the non-goal Stop opt-in at restart', async () => {
+    const optedIn = createHarness({
+      restart: true,
+      knownClear: true,
+      config: { resumeAfterUserStop: 'non-goal' },
+      initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'user/message', data: { source: { kind: 'user' } }, seq: 2 },
+        {
+          type: 'turn/end',
+          data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } },
+          seq: 3,
+        },
+      ],
+    })
+    await settle(optedIn)
+    expect(countCalls(optedIn, 'resume')).toBe(1)
+
+    const goalRound = createHarness({
+      restart: true,
+      knownClear: true,
+      config: { resumeAfterUserStop: 'non-goal' },
+      initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'user/message', data: { source: { kind: 'goal' } }, seq: 2 },
+        {
+          type: 'turn/end',
+          data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } },
+          seq: 3,
+        },
+      ],
+    })
+    await settle(goalRound)
+    expect(countCalls(goalRound, 'resume')).toBe(0)
+  })
+
+  it('reuses a paid final resume slot during terminal recovery', async () => {
+    const harness = createHarness({
+      compaction: compactionFake(),
+      consumed: { resumes: 1 },
+      config: { maxSessionResumes: 1 },
+    })
+    setGoal(harness, { roundsStarted: 2 })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    writeRecord(harness, 'operation.json', {
+      version: 1,
+      kind: 'resume',
+      goalId: goal.id,
+      revision: goal.revision,
+      resumes: 1,
+      extensions: {},
+      at: 'now',
+    })
+    await terminalAbort(harness, FINAL)
+    expect(countCalls(harness, 'resume')).toBe(1)
+    expect(readRecord(harness, 'consumed.json')).toMatchObject({ resumes: 1 })
+  })
+
+  it('starts maintenance on idle and then retries if the driver wakes first', async () => {
+    const compaction = compactionFake()
+    const harness = createHarness({ compaction })
+    setGoal(harness, { roundsStarted: 2 })
+    harness.emitStatus('running')
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness)
+    goalMessage(harness, goal, 1)
+    turnEnd(harness, FINAL)
+    harness.emitStatus('idle')
+    harness.emitStatus('running')
+    await settle(harness)
+    expect(compaction.compactNow).toHaveBeenCalledTimes(1)
+    expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
   it('does not bypass the session budget, the round cap, or recovery.enabled false', async () => {
     const budget = createHarness({
       compaction: compactionFake(),
@@ -204,7 +475,6 @@ describe('compaction recovery', () => {
       { questions: [{ id: 'pick', question: 'which?' }] },
       {
         pending: true,
-        callId: 'call-pending',
       },
     )
     turnEnd(pending, MAX_TOKENS)
@@ -374,6 +644,95 @@ describe('compaction recovery', () => {
 })
 
 describe('recovery safety vetoes', () => {
+  for (const name of ['stop-marker.json', 'consumed.json']) {
+    it(`withholds when ${name} is version-1 but malformed`, async () => {
+      const harness = createHarness({
+        restart: true,
+        knownClear: true,
+        initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+        events: [
+          { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+          { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+        ],
+      })
+      writeRecord(harness, name, { version: 1 })
+      await settle(harness)
+      expect(countCalls(harness, 'resume')).toBe(0)
+      expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'fault' })
+    })
+  }
+
+  it('preserves a valid done withholding while a counter is corrupt', async () => {
+    const first = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+      ],
+    })
+    writeRecord(first, 'withholding.json', {
+      version: 1,
+      reason: 'done',
+      detail: 'the plan declared done',
+      at: 'now',
+    })
+    writeRecord(first, 'consumed.json', { version: 1 })
+    await settle(first)
+    expect(countCalls(first, 'resume')).toBe(0)
+    expect(readRecord(first, 'withholding.json')).toMatchObject({ reason: 'done' })
+
+    writeRecord(first, 'consumed.json', { version: 1, resumes: 0, extensions: {} })
+    const second = createHarness({
+      sessionId: first.agent.session.id,
+      workspace: first.workspace,
+      restart: true,
+      knownClear: true,
+      initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+      events: first.agent.session.snapshotEvents(),
+    })
+    turnStart(second, 2)
+    checkpointCall(
+      second,
+      {
+        outcome: 'continue',
+        lanes: [{ id: 'main', owner: 'lead', scope: ['src'], state: 'running' }],
+        bottleneck: { id: 'next', owner: 'lead', action: 'lead_action', blockingLanes: [] },
+        next: 'continue',
+      },
+      { turn: 2 },
+    )
+    turnEnd(second, COMPLETED, 2)
+    await settle(second)
+    expect(countCalls(second, 'resume')).toBe(0)
+    expect(readRecord(second, 'withholding.json')).toMatchObject({ reason: 'done' })
+  })
+
+  it('uses the durable done checkpoint when no withholding survived restart', async () => {
+    const first = createHarness()
+    await first.flush()
+    setGoal(first, { activation: 'disarmed' })
+    const goal = first.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(first, 1)
+    goalMessage(first, goal, 1)
+    checkpointCall(first, { outcome: 'done', next: 'finished' }, { turn: 1 })
+    turnEnd(first, COMPLETED, 1)
+    await first.flush()
+    rmSync(join(stateDir(first), 'withholding.json'), { force: true })
+    const second = createHarness({
+      sessionId: first.agent.session.id,
+      workspace: first.workspace,
+      restart: true,
+      knownClear: true,
+      initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+      events: first.agent.session.snapshotEvents(),
+    })
+    await settle(second)
+    expect(countCalls(second, 'resume')).toBe(0)
+  })
+
   const ask = {
     questions: [
       {
@@ -405,7 +764,7 @@ describe('recovery safety vetoes', () => {
     expect(countCalls(harness, 'resume')).toBe(1)
   })
 
-  it('treats a cancelled compaction as a user Stop without a second turn', async () => {
+  it('preserves the interrupted claim when compaction is cancelled by disposal', async () => {
     const cancelled = Object.assign(new Error('cancelled'), {
       name: 'ManualCompactionError',
       code: 'cancelled',
@@ -417,16 +776,38 @@ describe('recovery safety vetoes', () => {
     await terminalAbort(harness, FINAL)
     expect(countCalls(harness, 'resume')).toBe(0)
     expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(readRecord(harness, 'recovery.json')).toMatchObject({ phase: 'claimed' })
+    let marker = true
+    try {
+      readRecord(harness, 'stop-marker.json')
+    } catch {
+      marker = false
+    }
+    expect(marker).toBe(false)
+  })
+
+  it('treats a compaction cancelled by a user Stop as a Stop', async () => {
+    const cancelled = Object.assign(new Error('cancelled'), {
+      name: 'ManualCompactionError',
+      code: 'cancelled',
+      cause: { kind: 'user' },
+    })
+    const harness = createHarness({
+      compaction: { compactNow: vi.fn(async () => Promise.reject(cancelled)) },
+    })
+    setGoal(harness, { roundsStarted: 2 })
+    await terminalAbort(harness, FINAL)
+    expect(countCalls(harness, 'resume')).toBe(0)
     expect(readRecord(harness, 'stop-marker.json')).toMatchObject({
       goalId: harness.goals.goal?.id,
     })
-    let withholding: unknown
+    let claim = true
     try {
-      withholding = readRecord(harness, 'withholding.json')
+      readRecord(harness, 'recovery.json')
     } catch {
-      withholding = undefined
+      claim = false
     }
-    expect(withholding).toBeUndefined()
+    expect(claim).toBe(false)
   })
 
   it('does not recover past a pending decision from an earlier turn', async () => {
@@ -640,11 +1021,13 @@ describe('recovery safety vetoes', () => {
       kind: 'resume',
       goalId: goal.id,
       revision: goal.revision,
+      resumes: 2,
+      extensions: {},
       at: 'now',
     })
     await settle(harness)
     expect(countCalls(harness, 'resume')).toBe(1)
-    expect(readRecord(harness, 'consumed.json')).toMatchObject({ resumes: 1 })
+    expect(readRecord(harness, 'consumed.json')).toMatchObject({ resumes: 2 })
     let present = true
     try {
       readRecord(harness, 'operation.json')
@@ -658,7 +1041,7 @@ describe('recovery safety vetoes', () => {
     const harness = createHarness({
       restart: true,
       knownClear: true,
-      consumed: { resumes: 0, extensions: { 'goal-fixed': 1 } },
+      consumed: { resumes: 0, extensions: {} },
       config: { maxRoundExtensions: 2 },
       initialGoal: {
         id: 'goal-fixed',
@@ -676,6 +1059,8 @@ describe('recovery safety vetoes', () => {
       kind: 'extension',
       goalId: 'goal-fixed',
       revision: 1,
+      resumes: 0,
+      extensions: { 'goal-fixed': 1 },
       at: 'now',
     })
     await settle(harness)

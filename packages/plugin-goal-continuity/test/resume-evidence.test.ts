@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  askCall,
   checkpointCall,
   countCalls,
   createHarness,
@@ -201,11 +202,10 @@ describe('checkpoint-evidenced continuation', () => {
     if (goal === undefined) throw new Error('test goal missing')
     goalMessage(harness, goal, 1)
     checkpointCall(harness, continuePlan('user_decision', 'first-night', 'check the log at 07:00'))
-    toolCall(
+    askCall(
       harness,
-      'ask_user_question',
       { questions: [{ id: 'first-night', question: 'Check the log now?' }] },
-      { result: '{"pending":true,"callId":"call-pending"}' },
+      { pending: true },
     )
     turnEnd(harness, COMPLETED, 1)
     harness.emitStatus('idle')

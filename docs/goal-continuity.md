@@ -404,7 +404,8 @@ call writes one atomic local record:
 
 The session key is the SHA-256 prefix of the session id, matching the delegation session ledger; the
 record carries the decision, a stable checkpoint id (`checkpoint-<turn>-<hash>`), the host tool
-`callId`, a write-time `digest` over the checkpoint id, revision, and stored decisions, a
+`callId`, a write-time `digest` over the checkpoint id, revision, the stored decisions, and — when
+the age is nonzero — the persisted `bottleneckAge` and `bottleneckChanged` fields, a
 session-wide `revision` that identifies the persisted checkpoint (the age gate and the `retro`
 verifier trust only the revision and call the current write attempted), the turn, the time, and the
 session. It also carries the authenticated `decisions`, the lane plan with each lane's consecutive
@@ -420,8 +421,11 @@ never a tracked file. The tool result is a short summary that starts with the de
 tool call id, followed by the checkpoint id, the workspace-relative record path, the lane count, the
 derived remainder, the computed parallel flag, the bottleneck, and the decision count.
 
-A write failure still counts as a successful checkpoint for the close gate: the tool returns the
-decision with a bounded warning naming the record failure, and never claims that a record exists.
+A write failure without authenticated decisions still counts as a successful checkpoint for the close
+gate: the tool returns the decision with a bounded warning naming the record failure, and never claims
+that a record exists. A write failure that carries an answered or assumed decision fails the tool
+call instead: the decision stays unrecorded, the guard is not promoted, and a successful retry is
+required before the checkpoint can satisfy the close.
 
 ### Close gate and the UNCHECKED cap
 

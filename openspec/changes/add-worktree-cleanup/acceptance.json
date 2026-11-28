@@ -278,7 +278,7 @@
   ],
   "task93": {
     "result": "pass",
-    "recordedAt": "2026-11-27T20:09:34.500Z",
+    "recordedAt": "2026-11-27T20:09:34.5Z",
     "environment": {
       "dshVersion": "0.2.2-rc.5",
       "dshHome": "<throwaway DSH_HOME>",
@@ -591,16 +591,26 @@
     },
     "mockupParity": {
       "result": "pass",
-      "method": "rendered the built client bundle (real component functions and PANEL_CSS) through a DOM shim at 718 px and 360 px; screenshots with headless Chrome",
+      "method": "rendered the built client bundle (real component functions and PANEL_CSS) through a DOM shim at 718 px and 360 px with the current remediation; screenshots with headless Chrome; PNGs stored with the change",
       "screenshots": [
-        ".tmp/live-acceptance/parity/cleanup-718.png",
-        ".tmp/live-acceptance/parity/cleanup-360.png",
-        ".tmp/live-acceptance/parity/workspaces-718.png",
-        ".tmp/live-acceptance/parity/workspaces-360.png",
-        ".tmp/live-acceptance/parity/diff-718.png",
-        ".tmp/live-acceptance/parity/sheet-718.png"
+        "openspec/changes/add-worktree-cleanup/acceptance-evidence/parity/cleanup-718.png",
+        "openspec/changes/add-worktree-cleanup/acceptance-evidence/parity/cleanup-360.png",
+        "openspec/changes/add-worktree-cleanup/acceptance-evidence/parity/workspaces-718.png",
+        "openspec/changes/add-worktree-cleanup/acceptance-evidence/parity/workspaces-360.png",
+        "openspec/changes/add-worktree-cleanup/acceptance-evidence/parity/diff-718.png",
+        "openspec/changes/add-worktree-cleanup/acceptance-evidence/parity/sheet-718.png"
       ],
       "deviations": "design.md#mockup-parity lists the spec-backed deviations (filter above eight workspaces, protected primary strip, inventory order, lock glyph, standalone palette)."
+    },
+    "remediation": {
+      "at": "2026-11-28",
+      "scope": "review-findings remediation on branch impl/worktree-cleanup",
+      "automated": "packages/plugin-worktrees suite covers review-bound bulk force, junction containment, retained-ID refusal, workspace-scoped History, overview rescan, per-row outcomes, pre-turn confirmation, and recorder-field preservation",
+      "liveRerun": {
+        "status": "blocked",
+        "reason": "installed DSH app is 0.2.2-rc.2; its app.asar profile boot exits before the acceptance script can drive a session, and the CLI host has no live session for the plugin routes (The session is not live in this host). The earlier rc.5 live record is preserved and is not relabeled as this revision."
+      },
+      "parity": "six renders regenerated from the current built Client and stored under acceptance-evidence/parity"
     }
   }
 }

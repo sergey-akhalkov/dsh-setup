@@ -21,6 +21,7 @@ import {
   GitCommandError,
   type GitOptions,
   type GitRunner,
+  isCanonicalInside,
   isInside,
   listCheckouts,
   parseWorktreeListZ,
@@ -545,6 +546,32 @@ describe('nested checkouts', () => {
     expect(result.complete).toBe(true)
   })
 
+  it('traverses a .GIT directory when its filesystem identity is distinct', async () => {
+    async function* entries(items: Array<{ name: string; isDirectory: () => boolean }>) {
+      for (const item of items) yield item
+    }
+    const rootEntries = [
+      { name: '.git', isDirectory: () => true },
+      { name: '.GIT', isDirectory: () => true },
+    ]
+    const gitEntries = [{ name: 'nested', isDirectory: () => true }]
+    const openDirectory = async (path: string) => {
+      if (path === 'root') return entries(rootEntries)
+      if (path === join('root', '.GIT')) return entries(gitEntries)
+      if (path === join('root', '.git')) return entries([])
+      throw new Error(`unexpected directory: ${path}`)
+    }
+    const result = await readNestedCheckouts(
+      'root',
+      openDirectory,
+      async (path) => path === join('root', '.GIT', 'nested'),
+      // Distinct reliable IDs mean `.git` and `.GIT` are different objects.
+      async () => false,
+    )
+    expect(result.complete).toBe(true)
+    expect(result.checkouts).toEqual(['.GIT/nested'])
+  })
+
   it.skipIf(process.platform === 'win32' || process.platform === 'darwin')(
     'traverses a distinct .GIT directory at the checkout root',
     async () => {
@@ -939,6 +966,13 @@ describe('boundary and opaque-content guards', () => {
     // both must accept a child directly below the root.
     expect(isInside('/', '/.dsh/worktrees')).toBe(true)
   })
+
+  it('does not fold case for canonical containment', () => {
+    const base = resolve('work', 'repo')
+    expect(isCanonicalInside(base, resolve('work', 'repo', '.dsh'))).toBe(true)
+    // A case-sensitive volume can hold `repo` and `Repo` as distinct siblings.
+    expect(isCanonicalInside(base, resolve('work', 'Repo', '.dsh'))).toBe(false)
+  })
 })
 
 describe('inherited Git environment', () => {
@@ -1021,7 +1055,6 @@ describe('candidate revalidation', () => {
       GIT_AUTHOR_DATE: '2020-01-02T00:00:00Z',
       GIT_COMMITTER_DATE: '2020-01-02T00:00:00Z',
     })
-    const mergedBase = git(root, ['rev-parse', 'HEAD']).trim()
     const earlierBase = git(root, ['rev-parse', 'HEAD^1']).trim()
     let lists = 0
     const moving: GitRunner = async (args, cwd, options) => {
@@ -1034,7 +1067,9 @@ describe('candidate revalidation', () => {
     }
     const candidate = await readCandidateWorktree(root, lane, { run: moving })
     if (candidate === undefined) throw new Error('the candidate was not re-read')
-    expect(candidate.identity.baseCommit).toBe(mergedBase)
+    // The returned identity is the final verified base; the ancestry was
+    // dropped because both base commits changed during the read.
+    expect(candidate.identity.baseCommit).toBe(earlierBase)
     expect(candidate.facts.merged).toBeUndefined()
     expect(candidateRow(candidate).eligible).toBe(false)
   })

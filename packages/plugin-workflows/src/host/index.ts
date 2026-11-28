@@ -6298,30 +6298,71 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           }
           if (!Array.isArray(events)) return { replies: [] }
           const checkpointCalls = new Set<string>()
+          const askCalls = new Set<string>()
           const replies: Array<{ askCallId: string; order: number }> = []
           let checkpointOrder: number | undefined
+          let start = 0
           for (let index = 0; index < events.length; index += 1) {
+            const event = events[index] as {
+              type?: string
+              data?: { operation?: string; goal?: { id?: string } }
+            }
+            if (event?.type === 'goal/change' && event.data?.operation === 'create') {
+              start = index + 1
+            }
+          }
+          for (let index = start; index < events.length; index += 1) {
             const event = events[index] as
               | {
                   type?: string
                   data?: {
                     name?: string
                     callId?: unknown
-                    message?: { toolCallId?: unknown; isError?: boolean }
+                    message?: { toolCallId?: unknown; isError?: boolean; content?: unknown }
                     source?: { kind?: string; callId?: string }
                   }
                 }
               | undefined
-            if (event?.type === 'tool/call' && event.data?.name === 'work_checkpoint') {
-              checkpointCalls.add(String(event.data.callId))
+            if (event?.type === 'tool/call') {
+              if (event.data?.name === 'work_checkpoint') {
+                checkpointCalls.add(String(event.data.callId))
+              } else if (event.data?.name === 'ask_user_question') {
+                askCalls.add(String(event.data.callId))
+              }
               continue
             }
-            if (
-              event?.type === 'tool/result' &&
-              checkpointCalls.has(String(event.data?.message?.toolCallId)) &&
-              event.data?.message?.isError !== true
-            ) {
-              checkpointOrder = index
+            if (event?.type === 'tool/result') {
+              const callId = String(event.data?.message?.toolCallId)
+              if (event.data?.message?.isError !== true && checkpointCalls.has(callId)) {
+                checkpointOrder = index
+                continue
+              }
+              if (event.data?.message?.isError === true || !askCalls.has(callId)) continue
+              const content = event.data?.message?.content
+              const text = Array.isArray(content)
+                ? content
+                    .map((block) =>
+                      typeof block === 'object' &&
+                      block !== null &&
+                      (block as { type?: string }).type === 'text' &&
+                      typeof (block as { text?: unknown }).text === 'string'
+                        ? (block as { text: string }).text
+                        : '',
+                    )
+                    .join('')
+                : ''
+              try {
+                const value: unknown = JSON.parse(text)
+                if (
+                  typeof value === 'object' &&
+                  value !== null &&
+                  Array.isArray((value as { answers?: unknown }).answers)
+                ) {
+                  replies.push({ askCallId: callId, order: index })
+                }
+              } catch {
+                // A non-JSON tool result is not an answer batch.
+              }
               continue
             }
             if (event?.type !== 'user/message') continue

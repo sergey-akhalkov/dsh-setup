@@ -57,7 +57,7 @@ export interface Config {
   crossBlockRepeats?: number
   /** Recovery notices allowed in one turn before the reset (default 3). */
   maxInterventionsPerTurn?: number
-  /** Automatic turn resets allowed per session before the final stop (default 2). */
+  /** Consecutive automatic turn resets without a completed tool call before the final stop (default 2). */
   maxResetsPerSession?: number
   /** Maximum characters of the repeated line quoted in a notice or stop reason (default 80). */
   previewChars?: number
@@ -426,7 +426,7 @@ function resetNotice(
     [
       `Loop guard reset the previous turn after ${config.maxInterventionsPerTurn} recovery notices did not break the loop.`,
       `Repeated line: "${cappedPreview(detection.line, config.previewChars)}"`,
-      `This is reset ${resetsUsed} of ${config.maxResetsPerSession} for this session. From the latest tool results, reply with exactly three bullets:`,
+      `This is reset ${resetsUsed} of ${config.maxResetsPerSession} without a completed tool call. From the latest tool results, reply with exactly three bullets:`,
       '- done: what is already complete\n- verified: what the latest tool result proves\n- next: the next concrete action',
       'Then continue the task and do not repeat the line.',
     ].join('\n\n'),
@@ -439,17 +439,19 @@ function resetReason(detection: LoopDetection, config: ResolvedConfig): string {
   return `loop-guard:reset: reset the turn after ${config.maxInterventionsPerTurn} recovery notices; repeated line: "${cappedPreview(detection.line, config.previewChars)}"`
 }
 
-/** The final stop reason; it names the repeated line and the configured limits. */
+/** The final stop reason; it names the repeated line, the limits, and the missing progress. */
 function finalStopReason(detection: LoopDetection, config: ResolvedConfig): string {
-  return `loop-guard:final: the streamed ${detection.kind} kept repeating after ${config.maxInterventionsPerTurn} recovery notices and ${config.maxResetsPerSession} turn resets; repeated line: "${cappedPreview(detection.line, config.previewChars)}"`
+  const budget =
+    config.maxResetsPerSession === 0
+      ? 'turn resets are disabled (maxResetsPerSession: 0)'
+      : `${config.maxResetsPerSession} turn resets with no completed tool call between them`
+  return `loop-guard:final: the streamed ${detection.kind} kept repeating after ${config.maxInterventionsPerTurn} recovery notices and ${budget}; repeated line: "${cappedPreview(detection.line, config.previewChars)}"`
 }
 
 /** Pending step-end action: a turn reset followed by a notice, or the final stop. */
 interface PendingReset {
   readonly turn: number
   readonly signal: AbortSignal | undefined
-  readonly final: boolean
-  readonly reason: string
   readonly detection: LoopDetection
   readonly noticeId: MessageId | null
 }
@@ -492,6 +494,13 @@ function trackBlocks(open: Map<number, ContentBlockType>, chunk: StreamChunk): v
 function hasOpenToolCall(open: Map<number, ContentBlockType>): boolean {
   for (const kind of open.values()) if (kind === 'tool-call') return true
   return false
+}
+
+/** A completed tool-call block is progress; a malformed block-end is neither read nor treated as one. */
+function isCompletedToolCall(chunk: StreamChunk): boolean {
+  if (chunk.type !== 'block-end') return false
+  const block = (chunk as { block?: { type?: unknown } }).block
+  return block?.type === 'tool-call'
 }
 
 /** Only the guard's own hook cancellation may start the reset turn. */
@@ -556,21 +565,28 @@ export function apply(ctx: Context, config?: Config): void {
       }
       return
     }
-    const final = state.resets >= resolved.maxResetsPerSession
     state.pending = {
       turn: state.turn ?? -1,
       signal: options.signal,
-      final,
-      reason: final ? finalStopReason(detection, resolved) : resetReason(detection, resolved),
       detection,
       noticeId: state.noticeId,
     }
   }
 
+  /** A completed tool call restores only the reset budget; the turn keeps its spent notices. */
+  function markProgress(state: AgentState): void {
+    if (resolved.maxResetsPerSession > 0) state.resets = 0
+  }
+
   /** The one deferred action after the step-end publication unwinds. */
-  function finishReset(agent: Agent, state: AgentState, pending: PendingReset): void {
+  function finishReset(
+    agent: Agent,
+    state: AgentState,
+    pending: PendingReset,
+    reason: string,
+  ): void {
     const signal = pending.signal
-    if (signal?.aborted === true && !isOwnHook(signal.reason, pending.reason)) return
+    if (signal?.aborted === true && !isOwnHook(signal.reason, reason)) return
     if (pending.noticeId !== null) {
       try {
         agent.inbox.remove(pending.noticeId)
@@ -623,6 +639,8 @@ export function apply(ctx: Context, config?: Config): void {
     let disabled = false
     try {
       for await (const chunk of stream) {
+        // A completed tool-call block is progress even after a detection disabled the guard.
+        if (isCompletedToolCall(chunk)) markProgress(state)
         if (!disabled) {
           try {
             trackBlocks(open, chunk)
@@ -652,7 +670,7 @@ export function apply(ctx: Context, config?: Config): void {
   }
 
   ctx.on('session/event', (session: Session, event) => {
-    if (event.type !== 'step/end') return
+    if (event.type !== 'step/end' && event.type !== 'tool/result') return
     let agent: Agent | undefined
     try {
       agent = ctx.agents.get(session.id)
@@ -663,16 +681,25 @@ export function apply(ctx: Context, config?: Config): void {
     if (agent.session !== session) return
     const state = states.get(agent)
     if (state === undefined) return
+    if (event.type === 'tool/result') {
+      markProgress(state)
+      return
+    }
     const pending = state.pending
     if (pending === null || pending.turn !== event.data.turn) return
     state.pending = null
+    // Resolve final versus reset from the budget after this step's progress settled.
+    const final = state.resets >= resolved.maxResetsPerSession
+    const reason = final
+      ? finalStopReason(pending.detection, resolved)
+      : resetReason(pending.detection, resolved)
     try {
-      agent.cancel({ kind: 'hook', reason: pending.reason }, { keepInbox: true })
+      agent.cancel({ kind: 'hook', reason }, { keepInbox: true })
     } catch {
       return
     }
-    if (pending.final) return
+    if (final) return
     state.noticeId = null
-    queueMicrotask(() => finishReset(agent, state, pending))
+    queueMicrotask(() => finishReset(agent, state, pending, reason))
   })
 }

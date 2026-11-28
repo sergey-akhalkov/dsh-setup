@@ -38,6 +38,9 @@ vi.mock('react', () => ({
       runtime.states[slot] = typeof initial === 'function' ? (initial as () => unknown)() : initial
     }
     const set = (next: unknown): void => {
+      // A response from a torn-down render must not mutate the cleared slots,
+      // matching React's no-op update after unmount.
+      if (!(slot in runtime.states)) return
       const value =
         typeof next === 'function'
           ? (next as (previous: unknown) => unknown)(runtime.states[slot])
@@ -480,11 +483,24 @@ describe('registered pane', { timeout: 300_000 }, () => {
         },
       ],
     })
-    const refused = await settle(root, (rendered) =>
-      rendered.text.includes('changed after the confirmation'),
+    const refused = await settle(
+      root,
+      (rendered) =>
+        rendered.text.includes('changed after the confirmation') &&
+        rendered.text.includes('state.retry'),
     )
-    expect(refused.text).toContain('review.title')
+    // A refusal invalidates the old content+fingerprint pair; the review is
+    // closed and only a successful re-read may reopen force deletion.
+    expect(refused.text).not.toContain('review.title')
     expect(worktreeListed(fixture.root, fixture.unmerged)).toBe(true)
+    await render(root, {
+      clicks: [
+        (elements) => {
+          click(buttonContaining(elements, 'state.retry'), 'state.retry')
+        },
+      ],
+    })
+    await settle(root, (rendered) => rendered.text.includes('review.title'))
     await render(root, {
       clicks: [
         (elements) => {
@@ -560,9 +576,26 @@ describe('registered pane', { timeout: 300_000 }, () => {
         },
       ],
     })
-    const selected = await settle(root, (rendered) => rendered.text.includes('cleanup.forceMany'))
+    const selected = await settle(
+      root,
+      (rendered) =>
+        rendered.text.includes('cleanup.forceMany') &&
+        rendered.text.includes('cleanup.lossInventory') &&
+        inputByLabel(rendered.elements, 'cleanup.force')?.props.disabled === false,
+    )
     expect(inputByLabel(selected.elements, 'lane-kept')?.props.checked).toBe(true)
 
+    // The review confirmation must be loaded and acknowledged before the force
+    // action is enabled; the batch then submits the stored fingerprint.
+    await render(root, {
+      clicks: [
+        (elements) => {
+          const ack = inputByLabel(elements, 'cleanup.force')
+          if (ack === undefined) throw new Error('no cleanup acknowledgement')
+          ;(ack.props.onChange as (event: unknown) => void)({ target: { checked: true } })
+        },
+      ],
+    })
     await render(root, {
       clicks: [
         (elements) => {

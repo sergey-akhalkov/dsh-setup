@@ -196,6 +196,9 @@ export interface CheckpointCloseRecord {
     readonly outcome?: unknown;
     readonly lanes?: unknown;
     readonly decisions?: unknown;
+    readonly decisionKeys?: unknown;
+    readonly bottleneckAge?: unknown;
+    readonly bottleneckChanged?: unknown;
     readonly bottleneck?: {
         readonly id?: unknown;
         readonly owner?: unknown;
@@ -203,8 +206,6 @@ export interface CheckpointCloseRecord {
         readonly blockingLanes?: unknown;
         readonly targets?: unknown;
     };
-    readonly bottleneckAge?: unknown;
-    readonly bottleneckChanged?: unknown;
 }
 export interface CheckpointObservation {
     readonly toolName: string;

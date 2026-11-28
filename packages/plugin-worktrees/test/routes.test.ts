@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { WorktreesConfig } from '../src/host/config.ts'
 import {
@@ -163,8 +163,10 @@ const CONFIG: WorktreesConfig = {
 
 interface HostForOptions {
   readonly runGit?: GitRunner
+  readonly routeGit?: GitRunner
   readonly liveAgentCount?: () => Promise<number>
   readonly liveAgentCountNow?: () => number
+  readonly omitLiveAgentNow?: boolean
   readonly startSchedules?: boolean
   readonly catchUpDelayMs?: number
   readonly clock?: ScheduleClock
@@ -186,9 +188,9 @@ function hostFor(
     readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
     readRepository: (workspace) => readRepository(workspace),
     liveAgentCount: options.liveAgentCount ?? (async () => 0),
-    ...(options.liveAgentCountNow === undefined
+    ...(options.omitLiveAgentNow === true
       ? {}
-      : { liveAgentCountNow: options.liveAgentCountNow }),
+      : { liveAgentCountNow: options.liveAgentCountNow ?? (() => 0) }),
     remove: (primary, path, force, signal) =>
       removeCheckout(
         primary,
@@ -197,7 +199,9 @@ function hostFor(
         options.runGit === undefined ? {} : { run: options.runGit },
         signal,
       ),
-    ...(options.runGit === undefined ? {} : { runGit: options.runGit }),
+    ...(options.runGit === undefined && options.routeGit === undefined
+      ? {}
+      : { runGit: options.runGit ?? options.routeGit }),
     ...(options.clock === undefined ? {} : { clock: options.clock }),
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.catchUpDelayMs === undefined ? {} : { catchUpDelayMs: options.catchUpDelayMs }),
@@ -566,7 +570,7 @@ describe('worktree routes', { retry: 0 }, () => {
         readonly error?: string
         readonly confirmation?: { readonly reason: string; readonly fingerprint: string }
       }
-      expect(body.error).toContain('removal is refused')
+      expect(body.error).toContain('running a turn')
       expect(body.confirmation).toBeUndefined()
       expect(calls).toHaveLength(0)
       expectPaths(worktreePaths(root), lane)
@@ -898,7 +902,7 @@ describe('worktree routes', { retry: 0 }, () => {
       })
       expect(stale.status).toBe(409)
       const body = (await stale.json()) as { readonly error?: string }
-      expect(body.error).toContain('flagged file')
+      expect(body.error).toContain('changed after the confirmation')
       expect(calls).toHaveLength(0)
       expect(await readFile(join(lane, 'flagged.txt'), 'utf8')).toBe('edited between reads\n')
       expect(await readFile(join(lane, 'README.md'), 'utf8')).toBe('edited\n')
@@ -1113,6 +1117,7 @@ describe('worktree routes', { retry: 0 }, () => {
       readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
       readRepository: (workspace) => readRepository(workspace),
       liveAgentCount: async () => 0,
+      liveAgentCountNow: () => 0,
       remove: (primary, path, force, signal) =>
         removeCheckout(primary, path, force, { run: recording }, signal),
       startSchedules: false,
@@ -1330,7 +1335,7 @@ describe('live turn is a permanent removal refusal', { timeout: 240_000 }, () =>
       })
       expect(refused.status).toBe(409)
       const body = (await refused.json()) as { error?: string; confirmation?: unknown }
-      expect(body.error).toContain('removal is refused')
+      expect(body.error).toContain('running a turn')
       expect(body.confirmation).toBeUndefined()
       expect(removals).toHaveLength(0)
       expectPaths(worktreePaths(root), lane)
@@ -1386,9 +1391,10 @@ describe('live turn is a permanent removal refusal', { timeout: 240_000 }, () =>
       const routes = createWorktreeRoutes(host.routes)
       const detail = await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
       const shown = (await detail.json()) as DetailPayload
-      expect(shown.worktree.status).toBe('modified')
+      expect(shown.worktree.status).toBe('in use')
+      expect(shown.worktree.permanent).toBe(true)
       expect(shown.confirmation).toBeUndefined()
-      expect(shown.refusal).toContain('removal is refused')
+      expect(shown.refusal).toContain('running a turn')
     } finally {
       host.dispose()
     }
@@ -1418,6 +1424,133 @@ describe('live turn is a permanent removal refusal', { timeout: 240_000 }, () =>
       expect(((await removed.json()) as { forced?: boolean }).forced).toBe(true)
       expectNoPath(worktreePaths(root), lane)
       expect(() => git(root, ['rev-parse', '--verify', 'refs/heads/lane-idle'])).not.toThrow()
+    } finally {
+      host.dispose()
+    }
+  })
+})
+
+describe('review and removal binding', { timeout: 240_000 }, () => {
+  it('refuses a direct removal when no synchronous agent count exists', async () => {
+    const { root, lane } = await confirmableLane('worktrees-no-sync-')
+    const removals: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') removals.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const host = hostFor({ root }, CONFIG, { runGit: recording, omitLiveAgentNow: true })
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const detail = await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const shown = (await detail.json()) as DetailPayload
+      expect(shown.confirmation).toBeDefined()
+      const denied = await post(routes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: shown.confirmation?.fingerprint,
+      })
+      expect(denied.status).toBe(409)
+      const body = (await denied.json()) as { error?: string }
+      expect(body.error).toContain('cannot establish')
+      expect(removals).toHaveLength(0)
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('withholds a confirmation when content moves while the diff is rendered', async () => {
+    const { root, lane } = await confirmableLane('worktrees-diff-race-')
+    let mutated = false
+    const racing: GitRunner = async (args, cwd, options) => {
+      const isReadmeDiff =
+        args.includes('diff') && args.includes('--') && args[args.length - 1] === 'README.md'
+      if (!mutated && isReadmeDiff) {
+        mutated = true
+        await writeFile(join(lane, 'README.md'), 'edited while the diff was rendered\n', 'utf8')
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const host = hostFor({ root }, CONFIG, { routeGit: racing })
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const response = await get(routes, WORKTREE_DIFF_ROUTE, {
+        session: 's1',
+        path: lane,
+      })
+      expect(response.status).toBe(200)
+      const payload = (await response.json()) as {
+        confirmation?: unknown
+        refusal?: string
+      }
+      expect(mutated).toBe(true)
+      expect(payload.confirmation).toBeUndefined()
+      expect(payload.refusal).toContain('moved')
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it.skipIf(process.platform !== 'win32')(
+    'refuses to fingerprint a changed path through an intermediate junction',
+    async () => {
+      const { root, lane } = await confirmableLane('worktrees-fingerprint-link-')
+      const container = dirname(lane)
+      const outside = join(container, 'outside')
+      await mkdir(outside, { recursive: true })
+      await writeFile(join(outside, 'secret.txt'), 'secret\n', 'utf8')
+      await symlink(outside, join(lane, 'linked'), 'junction')
+      const host = hostFor({ root })
+      try {
+        const routes = createWorktreeRoutes(host.routes)
+        const detail = await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+        const shown = (await detail.json()) as DetailPayload
+        expect(shown.files.some((file) => file.path.startsWith('linked'))).toBe(true)
+        expect(shown.confirmation).toBeUndefined()
+        expect(shown.refusal).toContain('outside')
+        // Even a direct confirm request cannot fingerprint the external file.
+        const denied = await post(routes, WORKTREE_REMOVE_ROUTE, {
+          session: 's1',
+          path: lane,
+          confirm: true,
+          fingerprint: 'f'.repeat(64),
+        })
+        expect(denied.status).toBe(409)
+        expectPaths(worktreePaths(root), lane)
+        expect(await readFile(join(outside, 'secret.txt'), 'utf8')).toBe('secret\n')
+      } finally {
+        host.dispose()
+      }
+    },
+  )
+
+  it('returns the fresh inventory when a confirmation budget is exceeded', async () => {
+    const { root, lane } = await confirmableLane('worktrees-budget-detail-')
+    await writeFile(join(lane, 'small.txt'), 'small\n', 'utf8')
+    const host = hostFor({ root })
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const detail = await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const shown = (await detail.json()) as DetailPayload
+      expect(shown.confirmation).toBeDefined()
+      // Grow a changed file past the 16 MiB fingerprint input budget.
+      await writeFile(join(lane, 'huge.bin'), Buffer.alloc(17 * 1024 * 1024, 1))
+      const refused = await post(routes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: shown.confirmation?.fingerprint,
+      })
+      expect(refused.status).toBe(409)
+      const body = (await refused.json()) as {
+        confirmation?: unknown
+        detail?: { files?: Array<{ path: string }>; confirmation?: unknown }
+      }
+      expect(body.confirmation).toBeUndefined()
+      expect(body.detail?.confirmation).toBeUndefined()
+      expect(body.detail?.files?.some((file) => file.path === 'huge.bin')).toBe(true)
+      expectPaths(worktreePaths(root), lane)
     } finally {
       host.dispose()
     }

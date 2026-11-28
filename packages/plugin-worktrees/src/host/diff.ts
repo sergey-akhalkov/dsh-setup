@@ -3,9 +3,8 @@ import { join } from 'node:path'
 import {
   type ChangedFile,
   type GitOptions,
-  isInside,
+  isCanonicalInside,
   readGitText,
-  samePath,
   type WorktreeFacts,
 } from './git.js'
 
@@ -60,21 +59,20 @@ export interface DiffReview {
   readonly truncatedReason?: string
 }
 
-/** Stops one file list and the merged diff at the fixed caps. */
+/** Stops the merged output at the fixed caps. */
 class ReviewBudget {
   private bytes = 0
   private lines = 0
-  private readonly fileCounts = new Map<string, number>()
+  private files = 0
   private readonly reasons = new Set<string>()
 
-  /** Reserve one file slot for one view; false once the file cap is reached. */
-  addFile(scope: string): boolean {
-    const count = this.fileCounts.get(scope) ?? 0
-    if (count >= DIFF_MAX_FILES) {
-      this.reasons.add(`more than ${String(DIFF_MAX_FILES)} files; the ${scope} list is truncated`)
+  /** Reserve one file slot across both views; false once the shared cap is reached. */
+  addFile(): boolean {
+    if (this.files >= DIFF_MAX_FILES) {
+      this.reasons.add(`more than ${String(DIFF_MAX_FILES)} files; the list is truncated`)
       return false
     }
-    this.fileCounts.set(scope, count + 1)
+    this.files += 1
     return true
   }
 
@@ -208,7 +206,7 @@ async function readInsideCheckout(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
     return { kind: 'unreadable', reason: errorText(error) }
   }
-  if (!isInside(canonicalRoot, target) && !samePath(canonicalRoot, target)) {
+  if (target !== canonicalRoot && !isCanonicalInside(canonicalRoot, target)) {
     return { kind: 'external' }
   }
   let stats: Awaited<ReturnType<typeof lstat>>
@@ -276,7 +274,7 @@ async function numstat(
 ): Promise<Map<string, FileStats>> {
   try {
     const { text } = await readGitText(
-      ['diff', '--numstat', '-z', '--no-renames', ...args],
+      ['--literal-pathspecs', 'diff', '--numstat', '-z', '--no-renames', ...args],
       cwd,
       git,
       1024 * 1024,
@@ -287,24 +285,30 @@ async function numstat(
   }
 }
 
-/** Read one tracked file's diff for the given diff side. */
-async function trackedDiff(
+/** Read one tracked file's raw diff for the given diff side. */
+async function trackedDiffRaw(
   cwd: string,
   args: readonly string[],
   path: string,
   git: GitOptions,
-  budget: ReviewBudget,
 ): Promise<{ diff: string; truncated: boolean; unavailable?: string }> {
   try {
     const result = await readGitText(
-      ['diff', '--no-ext-diff', '--unified=3', '--no-renames', ...args, '--', path],
+      [
+        '--literal-pathspecs',
+        'diff',
+        '--no-ext-diff',
+        '--unified=3',
+        '--no-renames',
+        ...args,
+        '--',
+        path,
+      ],
       cwd,
       git,
       DIFF_MAX_BYTES + 1,
     )
-    const cut = budget.take(result.text)
-    if (result.truncated) budget.mark(`the diff for "${path}" was truncated`)
-    return { ...cut, truncated: cut.truncated || result.truncated }
+    return { diff: result.text, truncated: result.truncated }
   } catch (error) {
     return { diff: '', truncated: false, unavailable: errorText(error) }
   }
@@ -325,7 +329,24 @@ async function reviewCommits(
     return { commits: [], complete: false, files: [] }
   }
   const cwd = facts.checkout.path
-  const range = `${baseCommit}..${facts.checkout.head}`
+  const head = facts.checkout.head
+  const range = `${baseCommit}..${head}`
+  // File changes are measured from the merge base, not the base tip: a branch
+  // behind the base has no changes of its own even though `base..head` is empty.
+  let diffBase = baseCommit
+  try {
+    const { text } = await readGitText(['merge-base', baseCommit, head], cwd, git, 4096)
+    const resolved = text
+      .split('\n')
+      .map((line) => line.trim())
+      .find((line) => line !== '')
+    if (resolved === undefined) throw new Error('git reported no merge base')
+    diffBase = resolved
+  } catch (error) {
+    budget.mark(`the merge base could not be read: ${errorText(error)}`)
+    return { commits: [], complete: false, files: [] }
+  }
+  const diffRange = `${diffBase}..${head}`
   let commits: ReviewedCommit[] = []
   let complete = false
   try {
@@ -355,7 +376,7 @@ async function reviewCommits(
   let statuses = new Map<string, string>()
   try {
     const { text } = await readGitText(
-      ['diff', '--name-status', '-z', '--no-renames', range],
+      ['--literal-pathspecs', 'diff', '--name-status', '-z', '--no-renames', diffRange],
       cwd,
       git,
       256 * 1024,
@@ -367,10 +388,10 @@ async function reviewCommits(
   } catch {
     statuses = new Map()
   }
-  const stats = await numstat(cwd, [range], git)
+  const stats = await numstat(cwd, [diffRange], git)
   const files: ReviewedFile[] = []
   for (const [path, fileStats] of stats) {
-    if (!budget.addFile('commit')) break
+    if (!budget.addFile()) break
     const code = statusCode(statuses.get(path) ?? 'M')
     if (fileStats.binary) {
       files.push({
@@ -385,7 +406,9 @@ async function reviewCommits(
       })
       continue
     }
-    const result = await trackedDiff(cwd, [range], path, git, budget)
+    const result = await trackedDiffRaw(cwd, [diffRange], path, git)
+    const cut = budget.take(result.diff)
+    if (result.truncated) budget.mark(`the diff for "${path}" was truncated`)
     files.push({
       path,
       code,
@@ -393,8 +416,8 @@ async function reviewCommits(
       additions: fileStats.additions,
       deletions: fileStats.deletions,
       binary: false,
-      diff: result.diff,
-      truncated: result.truncated,
+      diff: cut.diff,
+      truncated: cut.truncated || result.truncated,
       ...(result.unavailable === undefined ? {} : { notReviewable: result.unavailable }),
     })
   }
@@ -419,7 +442,7 @@ async function reviewWorkingTree(
   const staged = await numstat(cwd, ['--cached'], git)
   const files: ReviewedFile[] = []
   for (const file of all.values()) {
-    if (!budget.addFile('working')) break
+    if (!budget.addFile()) break
     const flagged = facts.flagged.find(
       (entry) => entry.differs && sameRelative(entry.path, file.path),
     )
@@ -528,12 +551,18 @@ async function reviewWorkingTree(
       })
       continue
     }
-    const stagedDiff = await trackedDiff(cwd, ['--cached'], file.path, git, budget)
-    const unstagedDiff = await trackedDiff(cwd, [], file.path, git, budget)
+    const stagedDiff = await trackedDiffRaw(cwd, ['--cached'], file.path, git)
+    const unstagedDiff = await trackedDiffRaw(cwd, [], file.path, git)
     const unavailable = stagedDiff.unavailable ?? unstagedDiff.unavailable
     const parts: string[] = []
     if (stagedDiff.diff !== '') parts.push(`staged:\n${stagedDiff.diff}`)
     if (unstagedDiff.diff !== '') parts.push(`unstaged:\n${unstagedDiff.diff}`)
+    // The labels and separators are part of the response, so they are charged
+    // against the same byte/line budget as the diff bodies.
+    const cut = budget.take(parts.join('\n'))
+    if (stagedDiff.truncated || unstagedDiff.truncated) {
+      budget.mark(`the diff for "${file.path}" was truncated`)
+    }
     const hasStats = staged.has(file.path) || unstaged.has(file.path)
     files.push({
       path: file.path,
@@ -542,8 +571,8 @@ async function reviewWorkingTree(
       additions: hasStats ? (stagedStats.additions ?? 0) + (unstagedStats.additions ?? 0) : null,
       deletions: hasStats ? (stagedStats.deletions ?? 0) + (unstagedStats.deletions ?? 0) : null,
       binary: false,
-      diff: parts.join('\n'),
-      truncated: stagedDiff.truncated || unstagedDiff.truncated,
+      diff: cut.diff,
+      truncated: cut.truncated || stagedDiff.truncated || unstagedDiff.truncated,
       ...(unavailable === undefined ? {} : { notReviewable: unavailable }),
     })
   }

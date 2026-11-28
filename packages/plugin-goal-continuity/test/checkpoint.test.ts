@@ -515,6 +515,7 @@ describe('work checkpoint record', () => {
       outcome: 'continue',
       verified: ['the parser test fails on the empty input'],
       decisions: [],
+      decisionKeys: [],
       lanes: [
         {
           id: 'guard',
@@ -581,6 +582,21 @@ describe('work checkpoint record', () => {
       bottleneckAge: 1,
       next: 'write the regression test',
     })
+  })
+
+  it('rejects duplicate decision ids across different ask calls', async () => {
+    const harness = await create()
+    workingTurn(harness)
+    await expect(
+      harness.checkpoint({
+        outcome: 'done',
+        decisions: [
+          { id: 'same', askCallId: 'call-a', kind: 'answered', option: 'a' },
+          { id: 'same', askCallId: 'call-b', kind: 'answered', option: 'a' },
+        ],
+        next: 'finish',
+      }),
+    ).rejects.toThrow(/duplicate id/u)
   })
 
   it('rejects two lane ids that collide after the record bounds them', async () => {
@@ -789,7 +805,7 @@ describe('close gate', () => {
     const harness = await create()
     workingTurn(harness)
     const question = harness.toolCall('ask_user_question', { question: 'which lane?' })
-    harness.toolResult(question, '{"pending":true,"callId":"call-pending"}')
+    harness.toolResult(question, JSON.stringify({ pending: true, callId: question }))
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
   })

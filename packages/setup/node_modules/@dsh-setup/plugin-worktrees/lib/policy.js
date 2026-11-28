@@ -141,6 +141,13 @@ export function planWorktree(facts, repository, config, now, liveAgents) {
             reason: facts.nestedIssue ?? 'the nested-checkout scan is incomplete',
         };
     }
+    // A live turn is a permanent refusal independent of the displayed status: it
+    // is classified before dirty/unmerged/detached/manual so no confirmation can
+    // authorize the removal while the agent is still working in the checkout.
+    if (liveAgents > 0 && permanent === undefined) {
+        const agents = liveAgents === 1 ? 'an agent is' : `${String(liveAgents)} agents are`;
+        permanent = { status: 'in use', reason: `${agents} running a turn in this workspace` };
+    }
     // With no base branch, every row displays `unknown-base`, but a protected row
     // still refuses deletion through the permanent flag.
     const baseName = repository.base;
@@ -181,10 +188,6 @@ export function planWorktree(facts, repository, config, now, liveAgents) {
     // owner gets a one-click delete or the fingerprinted confirmation.
     if (config.autoRemove === 'off') {
         return row('manual', 'automatic removal is disabled (autoRemove: off)');
-    }
-    if (liveAgents > 0) {
-        const agents = liveAgents === 1 ? 'an agent is' : `${String(liveAgents)} agents are`;
-        return row('in use', `${agents} running a turn in this workspace`);
     }
     if (!facts.createdComplete) {
         // The checkout's age is unproven (a pre-existing directory is not its

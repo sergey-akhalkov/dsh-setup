@@ -183,6 +183,35 @@ describe('report store', () => {
     expect(await readFile(join(outside, temporaryName), 'utf8')).toBe('outside\n')
   })
 
+  it('refuses to prune after the directory is replaced during verification', async () => {
+    const primary = await newDirectory()
+    const directory = reportsDirectory(primary)
+    for (let index = 0; index < REPORT_RETENTION; index += 1) {
+      expect(await new ReportStore(primary).write(report(AT + index))).toBe(true)
+    }
+    const outside = await newDirectory()
+    const outsideFile = reportName(new Date(AT))
+    await writeFile(join(outside, outsideFile), 'external\n', 'utf8')
+    const moved = `${directory}.moved`
+    let verifications = 0
+    const store = new ReportStore(primary, {
+      verify: async () => {
+        verifications += 1
+        // First write check, publish check, then the prune check. Replace the
+        // directory while the repository verification is in flight.
+        if (verifications === 3) {
+          await rename(directory, moved)
+          await mkdir(directory, { recursive: true })
+          await writeFile(join(directory, outsideFile), 'external\n', 'utf8')
+        }
+        return true
+      },
+    })
+    expect(await store.write(report(AT + REPORT_RETENTION))).toBe(false)
+    expect(store.failure?.message).toContain('could not be pruned')
+    expect(await readFile(join(directory, outsideFile), 'utf8')).toBe('external\n')
+  })
+
   it('refuses to prune after the reports directory is replaced', async () => {
     const primary = await newDirectory()
     const directory = reportsDirectory(primary)

@@ -5323,18 +5323,57 @@ export function apply(ctx, config = {}) {
                 if (!Array.isArray(events))
                     return { replies: [] };
                 const checkpointCalls = new Set();
+                const askCalls = new Set();
                 const replies = [];
                 let checkpointOrder;
+                let start = 0;
                 for (let index = 0; index < events.length; index += 1) {
                     const event = events[index];
-                    if (event?.type === 'tool/call' && event.data?.name === 'work_checkpoint') {
-                        checkpointCalls.add(String(event.data.callId));
+                    if (event?.type === 'goal/change' && event.data?.operation === 'create') {
+                        start = index + 1;
+                    }
+                }
+                for (let index = start; index < events.length; index += 1) {
+                    const event = events[index];
+                    if (event?.type === 'tool/call') {
+                        if (event.data?.name === 'work_checkpoint') {
+                            checkpointCalls.add(String(event.data.callId));
+                        }
+                        else if (event.data?.name === 'ask_user_question') {
+                            askCalls.add(String(event.data.callId));
+                        }
                         continue;
                     }
-                    if (event?.type === 'tool/result' &&
-                        checkpointCalls.has(String(event.data?.message?.toolCallId)) &&
-                        event.data?.message?.isError !== true) {
-                        checkpointOrder = index;
+                    if (event?.type === 'tool/result') {
+                        const callId = String(event.data?.message?.toolCallId);
+                        if (event.data?.message?.isError !== true && checkpointCalls.has(callId)) {
+                            checkpointOrder = index;
+                            continue;
+                        }
+                        if (event.data?.message?.isError === true || !askCalls.has(callId))
+                            continue;
+                        const content = event.data?.message?.content;
+                        const text = Array.isArray(content)
+                            ? content
+                                .map((block) => typeof block === 'object' &&
+                                block !== null &&
+                                block.type === 'text' &&
+                                typeof block.text === 'string'
+                                ? block.text
+                                : '')
+                                .join('')
+                            : '';
+                        try {
+                            const value = JSON.parse(text);
+                            if (typeof value === 'object' &&
+                                value !== null &&
+                                Array.isArray(value.answers)) {
+                                replies.push({ askCallId: callId, order: index });
+                            }
+                        }
+                        catch {
+                            // A non-JSON tool result is not an answer batch.
+                        }
                         continue;
                     }
                     if (event?.type !== 'user/message')

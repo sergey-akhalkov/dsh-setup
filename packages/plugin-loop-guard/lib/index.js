@@ -320,7 +320,7 @@ function resetNotice(detection, resetsUsed, config) {
     return createNotice([
         `Loop guard reset the previous turn after ${config.maxInterventionsPerTurn} recovery notices did not break the loop.`,
         `Repeated line: "${cappedPreview(detection.line, config.previewChars)}"`,
-        `This is reset ${resetsUsed} of ${config.maxResetsPerSession} for this session. From the latest tool results, reply with exactly three bullets:`,
+        `This is reset ${resetsUsed} of ${config.maxResetsPerSession} without a completed tool call. From the latest tool results, reply with exactly three bullets:`,
         '- done: what is already complete\n- verified: what the latest tool result proves\n- next: the next concrete action',
         'Then continue the task and do not repeat the line.',
     ].join('\n\n'), `loop-guard: reset ${resetsUsed}/${config.maxResetsPerSession}`);
@@ -329,9 +329,12 @@ function resetNotice(detection, resetsUsed, config) {
 function resetReason(detection, config) {
     return `loop-guard:reset: reset the turn after ${config.maxInterventionsPerTurn} recovery notices; repeated line: "${cappedPreview(detection.line, config.previewChars)}"`;
 }
-/** The final stop reason; it names the repeated line and the configured limits. */
+/** The final stop reason; it names the repeated line, the limits, and the missing progress. */
 function finalStopReason(detection, config) {
-    return `loop-guard:final: the streamed ${detection.kind} kept repeating after ${config.maxInterventionsPerTurn} recovery notices and ${config.maxResetsPerSession} turn resets; repeated line: "${cappedPreview(detection.line, config.previewChars)}"`;
+    const budget = config.maxResetsPerSession === 0
+        ? 'turn resets are disabled (maxResetsPerSession: 0)'
+        : `${config.maxResetsPerSession} turn resets with no completed tool call between them`;
+    return `loop-guard:final: the streamed ${detection.kind} kept repeating after ${config.maxInterventionsPerTurn} recovery notices and ${budget}; repeated line: "${cappedPreview(detection.line, config.previewChars)}"`;
 }
 /** A subagent session is excluded unless the row enables subagent coverage. */
 function isSubagent(agent) {
@@ -361,6 +364,13 @@ function hasOpenToolCall(open) {
         if (kind === 'tool-call')
             return true;
     return false;
+}
+/** A completed tool-call block is progress; a malformed block-end is neither read nor treated as one. */
+function isCompletedToolCall(chunk) {
+    if (chunk.type !== 'block-end')
+        return false;
+    const block = chunk.block;
+    return block?.type === 'tool-call';
 }
 /** Only the guard's own hook cancellation may start the reset turn. */
 function isOwnHook(reason, expected) {
@@ -421,20 +431,22 @@ export function apply(ctx, config) {
             }
             return;
         }
-        const final = state.resets >= resolved.maxResetsPerSession;
         state.pending = {
             turn: state.turn ?? -1,
             signal: options.signal,
-            final,
-            reason: final ? finalStopReason(detection, resolved) : resetReason(detection, resolved),
             detection,
             noticeId: state.noticeId,
         };
     }
+    /** A completed tool call restores only the reset budget; the turn keeps its spent notices. */
+    function markProgress(state) {
+        if (resolved.maxResetsPerSession > 0)
+            state.resets = 0;
+    }
     /** The one deferred action after the step-end publication unwinds. */
-    function finishReset(agent, state, pending) {
+    function finishReset(agent, state, pending, reason) {
         const signal = pending.signal;
-        if (signal?.aborted === true && !isOwnHook(signal.reason, pending.reason))
+        if (signal?.aborted === true && !isOwnHook(signal.reason, reason))
             return;
         if (pending.noticeId !== null) {
             try {
@@ -487,6 +499,9 @@ export function apply(ctx, config) {
         let disabled = false;
         try {
             for await (const chunk of stream) {
+                // A completed tool-call block is progress even after a detection disabled the guard.
+                if (isCompletedToolCall(chunk))
+                    markProgress(state);
                 if (!disabled) {
                     try {
                         trackBlocks(open, chunk);
@@ -519,7 +534,7 @@ export function apply(ctx, config) {
         }
     }
     ctx.on('session/event', (session, event) => {
-        if (event.type !== 'step/end')
+        if (event.type !== 'step/end' && event.type !== 'tool/result')
             return;
         let agent;
         try {
@@ -535,19 +550,28 @@ export function apply(ctx, config) {
         const state = states.get(agent);
         if (state === undefined)
             return;
+        if (event.type === 'tool/result') {
+            markProgress(state);
+            return;
+        }
         const pending = state.pending;
         if (pending === null || pending.turn !== event.data.turn)
             return;
         state.pending = null;
+        // Resolve final versus reset from the budget after this step's progress settled.
+        const final = state.resets >= resolved.maxResetsPerSession;
+        const reason = final
+            ? finalStopReason(pending.detection, resolved)
+            : resetReason(pending.detection, resolved);
         try {
-            agent.cancel({ kind: 'hook', reason: pending.reason }, { keepInbox: true });
+            agent.cancel({ kind: 'hook', reason }, { keepInbox: true });
         }
         catch {
             return;
         }
-        if (pending.final)
+        if (final)
             return;
         state.noticeId = null;
-        queueMicrotask(() => finishReset(agent, state, pending));
+        queueMicrotask(() => finishReset(agent, state, pending, reason));
     });
 }

@@ -19,6 +19,24 @@ export async function measureCheckout(options) {
     const maxFiles = options.maxFiles ?? DEFAULT_MAX_SIZE_FILES;
     const maxElapsedMs = options.maxElapsedMs ?? DEFAULT_MAX_SIZE_ELAPSED_MS;
     const excludedRoots = options.excludeRoots ?? [];
+    const failed = (reason) => ({
+        bytes: null,
+        measuredAt: now(),
+        partial: true,
+        reason,
+    });
+    let rootStats;
+    try {
+        rootStats = await lstat(options.root);
+    }
+    catch (error) {
+        return failed(`the checkout root could not be inspected: ${errorText(error)}`);
+    }
+    // A checkout root that is itself a link is not traversed: it could point at
+    // another repository (or outside every registered owner).
+    if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
+        return failed('the checkout root resolves through a link or is not a directory');
+    }
     const pending = [options.root];
     let files = 0;
     let bytes = 0;
@@ -50,14 +68,16 @@ export async function measureCheckout(options) {
                     break;
                 }
                 const absolute = join(current, entry.name);
+                // Dirents for junctions may report both; the link check wins so a
+                // directory link is never descended into.
+                if (entry.isSymbolicLink())
+                    continue;
                 if (entry.isDirectory()) {
                     if (excluded(absolute, excludedRoots))
                         continue;
                     pending.push(absolute);
                     continue;
                 }
-                // A symlink or junction is not followed and contributes nothing; the
-                // scan must never read or count content outside the checkout.
                 if (!entry.isFile())
                     continue;
                 let stats;
@@ -81,33 +101,58 @@ export async function measureCheckout(options) {
             stop = `the directory "${current}" could not be read: ${errorText(error)}`;
         }
     }
-    return {
+    const measurement = {
         bytes,
         measuredAt: now(),
         partial: stop !== undefined,
         ...(stop === undefined ? {} : { reason: stop }),
     };
+    return measurement;
 }
-/** The measurement cache: the last value per checkout path plus its lifetime. */
+/** The measurement cache: the last scan, the last complete value, and their lifetime. */
 export class SizeCache {
     now;
     freshMs;
-    values = new Map();
+    latest = new Map();
+    complete = new Map();
     constructor(now = Date.now, freshMs = DEFAULT_SIZES_FRESH_MS) {
         this.now = now;
         this.freshMs = freshMs;
     }
-    /** The last measurement, even a stale one; undefined when never measured. */
+    /**
+     * The value to display: a partial rescan retains the last complete bytes and
+     * adds the new failure reason. A partial value before any complete scan keeps
+     * its measured lower bound; a failed root scan reports unknown (null).
+     */
     get(path) {
-        return this.values.get(path);
+        const latest = this.latest.get(path);
+        if (latest === undefined)
+            return undefined;
+        const complete = this.complete.get(path);
+        if (latest.partial && complete !== undefined) {
+            return {
+                bytes: complete.bytes,
+                measuredAt: latest.measuredAt,
+                partial: true,
+                reason: latest.reason ?? 'the latest scan stopped before it finished',
+            };
+        }
+        return latest;
     }
-    /** Whether the stored measurement is still fresh. */
+    /** The stored value, without the last-complete substitution. */
+    raw(path) {
+        return this.latest.get(path);
+    }
+    /** Whether the last scan is still fresh. */
     isFresh(path) {
-        const value = this.values.get(path);
+        const value = this.latest.get(path);
         return value !== undefined && this.now() - value.measuredAt < this.freshMs;
     }
     set(path, measurement) {
-        this.values.set(path, measurement);
+        this.latest.set(path, measurement);
+        if (!measurement.partial && measurement.bytes !== null) {
+            this.complete.set(path, measurement);
+        }
     }
 }
 /**
@@ -117,7 +162,7 @@ export class SizeCache {
  */
 export async function measureWorkspace(checkouts, cache, options = {}) {
     const now = options.now ?? Date.now;
-    const roots = checkouts.map((checkout) => checkout.path);
+    const roots = [...checkouts.map((checkout) => checkout.path), ...(options.extraRoots ?? [])];
     const measured = new Map();
     for (const checkout of checkouts) {
         if (options.rescan !== true && cache.isFresh(checkout.path)) {
@@ -135,19 +180,27 @@ export async function measureWorkspace(checkouts, cache, options = {}) {
             ...(options.maxElapsedMs === undefined ? {} : { maxElapsedMs: options.maxElapsedMs }),
         });
         cache.set(checkout.path, measurement);
-        measured.set(checkout.path, measurement);
+        const display = cache.get(checkout.path) ?? measurement;
+        measured.set(checkout.path, display);
     }
     return measured;
 }
-/** Sum several measurements; null when none exists. A partial child makes the total partial. */
+/**
+ * Sum several measurements; undefined when nothing was measured. A missing
+ * measurement or a partial child makes the total partial; the bytes are a known
+ * subtotal, never presented as exact.
+ */
 export function aggregateSizes(measurements) {
     let measured = false;
+    let missing = false;
     let bytes = 0;
     let measuredAt = 0;
     const reasons = [];
     for (const measurement of measurements) {
-        if (measurement === undefined)
+        if (measurement === undefined || measurement.bytes === null) {
+            missing = true;
             continue;
+        }
         measured = true;
         bytes += measurement.bytes;
         measuredAt = Math.max(measuredAt, measurement.measuredAt);
@@ -155,12 +208,14 @@ export function aggregateSizes(measurements) {
             reasons.push(measurement.reason ?? 'a scan stopped before it finished');
         }
     }
-    if (!measured)
+    if (!measured && !missing)
         return undefined;
+    if (missing)
+        reasons.push('some checkouts were not measured');
     return {
-        bytes,
+        bytes: measured ? bytes : null,
         measuredAt,
-        partial: reasons.length > 0,
+        partial: missing || reasons.length > 0,
         ...(reasons.length === 0 ? {} : { reason: reasons.join('; ') }),
     };
 }

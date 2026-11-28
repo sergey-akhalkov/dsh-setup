@@ -97,7 +97,7 @@ describe('bottleneck age', () => {
     const question = harness.toolCall('ask_user_question', {
       questions: [{ id: 'guard-missing', question: 'which route?' }],
     })
-    harness.toolResult(question, '{"pending":true,"callId":"call-pending"}')
+    harness.toolResult(question, JSON.stringify({ pending: true, callId: question }))
     await harness.turnStopping(2)
     expect(harness.steers).toHaveLength(1)
   })

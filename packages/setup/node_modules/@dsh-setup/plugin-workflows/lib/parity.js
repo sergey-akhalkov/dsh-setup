@@ -801,6 +801,14 @@ function checkpointRecordDigest(record) {
         checkpointId: record.checkpoint,
         revision: record.revision,
         decisions: record.decisions,
+        ...(typeof record.bottleneckAge === 'number'
+            ? {
+                bottleneckAge: record.bottleneckAge,
+                ...(typeof record.bottleneckChanged === 'boolean'
+                    ? { bottleneckChanged: record.bottleneckChanged }
+                    : {}),
+            }
+            : {}),
     }))
         .digest('hex');
 }
@@ -1119,6 +1127,22 @@ export function checkpointCloseIssue(input) {
         return (input.checkpointAt === undefined || (entry.at !== undefined && entry.at > input.checkpointAt));
     });
     const stale = input.fresh === false;
+    // A newer failed overwrite must keep the close pending; the older passing
+    // record is superseded and cannot authorize this turn.
+    let latestAttempt;
+    let latestAttemptOrder = -1;
+    for (const [index, entry] of input.observations.entries()) {
+        if (entry.toolName !== 'work_checkpoint')
+            continue;
+        const order = entry.seq ?? index;
+        if (order > latestAttemptOrder) {
+            latestAttempt = entry;
+            latestAttemptOrder = order;
+        }
+    }
+    if (latestAttempt !== undefined && !latestAttempt.ok) {
+        return 'the latest work_checkpoint failed to record; retry it before the close';
+    }
     // The producer can fail to overwrite an older done record; the latest
     // validated arguments are the authoritative attempted outcome.
     const outcome = typeof rawArguments?.outcome === 'string'
@@ -1127,12 +1151,11 @@ export function checkpointCloseIssue(input) {
             ? record.outcome
             : '';
     if (outcome !== 'continue') {
-        // A done plan is stale once a newer human answer is in the log; the owned
-        // close cannot prove that answer was considered without an amendment.
-        const latest = input.checkpointOrder;
-        const newer = (input.questionReplies ?? []).find((reply) => latest === undefined || reply.order > latest);
-        if (!stale && newer !== undefined) {
-            return `a newer answer to ask ${newer.askCallId} arrived after this checkpoint; record an amended work_checkpoint naming it before the close`;
+        // A done plan is stale while any human answer lacks its authenticated amendment.
+        const decisions = persistedDecisions(record);
+        const uncovered = (input.questionReplies ?? []).find((reply) => !decisions.some((decision) => decision.askCallId === reply.askCallId));
+        if (!stale && uncovered !== undefined) {
+            return `an answer to ask ${uncovered.askCallId} has no authenticated amendment; record one before the close`;
         }
         return stale
             ? 'the checkpoint is older than the configured step interval; call work_checkpoint again before the close'
@@ -1192,12 +1215,23 @@ export function checkpointCloseIssue(input) {
     }
     else if (action === 'user_decision') {
         const decisions = persistedDecisions(record);
+        const uncovered = (input.questionReplies ?? []).find((reply) => !decisions.some((decision) => decision.askCallId === reply.askCallId));
+        if (uncovered !== undefined) {
+            return `an answer to ask ${uncovered.askCallId} has no authenticated amendment; record one before the close`;
+        }
         const decision = decisions.find((entry) => entry.id === id || entry.askCallId === id);
-        if (decision === undefined) {
+        let matched = decision;
+        if (matched === undefined && Array.isArray(record.decisionKeys)) {
+            const wanted = createHash('sha256').update(id).digest('hex').slice(0, 32);
+            const index = record.decisionKeys.findIndex((entry) => isRecord(entry) && (entry.id === wanted || entry.askCallId === wanted));
+            if (index >= 0)
+                matched = decisions[index];
+        }
+        if (matched === undefined) {
             return `bottleneck "${id}" needs the authenticated answer or assumption recorded in an amended work_checkpoint; a dispatched or pending question alone does not satisfy it`;
         }
-        if (decision.kind === 'assumed') {
-            if (decision.reversible !== true) {
+        if (matched.kind === 'assumed') {
+            if (matched.reversible !== true) {
                 return `bottleneck "${id}" records an assumed decision that is not reversible; record an authenticated answer or a reversible operational default`;
             }
             if (input.defaultOnPending !== true) {
@@ -1230,18 +1264,18 @@ export function checkpointCloseIssue(input) {
         const order = input.checkpointOrder ?? lastCheckpointCall.seq;
         // Any answer after the checkpoint, even for a different question, needs an
         // amendment before the close can prove the decision set is current.
-        const newerAnswer = (input.questionReplies ?? []).find((reply) => reply.askCallId !== decision.askCallId && order !== undefined && reply.order > order);
+        const newerAnswer = (input.questionReplies ?? []).find((reply) => reply.askCallId !== matched.askCallId && order !== undefined && reply.order > order);
         if (newerAnswer !== undefined) {
             return `a newer answer to ask ${newerAnswer.askCallId} arrived after the checkpoint; record an amended work_checkpoint naming it before the close`;
         }
-        if (decision.kind === 'assumed') {
-            const superseded = (input.questionReplies ?? []).some((reply) => reply.askCallId === decision.askCallId && (order === undefined || reply.order > order));
+        if (matched.kind === 'assumed') {
+            const superseded = (input.questionReplies ?? []).some((reply) => reply.askCallId === matched.askCallId && (order === undefined || reply.order > order));
             if (superseded) {
                 return `a late answer to the question behind bottleneck "${id}" supersedes its assumed decision; record the answered decision in a new work_checkpoint`;
             }
         }
         else {
-            const reply = (input.questionReplies ?? []).find((entry) => entry.askCallId === decision.askCallId);
+            const reply = (input.questionReplies ?? []).find((entry) => entry.askCallId === matched.askCallId);
             if (reply !== undefined && order !== undefined && reply.order >= order) {
                 return `the answer recorded for bottleneck "${id}" arrived after the checkpoint; record the amended answered decision before the close`;
             }
