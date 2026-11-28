@@ -515,6 +515,7 @@ describe('work checkpoint record', () => {
       outcome: 'continue',
       verified: ['the parser test fails on the empty input'],
       decisions: [],
+      decisionKeys: [],
       lanes: [
         {
           id: 'guard',

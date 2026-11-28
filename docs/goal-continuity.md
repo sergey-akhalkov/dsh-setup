@@ -404,7 +404,8 @@ call writes one atomic local record:
 
 The session key is the SHA-256 prefix of the session id, matching the delegation session ledger; the
 record carries the decision, a stable checkpoint id (`checkpoint-<turn>-<hash>`), the host tool
-`callId`, a write-time `digest` over the checkpoint id, revision, and stored decisions, a
+`callId`, a write-time `digest` over the checkpoint id, revision, the stored decisions, and — when
+the age is nonzero — the persisted `bottleneckAge` and `bottleneckChanged` fields, a
 session-wide `revision` that identifies the persisted checkpoint (the age gate and the `retro`
 verifier trust only the revision and call the current write attempted), the turn, the time, and the
 session. It also carries the authenticated `decisions`, the lane plan with each lane's consecutive

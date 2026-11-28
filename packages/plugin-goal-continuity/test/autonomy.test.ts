@@ -298,7 +298,14 @@ describe('local autonomy state', () => {
     await harness.flush()
     expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'user_decision' })
     turnStart(harness, 2)
-    directMessageText(harness, 'Use the standalone context.')
+    directMessageText(harness, `Use ${'d'.repeat(80)}.`)
+    let cleared = true
+    try {
+      readRecord(harness, 'withholding.json')
+    } catch {
+      cleared = false
+    }
+    expect(cleared).toBe(false)
     checkpointCall(harness, CONTINUE_CHECKPOINT, { turn: 2 })
     turnEnd(harness, COMPLETED, 2)
     await harness.flush()
@@ -542,7 +549,7 @@ describe('local autonomy state', () => {
       at: 'now',
     })
     turnStart(harness, 2)
-    directMessageText(harness, 'Use the standalone context.')
+    directMessageText(harness, 'Use pick.')
     checkpointCall(harness, CONTINUE_CHECKPOINT, { turn: 2 })
     turnEnd(harness, COMPLETED, 2)
     harness.emitStatus('idle')
@@ -684,30 +691,40 @@ describe('local autonomy state', () => {
 })
 
 describe('effective default policy', () => {
-  function status(config: Parameters<typeof createHarness>[0]): boolean | undefined {
+  async function status(config: Parameters<typeof createHarness>[0]): Promise<boolean | undefined> {
     const harness = createHarness(config)
+    await harness.flush()
     return (harness.ctx.get('goalContinuityStatus') as { defaultOnPending?: boolean } | undefined)
       ?.defaultOnPending
   }
 
-  it('is enabled only while every authenticating prerequisite is present', () => {
-    expect(status({ subagents: true })).toBe(false)
-    expect(status({ reviewVerdict: 'verdict' })).toBe(true)
-    expect(status({ reviewVerdict: 'verdict', config: { defaultOnPending: false } })).toBe(false)
-    expect(status({ subagents: false })).toBe(false)
-    expect(status({ reviewVerdict: 'verdict', config: { checkpoint: { enabled: false } } })).toBe(
+  it('is enabled only while every authenticating prerequisite is present', async () => {
+    expect(await status({ subagents: true })).toBe(false)
+    expect(await status({ reviewVerdict: 'verdict' })).toBe(true)
+    expect(await status({ reviewVerdict: 'verdict', config: { defaultOnPending: false } })).toBe(
       false,
     )
-    expect(status({ reviewVerdict: 'verdict', config: { blockReview: { enabled: false } } })).toBe(
+    expect(await status({ subagents: false })).toBe(false)
+    expect(
+      await status({ reviewVerdict: 'verdict', config: { checkpoint: { enabled: false } } }),
+    ).toBe(false)
+    expect(
+      await status({ reviewVerdict: 'verdict', config: { blockReview: { enabled: false } } }),
+    ).toBe(false)
+    expect(
+      await status({
+        reviewVerdict: 'verdict',
+        config: { blockReview: { reviewQuestions: false } },
+      }),
+    ).toBe(false)
+    expect(await status({ reviewVerdict: 'verdict', reviewProvider: { agentPreset: false } })).toBe(
       false,
     )
     expect(
-      status({ reviewVerdict: 'verdict', config: { blockReview: { reviewQuestions: false } } }),
+      await status({ reviewVerdict: 'verdict', reviewProvider: { inheritsParentContext: true } }),
     ).toBe(false)
-    expect(status({ reviewVerdict: 'verdict', reviewProvider: { agentPreset: false } })).toBe(false)
-    expect(
-      status({ reviewVerdict: 'verdict', reviewProvider: { inheritsParentContext: true } }),
-    ).toBe(false)
+    expect(await status({ reviewVerdict: 'verdict', presets: [] })).toBe(false)
+    expect(await status({ reviewVerdict: 'verdict', presets: ['other'] })).toBe(false)
   })
 })
 
@@ -1242,7 +1259,7 @@ describe('decision outcomes in continuation', () => {
     await answered.flush()
     expect(readRecord(answered, 'withholding.json')).toMatchObject({ reason: 'user_decision' })
     turnStart(answered, 2)
-    directMessageText(answered, 'Use the standalone context.')
+    directMessageText(answered, 'Use stand-mode-context.')
     checkpointCall(answered, CONTINUE_CHECKPOINT, { turn: 2 })
     turnEnd(answered, COMPLETED, 2)
     answered.emitStatus('idle')

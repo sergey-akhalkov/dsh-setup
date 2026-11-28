@@ -164,10 +164,25 @@ describe('compaction recovery', () => {
     const harness = createHarness({
       restart: true,
       knownClear: true,
-      initialGoal: { roundsStarted: 2, activation: 'armed', revision: 2 },
+      initialGoal: {
+        id: 'goal-fixed',
+        roundsStarted: 2,
+        activation: 'disarmed',
+        revision: 2,
+      },
       events: [
         { type: 'turn/start', data: { turn: 1 }, seq: 1 },
         { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+        {
+          type: 'goal/change',
+          data: {
+            kind: 'goal/change',
+            operation: 'resume',
+            goal: { id: 'goal-fixed', revision: 2, phase: 'active' },
+            roundsStarted: 2,
+          },
+          seq: 3,
+        },
       ],
     })
     const goal = harness.goals.goal
@@ -346,6 +361,29 @@ describe('compaction recovery', () => {
     })
     await settle(goalRound)
     expect(countCalls(goalRound, 'resume')).toBe(0)
+  })
+
+  it('reuses a paid final resume slot during terminal recovery', async () => {
+    const harness = createHarness({
+      compaction: compactionFake(),
+      consumed: { resumes: 1 },
+      config: { maxSessionResumes: 1 },
+    })
+    setGoal(harness, { roundsStarted: 2 })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    writeRecord(harness, 'operation.json', {
+      version: 1,
+      kind: 'resume',
+      goalId: goal.id,
+      revision: goal.revision,
+      resumes: 1,
+      extensions: {},
+      at: 'now',
+    })
+    await terminalAbort(harness, FINAL)
+    expect(countCalls(harness, 'resume')).toBe(1)
+    expect(readRecord(harness, 'consumed.json')).toMatchObject({ resumes: 1 })
   })
 
   it('starts maintenance on idle and then retries if the driver wakes first', async () => {
@@ -752,24 +790,10 @@ describe('recovery safety vetoes', () => {
     const cancelled = Object.assign(new Error('cancelled'), {
       name: 'ManualCompactionError',
       code: 'cancelled',
+      cause: { kind: 'user' },
     })
-    let harness: Harness | undefined
-    harness = createHarness({
-      compaction: {
-        compactNow: vi.fn(async () => {
-          const goal = harness?.goals.goal
-          if (harness !== undefined && goal !== undefined) {
-            writeRecord(harness, 'stop-marker.json', {
-              version: 1,
-              goalId: goal.id,
-              revision: goal.revision,
-              seq: 1,
-              at: 'now',
-            })
-          }
-          return Promise.reject(cancelled)
-        }),
-      },
+    const harness = createHarness({
+      compaction: { compactNow: vi.fn(async () => Promise.reject(cancelled)) },
     })
     setGoal(harness, { roundsStarted: 2 })
     await terminalAbort(harness, FINAL)

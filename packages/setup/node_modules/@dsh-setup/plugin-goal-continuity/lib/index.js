@@ -809,10 +809,15 @@ function decisionDigestOf(argumentsValue) {
         .digest('hex');
 }
 const reviewTrust = new WeakMap();
+function classificationFingerprint(classification) {
+    return classification?.kind === 'operational'
+        ? `${classification.kind}\u0000${classification.default}\u0000${String(classification.reversible)}`
+        : (classification?.kind ?? '');
+}
 function reviewTrustFor(ctx) {
     let trust = reviewTrust.get(ctx);
     if (trust === undefined) {
-        trust = { keys: new Set(), digests: new Set() };
+        trust = { keys: new Set(), digests: new Set(), classifications: new Map() };
         reviewTrust.set(ctx, trust);
     }
     return trust;
@@ -874,18 +879,23 @@ function readDecisionGuard(workspace, goalId) {
             typeof entry.key === 'string' &&
             typeof entry.decisionDigest === 'string' &&
             typeof entry.askCallId === 'string' &&
-            (entry.phase === 'reserved' || entry.phase === 'pending' || entry.phase === 'outcome'))
+            (entry.phase === 'reserved' || entry.phase === 'pending' || entry.phase === 'outcome') &&
+            (entry.settledIds === undefined ||
+                (Array.isArray(entry.settledIds) &&
+                    entry.settledIds.every((id) => typeof id === 'string'))) &&
+            (entry.answerable === undefined || typeof entry.answerable === 'boolean'))
         : [];
     return { version: 1, entries };
 }
 function writeDecisionGuard(workspace, goalId, record) {
-    const open = record.entries.filter((entry) => entry.phase !== 'outcome');
+    const open = record.entries.filter((entry) => entry.phase !== 'outcome' || entry.answerable === true);
     if (open.length > MAX_DECISION_GUARD_ENTRIES)
         return false;
-    // Evict settled outcomes only; a live reservation is never silently dropped.
+    // Evict settled outcomes only; live and still-answerable waits are protected.
     const keep = MAX_DECISION_GUARD_ENTRIES - open.length;
-    const settled = record.entries.filter((entry) => entry.phase === 'outcome').slice(-keep);
-    const entries = record.entries.filter((entry) => entry.phase !== 'outcome' || settled.includes(entry));
+    const evictable = record.entries.filter((entry) => entry.phase === 'outcome' && entry.answerable !== true);
+    const settled = evictable.slice(-keep);
+    const entries = record.entries.filter((entry) => open.includes(entry) || settled.includes(entry));
     return writeStateRecord(decisionGuardPath(workspace, goalId), { version: 1, entries });
 }
 /** The canonical key: the complete decision digest plus the current bottleneck id. */
@@ -924,6 +934,32 @@ function promoteDecisionGuard(workspace, goalId, askCallId, phase) {
     if (changed)
         writeDecisionGuard(workspace, goalId, record);
 }
+/** Fold one amendment's question ids into the reservation; settle only when all landed. */
+function settleDecisionGuardOutcome(workspace, goalId, askCallId, covered, asked, answerable) {
+    const record = readDecisionGuard(workspace, goalId);
+    let changed = false;
+    for (const entry of record.entries) {
+        if (entry.askCallId !== askCallId)
+            continue;
+        const settled = new Set(entry.settledIds ?? []);
+        for (const id of covered)
+            settled.add(id);
+        const next = [...settled];
+        if (JSON.stringify(next) !== JSON.stringify(entry.settledIds ?? [])) {
+            entry.settledIds = next;
+            changed = true;
+        }
+        if (asked.length > 0 &&
+            asked.every((id) => settled.has(id)) &&
+            (entry.phase !== 'outcome' || entry.answerable !== answerable)) {
+            entry.phase = 'outcome';
+            entry.answerable = answerable;
+            changed = true;
+        }
+    }
+    if (changed)
+        writeDecisionGuard(workspace, goalId, record);
+}
 /** Release a reservation after a denial, cancellation, or failure. */
 function releaseDecisionGuard(workspace, goalId, askCallId) {
     const record = readDecisionGuard(workspace, goalId);
@@ -952,7 +988,8 @@ function reconcileDecisionGuard(workspace, goalId, events) {
         else if (event.type === 'tool/result') {
             const callId = String(event.data.message.toolCallId);
             const state = calls.get(callId) ?? { dispatched: true };
-            const repaired = /TOOL_OUTCOME_UNKNOWN/u.test(toolResultText(event));
+            const repaired = event.data.error?.code ===
+                'TOOL_OUTCOME_UNKNOWN' || /TOOL_OUTCOME_UNKNOWN/u.test(toolResultText(event));
             state.result = event.data.message.isError !== true || repaired;
             calls.set(callId, state);
         }
@@ -1332,7 +1369,9 @@ async function awaitReview(activation, timeoutMs, signal) {
     return settled;
 }
 /** Whether the configured reviewer could actually start a fresh read-only child. */
-function reviewRuntimeAvailable(ctx, config) {
+function reviewRuntimeAvailable(ctx, config, presetAvailable = true) {
+    if (!presetAvailable)
+        return false;
     const subagents = optionalService(ctx, 'subagents');
     if (subagents === undefined)
         return false;
@@ -1627,6 +1666,7 @@ function installBlockReview(ctx, config) {
             return next();
         const turn = openTurn(agent, goal);
         const workspace = workspaceFor(ctx, agent);
+        const reviewWorkspace = stateWorkspaceFor(ctx, agent);
         let subject;
         let decisionDigest;
         let subjectComplete = true;
@@ -1639,20 +1679,20 @@ function installBlockReview(ctx, config) {
             subjectComplete = questionSubjectComplete(exec.arguments, workspace);
             decisionDigest = decisionDigestOf(exec.arguments);
             const bottleneckId = currentBottleneckId(agent);
-            reconcileDecisionGuard(workspace, goal.id, sessionEvents(agent));
+            reconcileDecisionGuard(reviewWorkspace, goal.id, sessionEvents(agent));
             const key = decisionGuardKey(decisionDigest, bottleneckId);
-            const open = readDecisionGuard(workspace, goal.id).entries.filter((entry) => entry.phase !== 'outcome');
+            const open = readDecisionGuard(reviewWorkspace, goal.id).entries.filter((entry) => entry.phase !== 'outcome' || entry.answerable === true);
             if (!open.some((entry) => entry.key === key) && open.length >= MAX_DECISION_GUARD_ENTRIES) {
                 return denyWith('The decision ledger is full of outstanding decisions; no reservation was evicted. Resolve or abandon an outstanding decision before asking another.', 'GOAL_DECISION_LEDGER_FULL', 'goal-question-review');
             }
-            const reserved = reserveDecisionGuard(workspace, goal.id, {
+            const reserved = reserveDecisionGuard(reviewWorkspace, goal.id, {
                 key,
                 decisionDigest,
                 askCallId: String(exec.callId),
                 ...(bottleneckId === undefined ? {} : { bottleneckId }),
             });
             if (!reserved) {
-                const existing = readDecisionGuard(workspace, goal.id).entries.find((entry) => entry.key === decisionGuardKey(decisionDigest, bottleneckId));
+                const existing = readDecisionGuard(reviewWorkspace, goal.id).entries.find((entry) => entry.key === decisionGuardKey(decisionDigest, bottleneckId));
                 return denyWith(`This decision was already asked (ask call ${existing?.askCallId ?? 'unknown'}); do not ask it again. Use the recorded outcome, or continue independent work until it is answered. The goal stays active.`, DECISION_REJECTED_CODE, 'goal-question-review');
             }
             guarded = true;
@@ -1685,16 +1725,18 @@ function installBlockReview(ctx, config) {
         /** Release a provisional decision when the review or dispatch refuses it. */
         const releaseGuard = () => {
             if (guarded)
-                releaseDecisionGuard(workspace, goal.id, callId);
+                releaseDecisionGuard(reviewWorkspace, goal.id, callId);
         };
         const cached = cachedVerdict(workspace, goal.id, digest);
         if (cached !== undefined) {
             if (subjectKind === 'question' && decisionDigest !== undefined) {
-                writeQuestionReview(workspace, goal, callId, digest, decisionDigest, true, subjectComplete ? cached.classification : undefined);
+                writeQuestionReview(reviewWorkspace, goal, callId, digest, decisionDigest, true, subjectComplete ? cached.classification : undefined);
                 // A cache entry is trusted only if this process obtained the same review
                 // and the reviewer saw every decision-bearing field.
                 const trust = reviewTrustFor(ctx);
-                if (subjectComplete && trust.digests.has(digest)) {
+                if (subjectComplete &&
+                    trust.digests.has(digest) &&
+                    trust.classifications.get(digest) === classificationFingerprint(cached.classification)) {
                     trust.keys.add(questionReviewKey(goal.id, callId, digest, decisionDigest, cached.classification));
                 }
             }
@@ -1715,7 +1757,7 @@ function installBlockReview(ctx, config) {
             const written = await recordPolicy(agent, workspace, goal, digest, subjectKind, 'exhausted', 'onExhausted', detail, target, false, evidence, decisionDigest);
             if (config.onExhausted === 'allow') {
                 if (subjectKind === 'question' && decisionDigest !== undefined) {
-                    writeQuestionReview(workspace, goal, callId, digest, decisionDigest, false);
+                    writeQuestionReview(reviewWorkspace, goal, callId, digest, decisionDigest, false);
                 }
                 notifyUnverified(agent, subjectKind, written, 'onExhausted', detail);
                 return next();
@@ -1732,7 +1774,7 @@ function installBlockReview(ctx, config) {
             const written = await recordPolicy(agent, workspace, goal, digest, subjectKind, 'review-error', 'onReviewError', detail, target, false, evidence, decisionDigest);
             if (config.onReviewError === 'allow') {
                 if (subjectKind === 'question' && decisionDigest !== undefined) {
-                    writeQuestionReview(workspace, goal, callId, digest, decisionDigest, false);
+                    writeQuestionReview(reviewWorkspace, goal, callId, digest, decisionDigest, false);
                 }
                 notifyUnverified(agent, subjectKind, written, 'onReviewError', detail);
                 return next();
@@ -1750,7 +1792,7 @@ function installBlockReview(ctx, config) {
             const written = await recordPolicy(agent, workspace, goal, digest, subjectKind, 'unavailable', 'onUnavailable', detail, target, false, evidence, decisionDigest);
             if (config.onUnavailable === 'allow') {
                 if (subjectKind === 'question' && decisionDigest !== undefined) {
-                    writeQuestionReview(workspace, goal, callId, digest, decisionDigest, false);
+                    writeQuestionReview(reviewWorkspace, goal, callId, digest, decisionDigest, false);
                 }
                 notifyUnverified(agent, subjectKind, written, 'onUnavailable', detail);
                 return next();
@@ -1763,7 +1805,7 @@ function installBlockReview(ctx, config) {
             const written = await recordPolicy(agent, workspace, goal, digest, subjectKind, 'review-error', 'onReviewError', detail, target, outcome.started, evidence, decisionDigest);
             if (config.onReviewError === 'allow') {
                 if (subjectKind === 'question' && decisionDigest !== undefined) {
-                    writeQuestionReview(workspace, goal, callId, digest, decisionDigest, false);
+                    writeQuestionReview(reviewWorkspace, goal, callId, digest, decisionDigest, false);
                 }
                 notifyUnverified(agent, subjectKind, written, 'onReviewError', detail);
                 return next();
@@ -1808,10 +1850,11 @@ function installBlockReview(ctx, config) {
         if (decision !== undefined)
             releaseGuard();
         else if (subjectKind === 'question' && decisionDigest !== undefined) {
-            writeQuestionReview(workspace, goal, callId, digest, decisionDigest, true, subjectComplete ? outcome.verdict.classification : undefined);
+            writeQuestionReview(reviewWorkspace, goal, callId, digest, decisionDigest, true, subjectComplete ? outcome.verdict.classification : undefined);
             if (subjectComplete && outcome.verdict.classification !== undefined) {
                 const trust = reviewTrustFor(ctx);
                 trust.digests.add(digest);
+                trust.classifications.set(digest, classificationFingerprint(outcome.verdict.classification));
                 trust.keys.add(questionReviewKey(goal.id, callId, digest, decisionDigest, outcome.verdict.classification));
             }
         }
@@ -1825,7 +1868,7 @@ function installBlockReview(ctx, config) {
             const goal = readCurrentGoal(ctx, exec.agent);
             if (goal === undefined)
                 return;
-            const workspace = workspaceFor(ctx, exec.agent);
+            const workspace = stateWorkspaceFor(ctx, exec.agent);
             if (result.isError === true) {
                 releaseDecisionGuard(workspace, goal.id, String(exec.callId));
             }
@@ -3071,6 +3114,51 @@ function settledTurnOf(agent) {
     }
     return undefined;
 }
+/** A logged resume of the same goal at a later revision. */
+function resumeEventCommitted(agent, goalId, revision) {
+    for (const event of sessionEvents(agent)) {
+        if (event.type !== 'goal/change' || event.data.operation !== 'resume')
+            continue;
+        const goal = event.data.goal;
+        if (goal?.id !== goalId)
+            continue;
+        if (typeof goal.revision === 'number' && goal.revision > revision)
+            return true;
+    }
+    return false;
+}
+/** The first event after the current goal's creation, or 0 without one. */
+function goalLifetimeStart(agent, goalId) {
+    const events = sessionEvents(agent);
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+        const event = events[index];
+        if (event?.type !== 'goal/change' || event.data.operation !== 'create')
+            continue;
+        const created = event.data.goal?.id;
+        if (created === goalId)
+            return index + 1;
+    }
+    return 0;
+}
+/** Whether a successful checkpoint call happened after one event index. */
+function checkpointCallAfter(agent, start) {
+    const events = sessionEvents(agent);
+    const successful = new Set();
+    for (const event of events) {
+        if (event.type === 'tool/result' && event.data.message.isError !== true) {
+            successful.add(String(event.data.message.toolCallId));
+        }
+    }
+    for (let index = start; index < events.length; index += 1) {
+        const event = events[index];
+        if (event?.type === 'tool/call' &&
+            event.data.name === CHECKPOINT_TOOL &&
+            successful.has(String(event.data.callId))) {
+            return true;
+        }
+    }
+    return false;
+}
 /** A Stop, pause, or clear still later than every direct user message. */
 function unreleasedStopInLog(agent, includeNonGoal = true) {
     let lastDirect = -1;
@@ -3137,7 +3225,21 @@ function clearStopMarkerLaterThan(workspace, sessionId, seq) {
     removeStateRecord(stopMarkerPath(workspace, sessionId));
 }
 /** A direct answer or withdrawal releases its own user decision; a status query does not. */
-function releaseUserDecisionOnDirectInput(workspace, sessionId, text) {
+/** The offered option labels of a still-pending ask, if the subject is its call id. */
+function decisionOptions(agent, subject) {
+    for (const event of sessionEvents(agent)) {
+        if (event.type === 'tool/call' &&
+            event.data.name === ASK_USER_QUESTION_TOOL &&
+            String(event.data.callId) === subject) {
+            const questions = askedQuestions(event.data.arguments);
+            return questions === undefined
+                ? []
+                : [...questions.values()].flatMap((question) => question.options?.map((option) => option.label) ?? []);
+        }
+    }
+    return [];
+}
+function releaseUserDecisionOnDirectInput(agent, workspace, sessionId, text) {
     const withholding = readWithholding(workspace, sessionId);
     if (withholding?.reason !== 'user_decision')
         return;
@@ -3145,10 +3247,20 @@ function releaseUserDecisionOnDirectInput(workspace, sessionId, text) {
     const inquiry = normalized.endsWith('?') ||
         /\bstatus\b/u.test(normalized) ||
         /^(what|why|how|which|who|when|where|is|are|can|could|does|did|show|tell)\b/u.test(normalized);
-    const mention = /\b(still considering|considering|not sure|thinking about|mention|what about|update|thanks|thank you|regarding)\b/u.test(normalized);
+    const mention = /\b(still considering|considering|not sure|thinking about|mention|what about|regarding)\b/u.test(normalized);
     const resolves = /\b(use|choose|go with|pick|approve|reject|withdraw|cancel|instead|change to|proceed with|set|answer|decide)\b/u.test(normalized);
     if (inquiry || mention || !resolves)
         return;
+    // Bind the release to the stored identity or one of its offered answers.
+    if (withholding.subjectKey !== undefined || withholding.subject !== undefined) {
+        const subject = (withholding.subject ?? '').toLowerCase();
+        const subjectPrefix = subject.endsWith('…') ? subject.slice(0, -1) : subject;
+        const options = decisionOptions(agent, withholding.subject ?? '');
+        const matches = (subjectPrefix !== '' && normalized.includes(subjectPrefix)) ||
+            options.some((option) => normalized.includes(normalizedOption(option)));
+        if (!matches)
+            return;
+    }
     // The stored display subject is clipped; its key releases the full identity.
     clearWithholding(workspace, sessionId, ['user_decision'], withholding.subjectKey === undefined ? withholding.subject : undefined);
 }
@@ -3221,15 +3333,19 @@ function clearWithholding(workspace, sessionId, reasons, subject) {
 /** Read the consumed-resume counters. */
 function readConsumed(workspace, sessionId) {
     const value = readStateRecord(consumedPath(workspace, sessionId));
-    if (value === undefined || typeof value.resumes !== 'number')
+    if (value === undefined ||
+        !Number.isSafeInteger(value.resumes) ||
+        value.resumes < 0 ||
+        !isRecord(value.extensions)) {
         return undefined;
-    return {
-        version: 1,
-        resumes: Math.max(0, Math.trunc(value.resumes)),
-        extensions: isRecord(value.extensions)
-            ? Object.fromEntries(Object.entries(value.extensions).filter((entry) => typeof entry[1] === 'number' && Number.isSafeInteger(entry[1]) && entry[1] >= 0))
-            : {},
-    };
+    }
+    const extensions = {};
+    for (const [id, count] of Object.entries(value.extensions)) {
+        if (!Number.isSafeInteger(count) || count < 0)
+            return undefined;
+        extensions[id] = count;
+    }
+    return { version: 1, resumes: value.resumes, extensions };
 }
 /** Persist the consumed-resume counters before a resume or extension mutates the goal. */
 function writeConsumed(workspace, sessionId, resumes, extensions) {
@@ -3268,14 +3384,33 @@ function readRecoveryClaim(workspace, sessionId) {
 /** Read the charged operation whose mutation may not have completed. */
 function readPendingOperation(workspace, sessionId) {
     const value = readStateRecord(pendingOperationPath(workspace, sessionId));
-    return value !== undefined &&
-        (value.kind === 'resume' || value.kind === 'extension') &&
-        typeof value.goalId === 'string' &&
-        typeof value.revision === 'number' &&
-        typeof value.resumes === 'number' &&
-        isRecord(value.extensions)
-        ? value
-        : undefined;
+    if (value === undefined ||
+        (value.kind !== 'resume' && value.kind !== 'extension') ||
+        typeof value.goalId !== 'string' ||
+        typeof value.revision !== 'number') {
+        return undefined;
+    }
+    if (typeof value.resumes === 'number' && isRecord(value.extensions)) {
+        if (!Number.isSafeInteger(value.resumes) || value.resumes < 0)
+            return undefined;
+        for (const count of Object.values(value.extensions)) {
+            if (!Number.isSafeInteger(count) || count < 0)
+                return undefined;
+        }
+        return value;
+    }
+    // A previous writer stored only the operation identity; settle it against the
+    // durable counters instead of rejecting an otherwise valid reservation.
+    const consumed = readConsumed(workspace, sessionId);
+    return {
+        version: 1,
+        kind: value.kind,
+        goalId: value.goalId,
+        revision: value.revision,
+        resumes: consumed?.resumes ?? 0,
+        extensions: consumed?.extensions ?? {},
+        at: typeof value.at === 'string' ? value.at : new Date().toISOString(),
+    };
 }
 function writePendingOperation(workspace, sessionId, kind, goalId, revision, counters) {
     return writeStateRecord(pendingOperationPath(workspace, sessionId), {
@@ -3779,9 +3914,6 @@ function checkpointDecisions(raw) {
                 throw new Error(`work_checkpoint.${field} is assumed and cannot carry a custom answer or a selection`);
             }
         }
-        else if (option === undefined && answer === undefined && selected === undefined) {
-            throw new Error(`work_checkpoint.${field} must carry the selected option, a custom answer, or a multi-selection`);
-        }
         return {
             id,
             askCallId,
@@ -3879,6 +4011,14 @@ function normalizedOption(label) {
         .replace(/\s*\(\s*recommended\s*\)\s*$/iu, '')
         .replace(/\s+/gu, ' ')
         .toLowerCase();
+}
+/** Resolve a recorded label to its exact offered spelling, rejecting ambiguity. */
+function canonicalOption(offered, value) {
+    if (offered.includes(value))
+        return value;
+    const normalized = normalizedOption(value);
+    const candidates = offered.filter((label) => normalizedOption(label) === normalized);
+    return candidates.length === 1 ? candidates[0] : undefined;
 }
 /** The questions one ask argument string carries, by id. */
 function askedQuestions(argumentsText) {
@@ -4007,20 +4147,23 @@ function authenticateDecisions(agent, workspace, goal, decisions, config, truste
             if (answer === undefined) {
                 throw new Error(`work_checkpoint.${field} claims an answer that ask call "${decision.askCallId}" did not return or receive`);
             }
-            const offered = question.options?.map((option) => normalizedOption(option.label)) ?? [];
-            if (decision.option !== undefined) {
-                const normalized = normalizedOption(decision.option);
-                if (!offered.includes(normalized)) {
-                    throw new Error(`work_checkpoint.${field}.option is not an offered option`);
-                }
-                if (!answer.selected.some((label) => normalizedOption(label) === normalized)) {
+            const offered = question.options?.map((option) => option.label) ?? [];
+            const option = decision.option === undefined ? undefined : canonicalOption(offered, decision.option);
+            if (option !== undefined) {
+                if (!answer.selected.includes(option)) {
                     throw new Error(`work_checkpoint.${field}.option contradicts the actual answer`);
                 }
             }
-            const actualSelected = answer.selected.map(normalizedOption).sort();
+            else if (decision.option !== undefined) {
+                throw new Error(`work_checkpoint.${field}.option is not an offered option`);
+            }
+            const actualSelected = [...answer.selected].sort();
             if (decision.selected !== undefined) {
-                const recorded = [...decision.selected].map(normalizedOption).sort();
-                if (JSON.stringify(actualSelected) !== JSON.stringify(recorded)) {
+                const recorded = decision.selected.map((value) => canonicalOption(offered, value));
+                if (recorded.some((value) => value === undefined)) {
+                    throw new Error(`work_checkpoint.${field}.selected is not an offered option`);
+                }
+                if (JSON.stringify(actualSelected) !== JSON.stringify([...recorded].sort())) {
                     throw new Error(`work_checkpoint.${field}.selected contradicts the actual answer`);
                 }
             }
@@ -4039,7 +4182,11 @@ function authenticateDecisions(agent, workspace, goal, decisions, config, truste
             else if (decision.answer !== undefined) {
                 throw new Error(`work_checkpoint.${field}.answer contradicts the actual custom answer`);
             }
-            return decision;
+            return {
+                ...decision,
+                ...(option === undefined ? {} : { option }),
+                ...(decision.selected === undefined ? {} : { selected: actualSelected }),
+            };
         }
         // An assumption is only the declared reversible operational default of a
         // still-pending ask, authenticated by the question review's classification.
@@ -4056,8 +4203,14 @@ function authenticateDecisions(agent, workspace, goal, decisions, config, truste
         if (declared === undefined) {
             throw new Error(`work_checkpoint.${field} is assumed but the question declares no (Recommended) default`);
         }
-        if (decision.option === undefined ||
-            normalizedOption(decision.option) !== normalizedOption(declared)) {
+        // One classification names one default label, not a question id: an
+        // ambiguous batch cannot authorize an assumption for any of its questions.
+        const ambiguous = [...questions.values()].some((other) => other.id !== decision.id &&
+            other.options?.some((option) => option.label === declared) === true);
+        if (ambiguous) {
+            throw new Error(`work_checkpoint.${field} is assumed for an ambiguous batch sharing the default "${declared}"`);
+        }
+        if (decision.option === undefined || decision.option !== declared) {
             throw new Error(`work_checkpoint.${field}.option must be the declared default "${declared}"`);
         }
         if (goal === undefined) {
@@ -4067,7 +4220,7 @@ function authenticateDecisions(agent, workspace, goal, decisions, config, truste
         const classification = review?.classification;
         if (classification?.kind !== 'operational' ||
             classification.reversible !== true ||
-            normalizedOption(classification.default) !== normalizedOption(declared)) {
+            classification.default !== declared) {
             throw new Error(`work_checkpoint.${field} is assumed but the question review did not authenticate this reversible operational default`);
         }
         if (review === undefined ||
@@ -4076,6 +4229,10 @@ function authenticateDecisions(agent, workspace, goal, decisions, config, truste
         }
         return { ...decision, option: declared };
     });
+}
+/** A fixed-length identity for a complete decision label, stored beside its display text. */
+function decisionIdentity(value) {
+    return createHash('sha256').update(value).digest('hex').slice(0, 32);
 }
 /** The bounded, redacted decisions the checkpoint record stores. */
 function storedDecisions(decisions, workspace) {
@@ -4309,6 +4466,10 @@ function installCheckpointTool(ctx, stateFor, config) {
                 })),
                 laneAges,
                 decisions: decisionRecord,
+                decisionKeys: decisionRecord.map((decision) => ({
+                    id: decisionIdentity(decision.id),
+                    askCallId: decisionIdentity(decision.askCallId),
+                })),
                 ...(input.bottleneck === undefined
                     ? {}
                     : {
@@ -4350,10 +4511,9 @@ function installCheckpointTool(ctx, stateFor, config) {
                 }
                 for (const [askCallId, ids] of covered) {
                     const asked = askQuestionIdsForCall(agent, askCallId);
-                    // A batch reservation stays live until every question has an outcome.
-                    if (asked.length > 0 && asked.every((id) => ids.has(id))) {
-                        promoteDecisionGuard(workspace, goal.id, askCallId, 'outcome');
-                    }
+                    const answerable = authenticated.some((item) => item.askCallId === askCallId && item.kind === 'assumed');
+                    // Amendments accumulate by question id; the reservation settles once.
+                    settleDecisionGuardOutcome(workspace, goal.id, askCallId, [...ids], asked, answerable);
                 }
             }
             const assumed = authenticated.filter((item) => item.kind === 'assumed');
@@ -4889,6 +5049,7 @@ export function apply(ctx, config) {
     const resolved = resolveConfig(config);
     const states = new WeakMap();
     let checkpointToolInstalled = false;
+    let reviewerPresetAvailable = true;
     /** The assumption policy is effective only when a usable reviewer runtime exists. */
     function effectiveDefaultOnPending() {
         if (!resolved.enabled || !resolved.defaultOnPending)
@@ -4897,7 +5058,7 @@ export function apply(ctx, config) {
             return false;
         if (!resolved.blockReview.enabled || !resolved.blockReview.reviewQuestions)
             return false;
-        return reviewRuntimeAvailable(ctx, resolved.blockReview);
+        return reviewRuntimeAvailable(ctx, resolved.blockReview, reviewerPresetAvailable);
     }
     // The workflow engine resolves per-signal legacy ownership from this status:
     // `automation: false` means the checkpoint gates will not steer.
@@ -4915,6 +5076,19 @@ export function apply(ctx, config) {
         installReviewerScope(ctx, resolved.blockReview.reviewerPreset);
     }
     installBlockReview(ctx, resolved.blockReview);
+    ctx.inject(['agentPresets'], (scope) => {
+        const service = scope.get('agentPresets');
+        if (service === undefined || typeof service.remoteExportList !== 'function')
+            return;
+        void service
+            .remoteExportList()
+            .then((roster) => {
+            reviewerPresetAvailable = roster.presets.some((preset) => preset.id === resolved.blockReview.reviewerPreset);
+        })
+            .catch(() => {
+            reviewerPresetAvailable = false;
+        });
+    });
     installReviewerPresetHiding(ctx);
     const mountedAt = Date.now();
     if (resolved.checkpoint.enabled) {
@@ -5276,13 +5450,30 @@ export function apply(ctx, config) {
             };
             return false;
         }
-        // The durable checkpoint is the backstop when both withholding writes failed.
-        const durablePlan = settledTurn === undefined ? undefined : latestCheckpointPlan(agent, settledTurn);
-        if (durablePlan !== undefined && planStop(durablePlan) !== undefined) {
-            appendStatus(workspace, sessionId, 'withholding', 'the durable checkpoint vetoes a restart');
-            if (claim !== undefined)
-                removeStateRecord(recoveryClaimPath(workspace, sessionId));
-            return false;
+        // The durable checkpoint is the backstop when both withholding writes failed,
+        // but only a checkpoint from the current goal's lifetime can veto it.
+        const lifetime = goalLifetimeStart(agent, goal.id);
+        const durablePlan = settledTurn === undefined || !checkpointCallAfter(agent, lifetime)
+            ? undefined
+            : latestCheckpointPlan(agent, settledTurn);
+        if (durablePlan !== undefined) {
+            const stop = planStop(durablePlan);
+            if (stop !== undefined) {
+                const reason = stop.cause === 'checkpoint-done' ? 'done' : 'user_decision';
+                writeWithholding(workspace, sessionId, reason, stop.detail, {
+                    goalId: goal.id,
+                    revision: goal.revision,
+                    ...(durablePlan.bottleneckId === undefined ? {} : { subject: durablePlan.bottleneckId }),
+                });
+                // The in-memory hold covers a read-only state directory until the user
+                // writes again; the watchdog must not treat the missing file as safe.
+                state.suppression = { cause: stop.cause, terminal: false, detail: stop.detail };
+                state.restartHold = true;
+                appendStatus(workspace, sessionId, 'withholding', 'the durable checkpoint vetoes a restart');
+                if (claim !== undefined)
+                    removeStateRecord(recoveryClaimPath(workspace, sessionId));
+                return false;
+            }
         }
         const withholding = readWithholding(workspace, sessionId);
         if (withholding !== undefined) {
@@ -5314,7 +5505,7 @@ export function apply(ctx, config) {
                 settledTurn === undefined ||
                 claim.turn !== settledTurn) {
                 removeStateRecord(recoveryClaimPath(workspace, sessionId));
-                if (claim.phase === 'compacted' && goal.activation === 'armed') {
+                if (claim.phase === 'compacted' && resumeEventCommitted(agent, goal.id, claim.revision)) {
                     // The resume committed before the crash; the claim is already settled.
                     appendStatus(workspace, sessionId, 'recovery', 'the claimed resume already committed');
                     return false;
@@ -5404,6 +5595,7 @@ export function apply(ctx, config) {
             if (!writeStateRecord(recoveryClaimPath(workspace, sessionId), claim)) {
                 state.recoveryPending = false;
                 state.recoveryCause = undefined;
+                state.recovering = false;
                 recoveryFailure(agent, state, goal, cause, 'the recovery claim could not be written');
                 return;
             }
@@ -5454,9 +5646,10 @@ export function apply(ctx, config) {
             return false;
         const name = error.name;
         const code = error.code;
-        const message = error.message;
-        const text = `${String(name ?? '')} ${String(code ?? '')} ${String(message ?? '')}`;
-        return /\b(busy|running|maintenance)\b/iu.test(text);
+        return (code === 'busy' ||
+            code === 'AGENT_BUSY' ||
+            name === 'AgentRunningError' ||
+            name === 'AgentBusyError');
     }
     async function runRecovery(agent, state, cause) {
         const goal = readGoal(agent);
@@ -5477,6 +5670,7 @@ export function apply(ctx, config) {
             return;
         }
         if (state.resumes >= resolved.maxSessionResumes && !hasPaidResume(agent, state, goal)) {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
             stopForBudget(agent, state, goal, cause);
             return;
         }
@@ -5532,7 +5726,8 @@ export function apply(ctx, config) {
                 return;
             }
             if (compactionWasCancelled(error)) {
-                const userStop = readStopMarker(workspace, sessionId) !== undefined || unreleasedStopInLog(agent, true);
+                const causeKind = error.cause?.kind;
+                const userStop = causeKind === 'user' || readStopMarker(workspace, sessionId) !== undefined;
                 if (!userStop) {
                     // Agent disposal aborts maintenance with the same cancellation code;
                     // keep the interrupted claim for the next boot instead of inventing a Stop.
@@ -5581,26 +5776,43 @@ export function apply(ctx, config) {
             recoveryVeto(agent, state, current, cause, afterVeto);
             return;
         }
-        if (state.resumes >= resolved.maxSessionResumes && !hasPaidResume(agent, state, goal)) {
+        const pendingResume = readPendingOperation(workspace, sessionId);
+        const paid = pendingResume?.kind === 'resume' &&
+            pendingResume.goalId === goal.id &&
+            (pendingResume.revision === goal.revision ||
+                resumeEventCommitted(agent, goal.id, pendingResume.revision));
+        if (paid && pendingResume !== undefined && state.resumes < pendingResume.resumes) {
+            const extensions = new Map(Object.entries(pendingResume.extensions));
+            if (!writeConsumed(workspace, sessionId, pendingResume.resumes, extensions)) {
+                recoveryFailure(agent, state, goal, cause, 'the paid recovery reservation is unreadable');
+                return;
+            }
+            state.resumes = pendingResume.resumes;
+            state.extensions = extensions;
+        }
+        if (state.resumes >= resolved.maxSessionResumes && !paid) {
             removeStateRecord(recoveryClaimPath(workspace, sessionId));
             stopForBudget(agent, state, goal, cause);
             return;
         }
         // Reserve the resume before the goal mutation so a crash cannot refund it.
-        const reserved = state.resumes + 1;
-        if (!writeConsumed(workspace, sessionId, reserved, state.extensions)) {
+        const reserved = paid ? state.resumes : state.resumes + 1;
+        if (!paid && !writeConsumed(workspace, sessionId, reserved, state.extensions)) {
             recoveryFailure(agent, state, goal, cause, 'the recovery resume reservation could not be written');
             return;
         }
         state.resumes = reserved;
         const compacted = { ...claim, phase: 'compacted' };
         if (!writeStateRecord(recoveryClaimPath(workspace, sessionId), compacted)) {
-            state.resumes = reserved - 1;
-            writeConsumed(workspace, sessionId, state.resumes, state.extensions);
+            if (!paid) {
+                state.resumes = reserved - 1;
+                writeConsumed(workspace, sessionId, state.resumes, state.extensions);
+            }
             recoveryFailure(agent, state, goal, cause, 'the compacted recovery claim could not be recorded');
             return;
         }
         const resumed = resumeWithRetry(agent, current);
+        clearPendingOperation(workspace, sessionId);
         removeStateRecord(recoveryClaimPath(workspace, sessionId));
         if (resumed === undefined) {
             terminate(agent, state, goal, cause, 'compaction succeeded but the goal could not be resumed', 'review the goal and resume with /goal resume');
@@ -5660,8 +5872,10 @@ export function apply(ctx, config) {
         const result = resumeAndNotify(agent, state, goal, 'watchdog');
         if (result === 'exhausted')
             stopForBudget(agent, state, goal, 'watchdog');
-        else if (result === 'failed')
+        else if (result === 'failed') {
+            writeWithholding(workspace, sessionId, 'fault', 'the idle watchdog could not resume the goal', { goalId: goal.id, revision: goal.revision });
             notifyResumeFailure(agent, goal);
+        }
     }
     if (resolved.watchdogSeconds > 0) {
         const timer = setInterval(watchdogTick, resolved.watchdogSeconds * 1000);
@@ -5750,7 +5964,9 @@ export function apply(ctx, config) {
         const pending = readPendingOperation(workspace, sessionId);
         // A restart over a charged, unapplied resume reuses the reservation instead
         // of charging the same interrupted attempt a second time.
-        const reuse = pending?.kind === 'resume' && pending.goalId === goal.id && pending.revision === goal.revision;
+        const reuse = pending?.kind === 'resume' &&
+            pending.goalId === goal.id &&
+            (pending.revision === goal.revision || resumeEventCommitted(agent, goal.id, pending.revision));
         if (!reuse && state.resumes >= resolved.maxSessionResumes)
             return 'exhausted';
         const target = reuse ? pending.resumes : state.resumes + 1;
@@ -6045,10 +6261,14 @@ export function apply(ctx, config) {
             return;
         if (goal.phase === 'blocked') {
             if (goal.blockedReason?.code === 'round-limit') {
-                if (restart && restartVetoes(agent, state))
+                if (restartVetoes(agent, state))
                     return;
                 extendBlocked(agent, state, goal);
             }
+            return;
+        }
+        if (goal.phase === 'paused') {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
             return;
         }
         if (goal.phase !== 'active')
@@ -6058,10 +6278,11 @@ export function apply(ctx, config) {
             return;
         }
         if (restart && goal.activation === 'armed') {
-            const claim = readRecoveryClaim(stateWorkspaceFor(ctx, agent), agent.session.id);
-            if (claim !== undefined) {
-                removeStateRecord(recoveryClaimPath(stateWorkspaceFor(ctx, agent), agent.session.id));
-                appendStatus(stateWorkspaceFor(ctx, agent), agent.session.id, 'recovery', 'the claimed resume already committed');
+            const workspace = stateWorkspaceFor(ctx, agent);
+            const claim = readRecoveryClaim(workspace, agent.session.id);
+            if (claim !== undefined && resumeEventCommitted(agent, goal.id, claim.revision)) {
+                removeStateRecord(recoveryClaimPath(workspace, agent.session.id));
+                appendStatus(workspace, agent.session.id, 'recovery', 'the claimed resume already committed');
             }
             return;
         }
@@ -6515,7 +6736,7 @@ export function apply(ctx, config) {
                         const workspace = stateWorkspaceFor(ctx, agent);
                         // Only a later direct user message clears the durable Stop marker.
                         clearStopMarkerLaterThan(workspace, agent.session.id, typeof event.seq === 'number' ? event.seq : Number.MAX_SAFE_INTEGER);
-                        releaseUserDecisionOnDirectInput(workspace, agent.session.id, messageText(event.data));
+                        releaseUserDecisionOnDirectInput(agent, workspace, agent.session.id, messageText(event.data));
                     }
                 }
                 return;

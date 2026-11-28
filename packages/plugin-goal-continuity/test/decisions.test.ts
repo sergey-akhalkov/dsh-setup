@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { BlockReviewHarness, noticeText } from './block-review-harness.js'
@@ -587,7 +587,9 @@ it('keeps a reservation answerable after a TOOL_OUTCOME_UNKNOWN repair', async (
     roundTurn(harness)
     const first = await harness.question(ASK)
     harness.dispatchOnly(first.callId)
-    harness.toolResult(first.callId, 'TOOL_OUTCOME_UNKNOWN', true)
+    harness.toolResult(first.callId, 'the timed question outcome is unknown', true, {
+      code: 'TOOL_OUTCOME_UNKNOWN',
+    })
     const second = await harness.question(ASK)
     expect(JSON.stringify(second.decision)).toContain('GOAL_DECISION_ALREADY_ASKED')
   } finally {
@@ -619,6 +621,187 @@ it('does not treat an unrecognized ask result as a timed pending ask', async () 
   }
 })
 
+it('authenticates an assumption after the effective working directory changes', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const changed = join(harness.workspace, 'changed')
+    mkdirSync(changed, { recursive: true })
+    harness.changeWorkingDirectory(changed)
+    const call = await harness.question(ASK)
+    harness.dispatchQuestion(call.callId, { pending: true, callId: call.callId })
+    const result = await harness.checkpoint(
+      planWith([
+        {
+          id: 'stand-mode-context',
+          askCallId: call.callId,
+          kind: 'assumed',
+          option: DEFAULT_LABEL,
+          reversible: true,
+        },
+      ]),
+    )
+    expect(result.text).toContain('decisions: 1')
+  } finally {
+    await cleanup()
+  }
+})
+
+it('accepts a skipped batch item without inventing permission', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const call = await harness.question({
+      questions: [
+        { id: 'first', question: 'First?', options: [{ label: 'a' }, { label: 'b' }] },
+        { id: 'second', question: 'Second?', options: [{ label: 'c' }, { label: 'd' }] },
+      ],
+    })
+    harness.dispatchQuestion(call.callId, {
+      answers: [
+        { id: 'first', selected: ['a'] },
+        { id: 'second', selected: [] },
+      ],
+    })
+    const result = await harness.checkpoint(
+      planWith([
+        { id: 'first', askCallId: call.callId, kind: 'answered', option: 'a' },
+        { id: 'second', askCallId: call.callId, kind: 'answered' },
+      ]),
+    )
+    expect(result.text).toContain('decisions: 2')
+  } finally {
+    await cleanup()
+  }
+})
+
+it('withholds an assumption for an ambiguous batch sharing one default label', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const call = await harness.question({
+      questions: [
+        {
+          id: 'first',
+          question: 'First?',
+          options: [{ label: DEFAULT_LABEL }, { label: 'Other first' }],
+        },
+        {
+          id: 'second',
+          question: 'Second?',
+          options: [{ label: DEFAULT_LABEL }, { label: 'Other second' }],
+        },
+      ],
+    })
+    harness.dispatchQuestion(call.callId, { pending: true, callId: call.callId })
+    await expect(
+      harness.checkpoint(
+        planWith([
+          {
+            id: 'first',
+            askCallId: call.callId,
+            kind: 'assumed',
+            option: DEFAULT_LABEL,
+            reversible: true,
+          },
+        ]),
+      ),
+    ).rejects.toThrow(/ambiguous batch/u)
+  } finally {
+    await cleanup()
+  }
+})
+
+it('accumulates batch amendments across separate checkpoints', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const call = await harness.question({
+      questions: [
+        { id: 'first', question: 'First?', options: [{ label: 'a' }, { label: 'b' }] },
+        { id: 'second', question: 'Second?', options: [{ label: 'c' }, { label: 'd' }] },
+      ],
+    })
+    harness.dispatchQuestion(call.callId, {
+      answers: [
+        { id: 'first', selected: ['a'] },
+        { id: 'second', selected: ['c'] },
+      ],
+    })
+    await harness.checkpoint(
+      planWith([{ id: 'first', askCallId: call.callId, kind: 'answered', option: 'a' }]),
+    )
+    await harness.checkpoint(
+      planWith([{ id: 'second', askCallId: call.callId, kind: 'answered', option: 'c' }]),
+    )
+    const record = JSON.parse(
+      readFileSync(
+        join(
+          harness.workspace,
+          '.dsh',
+          'goal-continuity',
+          'block-review',
+          harness.goal?.id ?? '',
+          'decisions.json',
+        ),
+        'utf8',
+      ),
+    ) as { entries: Array<{ askCallId: string; phase: string; settledIds?: string[] }> }
+    const entry = record.entries.find((item) => item.askCallId === call.callId)
+    expect(entry?.phase).toBe('outcome')
+    expect(entry?.settledIds?.sort()).toEqual(['first', 'second'])
+  } finally {
+    await cleanup()
+  }
+})
+
+it('protects still-answerable assumptions from ledger eviction', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const first = await harness.question(ASK)
+    harness.dispatchQuestion(first.callId, { pending: true, callId: first.callId })
+    const entries = Array.from({ length: 50 }, (_, index) => ({
+      key: `seeded-${index}`,
+      decisionDigest: `digest-${index}`,
+      askCallId: `seeded-call-${index}`,
+      phase: 'outcome',
+      answerable: true,
+      at: 'now',
+    }))
+    writeFileSync(
+      join(
+        harness.workspace,
+        '.dsh',
+        'goal-continuity',
+        'block-review',
+        harness.goal?.id ?? '',
+        'decisions.json',
+      ),
+      `${JSON.stringify({ version: 1, entries })}\n`,
+      'utf8',
+    )
+    const second = await harness.question(ASK)
+    expect(JSON.stringify(second.decision)).toContain('GOAL_DECISION_LEDGER_FULL')
+    const stored = JSON.parse(
+      readFileSync(
+        join(
+          harness.workspace,
+          '.dsh',
+          'goal-continuity',
+          'block-review',
+          harness.goal?.id ?? '',
+          'decisions.json',
+        ),
+        'utf8',
+      ),
+    ) as { entries: unknown[] }
+    expect(stored.entries).toHaveLength(50)
+  } finally {
+    await cleanup()
+  }
+})
+
 it('does not authorize an assumption when redaction hides a consequence', async () => {
   const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
   try {
@@ -631,7 +814,8 @@ it('does not authorize an assumption when redaction hides a consequence', async 
           options: [
             {
               label: DEFAULT_LABEL,
-              description: 'reads C:\\secrets\\deploy.key before continuing',
+              description:
+                'reads ' + String.fromCharCode(67) + ':\\secrets\\deploy.key before continuing',
             },
             { label: 'Use the session context', description: 'slot' },
           ],

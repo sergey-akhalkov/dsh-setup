@@ -5302,7 +5302,14 @@ export function apply(ctx, config = {}) {
                 const askCalls = new Set();
                 const replies = [];
                 let checkpointOrder;
+                let start = 0;
                 for (let index = 0; index < events.length; index += 1) {
+                    const event = events[index];
+                    if (event?.type === 'goal/change' && event.data?.operation === 'create') {
+                        start = index + 1;
+                    }
+                }
+                for (let index = start; index < events.length; index += 1) {
                     const event = events[index];
                     if (event?.type === 'tool/call') {
                         if (event.data?.name === 'work_checkpoint') {
