@@ -3020,7 +3020,6 @@ export function apply(ctx, config = {}) {
     }));
     listen(() => ctx.on('tools/result', (exec, result) => {
         let workspace;
-        console.log('TOOLRES', exec.name, (pendingLaneStarts.get(String(exec.agent?.session.id)) ?? []).length);
         try {
             const agent = exec.agent;
             if (agent === undefined)
@@ -3101,7 +3100,6 @@ export function apply(ctx, config = {}) {
                     void (async () => {
                         const subagents = optionalService('subagents');
                         let resolved;
-                        console.log('SUBAGENTS', subagents !== undefined);
                         if (subagents !== undefined) {
                             const valueName = (typeof result.value === 'object' && result.value !== null
                                 ? result.value.name
@@ -3116,7 +3114,6 @@ export function apply(ctx, config = {}) {
                                     const id = await subagents.resolveName(agent, receipt, AbortSignal.timeout(1_000));
                                     if (id !== undefined && id !== '')
                                         resolved = String(id);
-                                    console.log('LANERECEIPT', receipt, resolved, [...observedLaneChildren.keys()]);
                                 }
                                 catch {
                                     // The recognized receipt name is not a catalog member.

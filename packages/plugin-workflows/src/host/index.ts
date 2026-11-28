@@ -3751,7 +3751,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   listen(() =>
     ctx.on('tools/result', (exec: Readonly<ToolExecution>, result) => {
       let workspace: string | undefined
-        console.log('TOOLRES', exec.name, (pendingLaneStarts.get(String(exec.agent?.session.id)) ?? []).length)
       try {
         const agent = exec.agent
         if (agent === undefined) return
@@ -3841,7 +3840,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             void (async () => {
               const subagents = optionalService<SubagentRuntime>('subagents')
               let resolved: string | undefined
-              console.log('SUBAGENTS', subagents !== undefined)
               if (subagents !== undefined) {
                 const valueName = (
                   typeof result.value === 'object' && result.value !== null
@@ -3866,7 +3864,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                       AbortSignal.timeout(1_000),
                     )
                     if (id !== undefined && id !== '') resolved = String(id)
-                    console.log('LANERECEIPT', receipt, resolved, [...observedLaneChildren.keys()])
                   } catch {
                     // The recognized receipt name is not a catalog member.
                   }

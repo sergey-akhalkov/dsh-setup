@@ -5243,11 +5243,8 @@ function laneStartOf(ctx, agent, args) {
     const tag = tags[0];
     const workspace = workspaceFor(ctx, agent);
     const recordRoot = stateWorkspaceFor(ctx, agent);
-    const cwd = typeof args.cwd === 'string'
-        ? args.cwd
-        : typeof args.workdir === 'string'
-            ? args.workdir
-            : undefined;
+    // The installed subagent tool forwards only cwd; workdir is a shell field.
+    const cwd = typeof args.cwd === 'string' ? args.cwd : undefined;
     if (tag.kind === 'plan') {
         const change = tag.change ?? '';
         const heading = planHeadings(workspace, change)?.find((entry) => entry.n === tag.n);
@@ -5450,6 +5447,9 @@ function installLaneLifecycle(ctx, stateFor) {
                         continue;
                     releasePending(state, pending);
                 }
+                // A reloaded host has no in-memory map: the durable store still owns the
+                // reservation, so always release by the scoped child identity.
+                void releaseLaneRootByChild(workspace(), handle, session()).catch(() => undefined);
                 const reserved = state.laneRootChildren.get(handle);
                 if (reserved !== undefined) {
                     state.laneRootChildren.delete(handle);
