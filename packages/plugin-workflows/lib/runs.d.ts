@@ -132,7 +132,7 @@ export interface WriteRunAsyncOptions {
     /** Checked immediately before the run file is published. */
     readonly cancelled?: () => boolean;
 }
-export declare function writeRun(workspace: string, run: WorkflowRun, auth: HostAuth, options?: WriteRunAsyncOptions): Promise<void>;
+export declare function writeRun(workspace: string, run: WorkflowRun, auth: HostAuth, options?: WriteRunAsyncOptions): Promise<boolean>;
 /**
  * Read and authenticate one run. An unsigned, modified, or forged file reads as
  * absent: no caller may resume, admit, or issue a receipt from it.
