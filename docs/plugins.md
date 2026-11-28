@@ -1030,6 +1030,10 @@ survive every start. Without a Desktop profile it keeps the shipped `web` templa
 development profile: the `hmr` patch entry and the recomposition trigger it owns. The `desktop` profile
 is never written.
 
+Before the host starts, the command runs the installer's Hindsight-only phase on Windows, so the local
+memory runtime gets the same setup prompts as `install.ps1`: a healthy runtime is skipped without a
+prompt, and a non-interactive run prints the command instead of prompting.
+
 Observed behavior on DSH 0.2.2-rc.5 (installed Desktop CLI, throwaway `DSH_HOME`, live verification
 2026-11-23):
 

@@ -183,7 +183,9 @@ pnpm dev --plugin plugin-openspec   # one workspace plugin, linked from its pack
 
 The command owns the `dev` profile, the build watcher, and the Web host; it prints the resolved Harness
 CLI line and the page URL, reconciles a reused profile, and writes only its own `hmr` entry and
-recomposition trigger. Observed on DSH 0.2.2-rc.5 (live verification, documented in
+recomposition trigger. On Windows it also runs the installer's Hindsight-only phase before the host
+starts, so local memory gets the same setup prompts as `install.ps1`; a healthy runtime is skipped and
+a non-interactive run prints the command. Observed on DSH 0.2.2-rc.5 (live verification, documented in
 [plugins.md](plugins.md)): a Client edit swaps the page through `/plugins/events` without a reload (0.23 s
 plugin mode, 2.31 s setup mode), and a Host edit applies in place through a profile recomposition
 (3.67 s, 5.90 s in setup mode) with the session alive. The restart path is only the fallback when the

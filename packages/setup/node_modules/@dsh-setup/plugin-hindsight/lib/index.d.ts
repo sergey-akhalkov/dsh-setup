@@ -57,6 +57,15 @@ export declare function isManagedEndpoint(apiUrl: string | undefined): boolean;
  */
 export declare function shouldAutostart(config: HindsightConfig, machine?: MachineConfig): boolean;
 /**
+ * The command that starts the installed local daemon: the installer's start
+ * script when it exists on Windows (it selects the default profile and the TLS
+ * bundle even when the uv tool is off PATH), otherwise the tool itself.
+ */
+export declare function daemonStartCommand(platform: NodeJS.Platform, startScript: string, scriptExists: boolean): {
+    command: string;
+    args: string[];
+};
+/**
  * Apply the row's connection defaults as environment fallbacks, then start the
  * official plugin. The upstream config file wins over these values, and an
  * explicit environment variable is never overwritten. The export scheduler is

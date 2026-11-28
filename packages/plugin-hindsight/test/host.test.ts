@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   apply,
+  daemonStartCommand,
   inject,
   isLoopbackUrl,
   isManagedEndpoint,
@@ -146,6 +147,25 @@ describe('plugin-hindsight', () => {
     expect(shouldAutostart(local, {})).toBe(false)
     process.env.HINDSIGHT_DISABLED = '0'
     expect(shouldAutostart(local, {})).toBe(true)
+  })
+
+  it('prefers the installer start script on Windows and falls back to the tool', () => {
+    const script = '/repo/start-hindsight.ps1'
+    expect(daemonStartCommand('win32', script, true)).toEqual({
+      command: 'powershell.exe',
+      args: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        script,
+      ],
+    })
+    expect(daemonStartCommand('win32', script, false).args).toEqual(['daemon', 'start'])
+    expect(daemonStartCommand('linux', script, true).args).toEqual(['daemon', 'start'])
   })
 
   it('applies harness overrides and skips scoped path or bank overrides', () => {
