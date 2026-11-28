@@ -8,13 +8,13 @@ on every earlier group because the contract asset change regenerates the vendore
 ## 1. Contract text and its tests — `packages/plugin-working-principles/assets/working-principles/contract.md`, `packages/plugin-working-principles/test/prompt.test.ts`, `packages/plugin-working-principles/test/budget.test.ts`
 
 - [x] 1.1 Add the verification-cost rule to the working contract as an addition inside the raised 1 575-token budget (no contract text was removed),
-- [ ] 1.2 Assert each new rule in the assembled prompt from the rendering test, not from raw Markdown; verify every new assertion fails when its sentence is removed from `contract.md`.
-- [ ] 1.3 Make the budget test measure the registered section with the largest provider value rather than the shortest rendering, and state the measured number in the assertion message; verify the test fails when the section grows past the limit at that value.
+- [x] 1.2 Assert each new rule in the assembled prompt from the rendering test, not from raw Markdown; verify every new assertion fails when its sentence is removed from `contract.md`.
+- [x] 1.3 Make the budget test measure the registered section with the largest provider value rather than the shortest rendering, and state the measured number in the assertion message; verify the test fails when the section grows past the limit at that value.
 
 ## 2. Contributor gate documentation — `AGENTS.md`, `docs/contributing.md`
 
 
-- [ ] 2.1 Have both guides state the split as the default cadence and give an explicitly required foreground command precedence; verify AGENTS.md and docs/contributing.md each name that exception.
+- [x] 2.1 Have both guides state the split as the default cadence and give an explicitly required foreground command precedence; verify AGENTS.md and docs/contributing.md each name that exception.
 - [x] 2.2 Name the runtime reporter as the documented narrow check for a change touching `packages/plugin-worktrees/test/git.test.ts`, `packages/plugin-workflows/test/host-wiring.test.ts`, or `packages/plugin-goal-continuity/test/lane-gate.test.ts`; verify the commands reference names that command and `pnpm validate:repo` passes.
 - [x] 2.3 Record the measured baseline beside the commands reference — one review run, one fix handoff, and the three dominant suite runtimes — with the note that they come from one Windows session; verify `pnpm validate:repo` passes and no absolute machine path enters the tracked file.
 

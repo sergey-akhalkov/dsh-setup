@@ -77,7 +77,8 @@ on the revision it covers. A code or shipped-asset change after a passing gate n
 verdict-only round changes neither and runs nothing.
 
 `.github/workflows/validate.yml` runs only on a push to `main`, a pull request, or manual dispatch, so
-a lane branch without a pull request gets no run and the local handoff gate is its authority.
+a lane branch without a pull request gets no run and the local handoff gate is its authority; a
+command the profile requires in the foreground wins over this cadence.
 
 `pnpm test:runtime <file>` is the per-file Vitest runtime reporter: it prints seconds per file, slowest
 first, and succeeds only when Vitest exited 0, every requested file was measured, and every file is

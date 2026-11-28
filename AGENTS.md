@@ -45,11 +45,11 @@ pnpm validate:repo
 pnpm dogfood                 # Windows: verify install.ps1 against a copy of the live desktop profile
 ```
 
-An intermediate commit runs a narrow check for its touched paths; one full `pnpm check` runs at a lane
+An intermediate commit runs a narrow check for touched paths; one full `pnpm check` runs at a lane
 handoff on the revision it covers. A code or shipped-asset change after a passing gate needs a fresh
 gate; a verdict-only round runs nothing. `.github/workflows/validate.yml` runs only on a push to
 `main`, a pull request, or manual dispatch, so a lane branch without a pull request gets no run and the
-local handoff gate covers it. `pnpm test:runtime <file>` is the narrow check for a change touching the
+local handoff gate covers it, and a required foreground command wins. `pnpm test:runtime <file>` is the narrow check for a change touching the
 three dominant suites (`git`, `host-wiring`, `lane-gate`); on one Windows session, one review run is
 ~2 min, one fix handoff p50 ~19 min, and the suites run 979 s and 5-10 min. Command reference and CI
 sequence: [docs/contributing.md](docs/contributing.md#commands-reference).
