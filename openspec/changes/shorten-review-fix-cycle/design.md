@@ -85,7 +85,7 @@ new cadence: `Owned verification` accepts only a foreground zero-exit result, so
 run of `pnpm check` proves nothing there. The contract therefore carries one clause — narrow per commit,
 one full gate per handoff on its revision, one launch of a long check, configured command outranks — and
 its 140 bytes are paid for by cutting unpinned prose in the same file, leaving the file one byte under the
-derived ceiling and the section 15 bytes under the token budget. The revision clause is what stops the
+derived ceiling and the section 30 bytes under the token budget. The revision clause is what stops the
 repeated full gates without weakening the evidence.
 
 ## Risks / Trade-offs

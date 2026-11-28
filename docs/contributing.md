@@ -88,8 +88,10 @@ change touching `packages/plugin-worktrees/test/git.test.ts`,
 
 Measured on one Windows session, not a promise on other hardware: one review run ~2 min; one fix
 handoff p50 ~19 min (p90 1 h 23 min); suite runtimes `git.test.ts` 979 s, with `host-wiring.test.ts`
-and `lane-gate.test.ts` at 5-10 min each. The script's budget is set from that measurement, so a
-runtime regression is visible instead of being absorbed by a tool timeout.
+and `lane-gate.test.ts` at 5-10 min each. That session is what motivated the change. The reporter's
+own pre-cut measurements — `host-wiring.test.ts` 310 s, `git.test.ts` 257 s, `lane-gate.test.ts` 41 s
+— set the budget: the 310-second maximum plus headroom gives the 360-second default, so a runtime
+regression is visible instead of being absorbed by a tool timeout.
 
 ## Create a new plugin package (the main task)
 
