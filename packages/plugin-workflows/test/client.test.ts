@@ -105,6 +105,8 @@ interface LoadedModule {
   registerDesignPage?: (ctx: unknown) => void
   DesignPage?: (props: Record<string, unknown>) => unknown
   DesignPageBody?: (props: Record<string, unknown>) => unknown
+  ReviewHeader?: (props: Record<string, unknown>) => unknown
+  ReviewHeaderView?: (props: Record<string, unknown>) => unknown
   closeWithGuard?: (state: { dirty: boolean }, ask: () => boolean) => void
   designTabKey?: (sessionId: string, tabId: string) => string
   setDesignDirty?: (key: string, dirty: boolean) => void
@@ -183,6 +185,7 @@ export * from './src/client/overview.tsx'
 export * from './src/client/run-history.tsx'
 export * from './src/client/run-detail.tsx'
 export * from './src/client/design-page.tsx'
+export * from './src/client/review-header.tsx'
 `,
       resolveDir: packageDir,
       sourcefile: 'workflows-client-entry.tsx',
@@ -469,7 +472,7 @@ describe('Workflows Client half', () => {
     expect(module.inject).toEqual(['slots', 'locale', 'resources'])
     expect(locales[0]?.namespace).toBe('dsh-setup-workflows')
     expect(locales[0]?.dictionary['view.label']).toBe('Workflows')
-    expect(registrations).toHaveLength(2)
+    expect(registrations).toHaveLength(3)
     const conversation = registrations.find((entry) => entry.options.name === 'conversation.view')
     const options = conversation?.options ?? {}
     expect(options.name).toBe('conversation.view')
@@ -487,7 +490,63 @@ describe('Workflows Client half', () => {
     const mark = registrations.find((entry) => entry.options.name === 'sidebar.session.row.leading')
     expect(mark?.options.id).toBe('dsh-setup-workflows-review')
     expect(typeof mark?.component).toBe('function')
+    // The session header carries the read-only review status seat.
+    const header = registrations.find(
+      (entry) => entry.options.name === 'conversation.session.header.actions',
+    )
+    expect(header?.options.id).toBe('dsh-setup-workflows-reviews')
+    expect(header?.options.order).toBe(15)
+    expect(typeof header?.component).toBe('function')
     expect(module.ENTRY_LIMITATION).toContain('tab is the entry')
+  })
+
+  it('renders the header review seat with the dot, count, accessible name, and tooltip', () => {
+    const module = loadModule()
+    const entries = [
+      {
+        session: 'session-1',
+        runId: 'run-1',
+        change: 'quiet-review-subagents',
+        definition: 'task-review',
+        unit: 'tasks',
+        label: '1.1 Quiet start',
+        state: 'live',
+        attempt: 2,
+        since: '2026-11-28T10:00:00.000Z',
+      },
+      {
+        session: 'session-1',
+        runId: 'run-2',
+        change: 'quiet-review-subagents',
+        definition: 'spec-review',
+        unit: 'spec',
+        state: 'waiting',
+        attempt: 1,
+        since: '2026-11-28T10:01:00.000Z',
+      },
+    ]
+    const rendered = renderTree(module.ReviewHeaderView?.({ entries, t: translate }))
+    const seat = elements(rendered).find(
+      (element) => element.props['data-workflows-review-header'] !== undefined,
+    )
+    expect(seat?.props.role).toBe('status')
+    const count = elements(rendered).find(
+      (element) => element.props.className === 'dsh-wf-review-header-count',
+    )
+    expect(childText(count)).toBe('header.reviews · 2')
+    expect(String(seat?.props['aria-label'])).toContain('header.reviews · 2')
+    expect(String(seat?.props['aria-label'])).toContain('1 header.ongoing')
+    expect(String(seat?.props['aria-label'])).toContain('1 header.waiting')
+    expect(String(seat?.props.title)).toContain('task-review')
+    expect(String(seat?.props.title)).toContain('spec-review')
+    expect(elements(rendered).some((element) => element.props.state === 'ongoing')).toBe(true)
+    // No live entry renders no element and occupies no space.
+    expect(module.ReviewHeaderView?.({ entries: [], t: translate })).toBeNull()
+    // The seat reuses the shared read and starts no review or poll of its own.
+    const source = readFileSync(join(packageDir, 'src', 'client', 'review-header.tsx'), 'utf8')
+    expect(source).toContain('useLiveReviews')
+    expect(source).not.toContain('createLiveReviewStore')
+    expect(source).not.toContain('fetch(')
   })
 
   it('stays inert with one bounded diagnostic when the conversation services are absent', () => {
