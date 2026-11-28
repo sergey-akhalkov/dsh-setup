@@ -94,7 +94,7 @@ repeated full gates without weakening the evidence.
   runs it on a pull request or a `main` push. A lane branch without a pull request relies on the local
   handoff gate, which task 2.1 states.
 - Contract text can exceed the 6 300-byte section budget → the budget test measures the largest provider
-  value, and the added sentences replace redundant wording rather than extend it.
+  value, and the added rule is an addition inside the approved ceiling.
 - Bounding a suite can weaken it → assertions stay; only the fixture cost changes, and the suite keeps its
   current pass/fail set.
 - All measurements come from one Windows session → the script makes them repeatable, and the budget is a

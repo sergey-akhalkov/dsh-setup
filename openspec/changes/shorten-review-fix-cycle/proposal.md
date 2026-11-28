@@ -21,7 +21,7 @@ not time. The measured cost sat elsewhere.
 The repository already specifies the review loop in detail and already states that a goal round must not
 end only to wait for background work. What it does not specify is the **cost** of one verification round
 and the **wait** on another agent; and its contributor guide still asks for the full repository gate on
-every commit. This change closes the verification-cost gap and bounds the suites that make it expensive; the agent-wait policy stays deferred, because the accepted Goal-round wait handling already specifies it and this session deviated from it.
+every commit. This change closes the verification-cost gap and bounds the suites that make it expensive; the worker-wait policy stays deferred, because the accepted rule covers only a background job observed through `job_output(wait: true)`.
 
 ## What Changes
 
@@ -35,7 +35,7 @@ every commit. This change closes the verification-cost gap and bounds the suites
 - **Correction**: the accepted `Goal-round wait handling` covers a background job observed through
   `job_output(wait: true)`; it sets no bound on `wait_agent`, so the measured waits are evidence for a
   deferred worker-wait policy, not a violated rule.
-- **Not in this change**: no new contract text for the wait bound. The accepted `Goal-round wait handling`
+- **Not in this change**: no new contract text for the wait bound. The accepted rule covers a background job observed through `job_output(wait: true)`; it sets no bound on `wait_agent`, so the measured waits are evidence for a deferred policy, not a violated rule.
   requirement already prescribes `job_output(wait: true)` or independent work, and the session deviated
   from it — 133 waits and 12 full timeouts are an enforcement question, not a missing sentence, and the
   contract has no byte budget left for a restatement.

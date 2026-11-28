@@ -29,7 +29,7 @@
  * on a machine whose measurement differs; the override records another
  * machine's baseline, not a way to silence a regression.
  *
- * usage: node scripts/verify-runtime.ts <directory | test-file>... [--budget <seconds>]
+ * usage: node scripts/verify-runtime.ts <test-file>... [--budget <seconds>]
  */
 
 import { spawnSync } from 'node:child_process'
@@ -43,7 +43,7 @@ import { rootDir } from './lib/workspace.ts'
 export const DEFAULT_BUDGET_SECONDS = 360
 
 const USAGE =
-  'usage: node scripts/verify-runtime.ts <directory | test-file>... [--budget <seconds>]'
+  'usage: node scripts/verify-runtime.ts <test-file>... [--budget <seconds>]'
 
 export interface FileRuntime {
   /** The absolute path Vitest measured. */
