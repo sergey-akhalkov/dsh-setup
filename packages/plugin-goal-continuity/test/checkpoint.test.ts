@@ -535,7 +535,7 @@ describe('work checkpoint record', () => {
       ],
       laneFingerprints: [
         {
-          id: 'guard',
+          idDigest: createHash('sha256').update('guard').digest('hex').slice(0, 16),
           fingerprint: createHash('sha256')
             .update(
               JSON.stringify({
@@ -549,7 +549,7 @@ describe('work checkpoint record', () => {
             .slice(0, 16),
         },
         {
-          id: 'test',
+          idDigest: createHash('sha256').update('test').digest('hex').slice(0, 16),
           fingerprint: createHash('sha256')
             .update(
               JSON.stringify({

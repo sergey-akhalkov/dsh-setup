@@ -175,6 +175,7 @@ describe('always-on contract budget', () => {
     expect(delegation).toContain('A shared `resource:` plan tail is the serial form')
     expect(delegation).toContain('never a single owner or a prose reason')
     expect(delegation).toContain('A `mode: write` lane')
+    expect(delegation).toContain('the default including a new file')
     expect(delegation).toContain('gets its own worktree')
     expect(delegation).toContain('a `mode: read` lane may share the lead root')
   })

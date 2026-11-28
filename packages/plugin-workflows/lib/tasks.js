@@ -79,7 +79,8 @@ function headingToken(token) {
     // without a separator; another bare word is prose, not a path.
     if (/[\\/]|\*/u.test(trimmed) ||
         /^\.?[A-Za-z0-9_.-]+\.[A-Za-z0-9]+$/u.test(trimmed) ||
-        /^\.[A-Za-z0-9_.-]+$/u.test(trimmed)) {
+        /^\.[A-Za-z0-9_.-]+$/u.test(trimmed) ||
+        /^(?:Makefile|Dockerfile|LICENSE|NOTICE)$/iu.test(trimmed)) {
         return { path: trimmed };
     }
     return {};
@@ -115,7 +116,7 @@ export function taskLanes(markdown) {
                 owned,
                 unchecked: [],
                 checked: [],
-                serial: /serial/iu.test(title),
+                serial: /(^|[^A-Za-z0-9_])serial(?![A-Za-z0-9_])/iu.test(title.replace(/`[^`]*`/gu, ' ')),
                 mode,
                 resources,
             };

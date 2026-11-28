@@ -11213,8 +11213,8 @@ describe('engine-owned gates', () => {
     })
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('accepts a lane tag that starts a new line in the worker description', async () => {
@@ -11230,8 +11230,8 @@ describe('engine-owned gates', () => {
     })
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('does not let a plain serial note decide a lane', async () => {
@@ -11258,7 +11258,7 @@ describe('engine-owned gates', () => {
     expect(output?.text).toContain('progress note written')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
+    expect(text).toContain('2. Docs (lane 2')
     const note = JSON.parse(
       await readFile(join(workspace, '.dsh', 'workflows', 'notes', 'auth.json'), 'utf8'),
     ) as { lane?: string; worktreeDigest?: string }
@@ -11362,8 +11362,8 @@ describe('engine-owned gates', () => {
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     // The later note does not clear lane 1's live tagged worker; lane 2 is the
     // only lane still unassigned.
-    expect(steered(host)).toContain('Lane: 2. Docs')
-    expect(steered(host)).not.toContain('Lane: 1. Engine')
+    expect(steered(host)).toContain('2. Docs (lane 2')
+    expect(steered(host)).not.toContain('1. Engine (lane 1')
   })
 
   it('keeps a tagged worker assignment after the tool buffer evicts it', async () => {
@@ -11403,8 +11403,8 @@ describe('engine-owned gates', () => {
     )
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('does not gate implementation work after an involved change is archived', async () => {
@@ -11502,8 +11502,8 @@ describe('engine-owned gates', () => {
     await gateWrite(host, 'src/app.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 1. Runtime')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('1. Runtime (lane 1')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('does not reassign a reordered lane from an old worker tag', async () => {
@@ -11536,8 +11536,8 @@ describe('engine-owned gates', () => {
     await gateWrite(host, 'src/app.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('refuses a stale note and accepts a fresh one', async () => {
@@ -12389,8 +12389,8 @@ describe('lane root guard and liveness', () => {
     await gateWrite(host, 'src/engine.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('lets two read lanes share the lead root without a checkout', async () => {
@@ -12438,8 +12438,8 @@ describe('lane root guard and liveness', () => {
     await gateWrite(host, 'openspec/changes/auth/proposal.md')
     await gateWrite(host, 'src/engine.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
-    expect(steerSince(0)).toContain('Lane: 1. Engine')
-    expect(steerSince(0)).toContain('Lane: 2. Docs')
+    expect(steerSince(0)).toContain('1. Engine (lane 1')
+    expect(steerSince(0)).toContain('2. Docs (lane 2')
 
     // A live child assigns its lane; the exit releases it again.
     const live = await gateWorkerStart(host, {
@@ -12450,8 +12450,8 @@ describe('lane root guard and liveness', () => {
     const beforeLive = host.steers.length
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const liveText = steerSince(beforeLive)
-    expect(liveText).not.toContain('Lane: 1. Engine')
-    expect(liveText).toContain('Lane: 2. Docs')
+    expect(liveText).not.toContain('1. Engine (lane 1')
+    expect(liveText).toContain('2. Docs (lane 2')
     host.emitAgent('subagent/end', {
       runId: `run-${live.callId}`,
       provider: 'spawn',
@@ -12461,7 +12461,7 @@ describe('lane root guard and liveness', () => {
     })
     const beforeExit = host.steers.length
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
-    expect(steerSince(beforeExit)).toContain('Lane: 1. Engine')
+    expect(steerSince(beforeExit)).toContain('1. Engine (lane 1')
   })
 
   it('captures the lane fingerprint before dispatch, so a rename leaves it unassigned', async () => {
@@ -12516,8 +12516,8 @@ describe('lane root guard and liveness', () => {
     await gateWrite(host, 'src/engine.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 1. Runtime')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('1. Runtime (lane 1')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('correlates reversed starts and an unrelated child with their worktrees', async () => {
@@ -12558,14 +12558,14 @@ describe('lane root guard and liveness', () => {
     })
     host.addChild('child-b', join(workspace, '..', 'wt-rev-b'))
     host.emitAgent('subagent/start', {
-      runId: 'run-rev-b',
+      runId: 'run-call-rev-b',
       provider: 'spawn',
       id: 'child-b',
       local: true,
     })
     host.addChild('child-a', join(workspace, '..', 'wt-rev-a'))
     host.emitAgent('subagent/start', {
-      runId: 'run-rev-a',
+      runId: 'run-call-rev-a',
       provider: 'spawn',
       id: 'child-a',
       local: true,

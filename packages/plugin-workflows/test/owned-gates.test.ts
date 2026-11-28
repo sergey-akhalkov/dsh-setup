@@ -1785,7 +1785,7 @@ describe('review-round plan-gate regressions', () => {
     expect(restored.lanes?.map((lane) => lane.n)).toEqual([2])
   })
 
-  it('keeps the final serial heading as the tail and a middle serial heading gated', async () => {
+  it('keeps a middle serial heading gated when the final heading is ordinary', async () => {
     const root = await workspace(
       `# Tasks
 
@@ -1800,16 +1800,13 @@ describe('review-round plan-gate regressions', () => {
 ## 3. Docs (owns \`docs/**\`)
 
 - [ ] 3.1 Doc task
-
-## 4. Merge (serial, \`resource:merge-gate\`, owns \`merge/**\`)
-
-- [ ] 4.1 Merge task
 `,
     )
     const decision = await gate(root)
-    // The middle serial heading (2) stays gated; the final serial heading (4)
-    // is the tail and is held by the unfinished lanes.
+    // The resource-bearing middle heading (2) is not the plan tail; only a
+    // final serial heading may be exempted.
     expect(decision.lanes?.map((lane) => lane.n)).toEqual([1, 2, 3])
+    expect(decision.lanes?.some((lane) => lane.n === 2)).toBe(true)
   })
 
   it('accepts a serial note only when a runnable peer owns the resource', async () => {
@@ -1891,4 +1888,212 @@ describe('review-round plan-gate regressions', () => {
       }),
     ).toBeUndefined()
   })
+})
+
+describe('review-round plan coverage regressions', () => {
+  const implementation = [
+    {
+      callId: 'write-1',
+      name: 'write',
+      arguments: { file_path: 'src/engine.ts' },
+      ok: true,
+      turn: 1,
+    },
+  ]
+
+  const gate = (root: string, extra: Record<string, unknown> = {}) =>
+    evaluateOwnedLaneGate({
+      workspace: root,
+      change: 'change-a',
+      calls: implementation,
+      turn: 1,
+      codeChanged: true,
+      session: 'session-1',
+      ...extra,
+    })
+
+  it('requires scope coverage, not overlap, for a current checkpoint lane', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Engine (owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Docs (owns \`docs/**\`)
+
+- [ ] 2.1 Doc task
+`,
+    )
+    const directory = join(
+      root,
+      '.dsh',
+      'work-checkpoints',
+      createHash('sha256').update('session-1').digest('hex').slice(0, 16),
+    )
+    await mkdir(directory, { recursive: true })
+    await writeFile(
+      join(directory, '1.json'),
+      JSON.stringify({
+        checkpoint: 'checkpoint-1-aaaaaaaa',
+        lanes: [
+          {
+            id: 'change-a#1',
+            owner: 'lead',
+            scope: ['src/one.ts'],
+            state: 'running',
+            blockedBy: [],
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const decision = await gate(root, { retainedTicks: [taskIdOf('Doc task')] })
+    expect(decision.lanes?.map((lane) => lane.n)).toEqual([1])
+  })
+
+  it('keeps a serializer filename from becoming the serial tail', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Engine (owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Serializer (owns \`docs/serializer.ts\`, \`resource:stand\`)
+
+- [ ] 2.1 Serializer task
+`,
+    )
+    const decision = await gate(root)
+    expect(decision.lanes?.map((lane) => lane.n)).toContain(2)
+  })
+
+  it('recognizes an explicit root-level Makefile', async () => {
+    const root = await workspace(
+      '# Tasks\n\n## 1. Build (owns `Makefile`)\n\n- [ ] 1.1 Add the target\n',
+    )
+    const decision = await gate(root)
+    expect(decision.lanes?.map((lane) => lane.title)).toEqual(['1. Build (owns `Makefile`)'])
+  })
+
+  it('renders a worker call with exactly one plan tag even when the heading names one', async () => {
+    const root = await workspace(
+      '# Tasks\n\n## 1. Engine (lane-tag: other#2, owns `src/**`)\n\n- [ ] 1.1 Engine task\n',
+    )
+    const decision = await gate(root)
+    const description = /subagent\(description: "([^"]*)"/u.exec(decision.steer ?? '')?.[1] ?? ''
+    expect(workerStartTag('subagent', true, { description })).toMatchObject({
+      kind: 'plan',
+      change: 'change-a',
+      n: 1,
+    })
+  })
+
+  it('holds and then releases the owned plan tail', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Engine (owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Merge (serial, \`resource:merge-gate\`, owns \`merge/**\`)
+
+- [ ] 2.1 Merge task
+`,
+    )
+    const held = await gate(root)
+    expect(held.lanes?.map((lane) => lane.n)).toEqual([1])
+    const planPath = join(root, 'openspec', 'changes', 'change-a', 'tasks.md')
+    await writeFile(
+      planPath,
+      (await readFile(planPath, 'utf8')).replace('- [ ] 1.1 Engine task', '- [x] 1.1 Engine task'),
+      'utf8',
+    )
+    const directory = join(
+      root,
+      '.dsh',
+      'work-checkpoints',
+      createHash('sha256').update('session-1').digest('hex').slice(0, 16),
+    )
+    await mkdir(directory, { recursive: true })
+    await writeFile(
+      join(directory, '1.json'),
+      JSON.stringify({
+        checkpoint: 'checkpoint-1-aaaaaaaa',
+        lanes: [
+          {
+            id: 'change-a#1',
+            owner: 'lead',
+            scope: ['src/**'],
+            state: 'done',
+            blockedBy: [],
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const eligible = await gate(root, { retainedTicks: [taskIdOf('Merge task')] })
+    expect(eligible.decision).toBe('allow')
+  })
+})
+
+it('reads a nested session checkpoint from the effective session directory', async () => {
+  const root = await workspace(
+    `# Tasks
+
+## 1. Engine (owns \`packages/engine/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Docs (owns \`docs/**\`)
+
+- [ ] 2.1 Doc task
+`,
+  )
+  const nested = join(root, 'packages', 'api')
+  await mkdir(nested, { recursive: true })
+  const directory = join(
+    nested,
+    '.dsh',
+    'work-checkpoints',
+    createHash('sha256').update('session-1').digest('hex').slice(0, 16),
+  )
+  await mkdir(directory, { recursive: true })
+  await writeFile(
+    join(directory, '1.json'),
+    JSON.stringify({
+      checkpoint: 'checkpoint-1-aaaaaaaa',
+      lanes: [
+        {
+          id: 'change-a#2',
+          owner: 'lane-docs',
+          scope: ['docs/**'],
+          state: 'blocked',
+          blockedBy: [],
+        },
+      ],
+    }),
+    'utf8',
+  )
+  const decision = await evaluateOwnedLaneGate({
+    workspace: root,
+    change: 'change-a',
+    calls: [
+      {
+        callId: 'write-1',
+        name: 'write',
+        arguments: { file_path: 'packages/engine/src/engine.ts' },
+        ok: true,
+        turn: 1,
+      },
+    ],
+    turn: 1,
+    codeChanged: true,
+    session: 'session-1',
+    sessionCwd: nested,
+    checkpointRoot: nested,
+  })
+  expect(decision.lanes?.map((lane) => lane.n)).toEqual([1])
 })

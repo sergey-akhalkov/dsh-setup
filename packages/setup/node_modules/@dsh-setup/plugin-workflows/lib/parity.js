@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveOwnership, } from './definitions.js';
-import { adHocLaneFingerprint, PLAN_LANE_ID, planHeadingFingerprint, startTagsOf, tagNamesLane, } from './lanes.js';
+import { adHocLaneFingerprint, LANE_ID, PLAN_LANE_ID, planHeadingFingerprint, startTagsOf, tagNamesLane, } from './lanes.js';
 import { sectionSelectable, taskLanes, taskSections } from './tasks.js';
 /**
  * The release-bound retirement parity: the tracked report, its template
@@ -867,21 +867,33 @@ function taggedWorkerStart(later, checkpointId, bottleneckId) {
         return bottleneckId === undefined || mentions(entry.arguments, bottleneckId);
     });
 }
-function lanesOf(record) {
+function lanesOf(record, stored) {
     if (!Array.isArray(record.lanes))
         return [];
-    return record.lanes.filter(isRecord).map((lane) => ({
-        id: typeof lane.id === 'string' ? lane.id.trim() : '',
-        owner: typeof lane.owner === 'string' ? lane.owner.trim() : '',
-        scope: typeof lane.scope === 'string'
-            ? [lane.scope.trim()]
-            : Array.isArray(lane.scope)
-                ? stringList(lane.scope).map((entry) => entry.trim())
-                : [],
-        state: typeof lane.state === 'string' ? lane.state.trim() : 'running',
-        blockedBy: stringList(lane.blockedBy).map((entry) => entry.trim()),
-        mode: lane.mode === 'read' ? 'read' : 'write',
-    }));
+    const storedModes = new Map();
+    if (Array.isArray(stored?.lanes)) {
+        for (const lane of stored.lanes.filter(isRecord)) {
+            if (typeof lane.id !== 'string' || (lane.mode !== 'read' && lane.mode !== 'write'))
+                continue;
+            storedModes.set(lane.id.trim(), lane.mode);
+        }
+    }
+    return record.lanes.filter(isRecord).map((lane) => {
+        const id = typeof lane.id === 'string' ? lane.id.trim() : '';
+        const rawMode = lane.mode === 'read' ? 'read' : lane.mode === 'write' ? 'write' : undefined;
+        return {
+            id,
+            owner: typeof lane.owner === 'string' ? lane.owner.trim() : '',
+            scope: typeof lane.scope === 'string'
+                ? [lane.scope.trim()]
+                : Array.isArray(lane.scope)
+                    ? stringList(lane.scope).map((entry) => entry.trim())
+                    : [],
+            state: typeof lane.state === 'string' ? lane.state.trim() : 'running',
+            blockedBy: stringList(lane.blockedBy).map((entry) => entry.trim()),
+            mode: rawMode ?? storedModes.get(id) ?? 'write',
+        };
+    });
 }
 function runnableLanes(lanes) {
     const byId = new Map(lanes.map((lane) => [lane.id, lane]));
@@ -908,12 +920,11 @@ function scopeParts(value, workspace) {
 /** Whether two owned path scopes overlap, with a `**` segment covering the rest. */
 function pathScopesOverlap(left, right, workspace) {
     const overlap = (one, other) => {
-        const [shorter, longer] = one.length <= other.length ? [one, other] : [other, one];
-        for (let index = 0; index < shorter.length; index += 1) {
-            const part = shorter[index];
-            if (part === '**')
+        const limit = Math.min(one.length, other.length);
+        for (let index = 0; index < limit; index += 1) {
+            if (one[index] === '**' || other[index] === '**')
                 return true;
-            if (part !== longer[index])
+            if (one[index] !== other[index])
                 return false;
         }
         return true;
@@ -939,6 +950,7 @@ function currentLaneIdentity(lane, workspace) {
             laneKey: lane.id,
             change: '',
             fingerprint: adHocLaneFingerprint(lane),
+            tag: lane.id,
         };
     }
     const change = plan[1] ?? '';
@@ -963,7 +975,16 @@ function currentLaneIdentity(lane, workspace) {
         laneKey: heading.title,
         change,
         fingerprint: planHeadingFingerprint(change, heading),
+        tag: lane.id,
     };
+}
+/** Whether one live assignment covers a checkpoint lane's current identity. */
+function assignmentCovers(assignment, identity) {
+    if (assignment.planTag !== undefined && assignment.planTag !== identity.tag)
+        return false;
+    return (assignment.laneKey === identity.laneKey &&
+        assignment.fingerprint === identity.fingerprint &&
+        (identity.change === '' || assignment.change === identity.change));
 }
 /**
  * The planning rules the shipped checkpoint close enforces: at most one
@@ -971,8 +992,8 @@ function currentLaneIdentity(lane, workspace) {
  * excuses overlapping writes), a stale checkpoint when a plan heading moved,
  * and one live assignment per runnable non-lead, non-resource-serial lane.
  */
-export function checkpointLaneIssue(record, workspace, assignments) {
-    const lanes = lanesOf(record);
+export function checkpointLaneIssue(record, workspace, assignments, stored) {
+    const lanes = lanesOf(record, stored);
     const runnable = runnableLanes(lanes);
     // An unnamed or scoped-less lane is part of an unreadable plan: the close
     // fails open on it instead of refusing a worker it cannot match.
@@ -991,6 +1012,23 @@ export function checkpointLaneIssue(record, workspace, assignments) {
             return `lanes at positions ${String(lanePosition(lanes, one))} and ${String(lanePosition(lanes, other))} overlap in their path scopes; merge them into one lane or order one with blockedBy (a shared resource does not resolve overlapping writes)`;
         }
     }
+    const planChanges = new Set(lanes
+        .map((lane) => PLAN_LANE_ID.exec(lane.id)?.[1])
+        .filter((change) => change !== undefined));
+    // A live plan worker must keep its lane in every amendment: an omitted lane
+    // or a relabelled lead-owned copy would orphan the running child.
+    for (const assignment of assignments) {
+        const plan = PLAN_LANE_ID.exec(assignment.planTag ?? '');
+        if (plan === null || !planChanges.has(plan[1] ?? ''))
+            continue;
+        const lane = lanes.find((entry) => entry.id === assignment.planTag);
+        if (lane === undefined) {
+            return `the checkpoint omits the live worker lane "${assignment.planTag}"; amend the checkpoint in a new work_checkpoint before the close`;
+        }
+        if (lane.owner === 'lead') {
+            return `the checkpoint relabels the live worker lane "${assignment.planTag}" as lead-owned; amend the checkpoint in a new work_checkpoint before the close`;
+        }
+    }
     const missing = [];
     for (const lane of valid) {
         if (lane.owner === 'lead' || resourceSerial(lane, valid))
@@ -1000,14 +1038,19 @@ export function checkpointLaneIssue(record, workspace, assignments) {
             continue;
         if ('stale' in identity)
             return `${identity.stale}; call work_checkpoint again before the close`;
-        const covered = assignments.some((assignment) => assignment.laneKey === identity.laneKey &&
-            assignment.fingerprint === identity.fingerprint &&
-            (identity.change === '' || assignment.change === identity.change));
+        const covered = assignments.some((assignment) => assignmentCovers(assignment, identity));
         if (!covered)
             missing.push(lane);
     }
     if (missing.length > 0) {
-        return `the checkpoint has runnable non-lead lanes without a live tagged worker at positions ${positions(missing)}; start one tagged worker per lane whose name or description carries its lane tag, or amend the plan in a new work_checkpoint`;
+        const adHoc = missing.every((lane) => PLAN_LANE_ID.exec(lane.id) === null);
+        const named = adHoc && missing.every((lane) => LANE_ID.test(lane.id) && lane.id.length <= 40);
+        const detail = named
+            ? ` (checkpoint ${record.checkpoint ?? ''}; missing: ${missing
+                .map((lane) => `"${lane.id}"`)
+                .join(', ')})`
+            : '';
+        return `the checkpoint has runnable non-lead lanes without a live tagged worker at positions ${positions(missing)}${detail}; start one tagged worker per lane whose name or description carries its lane tag, or amend the plan in a new work_checkpoint`;
     }
     return undefined;
 }
@@ -1036,9 +1079,7 @@ export function missingWorkerLanes(record, workspace, later, checkpointId, assig
             const identity = currentLaneIdentity(lane, workspace);
             if (identity === undefined || 'stale' in identity)
                 return false;
-            return !assignments.some((assignment) => assignment.laneKey === identity.laneKey &&
-                assignment.fingerprint === identity.fingerprint &&
-                (identity.change === '' || assignment.change === identity.change));
+            return !assignments.some((assignment) => assignmentCovers(assignment, identity));
         }
         return !later.some((entry) => {
             if (!isWorkerStart(entry) || !entry.ok)
@@ -1099,7 +1140,7 @@ export function checkpointCloseIssue(input) {
     }
     const workerVisible = input.workerVisible !== false;
     if (!stale && input.enforceParallel !== false && workerVisible) {
-        const issue = checkpointLaneIssue(lanesSource, workspace, input.assignments ?? []);
+        const issue = checkpointLaneIssue(lanesSource, workspace, input.assignments ?? [], record);
         if (issue !== undefined)
             return issue;
     }
@@ -1120,6 +1161,23 @@ export function checkpointCloseIssue(input) {
         }
     }
     else if (action === 'lead_action') {
+        const workerLanes = lanesOf(record);
+        const targetInsideWorker = (target) => {
+            const targetParts = scopeParts(target, workspace);
+            return workerLanes.some((lane) => lane.owner !== 'lead' &&
+                lane.scope.some((scope) => {
+                    if (isResourceScope(scope))
+                        return false;
+                    const parts = scopeParts(scope, workspace);
+                    if (parts.length === 0 || parts.length > targetParts.length + (parts.at(-1) === '**' ? 1 : 0)) {
+                        return false;
+                    }
+                    return parts.every((part, index) => part === '**' || part === targetParts[index]);
+                }));
+        };
+        if (stringList(bottleneck.targets).some((target) => targetInsideWorker(target.trim()))) {
+            return `bottleneck "${id}" is a lead_action whose target is inside a live worker lane; use worker_start or choose a target outside every worker scope`;
+        }
         const workerOwned = owner !== 'lead' && workerVisible;
         if (workerOwned) {
             return `bottleneck "${id}" is owned by "${owner}"; use worker_start with a call carrying "${input.checkpointId}" and "${id}", or user_decision with ask_user_question; lead_action is refused when the bottleneck owner is not "lead"`;

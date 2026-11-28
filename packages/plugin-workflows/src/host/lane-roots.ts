@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 
@@ -19,7 +20,6 @@ const LOCK_PATH = '.dsh/lane-roots.lock'
 const LOCK_RETRY_MS = 20
 const LOCK_ATTEMPTS = 100
 const LOCK_STALE_MS = 10_000
-const PENDING_STALE_MS = 10 * 60 * 1000
 
 /** One reserved root: pending until its child starts, released on failure or exit. */
 export interface LaneRootReservation {
@@ -61,31 +61,66 @@ const sleep = (milliseconds: number): Promise<void> =>
 /** Take the cross-process lock for one workspace, or fail after the retry bound. */
 async function acquireLock(workspace: string): Promise<() => Promise<void>> {
   const lock = join(workspace, LOCK_PATH)
+  const ownerPath = join(lock, 'owner.json')
+  const token = `${String(process.pid)}-${randomUUID()}`
   await mkdir(dirname(lock), { recursive: true })
   for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
     try {
       await mkdir(lock)
+      await writeFile(ownerPath, JSON.stringify({ token, pid: process.pid }), 'utf8')
       return async () => {
+        // Release only the lock this transaction acquired: a holder that was
+        // recovered by a later transaction must not remove its successor.
+        let owner: unknown
+        try {
+          owner = JSON.parse(await readFile(ownerPath, 'utf8'))
+        } catch {
+          return
+        }
+        if (typeof owner !== 'object' || owner === null) return
+        if ((owner as { token?: unknown }).token !== token) return
         await rm(lock, { recursive: true, force: true })
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
         throw new LaneRootStoreError(`the lane root lock could not be taken: ${String(error)}`)
       }
-      try {
-        const info = await stat(lock)
-        if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
-          await rm(lock, { recursive: true, force: true })
-          continue
-        }
-      } catch {
-        // A lock that vanished between the mkdir failure and the stat is free.
+      if (await lockIsStale(lock, ownerPath)) {
+        await rm(lock, { recursive: true, force: true })
         continue
       }
       await sleep(LOCK_RETRY_MS)
     }
   }
   throw new LaneRootStoreError('the lane root lock is held by another reservation')
+}
+
+/** Whether an existing lock can be reclaimed because its owner is verifiably gone. */
+async function lockIsStale(lock: string, ownerPath: string): Promise<boolean> {
+  let info: Awaited<ReturnType<typeof stat>>
+  try {
+    info = await stat(lock)
+  } catch {
+    return false
+  }
+  if (Date.now() - info.mtimeMs <= LOCK_STALE_MS) return false
+  let owner: unknown
+  try {
+    owner = JSON.parse(await readFile(ownerPath, 'utf8'))
+  } catch {
+    // A lock without readable ownership cannot be proven abandoned.
+    return false
+  }
+  const pid =
+    typeof owner === 'object' && owner !== null ? (owner as { pid?: unknown }).pid : undefined
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false
+  if (pid === process.pid) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
 }
 
 async function readReservations(workspace: string): Promise<LaneRootReservation[]> {
@@ -109,7 +144,6 @@ async function readReservations(workspace: string): Promise<LaneRootReservation[
   if (!Array.isArray(reservations)) {
     throw new LaneRootStoreError('the lane root store has no reservations list')
   }
-  const now = Date.now()
   const valid: LaneRootReservation[] = []
   for (const entry of reservations) {
     if (typeof entry !== 'object' || entry === null) {
@@ -128,11 +162,15 @@ async function readReservations(workspace: string): Promise<LaneRootReservation[
     if (record.status !== 'pending' && record.status !== 'live') {
       throw new LaneRootStoreError('a lane root reservation has an unknown status')
     }
-    const at = typeof record.at === 'number' ? record.at : 0
-    const updatedAt = typeof record.updatedAt === 'number' ? record.updatedAt : at
-    // A pending reservation is expired when its start never arrived; a live
-    // one is retained until its exit or a verified termination.
-    if (record.status === 'pending' && now - updatedAt > PENDING_STALE_MS) continue
+    if (typeof record.at !== 'number' || typeof record.updatedAt !== 'number') {
+      throw new LaneRootStoreError('a lane root reservation has no verifiable timestamp')
+    }
+    const at = record.at
+    const updatedAt = record.updatedAt
+    // A pending reservation is retained while its call can still launch.
+    // Only a confirmed failure or cancellation releases it; age is not
+    // evidence that the original call can no longer start.
+
     valid.push({
       root: record.root,
       callId: record.callId,
@@ -308,6 +346,17 @@ export async function linkedWorktreeRoot(sessionCwd: string, cwd: string): Promi
   }
   if (fold(topReal) === fold(leadReal)) {
     return { reason: 'it is the lead root; a write lane needs its own sibling checkout' }
+  }
+  const leadFolded = fold(leadReal)
+  const targetFolded = fold(topReal)
+  if (targetFolded.startsWith(`${leadFolded}/`)) {
+    return {
+      reason:
+        'it is a linked checkout inside the lead worktree; a write lane needs its own sibling checkout',
+    }
+  }
+  if (leadFolded.startsWith(`${targetFolded}/`)) {
+    return { reason: 'it contains the lead worktree; a write lane needs its own sibling checkout' }
   }
   const common = await git(real, ['rev-parse', '--git-common-dir'])
   const leadCommon = await git(leadReal, ['rev-parse', '--git-common-dir'])

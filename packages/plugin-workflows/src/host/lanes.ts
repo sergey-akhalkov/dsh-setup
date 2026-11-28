@@ -27,9 +27,9 @@ export interface LaneStartTag {
 }
 
 const PLAN_TAG =
-  /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_-])/gu
+  /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_#-])/gu
 const CHECKPOINT_TAG =
-  /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?)(?![0-9A-Za-z_-])/gu
+  /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?)(?![0-9A-Za-z_#-])/gu
 
 /** The worker start fields one tag may appear in; never the prompt. */
 const TAG_FIELDS = ['name', 'description'] as const
@@ -140,6 +140,8 @@ export function adHocLaneFingerprint(lane: {
 export interface LaneAssignment {
   /** The plan heading title for a plan lane, or the lane id for an ad-hoc lane. */
   readonly laneKey: string
+  /** The exact `change#n` plan tag; absent for an ad-hoc lane. */
+  readonly planTag?: string
   /** The change a plan assignment belongs to; absent for an ad-hoc lane. */
   readonly change?: string
   readonly fingerprint: string
