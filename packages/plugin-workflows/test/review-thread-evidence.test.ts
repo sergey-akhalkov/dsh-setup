@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type Definition, validateDefinition } from '../src/host/definitions.ts'
 import { currentSpecDigest } from '../src/host/evidence.ts'
 import type { SubagentRunner } from '../src/host/executors.ts'
@@ -14,6 +14,7 @@ import {
   resolveReviewers,
 } from '../src/host/review.ts'
 import { ReviewScheduler } from '../src/host/review-scheduler.ts'
+import * as reviewSnapshot from '../src/host/review-snapshot.ts'
 import { mergeReviewThread, readReviewThreadSequence } from '../src/host/review-snapshot.ts'
 import { createRun, type WorkflowRun } from '../src/host/runs.ts'
 
@@ -421,19 +422,28 @@ describe('thread record evidence', () => {
       }
       return map.threads.find((entry) => entry.key === unitKey)
     }
-    let durableAtDiscard: { threadId: string; sequence?: number } | undefined
+    let resolveDiscard: ((entry: { threadId: string; sequence?: number }) => void) | undefined
+    const discarded = new Promise<{ threadId: string; sequence?: number }>((resolve) => {
+      resolveDiscard = resolve
+    })
     const tokens: string[] = []
     let calls = 0
+    // The old post-commit re-read fails here; the serialized merge's return is
+    // the only source of the committed sequence a retry may use.
+    const readSpy = vi
+      .spyOn(reviewSnapshot, 'readReviewThreadSequence')
+      .mockRejectedValue(new Error('EBUSY'))
     const scheduler = new ReviewScheduler(
       { enabled: true, maxAttempts: 2, baseDelayMs: 10, maxDelayMs: 10 },
       {
         persistRun: async (_workspace, entry) => entry,
         discardSnapshot: async () => {
-          durableAtDiscard = await durable()
+          const entry = await durable()
+          if (entry !== undefined) resolveDiscard?.(entry)
         },
         preserveThreads: async (workspace, key, reviewCwd, sequence, settlement) => {
           if (settlement !== undefined) tokens.push(settlement)
-          await mergeReviewThread(workspace, key, reviewCwd, sequence, settlement)
+          return mergeReviewThread(workspace, key, reviewCwd, sequence, settlement)
         },
       },
     )
@@ -466,10 +476,11 @@ describe('thread record evidence', () => {
     })
     expect(calls).toBe(2)
     // The retry prepared from the sequence the first settlement committed.
-    expect(durableAtDiscard).toMatchObject({ threadId: 'thread-Y', sequence: 2 })
+    expect(await discarded).toMatchObject({ threadId: 'thread-Y', sequence: 2 })
     expect(tokens).toHaveLength(2)
     await mergeReviewThread(root, unitKey, root, 0, tokens[0])
     expect(await durable()).toMatchObject({ threadId: 'thread-Y', sequence: 2 })
+    readSpy.mockRestore()
     scheduler.dispose()
   })
 
