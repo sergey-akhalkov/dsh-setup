@@ -316,6 +316,8 @@ export interface HarnessOptions {
   }
   /** Provide a subagent service, as the question review requires. */
   readonly subagents?: boolean
+  /** A mutable effective working directory service, distinct from the header cwd. */
+  readonly workingDirectory?: { get(session: unknown): string }
   /** A fake question reviewer that returns this verdict text. */
   readonly reviewVerdict?: string
 }
@@ -400,6 +402,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     get: (name: string) => toolDefinitions.get(name),
   } as never)
   if (options.compaction !== undefined) ctx.provide('compaction', options.compaction as never)
+  if (options.workingDirectory !== undefined) {
+    ctx.provide('workingDirectory', options.workingDirectory as never)
+  }
   if (options.reviewVerdict !== undefined) {
     const verdict = options.reviewVerdict
     ctx.provide('subagents', {

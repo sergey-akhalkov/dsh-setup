@@ -537,6 +537,31 @@ describe('recovery safety vetoes', () => {
     expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'done' })
   })
 
+  it('keeps an unreleased pause in the session log from restarting the goal', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+        {
+          type: 'goal/change',
+          data: {
+            kind: 'goal/change',
+            operation: 'pause',
+            goal: { id: 'goal', revision: 1, phase: 'active' },
+            roundsStarted: 2,
+          },
+          seq: 3,
+        },
+      ],
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.activation).toBe('disarmed')
+  })
+
   it('applies restart vetoes before extending a round-limit block', async () => {
     const harness = createHarness({
       restart: true,
@@ -594,5 +619,76 @@ describe('recovery safety vetoes', () => {
     expect(present).toBe(false)
     expect(countCalls(harness, 'resume')).toBe(0)
     expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+
+  it('reuses an interrupted resume reservation instead of charging twice', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      consumed: { resumes: 1 },
+      config: { maxSessionResumes: 10 },
+      initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+      ],
+    })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    writeRecord(harness, 'operation.json', {
+      version: 1,
+      kind: 'resume',
+      goalId: goal.id,
+      revision: goal.revision,
+      at: 'now',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(1)
+    expect(readRecord(harness, 'consumed.json')).toMatchObject({ resumes: 1 })
+    let present = true
+    try {
+      readRecord(harness, 'operation.json')
+    } catch {
+      present = false
+    }
+    expect(present).toBe(false)
+  })
+
+  it('reuses an interrupted extension reservation instead of charging twice', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      consumed: { resumes: 0, extensions: { 'goal-fixed': 1 } },
+      config: { maxRoundExtensions: 2 },
+      initialGoal: {
+        id: 'goal-fixed',
+        roundsStarted: 16,
+        maxGoalRounds: 16,
+        activation: 'disarmed',
+      },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+      ],
+    })
+    writeRecord(harness, 'operation.json', {
+      version: 1,
+      kind: 'extension',
+      goalId: 'goal-fixed',
+      revision: 1,
+      at: 'now',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'edit')).toBe(1)
+    expect(readRecord(harness, 'consumed.json')).toMatchObject({
+      extensions: { 'goal-fixed': 1 },
+    })
+    let present = true
+    try {
+      readRecord(harness, 'operation.json')
+    } catch {
+      present = false
+    }
+    expect(present).toBe(false)
   })
 })

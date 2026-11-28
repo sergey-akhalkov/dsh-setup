@@ -513,6 +513,11 @@ function workspaceFor(ctx, agent) {
     }
     return agent.session.header.cwd ?? process.cwd();
 }
+/** Continuity records stay at the session's creation directory, not the mutable cwd. */
+function stateWorkspaceFor(ctx, agent) {
+    const cwd = agent.session.header.cwd;
+    return typeof cwd === 'string' && cwd !== '' ? cwd : workspaceFor(ctx, agent);
+}
 /** True when a quoted value looks like an absolute machine path. */
 function quotedPathShape(body) {
     const unescaped = body.replaceAll('\\\\', '\\');
@@ -2796,6 +2801,9 @@ function knownClearPath(workspace, sessionId) {
 function recoveryClaimPath(workspace, sessionId) {
     return join(goalContinuityStateDirectory(workspace, sessionId), 'recovery.json');
 }
+function pendingOperationPath(workspace, sessionId) {
+    return join(goalContinuityStateDirectory(workspace, sessionId), 'operation.json');
+}
 function statusPath(workspace, sessionId) {
     return join(goalContinuityStateDirectory(workspace, sessionId), 'status.json');
 }
@@ -2835,6 +2843,7 @@ function invalidStateRecord(workspace, sessionId) {
         ['withholding', withholdingPath(workspace, sessionId)],
         ['consumed resume', consumedPath(workspace, sessionId)],
         ['recovery claim', recoveryClaimPath(workspace, sessionId)],
+        ['pending operation', pendingOperationPath(workspace, sessionId)],
     ];
     return records.find(([, path]) => stateRecordStatus(path) === 'invalid')?.[0];
 }
@@ -2901,6 +2910,12 @@ function unreleasedStopInLog(agent) {
         if (event?.type === 'turn/end') {
             const reason = event.data.reason;
             if (reason.kind === 'aborted' && reason.reason.kind === 'user')
+                lastStop = index;
+            continue;
+        }
+        if (event?.type === 'goal/change') {
+            const operation = event.data.operation;
+            if (operation === 'pause' || operation === 'clear')
                 lastStop = index;
         }
     }
@@ -3023,6 +3038,28 @@ function readRecoveryClaim(workspace, sessionId) {
         typeof value.turn === 'number'
         ? value
         : undefined;
+}
+/** Read the charged operation whose mutation may not have completed. */
+function readPendingOperation(workspace, sessionId) {
+    const value = readStateRecord(pendingOperationPath(workspace, sessionId));
+    return value !== undefined &&
+        (value.kind === 'resume' || value.kind === 'extension') &&
+        typeof value.goalId === 'string' &&
+        typeof value.revision === 'number'
+        ? value
+        : undefined;
+}
+function writePendingOperation(workspace, sessionId, kind, goalId, revision) {
+    return writeStateRecord(pendingOperationPath(workspace, sessionId), {
+        version: 1,
+        kind,
+        goalId,
+        revision,
+        at: new Date().toISOString(),
+    });
+}
+function clearPendingOperation(workspace, sessionId) {
+    removeStateRecord(pendingOperationPath(workspace, sessionId));
 }
 /** Append one bounded status line; local status is best-effort and never fails a turn. */
 function appendStatus(workspace, sessionId, kind, text) {
@@ -4580,7 +4617,7 @@ export function apply(ctx, config) {
     }
     /** Restore the durable counters a restart must keep: no refill, no double charge. */
     function restoreConsumed(agent, state) {
-        const consumed = readConsumed(workspaceFor(ctx, agent), agent.session.id);
+        const consumed = readConsumed(stateWorkspaceFor(ctx, agent), agent.session.id);
         state.resumes = consumed?.resumes ?? 0;
         state.extensions = new Map(Object.entries(consumed?.extensions ?? {}));
     }
@@ -4646,7 +4683,7 @@ export function apply(ctx, config) {
             return;
         if (reason.kind !== 'completed')
             return;
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         // A later recorded decision is the release for a decision wait.
         if (state.turn !== null) {
@@ -4716,7 +4753,7 @@ export function apply(ctx, config) {
             return;
         if (readGoal(agent) !== undefined)
             return;
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         if (invalidStateRecord(workspace, sessionId) !== undefined)
             return;
@@ -4740,11 +4777,16 @@ export function apply(ctx, config) {
         deliverNotice(agent, `Goal continuity adopted a goal from ${trigger}. The driver may start the next round.`, 'goal-continuity: goal adopted');
     }
     /** Count an extension as consumed before its mutation and refund a clean failure. */
-    function reserveExtension(agent, state, goalId) {
+    function reserveExtension(agent, state, goalId, revision) {
+        const workspace = stateWorkspaceFor(ctx, agent);
+        const sessionId = agent.session.id;
+        if (!writePendingOperation(workspace, sessionId, 'extension', goalId, revision))
+            return false;
         const used = (state.extensions.get(goalId) ?? 0) + 1;
         const next = new Map(state.extensions);
         next.set(goalId, used);
-        if (!writeConsumed(workspaceFor(ctx, agent), agent.session.id, state.resumes, next)) {
+        if (!writeConsumed(workspace, sessionId, state.resumes, next)) {
+            clearPendingOperation(workspace, sessionId);
             return false;
         }
         state.extensions = next;
@@ -4752,19 +4794,22 @@ export function apply(ctx, config) {
     }
     /** Refund an extension reservation that mutated nothing. */
     function refundExtension(agent, state, goalId) {
+        const workspace = stateWorkspaceFor(ctx, agent);
+        const sessionId = agent.session.id;
         const used = state.extensions.get(goalId) ?? 0;
         if (used <= 0)
             return;
         const next = new Map(state.extensions);
         next.set(goalId, used - 1);
-        if (writeConsumed(workspaceFor(ctx, agent), agent.session.id, state.resumes, next)) {
+        if (writeConsumed(workspace, sessionId, state.resumes, next)) {
             state.extensions = next;
         }
+        clearPendingOperation(workspace, sessionId);
     }
     /** Apply the restart table once per process start; false means no resume follows. */
     /** Restart vetoes that hold for active and blocked goals alike. */
     function restartVetoes(agent, state) {
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         if (invalidStateRecord(workspace, sessionId) !== undefined)
             return true;
@@ -4784,7 +4829,7 @@ export function apply(ctx, config) {
         return readKnownClear(workspace, sessionId) === undefined;
     }
     function restartAllowsResume(agent, state, goal) {
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         // An unreadable safety record is not evidence of safety: withhold and repair
         // the most dangerous boot state instead of treating the file as absent.
@@ -4902,7 +4947,7 @@ export function apply(ctx, config) {
     }
     /** One failed recovery: release the claim, write the fault, and block visibly. */
     function recoveryFailure(agent, state, goal, cause, detail) {
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         removeStateRecord(recoveryClaimPath(workspace, sessionId));
         writeWithholding(workspace, sessionId, 'fault', detail, {
@@ -4914,7 +4959,7 @@ export function apply(ctx, config) {
     }
     /** A terminal stop vetoed by its own settled evidence: one notice, no evidence notice. */
     function recoveryVeto(agent, state, goal, cause, veto) {
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         removeStateRecord(recoveryClaimPath(workspace, sessionId));
         writeWithholding(workspace, sessionId, veto.reason, veto.detail, {
@@ -4937,7 +4982,7 @@ export function apply(ctx, config) {
         const goal = readGoal(agent);
         if (goal === undefined || goal.phase !== 'active')
             return;
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         // A user Stop owns this turn; it also releases any crash-window claim.
         if (readStopMarker(workspace, sessionId) !== undefined) {
@@ -5095,7 +5140,7 @@ export function apply(ctx, config) {
             return;
         if (state.suppression !== null || state.restartHold)
             return;
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         if (invalidStateRecord(workspace, sessionId) !== undefined)
             return;
@@ -5201,18 +5246,33 @@ export function apply(ctx, config) {
     function resumeAndNotify(agent, state, goal, cause, extension) {
         if (state.resumes >= resolved.maxSessionResumes)
             return 'exhausted';
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
-        // Reserve before the mutation: a crash between the two stores must not refund.
-        if (!writeConsumed(workspace, sessionId, state.resumes + 1, state.extensions))
-            return 'failed';
+        const pending = readPendingOperation(workspace, sessionId);
+        // A restart over a charged, unapplied resume reuses the reservation instead
+        // of charging the same interrupted attempt a second time.
+        const reuse = pending?.kind === 'resume' && pending.goalId === goal.id && pending.revision === goal.revision;
+        if (!reuse) {
+            if (!writePendingOperation(workspace, sessionId, 'resume', goal.id, goal.revision)) {
+                return 'failed';
+            }
+            // Reserve before the mutation: a crash between the two stores must not refund.
+            if (!writeConsumed(workspace, sessionId, state.resumes + 1, state.extensions)) {
+                clearPendingOperation(workspace, sessionId);
+                return 'failed';
+            }
+        }
         const resumed = resumeWithRetry(agent, goal);
         if (resumed === undefined) {
             // A clean failure mutated nothing, so the reservation is released.
-            writeConsumed(workspace, sessionId, state.resumes, state.extensions);
+            if (!reuse)
+                writeConsumed(workspace, sessionId, state.resumes, state.extensions);
+            clearPendingOperation(workspace, sessionId);
             return 'failed';
         }
-        state.resumes += 1;
+        if (!reuse)
+            state.resumes += 1;
+        clearPendingOperation(workspace, sessionId);
         appendStatus(workspace, sessionId, 'resume', `resumed after ${causeLabel(cause)} (${state.resumes} of ${resolved.maxSessionResumes})`);
         const remaining = resolved.maxSessionResumes - state.resumes;
         const next = state.turn === null ? undefined : latestCheckpointPlan(agent, state.turn)?.next;
@@ -5310,7 +5370,7 @@ export function apply(ctx, config) {
     }
     /** Refuse an automatic resume whose session budget is spent. */
     function stopForBudget(agent, state, goal, cause) {
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         writeWithholding(workspace, agent.session.id, 'budget', `the automatic resume budget is exhausted after ${causeLabel(cause)}`, { goalId: goal.id, revision: goal.revision });
         appendStatus(workspace, agent.session.id, 'stop', 'resume budget exhausted');
         terminate(agent, state, goal, cause, 'the automatic resume budget is exhausted', 'resume manually with /goal resume after fixing the blocker, or pause with /goal pause');
@@ -5327,7 +5387,13 @@ export function apply(ctx, config) {
                 return undefined;
             }
             // The reservation precedes the edit, so a crash cannot charge it twice.
-            if (!reserveExtension(agent, state, goal.id)) {
+            const workspace = stateWorkspaceFor(ctx, agent);
+            const sessionId = agent.session.id;
+            const pending = readPendingOperation(workspace, sessionId);
+            const reuse = pending?.kind === 'extension' &&
+                pending.goalId === goal.id &&
+                pending.revision === current.revision;
+            if (!reuse && !reserveExtension(agent, state, goal.id, current.revision)) {
                 terminate(agent, state, current, cause, 'the extension reservation could not be written to local state', 'review the goal and resume with /goal resume');
                 return undefined;
             }
@@ -5336,6 +5402,9 @@ export function apply(ctx, config) {
             if (cap.kind !== 'edited') {
                 refundExtension(agent, state, goal.id);
                 used = state.extensions.get(goal.id) ?? used;
+            }
+            else {
+                clearPendingOperation(workspace, sessionId);
             }
             if (cap.kind === 'failed') {
                 if (extended > 0) {
@@ -5434,7 +5503,7 @@ export function apply(ctx, config) {
             return;
         const restart = state.restartPending;
         state.restartPending = false;
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         if (restart) {
             // A raised budget releases only the budget withholding, even for a blocked goal.
@@ -5498,7 +5567,7 @@ export function apply(ctx, config) {
         state.lastSettledAt = Date.now();
         state.observed = true;
         restoreConsumed(agent, state);
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         if (!restored) {
             // A fresh in-process agent initializes known-clear so its first adoption is eligible.
@@ -5636,7 +5705,7 @@ export function apply(ctx, config) {
         const goal = readGoal(agent);
         if (goal === undefined || goal.phase !== 'active')
             return false;
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         writeWithholding(workspace, sessionId, stop.reason, stop.detail, {
             goalId: goal.id,
@@ -5747,7 +5816,7 @@ export function apply(ctx, config) {
             state.cause = null;
             return;
         }
-        const workspace = workspaceFor(ctx, agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         writeWithholding(workspace, sessionId, 'fault', 'the loop guard follow-up settled without a checkpoint');
         state.suppression = {
@@ -5787,7 +5856,7 @@ export function apply(ctx, config) {
         if (reason.kind === 'aborted') {
             if (reason.reason.kind === 'user') {
                 const goal = readGoal(agent);
-                const workspace = workspaceFor(ctx, agent);
+                const workspace = stateWorkspaceFor(ctx, agent);
                 const writesMarker = goal !== undefined &&
                     goal.phase === 'active' &&
                     (goalRound || resolved.resumeAfterUserStop === 'never');
@@ -5886,7 +5955,7 @@ export function apply(ctx, config) {
                     if (kind === 'user') {
                         state.lastDirect = bound(messageText(event.data), MAX_USER_MESSAGE_CHARS);
                         // Only a later direct user message clears the durable Stop marker.
-                        clearStopMarkerLaterThan(workspaceFor(ctx, agent), agent.session.id, typeof event.seq === 'number' ? event.seq : Number.MAX_SAFE_INTEGER);
+                        clearStopMarkerLaterThan(stateWorkspaceFor(ctx, agent), agent.session.id, typeof event.seq === 'number' ? event.seq : Number.MAX_SAFE_INTEGER);
                     }
                 }
                 return;
@@ -5945,7 +6014,7 @@ export function apply(ctx, config) {
                 return;
             if (change.operation === 'pause') {
                 state.suppression = { cause: 'user-pause', terminal: false, detail: 'the goal is paused' };
-                const workspace = workspaceFor(ctx, agent);
+                const workspace = stateWorkspaceFor(ctx, agent);
                 if (!writeStopMarker(agent, workspace, change.ref.id, change.ref.revision)) {
                     writeWithholding(workspace, agent.session.id, 'fault', 'the pause marker could not be written', {
                         goalId: change.ref.id,
@@ -5965,7 +6034,7 @@ export function apply(ctx, config) {
             if (change.operation === 'clear') {
                 state.suppression = { cause: 'user-clear', terminal: false, detail: 'the goal was cleared' };
                 state.extensions.clear();
-                const workspace = workspaceFor(ctx, agent);
+                const workspace = stateWorkspaceFor(ctx, agent);
                 if (!writeStopMarker(agent, workspace, change.ref.id, change.ref.revision)) {
                     writeWithholding(workspace, agent.session.id, 'fault', 'the clear marker could not be written', {
                         goalId: change.ref.id,
@@ -5975,7 +6044,7 @@ export function apply(ctx, config) {
                 return;
             }
             if (change.operation === 'create') {
-                const workspace = workspaceFor(ctx, agent);
+                const workspace = stateWorkspaceFor(ctx, agent);
                 writeKnownClear(workspace, agent.session.id);
                 clearWithholding(workspace, agent.session.id, ['done']);
                 appendStatus(workspace, agent.session.id, 'setup', 'goal created');

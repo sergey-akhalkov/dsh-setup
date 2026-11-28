@@ -392,6 +392,26 @@ describe('local autonomy state', () => {
     expect(countCalls(harness, 'create')).toBe(1)
   })
 
+  it('anchors continuity records to the session creation directory', async () => {
+    let effective = ''
+    const harness = createHarness({ workingDirectory: { get: () => effective } })
+    effective = harness.workspace
+    await harness.flush()
+    // The tool cwd moves after initialization; continuity records must not follow it.
+    effective = join(harness.workspace, 'changed')
+    mkdirSync(effective, { recursive: true })
+    setGoal(harness, { activation: 'armed' })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness)
+    goalMessage(harness, goal, 1)
+    turnEnd(harness, USER_ABORT)
+    harness.emitStatus('idle')
+    await harness.flush()
+    // The header directory still holds every record the stop and guard read.
+    expect(readRecord(harness, 'stop-marker.json')).toMatchObject({ goalId: goal.id })
+  })
+
   it('requires every pending decision to be settled before resuming', async () => {
     const harness = createHarness()
     setGoal(harness, { activation: 'disarmed' })
