@@ -14,9 +14,13 @@ import { alwaysOnFooter } from '../lib/index.js'
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
 const contractPath = join(packageDir, 'assets', 'working-principles', 'contract.md')
 const contract = readFileSync(contractPath, 'utf8')
-// The longest effective policy value is the rendered worst case for the budget.
-const renderedContract = contract.replace('{{goal_default_on_pending}}', 'disabled')
-const sectionBytes = Buffer.byteLength(`${renderedContract}${alwaysOnFooter()}`, 'utf8')
+// Every supported policy value is measured; the largest rendering is the worst case.
+const POLICY_VALUES = ['disabled', 'enabled (reversible)', 'enabled (operational)']
+const sectionBytes = Math.max(
+  ...POLICY_VALUES.map((value) =>
+    Buffer.byteLength(`${contract.replace('{{goal_default_on_pending}}', value)}${alwaysOnFooter()}`, 'utf8'),
+  ),
+)
 const contractBytes = Buffer.byteLength(contract, 'utf8')
 const estimatedTokens = sectionBytes / 4
 
