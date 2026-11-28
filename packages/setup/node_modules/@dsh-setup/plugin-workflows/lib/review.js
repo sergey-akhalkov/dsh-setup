@@ -901,7 +901,10 @@ async function supersededOutcome(input, now) {
 export async function recordReviewFailure(input) {
     const now = input.now ?? Date.now();
     const request = { ...input, runner: {}, timeoutMs: 0 };
-    const record = baseRecord(request, now);
+    const base = baseRecord(request, now);
+    const record = input.thread === undefined
+        ? base
+        : { ...base, threadId: input.thread.id, threadReuse: input.thread.reuse };
     return writeErrorRecord(request, record, input.error, input.failureClass, now);
 }
 function targetIdentity(reviewer) {
