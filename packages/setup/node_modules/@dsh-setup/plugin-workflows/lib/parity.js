@@ -1050,9 +1050,7 @@ export function checkpointLaneIssue(record, workspace, assignments, stored) {
         }
         // An obsolete assignment cannot veto a replacement lead lane.
         const identity = currentLaneIdentity(lane, workspace);
-        if (identity === undefined ||
-            'stale' in identity ||
-            !assignmentCovers(assignment, identity)) {
+        if (identity === undefined || 'stale' in identity || !assignmentCovers(assignment, identity)) {
             continue;
         }
         if (lane.owner === 'lead') {
