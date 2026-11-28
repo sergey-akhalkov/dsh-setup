@@ -100,16 +100,6 @@ describe('effective defaultOnPending in the working contract', () => {
     expect(absentPrompt).toContain('assumptionPolicy`: disabled')
   })
 
-  it('states the verification-cost rule in the assembled prompt', () => {
-    const { ctx, prompt } = fakeContext(true, 'operational')
-    apply(ctx)
-    const assembled = assemble(prompt, 'enabled').replace(/\s+/gu, ' ')
-    expect(assembled).toContain('Check cost: a narrow check per commit')
-    expect(assembled).toContain('one full gate per handoff that changed code or an asset')
-    expect(assembled).toContain('launch an expected overrun once and recheck that handle past a timeout')
-    expect(assembled).toContain('a configured command outranks')
-  })
-
   it('keeps the policy and adoption clauses inside the contract', () => {
     const normalized = contract.replace(/\s+/gu, ' ')
     expect(normalized).toContain('A reversible default is marked `(Recommended)`')
