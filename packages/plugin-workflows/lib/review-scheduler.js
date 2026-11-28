@@ -37,13 +37,16 @@ function coverageOf(request) {
         return section.covered.map((task) => task.id);
     return request.task === undefined ? [] : [request.task.id];
 }
-/** The attempt's actual working directory: its checkout, else the live worktree. */
+/** The attempt's actual working directory: its checkout, live fallback, or the workspace. */
 function reviewCwdOf(entry) {
-    return entry.request.prepared.reviewCwd ?? entry.workspace;
+    return entry.request.prepared.reviewCwd ?? entry.request.prepared.liveCwd ?? entry.workspace;
 }
 function threadIdOf(entry) {
     const value = entry?.threadId;
-    return typeof value === 'string' && value !== '' ? value : undefined;
+    if (typeof value !== 'string')
+        return undefined;
+    const trimmed = value.trim();
+    return trimmed === '' ? undefined : trimmed;
 }
 /** The bounded wait for a child teardown; an unresponsive dispose is unconfirmed. */
 const MAX_TEARDOWN_WAIT_MS = 30_000;

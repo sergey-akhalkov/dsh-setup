@@ -330,6 +330,13 @@ export interface ReviewRunInput {
         readonly artifactDigest?: string;
         /** The frozen checkout to run in; absent means the live worktree. */
         readonly reviewCwd?: string;
+        /**
+         * The live worktree a fallback attempt actually runs in: the session's
+         * working directory, which may sit below the OpenSpec workspace root. The
+         * activation and thread preservation both use it; `reviewCwd` stays absent
+         * so the live-input mutation guard still applies.
+         */
+        readonly liveCwd?: string;
         /** The unit's durable settlement sequence this attempt's checkout was prepared at. */
         readonly threadSequence?: number;
         /** The authoritative section coverage of a section-scope task review. */

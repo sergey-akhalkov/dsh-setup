@@ -20,11 +20,24 @@ export declare function readUnitReviewRecord(workspace: string, definition: Defi
 /** The run id the unit's authoritative record names as publisher, if readable. */
 export declare function publishedReviewRunId(workspace: string, definition: Definition, step: Step, change: string, recordId?: string): Promise<string | undefined>;
 /**
- * The newest interrupted run of one review unit a start may resume in place. A
- * candidate matches only when its pending step is the requested review step,
- * that step carries no verdict evidence, and the unit's authoritative record
- * does not name the run as publisher (a published round is never resumed as
- * verdict-less). Rechecked under the run lock by the caller.
+ * The one resume predicate used by discovery and by the authenticated read
+ * under the run lock. A legacy run without a captured key is checked only when
+ * its recorded definition version matches the loaded one.
+ */
+export declare function resumeCandidateMatches(input: {
+    readonly run: WorkflowRun;
+    readonly definition: Definition;
+    readonly definitionVersion: number;
+    readonly session: string;
+    readonly step: Step;
+    readonly reviewKey: string;
+    readonly publishedRunId?: string;
+}): boolean;
+/**
+ * The newest interrupted run of one review unit a start may resume in place,
+ * optionally pinned to one explicit retry's id. The same predicate is used for
+ * a pinned target as for discovery, so the signed key and the definition
+ * version guard are never bypassed.
  */
 export declare function resumeCandidateFor(input: {
     readonly runs: readonly WorkflowRun[];
@@ -34,6 +47,7 @@ export declare function resumeCandidateFor(input: {
     readonly step: Step;
     readonly reviewKey: string;
     readonly publishedRunId?: string;
+    readonly targetId?: string;
 }): WorkflowRun | undefined;
 export interface RestartSupersedeDeps {
     readonly definitions: readonly Definition[];

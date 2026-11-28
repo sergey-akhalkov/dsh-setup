@@ -13,6 +13,7 @@ import {
   resolveReviewers,
 } from '../src/host/review.ts'
 import { ReviewScheduler } from '../src/host/review-scheduler.ts'
+import { mergeReviewThread } from '../src/host/review-snapshot.ts'
 import { createRun, type WorkflowRun } from '../src/host/runs.ts'
 
 /**
@@ -245,6 +246,233 @@ describe('thread record evidence', () => {
     await mkdir(join(root, '.dsh', 'workflows'), { recursive: true })
     await writeFile(join(root, '.dsh', 'workflows', 'review-threads.json'), '{corrupt', 'utf8')
     const run = runFor(def)
+    const runner: SubagentRunner = {
+      run: async () => ({ childId: 'child-1', completed: true, text: fencedPASS(digest) }),
+    }
+    const admission = await scheduler.enqueue({
+      workspace: root,
+      run,
+      request: requestFor(def, run, root, digest, runner),
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    expect(admission.kind).toBe('accepted')
+    const recordPath = join(root, '.dsh/workflows/records/spec-review/auth/spec.json')
+    await waitFor(async () => {
+      const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+      return text !== undefined
+    })
+    const record = JSON.parse(await readFile(recordPath, 'utf8')) as ReviewRecord
+    expect(record.verdict).toBe('PASS')
+    expect(record.threadId).toBeUndefined()
+    expect(record.threadReuse).toBeUndefined()
+    scheduler.dispose()
+  })
+
+  it('uses the live session cwd for a fallback attempt and its thread merge', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const nested = join(root, 'nested')
+    await mkdir(nested, { recursive: true })
+    const def = definition()
+    const unitKey = 'run-live-cwd'
+    await mkdir(join(root, '.dsh', 'workflows'), { recursive: true })
+    await writeFile(
+      join(root, '.dsh', 'workflows', 'review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key: unitKey, threadId: 'thread-leftover', sequence: 1 }],
+      }),
+      'utf8',
+    )
+    const scheduler = new ReviewScheduler(
+      { enabled: true, maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+      {
+        persistRun: async (_workspace, run) => run,
+        discardSnapshot: async () => undefined,
+        preserveThreads: (workspace, key, reviewCwd, sequence) =>
+          mergeReviewThread(workspace, key, reviewCwd, sequence),
+      },
+    )
+    const run = runFor(def)
+    const runner: SubagentRunner = {
+      run: async (request) => {
+        if (request.cwd !== nested) {
+          throw new Error(`expected the live session cwd, got ${String(request.cwd)}`)
+        }
+        await mkdir(join(nested, '.dsh', 'delegation'), { recursive: true })
+        await writeFile(
+          join(nested, '.dsh', 'delegation', 'codex-review-threads.json'),
+          JSON.stringify({
+            version: 1,
+            threads: [{ key: unitKey, threadId: 'thread-live', cwd: nested, sandbox: 'read-only' }],
+          }),
+          'utf8',
+        )
+        return { childId: 'child-1', completed: true, text: fencedPASS(digest) }
+      },
+    }
+    const admission = await scheduler.enqueue({
+      workspace: root,
+      run,
+      request: {
+        ...requestFor(def, run, root, digest, runner),
+        prepared: { specDigest: digest, liveCwd: nested, threadSequence: 1 },
+      },
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+      snapshotKey: unitKey,
+    })
+    expect(admission.kind).toBe('accepted')
+    const recordPath = join(root, '.dsh/workflows/records/spec-review/auth/spec.json')
+    await waitFor(async () => {
+      const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+      return text !== undefined
+    })
+    const record = JSON.parse(await readFile(recordPath, 'utf8')) as ReviewRecord
+    expect(record).toMatchObject({
+      verdict: 'PASS',
+      threadId: 'thread-live',
+      threadReuse: 'inferred',
+    })
+    const durable = JSON.parse(
+      await readFile(join(root, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
+    ) as { threads: Array<{ key: string; threadId: string }> }
+    expect(durable.threads.find((entry) => entry.key === unitKey)?.threadId).toBe('thread-live')
+    scheduler.dispose()
+  })
+
+  it('publishes a valid verdict when the map carries a whitespace-only thread id', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const def = definition()
+    const run = runFor(def)
+    await mkdir(join(root, '.dsh', 'delegation'), { recursive: true })
+    await writeFile(
+      join(root, '.dsh', 'delegation', 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key: run.id, threadId: '   ', cwd: root, sandbox: 'read-only' }],
+      }),
+      'utf8',
+    )
+    const scheduler = new ReviewScheduler(
+      { enabled: true, maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+      {
+        persistRun: async (_workspace, entry) => entry,
+        discardSnapshot: async () => undefined,
+        preserveThreads: (workspace, key, reviewCwd, sequence) =>
+          mergeReviewThread(workspace, key, reviewCwd, sequence),
+      },
+    )
+    const runner: SubagentRunner = {
+      run: async () => ({ childId: 'child-1', completed: true, text: fencedPASS(digest) }),
+    }
+    const admission = await scheduler.enqueue({
+      workspace: root,
+      run,
+      request: requestFor(def, run, root, digest, runner),
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    expect(admission.kind).toBe('accepted')
+    const recordPath = join(root, '.dsh/workflows/records/spec-review/auth/spec.json')
+    await waitFor(async () => {
+      const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+      return text !== undefined
+    })
+    const record = JSON.parse(await readFile(recordPath, 'utf8')) as ReviewRecord
+    expect(record.verdict).toBe('PASS')
+    expect(record.threadId).toBeUndefined()
+    expect(localRecordError({ ...record })).toBeUndefined()
+    scheduler.dispose()
+  })
+
+  it('records a fresh trusted thread when the rejected-resume map write fails', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const def = definition()
+    const run = runFor(def)
+    const providerMap = join(root, '.dsh', 'delegation', 'codex-review-threads.json')
+    await mkdir(join(root, '.dsh', 'delegation'), { recursive: true })
+    await writeFile(
+      providerMap,
+      JSON.stringify({
+        version: 1,
+        threads: [{ key: run.id, threadId: 'thread-rejected', cwd: root, sandbox: 'read-only' }],
+      }),
+      'utf8',
+    )
+    const scheduler = new ReviewScheduler(
+      { enabled: true, maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+      {
+        persistRun: async (_workspace, entry) => entry,
+        discardSnapshot: async () => undefined,
+        preserveThreads: async () => {
+          throw new Error('the map write failed')
+        },
+      },
+    )
+    const runner: SubagentRunner = {
+      run: async () => ({
+        childId: 'child-1',
+        completed: true,
+        text: fencedPASS(digest),
+        threadId: 'thread-fresh',
+        threadReuse: 'created',
+      }),
+    }
+    const admission = await scheduler.enqueue({
+      workspace: root,
+      run,
+      request: requestFor(def, run, root, digest, runner),
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    expect(admission.kind).toBe('accepted')
+    const recordPath = join(root, '.dsh/workflows/records/spec-review/auth/spec.json')
+    await waitFor(async () => {
+      const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+      return text !== undefined
+    })
+    const record = JSON.parse(await readFile(recordPath, 'utf8')) as ReviewRecord
+    expect(record).toMatchObject({
+      verdict: 'PASS',
+      threadId: 'thread-fresh',
+      threadReuse: 'created',
+    })
+    const map = JSON.parse(await readFile(providerMap, 'utf8')) as {
+      threads: Array<{ threadId: string }>
+    }
+    expect(map.threads[0]?.threadId).toBe('thread-rejected')
+    scheduler.dispose()
+  })
+
+  it('omits confirmed reuse when the rejected-resume map write fails without metadata', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const def = definition()
+    const run = runFor(def)
+    const providerMap = join(root, '.dsh', 'delegation', 'codex-review-threads.json')
+    await mkdir(join(root, '.dsh', 'delegation'), { recursive: true })
+    await writeFile(
+      providerMap,
+      JSON.stringify({
+        version: 1,
+        threads: [{ key: run.id, threadId: 'thread-rejected', cwd: root, sandbox: 'read-only' }],
+      }),
+      'utf8',
+    )
+    const scheduler = new ReviewScheduler(
+      { enabled: true, maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+      {
+        persistRun: async (_workspace, entry) => entry,
+        discardSnapshot: async () => undefined,
+        preserveThreads: async () => {
+          throw new Error('the map write failed')
+        },
+      },
+    )
     const runner: SubagentRunner = {
       run: async () => ({ childId: 'child-1', completed: true, text: fencedPASS(digest) }),
     }

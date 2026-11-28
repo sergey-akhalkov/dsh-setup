@@ -812,4 +812,25 @@ describe('settled trigger keys', () => {
     forgetSettledTriggerKey(seen, { session, status: 'cancelled' })
     expect(seen.get(session)?.has(key)).toBe(true)
   })
+
+  it('forgets every identity a resumed run accepted', () => {
+    const seen = new Map<string, Map<string, number>>([
+      [
+        'session-1',
+        new Map([
+          ['original', 1],
+          ['resumed-a', 1],
+          ['resumed-b', 1],
+          ['other', 1],
+        ]),
+      ],
+    ])
+    forgetSettledTriggerKey(seen, {
+      session: 'session-1',
+      dedupeKey: 'original',
+      triggerKeys: ['resumed-a', 'resumed-b'],
+      status: 'cancelled',
+    })
+    expect([...(seen.get('session-1')?.keys() ?? [])]).toEqual(['other'])
+  })
 })
