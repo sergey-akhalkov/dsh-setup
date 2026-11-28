@@ -2850,6 +2850,12 @@ function releaseForPlan(ctx, agent, state) {
             state.suppression = null;
         }
     }
+    // Every wait named by the plan is released; no stale stop may block the resume.
+    if (readWithholding(workspace, sessionId) === undefined &&
+        (state.suppression?.cause === 'pending-decision' ||
+            state.suppression?.cause === 'checkpoint-user-decision')) {
+        state.suppression = null;
+    }
 }
 /**
  * One bounded notice naming the stop and the recovery action. The evidence is

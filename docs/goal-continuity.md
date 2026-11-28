@@ -420,8 +420,11 @@ never a tracked file. The tool result is a short summary that starts with the de
 tool call id, followed by the checkpoint id, the workspace-relative record path, the lane count, the
 derived remainder, the computed parallel flag, the bottleneck, and the decision count.
 
-A write failure still counts as a successful checkpoint for the close gate: the tool returns the
-decision with a bounded warning naming the record failure, and never claims that a record exists.
+A write failure without authenticated decisions still counts as a successful checkpoint for the close
+gate: the tool returns the decision with a bounded warning naming the record failure, and never claims
+that a record exists. A write failure that carries an answered or assumed decision fails the tool
+call instead: the decision stays unrecorded, the guard is not promoted, and a successful retry is
+required before the checkpoint can satisfy the close.
 
 ### Close gate and the UNCHECKED cap
 
