@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CheckpointHarness, type CheckpointHarnessOptions } from './checkpoint-harness.js'
 import { noticeText } from './harness.js'
@@ -580,6 +580,37 @@ describe('work checkpoint record', () => {
     expect(await harness.tryReadRecord()).toBeUndefined()
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
+  })
+
+  it('rejects a decision when the record write fails and accepts the retry', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    workingTurn(harness)
+    const callId = harness.toolCall('ask_user_question', {
+      questions: [{ id: 'guard-missing', question: 'which route?', options: [{ label: 'a' }] }],
+    })
+    harness.toolResult(
+      callId,
+      JSON.stringify({ answers: [{ id: 'guard-missing', selected: ['a'] }] }),
+    )
+    const amended = {
+      outcome: 'continue',
+      lanes: [{ id: 'edit', owner: 'lead', scope: ['src/a.ts'], state: 'running' }],
+      bottleneck: {
+        id: 'guard-missing',
+        owner: 'lane-docs',
+        action: 'user_decision',
+        blockingLanes: ['edit'],
+      },
+      decisions: [{ id: 'guard-missing', askCallId: callId, kind: 'answered', option: 'a' }],
+      next: 'execute the remedy',
+    }
+    await harness.blockSessionDirectory()
+    await expect(harness.checkpoint(amended)).rejects.toThrow(/could not write/u)
+    expect(await harness.tryReadRecord()).toBeUndefined()
+    await rm(dirname(harness.recordPath(1)), { recursive: true, force: true })
+    const retried = await harness.checkpoint(amended)
+    expect(retried.text).toContain('recorded at')
+    expect(await harness.tryReadRecord()).toBeDefined()
   })
 })
 

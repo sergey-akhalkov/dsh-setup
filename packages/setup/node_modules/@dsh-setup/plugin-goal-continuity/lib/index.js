@@ -4006,6 +4006,11 @@ function installCheckpointTool(ctx, stateFor, config) {
                 // the record path already hashed the original id.
                 session: storedText(agent.session.id, workspace),
             });
+            if (!written && authenticated.length > 0) {
+                // A decision is authenticated only by a persisted receipt; an unwritten
+                // amendment must fail the tool call so the close gate cannot count it.
+                throw new Error(`work_checkpoint ${id} could not write its local record at ${display}; no decision was recorded, retry the checkpoint`);
+            }
             const bottleneck = input.bottleneck === undefined
                 ? 'none'
                 : `${storedText(input.bottleneck.id, workspace, MAX_CHECKPOINT_PATH_CHARS)} (${input.bottleneck.action})`;
@@ -4016,7 +4021,7 @@ function installCheckpointTool(ctx, stateFor, config) {
             const text = written
                 ? `${identity} Work checkpoint ${id} recorded at ${display}. ${decision}`
                 : `Work checkpoint ${id} could not write its local record at ${display}; the close gate still counts this checkpoint. ${decision} ${identity}`;
-            if (goal !== undefined) {
+            if (written && goal !== undefined) {
                 for (const decisionItem of authenticated) {
                     promoteDecisionGuard(workspace, goal.id, decisionItem.askCallId, 'outcome');
                 }

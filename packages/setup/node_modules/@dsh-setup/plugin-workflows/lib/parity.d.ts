@@ -187,7 +187,9 @@ export declare function portableTaskReview(workspace: string, change: string, ta
  */
 export declare function taskReviewCoverage(workspace: string, change: string, rule?: string, options?: ReviewUnitTextOptions): TaskReviewCoverage;
 export interface CheckpointCloseRecord {
+    readonly version?: unknown;
     readonly checkpoint?: unknown;
+    readonly revision?: unknown;
     readonly callId?: unknown;
     readonly digest?: unknown;
     readonly outcome?: unknown;
