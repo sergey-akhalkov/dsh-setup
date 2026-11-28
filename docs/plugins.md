@@ -945,12 +945,14 @@ was issued also refuses the removal; the check runs again before every direct re
 protections block only the automatic sweep and leave the explicit manual path: the `minIdleMinutes`
 window, a detached checkout, and the `managed` scope for a non-`lane-` branch.
 
-**Report path.** Every sweep attempts one report at
-`<primary checkout>/.dsh/worktrees/reports/<YYYYMMDDTHHMMSSmmmZ>.json` (the full local timestamp is
-in `at`, so the name is valid on Windows) with the trigger, base, and the removed, kept, and failed
-worktrees with the reason for each. The last 14 recognized regular files are retained; the Host
-writes and prunes only when the canonical directory resolves inside the primary checkout, so a
-junction or symlink that escapes it writes nothing. A failed write is logged, never changes a removal
+**Report path.** Every sweep attempts one report under the machine-local Host state directory
+`~/.dsh-setup/worktree-reports/<stable repository id>/<YYYYMMDDTHHMMSSmmmZ>.json` (the full local
+timestamp is in `at`, so the name is valid on Windows) with the trigger, base, and the removed, kept,
+and failed worktrees with the reason for each. The stable id combines the enrolled Git common
+directory's canonical path and filesystem identity; the Host writes no report files inside a checkout,
+so no checkout path or junction can redirect publication, pruning, or History. The last 14 recognized
+regular files are retained; a repository whose identity cannot be established writes nothing. A
+failed write is logged, never changes a removal
 decision, and stays in memory for the Host lifetime; History shows it even when no report file exists.
 
 **Review and delete.** `View changes` lists the commits outside the base branch and the working-tree

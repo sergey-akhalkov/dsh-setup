@@ -112,10 +112,12 @@ its commits. A Git refusal is recorded as `failed` with Git's message and is not
 Every sweep attempts one write to:
 
 ```
-<primary checkout>/.dsh/worktrees/reports/<YYYYMMDDTHHMMSSmmmZ>.json
+~/.dsh-setup/worktree-reports/<stable repository id>/<YYYYMMDDTHHMMSSmmmZ>.json
 ```
 
-The full timestamp is in `at`, so the filename is valid on Windows. The JSON carries `at`,
+The stable id combines the enrolled Git common directory's canonical path and filesystem identity.
+The Host writes no report files inside a checkout, so no checkout path or junction can redirect
+publication, pruning, or History. The full timestamp is in `at`, so the filename is valid on Windows. The JSON carries `at`,
 `trigger` (`startup` | `schedule` | `manual`), `base`, and the `removed`, `kept`, and `failed` rows,
 each with `path`, `branch`, `status`, `reason`, and (for a failure) `error`. The last 14 recognized
 regular files are retained across restarts. The Host writes and prunes only when the canonical report

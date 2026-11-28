@@ -69,6 +69,7 @@ function hostFor(root: string, options: { liveAgents?: number } = {}): WorktreeH
     liveAgentCount: async () => options.liveAgents ?? 0,
     liveAgentCountNow: () => options.liveAgents ?? 0,
     remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
+    reportRoot: join(root, '.dsh-setup-reports'),
     startSchedules: false,
   })
 }

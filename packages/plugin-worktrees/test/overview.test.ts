@@ -96,6 +96,7 @@ function hostFor(
     liveAgentCount: async () => 0,
     liveAgentCountNow: () => 0,
     remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
+    reportRoot: join(fixturePaths.root, '.dsh-setup-reports'),
     startSchedules: false,
     ...options,
   })

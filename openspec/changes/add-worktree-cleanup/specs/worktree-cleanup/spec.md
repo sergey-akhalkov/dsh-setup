@@ -220,32 +220,33 @@ fingerprint SHALL be refused with refreshed details, and only a confirmed unsafe
 
 ### Requirement: Persistent sweep report
 
-Every sweep SHALL attempt one report write under `.dsh/worktrees/reports/` recording its trigger,
-time, and the removed, kept, and failed worktrees with the reason for each, using a Windows-safe
-timestamp filename. One report root per Git common directory SHALL be
-`<primary checkout>/.dsh/worktrees/reports/`, independent of session order and without requiring an
-OpenSpec ancestor. The Host SHALL write and prune only when the canonical report directory resolves
-inside that primary checkout, SHALL prune only recognized regular files, and SHALL retain the last 14
-reports across restarts. When the repository has no checkout-backed primary checkout (a linked
-worktree of a bare repository), the Host SHALL write and prune nothing and SHALL expose the
-report-write failure. A failed write SHALL be logged, SHALL NOT change a removal decision, and the
-Host SHALL keep the latest failure in memory for the Host lifetime and expose it through the
-`reports` route.
+Every sweep SHALL attempt one report write under the machine-local Host state directory
+`~/.dsh-setup/worktree-reports/<stable repository id>/` recording its trigger, time, and the removed,
+kept, and failed worktrees with the reason for each, using a Windows-safe timestamp filename. One
+store per enrolled Git common directory SHALL be keyed by the canonical common directory and its
+filesystem identity, independent of session order and without requiring an OpenSpec ancestor. The
+Host SHALL write no report files into a checkout, so no checkout path, junction, or replacement can
+redirect publication, pruning, or History reads. It SHALL write and prune only inside that Host-owned
+directory, SHALL prune only recognized regular files, and SHALL retain the last 14 reports across
+restarts. When the repository identity cannot be established, the Host SHALL write and prune nothing
+and SHALL expose the report-write failure. A failed write SHALL be logged, SHALL NOT change a removal
+decision, and the Host SHALL keep the latest failure in memory for the Host lifetime and expose it
+through the `reports` route.
 
 #### Scenario: Report survives a restart
 
 - **WHEN** the Host restarts after a sweep removed a worktree
-- **THEN** History still shows that sweep and its reason
+- **THEN** History still shows that sweep and its reason from the machine-local store
 
-#### Scenario: Report directory escapes the workspace
+#### Scenario: Repository replaced at the same path
 
-- **WHEN** `.dsh/worktrees/reports/` resolves outside the workspace through a junction or symlink
-- **THEN** the Host writes nothing, prunes nothing, and the panel shows the refusal
+- **WHEN** a different repository occupies the enrolled primary path
+- **THEN** the Host refuses that repository's reports and writes or prunes nothing in its store
 
-#### Scenario: Bare repository has no report root
+#### Scenario: Repository identity unavailable
 
-- **WHEN** the session workspace is a linked worktree of a bare repository with no primary checkout
-- **THEN** the Host writes and prunes no report and surfaces the report-write failure
+- **WHEN** the Host cannot establish the enrolled common directory's filesystem identity
+- **THEN** it writes and prunes no report and surfaces the report-write failure
 
 #### Scenario: Report write fails
 
@@ -542,8 +543,8 @@ sweep target when a live agent first identifies it and SHALL stay a target for t
 that agent ends; a workspace never identified is not swept, and an on-demand sweep for such a
 workspace SHALL run once without enrolling it in the automatic schedule. It SHALL sweep at the configured local
 time (default 04:00), once shortly after a workspace becomes a target, and on demand from the panel.
-Session directories that share a Git common directory SHALL be one sweep with one report root per Git
-common directory: `<primary checkout>/.dsh/worktrees/reports/`, independent of session order. After
+Session directories that share a Git common directory SHALL be one sweep with one machine-local
+report store per Git common directory, independent of session order. After
 each sweep it SHALL recompute the next local calendar occurrence of `sweepAt`, not use a fixed
 interval. A
 nonexistent local time SHALL move to the first valid local minute after it that day; a repeated local
