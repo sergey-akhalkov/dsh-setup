@@ -1050,7 +1050,7 @@ function settledWholeScopeText(
     const failureClass = settled.record.failureClass
     const detail =
       settled.record.error === undefined ? '' : `: ${settled.record.error.slice(0, 160)}`
-    return `the ${definition.id} review is settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}; ${remedy}`
+    return `the ${definition.id} review is settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}${concentratedClassSuffix(settled.record.findings)}; ${remedy}`
   }
   return `the ${definition.id} review is settled on PASS at digest ${settled.digest} (record ${settled.recordPath})`
 }

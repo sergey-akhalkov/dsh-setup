@@ -1501,31 +1501,6 @@ describe('review round settlement', () => {
             ) => Promise<{ text?: string }>
           }
         | undefined
-      // The same persisted reason on a run with no live reviewer: the per-run
-      // status echoes it once and never renders the class line again.
-      const echoRun = settleStep(
-        createRun({
-          definition: definition.id,
-          trigger: 'turn.stopping',
-          session: 'session-1',
-          workspace,
-          context: { name: 'echo' },
-          steps: ['review'],
-          id: 'run-status-echo',
-          now: 2_000,
-        }),
-        'review',
-        'blocked',
-        { at: 2_100, reason: publishedReason },
-      )
-      await writeRun(workspace, echoRun, auth)
-      const echoStatus = await tool?.execute(
-        { action: 'status', runId: 'run-status-echo' },
-        { agent: host.agent },
-      )
-      expect(echoStatus?.text).toContain('review orphaned')
-      expect(echoStatus?.text).toContain('the review returned FINDINGS (2 P0/P1)')
-      expect(echoStatus?.text?.split('concentrated classes').length).toBe(2)
       // The explicit round's verdict settles every later automatic close: the
       // close is refused with the verdict and starts no second reviewer.
       await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
@@ -1538,11 +1513,18 @@ describe('review round settlement', () => {
       await new Promise((resolve) => setTimeout(resolve, 200))
       expect(host.releases).toHaveLength(1)
       expect(host.digests).toHaveLength(1)
-      // The status keeps the existing orphaned token and names the verdict in
-      // the step reason; no new liveness token appears.
-      const status = await tool?.execute({ action: 'status', runId: run.id }, { agent: host.agent })
-      expect(status?.text).toContain('review orphaned')
-      expect(status?.text).toContain('FINDINGS')
+      // Once the publishing run's review is orphaned, its per-run status echoes
+      // the persisted settlement reason (bounded to 200 characters) and never
+      // renders a second class line of its own.
+      let status: { text?: string } | undefined
+      await waitFor(async () => {
+        status = await tool?.execute({ action: 'status', runId: run.id }, { agent: host.agent })
+        return (status?.text ?? '').includes('review orphaned')
+      }, 10_000)
+      const statusText = status?.text ?? ''
+      expect(statusText).toContain(publishedReason.slice(0, 200))
+      expect(statusText.split('concentrated classes').length).toBe(2)
+      expect(statusText).toContain('FINDINGS')
       // An explicit start for the settled unit dispatches exactly one reviewer.
       await writeFile(
         join(workspace, 'openspec', 'changes', 'auth', 'design.md'),
