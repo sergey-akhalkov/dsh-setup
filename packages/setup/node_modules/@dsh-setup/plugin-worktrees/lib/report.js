@@ -1,6 +1,6 @@
-import { link, mkdir, open, readdir, readFile, realpath, stat, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readdir, readFile, realpath, stat, unlink, } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { isInside, samePath } from './git.js';
+import { isCanonicalInside } from './git.js';
 /**
  * The persistent sweep report: one JSON file per sweep under
  * `<primary checkout>/.dsh/worktrees/reports/`, named by the sweep time in a
@@ -63,7 +63,9 @@ export class ReportStore {
     /** Refuse the store once the canonical primary path resolves somewhere else. */
     async root() {
         const bound = await this.boundRoot;
-        return samePath(await canonical(this.primary), bound) ? bound : undefined;
+        // Canonical containment is case-sensitive: on a case-sensitive volume a
+        // sibling named `Repo` is not the enrolled `repo`, even on Windows.
+        return (await canonical(this.primary)) === bound ? bound : undefined;
     }
     /** Re-prove the enrolled repository identity supplied by the Host wiring. */
     async identityHolds() {
@@ -86,7 +88,7 @@ export class ReportStore {
         const target = join(root, '.dsh', 'worktrees', 'reports');
         const existing = await longestExisting(target);
         const resolvedExisting = await canonical(existing);
-        const inside = samePath(resolvedExisting, root) || isInside(root, resolvedExisting);
+        const inside = resolvedExisting === root || isCanonicalInside(root, resolvedExisting);
         if (!inside)
             return undefined;
         const tail = relative(existing, target);
@@ -102,7 +104,7 @@ export class ReportStore {
             }
         }
         const resolved = await canonical(candidate);
-        if (!isInside(root, resolved))
+        if (resolved === root || !isCanonicalInside(root, resolved))
             return undefined;
         return resolved;
     }
@@ -131,6 +133,7 @@ export class ReportStore {
                 : 'the report directory resolves outside the primary checkout, so nothing was written');
             return false;
         }
+        const identity = await this.directoryIdentity(directory);
         const target = join(directory, name);
         const temporary = join(directory, `.${name}.tmp`);
         let created = false;
@@ -146,9 +149,14 @@ export class ReportStore {
                 await handle.close();
             }
             await this.options.beforeStep?.('publish', name);
-            // The directory may have been replaced after validation: never publish
-            // through a path that no longer resolves to the verified directory.
-            if (!(await this.unchanged(directory))) {
+            // The directory may have been replaced after validation: re-prove the
+            // repository and the canonical path immediately before publishing.
+            if (!(await this.identityHolds())) {
+                created = false;
+                this.fail(at, 'the repository identity changed while the report was written');
+                return false;
+            }
+            if (!(await this.unchanged(directory, identity))) {
                 // Do not unlink through the replacement: the temporary path may now
                 // name an unrelated file in the new directory, so leave it and refuse.
                 created = false;
@@ -165,13 +173,14 @@ export class ReportStore {
             created = false;
         }
         catch (error) {
-            if (created)
+            if (created && (await this.unchanged(directory, identity))) {
                 await unlink(temporary).catch(() => undefined);
+            }
             this.fail(at, `the report could not be written: ${errorText(error)}`);
             return false;
         }
         try {
-            await this.prune(directory);
+            await this.prune(directory, identity);
         }
         catch (error) {
             this.fail(at, `the old reports could not be pruned: ${errorText(error)}`);
@@ -179,9 +188,32 @@ export class ReportStore {
         }
         return true;
     }
-    /** Whether the directory still resolves to the identity validated for this write. */
-    async unchanged(directory) {
-        return samePath(await canonical(directory), directory);
+    /** The filesystem identity of the validated directory, when available. */
+    async directoryIdentity(directory) {
+        try {
+            const stats = await lstat(directory);
+            return stats.ino === 0 ? undefined : `${String(stats.dev)}:${String(stats.ino)}`;
+        }
+        catch {
+            return undefined;
+        }
+    }
+    /**
+     * Whether the directory still resolves to the path and the filesystem object
+     * validated for this write. The inode catches a directory swapped for a new
+     * one at the same canonical pathname.
+     */
+    async unchanged(directory, identity) {
+        try {
+            if ((await canonical(directory)) !== directory)
+                return false;
+            if (identity === undefined)
+                return true;
+            return (await this.directoryIdentity(directory)) === identity;
+        }
+        catch {
+            return false;
+        }
     }
     /** The stored reports, newest first. */
     async list() {
@@ -213,7 +245,7 @@ export class ReportStore {
         return reports;
     }
     /** Keep only the newest {@link REPORT_RETENTION} recognized regular files. */
-    async prune(directory) {
+    async prune(directory, identity) {
         const names = (await readdir(directory, { withFileTypes: true }))
             .filter((entry) => entry.isFile() && REPORT_NAME.test(entry.name))
             .map((entry) => entry.name)
@@ -221,15 +253,23 @@ export class ReportStore {
             .reverse();
         for (const name of names.slice(REPORT_RETENTION)) {
             await this.options.beforeStep?.('prune', name);
-            // Re-verify the directory and the repository identity before every
-            // unlink: the enumeration above may be stale.
-            if (!(await this.unchanged(directory))) {
-                throw new Error('the report directory changed while the old reports were pruned');
-            }
+            // Re-prove the repository identity first, then the canonical directory,
+            // immediately before the unlink: a replacement during the identity read
+            // must not redirect the deletion.
             if (!(await this.identityHolds())) {
                 throw new Error('the repository identity changed while the old reports were pruned');
             }
-            await unlink(join(directory, name));
+            if (!(await this.unchanged(directory, identity))) {
+                throw new Error('the report directory changed while the old reports were pruned');
+            }
+            // Only a regular report is pruned; an entry replaced by a directory is
+            // left to fail the unlink instead of being followed.
+            const candidate = join(directory, name);
+            const stats = await lstat(candidate).catch(() => undefined);
+            if (stats === undefined || !stats.isFile()) {
+                throw new Error('a report entry changed while the old reports were pruned');
+            }
+            await unlink(candidate);
         }
     }
 }

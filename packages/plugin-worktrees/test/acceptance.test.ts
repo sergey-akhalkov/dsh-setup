@@ -64,13 +64,47 @@ const record: { change: string; gate: Record<string, string>; scenarios: Scenari
   scenarios: [],
 }
 
+/**
+ * The recorder owns `change`, `gate`, and `scenarios`; every other section
+ * (the live acceptance and parity evidence) belongs to its own writer and is
+ * preserved across a rerun.
+ */
+export function mergeAcceptanceRecord(
+  existing: unknown,
+  owned: typeof record,
+): Record<string, unknown> {
+  const previous =
+    existing !== null && typeof existing === 'object' ? (existing as Record<string, unknown>) : {}
+  return { ...previous, ...owned }
+}
+
+it('preserves acceptance sections owned by other writers', () => {
+  const merged = mergeAcceptanceRecord(
+    { task93: { result: 'pass' }, change: 'old', scenarios: ['old'] },
+    record,
+  )
+  expect(merged.task93).toEqual({ result: 'pass' })
+  expect(merged.change).toBe('add-worktree-cleanup')
+  expect(merged.scenarios).toEqual([])
+})
+
 afterAll(async () => {
   const target =
     process.env.DSH_ACCEPTANCE_RECORD === '1'
       ? join(repoRoot, 'openspec', 'changes', 'add-worktree-cleanup', 'acceptance.json')
       : join(repoRoot, '.dsh', 'design', 'acceptance-worktree-cleanup.json')
   await mkdir(join(target, '..'), { recursive: true })
-  await writeFile(target, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
+  let existing: unknown
+  try {
+    existing = JSON.parse(await readFile(target, 'utf8')) as unknown
+  } catch {
+    existing = undefined
+  }
+  await writeFile(
+    target,
+    `${JSON.stringify(mergeAcceptanceRecord(existing, record), null, 2)}\n`,
+    'utf8',
+  )
   await Promise.all(
     temporary.splice(0).map(async (directory) => {
       await rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
@@ -823,7 +857,7 @@ async function loadBuiltClient(
   return exported as Record<string, unknown> & {
     apply: unknown
     inject: unknown
-    ReportView: unknown
+    HistoryView: unknown
   }
 }
 

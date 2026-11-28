@@ -48,16 +48,21 @@ import {
   CurrentView,
   cleanupBucket,
   cleanupItems,
+  cleanupKey,
   filterWorkspaces,
   formatBytes,
   HistoryView,
+  manualReportFor,
   PANEL_CSS,
   PanelHeader,
   ReviewDialog,
   removableKeys,
   rowLocked,
+  runCleanupBatch,
   safeKeys,
+  targetKey,
   WorkspacesView,
+  WorktreeRowView,
 } from '../src/client/index.tsx'
 import {
   type Confirmation,
@@ -76,6 +81,7 @@ import {
   ROOT_ADDRESS,
   requestRemove,
   requestSweep,
+  type SweepReport,
   statusTone,
   WORKTREES_ID,
   WORKTREES_KIND,
@@ -109,6 +115,7 @@ function worktree(overrides: Partial<WorktreeRow> = {}): WorktreeRow {
     merged: true,
     changedFiles: 0,
     unmergedCommits: 0,
+    confirmable: false,
     size: measured(118 * 1024 * 1024),
     ...overrides,
   }
@@ -141,6 +148,7 @@ function reviewRow(): WorktreeRow {
     merged: false,
     unmergedCommits: 1,
     changedFiles: 1,
+    confirmable: true,
     size: measured(380 * 1024 * 1024),
   })
 }
@@ -522,7 +530,8 @@ describe('current workspace cleanup view', () => {
   })
 
   it('has a narrow-width layout for the hero, overview card, and bulk bar', () => {
-    expect(PANEL_CSS).toContain('@media (max-width: 520px)')
+    expect(PANEL_CSS).toContain('container-type: inline-size')
+    expect(PANEL_CSS).toContain('@container worktrees (max-width: 520px)')
     const rendered = CurrentView({
       ...viewProps,
       list: listFixture(),
@@ -675,6 +684,7 @@ describe('changes review and force delete', () => {
     const detached = worktree({
       branch: null,
       detached: true,
+      confirmable: true,
       status: 'detached',
       safe: false,
       merged: false,
@@ -728,7 +738,10 @@ describe('cleanup preview', () => {
     sources,
     t: identity,
     busy: false,
+    reviews: {},
+    acknowledged: false,
     onToggle: () => undefined,
+    onAcknowledge: () => undefined,
     onSelectAll: () => undefined,
     onRemove: () => undefined,
     onCancel: () => undefined,
@@ -763,10 +776,11 @@ describe('cleanup preview', () => {
         ...baseProps,
         selected: removableKeys(sources),
         outcomes: [
-          { key: 'a', label: 'lane-merged', status: 'removed' },
+          { key: 'a', label: 'lane-merged', workspaceName: 'dsh-setup', status: 'removed' },
           {
             key: 'b',
             label: 'lane-review-runtime',
+            workspaceName: 'dsh-setup',
             status: 'failed',
             reason: 'the worktree changed after the confirmation',
           },
@@ -788,7 +802,194 @@ describe('cleanup preview', () => {
   })
 })
 
+describe('review-bound cleanup', () => {
+  const sources: CleanupSource[] = [{ target: { session: 's' }, list: listFixture() }]
+  const reviewKey = cleanupKey({ session: 's' }, reviewRow().path)
+  const reviewReady = {
+    [reviewKey]: {
+      confirmation: diffFixture().confirmation,
+      commits: ['abc123 One commit'],
+      files: [{ path: 'README.md', code: ' M' }],
+    },
+  }
+  const baseProps = {
+    sources,
+    t: identity,
+    busy: false,
+    reviews: {},
+    acknowledged: false,
+    onToggle: () => undefined,
+    onAcknowledge: () => undefined,
+    onSelectAll: () => undefined,
+    onRemove: () => undefined,
+    onCancel: () => undefined,
+  }
+
+  it('disables force until every selected review confirmation is loaded and acknowledged', () => {
+    const selected = removableKeys(sources)
+    const loading = CleanupDialog({ ...baseProps, selected })
+    expect(buttonContaining('cleanup.forceMany', loading)?.props.disabled).toBe(true)
+    const loaded = CleanupDialog({
+      ...baseProps,
+      selected,
+      reviews: reviewReady,
+    })
+    expect(buttonContaining('cleanup.forceMany', loaded)?.props.disabled).toBe(true)
+    const acknowledged = CleanupDialog({
+      ...baseProps,
+      selected,
+      reviews: reviewReady,
+      acknowledged: true,
+    })
+    expect(buttonContaining('cleanup.forceMany', acknowledged)?.props.disabled).toBe(false)
+  })
+
+  it('shows the confirmation inventory when the review is truncated', () => {
+    const data = diffFixture({ truncated: true, truncatedReason: 'more than 50 files' })
+    const text = textOf(
+      ReviewDialog({
+        data,
+        t: identity,
+        now: new Date(NOW),
+        tab: 'commits',
+        activeFile: undefined,
+        acknowledged: false,
+        busy: false,
+        onTab: () => undefined,
+        onFile: () => undefined,
+        onAcknowledge: () => undefined,
+        onForce: () => undefined,
+        onCancel: () => undefined,
+      }),
+    )
+    expect(text).toContain('review.fullLoss')
+    expect(text).toContain('src/review/runtime.ts')
+    expect(text).toContain('abc123 One commit')
+  })
+
+  it('names the source workspace in a multi-workspace sheet', () => {
+    const second = {
+      target: { workspace: '1111111111111111' },
+      list: {
+        ...listFixture(),
+        repo: { ...listFixture().repo, primary: '/repo/research' },
+        worktrees: [primaryRow(), worktree({ path: '/repo/research/wt', branch: 'lane-research' })],
+      },
+    } satisfies CleanupSource
+    const text = textOf(
+      CleanupDialog({
+        ...baseProps,
+        sources: [sources[0] as CleanupSource, second],
+        selected: [safeKeys([sources[0] as CleanupSource, second])[0] ?? ''],
+      }),
+    )
+    expect(text).toContain('cleanup.reviewAllTitle')
+    expect(text).toContain('dsh-setup · ')
+    expect(text).toContain('research · ')
+  })
+
+  it('reports skipped, failed, and successful rows in one batch', async () => {
+    const items = cleanupItems([
+      {
+        target: { session: 's' },
+        list: {
+          ...listFixture(),
+          worktrees: [
+            primaryRow(),
+            lockedRow(),
+            reviewRow(),
+            worktree({ path: '/repo/dsh-setup/../wt-safe' }),
+          ],
+        },
+      },
+    ])
+    const calls: string[] = []
+    const batch = await runCleanupBatch(items, reviewReady, async (_target, path) => {
+      calls.push(path)
+      if (path.endsWith('wt-review')) throw new Error('the worktree changed')
+    })
+    expect(batch.outcomes.map((outcome) => outcome.status)).toEqual([
+      'skipped',
+      'failed',
+      'removed',
+    ])
+    expect(calls).toHaveLength(2)
+    expect(batch.outcomes[0]?.reason).toBeDefined()
+    expect(batch.outcomes[1]?.reason).toContain('changed')
+    expect(batch.outcomes[2]?.workspaceName).toBe('dsh-setup')
+  })
+
+  it('locks an unverifiable review row and excludes it from select-all', () => {
+    const row = { ...reviewRow(), confirmable: false }
+    expect(cleanupBucket(row, 0)).toBe('inUse')
+    const unverifiable = [
+      { target: { session: 's' }, list: { ...listFixture(), worktrees: [primaryRow(), row] } },
+    ] satisfies CleanupSource[]
+    expect(removableKeys(unverifiable)).toEqual([])
+    const text = textOf(CleanupDialog({ ...baseProps, sources: unverifiable, selected: [] }))
+    expect(text).toContain('cleanup.inUse')
+  })
+
+  it('marks a selected subtotal partial', () => {
+    const rows = [
+      worktree({ path: '/repo/a', size: measured(100) }),
+      worktree({ path: '/repo/b', size: { bytes: 50, measuredAt: NOW, partial: true } }),
+    ]
+    const text = textOf(
+      CurrentView({
+        ...viewProps,
+        list: { repo: repo(), worktrees: [primaryRow(), ...rows] },
+        selection: ['/repo/a', '/repo/b'],
+      }),
+    )
+    expect(text).toContain('label.partial')
+  })
+
+  it('renders activity and the Host status for a locked unknown-base row', () => {
+    const row = worktree({
+      path: '/repo/unknown',
+      branch: 'lane-unknown',
+      status: 'unknown-base',
+      reason: 'no base resolves',
+      safe: false,
+      confirmable: false,
+      permanent: false,
+      lastActivity: null,
+      merged: null,
+    })
+    const text = textOf(
+      WorktreeRowView({
+        row,
+        t: identity,
+        now: new Date(NOW),
+        liveAgents: 0,
+        base: null,
+        checked: false,
+        busy: false,
+        onToggle: () => undefined,
+        onReview: () => undefined,
+      }),
+    )
+    expect(text).toContain('row.activityUnknown')
+    expect(text).toContain('status.unknown-base')
+    expect(text).toContain('row.unverifiable')
+  })
+})
 describe('history', () => {
+  it('scopes a manual sweep report to its own workspace', () => {
+    const report = {
+      at: NOW,
+      trigger: 'manual',
+      base: 'main',
+      removed: [],
+      kept: [],
+      failed: [],
+    } satisfies SweepReport
+    const entry = { scope: targetKey({ workspace: 'aaaaaaaaaaaaaaaa' }), report }
+    expect(manualReportFor(entry, { workspace: 'aaaaaaaaaaaaaaaa' })).toBe(report)
+    expect(manualReportFor(entry, { workspace: 'bbbbbbbbbbbbbbbb' })).toBeUndefined()
+  })
+
   const report = {
     at: NOW,
     trigger: 'schedule',

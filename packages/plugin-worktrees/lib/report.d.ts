@@ -68,7 +68,13 @@ export declare class ReportStore {
     private fail;
     /** Write one report; returns false and records the failure instead of throwing. */
     write(report: SweepReport): Promise<boolean>;
-    /** Whether the directory still resolves to the identity validated for this write. */
+    /** The filesystem identity of the validated directory, when available. */
+    private directoryIdentity;
+    /**
+     * Whether the directory still resolves to the path and the filesystem object
+     * validated for this write. The inode catches a directory swapped for a new
+     * one at the same canonical pathname.
+     */
     private unchanged;
     /** The stored reports, newest first. */
     list(): Promise<SweepReport[]>;

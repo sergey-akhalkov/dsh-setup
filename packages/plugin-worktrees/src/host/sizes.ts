@@ -9,16 +9,17 @@ import { samePath } from './git.js'
  * A scan walks one checkout without following symlinks or junctions. It stops
  * at a file count, an elapsed time, an unreadable directory, or another
  * registered checkout root; a stopped scan is reported as partial with the
- * reason, never as zero. The cache keeps the last value so the panel can show it
- * until a rescan replaces it.
+ * reason. A failed rescan never replaces a complete value: the cache keeps the
+ * last complete measurement and marks it partial with the new failure reason.
  */
 
 /** One checkout's measured disk usage. */
 export interface SizeMeasurement {
-  readonly bytes: number
+  /** null when no complete measurement exists and the latest scan failed. */
+  readonly bytes: number | null
   /** When the scan finished, epoch milliseconds. */
   readonly measuredAt: number
-  /** The scan stopped before the whole checkout was measured. */
+  /** The scan stopped before the checkout was fully measured. */
   readonly partial: boolean
   /** Why the scan stopped early; set only when `partial` is true. */
   readonly reason?: string
@@ -55,6 +56,23 @@ export async function measureCheckout(options: SizeScanOptions): Promise<SizeMea
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_SIZE_FILES
   const maxElapsedMs = options.maxElapsedMs ?? DEFAULT_MAX_SIZE_ELAPSED_MS
   const excludedRoots = options.excludeRoots ?? []
+  const failed = (reason: string): SizeMeasurement => ({
+    bytes: null,
+    measuredAt: now(),
+    partial: true,
+    reason,
+  })
+  let rootStats: Awaited<ReturnType<typeof lstat>>
+  try {
+    rootStats = await lstat(options.root)
+  } catch (error) {
+    return failed(`the checkout root could not be inspected: ${errorText(error)}`)
+  }
+  // A checkout root that is itself a link is not traversed: it could point at
+  // another repository (or outside every registered owner).
+  if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
+    return failed('the checkout root resolves through a link or is not a directory')
+  }
   const pending: string[] = [options.root]
   let files = 0
   let bytes = 0
@@ -85,13 +103,14 @@ export async function measureCheckout(options: SizeScanOptions): Promise<SizeMea
           break
         }
         const absolute = join(current, entry.name)
+        // Dirents for junctions may report both; the link check wins so a
+        // directory link is never descended into.
+        if (entry.isSymbolicLink()) continue
         if (entry.isDirectory()) {
           if (excluded(absolute, excludedRoots)) continue
           pending.push(absolute)
           continue
         }
-        // A symlink or junction is not followed and contributes nothing; the
-        // scan must never read or count content outside the checkout.
         if (!entry.isFile()) continue
         let stats: Awaited<ReturnType<typeof lstat>>
         try {
@@ -110,36 +129,61 @@ export async function measureCheckout(options: SizeScanOptions): Promise<SizeMea
       stop = `the directory "${current}" could not be read: ${errorText(error)}`
     }
   }
-  return {
+  const measurement: SizeMeasurement = {
     bytes,
     measuredAt: now(),
     partial: stop !== undefined,
     ...(stop === undefined ? {} : { reason: stop }),
   }
+  return measurement
 }
 
-/** The measurement cache: the last value per checkout path plus its lifetime. */
+/** The measurement cache: the last scan, the last complete value, and their lifetime. */
 export class SizeCache {
-  private readonly values = new Map<string, SizeMeasurement>()
+  private readonly latest = new Map<string, SizeMeasurement>()
+  private readonly complete = new Map<string, SizeMeasurement>()
 
   constructor(
     private readonly now: () => number = Date.now,
     private readonly freshMs: number = DEFAULT_SIZES_FRESH_MS,
   ) {}
 
-  /** The last measurement, even a stale one; undefined when never measured. */
+  /**
+   * The value to display: a partial rescan retains the last complete bytes and
+   * adds the new failure reason. A partial value before any complete scan keeps
+   * its measured lower bound; a failed root scan reports unknown (null).
+   */
   get(path: string): SizeMeasurement | undefined {
-    return this.values.get(path)
+    const latest = this.latest.get(path)
+    if (latest === undefined) return undefined
+    const complete = this.complete.get(path)
+    if (latest.partial && complete !== undefined) {
+      return {
+        bytes: complete.bytes,
+        measuredAt: latest.measuredAt,
+        partial: true,
+        reason: latest.reason ?? 'the latest scan stopped before it finished',
+      }
+    }
+    return latest
   }
 
-  /** Whether the stored measurement is still fresh. */
+  /** The stored value, without the last-complete substitution. */
+  raw(path: string): SizeMeasurement | undefined {
+    return this.latest.get(path)
+  }
+
+  /** Whether the last scan is still fresh. */
   isFresh(path: string): boolean {
-    const value = this.values.get(path)
+    const value = this.latest.get(path)
     return value !== undefined && this.now() - value.measuredAt < this.freshMs
   }
 
   set(path: string, measurement: SizeMeasurement): void {
-    this.values.set(path, measurement)
+    this.latest.set(path, measurement)
+    if (!measurement.partial && measurement.bytes !== null) {
+      this.complete.set(path, measurement)
+    }
   }
 }
 
@@ -155,6 +199,8 @@ export interface WorkspaceScanOptions {
   readonly maxElapsedMs?: number
   /** Bypass a fresh cache entry. */
   readonly rescan?: boolean
+  /** Other known checkouts whose subtrees belong to another workspace. */
+  readonly extraRoots?: readonly string[]
 }
 
 /**
@@ -168,7 +214,7 @@ export async function measureWorkspace(
   options: WorkspaceScanOptions = {},
 ): Promise<Map<string, SizeMeasurement>> {
   const now = options.now ?? Date.now
-  const roots = checkouts.map((checkout) => checkout.path)
+  const roots = [...checkouts.map((checkout) => checkout.path), ...(options.extraRoots ?? [])]
   const measured = new Map<string, SizeMeasurement>()
   for (const checkout of checkouts) {
     if (options.rescan !== true && cache.isFresh(checkout.path)) {
@@ -186,21 +232,30 @@ export async function measureWorkspace(
       ...(options.maxElapsedMs === undefined ? {} : { maxElapsedMs: options.maxElapsedMs }),
     })
     cache.set(checkout.path, measurement)
-    measured.set(checkout.path, measurement)
+    const display = cache.get(checkout.path) ?? measurement
+    measured.set(checkout.path, display)
   }
   return measured
 }
 
-/** Sum several measurements; null when none exists. A partial child makes the total partial. */
+/**
+ * Sum several measurements; undefined when nothing was measured. A missing
+ * measurement or a partial child makes the total partial; the bytes are a known
+ * subtotal, never presented as exact.
+ */
 export function aggregateSizes(
   measurements: readonly (SizeMeasurement | undefined)[],
 ): SizeMeasurement | undefined {
   let measured = false
+  let missing = false
   let bytes = 0
   let measuredAt = 0
   const reasons: string[] = []
   for (const measurement of measurements) {
-    if (measurement === undefined) continue
+    if (measurement === undefined || measurement.bytes === null) {
+      missing = true
+      continue
+    }
     measured = true
     bytes += measurement.bytes
     measuredAt = Math.max(measuredAt, measurement.measuredAt)
@@ -208,11 +263,12 @@ export function aggregateSizes(
       reasons.push(measurement.reason ?? 'a scan stopped before it finished')
     }
   }
-  if (!measured) return undefined
+  if (!measured && !missing) return undefined
+  if (missing) reasons.push('some checkouts were not measured')
   return {
-    bytes,
+    bytes: measured ? bytes : null,
     measuredAt,
-    partial: reasons.length > 0,
+    partial: missing || reasons.length > 0,
     ...(reasons.length === 0 ? {} : { reason: reasons.join('; ') }),
   }
 }

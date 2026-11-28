@@ -48,18 +48,21 @@ export function overviewRow(plan, id, currentId, sizeOf) {
         review: { count: 0, sizes: [] },
         inUse: { count: 0, sizes: [] },
     };
+    const totalSizes = [];
     for (const row of linked) {
         const bucket = buckets[cleanupBucket(row, plan.liveAgents)];
         bucket.count += 1;
+        // Every linked row contributes a slot: an unmeasured checkout makes the
+        // category and workspace totals partial, never an exact smaller number.
         const size = sizeOf(row.path);
-        if (size !== undefined)
-            bucket.sizes.push(size);
+        bucket.sizes.push(size);
+        totalSizes.push(size);
     }
     const category = (bucket) => ({
         count: bucket.count,
         size: wireSize(aggregateSizes(bucket.sizes)),
     });
-    const total = aggregateSizes(linked.map((row) => sizeOf(row.path)));
+    const total = aggregateSizes(totalSizes);
     return {
         id,
         name: basename(plan.primary),
