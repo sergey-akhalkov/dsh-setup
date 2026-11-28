@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Definition, Step } from '../src/host/definitions.ts'
+import { defaultGit } from '../src/host/git.ts'
 import { HostAuth } from '../src/host/host-auth.ts'
 import { apply } from '../src/host/index.ts'
 import { type ReviewRecord, reviewUnitKey } from '../src/host/review.ts'
@@ -12,6 +13,7 @@ import {
   resumeCandidateFor,
   reviewKeyOfContext,
 } from '../src/host/review-restart.ts'
+import { discardReviewSnapshot, reviewSnapshotName } from '../src/host/review-snapshot.ts'
 import {
   boundContext,
   createRun,
@@ -654,7 +656,7 @@ describe('resume start paths', () => {
     }
   }, 120_000)
 
-  it('keeps the nested live thread when snapshot preparation fails', async () => {
+  it('keeps the nested live thread over a stale checkout when snapshot preparation fails', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
     const nested = join(workspace, 'nested')
@@ -670,8 +672,37 @@ describe('resume start paths', () => {
       }),
       'utf8',
     )
-    // Force snapshot preparation to fail: the snapshots parent is a file.
-    await writeFile(join(workspace, '.dsh', 'workflows', 'snapshots'), 'not a directory\n', 'utf8')
+    // A stale checkout from an earlier attempt: its lease is at sequence 2 and
+    // holds a different thread. It must survive preparation failure and then
+    // fail cleanup because the live settlement advances the sequence first.
+    const stale = join(workspace, '.dsh', 'workflows', 'snapshots', reviewSnapshotName(unitKey))
+    await mkdir(join(stale, '.dsh', 'delegation'), { recursive: true })
+    await writeFile(
+      join(stale, '.dsh', 'delegation', 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key: unitKey, threadId: 'thread-stale', cwd: stale, sandbox: 'read-only' }],
+      }),
+      'utf8',
+    )
+    await writeFile(
+      `${stale}.lease`,
+      JSON.stringify({
+        key: unitKey,
+        owner: 'old-run',
+        sequence: 2,
+        expiresAt: Date.now() + 3_600_000,
+        worktree: stale,
+      }),
+      'utf8',
+    )
+    // Fail preparation before it can discard the stale checkout: .dsh is no
+    // longer ignored and its exclude file cannot be written. The nested live
+    // cwd stays a git-ignored output path so its provider map is not reviewed
+    // input.
+    await writeFile(join(workspace, '.gitignore'), 'nested/\n', 'utf8')
+    await rm(join(workspace, '.git', 'info', 'exclude'), { force: true })
+    await mkdir(join(workspace, '.git', 'info', 'exclude'), { recursive: true })
     let seenCwd: string | undefined
     const host = resumeHost(workspace, {
       liveCwd: nested,
@@ -691,6 +722,8 @@ describe('resume start paths', () => {
     })
     try {
       apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+      const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      await writeRun(workspace, interruptedReview(workspace), auth)
       await startWorkflows(host, {
         action: 'start',
         definitionId: 'task-review',
@@ -708,10 +741,17 @@ describe('resume start paths', () => {
         threadId: 'thread-live',
         threadReuse: 'inferred',
       })
+      // The real cleanup runs against the stale checkout after the settlement:
+      // its lease is at sequence 2 while the live settlement advanced to 3, so
+      // the stale thread is preserved beneath the live one.
+      await discardReviewSnapshot(workspace, unitKey, defaultGit)
+      expect(await stat(stale).catch(() => undefined)).toBeUndefined()
       const map = JSON.parse(await readFile(durable, 'utf8')) as {
-        threads: Array<{ key: string; threadId: string }>
+        threads: Array<{ key: string; threadId: string; sequence?: number }>
       }
-      expect(map.threads.find((entry) => entry.key === unitKey)?.threadId).toBe('thread-live')
+      const entry = map.threads.find((candidate) => candidate.key === unitKey)
+      expect(entry?.threadId).toBe('thread-live')
+      expect(entry?.sequence).toBe(3)
       expect(seenCwd).toBe(nested)
     } finally {
       delete process.env.DSH_WORKFLOWS_HOST_KEY
