@@ -6775,6 +6775,11 @@ export function apply(ctx, config = {}) {
                     }
                 }
             }
+            // A review run is owed only by a session that created or modified its
+            // change. The change watcher can only name the session active at
+            // delivery time, so a foreign change's run must never hold this close
+            // (spec: "Session-scoped review triggers", "Foreign session not steered").
+            const involved = await involvedChangesOf(workspace, sessionId, payload.turn);
             for (const run of ordered) {
                 if (stopped())
                     break;
@@ -6786,6 +6791,13 @@ export function apply(ctx, config = {}) {
                 // above kept its stored state, and the close owes it nothing.
                 if (archivedReviewRun(current, definition))
                     continue;
+                if (definition.steps.some((step) => step.executor === 'review') &&
+                    typeof current.context.name === 'string' &&
+                    !involved.has(current.context.name)) {
+                    if (owner !== undefined && run.id === owner.id)
+                        mainStepOwners.delete(sessionId);
+                    continue;
+                }
                 // A prior turn's retro obligation is obsolete: work_checkpoint only
                 // writes the current turn's record, so supersede it (keeping its
                 // violation history) instead of demanding the old record forever.
@@ -6942,7 +6954,6 @@ export function apply(ctx, config = {}) {
             // reviewer starts until the reviewed digest or coverage moves or a fresh
             // round is explicitly requested.
             if (!refusedThisClose && !stopped()) {
-                const involved = await involvedChangesOf(workspace, sessionId, payload.turn);
                 const ownedReviewStep = (definition, step) => resolveOwnership(definition, legacy.installed, legacy.enabled).steps.some((entry) => entry.id === step.id && entry.ownership === 'own');
                 for (const definition of definitions) {
                     const settledStep = wholeScopeReviewStepOf(definition);
