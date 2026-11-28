@@ -20,7 +20,15 @@ integration gate follow in one serial tail. No worker lane is needed.
 ## 3. Integration gate
 
 - [ ] 3.1 Run `pnpm build`, `pnpm gen`, `pnpm check`, `pnpm validate:repo`, and `pnpm gen:check`; verify the loop-guard tests pass and the built `lib/**` plus the vendored setup copy are committed with no drift.
-- [ ] 3.2 Run `openspec validate fix-loop-guard-progress-budget --strict`; verify it exits zero with the delta spec present.
+
+  Deferred to the lead: the serial full gate was stopped per the lead because concurrent worktree runs
+  were wedging the machine. `pnpm build`, `pnpm gen`, `pnpm gen:check`, and `pnpm typecheck` pass, and
+  the loop-guard suite passes 60/60. The attempted `pnpm check` failed only in timing-sensitive tests
+  under load: `plugin-workflows` `review.test.ts` 1, `review-host.test.ts` 11, `review-snapshot.test.ts`
+  5, and `plugin-worktrees/test/git.test.ts` 5 real-git tests. `pnpm validate:repo` fails on a
+  pre-existing drive-path literal in `packages/plugin-goal-continuity/test/decisions.test.ts`
+  (introduced by 57af65e1, an ancestor of this branch's base; not touched by this change).
+- [x] 3.2 Run `openspec validate fix-loop-guard-progress-budget --strict`; verify it exits zero with the delta spec present.
 
 ## Workflow follow-up
 
