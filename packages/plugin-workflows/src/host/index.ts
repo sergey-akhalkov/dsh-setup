@@ -157,6 +157,7 @@ import {
   settleStoredReviewRound,
   TASK_ID_PATTERN,
 } from './review.js'
+import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js'
 import {
   publishedReviewRunId,
   readUnitReviewRecord,
@@ -1351,6 +1352,8 @@ export interface WorkflowsConfig {
   readonly reviewers?: Readonly<Record<string, unknown>>
   /** The review admission queue's validated settings. */
   readonly reviewQueue?: Readonly<Record<string, unknown>>
+  /** The review display: quiet removes new external catalog rows; parent keeps them. */
+  readonly reviewDisplay?: unknown
   /** The review executor's timeout settings. */
   readonly timeouts?: Readonly<Record<string, unknown>>
 }
@@ -1383,6 +1386,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   }
   const reviewers: ReviewerMap = resolveReviewers(config.reviewers, providerOptionsSupport)
   const reviewTimeoutMs = resolveReviewTimeout(config.timeouts)
+  // A bad display value fails the load before any listener registers.
+  const requestedReviewDisplay = resolveReviewDisplay(config.reviewDisplay)
   // Resolve the queue now so an invalid range fails the load; admission is
   // wired after the guarded run writer exists. The retired concurrency,
   // maxQueued, and waitTimeoutMs values are accepted and ignored.
@@ -3050,8 +3055,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                         : reviewKeyOfContext(reviewStep, run.context)
                     return (
                       key !== undefined &&
-                      resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) ===
-                        run.id
+                      resumedReviewUnits.get(
+                        `${workspace}\u0000${run.definition.id}\u0000${key}`,
+                      ) === run.id
                     )
                   })
                   const attempted = new Set<string>()
@@ -3822,8 +3828,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               laneStartReceipts.delete(key)
               if (pending.root !== undefined) {
                 void releaseLaneRoot(workspace, callId, sessionId, pending.store).catch(
-              () => undefined,
-            )
+                  () => undefined,
+                )
               }
               return
             }
@@ -3844,7 +3850,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 const receipt =
                   /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(
                     resultText,
-                  )?.[1] ?? /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(resultText)?.[1]
+                  )?.[1] ??
+                  /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(
+                    resultText,
+                  )?.[1]
                 if (receipt !== undefined && receipt !== 'lead') {
                   try {
                     const id = await subagents.resolveName(
@@ -3871,8 +3880,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 laneStartReceipts.delete(key)
                 if (current.root !== undefined) {
                   void releaseLaneRoot(workspace, callId, sessionId, current.store).catch(
-              () => undefined,
-            )
+                    () => undefined,
+                  )
                 }
                 return
               }
@@ -4184,9 +4193,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               if (workspace !== undefined) {
                 // Release the reservation this child held even when a
                 // replacement worker has since overwritten the lane.
-                void releaseLaneRoot(workspace, reserved.callId, reserved.session, reserved.store).catch(
-                  () => undefined,
-                )
+                void releaseLaneRoot(
+                  workspace,
+                  reserved.callId,
+                  reserved.session,
+                  reserved.store,
+                ).catch(() => undefined)
                 void releaseLaneRootByChild(workspace, handle, reserved.session).catch(
                   () => undefined,
                 )
@@ -5770,6 +5782,21 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               ...(nextTask === undefined ? {} : { task: nextTask }),
             }
           }
+          // The effective display is resolved per start and bound to the
+          // running host: only a proven drain-safe DSH build may use caller
+          // delivery, and only for an external provider.
+          const provider = optionalService<SubagentRuntime>('subagents')?.getProvider(
+            resolved.reviewer.provider,
+          )
+          const profileContext = optionalService<{ readonly installAnchor?: unknown }>(
+            'profileContext',
+          )
+          const quiet =
+            startReviewDisplay({
+              requested: requestedReviewDisplay,
+              inProcess: typeof provider?.prepareContinuable === 'function',
+              ...(profileContext === undefined ? {} : { profile: profileContext }),
+            }) === 'quiet'
           const request: ReviewRunInput = {
             run: reviewRun,
             definition: reviewDefinition,
@@ -5778,6 +5805,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             runner: reviewRunner,
             context,
             change,
+            delivery: quiet ? 'caller' : 'parent',
             ...(task === undefined ? {} : { task }),
             prepared: current.prepared,
             timeoutMs: reviewTimeoutMs,
@@ -7820,8 +7848,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   const reviewStep = definition?.steps.find((step) => step.executor === 'review')
                   if (definition === undefined || reviewStep === undefined) continue
                   const key = reviewKeyOfContext(reviewStep, explicit.context)
-                  const handledKey =
-                    key === undefined ? undefined : `${definition.id}:${key}`
+                  const handledKey = key === undefined ? undefined : `${definition.id}:${key}`
                   if (handledKey === undefined || handledExplicitKeys.has(handledKey)) continue
                   handledExplicitKeys.add(handledKey)
                   const started = await startOrResumeReview({

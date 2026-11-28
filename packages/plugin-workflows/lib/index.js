@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { adoptChange } from './adoption.js';
@@ -31,6 +31,7 @@ import { issueCompletionReceipt, listReceipts } from './receipts.js';
 import { definitionsRegistry } from './registry.js';
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js';
 import { concentratedClassSuffix, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
+import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, readReviewThreadSequence, reviewedInputs, reviewInputTree, signatureHash, specInputs, } from './review-snapshot.js';
@@ -954,6 +955,8 @@ export function apply(ctx, config = {}) {
     };
     const reviewers = resolveReviewers(config.reviewers, providerOptionsSupport);
     const reviewTimeoutMs = resolveReviewTimeout(config.timeouts);
+    // A bad display value fails the load before any listener registers.
+    const requestedReviewDisplay = resolveReviewDisplay(config.reviewDisplay);
     // Resolve the queue now so an invalid range fails the load; admission is
     // wired after the guarded run writer exists. The retired concurrency,
     // maxQueued, and waitTimeoutMs values are accepted and ignored.
@@ -2381,8 +2384,7 @@ export function apply(ctx, config = {}) {
                                         ? undefined
                                         : reviewKeyOfContext(reviewStep, run.context);
                                     return (key !== undefined &&
-                                        resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) ===
-                                            run.id);
+                                        resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) === run.id);
                                 });
                                 const attempted = new Set();
                                 // Task ids a review started by this event already covers: two
@@ -3101,7 +3103,8 @@ export function apply(ctx, config = {}) {
                         const subagents = optionalService('subagents');
                         let resolved;
                         if (subagents !== undefined) {
-                            const receipt = /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(resultText)?.[1] ?? /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(resultText)?.[1];
+                            const receipt = /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(resultText)?.[1] ??
+                                /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(resultText)?.[1];
                             if (receipt !== undefined && receipt !== 'lead') {
                                 try {
                                     const id = await subagents.resolveName(agent, receipt, AbortSignal.timeout(1_000));
@@ -4810,6 +4813,16 @@ export function apply(ctx, config = {}) {
                             ...(nextTask === undefined ? {} : { task: nextTask }),
                         };
                     };
+                    // The effective display is resolved per start and bound to the
+                    // running host: only a proven drain-safe DSH build may use caller
+                    // delivery, and only for an external provider.
+                    const provider = optionalService('subagents')?.getProvider(resolved.reviewer.provider);
+                    const profileContext = optionalService('profileContext');
+                    const quiet = startReviewDisplay({
+                        requested: requestedReviewDisplay,
+                        inProcess: typeof provider?.prepareContinuable === 'function',
+                        ...(profileContext === undefined ? {} : { profile: profileContext }),
+                    }) === 'quiet';
                     const request = {
                         run: reviewRun,
                         definition: reviewDefinition,
@@ -4818,6 +4831,7 @@ export function apply(ctx, config = {}) {
                         runner: reviewRunner,
                         context,
                         change,
+                        delivery: quiet ? 'caller' : 'parent',
                         ...(task === undefined ? {} : { task }),
                         prepared: current.prepared,
                         timeoutMs: reviewTimeoutMs,
@@ -6821,9 +6835,13 @@ export function apply(ctx, config = {}) {
                 // above kept its stored state, and the close owes it nothing.
                 if (archivedReviewRun(current, definition))
                     continue;
-                if (definition.steps.some((step) => step.executor === 'review') &&
-                    typeof current.context.name === 'string' &&
-                    !involved.has(current.context.name)) {
+                // A command-started intake has no change directory yet during its
+                // requirements step; only an existing change can be foreign to the
+                // watcher, so an absent directory keeps the gate active.
+                const foreignChange = typeof current.context.name === 'string' &&
+                    existsSync(join(workspace, 'openspec', 'changes', current.context.name)) &&
+                    !involved.has(current.context.name);
+                if (definition.steps.some((step) => step.executor === 'review') && foreignChange) {
                     if (owner !== undefined && run.id === owner.id)
                         mainStepOwners.delete(sessionId);
                     continue;
