@@ -27,6 +27,7 @@ export declare class LaneRootStoreError extends Error {
 }
 export type LaneRootReservationResult = {
     readonly ok: true;
+    readonly store: string;
 } | {
     readonly ok: false;
     readonly reason: string;

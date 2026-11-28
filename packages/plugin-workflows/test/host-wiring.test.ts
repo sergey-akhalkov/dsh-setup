@@ -11395,9 +11395,13 @@ async function engineGateHost(
   workspace: string,
   options: Parameters<typeof fakeHost>[1] = {},
   config?: Parameters<typeof apply>[1],
+  services: Readonly<Record<string, unknown>> = {},
 ): Promise<ReturnType<typeof fakeHost>> {
   process.env.DSH_WORKFLOWS_HOST_KEY = KEY
   const host = fakeHost(workspace, options)
+  for (const [name, value] of Object.entries(services)) {
+    ;(host.ctx as unknown as { provide: (n: string, v: unknown) => void }).provide(name, value)
+  }
   apply(host.ctx as never, config)
   await new Promise((resolve) => setTimeout(resolve, 100))
   // A current whole-spec PASS keeps the spec-review trigger out of these gate
@@ -11712,6 +11716,12 @@ describe('engine-owned gates', () => {
       workspace,
       { taskProgress: false, laneFanout: false },
       { checkpointApplicability: { minToolCalls: 1000 } },
+      {
+        subagents: {
+          resolveName: async (_agent: unknown, name: string) =>
+            name === 'worker-receipt' ? 'child-receipt' : Promise.reject(new Error('unknown')),
+        },
+      },
     )
     await gateWorkerStart(host, {
       description: 'lane-tag: auth#1. Implement lane 1.',
@@ -11766,6 +11776,12 @@ describe('engine-owned gates', () => {
       workspace,
       { taskProgress: false, laneFanout: true },
       { checkpointApplicability: { minToolCalls: 1000 } },
+      {
+        subagents: {
+          resolveName: async (_agent: unknown, name: string) =>
+            name === 'worker-receipt' ? 'child-receipt' : Promise.reject(new Error('unknown')),
+        },
+      },
     )
     await host.emit(
       'tools/result',
@@ -12864,6 +12880,12 @@ describe('lane root guard and liveness', { timeout: 120_000 }, () => {
       workspace,
       { taskProgress: false, laneFanout: false },
       { checkpointApplicability: { minToolCalls: 1000 } },
+      {
+        subagents: {
+          resolveName: async (_agent: unknown, name: string) =>
+            name === 'worker-receipt' ? 'child-receipt' : Promise.reject(new Error('unknown')),
+        },
+      },
     )
     for (const name of ['wt-rev-a', 'wt-rev-b']) {
       try {
@@ -12935,6 +12957,12 @@ describe('lane root guard and liveness', { timeout: 120_000 }, () => {
       workspace,
       { taskProgress: false, laneFanout: false },
       { checkpointApplicability: { minToolCalls: 1000 } },
+      {
+        subagents: {
+          resolveName: async (_agent: unknown, name: string) =>
+            name === 'worker-receipt' ? 'child-receipt' : Promise.reject(new Error('unknown')),
+        },
+      },
     )
     const first = await gateWorkerStart(host, {
       description: 'lane-tag: auth#1. Take lane one.',
@@ -14115,6 +14143,12 @@ describe('review-round lane launch regressions', () => {
       workspace,
       { taskProgress: true, laneFanout: false },
       { checkpointApplicability: { minToolCalls: 1000 } },
+      {
+        subagents: {
+          resolveName: async (_agent: unknown, name: string) =>
+            name === 'worker-receipt' ? 'child-receipt' : Promise.reject(new Error('unknown')),
+        },
+      },
     )
     for (const name of ['wt-auth-1', 'wt-auth-2']) {
       try {
@@ -14178,6 +14212,12 @@ describe('review-round tag-to-worker replay', () => {
       one,
       { taskProgress: true, laneFanout: false },
       { checkpointApplicability: { minToolCalls: 1000 } },
+      {
+        subagents: {
+          resolveName: async (_agent: unknown, name: string) =>
+            name === 'worker-receipt' ? 'child-receipt' : Promise.reject(new Error('unknown')),
+        },
+      },
     )
     await gateWorkerStart(oneHost, {
       description: 'lane-tag: auth#1. Take lane one.',
@@ -14195,6 +14235,12 @@ describe('review-round tag-to-worker replay', () => {
       two,
       { taskProgress: true, laneFanout: false },
       { checkpointApplicability: { minToolCalls: 1000 } },
+      {
+        subagents: {
+          resolveName: async (_agent: unknown, name: string) =>
+            name === 'worker-receipt' ? 'child-receipt' : Promise.reject(new Error('unknown')),
+        },
+      },
     )
     await gateWorkerStart(twoHost, {
       description: 'lane-tag: auth#1. lane-tag: auth#2. Take both.',
@@ -14218,6 +14264,12 @@ describe('review-round exit ordering', () => {
       workspace,
       { taskProgress: true, laneFanout: false },
       { checkpointApplicability: { minToolCalls: 1000 } },
+      {
+        subagents: {
+          resolveName: async (_agent: unknown, name: string) =>
+            name === 'worker-receipt' ? 'child-receipt' : Promise.reject(new Error('unknown')),
+        },
+      },
     )
     try {
       execFileSync('git', ['worktree', 'add', '../wt-late-result', '-b', 'wt-late-result'], {
