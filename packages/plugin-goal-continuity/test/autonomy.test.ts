@@ -9,6 +9,7 @@ import {
   countCalls,
   createHarness,
   directMessage,
+  directMessageText,
   goalMessage,
   type Harness,
   noticeText,
@@ -282,6 +283,73 @@ describe('local autonomy state', () => {
     expect(present).toBe(false)
   })
 
+  it('releases a new long decision through direct input', async () => {
+    const harness = createHarness()
+    setGoal(harness, { activation: 'disarmed' })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    const longId = 'd'.repeat(5000)
+    const plan = {
+      ...CONTINUE_CHECKPOINT,
+      bottleneck: { ...CONTINUE_CHECKPOINT.bottleneck, id: longId, action: 'user_decision' },
+    }
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    checkpointCall(harness, plan, { turn: 1 })
+    turnEnd(harness, COMPLETED, 1)
+    await harness.flush()
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'user_decision' })
+    turnStart(harness, 2)
+    directMessageText(harness, 'Use the standalone context.')
+    checkpointCall(harness, CONTINUE_CHECKPOINT, { turn: 2 })
+    turnEnd(harness, COMPLETED, 2)
+    await harness.flush()
+    let present = true
+    try {
+      readRecord(harness, 'withholding.json')
+    } catch {
+      present = false
+    }
+    expect(present).toBe(false)
+    expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
+  it('releases a legacy long decision through an exact checkpoint answer', async () => {
+    const harness = createHarness()
+    setGoal(harness, { activation: 'disarmed' })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    const longId = 'e'.repeat(5000)
+    writeRecord(harness, 'withholding.json', {
+      version: 1,
+      reason: 'user_decision',
+      detail: 'legacy waiting record',
+      subject: longId,
+      at: 'now',
+    })
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    checkpointCall(
+      harness,
+      {
+        ...CONTINUE_CHECKPOINT,
+        bottleneck: { ...CONTINUE_CHECKPOINT.bottleneck, id: longId, action: 'user_decision' },
+        decisions: [{ id: longId, askCallId: 'ask-legacy', kind: 'answered', option: 'x' }],
+      },
+      { turn: 1 },
+    )
+    turnEnd(harness, COMPLETED, 1)
+    await harness.flush()
+    let present = true
+    try {
+      readRecord(harness, 'withholding.json')
+    } catch {
+      present = false
+    }
+    expect(present).toBe(false)
+    expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
   it('does not resume after a Stop whose marker write failed', async () => {
     const first = createHarness()
     await first.flush()
@@ -489,10 +557,22 @@ describe('local autonomy state', () => {
         },
       ],
     }
+    const secondAsk = {
+      questions: [
+        {
+          id: 'second',
+          question: 'Second?',
+          options: [
+            { label: 'c', description: 'c' },
+            { label: 'd', description: 'd' },
+          ],
+        },
+      ],
+    }
     turnStart(harness, 1)
     goalMessage(harness, goal, 1)
     const first = askCall(harness, ask, { pending: true }, { turn: 1 })
-    const second = askCall(harness, ask, { pending: true }, { turn: 1 })
+    const second = askCall(harness, secondAsk, { pending: true }, { turn: 1 })
     checkpointCall(
       harness,
       {
@@ -515,7 +595,7 @@ describe('local autonomy state', () => {
         ...CONTINUE_CHECKPOINT,
         decisions: [
           { id: 'first', askCallId: first, kind: 'answered', option: 'a' },
-          { id: 'first', askCallId: second, kind: 'answered', option: 'a' },
+          { id: 'second', askCallId: second, kind: 'answered', option: 'c' },
         ],
       },
       { turn: 2 },
@@ -980,7 +1060,7 @@ describe('decision outcomes in continuation', () => {
     const callId = askCall(
       harness,
       { questions: [{ id: 'stand-mode-context', question: 'Which context?' }] },
-      { pending: true, callId: 'call-pending' },
+      { pending: true },
     )
     checkpointCall(
       harness,
@@ -1013,7 +1093,7 @@ describe('decision outcomes in continuation', () => {
     await answered.flush()
     expect(readRecord(answered, 'withholding.json')).toMatchObject({ reason: 'user_decision' })
     turnStart(answered, 2)
-    directMessage(answered)
+    directMessageText(answered, 'Use the standalone context.')
     checkpointCall(answered, CONTINUE_CHECKPOINT, { turn: 2 })
     turnEnd(answered, COMPLETED, 2)
     answered.emitStatus('idle')

@@ -759,7 +759,7 @@ describe('close gate', () => {
     const harness = await create()
     workingTurn(harness)
     const question = harness.toolCall('ask_user_question', { question: 'which lane?' })
-    harness.toolResult(question, '{"pending":true,"callId":"call-pending"}')
+    harness.toolResult(question, JSON.stringify({ pending: true, callId: question }))
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
   })

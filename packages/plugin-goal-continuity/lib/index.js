@@ -776,10 +776,11 @@ function evidenceDigest(objective, subjectKind, subject, evidence, decisionDiges
 function questionSubject(argumentsValue, workspace) {
     return bound(redact(JSON.stringify(argumentsValue) ?? '', workspace), MAX_SUBJECT_CHARS);
 }
-/** Whether every decision-bearing question field survived the display bound. */
+/** Whether every decision-bearing question field survived redaction and the display bound. */
 function questionSubjectComplete(argumentsValue, workspace) {
-    const raw = redact(JSON.stringify(argumentsValue) ?? '', workspace);
-    return raw === bound(raw, MAX_SUBJECT_CHARS);
+    const raw = JSON.stringify(argumentsValue) ?? '';
+    const redacted = redact(raw, workspace);
+    return redacted === raw && redacted === bound(redacted, MAX_SUBJECT_CHARS);
 }
 /** Canonical, trimmed, key-sorted JSON for the complete decision-bearing fields. */
 function canonicalDecisionValue(value) {
@@ -816,8 +817,16 @@ function reviewTrustFor(ctx) {
     }
     return trust;
 }
-function questionReviewKey(goalId, askCallId, digest, decisionDigest) {
-    return [goalId, askCallId, digest, decisionDigest].join('\u0000');
+function questionReviewKey(goalId, askCallId, digest, decisionDigest, classification) {
+    return [
+        goalId,
+        askCallId,
+        digest,
+        decisionDigest,
+        classification?.kind ?? '',
+        classification?.kind === 'operational' ? classification.default : '',
+        classification?.kind === 'operational' ? String(classification.reversible ?? '') : '',
+    ].join('\u0000');
 }
 function questionReviewDirectory(workspace, goalId) {
     return join(recordDirectory(workspace, goalId), 'questions');
@@ -943,7 +952,8 @@ function reconcileDecisionGuard(workspace, goalId, events) {
         else if (event.type === 'tool/result') {
             const callId = String(event.data.message.toolCallId);
             const state = calls.get(callId) ?? { dispatched: true };
-            state.result = event.data.message.isError !== true;
+            const repaired = /TOOL_OUTCOME_UNKNOWN/u.test(toolResultText(event));
+            state.result = event.data.message.isError !== true || repaired;
             calls.set(callId, state);
         }
     }
@@ -1590,8 +1600,6 @@ function installReviewerScope(ctx, reviewerPreset) {
 }
 /** Install the block-review pre-execute gate. */
 function installBlockReview(ctx, config) {
-    if (!config.enabled)
-        return;
     ctx.on('tools/pre-execute', async (exec, next) => {
         try {
             return await decide(exec, next);
@@ -1611,6 +1619,8 @@ function installBlockReview(ctx, config) {
                 ? 'question'
                 : undefined;
         if (subjectKind === undefined)
+            return next();
+        if (subjectKind === 'block' && !config.enabled)
             return next();
         const goal = readCurrentGoal(ctx, agent);
         if (goal === undefined || goal.phase !== 'active')
@@ -1646,9 +1656,10 @@ function installBlockReview(ctx, config) {
                 return denyWith(`This decision was already asked (ask call ${existing?.askCallId ?? 'unknown'}); do not ask it again. Use the recorded outcome, or continue independent work until it is answered. The goal stays active.`, DECISION_REJECTED_CODE, 'goal-question-review');
             }
             guarded = true;
-            // Duplicate protection stays active even when the independent reviewer is off.
-            if (!config.reviewQuestions)
+            // Duplicate protection stays active even when the reviewer is off.
+            if (!config.enabled || !config.reviewQuestions) {
                 return next();
+            }
         }
         else {
             const args = exec.arguments;
@@ -1684,7 +1695,7 @@ function installBlockReview(ctx, config) {
                 // and the reviewer saw every decision-bearing field.
                 const trust = reviewTrustFor(ctx);
                 if (subjectComplete && trust.digests.has(digest)) {
-                    trust.keys.add(questionReviewKey(goal.id, callId, digest, decisionDigest));
+                    trust.keys.add(questionReviewKey(goal.id, callId, digest, decisionDigest, cached.classification));
                 }
             }
             const decision = verdictDecision(agent, cached, true, record, subjectKind);
@@ -1801,7 +1812,7 @@ function installBlockReview(ctx, config) {
             if (subjectComplete && outcome.verdict.classification !== undefined) {
                 const trust = reviewTrustFor(ctx);
                 trust.digests.add(digest);
-                trust.keys.add(questionReviewKey(goal.id, callId, digest, decisionDigest));
+                trust.keys.add(questionReviewKey(goal.id, callId, digest, decisionDigest, outcome.verdict.classification));
             }
         }
         return decision ?? next();
@@ -2544,6 +2555,7 @@ function checkpointEvidence(agent, turn, workspace, shellOutcomes) {
             lastTool = event.data.name;
             calls.set(event.data.callId, {
                 index,
+                callId: event.data.callId,
                 step: event.data.step,
                 name: event.data.name,
                 arguments: event.data.arguments,
@@ -2752,10 +2764,12 @@ function askQuestionIds(argumentsText) {
     }
 }
 /** Whether one recorded `ask_user_question` result is the timed `pending` shape. */
-function askResultIsPending(resultText) {
+function askResultIsPending(resultText, expectedCallId) {
     try {
         const value = JSON.parse(resultText);
-        return isRecord(value) && value.pending === true;
+        return (isRecord(value) &&
+            value.pending === true &&
+            (expectedCallId === undefined || value.callId === expectedCallId));
     }
     catch {
         return false;
@@ -2813,7 +2827,7 @@ function releaseForPlan(ctx, agent, state) {
     const plan = latestCheckpointPlan(agent, state.turn);
     if (plan === undefined || plan.outcome !== 'continue')
         return;
-    const workspace = workspaceFor(ctx, agent);
+    const workspace = stateWorkspaceFor(ctx, agent);
     const sessionId = agent.session.id;
     if (planStop(plan) === undefined) {
         state.noEffect = 0;
@@ -2914,14 +2928,45 @@ function stateRecordStatus(path) {
 /** The first safety record that exists but cannot be read, if any. */
 function invalidStateRecord(workspace, sessionId) {
     const records = [
-        ['known-clear', knownClearPath(workspace, sessionId)],
-        ['stop marker', stopMarkerPath(workspace, sessionId)],
-        ['withholding', withholdingPath(workspace, sessionId)],
-        ['consumed resume', consumedPath(workspace, sessionId)],
-        ['recovery claim', recoveryClaimPath(workspace, sessionId)],
-        ['pending operation', pendingOperationPath(workspace, sessionId)],
+        [
+            'known-clear',
+            knownClearPath(workspace, sessionId),
+            () => readKnownClear(workspace, sessionId),
+        ],
+        [
+            'stop marker',
+            stopMarkerPath(workspace, sessionId),
+            () => readStopMarker(workspace, sessionId),
+        ],
+        [
+            'withholding',
+            withholdingPath(workspace, sessionId),
+            () => readWithholding(workspace, sessionId),
+        ],
+        [
+            'consumed resume',
+            consumedPath(workspace, sessionId),
+            () => readConsumed(workspace, sessionId),
+        ],
+        [
+            'recovery claim',
+            recoveryClaimPath(workspace, sessionId),
+            () => readRecoveryClaim(workspace, sessionId),
+        ],
+        [
+            'pending operation',
+            pendingOperationPath(workspace, sessionId),
+            () => readPendingOperation(workspace, sessionId),
+        ],
     ];
-    return records.find(([, path]) => stateRecordStatus(path) === 'invalid')?.[0];
+    for (const [name, path, read] of records) {
+        const status = stateRecordStatus(path);
+        if (status === 'missing')
+            continue;
+        if (status === 'invalid' || read() === undefined)
+            return name;
+    }
+    return undefined;
 }
 /** Write one state record atomically; false means the record did not land. */
 function writeStateRecord(path, record) {
@@ -2972,21 +3017,30 @@ function settledTurnOf(agent) {
     return undefined;
 }
 /** A Stop, pause, or clear still later than every direct user message. */
-function unreleasedStopInLog(agent) {
+function unreleasedStopInLog(agent, includeNonGoal = true) {
     let lastDirect = -1;
     let lastStop = -1;
+    let turnGoal = false;
     const events = sessionEvents(agent);
     for (let index = 0; index < events.length; index += 1) {
         const event = events[index];
+        if (event?.type === 'turn/start') {
+            turnGoal = false;
+            continue;
+        }
         if (event?.type === 'user/message') {
             if (event.data.source.kind === 'user')
                 lastDirect = index;
+            else if (event.data.source.kind === 'goal')
+                turnGoal = true;
             continue;
         }
         if (event?.type === 'turn/end') {
             const reason = event.data.reason;
-            if (reason.kind === 'aborted' && reason.reason.kind === 'user')
-                lastStop = index;
+            if (reason.kind === 'aborted' && reason.reason.kind === 'user') {
+                if (turnGoal || includeNonGoal)
+                    lastStop = index;
+            }
             continue;
         }
         if (event?.type === 'goal/change') {
@@ -3036,9 +3090,12 @@ function releaseUserDecisionOnDirectInput(workspace, sessionId, text) {
     const inquiry = normalized.endsWith('?') ||
         /\bstatus\b/u.test(normalized) ||
         /^(what|why|how|which|who|when|where|is|are|can|could|does|did|show|tell)\b/u.test(normalized);
-    if (inquiry)
+    const mention = /\b(still considering|considering|not sure|thinking about|mention|what about|update|thanks|thank you|regarding)\b/u.test(normalized);
+    const resolves = /\b(use|choose|go with|pick|approve|reject|withdraw|cancel|instead|change to|proceed with|set|answer|decide)\b/u.test(normalized);
+    if (inquiry || mention || !resolves)
         return;
-    clearWithholding(workspace, sessionId, ['user_decision'], withholding.subject);
+    // The stored display subject is clipped; its key releases the full identity.
+    clearWithholding(workspace, sessionId, ['user_decision'], withholding.subjectKey === undefined ? withholding.subject : undefined);
 }
 /** Read the durable withholding. */
 function readWithholding(workspace, sessionId) {
@@ -3049,7 +3106,30 @@ function readWithholding(workspace, sessionId) {
 }
 /** Write the durable withholding; a failed write invalidates known-clear as the fail-safe. */
 function writeWithholding(workspace, sessionId, reason, detail, subject) {
+    const current = readWithholding(workspace, sessionId);
     const subjectText = subject?.subject === undefined ? undefined : bound(subject.subject, MAX_STATE_SUBJECT_CHARS);
+    if (current !== undefined) {
+        const priority = {
+            done: 5,
+            user_decision: 4,
+            'pending-decision': 3,
+            budget: 2,
+            'no-effect': 1,
+            fault: 0,
+        };
+        const sameSubject = subject?.subject === undefined
+            ? current.subject === undefined
+            : current.subjectKey !== undefined
+                ? current.subjectKey === stateSubjectKey(subject.subject)
+                : current.subject === subjectText || current.subject === subject.subject;
+        // A lower-priority wait never replaces a higher one: decision A must survive
+        // decision B's transient record, and a done stop survives an independent fault.
+        if (subject?.subject !== undefined &&
+            !sameSubject &&
+            priority[current.reason] > priority[reason]) {
+            return true;
+        }
+    }
     const written = writeStateRecord(withholdingPath(workspace, sessionId), {
         version: 1,
         reason,
@@ -3075,6 +3155,7 @@ function clearWithholding(workspace, sessionId, reasons, subject) {
         const matches = current.subjectKey !== undefined
             ? current.subjectKey === stateSubjectKey(subject)
             : current.subject === undefined ||
+                current.subject === subject ||
                 current.subject === bound(subject, MAX_STATE_SUBJECT_CHARS);
         if (!matches)
             return false;
@@ -3105,7 +3186,8 @@ function writeConsumed(workspace, sessionId, resumes, extensions) {
 }
 /** Read the versioned known-clear record. */
 function readKnownClear(workspace, sessionId) {
-    return readStateRecord(knownClearPath(workspace, sessionId));
+    const value = readStateRecord(knownClearPath(workspace, sessionId));
+    return value !== undefined && typeof value.at === 'string' ? value : undefined;
 }
 /** Initialize the known-clear record on a fresh agent or a create/adopt. */
 function writeKnownClear(workspace, sessionId) {
@@ -3134,16 +3216,20 @@ function readPendingOperation(workspace, sessionId) {
     return value !== undefined &&
         (value.kind === 'resume' || value.kind === 'extension') &&
         typeof value.goalId === 'string' &&
-        typeof value.revision === 'number'
+        typeof value.revision === 'number' &&
+        typeof value.resumes === 'number' &&
+        isRecord(value.extensions)
         ? value
         : undefined;
 }
-function writePendingOperation(workspace, sessionId, kind, goalId, revision) {
+function writePendingOperation(workspace, sessionId, kind, goalId, revision, counters) {
     return writeStateRecord(pendingOperationPath(workspace, sessionId), {
         version: 1,
         kind,
         goalId,
         revision,
+        resumes: counters.resumes,
+        extensions: Object.fromEntries(counters.extensions),
         at: new Date().toISOString(),
     });
 }
@@ -3279,7 +3365,7 @@ function endsOnPendingAsk(evidence) {
     }
     return (last?.name === ASK_USER_QUESTION_TOOL &&
         last.result === 'success' &&
-        askResultIsPending(last.resultText));
+        askResultIsPending(last.resultText, last.callId));
 }
 /** Whether the close needs a checkpoint for this turn; freshness is checked first. */
 function checkpointRequired(evidence, config) {
@@ -3587,7 +3673,7 @@ function checkpointDecisions(raw) {
     if (raw.length > MAX_CHECKPOINT_ITEMS) {
         throw new Error(`work_checkpoint.decisions must list at most ${MAX_CHECKPOINT_ITEMS} items`);
     }
-    const keys = new Set();
+    const ids = new Set();
     return raw.map((item, index) => {
         const field = `decisions[${index}]`;
         if (!isRecord(item))
@@ -3607,11 +3693,9 @@ function checkpointDecisions(raw) {
         }
         const id = checkpointRequiredText(item.id, `${field}.id`);
         const askCallId = checkpointRequiredText(item.askCallId, `${field}.askCallId`);
-        const key = `${askCallId}\u0000${id}`;
-        if (keys.has(key)) {
-            throw new Error(`work_checkpoint.decisions repeats id "${id}" for ask call "${askCallId}"`);
-        }
-        keys.add(key);
+        if (ids.has(id))
+            throw new Error(`work_checkpoint.decisions has a duplicate id "${id}"`);
+        ids.add(id);
         if (item.kind !== 'answered' && item.kind !== 'assumed') {
             throw new Error(`work_checkpoint.${field}.kind must be "answered" or "assumed"`);
         }
@@ -3803,7 +3887,7 @@ function askOutcomeFor(agent, callId) {
             result =
                 answers !== undefined
                     ? { kind: 'answers', index, answers }
-                    : askResultIsPending(text)
+                    : askResultIsPending(text, callId)
                         ? { kind: 'pending', index }
                         : { kind: 'unknown', index };
             continue;
@@ -3927,7 +4011,7 @@ function authenticateDecisions(agent, workspace, goal, decisions, config, truste
             throw new Error(`work_checkpoint.${field} is assumed but the question review did not authenticate this reversible operational default`);
         }
         if (review === undefined ||
-            !trustedReviews.has(questionReviewKey(goal.id, decision.askCallId, review.digest, review.decisionDigest))) {
+            !trustedReviews.has(questionReviewKey(goal.id, decision.askCallId, review.digest, review.decisionDigest, review.classification))) {
             throw new Error(`work_checkpoint.${field} is assumed but its persisted question review is not host-authenticated in this process`);
         }
         return { ...decision, option: declared };
@@ -3953,10 +4037,33 @@ function storedDecisions(decisions, workspace) {
     }));
 }
 /** The write-time digest the verifier binds to the persisted record. */
-function checkpointDigestOf(checkpointId, revision, decisions) {
+function checkpointDigestOf(checkpointId, revision, decisions, age) {
     return createHash('sha256')
-        .update(JSON.stringify({ checkpointId, revision, decisions }))
+        .update(JSON.stringify({
+        checkpointId,
+        revision,
+        decisions,
+        ...(age === undefined
+            ? {}
+            : {
+                bottleneckAge: age.bottleneckAge,
+                ...(age.bottleneckChanged === undefined
+                    ? {}
+                    : { bottleneckChanged: age.bottleneckChanged }),
+            }),
+    }))
         .digest('hex');
+}
+/** Question ids of one dispatched ask in the session log. */
+function askQuestionIdsForCall(agent, callId) {
+    for (const event of sessionEvents(agent)) {
+        if (event.type === 'tool/call' &&
+            event.data.name === ASK_USER_QUESTION_TOOL &&
+            String(event.data.callId) === callId) {
+            return askQuestionIds(event.data.arguments) ?? [];
+        }
+    }
+    return [];
 }
 /** Register the checkpoint tool; a host without a tool registry keeps running. */
 function installCheckpointTool(ctx, stateFor, config) {
@@ -4070,7 +4177,7 @@ function installCheckpointTool(ctx, stateFor, config) {
             const agent = exec.agent;
             if (agent === undefined)
                 throw new Error('work_checkpoint requires a calling agent');
-            const workspace = workspaceFor(ctx, agent);
+            const workspace = stateWorkspaceFor(ctx, agent);
             const input = parseCheckpointInput(args);
             const goal = readCurrentGoal(ctx, agent);
             const authenticated = authenticateDecisions(agent, workspace, goal, input.decisions, config, reviewTrustFor(ctx).keys);
@@ -4106,7 +4213,12 @@ function installCheckpointTool(ctx, stateFor, config) {
             const revision = (typeof previous?.revision === 'number' ? previous.revision : 0) + 1;
             state.checkpointRevision = revision;
             const decisionRecord = storedDecisions(authenticated, workspace);
-            const digest = checkpointDigestOf(id, revision, decisionRecord);
+            const digest = checkpointDigestOf(id, revision, decisionRecord, bottleneckAge.age === 0
+                ? undefined
+                : {
+                    bottleneckAge: bottleneckAge.age,
+                    bottleneckChanged: bottleneckAge.changed,
+                });
             const callId = String(exec.callId);
             const previousStates = previous === undefined ? undefined : recordLaneStates(previous);
             const previousAges = previous === undefined ? undefined : recordLaneAges(previous);
@@ -4163,8 +4275,18 @@ function installCheckpointTool(ctx, stateFor, config) {
                 ? `${identity} Work checkpoint ${id} recorded at ${display}. ${decision}`
                 : `Work checkpoint ${id} could not write its local record at ${display}; the close gate still counts this checkpoint. ${decision} ${identity}`;
             if (written && goal !== undefined) {
+                const covered = new Map();
                 for (const decisionItem of authenticated) {
-                    promoteDecisionGuard(workspace, goal.id, decisionItem.askCallId, 'outcome');
+                    const ids = covered.get(decisionItem.askCallId) ?? new Set();
+                    ids.add(decisionItem.id);
+                    covered.set(decisionItem.askCallId, ids);
+                }
+                for (const [askCallId, ids] of covered) {
+                    const asked = askQuestionIdsForCall(agent, askCallId);
+                    // A batch reservation stays live until every question has an outcome.
+                    if (asked.length > 0 && asked.every((id) => ids.has(id))) {
+                        promoteDecisionGuard(workspace, goal.id, askCallId, 'outcome');
+                    }
                 }
             }
             const assumed = authenticated.filter((item) => item.kind === 'assumed');
@@ -4787,6 +4909,43 @@ export function apply(ctx, config) {
         return latest.some((item) => !isRecord(item) || item.status !== 'completed');
     }
     /** Whether the settled turn recorded a successful `done` checkpoint. */
+    /** Event index of the latest direct user message in one turn, if any. */
+    function lastDirectSignalIndex(agent, turn) {
+        const events = sessionEvents(agent);
+        let start = 0;
+        for (let index = events.length - 1; index >= 0; index -= 1) {
+            const event = events[index];
+            if (event?.type === 'turn/start' && event.data.turn === turn) {
+                start = index;
+                break;
+            }
+        }
+        let last;
+        for (let index = start; index < events.length; index += 1) {
+            const event = events[index];
+            if (event?.type !== 'user/message')
+                continue;
+            const source = event.data.source;
+            if (source.kind === 'user')
+                last = index;
+        }
+        return last;
+    }
+    /** Whether any successful checkpoint in the turn recorded a done outcome. */
+    function turnCheckpointHasDone(evidence) {
+        for (const call of evidence.calls.values()) {
+            if (call.name !== CHECKPOINT_TOOL || call.result !== 'success')
+                continue;
+            try {
+                if (parseCheckpointInput(JSON.parse(call.arguments)).outcome === 'done')
+                    return true;
+            }
+            catch {
+                // An unreadable checkpoint proves no done outcome.
+            }
+        }
+        return false;
+    }
     /**
      * Adopt a goal for an eligible goal-less turn: the continue checkpoint stands
      * on its own, and the substantial route needs the threshold, two written path
@@ -4828,19 +4987,39 @@ export function apply(ctx, config) {
             return;
         if (readKnownClear(workspace, sessionId) === undefined)
             return;
-        // A goal-less turn must not adopt past an unresolved dispatched decision.
-        const ask = unsettledAsk(agent, turn);
+        // A goal-less turn must not adopt past an unresolved decision in this turn.
+        const ask = unsettledAsk(agent, turn, 'turn');
         if (ask !== undefined) {
             writeWithholding(workspace, sessionId, ask.kind === 'pending' ? 'pending-decision' : 'user_decision', ask.kind === 'pending'
                 ? `a timed question (${bound(ask.questions.join(', ') || 'unnamed', 120)}) is pending with no recorded outcome`
                 : `an answer to ${bound(ask.questions.join(', ') || 'a question', 120)} has no amended checkpoint`, { subject: ask.askCallId });
             return;
         }
-        const evidence = checkpointEvidence(agent, turn, workspace, state.shellOutcomes);
-        const plan = checkpointPlan(evidence, workspace);
+        // Path groups and lane targets are tool paths, not continuity-state paths.
+        const evidenceWorkspace = workspaceFor(ctx, agent);
+        const evidence = checkpointEvidence(agent, turn, evidenceWorkspace, state.shellOutcomes);
+        // Any done checkpoint in the turn vetoes adoption, even a later continue.
+        if (turnCheckpointHasDone(evidence))
+            return;
+        const plan = checkpointPlan(evidence, evidenceWorkspace);
         // A done plan declares nothing to adopt.
         if (plan?.outcome === 'done')
             return;
+        if (plan?.outcome === 'continue' && plan.bottleneck?.action === 'user_decision') {
+            const resolvedDecision = plan.decisions?.some((decision) => (decision.id === plan.bottleneck?.id || decision.askCallId === plan.bottleneck?.id) &&
+                (decision.kind === 'answered' ||
+                    (decision.kind === 'assumed' && decision.reversible === true)));
+            if (resolvedDecision !== true) {
+                writeWithholding(workspace, sessionId, 'user_decision', `bottleneck "${bound(plan.bottleneck.id, 80)}" waits for an authenticated decision`, { subject: plan.bottleneck.id });
+                return;
+            }
+        }
+        // The continue checkpoint must follow the turn's latest direct request.
+        const latestDirect = lastDirectSignalIndex(agent, turn);
+        if (latestDirect !== undefined && evidence.checkpoint !== undefined) {
+            if (evidence.checkpoint.index < latestDirect)
+                return;
+        }
         const continueTrigger = plan?.outcome === 'continue';
         const thresholdTrigger = evidence.toolCalls >= resolved.autoGoalMinToolCalls &&
             evidence.groups.length >= 2 &&
@@ -4894,11 +5073,15 @@ export function apply(ctx, config) {
     function reserveExtension(agent, state, goalId, revision) {
         const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
-        if (!writePendingOperation(workspace, sessionId, 'extension', goalId, revision))
-            return false;
         const used = (state.extensions.get(goalId) ?? 0) + 1;
         const next = new Map(state.extensions);
         next.set(goalId, used);
+        if (!writePendingOperation(workspace, sessionId, 'extension', goalId, revision, {
+            resumes: state.resumes,
+            extensions: next,
+        })) {
+            return false;
+        }
         if (!writeConsumed(workspace, sessionId, state.resumes, next)) {
             clearPendingOperation(workspace, sessionId);
             return false;
@@ -4929,7 +5112,7 @@ export function apply(ctx, config) {
             return true;
         if (readStopMarker(workspace, sessionId) !== undefined)
             return true;
-        if (unreleasedStopInLog(agent))
+        if (unreleasedStopInLog(agent, resolved.resumeAfterUserStop === 'never'))
             return true;
         const withholding = readWithholding(workspace, sessionId);
         if (withholding !== undefined) {
@@ -4949,10 +5132,13 @@ export function apply(ctx, config) {
         // the most dangerous boot state instead of treating the file as absent.
         const invalid = invalidStateRecord(workspace, sessionId);
         if (invalid !== undefined) {
-            writeWithholding(workspace, sessionId, 'fault', `the ${invalid} record is unreadable`, {
-                goalId: goal.id,
-                revision: goal.revision,
-            });
+            // Another safety record being corrupt does not erase a valid kill switch.
+            if (readWithholding(workspace, sessionId) === undefined) {
+                writeWithholding(workspace, sessionId, 'fault', `the ${invalid} record is unreadable`, {
+                    goalId: goal.id,
+                    revision: goal.revision,
+                });
+            }
             invalidateKnownClear(workspace, sessionId);
             appendStatus(workspace, sessionId, 'withholding', `unreadable ${invalid} record`);
             return false;
@@ -4960,7 +5146,21 @@ export function apply(ctx, config) {
         const claim = readRecoveryClaim(workspace, sessionId);
         const settledTurn = settledTurnOf(agent);
         // A user Stop during the crash window wins over any claim.
-        if (readStopMarker(workspace, sessionId) !== undefined || unreleasedStopInLog(agent)) {
+        if (readStopMarker(workspace, sessionId) !== undefined ||
+            unreleasedStopInLog(agent, resolved.resumeAfterUserStop === 'never')) {
+            if (claim !== undefined)
+                removeStateRecord(recoveryClaimPath(workspace, sessionId));
+            state.suppression ??= {
+                cause: 'user-stop-never',
+                terminal: false,
+                detail: 'an unreleased Stop is recorded in the session log',
+            };
+            return false;
+        }
+        // The durable checkpoint is the backstop when both withholding writes failed.
+        const durablePlan = settledTurn === undefined ? undefined : latestCheckpointPlan(agent, settledTurn);
+        if (durablePlan !== undefined && planStop(durablePlan) !== undefined) {
+            appendStatus(workspace, sessionId, 'withholding', 'the durable checkpoint vetoes a restart');
             if (claim !== undefined)
                 removeStateRecord(recoveryClaimPath(workspace, sessionId));
             return false;
@@ -4995,6 +5195,11 @@ export function apply(ctx, config) {
                 settledTurn === undefined ||
                 claim.turn !== settledTurn) {
                 removeStateRecord(recoveryClaimPath(workspace, sessionId));
+                if (claim.phase === 'compacted' && goal.activation === 'armed') {
+                    // The resume committed before the crash; the claim is already settled.
+                    appendStatus(workspace, sessionId, 'recovery', 'the claimed resume already committed');
+                    return false;
+                }
                 writeWithholding(workspace, sessionId, 'fault', 'an interrupted compaction recovery does not match the restored goal', { goalId: goal.id, revision: goal.revision });
                 terminate(agent, state, goal, 'restart', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume');
                 return false;
@@ -5006,6 +5211,13 @@ export function apply(ctx, config) {
                     revision: goal.revision,
                 });
                 terminate(agent, state, goal, 'restart', 'compaction recovery is disabled for the restored claim', 'enable recovery or resume the goal manually');
+                return false;
+            }
+            if (goal.roundsStarted >= goal.maxGoalRounds ||
+                goal.roundsStarted >= resolved.hardMaxGoalRounds) {
+                removeStateRecord(recoveryClaimPath(workspace, sessionId));
+                writeWithholding(workspace, sessionId, 'fault', 'the round cap is exhausted and recovery does not bypass it', { goalId: goal.id, revision: goal.revision });
+                terminate(agent, state, goal, 'restart', 'the round cap is exhausted and recovery does not bypass it', 'raise the goal round cap with the goal tool, then resume with /goal resume');
                 return false;
             }
             if (claim.phase === 'compacted' && resolved.resumeAfterRestart !== false) {
@@ -5039,12 +5251,13 @@ export function apply(ctx, config) {
             return;
         state.recoveryPending = false;
         state.recoveryCause = undefined;
-        queueMicrotask(() => {
-            void runRecovery(agent, state, cause)
-                .catch(() => undefined)
-                .finally(() => {
+        // Start in the idle notification itself so maintenance is acquired while
+        // the driver is still idle; a busy rejection re-arms the next idle retry.
+        void runRecovery(agent, state, cause)
+            .catch(() => undefined)
+            .finally(() => {
+            if (!state.recoveryPending)
                 state.recovering = false;
-            });
         });
     }
     /** Schedule the one claimed compaction recovery for a terminal agent stop. */
@@ -5054,6 +5267,28 @@ export function apply(ctx, config) {
         state.recovering = true;
         state.recoveryPending = true;
         state.recoveryCause = cause;
+        const goal = readGoal(agent);
+        const workspace = stateWorkspaceFor(ctx, agent);
+        const sessionId = agent.session.id;
+        if (goal !== undefined && goal.phase === 'active') {
+            // Persist the originating identity before waiting for idle, so an edit or
+            // a restart in the gap cannot be mistaken for the settled turn.
+            const claim = {
+                version: 1,
+                goalId: goal.id,
+                revision: goal.revision,
+                turn: state.turn ?? 0,
+                cause,
+                phase: 'claimed',
+                at: new Date().toISOString(),
+            };
+            if (!writeStateRecord(recoveryClaimPath(workspace, sessionId), claim)) {
+                state.recoveryPending = false;
+                state.recoveryCause = undefined;
+                recoveryFailure(agent, state, goal, cause, 'the recovery claim could not be written');
+                return;
+            }
+        }
         // The driver still owns a running agent at turn/end; maintenance would be
         // rejected, so wait for the idle status event and compact there.
         if (agent.status !== 'running')
@@ -5086,11 +5321,23 @@ export function apply(ctx, config) {
     }
     /** Whether maintenance cancellation was a user Stop rather than a compaction fault. */
     function compactionWasCancelled(error) {
+        if (typeof error !== 'object' || error === null)
+            return false;
         const name = error.name;
         const code = error.code;
         return (code === 'cancelled' &&
             (name === 'ManualCompactionError' ||
                 /manual|compaction/iu.test(typeof name === 'string' ? name : '')));
+    }
+    /** A busy driver is a retry, not a recovery fault. */
+    function compactionWasBusy(error) {
+        if (typeof error !== 'object' || error === null)
+            return false;
+        const name = error.name;
+        const code = error.code;
+        const message = error.message;
+        const text = `${String(name ?? '')} ${String(code ?? '')} ${String(message ?? '')}`;
+        return /\b(busy|running|maintenance)\b/iu.test(text);
     }
     async function runRecovery(agent, state, cause) {
         const goal = readGoal(agent);
@@ -5103,11 +5350,14 @@ export function apply(ctx, config) {
             removeStateRecord(recoveryClaimPath(workspace, sessionId));
             return;
         }
+        // A late answer plus its amendment releases the wait before recovery vetoes it.
+        if (state.turn !== null)
+            releaseForPlan(ctx, agent, state);
         if (!resolved.recovery.enabled) {
             recoveryFailure(agent, state, goal, cause, 'compaction recovery is disabled');
             return;
         }
-        if (state.resumes >= resolved.maxSessionResumes) {
+        if (state.resumes >= resolved.maxSessionResumes && !hasPaidResume(agent, state, goal)) {
             stopForBudget(agent, state, goal, cause);
             return;
         }
@@ -5136,17 +5386,13 @@ export function apply(ctx, config) {
             return;
         }
         const turn = state.turn ?? 0;
-        const claim = {
-            version: 1,
-            goalId: goal.id,
-            revision: goal.revision,
-            turn,
-            cause,
-            phase: 'claimed',
-            at: new Date().toISOString(),
-        };
-        if (!writeStateRecord(recoveryClaimPath(workspace, sessionId), claim)) {
-            recoveryFailure(agent, state, goal, cause, 'the recovery claim could not be written');
+        const claim = readRecoveryClaim(workspace, sessionId);
+        if (claim === undefined ||
+            claim.goalId !== goal.id ||
+            claim.revision !== goal.revision ||
+            claim.turn !== turn ||
+            claim.phase !== 'claimed') {
+            recoveryFailure(agent, state, goal, cause, 'the recovery claim no longer matches the settled goal and turn');
             return;
         }
         const compaction = optionalService(ctx, 'compaction');
@@ -5159,7 +5405,21 @@ export function apply(ctx, config) {
             result = await compaction.compactNow(agent, new AbortController().signal);
         }
         catch (error) {
+            if (compactionWasBusy(error)) {
+                state.recovering = true;
+                state.recoveryPending = true;
+                state.recoveryCause = cause;
+                appendStatus(workspace, sessionId, 'recovery', 'the driver was busy; waiting for idle');
+                return;
+            }
             if (compactionWasCancelled(error)) {
+                const userStop = readStopMarker(workspace, sessionId) !== undefined || unreleasedStopInLog(agent, true);
+                if (!userStop) {
+                    // Agent disposal aborts maintenance with the same cancellation code;
+                    // keep the interrupted claim for the next boot instead of inventing a Stop.
+                    appendStatus(workspace, sessionId, 'recovery', 'maintenance was interrupted');
+                    return;
+                }
                 // Manual maintenance cancellation is a user Stop, not a compaction fault.
                 if (!writeStopMarker(agent, workspace, goal.id, goal.revision)) {
                     writeWithholding(workspace, sessionId, 'fault', 'the Stop marker could not be written after a cancelled compaction', { goalId: goal.id, revision: goal.revision });
@@ -5202,7 +5462,7 @@ export function apply(ctx, config) {
             recoveryVeto(agent, state, current, cause, afterVeto);
             return;
         }
-        if (state.resumes >= resolved.maxSessionResumes) {
+        if (state.resumes >= resolved.maxSessionResumes && !hasPaidResume(agent, state, goal)) {
             removeStateRecord(recoveryClaimPath(workspace, sessionId));
             stopForBudget(agent, state, goal, cause);
             return;
@@ -5270,7 +5530,7 @@ export function apply(ctx, config) {
         if (Date.now() - idleSince < resolved.watchdogGraceSeconds * 1000)
             return;
         appendStatus(workspace, sessionId, 'watchdog', 'idle goal is past the grace period');
-        if (state.resumes >= resolved.maxSessionResumes) {
+        if (state.resumes >= resolved.maxSessionResumes && !hasPaidResume(agent, state, goal)) {
             stopForBudget(agent, state, goal, 'watchdog');
             return;
         }
@@ -5357,21 +5617,43 @@ export function apply(ctx, config) {
         }
     }
     /** Resume and deliver exactly one notice, or report why no resume happened. */
+    /** A paid resume whose interrupted mutation still needs applying. */
+    function hasPaidResume(agent, state, goal) {
+        const pending = readPendingOperation(stateWorkspaceFor(ctx, agent), agent.session.id);
+        return (pending?.kind === 'resume' &&
+            pending.goalId === goal.id &&
+            pending.revision === goal.revision &&
+            state.resumes >= pending.resumes);
+    }
     function resumeAndNotify(agent, state, goal, cause, extension) {
-        if (state.resumes >= resolved.maxSessionResumes)
-            return 'exhausted';
         const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         const pending = readPendingOperation(workspace, sessionId);
         // A restart over a charged, unapplied resume reuses the reservation instead
         // of charging the same interrupted attempt a second time.
         const reuse = pending?.kind === 'resume' && pending.goalId === goal.id && pending.revision === goal.revision;
-        if (!reuse) {
-            if (!writePendingOperation(workspace, sessionId, 'resume', goal.id, goal.revision)) {
+        if (!reuse && state.resumes >= resolved.maxSessionResumes)
+            return 'exhausted';
+        const target = reuse ? pending.resumes : state.resumes + 1;
+        if (reuse) {
+            // Complete a charge that landed in the operation but not in consumed.json.
+            if (state.resumes < pending.resumes) {
+                const extensions = new Map(Object.entries(pending.extensions));
+                if (!writeConsumed(workspace, sessionId, pending.resumes, extensions))
+                    return 'failed';
+                state.resumes = pending.resumes;
+                state.extensions = extensions;
+            }
+        }
+        else {
+            if (!writePendingOperation(workspace, sessionId, 'resume', goal.id, goal.revision, {
+                resumes: target,
+                extensions: state.extensions,
+            })) {
                 return 'failed';
             }
             // Reserve before the mutation: a crash between the two stores must not refund.
-            if (!writeConsumed(workspace, sessionId, state.resumes + 1, state.extensions)) {
+            if (!writeConsumed(workspace, sessionId, target, state.extensions)) {
                 clearPendingOperation(workspace, sessionId);
                 return 'failed';
             }
@@ -5384,8 +5666,8 @@ export function apply(ctx, config) {
             clearPendingOperation(workspace, sessionId);
             return 'failed';
         }
-        if (!reuse)
-            state.resumes += 1;
+        if (state.resumes < target)
+            state.resumes = target;
         clearPendingOperation(workspace, sessionId);
         appendStatus(workspace, sessionId, 'resume', `resumed after ${causeLabel(cause)} (${state.resumes} of ${resolved.maxSessionResumes})`);
         const remaining = resolved.maxSessionResumes - state.resumes;
@@ -5496,17 +5778,29 @@ export function apply(ctx, config) {
         let used = state.extensions.get(goal.id) ?? 0;
         let extended = 0;
         while (current.roundsStarted >= current.maxGoalRounds) {
-            if (used >= resolved.maxRoundExtensions) {
-                terminate(agent, state, current, cause, `the round cap (${current.maxGoalRounds}) still does not cover the ${current.roundsStarted} rounds already started after ${used} of ${resolved.maxRoundExtensions} extensions`, 'raise the goal round cap with the goal tool, then resume with /goal resume');
-                return undefined;
-            }
-            // The reservation precedes the edit, so a crash cannot charge it twice.
             const workspace = stateWorkspaceFor(ctx, agent);
             const sessionId = agent.session.id;
             const pending = readPendingOperation(workspace, sessionId);
             const reuse = pending?.kind === 'extension' &&
                 pending.goalId === goal.id &&
                 pending.revision === current.revision;
+            if (!reuse && used >= resolved.maxRoundExtensions) {
+                terminate(agent, state, current, cause, `the round cap (${current.maxGoalRounds}) still does not cover the ${current.roundsStarted} rounds already started after ${used} of ${resolved.maxRoundExtensions} extensions`, 'raise the goal round cap with the goal tool, then resume with /goal resume');
+                return undefined;
+            }
+            // The reservation precedes the edit, so a crash cannot charge it twice.
+            if (reuse) {
+                // Finish a charge that landed in the operation but not in consumed.json.
+                if ((state.extensions.get(goal.id) ?? 0) < (pending.extensions[goal.id] ?? 0)) {
+                    const next = new Map(Object.entries(pending.extensions));
+                    if (!writeConsumed(workspace, sessionId, pending.resumes, next)) {
+                        terminate(agent, state, current, cause, 'the interrupted extension reservation could not be completed', 'review the goal and resume with /goal resume');
+                        return undefined;
+                    }
+                    state.resumes = pending.resumes;
+                    state.extensions = next;
+                }
+            }
             if (!reuse && !reserveExtension(agent, state, goal.id, current.revision)) {
                 terminate(agent, state, current, cause, 'the extension reservation could not be written to local state', 'review the goal and resume with /goal resume');
                 return undefined;
@@ -5544,7 +5838,7 @@ export function apply(ctx, config) {
     }
     /** Extend the cap of an active goal at its limit, then resume, or refuse visibly. */
     function continueAtCap(agent, state, goal, cause) {
-        if (state.resumes >= resolved.maxSessionResumes) {
+        if (state.resumes >= resolved.maxSessionResumes && !hasPaidResume(agent, state, goal)) {
             stopForBudget(agent, state, goal, cause);
             return;
         }
@@ -5590,7 +5884,7 @@ export function apply(ctx, config) {
                 notifyResumeFailure(agent, goal);
             return;
         }
-        if (state.resumes >= resolved.maxSessionResumes) {
+        if (state.resumes >= resolved.maxSessionResumes && !hasPaidResume(agent, state, goal)) {
             stopForBudget(agent, state, goal, 'round-limit');
             return;
         }
@@ -5660,7 +5954,7 @@ export function apply(ctx, config) {
         if (state.turn !== null && stopForEvidence(agent, state, state.turn))
             return;
         const named = cause ?? 'in-process-disarm';
-        if (state.resumes >= resolved.maxSessionResumes) {
+        if (state.resumes >= resolved.maxSessionResumes && !hasPaidResume(agent, state, goal)) {
             stopForBudget(agent, state, goal, named);
             return;
         }
@@ -5701,14 +5995,32 @@ export function apply(ctx, config) {
      * A timed ask that is still pending, or an answer that no later successful
      * checkpoint recorded. Both withhold the next round until the amended record.
      */
-    function unsettledAsk(agent, _turn) {
+    function unsettledAsk(agent, turn, scope = 'session') {
         const events = sessionEvents(agent);
+        let start = 0;
+        if (scope === 'turn') {
+            for (let index = events.length - 1; index >= 0; index -= 1) {
+                const event = events[index];
+                if (event?.type === 'turn/start' && event.data.turn === turn) {
+                    start = index;
+                    break;
+                }
+            }
+        }
+        else {
+            // Questions from work before the current goal are not its outstanding decisions.
+            for (let index = 0; index < events.length; index += 1) {
+                const event = events[index];
+                if (event?.type === 'goal/change' && event.data.operation === 'create')
+                    start = index + 1;
+            }
+        }
         const questions = new Map();
         const answers = new Map();
         const pending = new Map();
         const checkpointCalls = new Map();
         const checkpoints = [];
-        for (let index = 0; index < events.length; index += 1) {
+        for (let index = start; index < events.length; index += 1) {
             const event = events[index];
             if (event?.type === 'tool/call') {
                 const callId = String(event.data.callId);
@@ -5745,7 +6057,7 @@ export function apply(ctx, config) {
             if (!questions.has(callId) || event.data.message.isError === true)
                 continue;
             const text = toolResultText(event);
-            if (askResultIsPending(text)) {
+            if (askResultIsPending(text, callId)) {
                 pending.set(callId, index);
                 answers.delete(callId);
             }

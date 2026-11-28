@@ -800,6 +800,14 @@ function checkpointRecordDigest(record) {
         checkpointId: record.checkpoint,
         revision: record.revision,
         decisions: record.decisions,
+        ...(typeof record.bottleneckAge === 'number'
+            ? {
+                bottleneckAge: record.bottleneckAge,
+                ...(typeof record.bottleneckChanged === 'boolean'
+                    ? { bottleneckChanged: record.bottleneckChanged }
+                    : {}),
+            }
+            : {}),
     }))
         .digest('hex');
 }
@@ -968,6 +976,22 @@ export function checkpointCloseIssue(input) {
         return (input.checkpointAt === undefined || (entry.at !== undefined && entry.at > input.checkpointAt));
     });
     const stale = input.fresh === false;
+    // A newer failed overwrite must keep the close pending; the older passing
+    // record is superseded and cannot authorize this turn.
+    let latestAttempt;
+    let latestAttemptOrder = -1;
+    for (const [index, entry] of input.observations.entries()) {
+        if (entry.toolName !== 'work_checkpoint')
+            continue;
+        const order = entry.seq ?? index;
+        if (order > latestAttemptOrder) {
+            latestAttempt = entry;
+            latestAttemptOrder = order;
+        }
+    }
+    if (latestAttempt !== undefined && !latestAttempt.ok) {
+        return 'the latest work_checkpoint failed to record; retry it before the close';
+    }
     // The producer can fail to overwrite an older done record; the latest
     // validated arguments are the authoritative attempted outcome.
     const outcome = typeof rawArguments?.outcome === 'string'

@@ -46,7 +46,7 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 - New topic or session: carry a handoff, not history. A wait or tool activity is not progress.
 - A multi-step task runs under an active goal created before the first step; a pause is a goal round.
   A `continue` checkpoint adopts one for an eligible root turn, or a substantial turn with the
-  configured calls, two path groups, and an open todo; a worker start alone is not enough.
+  configured calls, two written path groups, and an open todo; a worker start alone is not enough.
   Stopped, done, one-line, and single-turn requests adopt nothing.
 - A goal round never ends only waiting: use `job_output(wait: true)` or independent work, then
   recheck. `blocked` needs three consecutive rounds with the same checkable obstacle and a user-only

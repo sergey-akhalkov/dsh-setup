@@ -908,7 +908,14 @@ describe('owned checkpoint decisions', () => {
     // An authenticated answer with a matching call/digest escapes the age rule.
     const decisions = [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }]
     const digest = createHash('sha256')
-      .update(JSON.stringify({ checkpointId: 'checkpoint-1-aaaaaaaa', revision: 1, decisions }))
+      .update(
+        JSON.stringify({
+          checkpointId: 'checkpoint-1-aaaaaaaa',
+          revision: 1,
+          decisions,
+          bottleneckAge: 2,
+        }),
+      )
       .digest('hex')
     expect(
       checkpointCloseIssue({
@@ -965,7 +972,14 @@ describe('owned checkpoint decisions', () => {
       } = {},
     ) => {
       const digest = createHash('sha256')
-        .update(JSON.stringify({ checkpointId: 'checkpoint-1-aaaaaaaa', revision: 1, decisions }))
+        .update(
+          JSON.stringify({
+            checkpointId: 'checkpoint-1-aaaaaaaa',
+            revision: 1,
+            decisions,
+            bottleneckAge: 2,
+          }),
+        )
         .digest('hex')
       const callId = options.callId ?? 'call-cp'
       return checkpointCloseIssue({
@@ -1025,6 +1039,107 @@ describe('owned checkpoint decisions', () => {
         questionReplies: [{ askCallId: 'ask-1', order: 2 }],
       }),
     ).toContain('arrived after the checkpoint')
+  })
+
+  it('binds the persisted bottleneck age to the write-time digest', () => {
+    const decisions = [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }]
+    const digest = createHash('sha256')
+      .update(
+        JSON.stringify({
+          checkpointId: 'checkpoint-1-aaaaaaaa',
+          revision: 1,
+          decisions,
+          bottleneckAge: 1,
+          bottleneckChanged: true,
+        }),
+      )
+      .digest('hex')
+    const record = {
+      version: 2,
+      checkpoint: 'checkpoint-1-aaaaaaaa',
+      revision: 1,
+      outcome: 'continue',
+      callId: 'call-cp',
+      digest,
+      lanes: [],
+      decisions,
+      bottleneckAge: 1,
+      bottleneckChanged: true,
+      bottleneck: {
+        id: 'guard',
+        owner: 'lead',
+        action: 'user_decision',
+        blockingLanes: [],
+      },
+    }
+    const input = {
+      checkpointId: 'checkpoint-1-aaaaaaaa',
+      observations: [
+        {
+          toolName: 'work_checkpoint',
+          arguments: {},
+          ok: true,
+          seq: 1,
+          callId: 'call-cp',
+          detail: `Decision digest ${digest}; call call-cp.`,
+        },
+      ],
+      bottleneckAge: 1,
+      checkpointOrder: 2,
+      defaultOnPending: true,
+    }
+    expect(checkpointCloseIssue({ record, ...input })).toBeUndefined()
+    expect(checkpointCloseIssue({ record: { ...record, bottleneckAge: 0 }, ...input })).toContain(
+      'do not match',
+    )
+  })
+
+  it('keeps the close pending after a newer failed checkpoint overwrite', () => {
+    const decisions = [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }]
+    const digest = createHash('sha256')
+      .update(JSON.stringify({ checkpointId: 'checkpoint-1-aaaaaaaa', revision: 1, decisions }))
+      .digest('hex')
+    expect(
+      checkpointCloseIssue({
+        record: {
+          version: 2,
+          checkpoint: 'checkpoint-1-aaaaaaaa',
+          revision: 1,
+          outcome: 'continue',
+          callId: 'call-cp',
+          digest,
+          lanes: [],
+          decisions,
+          bottleneck: {
+            id: 'guard',
+            owner: 'lead',
+            action: 'user_decision',
+            blockingLanes: [],
+          },
+        },
+        checkpointId: 'checkpoint-1-aaaaaaaa',
+        observations: [
+          {
+            toolName: 'work_checkpoint',
+            arguments: {},
+            ok: true,
+            seq: 1,
+            callId: 'call-cp',
+            detail: `Decision digest ${digest}; call call-cp.`,
+          },
+          {
+            toolName: 'work_checkpoint',
+            arguments: {},
+            ok: false,
+            seq: 2,
+            callId: 'call-new',
+          },
+        ],
+        bottleneckAge: 0,
+        checkpointOrder: 2,
+        defaultOnPending: true,
+      }),
+    ).toContain('latest work_checkpoint failed')
   })
 
   it('rejects a done plan or decision when a newer answer arrived after it', () => {

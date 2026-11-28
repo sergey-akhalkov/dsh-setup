@@ -110,6 +110,7 @@ describe('always-on contract budget', () => {
       'A multi-step task runs under an active goal created before the first step',
     )
     expect(normalized).toContain('A `continue` checkpoint adopts one')
+    expect(normalized).toContain('two written path groups')
     expect(normalized).toContain('a worker start alone is not enough')
     expect(normalized).toContain('Stopped, done, one-line, and single-turn requests adopt nothing')
   })

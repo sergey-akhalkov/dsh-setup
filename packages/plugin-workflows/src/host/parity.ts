@@ -1031,6 +1031,8 @@ export interface CheckpointCloseRecord {
   readonly outcome?: unknown
   readonly lanes?: unknown
   readonly decisions?: unknown
+  readonly bottleneckAge?: unknown
+  readonly bottleneckChanged?: unknown
   readonly bottleneck?: {
     readonly id?: unknown
     readonly owner?: unknown
@@ -1038,8 +1040,6 @@ export interface CheckpointCloseRecord {
     readonly blockingLanes?: unknown
     readonly targets?: unknown
   }
-  readonly bottleneckAge?: unknown
-  readonly bottleneckChanged?: unknown
 }
 
 /** One authenticated decision persisted by the checkpoint tool. */
@@ -1082,6 +1082,14 @@ function checkpointRecordDigest(record: CheckpointCloseRecord): string | undefin
         checkpointId: record.checkpoint,
         revision: record.revision,
         decisions: record.decisions,
+        ...(typeof record.bottleneckAge === 'number'
+          ? {
+              bottleneckAge: record.bottleneckAge,
+              ...(typeof record.bottleneckChanged === 'boolean'
+                ? { bottleneckChanged: record.bottleneckChanged }
+                : {}),
+            }
+          : {}),
       }),
     )
     .digest('hex')
@@ -1331,6 +1339,21 @@ export function checkpointCloseIssue(input: {
     )
   })
   const stale = input.fresh === false
+  // A newer failed overwrite must keep the close pending; the older passing
+  // record is superseded and cannot authorize this turn.
+  let latestAttempt: CheckpointObservation | undefined
+  let latestAttemptOrder = -1
+  for (const [index, entry] of input.observations.entries()) {
+    if (entry.toolName !== 'work_checkpoint') continue
+    const order = entry.seq ?? index
+    if (order > latestAttemptOrder) {
+      latestAttempt = entry
+      latestAttemptOrder = order
+    }
+  }
+  if (latestAttempt !== undefined && !latestAttempt.ok) {
+    return 'the latest work_checkpoint failed to record; retry it before the close'
+  }
   // The producer can fail to overwrite an older done record; the latest
   // validated arguments are the authoritative attempted outcome.
   const outcome =

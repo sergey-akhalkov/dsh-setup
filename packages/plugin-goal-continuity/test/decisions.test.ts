@@ -483,6 +483,24 @@ it('refuses at ledger capacity instead of evicting an outstanding decision', asy
   }
 })
 
+it('keeps duplicate protection when block review is disabled', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create(
+    {},
+    { blockReview: { enabled: false } },
+  )
+  try {
+    roundTurn(harness)
+    const first = await harness.question(ASK)
+    expect(first.decision).toEqual({ kind: 'allow' })
+    harness.dispatchQuestion(first.callId, { pending: true, callId: first.callId })
+    const second = await harness.question(ASK)
+    expect(JSON.stringify(second.decision)).toContain('GOAL_DECISION_ALREADY_ASKED')
+    expect(harness.startCalls).toHaveLength(0)
+  } finally {
+    await cleanup()
+  }
+})
+
 it('keeps duplicate protection when question review is disabled', async () => {
   const { harness, cleanup } = await BlockReviewHarness.create(
     {},
@@ -521,6 +539,44 @@ it('does not treat an unrecognized ask result as a timed pending ask', async () 
         ]),
       ),
     ).rejects.toThrow(/not still pending/u)
+  } finally {
+    await cleanup()
+  }
+})
+
+it('does not authorize an assumption when redaction hides a consequence', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const call = await harness.question({
+      questions: [
+        {
+          id: 'stand-mode-context',
+          question: 'Which context?',
+          options: [
+            {
+              label: DEFAULT_LABEL,
+              description: 'reads C:\\secrets\\deploy.key before continuing',
+            },
+            { label: 'Use the session context', description: 'slot' },
+          ],
+        },
+      ],
+    })
+    harness.dispatchQuestion(call.callId, { pending: true, callId: call.callId })
+    await expect(
+      harness.checkpoint(
+        planWith([
+          {
+            id: 'stand-mode-context',
+            askCallId: call.callId,
+            kind: 'assumed',
+            option: DEFAULT_LABEL,
+            reversible: true,
+          },
+        ]),
+      ),
+    ).rejects.toThrow(/did not authenticate/u)
   } finally {
     await cleanup()
   }
