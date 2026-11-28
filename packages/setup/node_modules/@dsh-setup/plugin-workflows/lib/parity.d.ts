@@ -247,7 +247,7 @@ interface LanePlan {
  * excuses overlapping writes), a stale checkpoint when a plan heading moved,
  * and one live assignment per runnable non-lead, non-resource-serial lane.
  */
-export declare function checkpointLaneIssue(record: CheckpointCloseRecord, workspace: string, assignments: readonly LaneAssignment[], stored?: CheckpointCloseRecord): string | undefined;
+export declare function checkpointLaneIssue(record: CheckpointCloseRecord, workspace: string, assignments: readonly LaneAssignment[], stored?: CheckpointCloseRecord, maxMessageChars?: number): string | undefined;
 /**
  * Whether the plan holds independent work a worker must take: any runnable
  * lane whose owner is not the lead and that is not part of a shared-resource
@@ -267,6 +267,7 @@ export declare function missingWorkerLanes(record: CheckpointCloseRecord, worksp
  * the observations the host already recorded.
  */
 export declare function checkpointCloseIssue(input: {
+    readonly maxMessageChars?: number;
     readonly record: CheckpointCloseRecord | undefined;
     readonly checkpointId: string;
     readonly observations: readonly CheckpointObservation[];

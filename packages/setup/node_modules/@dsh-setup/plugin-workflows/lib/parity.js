@@ -1021,7 +1021,7 @@ function redactedLaneId(id, workspace) {
  * excuses overlapping writes), a stale checkpoint when a plan heading moved,
  * and one live assignment per runnable non-lead, non-resource-serial lane.
  */
-export function checkpointLaneIssue(record, workspace, assignments, stored) {
+export function checkpointLaneIssue(record, workspace, assignments, stored, maxMessageChars = 400) {
     const lanes = lanesOf(record, stored);
     const runnable = runnableLanes(lanes);
     // An unnamed or scoped-less lane is part of an unreadable plan: the close
@@ -1057,7 +1057,26 @@ export function checkpointLaneIssue(record, workspace, assignments, stored) {
             continue;
         const lane = lanes.find((entry) => entry.id === assignment.planTag);
         if (lane === undefined) {
-            return `the checkpoint omits the live worker lane "${assignment.planTag}"; amend the checkpoint in a new work_checkpoint before the close`;
+            // Resolve the current heading first: a removed or replaced heading makes
+            // the assignment obsolete, and an unrelated amendment must not be vetoed.
+            if (PLAN_LANE_ID.exec(assignment.planTag ?? '') !== null) {
+                const current = currentLaneIdentity({
+                    id: assignment.planTag ?? '',
+                    owner: 'lane',
+                    scope: [],
+                    state: 'running',
+                    blockedBy: [],
+                    mode: 'write',
+                }, workspace);
+                if (current === undefined || 'stale' in current || !assignmentCovers(assignment, current)) {
+                    return undefined;
+                }
+            }
+            const tag = assignment.planTag ?? assignment.laneKey;
+            const safeTag = LANE_ID.test(tag) && redactedLaneId(tag, workspace) === tag ? `"${tag}"` : undefined;
+            const position = PLAN_LANE_ID.exec(tag)?.[2];
+            const label = safeTag ?? (position === undefined ? 'a live worker' : `position ${position}`);
+            return `the checkpoint omits the live worker lane ${label} (checkpoint ${record.checkpoint ?? ''}); amend the checkpoint in a new work_checkpoint before the close`;
         }
         // An obsolete assignment cannot veto a replacement lead lane.
         const identity = currentLaneIdentity(lane, workspace);
@@ -1065,7 +1084,11 @@ export function checkpointLaneIssue(record, workspace, assignments, stored) {
             continue;
         }
         if (lane.owner === 'lead') {
-            return `the checkpoint relabels the live worker lane "${assignment.planTag}" as lead-owned; amend the checkpoint in a new work_checkpoint before the close`;
+            const tag = assignment.planTag ?? assignment.laneKey;
+            const safeTag = LANE_ID.test(tag) && redactedLaneId(tag, workspace) === tag ? `"${tag}"` : undefined;
+            const position = PLAN_LANE_ID.exec(tag)?.[2];
+            const label = safeTag ?? (position === undefined ? 'a live worker' : `position ${position}`);
+            return `the checkpoint relabels the live worker lane ${label} as lead-owned (checkpoint ${record.checkpoint ?? ''}); amend the checkpoint in a new work_checkpoint before the close`;
         }
     }
     const missing = [];
@@ -1087,7 +1110,7 @@ export function checkpointLaneIssue(record, workspace, assignments, stored) {
         const ids = missing.map((lane) => `"${lane.id}"`).join(', ');
         const checkpointId = record.checkpoint ?? '';
         const withIds = `${base} (checkpoint ${checkpointId}; missing: ${ids}); start one tagged worker per lane whose name or description carries its lane tag, or amend the plan in a new work_checkpoint`;
-        if (safe && withIds.length <= 400)
+        if (safe && withIds.length <= maxMessageChars)
             return withIds;
         return `${base} (checkpoint ${checkpointId}); start one tagged worker per lane whose name or description carries its lane tag, or amend the plan in a new work_checkpoint`;
     }
@@ -1194,7 +1217,7 @@ export function checkpointCloseIssue(input) {
     }
     const workerVisible = input.workerVisible !== false;
     if (!stale && input.enforceParallel !== false && workerVisible) {
-        const issue = checkpointLaneIssue(lanesSource, workspace, input.assignments ?? [], record);
+        const issue = checkpointLaneIssue(lanesSource, workspace, input.assignments ?? [], record, input.maxMessageChars);
         if (issue !== undefined)
             return issue;
     }

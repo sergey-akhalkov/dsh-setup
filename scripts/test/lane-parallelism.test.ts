@@ -500,24 +500,27 @@ describe('session-1950ab52 replay', () => {
     original.harness.turnStart()
     await original.harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
     const id = String((await original.harness.readRecord()).checkpoint)
-    // A fresh engine over the same workspace and session: the same turn
-    // produces the same checkpoint id, so the stored prompt tag matches.
+    // The prompt-only call is stored history, not a live call. Seed it before
+    // the restored engine starts so a regression that replays history cannot
+    // pass by matching the call after startup.
+    const call = original.harness.toolCall('subagent', {
+      prompt: `checkpoint-lane: ${id}/docs. Take it.`,
+    })
+    original.harness.toolResult(call, 'started')
+    remedy(original.harness)
     const restored = await goal({
       workspace: original.harness.workspace,
       sessionId: original.harness.sessionId,
+      history: [...original.harness.events],
     })
     const harness = restored.harness
     harness.turnStart()
-    const call = harness.toolCall('subagent', {
-      prompt: `checkpoint-lane: ${id}/docs. Take it.`,
-    })
-    harness.toolResult(call, 'started')
     await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
-    expect(String((await harness.readRecord()).checkpoint)).toBe(id)
     remedy(harness)
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
     expect(text(harness)).toContain('Unassigned lane positions: 1')
+    expect(text(harness)).toContain('"docs"')
   })
 })
 
@@ -765,4 +768,114 @@ it('removes a lock whose owner could not be published and retries', async () => 
   const retry = await wfReserveLaneRoot(root, input)
   expect(retry.ok).toBe(true)
   await wfReleaseLaneRoot(root, input.callId, input.session)
+})
+it('migrates a live workspace reservation into the shared store', async () => {
+  const parent = await mkdtemp(join(tmpdir(), 'lane-migrate-'))
+  cleanups.push(async () => {
+    await rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  })
+  const repo = join(parent, 'repo')
+  await mkdir(repo, { recursive: true })
+  await writeFile(join(repo, '.gitignore'), '.dsh/\n', 'utf8')
+  const git = (...args: string[]): void => {
+    execFileSync('git', args, { cwd: repo, stdio: 'ignore' })
+  }
+  git('init')
+  git('config', 'user.name', 'lane-migrate')
+  git('config', 'user.email', 'lane-migrate@example.test')
+  git('add', '-A')
+  git('commit', '-m', 'init')
+  git('worktree', 'add', '../lead-a', '-b', 'lead-a')
+  git('worktree', 'add', '../lead-b', '-b', 'lead-b')
+  const leadA = join(parent, 'lead-a')
+  await mkdir(join(leadA, '.dsh'), { recursive: true })
+  await writeFile(
+    join(leadA, '.dsh', 'lane-roots.json'),
+    JSON.stringify({
+      version: 1,
+      reservations: [
+        {
+          root: '/tmp/migrated-root',
+          callId: 'old-call',
+          laneKey: 'old',
+          session: 'old-session',
+          status: 'live',
+          at: Date.now() - 1_000,
+          updatedAt: Date.now() - 1_000,
+        },
+      ],
+    }),
+    'utf8',
+  )
+  const denied = await goalReserveLaneRoot(join(parent, 'lead-b'), {
+    root: '/tmp/migrated-root',
+    callId: 'new-call',
+    laneKey: 'new',
+    session: 'new-session',
+  })
+  expect(denied.ok).toBe(false)
+})
+
+it('recovers from an abandoned reclaim claim', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lane-reclaim-claim-'))
+  cleanups.push(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  })
+  const lock = join(root, '.dsh', 'lane-roots.lock')
+  await mkdir(lock, { recursive: true })
+  await writeFile(join(lock, 'owner.json'), JSON.stringify({ token: 'dead', pid: 999_999 }))
+  const claim = `${lock}.reclaim`
+  await mkdir(claim, { recursive: true })
+  const old = new Date(Date.now() - 60_000)
+  await utimes(lock, old, old)
+  await utimes(claim, old, old)
+  const result = await wfReserveLaneRoot(root, {
+    root: '/tmp/reclaim-claim-root',
+    callId: 'after-claim',
+    laneKey: 'a',
+    session: 's',
+  })
+  expect(result.ok).toBe(true)
+})
+it('does not release another session root when a call id is reused', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lane-session-release-'))
+  cleanups.push(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  })
+  await wfReserveLaneRoot(root, {
+    root: '/tmp/session-release-root',
+    callId: 'shared-call',
+    laneKey: 'a',
+    session: 'session-a',
+  })
+  await wfReleaseLaneRoot(root, 'shared-call', 'session-b')
+  const stored = JSON.parse(await readFile(join(root, '.dsh', 'lane-roots.json'), 'utf8')) as {
+    reservations: Array<{ session: string }>
+  }
+  expect(stored.reservations.some((entry) => entry.session === 'session-a')).toBe(true)
+  await wfReleaseLaneRoot(root, 'shared-call', 'session-a')
+})
+it('does not steal a live lock whose directory is older than the stale interval', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lane-live-lock-'))
+  cleanups.push(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  })
+  const lock = join(root, '.dsh', 'lane-roots.lock')
+  await mkdir(lock, { recursive: true })
+  await writeFile(
+    join(lock, 'owner.json'),
+    JSON.stringify({ token: 'live', pid: process.pid }),
+    'utf8',
+  )
+  const old = new Date(Date.now() - 60_000)
+  await utimes(lock, old, old)
+  await expect(
+    wfReserveLaneRoot(root, {
+      root: '/tmp/live-lock-root',
+      callId: 'live-lock-call',
+      laneKey: 'a',
+      session: 's',
+    }),
+  ).rejects.toThrow(/held by another reservation/)
+  await rm(lock, { recursive: true, force: true })
 })

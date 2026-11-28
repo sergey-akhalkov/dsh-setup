@@ -29,6 +29,8 @@ export interface CheckpointHarnessOptions {
   readonly workspace?: string
   /** Session events restored before the harness starts. */
   readonly history?: readonly SessionEvent[]
+  /** Resolve a catalog name for the activation-name binding tests. */
+  readonly resolveName?: (name: string) => string | undefined
 }
 
 /**
@@ -149,6 +151,13 @@ export class CheckpointHarness {
       },
     } as never)
     this.ctx.provide('workingDirectory', { get: () => this.cwd } as never)
+    this.ctx.provide('subagents', {
+      resolveName: async (_agent: unknown, name: string) => {
+        const id = options.resolveName?.(name)
+        if (id === undefined) throw new Error('unknown name')
+        return id
+      },
+    } as never)
     this.ctx.provide('tools', {
       register: (definition: ToolDefinition) => {
         this.tools.set(definition.name, definition)

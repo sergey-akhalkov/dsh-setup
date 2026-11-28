@@ -665,6 +665,12 @@ interface AgentState {
   >
   /** Successful worker results, until their start event names the child. */
   laneStartResults: Map<string, string>
+  /** Resolved child identities from receipts, until their start event. */
+  laneStartReceipts: Map<string, string>
+  /** Children that ended before their tagged call could be joined. */
+  retiredLaneChildren: Set<string>
+  /** Provider run ids of children that ended before joining. */
+  retiredLaneRuns: Set<string>
   /** Live lane assignments, keyed by lane key; an exit removes its entry. */
   laneAssignments: Map<string, LaneAssignment>
   /** Restored pending asks this process already re-reviewed. */
@@ -672,7 +678,10 @@ interface AgentState {
   /** A restored-ask review is running; reconciliation holds until it settles. */
   restartReviewPending: boolean
   /** Reservation ownership by child handle, independent of the lane assignment. */
-  laneRootChildren: Map<string, string>
+  laneRootChildren: Map<
+    string,
+    { readonly callId: string; readonly session: string; readonly store?: string }
+  >
 }
 
 /** What a shell tool's structured result proves about the command's exit. */
@@ -3177,6 +3186,9 @@ interface PendingLaneStart {
   readonly laneKey: string
   readonly fingerprint: string
   readonly mode: 'read' | 'write'
+  readonly scope?: readonly string[]
+  /** The repository store that owns this write reservation. */
+  readonly store?: string
   readonly cwd?: string
   /** The verified linked-worktree root of a write lane. */
   readonly root?: string
@@ -5763,11 +5775,15 @@ function composeParallelRequest(
   missing: readonly LanePlan[],
   max: number,
   lanes: readonly LanePlan[],
+  workspace: string,
 ): string {
-  // Positions only: a lane id is user-authored text and is never copied into a
-  // close steer, where the checkpoint record would have redacted it.
   const positions = missing.map((lane) => String(lanes.indexOf(lane) + 1)).join(', ')
-  const full = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned lane positions: ${positions}. Start each in its own call and keep the lead lane for integration (goal-continuity).`
+  const safe = missing.every(
+    (lane) => LANE_ID.test(lane.id) && redact(lane.id, workspace) === lane.id,
+  )
+  const ids = missing.map((lane) => `"${lane.id}"`).join(', ')
+  const named = safe ? ` positions: ${positions} (${ids});` : ` positions: ${positions}.`
+  const full = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned lane${named} Start each in its own call and keep the lead lane for integration (goal-continuity).`
   if (full.length <= max) return full
   return bound(
     `Work checkpoint ${id}: runnable non-lead lanes at positions ${positions} are unassigned (goal-continuity). Start one tagged worker per lane.`,
@@ -7049,6 +7065,7 @@ function laneStartOf(
       laneKey: tag.laneId ?? lane.id,
       fingerprint,
       mode,
+      scope: [...lane.scope],
       ...(cwd === undefined ? {} : { cwd }),
     }
   }
@@ -7081,7 +7098,27 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
     ).ctx
     if (scoped?.on === undefined) return
     bound.add(agent)
+    const session = (): string => String(agent.session.id)
     const workspace = (): string => stateWorkspaceFor(ctx, agent)
+    const tokensOf = (text: string): Set<string> =>
+      new Set(text.split(/[^A-Za-z0-9_-]+/u).filter((token) => token !== ''))
+    const assignmentOf = (pending: PendingLaneStart, handle: string) => ({
+      laneKey: pending.laneKey,
+      fingerprint: pending.fingerprint,
+      handle,
+      callId: pending.callId,
+      mode: pending.mode,
+      ...(pending.scope === undefined ? {} : { scope: pending.scope }),
+      ...(pending.root === undefined ? {} : { root: pending.root }),
+    })
+    const releasePending = (state: AgentState, pending: PendingLaneStart): void => {
+      state.pendingLaneStarts.delete(pending.callId)
+      state.laneStartResults.delete(pending.callId)
+      state.laneStartReceipts.delete(pending.callId)
+      if (pending.root !== undefined) {
+        void releaseLaneRoot(workspace(), pending.callId, session()).catch(() => undefined)
+      }
+    }
     const completeLaneStart = (
       state: AgentState,
       pending: PendingLaneStart,
@@ -7089,57 +7126,67 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
     ): void => {
       state.pendingLaneStarts.delete(pending.callId)
       state.laneStartResults.delete(pending.callId)
+      state.laneStartReceipts.delete(pending.callId)
       state.observedLaneChildren.delete(handle)
-      state.laneRootChildren.set(handle, pending.callId)
-      state.laneAssignments.set(pending.laneKey, {
-        laneKey: pending.laneKey,
-        fingerprint: pending.fingerprint,
-        handle,
+      state.laneRootChildren.set(handle, {
         callId: pending.callId,
-        mode: pending.mode,
-        ...(pending.root === undefined ? {} : { root: pending.root }),
+        session: session(),
+        ...(pending.store === undefined ? {} : { store: pending.store }),
       })
+      state.laneAssignments.set(pending.laneKey, assignmentOf(pending, handle))
       if (pending.mode === 'write') {
-        void markLaneRootLive(workspace(), pending.callId, handle, String(agent.session.id)).catch(
+        void markLaneRootLive(workspace(), pending.callId, handle, session(), pending.store).catch(
           () => undefined,
         )
       }
     }
-    const joinLaneStart = (
+    const directParent = (info: unknown): string => {
+      const parent = (info as { parentSessionId?: unknown }).parentSessionId
+      return typeof parent === 'string' && parent !== '' ? parent : session()
+    }
+    const joinExact = (
       state: AgentState,
       pending: PendingLaneStart,
-      text: string,
-      child: { readonly handle: string; readonly runId: string },
+      text: string | undefined,
+      child: { readonly runId: string },
+      handle: string,
     ): boolean => {
-      if (!text.includes(child.handle) && !text.includes(child.runId)) return false
-      completeLaneStart(state, pending, child.handle)
+      if (text === undefined) return false
+      const tokens = tokensOf(text)
+      if (!tokens.has(handle) && !tokens.has(child.runId)) return false
+      completeLaneStart(state, pending, handle)
       return true
     }
     scoped.on('subagent/start', (info: SubagentRunInfo) => {
       try {
         const state = stateFor(agent)
-        const runId = String((info as { runId?: unknown }).runId ?? '')
+        if (directParent(info) !== session()) return
         const handle = String(info.id)
+        const runId = String((info as { runId?: unknown }).runId ?? '')
+        if (state.retiredLaneChildren.has(handle)) return
         // Older hosts and tests still carry the call id as the run id.
-        const match = [...state.pendingLaneStarts.entries()].find(
+        const legacy = [...state.pendingLaneStarts.entries()].find(
           ([callId]) => callId === runId || `run-${callId}` === runId,
         )
-        if (match !== undefined) {
-          completeLaneStart(state, match[1], handle)
+        if (legacy !== undefined) {
+          completeLaneStart(state, legacy[1], handle)
           return
         }
-        const child = { handle, runId }
         state.observedLaneChildren.set(handle, {
-          ...child,
-          parentSessionId: String(
-            (info as { parentSessionId?: unknown }).parentSessionId ?? agent.session.id,
-          ),
+          handle,
+          runId,
+          parentSessionId: directParent(info),
         })
-        // The provider mints an independent run UUID. The call's returned
-        // result names the child handle, so join the two halves here.
-        for (const pending of state.pendingLaneStarts.values()) {
-          const text = state.laneStartResults.get(pending.callId)
-          if (text !== undefined && joinLaneStart(state, pending, text, child)) return
+        for (const pending of [...state.pendingLaneStarts.values()]) {
+          if (state.laneStartReceipts.get(pending.callId) === handle) {
+            completeLaneStart(state, pending, handle)
+            return
+          }
+          if (
+            joinExact(state, pending, state.laneStartResults.get(pending.callId), { runId }, handle)
+          ) {
+            return
+          }
         }
       } catch {
         // Liveness observation never fails a delegation.
@@ -7149,19 +7196,32 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
       try {
         const state = stateFor(agent)
         const handle = String(info.id)
-        const reservedCall = state.laneRootChildren.get(handle)
-        if (reservedCall !== undefined) {
+        const runId = String((info as { runId?: unknown }).runId ?? '')
+        state.retiredLaneChildren.add(handle)
+        if (runId !== '') state.retiredLaneRuns.add(runId)
+        state.observedLaneChildren.delete(handle)
+        for (const pending of [...state.pendingLaneStarts.values()]) {
+          const receipt = state.laneStartReceipts.get(pending.callId)
+          const text = state.laneStartResults.get(pending.callId)
+          const tokens = text === undefined ? new Set<string>() : tokensOf(text)
+          if (receipt !== handle && !tokens.has(handle) && !tokens.has(runId)) continue
+          releasePending(state, pending)
+        }
+        const reserved = state.laneRootChildren.get(handle)
+        if (reserved !== undefined) {
           state.laneRootChildren.delete(handle)
-          // Release the reservation this child held even when a replacement
-          // worker has since overwritten the lane assignment.
-          void releaseLaneRoot(workspace(), reservedCall, String(agent.session.id)).catch(
+          void releaseLaneRoot(
+            workspace(),
+            reserved.callId,
+            reserved.session,
+            reserved.store,
+          ).catch(() => undefined)
+          void releaseLaneRootByChild(workspace(), handle, reserved.session, reserved.store).catch(
             () => undefined,
           )
-          void releaseLaneRootByChild(workspace(), handle).catch(() => undefined)
         }
         for (const [key, assignment] of [...state.laneAssignments]) {
-          if (assignment.handle !== handle) continue
-          state.laneAssignments.delete(key)
+          if (assignment.handle === handle) state.laneAssignments.delete(key)
         }
       } catch {
         // Liveness observation never fails a delegation.
@@ -7177,8 +7237,9 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
   } catch {
     // An unreadable registry leaves the lifecycle inert; the gates fail open.
   }
-  // A successful worker result names the child it started; join it to the
-  // pending tagged call even when the provider run id is an independent UUID.
+  // A successful worker receipt names an activation, not the child identity.
+  // Resolve the name through the delegating parent's catalog and never trust a
+  // substring: both the child and its direct parent must match exactly.
   ctx.on('tools/result', (exec, result) => {
     try {
       const agent = exec.agent
@@ -7186,45 +7247,153 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
       if (!WORKER_START_TOOLS.includes(exec.name)) return
       const state = stateFor(agent)
       const callId = String(exec.callId)
-      const pending = state.pendingLaneStarts.get(callId)
-      if (pending === undefined) return
+      if (!state.pendingLaneStarts.has(callId)) return
       const text = JSON.stringify(result).slice(0, 20_000)
-      const child = [...state.observedLaneChildren.values()].find(
-        (entry) => text.includes(entry.handle) || text.includes(entry.runId),
+      const sessionId = String(agent.session.id)
+      const workspace = stateWorkspaceFor(ctx, agent)
+      const tokens = new Set(text.split(/[^A-Za-z0-9_-]+/u).filter((token) => token !== ''))
+      if (
+        [...tokens].some(
+          (token) => state.retiredLaneChildren.has(token) || state.retiredLaneRuns.has(token),
+        )
+      ) {
+        const pending = state.pendingLaneStarts.get(callId)
+        if (pending !== undefined) {
+          state.pendingLaneStarts.delete(callId)
+          state.laneStartResults.delete(callId)
+          state.laneStartReceipts.delete(callId)
+          if (pending.root !== undefined) {
+            void releaseLaneRoot(workspace, callId, sessionId, pending.store).catch(() => undefined)
+          }
+        }
+        return
+      }
+      const direct = [...state.observedLaneChildren.values()].find(
+        (entry) =>
+          entry.parentSessionId === sessionId &&
+          (tokens.has(entry.handle) || tokens.has(entry.runId)) &&
+          !state.retiredLaneChildren.has(entry.handle),
       )
-      if (child !== undefined) {
-        state.laneStartResults.delete(callId)
+      if (direct !== undefined) {
+        const pending = state.pendingLaneStarts.get(callId)
+        if (pending !== undefined) {
+          state.pendingLaneStarts.delete(callId)
+          state.laneStartResults.delete(callId)
+          state.laneStartReceipts.delete(callId)
+          state.observedLaneChildren.delete(direct.handle)
+          state.laneRootChildren.set(direct.handle, {
+            callId,
+            session: sessionId,
+            ...(pending.store === undefined ? {} : { store: pending.store }),
+          })
+          state.laneAssignments.set(pending.laneKey, {
+            laneKey: pending.laneKey,
+            fingerprint: pending.fingerprint,
+            handle: direct.handle,
+            callId,
+            mode: pending.mode,
+            ...(pending.scope === undefined ? {} : { scope: pending.scope }),
+            ...(pending.root === undefined ? {} : { root: pending.root }),
+          })
+          if (pending.mode === 'write') {
+            void markLaneRootLive(workspace, callId, direct.handle, sessionId, pending.store).catch(
+              () => undefined,
+            )
+          }
+          return
+        }
+      }
+      const finish = (pending: PendingLaneStart, handle: string): void => {
         state.pendingLaneStarts.delete(callId)
-        state.observedLaneChildren.delete(child.handle)
-        state.laneRootChildren.set(child.handle, callId)
+        state.laneStartResults.delete(callId)
+        state.laneStartReceipts.delete(callId)
+        state.observedLaneChildren.delete(handle)
+        state.laneRootChildren.set(handle, {
+          callId,
+          session: sessionId,
+          ...(pending.store === undefined ? {} : { store: pending.store }),
+        })
         state.laneAssignments.set(pending.laneKey, {
           laneKey: pending.laneKey,
           fingerprint: pending.fingerprint,
-          handle: child.handle,
+          handle,
           callId,
           mode: pending.mode,
+          ...(pending.scope === undefined ? {} : { scope: pending.scope }),
           ...(pending.root === undefined ? {} : { root: pending.root }),
         })
         if (pending.mode === 'write') {
-          const workspace = workspaceFor(ctx, agent)
-          void markLaneRootLive(workspace, callId, child.handle, String(agent.session.id)).catch(
+          void markLaneRootLive(workspace, callId, handle, sessionId, pending.store).catch(
             () => undefined,
           )
         }
-      } else {
-        state.laneStartResults.set(callId, text)
       }
+      void (async () => {
+        const subagents = optionalService<SubagentRuntime>(ctx, 'subagents')
+        let resolved: string | undefined
+        if (subagents !== undefined) {
+          const names = [
+            ...text.matchAll(
+              /(?:^|[^A-Za-z0-9/_-])([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9/_-])/gu,
+            ),
+          ]
+            .map((match) => match[1] ?? '')
+            .filter((name) => name !== '' && name !== 'lead')
+            .slice(0, 6)
+          for (const name of names) {
+            try {
+              const id = await subagents.resolveName(agent, name, AbortSignal.timeout(1_000))
+              if (id !== undefined && id !== '') {
+                resolved = String(id)
+                break
+              }
+            } catch {
+              // A token that is not a catalog name is not a receipt identity.
+            }
+          }
+        }
+        const pending = state.pendingLaneStarts.get(callId)
+        if (pending === undefined) return
+        if (resolved !== undefined && state.retiredLaneChildren.has(resolved)) {
+          state.pendingLaneStarts.delete(callId)
+          state.laneStartResults.delete(callId)
+          state.laneStartReceipts.delete(callId)
+          if (pending.root !== undefined) {
+            void releaseLaneRoot(workspace, callId, sessionId).catch(() => undefined)
+          }
+          return
+        }
+        const child = resolved === undefined ? undefined : state.observedLaneChildren.get(resolved)
+        if (
+          child !== undefined &&
+          child.parentSessionId === sessionId &&
+          !state.retiredLaneChildren.has(child.handle)
+        ) {
+          finish(pending, child.handle)
+          return
+        }
+        if (resolved !== undefined) {
+          state.laneStartReceipts.set(callId, resolved)
+          return
+        }
+        const observed = [...state.observedLaneChildren.values()].find(
+          (entry) =>
+            entry.parentSessionId === sessionId &&
+            (tokens.has(entry.handle) || tokens.has(entry.runId)) &&
+            !state.retiredLaneChildren.has(entry.handle),
+        )
+        if (observed !== undefined) {
+          finish(pending, observed.handle)
+          return
+        }
+        state.laneStartResults.set(callId, text)
+      })()
     } catch {
       // A malformed result never fails the tool call.
     }
   })
 }
 
-/**
- * The pre-execute write-root guard. A tagged write lane must name its own
- * sibling checkout; the first pending start reserves that canonical root, and a
- * different start reusing it is denied before any writer launches.
- */
 function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentState): void {
   ctx.on('tools/pre-execute', async (exec, next) => {
     try {
@@ -7256,12 +7425,16 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
       }
       let reserved: Awaited<ReturnType<typeof reserveLaneRoot>>
       try {
-        reserved = await reserveLaneRoot(workspace, {
-          root: checked.root,
-          callId,
-          laneKey: target.laneKey,
-          session: String(agent.session.id),
-        })
+        reserved = await reserveLaneRoot(
+          workspace,
+          {
+            root: checked.root,
+            callId,
+            laneKey: target.laneKey,
+            session: String(agent.session.id),
+          },
+          { store: checked.root },
+        )
       } catch (error) {
         const detail = error instanceof LaneRootStoreError ? error.message : String(error)
         return {
@@ -7275,7 +7448,12 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
           reason: `lane root guard: lane "${target.laneKey}" cannot start in that root: ${reserved.reason}. Nothing was started.`,
         }
       }
-      state.pendingLaneStarts.set(callId, { ...target, callId, root: checked.root })
+      state.pendingLaneStarts.set(callId, {
+        ...target,
+        callId,
+        root: checked.root,
+        store: checked.root,
+      })
       return next()
     } catch (error) {
       // A reservation failure must not authorize a writer.
@@ -7294,12 +7472,18 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
       if (exec.agent === undefined || result.isError !== true) return
       const state = stateFor(exec.agent)
       const callId = String(exec.callId)
+      const pending = state.pendingLaneStarts.get(callId)
       state.pendingLaneStarts.delete(callId)
       for (const [key, assignment] of [...state.laneAssignments]) {
         if (assignment.callId !== callId) continue
         state.laneAssignments.delete(key)
       }
-      void releaseLaneRoot(workspaceFor(ctx, exec.agent), callId).catch(() => undefined)
+      void releaseLaneRoot(
+        workspaceFor(ctx, exec.agent),
+        callId,
+        String(exec.agent.session.id),
+        pending?.store,
+      ).catch(() => undefined)
     } catch {
       // A failed call's cleanup never fails the call.
     }
@@ -7557,7 +7741,7 @@ function installCheckpointGate(
         refuse(
           agent,
           budget,
-          composeParallelRequest(id, missing, config.maxMessageChars, plan.lanes),
+          composeParallelRequest(id, missing, config.maxMessageChars, plan.lanes, workspace),
           `goal-continuity: work checkpoint ${id} needs a tagged worker per lane`,
           `this turn closed without a live tagged worker for ${String(missing.length)} runnable lane(s) of ${id} after the refusal cap`,
           signal,
@@ -7774,6 +7958,9 @@ export function apply(ctx: Context, config?: Config): void {
         pendingLaneStarts: new Map(),
         observedLaneChildren: new Map(),
         laneStartResults: new Map(),
+        laneStartReceipts: new Map(),
+        retiredLaneChildren: new Set(),
+        retiredLaneRuns: new Set(),
         laneAssignments: new Map(),
         restartReviewed: new Set(),
         restartReviewPending: false,

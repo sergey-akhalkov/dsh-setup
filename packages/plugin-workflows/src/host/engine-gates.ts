@@ -688,7 +688,9 @@ function laneWorkerCall(
   return {
     ...(lane.mode === 'write'
       ? {
-          checkout: `git worktree add ${relativeCheckout} -b ${branch} || git worktree add ${relativeCheckout} ${branch}`,
+          // A retry after an unfinished worker reuses the registered checkout
+          // instead of trying to add the same path or branch again.
+          checkout: `git worktree add ${relativeCheckout} -b ${branch} || git -C ${relativeCheckout} rev-parse --show-toplevel`,
         }
       : {}),
     call: `subagent(description: "${quotedArg(`${planLaneTag(change, lane)}. Take lane ${String(lane.n)}.`.slice(0, 160))}", cwd: "${cwd}", prompt: "${quotedArg(prompt)}")`,
@@ -898,7 +900,7 @@ async function readCheckpointLaneViews(
 
 /** The `resource:` entry a note's reason names, when it names one. */
 function noteResource(reason: string): string | undefined {
-  return /resource:\s*([^\s,;]+)/u.exec(reason)?.[1]
+  return /resource:\s*(.+?)\s*$/u.exec(reason)?.[1]
 }
 
 /**
