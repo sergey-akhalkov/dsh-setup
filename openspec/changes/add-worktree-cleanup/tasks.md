@@ -36,13 +36,14 @@
 
 - [x] 5.1 Add the plugin to `packages/setup/defaults.yml` and the setup composition, run `pnpm build` and then `pnpm gen`, and commit the regenerated setup dependency tree, vendored package, and patch; verify `pnpm build` emits both the Host and Client outputs after lanes 3 and 4 merged, `pnpm gen:check` reports no drift, and the vendored package loads its Host modules and registered Client entry.
 - [x] 5.2 Document the bundle in `docs/plugins.md`, `README.md`, and `docs/DETAIL.md`, including the four config defaults, the permanent-versus-advisory protection split, and the report path; verify `pnpm lint` passes on the edited Markdown and the documented config keys match the schema.
-- [ ] 5.3 Verify the market and installer path: the setup bundle declares the new package dependency, the installer bundle lists are unchanged, `pnpm validate:repo`, `pnpm validate:composition`, and `pnpm validate:installer` pass, and the installer validator has run the installer against a throwaway Windows profile for this revision.
+- [x] 5.3 Verify the market and installer path: the setup bundle declares the new package dependency, the installer bundle lists are unchanged, `pnpm validate:repo`, `pnpm validate:composition`, and `pnpm validate:installer` pass, and the installer validator has run the installer against a throwaway Windows profile for this revision.
 
-  Remediation dependency (2026-11-28): the installer pass is still blocked on the lane-owned
-  `plugin-goal-continuity` publish-list fix. This branch's source package still omits `lane-roots.js`,
-  so `pnpm gen` regenerates a vendored Host entry that cannot import; the setup tree cannot be
-  validated as loadable. Re-run the installer evidence after the lead regenerates the vendored
-  setup bundle from the corrected package and record its tree ID here.
+  Remediation (2026-11-28, merged tree `95791fbc`): after merging main's lane-roots publish-list
+  fix, the vendored `@dsh-setup/plugin-goal-continuity/lib/index.js` imported successfully (9 exports)
+  with `lane-roots.js` present. `pnpm validate:installer` passed on DSH 0.2.2-rc.2 against a throwaway
+  `ci` profile (install.ps1 run, every declared bundle selected, setup last, second run a no-op, all
+  24 checks green); `packages/setup` tree under test:
+  `fe7a0793546de11033da4666b53bc774ecdbd540`.
 
 ## Historical: first panel acceptance (superseded)
 
@@ -144,14 +145,17 @@
   outcome, History after a sweep, a retained workspace after its last session ends, a direct in-use remove refusal, a dirty checkout whose turn starts after confirmation, a staged-only edit, a nested checkout counted once, a rescan before cache expiry, a same-path edit between diff and confirmation, an unknown-base review with force unavailable, an intermediate symlink that reads no external file, a fingerprint input budget exceeded by small-diff binaries with force unavailable, the ignored-files warning for a manual worktree, and History with `Sweep now` on the selected retained workspace. Record the before/after `git worktree list`, report files, and
   the key screenshots in `acceptance.json`.
 
-  Remediation status (2026-11-28): the code and regression suite now cover the review findings
-  (review-bound bulk fingerprints, junction containment, workspace-scoped History, overview rescan,
-  per-row bulk outcomes, pre-turn confirmation, and the preserved recorder fields). The live rerun
-  could not run in this environment: the installed DSH app is `0.2.2-rc.2`, whose packaged
-  `app.asar` profile boot exits before the acceptance script can drive a session, and the installed
-  CLI host has no live session to address (the plugin routes return `The session is not live in this
-  host`). The earlier rc.5 live record is preserved, not relabeled as this revision. The task stays
-  unchecked until the live walkthrough is rerun with a working DSH host.
+  Remediation status (2026-11-28, merged tree `95791fbc`): the code and regression suite now cover the
+  review findings (review-bound bulk fingerprints, junction containment, workspace-scoped History,
+  overview rescan, per-row bulk outcomes, pre-turn confirmation, and the preserved recorder fields).
+  The live rerun could not run in this environment. The installed DSH app is `0.2.2-rc.2`; its
+  packaged `app.asar` profile boot exits before the acceptance script can drive a session. A
+  throwaway CLI Web host (`dsh --profile accept` on a copied temp home, port 3992) started
+  successfully and served the built plugin, but every existing session was rejected with
+  `{"error":"The session is not live in this host"}`, and the Web UI's new-session flow needs an
+  interactive workspace directory chooser that headless Chrome cannot operate. The earlier rc.5 live
+  record is preserved, not relabeled as this revision. The task stays unchecked until the live
+  walkthrough is rerun with a working DSH host.
 - [x] 9.4 Check mockup parity: render the panel and overview at 718px and at a narrow width and compare
   the hierarchy, labels, states, and spacing with `mockups/worktrees-c-cleanup.png`,
   `worktrees-c-workspaces.png`, `worktrees-d-diff.png`, and `worktrees-review-sheet.png`; record any
