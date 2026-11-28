@@ -199,6 +199,11 @@ export interface CheckpointCloseRecord {
     readonly decisionKeys?: unknown;
     readonly bottleneckAge?: unknown;
     readonly bottleneckChanged?: unknown;
+    readonly epoch?: {
+        readonly goalId?: unknown;
+        readonly objectiveDigest?: unknown;
+        readonly materialCounter?: unknown;
+    };
     readonly bottleneck?: {
         readonly id?: unknown;
         readonly owner?: unknown;
@@ -206,6 +211,12 @@ export interface CheckpointCloseRecord {
         readonly blockingLanes?: unknown;
         readonly targets?: unknown;
     };
+}
+/** The current material goal epoch the close compares against. */
+export interface CheckpointGoalEpoch {
+    readonly goalId: string;
+    readonly objectiveDigest: string;
+    readonly materialCounter: number;
 }
 export interface CheckpointObservation {
     readonly toolName: string;
@@ -286,6 +297,8 @@ export declare function checkpointCloseIssue(input: {
     readonly checkpointOrder?: number;
     /** The effective assumption policy; absent means unknown, so an assumption is not eligible. */
     readonly defaultOnPending?: boolean;
+    /** The current goal epoch; an assumed decision with a stale epoch does not pass. */
+    readonly epoch?: CheckpointGoalEpoch;
 }): string | undefined;
 /** The completion branch: applies only when the task list is fully checked. */
 export declare function taskReviewCompletion(workspace: string, change: string, options?: ReviewUnitTextOptions): {
@@ -307,6 +320,7 @@ export declare function checkpointGateIssue(workspace: string, checkpointPath: s
     }[];
     readonly checkpointOrder?: number;
     readonly defaultOnPending?: boolean;
+    readonly epoch?: CheckpointGoalEpoch;
 }): {
     readonly text: string;
 } | undefined;

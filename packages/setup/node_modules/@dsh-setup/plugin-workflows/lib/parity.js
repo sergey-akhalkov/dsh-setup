@@ -796,6 +796,16 @@ function checkpointRecordDigest(record) {
         !Array.isArray(record.decisions)) {
         return undefined;
     }
+    const epoch = isRecord(record.epoch) &&
+        typeof record.epoch.goalId === 'string' &&
+        typeof record.epoch.objectiveDigest === 'string' &&
+        typeof record.epoch.materialCounter === 'number'
+        ? {
+            goalId: record.epoch.goalId,
+            objectiveDigest: record.epoch.objectiveDigest,
+            materialCounter: record.epoch.materialCounter,
+        }
+        : undefined;
     return createHash('sha256')
         .update(JSON.stringify({
         checkpointId: record.checkpoint,
@@ -809,6 +819,7 @@ function checkpointRecordDigest(record) {
                     : {}),
             }
             : {}),
+        ...(epoch === undefined ? {} : { epoch }),
     }))
         .digest('hex');
 }
@@ -1177,6 +1188,16 @@ export function checkpointCloseIssue(input) {
             }
             if (input.defaultOnPending !== true) {
                 return `bottleneck "${id}" records an assumed decision while the effective defaultOnPending policy is not enabled; record the authenticated answer instead`;
+            }
+            // The decision is bound to the goal epoch it was authenticated under; a
+            // material goal change (including an edit and revert) makes it stale.
+            const recordedEpoch = record.epoch;
+            if (input.epoch === undefined ||
+                recordedEpoch === undefined ||
+                recordedEpoch.goalId !== input.epoch.goalId ||
+                recordedEpoch.objectiveDigest !== input.epoch.objectiveDigest ||
+                recordedEpoch.materialCounter !== input.epoch.materialCounter) {
+                return `bottleneck "${id}" records an assumed decision whose goal epoch no longer matches; write an amended work_checkpoint before the close`;
             }
         }
         // The record must be the latest host-observed write, not an older file a failed overwrite left behind.

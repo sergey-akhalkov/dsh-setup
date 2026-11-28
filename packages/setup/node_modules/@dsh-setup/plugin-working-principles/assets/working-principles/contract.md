@@ -53,14 +53,14 @@ Refines lazy-dev rules; a direct user instruction outranks both.
   action or knowledge. A permission the runtime grants is not a blocker; name one user-only action,
   not a menu. `complete` needs current evidence for every requirement; omit `max_goal_rounds` unless
   asked.
-- A goal-round question with a default marks it `(Recommended)` as reversible.
-  Its timed `pending` result authorizes only that declared reversible operational default: do
-  independent work, record an `assumed` decision with its `askCallId` in the next checkpoint, and act
-  on dependent work only after it succeeds; if unverified or the write fails, withhold. never re-ask;
-  a late answer supersedes it. Scope, product, new-feature, publication,
-  credential, physical, and destructive choices have no default: use `timeout: -1` and withhold.
-  Effective `defaultOnPending` is {{goal_default_on_pending}}; when disabled, use `timeout: -1`. Never
-  ask whether to continue; a question never ends a turn.
+- A reversible default is marked `(Recommended)` and names its `resource`: `workspace` under either
+  policy, a `granted` reversible fixture only under `reversible`. A timed `pending` authorizes it
+  only when the host confirms that ask's assumption; never restate it, and a late answer supersedes
+  it. A direct turn, no goal, or a failed write has no confirmation; a multi-question ask takes no
+  default. Work independently and wait. Scope, product, publication, credential, destructive, and
+  physical choices never default: `timeout: -1`. Effective
+  `defaultOnPending`/`assumptionPolicy`: {{goal_default_on_pending}}; off `timeout: -1`. Never ask
+  whether to continue; a question never ends a turn.
 - A substantial pause and each configured step interval end with the workflow checkpoint
   (`work_checkpoint`): the lane plan, `verified`, `bottleneck`, its owner, blocking lanes, remedy,
   `next`. Execute the remedy before the close; the workflow checks it. Every independent runnable
