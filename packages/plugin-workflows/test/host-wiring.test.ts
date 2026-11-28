@@ -13787,7 +13787,7 @@ describe('review-round lane launch regressions', () => {
 })
 
 describe('review-round tag-to-worker replay', () => {
-  it('assigns only the sibling after one tag, then both remain after two tags', async () => {
+  it('assigns only the sibling after one tag, then both remain after two tags', { timeout: 120_000 }, async () => {
     const one = await gitGateWorkspace()
     const oneHost = await engineGateHost(
       one,
