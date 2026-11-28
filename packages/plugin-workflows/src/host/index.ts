@@ -1059,7 +1059,7 @@ function settledWholeScopeText(
     const failureClass = settled.record.failureClass
     const detail =
       settled.record.error === undefined ? '' : `: ${settled.record.error.slice(0, 160)}`
-    return `the ${definition.id} review is settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}; ${remedy}`
+    return `the ${definition.id} review is settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}${concentratedClassSuffix(settled.record.findings)}; ${remedy}`
   }
   return `the ${definition.id} review is settled on PASS at digest ${settled.digest} (record ${settled.recordPath})`
 }
@@ -7130,9 +7130,33 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             replies,
           }
         })()
-        const effectiveDefaultOnPending =
-          optionalService<{ defaultOnPending?: boolean }>('goalContinuityStatus')
-            ?.defaultOnPending === true
+        const goalContinuity = optionalService<{
+          defaultOnPending?: boolean
+          epochFor?: (agent: unknown) => unknown
+        }>('goalContinuityStatus')
+        const effectiveDefaultOnPending = goalContinuity?.defaultOnPending === true
+        const isGoalEpoch = (
+          value: unknown,
+        ): value is { goalId: string; objectiveDigest: string; materialCounter: number } => {
+          if (typeof value !== 'object' || value === null) return false
+          const epoch = value as {
+            goalId?: unknown
+            objectiveDigest?: unknown
+            materialCounter?: unknown
+          }
+          return (
+            typeof epoch.goalId === 'string' &&
+            typeof epoch.objectiveDigest === 'string' &&
+            typeof epoch.materialCounter === 'number'
+          )
+        }
+        const goalEpoch = ((): unknown => {
+          try {
+            return goalContinuity?.epochFor?.(payload.agent)
+          } catch {
+            return undefined
+          }
+        })()
         const checkpointOptions = (turn: number) => ({
           ...checkpointFreshness(sessionId, turn),
           workerVisible: workerToolVisible(payload.agent),
@@ -7147,6 +7171,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             ? {}
             : { checkpointOrder: replyEvidence.checkpointOrder }),
           defaultOnPending: effectiveDefaultOnPending,
+          ...(isGoalEpoch(goalEpoch) ? { epoch: goalEpoch } : {}),
         })
         const checkpointTurnOf = (path: string): number | undefined => {
           const name = path.replaceAll('\\', '/').split('/').at(-1) ?? ''

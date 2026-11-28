@@ -3871,6 +3871,94 @@ describe('turn-close lane dispatch', () => {
     })
   })
 
+  it('names a settled whole-scope ERROR and its concentrated class', async () => {
+    const workspace = await gitGateWorkspace(`# Tasks
+
+## 1. Engine
+
+- [ ] 1.1 Later engine task
+`)
+    const host = await engineGateHost(workspace)
+    await gateWrite(host, 'openspec/changes/auth/proposal.md')
+    const runs = await import('../src/host/runs.ts')
+    const { HostAuth } = await import('../src/host/host-auth.ts')
+    const { currentSpecDigest, reviewDigest } = await import('../src/host/evidence.ts')
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const specDigest = await currentSpecDigest(workspace, 'auth')
+    if (specDigest === undefined) throw new Error('the change digest is missing')
+    const digest = reviewDigest({ scope: 'whole', specDigest })
+    const recordPath = '.dsh/workflows/records/spec-review/auth/spec.json'
+    // engineGateHost's seeded PASS already creates the record directory inside
+    // the temporary workspace; the error record overwrites that seeded file.
+    const writeError = async (findings: readonly Record<string, unknown>[]): Promise<void> => {
+      await writeFile(
+        join(workspace, recordPath),
+        `${JSON.stringify({
+          rule: 'spec-review',
+          change: 'auth',
+          phase: 'spec',
+          scope: 'whole',
+          digest,
+          verdict: 'ERROR',
+          findings,
+          failureClass: 'invalid-output',
+          error: 'the reviewer returned prose only',
+          target: { provider: 'codex-subagent' },
+          time: '2026-11-20T00:00:00.000Z',
+        })}\n`,
+        'utf8',
+      )
+    }
+    await writeError([])
+    const attempted = runs.createRun({
+      definition: 'spec-review',
+      trigger: 'turn.stopping',
+      session: 'session-1',
+      workspace,
+      context: { name: 'auth' },
+      steps: ['review'],
+      id: 'run-whole-scope-error',
+      now: 1_000,
+    })
+    await runs.writeRun(
+      workspace,
+      runs.settleStep(attempted, 'review', 'failed', {
+        at: 1_100,
+        evidence: { kind: 'record', path: recordPath, digest },
+      }),
+      auth,
+    )
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    const emptyText = steered(host)
+    expect(emptyText).toContain('settled on ERROR (invalid-output)')
+    expect(emptyText).toContain('the reviewer returned prose only')
+    expect(emptyText).not.toContain('concentrated classes')
+    // A terminal ERROR that still carries repeated findings names the class in
+    // the close refusal, exactly as a FINDINGS record does.
+    await writeError([
+      {
+        severity: 'P1',
+        class: 'missing-test',
+        title: 'No test',
+        evidence: 'the change has no test',
+        fix: 'add the test',
+      },
+      {
+        severity: 'P1',
+        class: 'missing-test',
+        title: 'No second test',
+        evidence: 'the second path has no test',
+        fix: 'add the second test',
+      },
+    ])
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+    const classText = steered(host)
+    expect(classText).toContain('concentrated classes: missing-test (2)')
+    expect(classText).toContain('design change')
+    expect(classText).toContain('owner decision')
+    expect(await taskRuns(workspace)).toHaveLength(0)
+  })
+
   it('suppresses a settled whole-scope trigger and refuses a foreign verdict without a local run', async () => {
     const workspace = await gitGateWorkspace(`# Tasks
 
@@ -13813,9 +13901,51 @@ describe('agent archive integration review requirement', () => {
       defaultGit,
       AbortSignal.timeout(10_000),
     )
+    const integrationPath = join(integrationRecord, 'integration.json')
+    const integrationDigest = reviewDigest({
+      scope: 'whole',
+      specDigest: specDigest as string,
+      tree,
+    })
+    // A current integration FINDINGS record with a concentrated class is still
+    // not a PASS, and the archive diagnostic never adds the class line.
     await writeFile(
-      join(integrationRecord, 'integration.json'),
-      `${JSON.stringify({ rule: 'integration-review', change: 'auth', phase: 'integration', scope: 'whole', verdict: 'PASS', digest: reviewDigest({ scope: 'whole', specDigest: specDigest as string, tree }), findings: [], time: '2026-11-08T00:00:00.000Z', target: { provider: 'codex-subagent' } })}\n`,
+      integrationPath,
+      `${JSON.stringify({
+        rule: 'integration-review',
+        change: 'auth',
+        phase: 'integration',
+        scope: 'whole',
+        verdict: 'FINDINGS',
+        digest: integrationDigest,
+        findings: [
+          {
+            severity: 'P1',
+            class: 'missing-test',
+            title: 'No integration test',
+            evidence: 'the integration path has no test',
+            fix: 'add the integration test',
+          },
+          {
+            severity: 'P1',
+            class: 'missing-test',
+            title: 'No second integration test',
+            evidence: 'the second integration path has no test',
+            fix: 'add the second integration test',
+          },
+        ],
+        time: '2026-11-08T00:00:00.000Z',
+        target: { provider: 'codex-subagent' },
+      })}\n`,
+      'utf8',
+    )
+    const currentFindings = await archive('archive-current-findings-integration')
+    expect(currentFindings?.kind).toBe('deny')
+    expect(currentFindings?.reason).toContain('integration-review')
+    expect(currentFindings?.reason).not.toContain('concentrated classes')
+    await writeFile(
+      integrationPath,
+      `${JSON.stringify({ rule: 'integration-review', change: 'auth', phase: 'integration', scope: 'whole', verdict: 'PASS', digest: integrationDigest, findings: [], time: '2026-11-08T00:00:00.000Z', target: { provider: 'codex-subagent' } })}\n`,
       'utf8',
     )
     const allowed = await archive('archive-current-integration')

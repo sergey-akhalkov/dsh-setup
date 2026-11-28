@@ -47,7 +47,12 @@ function verdict(value: Record<string, unknown>): string {
 function operational(defaultLabel = DEFAULT_LABEL): string {
   return verdict({
     verdict: 'blocker',
-    classification: { kind: 'operational', default: defaultLabel, reversible: true },
+    classification: {
+      kind: 'operational',
+      default: defaultLabel,
+      reversible: true,
+      resource: 'workspace',
+    },
     evidence: [],
     confidence: 'high',
   })
@@ -307,7 +312,12 @@ describe('checkpoint decision authentication', () => {
         join(directory, name),
         `${JSON.stringify({
           ...record,
-          classification: { kind: 'operational', default: DEFAULT_LABEL, reversible: true },
+          classification: {
+            kind: 'operational',
+            default: DEFAULT_LABEL,
+            reversible: true,
+            resource: 'workspace',
+          },
         })}\n`,
         'utf8',
       )
@@ -371,7 +381,12 @@ describe('checkpoint decision authentication', () => {
         `${JSON.stringify({
           ...record,
           reviewed: true,
-          classification: { kind: 'operational', default: DEFAULT_LABEL, reversible: true },
+          classification: {
+            kind: 'operational',
+            default: DEFAULT_LABEL,
+            reversible: true,
+            resource: 'workspace',
+          },
         })}\n`,
         'utf8',
       )
@@ -802,7 +817,7 @@ it('protects still-answerable assumptions from ledger eviction', async () => {
   }
 })
 
-it('restores a signed review in a fresh host context', async () => {
+it('re-reviews a cached operational question in a fresh host context', async () => {
   const first = await BlockReviewHarness.create({ respond: () => operational() })
   try {
     roundTurn(first.harness)
@@ -817,6 +832,9 @@ it('restores a signed review in a fresh host context', async () => {
     try {
       roundTurn(second.harness)
       const retry = await second.harness.question(ASK)
+      // A signed cache entry decides the gate, but never restores assumption
+      // trust: the fresh host charges one review for the operational verdict.
+      expect(second.harness.startCalls).toHaveLength(1)
       second.harness.dispatchQuestion(retry.callId, { pending: true, callId: retry.callId })
       const result = await second.harness.checkpoint(
         planWith([

@@ -69,18 +69,19 @@ describe('always-on contract budget', () => {
       ' ',
     )
     expect(section).toContain('`pending`')
-    expect(section).toContain('declared reversible operational default')
-    expect(section).toContain('record an `assumed` decision')
-    expect(section).toContain('`askCallId`')
-    expect(section).toContain('never re-ask')
-    expect(section).toContain('late answer supersedes it')
-    expect(section).toContain('only after it succeeds')
-    expect(section).toContain('if unverified or the write fails, withhold')
+    expect(section).toContain('A reversible default is marked `(Recommended)`')
+    expect(section).toContain('host confirms that ask')
+    expect(section).toContain('late answer supersedes')
+    expect(section).toContain('a multi-question ask takes no default')
+    expect(section).toContain('Work independently and wait')
+    expect(section).toContain('`workspace` under either policy')
+    expect(section).toContain('a `granted` reversible fixture only under `reversible`')
     expect(section).toContain(
-      'Scope, product, new-feature, publication, credential, physical, and destructive choices have no default',
+      'Scope, product, publication, credential, destructive, and physical choices never default: `timeout: -1`',
     )
-    expect(section).toContain('use `timeout: -1`')
-    expect(section).toContain('Effective `defaultOnPending` is {{goal_default_on_pending}}')
+    expect(section).toContain(
+      'Effective `defaultOnPending`/`assumptionPolicy`: {{goal_default_on_pending}}',
+    )
     expect(section).toContain('Never ask whether to continue')
   })
 

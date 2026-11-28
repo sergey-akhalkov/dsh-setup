@@ -1057,6 +1057,10 @@ describe('owned checkpoint decisions', () => {
         readonly questionReplies?: readonly { readonly askCallId: string; readonly order: number }[]
       } = {},
     ) => {
+      const assumed = decisions.some((decision) => decision.kind === 'assumed')
+      const epoch = assumed
+        ? { goalId: 'goal-1', objectiveDigest: 'a'.repeat(32), materialCounter: 0 }
+        : undefined
       const digest = createHash('sha256')
         .update(
           JSON.stringify({
@@ -1064,6 +1068,7 @@ describe('owned checkpoint decisions', () => {
             revision: 1,
             decisions,
             bottleneckAge: 2,
+            ...(epoch === undefined ? {} : { epoch }),
           }),
         )
         .digest('hex')
@@ -1077,6 +1082,7 @@ describe('owned checkpoint decisions', () => {
           callId,
           digest,
           decisions,
+          ...(epoch === undefined ? {} : { epoch }),
         },
         checkpointId: 'checkpoint-1-aaaaaaaa',
         observations: [
@@ -1093,6 +1099,7 @@ describe('owned checkpoint decisions', () => {
         checkpointOrder: options.checkpointOrder ?? 2,
         questionReplies: options.questionReplies ?? [],
         defaultOnPending: options.defaultOnPending ?? true,
+        ...(epoch === undefined ? {} : { epoch }),
       })
     }
     expect(close([{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }])).toBeUndefined()
@@ -1341,6 +1348,7 @@ describe('owned checkpoint decisions', () => {
       )
       .digest('hex')
     const edited = [{ id: 'guard', askCallId: 'ask-1', kind: 'assumed', reversible: true }]
+    const epoch = { goalId: 'goal-1', objectiveDigest: 'a'.repeat(32), materialCounter: 0 }
     expect(
       checkpointCloseIssue({
         record: {
@@ -1352,6 +1360,7 @@ describe('owned checkpoint decisions', () => {
           digest,
           lanes: [],
           decisions: edited,
+          epoch,
           bottleneck: {
             id: 'guard',
             owner: 'lead',
@@ -1373,8 +1382,130 @@ describe('owned checkpoint decisions', () => {
         bottleneckAge: 2,
         checkpointOrder: 2,
         defaultOnPending: true,
+        epoch,
       }),
     ).toContain('do not match')
+  })
+
+  it('refuses a stale goal epoch and passes a goal-less adoption checkpoint', () => {
+    const epoch = { goalId: 'goal-1', objectiveDigest: 'a'.repeat(32), materialCounter: 1 }
+    const decisions = [{ id: 'guard', askCallId: 'ask-1', kind: 'assumed', reversible: true }]
+    const digest = createHash('sha256')
+      .update(
+        JSON.stringify({
+          checkpointId: 'checkpoint-1-aaaaaaaa',
+          revision: 1,
+          decisions,
+          epoch,
+        }),
+      )
+      .digest('hex')
+    const assumedInput = {
+      record: {
+        version: 2,
+        checkpoint: 'checkpoint-1-aaaaaaaa',
+        revision: 1,
+        outcome: 'continue',
+        callId: 'call-cp',
+        digest,
+        lanes: [],
+        decisions,
+        epoch,
+        bottleneck: {
+          id: 'guard',
+          owner: 'lead',
+          action: 'user_decision',
+          blockingLanes: [],
+        },
+      },
+      checkpointId: 'checkpoint-1-aaaaaaaa',
+      observations: [
+        {
+          toolName: 'work_checkpoint',
+          arguments: {},
+          ok: true,
+          seq: 1,
+          callId: 'call-cp',
+          detail: `Decision digest ${digest}; call call-cp.`,
+        },
+      ],
+      bottleneckAge: 0,
+      checkpointOrder: 2,
+      defaultOnPending: true,
+      epoch,
+    } as const
+    // A resume or round-cap extension preserves the epoch and still passes.
+    expect(checkpointCloseIssue(assumedInput)).toBeUndefined()
+    expect(
+      checkpointCloseIssue({
+        ...assumedInput,
+        epoch: { ...epoch, materialCounter: 2 },
+      }),
+    ).toContain('goal epoch')
+    expect(
+      checkpointCloseIssue({
+        ...assumedInput,
+        epoch: { ...epoch, objectiveDigest: 'b'.repeat(32) },
+      }),
+    ).toContain('goal epoch')
+    expect(
+      checkpointCloseIssue({
+        ...assumedInput,
+        epoch: undefined,
+      }),
+    ).toContain('goal epoch')
+
+    // A goal-less adoption checkpoint carries no assumed decision and no epoch.
+    const adoptionDigest = createHash('sha256')
+      .update(
+        JSON.stringify({
+          checkpointId: 'checkpoint-1-aaaaaaaa',
+          revision: 1,
+          decisions: [],
+        }),
+      )
+      .digest('hex')
+    expect(
+      checkpointCloseIssue({
+        record: {
+          version: 2,
+          checkpoint: 'checkpoint-1-aaaaaaaa',
+          revision: 1,
+          outcome: 'continue',
+          callId: 'call-cp',
+          digest: adoptionDigest,
+          lanes: [],
+          decisions: [],
+          bottleneck: {
+            id: 'next',
+            owner: 'lead',
+            action: 'lead_action',
+            blockingLanes: [],
+            targets: ['src/a.ts'],
+          },
+        },
+        checkpointId: 'checkpoint-1-aaaaaaaa',
+        observations: [
+          {
+            toolName: 'work_checkpoint',
+            arguments: {},
+            ok: true,
+            seq: 1,
+            callId: 'call-cp',
+            detail: `Decision digest ${adoptionDigest}; call call-cp.`,
+          },
+          {
+            toolName: 'write',
+            arguments: { file_path: 'src/a.ts' },
+            ok: true,
+            seq: 2,
+          },
+        ],
+        bottleneckAge: 2,
+        checkpointOrder: 2,
+        defaultOnPending: true,
+      }),
+    ).toBeUndefined()
   })
 
   it('refuses the turn close while a checkpoint issue is present', () => {

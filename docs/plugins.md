@@ -225,26 +225,39 @@ later direct message clears, and the supervisor otherwise reads the session's la
   authenticated `answered` or eligible `assumed` decision, stops the run: an armed goal is
   **disarmed** so the driver admits no further round, a disarmed one is not resumed, and one bounded
   notice names the plan. The goal phase never changes, so a message or `/goal resume` continues;
-- a timed `ask_user_question` that returns `pending` holds the next round until an authenticated
-  `assumed` (or a later `answered`) decision is recorded; a pending ask with no outcome writes the
-  `pending-decision` withholding. The same decision is denied at dispatch while its reservation or
-  outcome is current, including across goal rounds and a restart;
+- a timed `ask_user_question` that returns `pending` on a single-question, goal-scoped,
+  agent-initiated ask is settled by a host-recorded assumption when the effective
+  `assumptionPolicy` admits the review's `resource`: `workspace` under either policy, `granted` only
+  under `reversible` with the unchanged covering grant. The record is
+  `.dsh/goal-continuity/state/<hashed-session>/assumptions/<ask-call-id>.json`; only the in-process
+  confirmation releases the next round, so the file alone never does. The next checkpoint merges it
+  as an `assumed` decision with the goal epoch. An ask with no admissible default writes the
+  `pending-decision` withholding and holds only the next round; the current turn continues its
+  independent lane and closes withheld with the visible UNCHECKED notice. The same decision is denied
+  at dispatch while its reservation or outcome is current, including across goal rounds and a
+  restart; after a restart the restored ask is re-reviewed once, charged to the review bound, and an
+  armed goal is disarmed until that review succeeds;
 - two consecutive no-effect goal rounds — no write, no worker start, no checkpoint — stop the run;
   an effective round or a direct user message resets the count;
 - a loop-guard reset stops the run: the goal stays active and disarmed, one notice names the guard
   follow-up, and the follow-up's resumable settlement releases the suppression and lets the ordinary
   rules resume. A below-threshold follow-up with no checkpoint records one visible stop;
 - a `loop-guard` final stop, an unrecognized hook cancellation, `max-tokens`, an agent error, or an
-  exhausted transport claims one compaction recovery, compacts, and resumes once; a done plan, an
-  unresolved or pending decision, a user Stop, a spent budget or round cap, an unavailable or failed
-  compaction, or `recovery.enabled: false` blocks with `continuity-stopped` instead;
+  exhausted transport claims one compaction recovery; when compaction is unavailable or the resume
+  fails the supervisor retries with a changed-route directive up to `recovery.maxContinuityStops`
+  (0-10, default 3; 0 blocks as before). The count is keyed by goal id and reset by an effective
+  round; at the bound the supervisor steers one wall question with 2-4 options and a recommended
+  reversible default. A done plan, an outstanding decision without an authenticated outcome, a user
+  Stop, a spent budget or round cap, and `recovery.enabled: false` are never retried and follow their
+  own block, withholding, or marker;
 - a user-aborted goal round is the exception: it already ends through the driver's durable pause, so
   the supervisor never disarms it.
 
 The durable local state sits under `.dsh/goal-continuity/state/<hashed-session>/`: the versioned
 `known-clear` record, the user-stop marker, the per-reason withholding, the consumed resume and
-extension counters, the recovery claim, and the bounded `status.json` lines. A restored session with
-missing state withholds rather than resuming. `resumeAfterRestart` is `false`, `true`, or
+extension counters, the recovery claim, the bounded `status.json` lines, and the
+`assumptions/<ask-call-id>.json` records the host writes for confirmed defaults. A restored session
+with missing state withholds rather than resuming. `resumeAfterRestart` is `false`, `true`, or
 `unattended` (the shipped default); origin does not affect it.
 
 `resumeAfterUserStop: never` (the shipped default) applies the first rule to a Stop on any turn;
@@ -255,8 +268,10 @@ The same row makes one bounded, read-only review call and delivers the work-chec
 - a **user-decision review** gates both a proposed `blocked` update and an `ask_user_question` call
   through a `tools/pre-execute` decision, using the shared `goal-reviewer` preset: a `blocker`
   verdict allows the call, and a `not-blocker` verdict denies it with the reviewer's next action, so
-  an unjustified question never holds the turn open. An allowed operational question carries the
-  reviewer's `classification` (the declared reversible default), persisted under
+  an unjustified question never holds the turn open. It reviews any agent-initiated turn of an active
+  goal, not only a goal round; a direct-user turn, a subagent call, and an ask before the first
+  adoption are not reviewed. An allowed operational question carries the reviewer's `classification`
+  (the declared default and its `resource`, `workspace` or `granted`), persisted under
   `.dsh/goal-continuity/block-review/<goal-id>/questions/<ask-call-id>.json` for the checkpoint
   tool's write-time authentication; the block and the question share the digest-bound record (which
   keeps the `block` or `question` subject), the per-goal review bound, and the error, unavailable,
@@ -268,8 +283,11 @@ The same row makes one bounded, read-only review call and delivers the work-chec
   the turn (at most `maxBlocks` refusals, then a visible UNCHECKED notice), and, when the decision
   declares parallel remaining work, requires a tagged worker start. The request is non-waking, and the
   record stays local under `.dsh/work-checkpoints/`. A checkpoint may carry authenticated `decisions`
-  (`answered` or `assumed`); a `user_decision` remedy needs one of them, never a dispatched or pending
-  question alone.
+  (`answered` or `assumed`); the tool merges an in-process trusted assumption the model omitted,
+  requires the same trust for a model-supplied `assumed` entry, and records the goal epoch with an
+  assumed decision. A `user_decision` remedy needs one of them, never a dispatched or pending
+  question alone; a `resource: granted` entry under `operational` is rejected at write time, so the
+  close never sees it.
 
 How long a question may hold the turn is a preset setting, not the review's: the setup's
 `dsh-setup-question-timeout` row derives the timed `ask_user_question` of every preset, its watched
@@ -278,20 +296,24 @@ settings file is the supported knob, and the policy for a pending result is in
 
 The row ships enabled with `resumeAfterRestart: unattended`, `resumeAfterUserStop: never`,
 `autoGoal: substantial`, `autoGoalMinToolCalls: 20`, `watchdogSeconds: 30`,
-`watchdogGraceSeconds: 60`, `defaultOnPending: true`, `recovery.enabled: true`,
-`maxSessionResumes: 20`, `roundExtension: 1000`, `maxRoundExtensions: 2`, `hardMaxGoalRounds: 5000`,
-`blockReview.enabled: true`, `blockReview.reviewQuestions: true`, and `checkpoint.enabled: true`. The
+`watchdogGraceSeconds: 60`, `defaultOnPending: true`, `assumptionPolicy: reversible` in the setup
+bundle (the standalone plugin default is `operational`), `recovery.enabled: true`,
+`recovery.maxContinuityStops: 3`, `maxSessionResumes: 20`, `roundExtension: 1000`,
+`maxRoundExtensions: 2`, `hardMaxGoalRounds: 5000`, `blockReview.enabled: true`,
+`blockReview.reviewQuestions: true`, and `checkpoint.enabled: true`. The
 checkpoint defaults to `minToolCalls: 4`, `requireWrite: true`, `maxBlocks: 3`, `enforceParallel:
 true`, `stepInterval: 40`, `maxMessageChars: 1200`, and `periodic: false`. The setup ships
 `checkpoint.automation: false` with `checkpoint.periodic: true`: the `retro` definition owns the
 close, and the plugin keeps the bounded mid-turn request. Set `resumeAfterRestart: false` to keep a
 restored goal disarmed, `autoGoal: off` to supervise only user-created goals, `defaultOnPending:
-false` to forbid assumptions, or `recovery.enabled: false` to block terminal stops instead of
-compacting. Set `blockReview.reviewQuestions: false` to review only blocks and leave questions
-unexamined, set `checkpoint.periodic: false` to silence only the mid-turn request, set
-`checkpoint.enabled: false` to keep continuity and the review while disabling only the checkpoint, or
-set `enabled: false`/disable the row to restore stock DSH goal behavior with no adoption, watchdog,
-recovery, disarm, resume, extension, block, suppression, notice, question review, or checkpoint.
+false` to forbid assumptions, `assumptionPolicy: operational` to admit only workspace defaults,
+`recovery.maxContinuityStops: 0` to restore the immediate terminal block, or `recovery.enabled: false`
+to block terminal stops instead of compacting. Set `blockReview.reviewQuestions: false` to review
+only blocks and leave questions unexamined, set `checkpoint.periodic: false` to silence only the
+mid-turn request, set `checkpoint.enabled: false` to keep continuity and the review while disabling
+only the checkpoint, or set `enabled: false`/disable the row to restore stock DSH goal behavior with
+no adoption, watchdog, recovery, disarm, resume, extension, block, suppression, notice, question
+review, or checkpoint.
 
 The checkpoint was added by the `replace-rare-triggers-with-work-checkpoints` change, which removed
 the earlier goal-round speed review; a leftover `speedReview` object in a profile is accepted, warns

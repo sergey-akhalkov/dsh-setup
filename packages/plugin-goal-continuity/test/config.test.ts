@@ -58,7 +58,8 @@ describe('goal continuity configuration', () => {
       watchdogSeconds: 30,
       watchdogGraceSeconds: 60,
       defaultOnPending: true,
-      recovery: { enabled: true },
+      assumptionPolicy: 'operational',
+      recovery: { enabled: true, maxContinuityStops: 3 },
       maxSessionResumes: 20,
       roundExtension: 1000,
       maxRoundExtensions: 2,
@@ -86,7 +87,8 @@ describe('goal continuity configuration', () => {
         watchdogSeconds: 0,
         watchdogGraceSeconds: 0,
         defaultOnPending: false,
-        recovery: { enabled: false },
+        assumptionPolicy: 'reversible',
+        recovery: { enabled: false, maxContinuityStops: 0 },
         maxSessionResumes: 0,
         roundExtension: 1,
         maxRoundExtensions: 0,
@@ -128,7 +130,8 @@ describe('goal continuity configuration', () => {
       watchdogSeconds: 0,
       watchdogGraceSeconds: 0,
       defaultOnPending: false,
-      recovery: { enabled: false },
+      assumptionPolicy: 'reversible',
+      recovery: { enabled: false, maxContinuityStops: 0 },
       maxSessionResumes: 0,
       roundExtension: 1,
       maxRoundExtensions: 0,
@@ -268,6 +271,13 @@ describe('goal continuity configuration', () => {
     expect(resolveConfig({ recovery: { enabled: false } }).recovery.enabled).toBe(false)
     expect(resolveConfig({ recovery: {} }).recovery.enabled).toBe(true)
     expect(resolveConfig({ recovery: undefined }).recovery.enabled).toBe(true)
+    expect(resolveConfig({}).recovery.maxContinuityStops).toBe(3)
+    expect(resolveConfig({ recovery: { maxContinuityStops: 0 } }).recovery.maxContinuityStops).toBe(
+      0,
+    )
+    expect(
+      resolveConfig({ recovery: { maxContinuityStops: 10 } }).recovery.maxContinuityStops,
+    ).toBe(10)
     for (const value of [null, [], 'recovery', 4]) {
       expect(() => resolveConfig({ recovery: value })).toThrow(/recovery/u)
     }
@@ -391,6 +401,39 @@ describe('goal continuity configuration', () => {
         )
       }
     }
+  })
+
+  it('accepts the two assumption policies and rejects another value', () => {
+    expect(resolveConfig({}).assumptionPolicy).toBe('operational')
+    expect(resolveConfig({ assumptionPolicy: 'operational' }).assumptionPolicy).toBe('operational')
+    expect(resolveConfig({ assumptionPolicy: 'reversible' }).assumptionPolicy).toBe('reversible')
+    for (const value of ['always', 'never', '', 1, null, true]) {
+      expect(() => resolveConfig({ assumptionPolicy: value })).toThrow(/assumptionPolicy/u)
+    }
+  })
+
+  it('bounds recovery.maxContinuityStops to 0-10 and treats 0 as the rollback', () => {
+    expect(resolveConfig({ recovery: { maxContinuityStops: 0 } }).recovery.maxContinuityStops).toBe(
+      0,
+    )
+    expect(
+      resolveConfig({ recovery: { maxContinuityStops: 10 } }).recovery.maxContinuityStops,
+    ).toBe(10)
+    for (const value of [-1, 11, 1.5, '3', Number.NaN]) {
+      expect(() => resolveConfig({ recovery: { maxContinuityStops: value } })).toThrow(
+        /recovery\.maxContinuityStops/u,
+      )
+    }
+  })
+
+  it('fails the plugin load on an invalid assumption policy or retry bound', () => {
+    const ctx = {} as Context
+    expect(() => apply(ctx, { assumptionPolicy: 'sometimes' } as never)).toThrow(
+      /assumptionPolicy/u,
+    )
+    expect(() => apply(ctx, { recovery: { maxContinuityStops: 11 } } as never)).toThrow(
+      /recovery\.maxContinuityStops/u,
+    )
   })
 
   it('accepts a legacy speedReview object, warns once, and ignores it', () => {

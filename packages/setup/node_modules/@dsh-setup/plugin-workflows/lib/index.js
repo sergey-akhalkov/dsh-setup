@@ -702,7 +702,7 @@ function settledWholeScopeText(definition, change, settled) {
     if (settled.verdict === 'ERROR') {
         const failureClass = settled.record.failureClass;
         const detail = settled.record.error === undefined ? '' : `: ${settled.record.error.slice(0, 160)}`;
-        return `the ${definition.id} review is settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}; ${remedy}`;
+        return `the ${definition.id} review is settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}${concentratedClassSuffix(settled.record.findings)}; ${remedy}`;
     }
     return `the ${definition.id} review is settled on PASS at digest ${settled.digest} (record ${settled.recordPath})`;
 }
@@ -6011,8 +6011,24 @@ export function apply(ctx, config = {}) {
                     replies,
                 };
             })();
-            const effectiveDefaultOnPending = optionalService('goalContinuityStatus')
-                ?.defaultOnPending === true;
+            const goalContinuity = optionalService('goalContinuityStatus');
+            const effectiveDefaultOnPending = goalContinuity?.defaultOnPending === true;
+            const isGoalEpoch = (value) => {
+                if (typeof value !== 'object' || value === null)
+                    return false;
+                const epoch = value;
+                return (typeof epoch.goalId === 'string' &&
+                    typeof epoch.objectiveDigest === 'string' &&
+                    typeof epoch.materialCounter === 'number');
+            };
+            const goalEpoch = (() => {
+                try {
+                    return goalContinuity?.epochFor?.(payload.agent);
+                }
+                catch {
+                    return undefined;
+                }
+            })();
             const checkpointOptions = (turn) => ({
                 ...checkpointFreshness(sessionId, turn),
                 workerVisible: workerToolVisible(payload.agent),
@@ -6025,6 +6041,7 @@ export function apply(ctx, config = {}) {
                     ? {}
                     : { checkpointOrder: replyEvidence.checkpointOrder }),
                 defaultOnPending: effectiveDefaultOnPending,
+                ...(isGoalEpoch(goalEpoch) ? { epoch: goalEpoch } : {}),
             });
             const checkpointTurnOf = (path) => {
                 const name = path.replaceAll('\\', '/').split('/').at(-1) ?? '';
