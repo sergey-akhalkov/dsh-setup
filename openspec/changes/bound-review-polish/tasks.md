@@ -7,10 +7,10 @@ either order. Docs and the integration gate are the serial tail and run only aft
 
 ## 1. Risk posture instruction — `packages/plugin-workflows/assets/reviews/review-task.md`, `packages/plugin-workflows/assets/reviews/review-spec.md`, `packages/plugin-workflows/assets/reviews/review-integration.md`, `packages/plugin-workflows/test/assets.test.ts`
 
-- [ ] 1.1 Add the risk-posture bullet to all three review instructions: the section lives in the change's `design.md`; a real failure inside the declared posture is P0; a real failure outside it is P1 with the same evidence and fix and is never omitted; an absent section keeps the current conservative posture.
-- [ ] 1.2 Add the spec-review-only rule: a change that adds or changes a data-destructive, credential-handling, or external-boundary behavior without a `## Risk posture` section is a P1 `plan-shape` finding; a plan-only change raises no such finding.
-- [ ] 1.3 Extend `assets.test.ts` so that removing the calibration from `review-task.md` or `review-integration.md` fails: assert, for each of the three shipped instructions, the `design.md` input, both severity outcomes, evidence retention, and the absent-section fallback; keep the destructive-change sentence spec-review-only.
-- [ ] 1.4 Run `pnpm gen` and verify the vendored copies under `packages/setup/node_modules/@dsh-setup/plugin-workflows/assets/reviews/` match the sources byte for byte.
+- [x] 1.1 Add the risk-posture bullet to all three review instructions: the section lives in the change's `design.md`; a real failure inside the declared posture is P0; a real failure outside it is P1 with the same evidence and fix and is never omitted; an absent section keeps the current conservative posture.
+- [x] 1.2 Add the spec-review-only rule: a change that adds or changes a data-destructive, credential-handling, or external-boundary behavior without a `## Risk posture` section is a P1 `plan-shape` finding; a plan-only change raises no such finding.
+- [x] 1.3 Extend `assets.test.ts` so that removing the calibration from `review-task.md` or `review-integration.md` fails: assert, for each of the three shipped instructions, the `design.md` input, both severity outcomes, evidence retention, and the absent-section fallback; keep the destructive-change sentence spec-review-only.
+- [x] 1.4 Run `pnpm gen` and verify the vendored copies under `packages/setup/node_modules/@dsh-setup/plugin-workflows/assets/reviews/` match the sources byte for byte.
 
 ## 2. Concentrated-class refusal line — `packages/plugin-workflows/src/host/review.ts`, `packages/plugin-workflows/src/host/parity.ts`, `packages/plugin-workflows/src/host/index.ts`, `packages/plugin-workflows/src/host/engine-gates.ts`, `packages/plugin-workflows/test/gates.test.ts`, `packages/plugin-workflows/test/owned-gates.test.ts`, `packages/plugin-workflows/test/review.test.ts`, `packages/plugin-workflows/test/host-wiring.test.ts`
 

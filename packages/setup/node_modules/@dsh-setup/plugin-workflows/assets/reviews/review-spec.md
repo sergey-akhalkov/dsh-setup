@@ -38,6 +38,15 @@ Report a finding only when it breaks the change or would cost real work to disco
   failure path, an untestable requirement, a task that cannot verify its requirement, a
   dependency or interface mismatch with the cited code, or a stated constraint that the
   design silently drops.
+- **Risk posture** — when `design.md` declares `## Risk posture`, read it: the deployment and
+  threat model, what counts as data loss or security exposure, and the P1 defect budget. A real
+  failure inside the declared posture is P0. A real failure outside it is P1 with the same
+  evidence and fix; it is reported, never omitted. An absent section keeps the current
+  conservative posture.
+- A change that adds or changes data-destructive, credential-handling, or external-boundary
+  behavior is expected to carry a `## Risk posture` section in `design.md`; its absence is a P1
+  `plan-shape` finding. A change that touches only documentation, wording, or non-destructive
+  presentation behavior raises no such finding.
 
 Check the plan's work lanes before implementation. Report a P1 finding when `tasks.md` has two or
 more level-2 task groups and no heading names owned paths, unless the plan states one work-level

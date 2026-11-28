@@ -56,6 +56,11 @@ when the task lists prior findings.
   says, breaks an existing behavior, loses data, or introduces a security hole.
 - **P1** — the task's work is incomplete or unverifiable: a required path is unimplemented, a
   requirement has no covering check, or a stated edge case is mishandled.
+- **Risk posture** — when the change's `design.md` declares `## Risk posture`, read it: the
+  deployment and threat model, what counts as data loss or security exposure, and the P1 defect
+  budget. A real failure inside the declared posture is P0. A real failure outside it is P1 with
+  the same evidence and fix; it is reported, never omitted. An absent section keeps the current
+  conservative posture.
 
 Report nothing below P1. If you cannot tie a concern to the task text or a concrete failure,
 it is not a finding.
