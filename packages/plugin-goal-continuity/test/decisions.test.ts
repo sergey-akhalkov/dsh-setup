@@ -647,6 +647,43 @@ it('authenticates an assumption after the effective working directory changes', 
   }
 })
 
+it('withholds an assumption for an ambiguous batch sharing one default label', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const call = await harness.question({
+      questions: [
+        {
+          id: 'first',
+          question: 'First?',
+          options: [{ label: DEFAULT_LABEL }, { label: 'Other first' }],
+        },
+        {
+          id: 'second',
+          question: 'Second?',
+          options: [{ label: DEFAULT_LABEL }, { label: 'Other second' }],
+        },
+      ],
+    })
+    harness.dispatchQuestion(call.callId, { pending: true, callId: call.callId })
+    await expect(
+      harness.checkpoint(
+        planWith([
+          {
+            id: 'first',
+            askCallId: call.callId,
+            kind: 'assumed',
+            option: DEFAULT_LABEL,
+            reversible: true,
+          },
+        ]),
+      ),
+    ).rejects.toThrow(/ambiguous batch/u)
+  } finally {
+    await cleanup()
+  }
+})
+
 it('does not authorize an assumption when redaction hides a consequence', async () => {
   const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
   try {

@@ -4173,6 +4173,13 @@ function authenticateDecisions(agent, workspace, goal, decisions, config, truste
         if (declared === undefined) {
             throw new Error(`work_checkpoint.${field} is assumed but the question declares no (Recommended) default`);
         }
+        // One classification names one default label, not a question id: an
+        // ambiguous batch cannot authorize an assumption for any of its questions.
+        const ambiguous = [...questions.values()].some((other) => other.id !== decision.id &&
+            other.options?.some((option) => option.label === declared) === true);
+        if (ambiguous) {
+            throw new Error(`work_checkpoint.${field} is assumed for an ambiguous batch sharing the default "${declared}"`);
+        }
         if (decision.option === undefined || decision.option !== declared) {
             throw new Error(`work_checkpoint.${field}.option must be the declared default "${declared}"`);
         }
