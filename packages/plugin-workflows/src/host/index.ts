@@ -132,8 +132,8 @@ import { issueCompletionReceipt, listReceipts } from './receipts.js'
 import { definitionsRegistry, type WorkflowsDefinitionsService } from './registry.js'
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js'
 import {
-  concentratedClassText,
   concentratedClassSuffix,
+  concentratedClassText,
   concentratedFindingClasses,
   consumeReviewRequest,
   DEFAULT_REVIEW_TIMEOUT_MS,
