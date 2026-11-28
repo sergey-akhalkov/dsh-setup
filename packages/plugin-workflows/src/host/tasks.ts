@@ -126,7 +126,8 @@ function headingToken(token: string): { path?: string; mode?: TaskLaneMode; reso
   if (
     /[\\/]|\*/u.test(trimmed) ||
     /^\.?[A-Za-z0-9_.-]+\.[A-Za-z0-9]+$/u.test(trimmed) ||
-    /^\.[A-Za-z0-9_.-]+$/u.test(trimmed)
+    /^\.[A-Za-z0-9_.-]+$/u.test(trimmed) ||
+    /^(?:Makefile|Dockerfile|LICENSE|NOTICE)$/iu.test(trimmed)
   ) {
     return { path: trimmed }
   }
@@ -172,7 +173,7 @@ export function taskLanes(markdown: string): TaskLaneView[] {
         owned,
         unchecked: [],
         checked: [],
-        serial: /serial/iu.test(title),
+        serial: /(^|[^A-Za-z0-9_])serial(?![A-Za-z0-9_])/iu.test(title.replace(/`[^`]*`/gu, ' ')),
         mode,
         resources,
       }

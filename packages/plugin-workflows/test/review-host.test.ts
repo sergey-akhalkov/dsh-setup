@@ -177,7 +177,21 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 30_0
 }
 
 /** A fake host whose reviewer activations stay pending until each is released. */
-function delayedReviewHost(workspace: string, verdict: 'PASS' | 'FINDINGS'): DelayedReviewHost {
+function delayedReviewHost(
+  workspace: string,
+  verdict: 'PASS' | 'FINDINGS',
+  findings: ReadonlyArray<Record<string, unknown>> = verdict === 'FINDINGS'
+    ? [
+        {
+          severity: 'P0',
+          class: 'state-persistence',
+          title: 'late verdict',
+          evidence: 'the review ran after the settlement',
+          fix: 'fence the queued reviewer',
+        },
+      ]
+    : [],
+): DelayedReviewHost {
   const listeners = new Map<string, Listener[]>()
   const digests: string[] = []
   const releases: Array<() => void> = []
@@ -230,18 +244,6 @@ function delayedReviewHost(workspace: string, verdict: 'PASS' | 'FINDINGS'): Del
             const pending = new Promise<void>((resolve) => {
               releases.push(resolve)
             })
-            const findings =
-              verdict === 'FINDINGS'
-                ? [
-                    {
-                      severity: 'P0',
-                      class: 'state-persistence',
-                      title: 'late verdict',
-                      evidence: 'the review ran after the settlement',
-                      fix: 'fence the queued reviewer',
-                    },
-                  ]
-                : []
             return {
               childId: `child-${digests.length}`,
               result: pending.then(() => ({
@@ -1437,7 +1439,22 @@ describe('review round settlement', () => {
       source: 'workflows-test',
       definitions: [definition],
     })
-    const host = delayedReviewHost(workspace, 'FINDINGS')
+    const host = delayedReviewHost(workspace, 'FINDINGS', [
+      {
+        severity: 'P1',
+        class: 'state-persistence',
+        title: 'Lost write',
+        evidence: 'the first write is lost',
+        fix: 'persist the write',
+      },
+      {
+        severity: 'P1',
+        class: 'state-persistence',
+        title: 'Lost second write',
+        evidence: 'the second write is lost',
+        fix: 'persist the write',
+      },
+    ])
     try {
       apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
       const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
@@ -1471,17 +1488,11 @@ describe('review round settlement', () => {
       const stepState = async (): Promise<string | undefined> =>
         (await readAuthenticatedRun(workspace, run.id, auth))?.steps[0]?.state
       await waitFor(async () => (await stepState()) === 'blocked')
-      // The explicit round's verdict settles every later automatic close: the
-      // close is refused with the verdict and starts no second reviewer.
-      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
-      const steers = host.steers.join('\n')
-      expect(steers).toContain('settled on FINDINGS')
-      expect(steers).toContain('start a fresh round')
-      expect(await stepState()).toBe('blocked')
-      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 3 })
-      await new Promise((resolve) => setTimeout(resolve, 200))
-      expect(host.releases).toHaveLength(1)
-      expect(host.digests).toHaveLength(1)
+      // The first publish itself names the concentrated class before any reuse.
+      const published = await readAuthenticatedRun(workspace, run.id, auth)
+      const publishedReason = published?.steps[0]?.reason
+      if (publishedReason === undefined) throw new Error('the first publish wrote no reason')
+      expect(publishedReason).toContain('concentrated classes: state-persistence (2)')
       const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
         | {
             execute: (
@@ -1490,11 +1501,30 @@ describe('review round settlement', () => {
             ) => Promise<{ text?: string }>
           }
         | undefined
-      // The status keeps the existing orphaned token and names the verdict in
-      // the step reason; no new liveness token appears.
-      const status = await tool?.execute({ action: 'status', runId: run.id }, { agent: host.agent })
-      expect(status?.text).toContain('review orphaned')
-      expect(status?.text).toContain('FINDINGS')
+      // The explicit round's verdict settles every later automatic close: the
+      // close is refused with the verdict and starts no second reviewer.
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+      const steers = host.steers.join('\n')
+      expect(steers).toContain('settled on FINDINGS')
+      expect(steers).toContain('start a fresh round')
+      expect(steers).toContain('concentrated classes: state-persistence (2)')
+      expect(await stepState()).toBe('blocked')
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 3 })
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(host.releases).toHaveLength(1)
+      expect(host.digests).toHaveLength(1)
+      // Once the publishing run's review is orphaned, its per-run status echoes
+      // the persisted settlement reason (bounded to 200 characters) and never
+      // renders a second class line of its own.
+      let status: { text?: string } | undefined
+      await waitFor(async () => {
+        status = await tool?.execute({ action: 'status', runId: run.id }, { agent: host.agent })
+        return (status?.text ?? '').includes('review orphaned')
+      }, 10_000)
+      const statusText = status?.text ?? ''
+      expect(statusText).toContain(publishedReason.slice(0, 200))
+      expect(statusText.split('concentrated classes').length).toBe(2)
+      expect(statusText).toContain('FINDINGS')
       // An explicit start for the settled unit dispatches exactly one reviewer.
       await writeFile(
         join(workspace, 'openspec', 'changes', 'auth', 'design.md'),
@@ -2099,6 +2129,13 @@ describe('review round settlement', () => {
               evidence: 'the change has no test',
               fix: 'add the test',
             },
+            {
+              severity: 'P1',
+              class: 'missing-test',
+              title: 'No second test',
+              evidence: 'the second path has no test',
+              fix: 'add the second test',
+            },
           ],
           target: { provider: 'codex-subagent' },
           reviewer: 'codex',
@@ -2122,6 +2159,7 @@ describe('review round settlement', () => {
       expect(host.digests).toHaveLength(0)
       const stored = await readAuthenticatedRun(workspace, run.id, auth)
       expect(stored?.steps[0]?.state).toBe('blocked')
+      expect(stored?.steps[0]?.reason).toContain('concentrated classes: missing-test (2)')
     } finally {
       enqueue.mockRestore()
       unregister()

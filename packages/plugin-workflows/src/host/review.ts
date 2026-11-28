@@ -93,6 +93,69 @@ export function normalizeFindingClass(value: unknown): FindingClass {
     : 'other'
 }
 
+/** One finding class repeated at least twice on a settled record. */
+export interface ConcentratedFindingClass {
+  readonly class: FindingClass
+  readonly count: number
+}
+
+/** The bounded concentrated-class summary of one settled record. */
+export interface ConcentratedClassSummary {
+  /** Named classes, highest count first; at most three. */
+  readonly classes: readonly ConcentratedFindingClass[]
+  /** How many further repeated classes are summarized instead of named. */
+  readonly remainder: number
+}
+
+/** Two findings of one class is the smallest concentration that is not a single incident. */
+const CONCENTRATED_CLASS_MINIMUM = 2
+/** Three named classes bound the refusal line; the rest are summarized as a count. */
+const MAX_CONCENTRATED_CLASSES = 3
+
+/**
+ * Count one record's finding classes, normalizing each stored value first so a
+ * missing or unknown class renders as `other` and never as its stored text.
+ * Only repeated classes are returned, ordered by count; at most three are
+ * named and the rest are summarized as a remainder count.
+ */
+export function concentratedFindingClasses(
+  findings: readonly { readonly class?: unknown }[],
+): ConcentratedClassSummary {
+  const counts = new Map<FindingClass, number>()
+  for (const finding of findings) {
+    const findingClass = normalizeFindingClass(finding.class)
+    counts.set(findingClass, (counts.get(findingClass) ?? 0) + 1)
+  }
+  const repeated = [...counts]
+    .filter(([, count]) => count >= CONCENTRATED_CLASS_MINIMUM)
+    .sort(([, left], [, right]) => right - left)
+    .map(([findingClass, count]) => ({ class: findingClass, count }))
+  return {
+    classes: repeated.slice(0, MAX_CONCENTRATED_CLASSES),
+    remainder: Math.max(0, repeated.length - MAX_CONCENTRATED_CLASSES),
+  }
+}
+
+/**
+ * The one refusal line for a concentrated-class summary: each named class with
+ * its count and the two intended next actions. Returns undefined when no class
+ * repeats, so a distinct or empty round adds no line.
+ */
+export function concentratedClassText(summary: ConcentratedClassSummary): string | undefined {
+  if (summary.classes.length === 0) return undefined
+  const named = summary.classes.map((entry) => `${entry.class} (${String(entry.count)})`)
+  const classes = `${named.join(', ')}${
+    summary.remainder === 0 ? '' : `, and ${String(summary.remainder)} more`
+  }`
+  return `concentrated classes: ${classes}; remove the class with a design change, or record an owner decision to accept or defer it with a filed issue`
+}
+
+/** The `; <class line>` suffix for a settled record, or the empty string. */
+export function concentratedClassSuffix(findings: readonly { readonly class?: unknown }[]): string {
+  const line = concentratedClassText(concentratedFindingClasses(findings))
+  return line === undefined ? '' : `; ${line}`
+}
+
 export interface ReviewFinding {
   readonly severity: 'P0' | 'P1'
   readonly class: FindingClass
@@ -1406,7 +1469,7 @@ async function settleFromRecord(
   }
   const reason = !check.ok
     ? record.verdict === 'FINDINGS'
-      ? `the review returned FINDINGS (${String(record.findings.length)} P0/P1); fix them and re-run the review`
+      ? `the review returned FINDINGS (${String(record.findings.length)} P0/P1)${concentratedClassSuffix(record.findings)}; fix them and re-run the review`
       : `the review record at ${recordPath} does not satisfy the step: ${check.failure.detail}`
     : `the verified evidence is not the record this review wrote at ${recordPath}; the step stays open`
   return settleStep(input.run, input.step.id, 'blocked', {
@@ -1606,7 +1669,7 @@ export async function settleStoredReviewRound(input: {
     if (existing?.state === 'blocked' && carries) return run
     return settleStep(run, step.id, 'blocked', {
       at: input.now,
-      reason: `the review settled on FINDINGS (${String(settled.record.findings.length)} P0/P1) at digest ${settled.digest} (record ${settled.recordPath}); ${remedy}`,
+      reason: `the review settled on FINDINGS (${String(settled.record.findings.length)} P0/P1) at digest ${settled.digest} (record ${settled.recordPath})${concentratedClassSuffix(settled.record.findings)}; ${remedy}`,
       evidence,
     })
   }
@@ -1615,7 +1678,7 @@ export async function settleStoredReviewRound(input: {
   const detail = settled.record.error === undefined ? '' : `: ${settled.record.error.slice(0, 160)}`
   return settleStep(run, step.id, 'failed', {
     at: input.now,
-    reason: `the review settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}; ${remedy}`,
+    reason: `the review settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}${concentratedClassSuffix(settled.record.findings)}; ${remedy}`,
     evidence,
     ...(failureClass === undefined ? {} : { failureClass }),
   })

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -65,7 +65,7 @@ async function worktreeFixture(): Promise<{ repo: string; sibling: string }> {
   cleanups.push(async () => {
     await rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   })
-  const repo = join(parent, 'repo')
+  const repo = join(parent, 'LaneTests', 'repo')
   await mkdir(repo, { recursive: true })
   await writeFile(join(repo, '.gitignore'), '.dsh/\n', 'utf8')
   const git = (...args: string[]): void => {
@@ -77,8 +77,8 @@ async function worktreeFixture(): Promise<{ repo: string; sibling: string }> {
   git('add', '-A')
   git('commit', '-m', 'init')
   git('worktree', 'add', '../wt-write-a', '-b', 'wt-write-a')
-  await mkdir(join(parent, 'wt-write-a', 'src'), { recursive: true })
-  return { repo, sibling: join(parent, 'wt-write-a') }
+  await mkdir(join(parent, 'LaneTests', 'wt-write-a', 'src'), { recursive: true })
+  return { repo, sibling: join(parent, 'LaneTests', 'wt-write-a') }
 }
 
 describe('the shared lane conformance fixture', () => {
@@ -108,14 +108,7 @@ describe('the shared lane conformance fixture', () => {
       await expect(
         harness.checkpoint({
           outcome: 'continue',
-          lanes: entry.lanes.map((lane) => ({
-            id: lane.id,
-            owner: lane.owner,
-            scope: lane.scope,
-            state: lane.state,
-            ...(lane.blockedBy === undefined ? {} : { blockedBy: lane.blockedBy }),
-            ...(lane.mode === undefined ? {} : { mode: lane.mode }),
-          })),
+          lanes: entry.lanes,
           bottleneck: { id: 'next', owner: 'lead', action: 'user_decision' },
           next: 'continue',
         }),
@@ -137,23 +130,51 @@ describe('the shared lane conformance fixture', () => {
     ).rejects.toThrow(/scope must list at least one owned path or resource/u)
   })
 
-  it('exercises the reader, writer, and rejected-root decisions on real worktrees', async () => {
+  it('admits both fixture readers on the shared lead root through the worker guard', async () => {
+    const readers = rootCases.find((entry) =>
+      entry.lanes.every((lane) => lane.mode === 'read' && entry.expected[lane.id] === 'share'),
+    )
+    expect(readers?.lanes).toHaveLength(2)
+    const harness = await goalHarness()
+    harness.turnStart()
+    await harness.checkpoint({
+      outcome: 'continue',
+      lanes: (readers?.lanes ?? []).map((lane) => ({
+        id: lane.id,
+        owner: `owner-${lane.id}`,
+        scope: [`docs/${lane.id}.md`],
+        state: 'running' as const,
+        mode: 'read' as const,
+      })),
+      bottleneck: { id: 'next', owner: 'lead', action: 'user_decision' },
+      next: 'continue',
+    })
+    const id = String((await harness.readRecord()).checkpoint)
+    for (const lane of readers?.lanes ?? []) {
+      const started = await harness.workerStart('subagent', {
+        description: `checkpoint-lane: ${id}/${lane.id}. Take ${lane.id}.`,
+        cwd: '.',
+      })
+      expect(
+        (started.decision as { kind?: string }).kind,
+        `${lane.id} must be admitted on the shared lead root`,
+      ).toBe('continue')
+    }
+  })
+
+  it('exercises the writer and rejected-root decisions on real worktrees', async () => {
     const { repo, sibling } = await worktreeFixture()
+    const canonicalSibling = (await realpath(sibling)).replaceAll('\\', '/')
+    const expectedRoot =
+      process.platform === 'win32' ? canonicalSibling.toLowerCase() : canonicalSibling
     for (const entry of rootCases) {
       for (const lane of entry.lanes) {
+        if (lane.mode === 'read') continue
         const expected = entry.expected[lane.id]
-        if (lane.mode === 'read') {
-          // A read lane may share the lead root, so the linked-worktree check
-          // rejects the lead root while the lane itself needs no checkout.
-          expect(await linkedWorktreeRoot(repo, lane.cwd)).toHaveProperty('reason')
-          expect(expected).toBe('share')
-          continue
-        }
         const checked = await linkedWorktreeRoot(repo, lane.cwd)
         if (expected === 'distinct') {
           expect(checked, `${entry.name}/${lane.id}`).toHaveProperty('root')
-          if ('root' in checked)
-            expect(checked.root).toContain(sibling.replaceAll('\\', '/').toLowerCase())
+          if ('root' in checked) expect(checked.root).toBe(expectedRoot)
         } else {
           expect(checked, `${entry.name}/${lane.id}`).toHaveProperty('reason')
         }

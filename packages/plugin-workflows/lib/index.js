@@ -11,7 +11,7 @@ import { runWorkflowCommand } from './commands.js';
 import { buildConditionContext, conditionNeedsWorktree, evaluateConditions } from './condition.js';
 import { KNOWN_LEGACY_SOURCES, resolveOwnership, reviewIdentityOf, workspaceDefinitionsDirectory, } from './definitions.js';
 import { listEditorDefinitions, readEditorDefinitionDocument, registerEditorRoutes, } from './editor-api.js';
-import { activeChangeNames, archivedChangeNames, canonicalLaneRoot, codeChangedThisTurn, evaluateOwnedLaneGate, evaluateOwnedProgressGate, goalCompletionRefusal, laneFingerprint, pruneLaneDecisions, reviewRunSteer, reviewUnitSummary, reviewUnits, reviewUnitText, startTagsOf, taskTicksOf, } from './engine-gates.js';
+import { activeChangeNames, archivedChangeNames, codeChangedThisTurn, evaluateOwnedLaneGate, evaluateOwnedProgressGate, goalCompletionRefusal, laneFingerprint, PLAN_LANE_ID, pruneLaneDecisions, reviewRunSteer, reviewUnitSummary, reviewUnits, reviewUnitText, startTagsOf, taskTicksOf, } from './engine-gates.js';
 import { evaluateEvent } from './evaluate.js';
 import { commandMatches, currentSpecDigest, ignoredWrite, lastCodeWriteAt, sameCheckDirectory, verifyEvidence, } from './evidence.js';
 import { adaptUserQuestions, OwnedCalls, requestMainStep, } from './executors.js';
@@ -30,7 +30,7 @@ import { registerActiveRunsContext } from './prompt.js';
 import { issueCompletionReceipt, listReceipts } from './receipts.js';
 import { definitionsRegistry } from './registry.js';
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js';
-import { consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
+import { concentratedClassSuffix, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
 import { supersedeInterruptedReviews } from './review-restart.js';
 import { ReviewScheduler } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, reviewedInputs, reviewInputTree, signatureHash, specInputs, } from './review-snapshot.js';
@@ -210,10 +210,19 @@ function openSpecWorkspace(workspace) {
 /** The workspace one session's local files belong to, or undefined if it is gone. */
 function workspaceFor(services, session) {
     try {
-        return openSpecWorkspace(services.workingDirectory.get(session));
+        return openSpecWorkspace(sessionCwd(services, session));
     }
     catch {
         return undefined;
+    }
+}
+/** The session's effective working directory, not its inherited creation header. */
+function sessionCwd(services, session) {
+    try {
+        return services.workingDirectory.get(session);
+    }
+    catch {
+        return session.header.cwd ?? process.cwd();
     }
 }
 /** Render an unknown stop reason as one bounded line. */
@@ -688,12 +697,12 @@ export function startingReviewUnitIdOf(entries, workspace, definition, step, cha
 function settledWholeScopeText(definition, change, settled) {
     const remedy = `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`;
     if (settled.verdict === 'FINDINGS') {
-        return `the ${definition.id} review is settled on FINDINGS (${String(settled.record.findings.length)} P0/P1) at digest ${settled.digest} (record ${settled.recordPath}); ${remedy}`;
+        return `the ${definition.id} review is settled on FINDINGS (${String(settled.record.findings.length)} P0/P1) at digest ${settled.digest} (record ${settled.recordPath})${concentratedClassSuffix(settled.record.findings)}; ${remedy}`;
     }
     if (settled.verdict === 'ERROR') {
         const failureClass = settled.record.failureClass;
         const detail = settled.record.error === undefined ? '' : `: ${settled.record.error.slice(0, 160)}`;
-        return `the ${definition.id} review is settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}; ${remedy}`;
+        return `the ${definition.id} review is settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}${concentratedClassSuffix(settled.record.findings)}; ${remedy}`;
     }
     return `the ${definition.id} review is settled on PASS at digest ${settled.digest} (record ${settled.recordPath})`;
 }
@@ -748,6 +757,7 @@ function taskUnitSettlementOf(workspace, definition, step) {
         });
         if (settled === undefined || settled.verdict === 'PASS')
             return undefined;
+        const classes = concentratedFindingClasses(settled.record.findings);
         return {
             verdict: settled.verdict,
             digest: settled.digest,
@@ -755,6 +765,7 @@ function taskUnitSettlementOf(workspace, definition, step) {
             ...(settled.record.failureClass === undefined
                 ? {}
                 : { failureClass: settled.record.failureClass }),
+            ...(classes.classes.length === 0 ? {} : { classes }),
         };
     };
 }
@@ -1572,6 +1583,8 @@ export function apply(ctx, config = {}) {
     const implementationBaseline = new Map();
     /** Session-scoped live lane assignments per change; an exit removes its entry. */
     const laneAssignments = new Map();
+    /** Reservation ownership by child handle, independent of the lane assignment. */
+    const laneRootChildren = new Map();
     const laneAssignmentsFor = (session, change) => {
         let changes = laneAssignments.get(session);
         if (changes === undefined) {
@@ -1587,8 +1600,10 @@ export function apply(ctx, config = {}) {
     };
     const pendingLaneStarts = new Map();
     /** One ad-hoc lane of the checkpoint record the tag names, as the guard sees it. */
-    const goalCheckpointLane = (workspace, session, turn, tag) => {
-        const directory = join(workspace, '.dsh', 'work-checkpoints', sessionHash(session));
+    const goalCheckpointLane = (workspace, session, turn, tag, checkpointRoot = workspace) => {
+        if (tag.laneId === undefined || PLAN_LANE_ID.test(tag.laneId))
+            return undefined;
+        const directory = join(checkpointRoot, '.dsh', 'work-checkpoints', sessionHash(session));
         let names;
         try {
             names = readdirSync(directory);
@@ -1618,9 +1633,15 @@ export function apply(ctx, config = {}) {
                     if (typeof entry !== 'object' || entry === null)
                         continue;
                     const value = entry;
-                    if (typeof value.id === 'string' && typeof value.fingerprint === 'string') {
-                        fingerprints.set(value.id, value.fingerprint);
-                    }
+                    if (typeof value.fingerprint !== 'string')
+                        continue;
+                    const digestId = typeof value.idDigest === 'string'
+                        ? value.idDigest
+                        : typeof value.id === 'string'
+                            ? createHash('sha256').update(value.id).digest('hex').slice(0, 16)
+                            : undefined;
+                    if (digestId !== undefined)
+                        fingerprints.set(digestId, value.fingerprint);
                 }
             }
             for (const entry of record.lanes) {
@@ -1632,7 +1653,10 @@ export function apply(ctx, config = {}) {
                 const scope = Array.isArray(lane.scope)
                     ? lane.scope.filter((item) => typeof item === 'string')
                     : [];
-                const fingerprint = fingerprints.get(tag.laneId ?? '');
+                const fingerprint = fingerprints.get(createHash('sha256')
+                    .update(tag.laneId ?? '')
+                    .digest('hex')
+                    .slice(0, 16));
                 if (fingerprint === undefined)
                     return undefined;
                 return {
@@ -1650,7 +1674,7 @@ export function apply(ctx, config = {}) {
         return undefined;
     };
     /** The lane one tagged worker start names, resolved before dispatch. */
-    const laneStartTarget = (workspace, session, turn, args) => {
+    const laneStartTarget = (workspace, session, turn, args, checkpointRoot = workspace) => {
         const tags = startTagsOf(args);
         if (tags.length !== 1)
             return undefined;
@@ -1676,12 +1700,13 @@ export function apply(ctx, config = {}) {
                 callId: '',
                 change,
                 laneKey: lane.title,
+                planTag: `${change}#${String(lane.n)}`,
                 fingerprint: laneFingerprint(change, lane),
                 mode: lane.mode,
                 ...(cwd === undefined ? {} : { cwd }),
             };
         }
-        const lane = goalCheckpointLane(workspace, session, turn, tag);
+        const lane = goalCheckpointLane(workspace, session, turn, tag, checkpointRoot);
         if (lane === undefined)
             return undefined;
         return {
@@ -1811,14 +1836,16 @@ export function apply(ctx, config = {}) {
      * the close's progress gate reads.
      */
     /** The session directory and its Git worktree root for printed lane paths. */
-    const lanePathsFor = async (agent, workspace) => {
-        const sessionCwd = agent.session.header.cwd ?? workspace;
+    const lanePathsFor = async (agent, _workspace) => {
+        const effectiveCwd = sessionCwd(services, agent.session);
         try {
-            const top = (await defaultGit(['rev-parse', '--show-toplevel'], sessionCwd)).toString().trim();
-            return { sessionCwd, leadRoot: top === '' ? sessionCwd : top };
+            const top = (await defaultGit(['rev-parse', '--show-toplevel'], effectiveCwd))
+                .toString()
+                .trim();
+            return { sessionCwd: effectiveCwd, leadRoot: top === '' ? effectiveCwd : top };
         }
         catch {
-            return { sessionCwd, leadRoot: sessionCwd };
+            return { sessionCwd: effectiveCwd, leadRoot: effectiveCwd };
         }
     };
     const ownedLaneRefusal = async (workspace, session, change, turn, calls, codeChanged, retainedTicks, agent) => {
@@ -1835,6 +1862,7 @@ export function apply(ctx, config = {}) {
             codeChanged,
             session,
             assignments: [...laneAssignmentsFor(session, change).values()],
+            checkpointRoot: sessionCwd(services, agent.session),
             resolvePaths: () => lanePathsFor(agent, workspace),
             ...(retainedTicks === undefined ? {} : { retainedTicks: [...retainedTicks] }),
         });
@@ -2687,6 +2715,10 @@ export function apply(ctx, config = {}) {
                     if (lanes.size === 0)
                         laneAssignments.get(sessionId)?.delete(change);
                 }
+                for (const [handle, reserved] of [...laneRootChildren]) {
+                    if (reserved === callId)
+                        laneRootChildren.delete(handle);
+                }
                 // Only a call the lane module knows can hold a reservation; an
                 // unrelated failed tool call must not touch the lane store.
                 if (affected)
@@ -2881,28 +2913,18 @@ export function apply(ctx, config = {}) {
             bindings.push(agent.ctx.on('subagent/start', (info) => {
                 try {
                     recordSubagent(agent, 'subagent/start', info);
-                    // Correlate the scoped child with the pending tagged call by the
-                    // child's own working directory: a reversed start order or an
-                    // unrelated child never steals another call's lane or reservation.
+                    // Correlate the child with the call's returned run handle. A
+                    // reversed start order, an unrelated child, or two readers on one
+                    // root never steals another call's lane or reservation.
                     const session = String(agent.session.id);
                     const workspace = workspaceFor(services, agent.session);
                     if (workspace === undefined)
                         return;
-                    const childCwd = services.agents.get(String(info.id))?.session.header.cwd;
-                    if (childCwd === undefined)
-                        return;
-                    const sessionCwd = agent.session.header.cwd ?? workspace;
-                    const expected = canonicalLaneRoot(sessionCwd, childCwd);
+                    const runId = String(info.runId ?? '');
                     const queue = pendingLaneStarts.get(session) ?? [];
-                    const index = queue.findIndex((pending) => {
-                        const candidate = pending.mode === 'write'
-                            ? pending.root
-                            : canonicalLaneRoot(sessionCwd, pending.cwd ?? '.');
-                        return candidate === expected;
-                    });
-                    if (index < 0)
+                    const pending = queue.find((entry) => entry.callId === runId || `run-${entry.callId}` === runId);
+                    if (pending === undefined)
                         return;
-                    const pending = queue[index];
                     const left = queue.filter((entry) => entry.callId !== pending.callId);
                     if (left.length === 0)
                         pendingLaneStarts.delete(session);
@@ -2911,8 +2933,10 @@ export function apply(ctx, config = {}) {
                     if (pending.mode === 'write' && pending.root === undefined)
                         return;
                     const handle = String(info.id);
+                    laneRootChildren.set(handle, pending.callId);
                     laneAssignmentsFor(session, pending.change).set(pending.laneKey, {
                         laneKey: pending.laneKey,
+                        ...(pending.planTag === undefined ? {} : { planTag: pending.planTag }),
                         ...(pending.change === '' ? {} : { change: pending.change }),
                         fingerprint: pending.fingerprint,
                         handle,
@@ -2940,25 +2964,24 @@ export function apply(ctx, config = {}) {
                     const session = String(agent.session.id);
                     const workspace = workspaceFor(services, agent.session);
                     const handle = String(info.id);
-                    let released = false;
+                    const reservedCall = laneRootChildren.get(handle);
+                    if (reservedCall !== undefined) {
+                        laneRootChildren.delete(handle);
+                        if (workspace !== undefined) {
+                            // Release the reservation this child held even when a
+                            // replacement worker has since overwritten the lane.
+                            void releaseLaneRoot(workspace, reservedCall).catch(() => undefined);
+                            void releaseLaneRootByChild(workspace, handle).catch(() => undefined);
+                        }
+                    }
                     for (const [change, lanes] of [...(laneAssignments.get(session) ?? [])]) {
                         for (const [key, assignment] of [...lanes]) {
                             if (assignment.handle !== handle)
                                 continue;
                             lanes.delete(key);
-                            released = true;
-                            if (workspace !== undefined) {
-                                void releaseLaneRoot(workspace, assignment.callId).catch(() => undefined);
-                            }
                         }
                         if (lanes.size === 0)
                             laneAssignments.get(session)?.delete(change);
-                    }
-                    // A child with no assignment (an unrelated or untagged start) has
-                    // no reservation to release; touching the store would be a write
-                    // outside the engine's own directory.
-                    if (released && workspace !== undefined) {
-                        void releaseLaneRootByChild(workspace, handle).catch(() => undefined);
                     }
                 }
                 catch (error) {
@@ -4963,11 +4986,11 @@ export function apply(ctx, config = {}) {
             if (workspace === undefined)
                 return await next();
             const session = String(agent.session.id);
-            const target = laneStartTarget(workspace, session, turns.get(session), exec.arguments);
+            const effectiveCwd = sessionCwd(services, agent.session);
+            const target = laneStartTarget(workspace, session, turns.get(session), exec.arguments, effectiveCwd);
             if (target === undefined)
                 return await next();
             const callId = String(exec.callId);
-            const queue = pendingLaneStarts.get(session) ?? [];
             const release = () => {
                 const current = pendingLaneStarts.get(session) ?? [];
                 const left = current.filter((entry) => entry.callId !== callId);
@@ -4977,8 +5000,11 @@ export function apply(ctx, config = {}) {
                     pendingLaneStarts.set(session, left);
             };
             const remember = (root) => {
+                // Read the current queue at insertion time: concurrent starts on
+                // different roots must not overwrite each other.
+                const current = pendingLaneStarts.get(session) ?? [];
                 pendingLaneStarts.set(session, [
-                    ...queue.filter((entry) => entry.callId !== callId),
+                    ...current.filter((entry) => entry.callId !== callId),
                     { ...target, callId, ...(root === undefined ? {} : { root }) },
                 ]);
             };
@@ -4992,8 +5018,7 @@ export function apply(ctx, config = {}) {
                     reason: `lane root guard: lane "${target.laneKey}" runs in write mode and needs a cwd that resolves to its own sibling checkout; the lead root stays reserved for read lanes. Nothing was started.`,
                 };
             }
-            const sessionCwd = agent.session.header.cwd ?? workspace;
-            const checked = await linkedWorktreeRoot(sessionCwd, target.cwd);
+            const checked = await linkedWorktreeRoot(effectiveCwd, target.cwd);
             if ('reason' in checked) {
                 return {
                     kind: 'deny',

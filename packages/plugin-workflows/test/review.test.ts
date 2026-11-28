@@ -17,6 +17,8 @@ import type { SubagentRunner, SubagentRunResult } from '../src/host/executors.ts
 import { defaultGit, type GitRunner } from '../src/host/git.ts'
 import { portableRecordError } from '../src/host/projection.ts'
 import {
+  concentratedClassText,
+  concentratedFindingClasses,
   localReviewRecordPath,
   parseReviewVerdict,
   portableApprovalPath,
@@ -2959,7 +2961,12 @@ describe('stored verdict settlement', () => {
     if (step === undefined) throw new Error('test step missing')
     const run = baseRun(definition)
     const settled = {
-      record: settledTaskRecord(),
+      record: settledTaskRecord({
+        findings: [
+          testFinding({ class: 'path-boundary' }),
+          testFinding({ class: 'path-boundary' }),
+        ],
+      }),
       verdict: 'FINDINGS' as const,
       digest: TASK_DIGEST,
       recordPath: taskRecordPath(),
@@ -2978,6 +2985,9 @@ describe('stored verdict settlement', () => {
     expect(stored).toMatchObject({ state: 'blocked', evidence: { path: taskRecordPath() } })
     expect(stored?.reason).toContain('FINDINGS')
     expect(stored?.reason).toContain('start a fresh round')
+    expect(stored?.reason).toContain('concentrated classes: path-boundary (2)')
+    expect(stored?.reason).toContain('design change')
+    expect(stored?.reason).toContain('owner decision')
     expect(
       await settleStoredReviewRound({
         run: blocked,
@@ -2990,36 +3000,53 @@ describe('stored verdict settlement', () => {
     ).toBe(blocked)
   })
 
-  it('settles a terminal ERROR failed with its class', async () => {
+  it('settles a terminal ERROR with its class and keeps an empty-findings text', async () => {
     const root = await workspace()
     roots.push(root)
     const definition = taskDefinition()
     const step = definition.steps[0]
     if (step === undefined) throw new Error('test step missing')
-    const failed = await settleStoredReviewRound({
-      run: baseRun(definition),
-      definition,
-      step,
-      context: { workspace: root, values: { name: 'auth', taskId: TASK_ID } },
-      settled: {
-        record: settledTaskRecord({
+    const context = { workspace: root, values: { name: 'auth', taskId: TASK_ID } }
+    const settleError = (findings: readonly ReviewFinding[]) =>
+      settleStoredReviewRound({
+        run: baseRun(definition),
+        definition,
+        step,
+        context,
+        settled: {
+          record: settledTaskRecord({
+            verdict: 'ERROR',
+            findings,
+            failureClass: 'invalid-output',
+            error: 'the reviewer returned prose only',
+          }),
           verdict: 'ERROR',
-          findings: [],
-          failureClass: 'invalid-output',
-          error: 'the reviewer returned prose only',
-        }),
-        verdict: 'ERROR',
-        digest: TASK_DIGEST,
-        recordPath: taskRecordPath(),
-        covered: [TASK_ID],
-      },
-      now: 2_000,
-    })
-    expect(failed.steps.find((entry) => entry.id === 'review')).toMatchObject({
+          digest: TASK_DIGEST,
+          recordPath: taskRecordPath(),
+          covered: [TASK_ID],
+        },
+        now: 2_000,
+      })
+    const empty = await settleError([])
+    const emptyStep = empty.steps.find((entry) => entry.id === 'review')
+    expect(emptyStep).toMatchObject({
       state: 'failed',
       failureClass: 'invalid-output',
       reason: expect.stringContaining('ERROR (invalid-output)'),
     })
+    expect(emptyStep?.reason).toContain('the reviewer returned prose only')
+    expect(emptyStep?.reason).not.toContain('concentrated classes')
+    // A terminal ERROR that still carries repeated findings names the class:
+    // the verdict never drops the findings it settled on.
+    const repeated = await settleError([
+      testFinding({ class: 'missing-test' }),
+      testFinding({ class: 'missing-test' }),
+    ])
+    const repeatedStep = repeated.steps.find((entry) => entry.id === 'review')
+    expect(repeatedStep?.reason).toContain('concentrated classes: missing-test (2)')
+    expect(repeatedStep?.reason).toContain('design change')
+    expect(repeatedStep?.reason).toContain('owner decision')
+    expect(repeatedStep?.reason).toContain('the reviewer returned prose only')
   })
 
   it('settles a matching PASS done when the step contract accepts it', async () => {
@@ -3048,5 +3075,72 @@ describe('stored verdict settlement', () => {
       now: 2_000,
     })
     expect(done.steps.find((entry) => entry.id === 'review')).toMatchObject({ state: 'done' })
+    // A PASS is approved as today: no settlement reason (and so no class line).
+    expect(done.steps.find((entry) => entry.id === 'review')?.reason).toBeUndefined()
+  })
+})
+
+describe('concentrated finding classes', () => {
+  it('counts repeated classes in count order', () => {
+    const summary = concentratedFindingClasses([
+      testFinding({ class: 'missing-test' }),
+      testFinding({ class: 'path-boundary' }),
+      testFinding({ class: 'path-boundary' }),
+      testFinding({ class: 'path-boundary' }),
+      testFinding({ class: 'missing-test' }),
+      testFinding({ class: 'security' }),
+    ])
+    expect(summary.classes).toEqual([
+      { class: 'path-boundary', count: 3 },
+      { class: 'missing-test', count: 2 },
+    ])
+    expect(summary.remainder).toBe(0)
+    const line = concentratedClassText(summary) ?? ''
+    expect(line).toContain('path-boundary (3)')
+    expect(line).toContain('missing-test (2)')
+    expect(line).not.toContain('security')
+    expect(line).toContain('design change')
+    expect(line).toContain('owner decision')
+    expect(line).toContain('accept or defer')
+    expect(line).toContain('filed issue')
+  })
+
+  it('adds no line for a single-instance round or an empty findings list', () => {
+    expect(
+      concentratedClassText(concentratedFindingClasses([testFinding({ class: 'security' })])),
+    ).toBeUndefined()
+    expect(concentratedClassText(concentratedFindingClasses([]))).toBeUndefined()
+  })
+
+  it('normalizes a missing or unknown stored class to other', () => {
+    const summary = concentratedFindingClasses([
+      { class: 'made-up' },
+      {},
+      { class: 'state-persistence' },
+    ])
+    expect(summary.classes).toEqual([{ class: 'other', count: 2 }])
+    expect(concentratedClassText(summary)).toContain('other (2)')
+  })
+
+  it('bounds four repeated classes to three named and a summarized remainder', () => {
+    const summary = concentratedFindingClasses(
+      ['api-contract', 'missing-test', 'path-boundary', 'security'].flatMap((findingClass) => [
+        { class: findingClass },
+        { class: findingClass },
+      ]),
+    )
+    expect(summary.classes).toHaveLength(3)
+    expect(summary.remainder).toBe(1)
+    expect(concentratedClassText(summary)).toContain('and 1 more')
+  })
+
+  it('never renders a stored class string', () => {
+    const spoof = 'x'.repeat(5_000)
+    const summary = concentratedFindingClasses([{ class: spoof }, { class: spoof }])
+    const line = concentratedClassText(summary) ?? ''
+    expect(summary.classes).toEqual([{ class: 'other', count: 2 }])
+    expect(line).toContain('other (2)')
+    expect(line).not.toContain('xxxx')
+    expect(line.length).toBeLessThan(400)
   })
 })

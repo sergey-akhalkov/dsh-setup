@@ -393,6 +393,63 @@ describe('compaction recovery', () => {
     expect(readRecord(harness, 'consumed.json')).toMatchObject({ resumes: 1 })
   })
 
+  it('reuses a committed resume after a crash before journal cleanup', async () => {
+    const harness = createHarness({
+      compaction: compactionFake(),
+      consumed: { resumes: 1 },
+      config: { maxSessionResumes: 1 },
+    })
+    setGoal(harness, { roundsStarted: 2 })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    writeRecord(harness, 'operation.json', {
+      version: 1,
+      kind: 'resume',
+      goalId: goal.id,
+      revision: goal.revision,
+      resumes: 1,
+      extensions: {},
+      at: 'now',
+    })
+    harness.emitSession({
+      type: 'goal/change',
+      data: {
+        kind: 'goal/change',
+        operation: 'resume',
+        goal: { id: goal.id, revision: goal.revision + 1, phase: 'active' },
+      },
+    })
+    await terminalAbort(harness, FINAL)
+    expect(countCalls(harness, 'resume')).toBe(1)
+    expect(readRecord(harness, 'consumed.json')).toMatchObject({ resumes: 1 })
+  })
+
+  it('keeps a round-limit goal blocked on a second reconciliation with done withholding', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: {
+        phase: 'blocked',
+        activation: 'disarmed',
+        blockedReason: { code: 'round-limit', message: 'round cap' },
+      },
+    })
+    setGoal(harness, { roundsStarted: 3 })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    writeRecord(harness, 'withholding.json', {
+      version: 1,
+      reason: 'done',
+      detail: 'finished',
+      subject: goal.id,
+      at: 'now',
+    })
+    await settle(harness)
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'done' })
+  })
+
   it('starts maintenance on idle and then retries if the driver wakes first', async () => {
     const compaction = compactionFake()
     const harness = createHarness({ compaction })

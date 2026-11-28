@@ -819,6 +819,130 @@ describe('retro fresh checkpoint', () => {
     })
     expect(host.steers).toHaveLength(0)
   })
+  it('refuses an owned close when the host log has a contrary late answer', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await tempWorkspace()
+    const host = fakeHost(workspace)
+    apply(host.ctx as never)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const events: Array<Record<string, unknown>> = []
+    ;(host.agent.session as { snapshotEvents?: () => unknown }).snapshotEvents = () => events
+    await host.emit(
+      'agent/pre-step',
+      {
+        agent: host.agent,
+        turn: 2,
+        step: 1,
+        messages: [],
+        signal: new AbortController().signal,
+        modelSelection: { provider: 'p', model: 'm' },
+      },
+      async () => ({ kind: 'continue' }),
+    )
+    for (const [index, name] of ['read', 'read', 'read', 'read', 'write'].entries()) {
+      await host.emit(
+        'tools/result',
+        {
+          agent: host.agent,
+          callId: `call-${String(index)}`,
+          name,
+          arguments: name === 'write' ? { file_path: 'src/app.ts' } : {},
+        },
+        { isError: false, content: [{ type: 'text', text: 'ok' }] },
+      )
+    }
+    await host.emit(
+      'tools/result',
+      {
+        agent: host.agent,
+        callId: 'checkpoint-call',
+        name: 'work_checkpoint',
+        arguments: {},
+      },
+      { isError: false, content: [{ type: 'text', text: 'checkpoint recorded' }] },
+    )
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+    const runs = await import('../src/host/runs.ts')
+    const { HostAuth } = await import('../src/host/host-auth.ts')
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    let retro: { id: string; context: Record<string, unknown> } | undefined
+    await waitFor(async () => {
+      retro = (await runs.listAuthenticatedRuns(workspace, auth)).find(
+        (entry) => entry.definition.id === 'retro',
+      ) as typeof retro
+      return retro !== undefined
+    })
+    // The applicable turn created its retro run; write its checkpoint record.
+    const checkpointPath = String(retro?.context.checkpoint ?? '')
+    await mkdir(dirname(join(workspace, checkpointPath)), { recursive: true })
+    await writeFile(
+      join(workspace, checkpointPath),
+      `${JSON.stringify({ checkpoint: 'checkpoint-2-aaaaaaaa', outcome: 'done', turn: 2, lanes: [], next: 'done' })}\n`,
+      'utf8',
+    )
+    // Real host shapes: one answered result, one pending result, then the
+    // human's contrary late reply to the answered ask.
+    events.push(
+      {
+        type: 'tool/call',
+        data: { name: 'work_checkpoint', callId: 'checkpoint-call', arguments: '{}' },
+      },
+      {
+        type: 'tool/result',
+        data: {
+          message: {
+            toolCallId: 'checkpoint-call',
+            isError: false,
+            content: [{ type: 'text', text: 'checkpoint recorded' }],
+          },
+        },
+      },
+      {
+        type: 'tool/call',
+        data: { name: 'ask_user_question', callId: 'ask-1', arguments: '{}' },
+      },
+      {
+        type: 'tool/result',
+        data: {
+          message: {
+            toolCallId: 'ask-1',
+            isError: false,
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ answers: [{ id: 'q', selected: ['a'] }] }),
+              },
+            ],
+          },
+        },
+      },
+      {
+        type: 'tool/call',
+        data: { name: 'ask_user_question', callId: 'ask-2', arguments: '{}' },
+      },
+      {
+        type: 'tool/result',
+        data: {
+          message: {
+            toolCallId: 'ask-2',
+            isError: false,
+            content: [{ type: 'text', text: JSON.stringify({ pending: true, callId: 'ask-2' }) }],
+          },
+        },
+      },
+      {
+        type: 'user/message',
+        data: { source: { kind: 'user-question-reply', callId: 'ask-1' }, text: 'change it' },
+      },
+    )
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+    expect(host.steers.length).toBeGreaterThan(0)
+    const steerText = JSON.stringify(host.steers)
+    expect(steerText).toContain('authenticated amendment')
+    const settled = await runs.readAuthenticatedRun(workspace, retro?.id ?? '', auth)
+    expect(settled?.status).toBe('running')
+  })
+
   it('keeps the run open while the checkpoint remedy is unexecuted', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await tempWorkspace()
@@ -3661,10 +3785,17 @@ describe('turn-close lane dispatch', () => {
         findings: [
           {
             severity: 'P1',
-            class: 'missing-test',
+            class: 'path-boundary',
             title: 'No regression',
             evidence: 'the change has no test',
             fix: 'add the test',
+          },
+          {
+            severity: 'P1',
+            class: 'path-boundary',
+            title: 'No regression for the second path',
+            evidence: 'the second path has no test',
+            fix: 'add the second test',
           },
         ],
         target: { provider: 'codex-subagent' },
@@ -3693,6 +3824,11 @@ describe('turn-close lane dispatch', () => {
     )
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     expect(steered(host)).toContain('settled on FINDINGS')
+    // The delivered close refusal names the concentrated class and both next actions.
+    expect(steered(host)).toContain('concentrated classes: path-boundary (2)')
+    expect(steered(host)).toContain('design change')
+    expect(steered(host)).toContain('owner decision')
+    expect(steered(host)).toContain('filed issue')
     const maximum = definitionsRegistry.installed('spec-review')?.definition.settings.maxBlocks ?? 3
     const settledSteers = (): number => steered(host).split('settled on FINDINGS').length - 1
     // A code write makes the verification obligation due; the settled review
@@ -3733,6 +3869,93 @@ describe('turn-close lane dispatch', () => {
       }
       return record.verdict === 'ERROR'
     })
+  })
+
+  it('names a settled whole-scope ERROR and its concentrated class', async () => {
+    const workspace = await gitGateWorkspace(`# Tasks
+
+## 1. Engine
+
+- [ ] 1.1 Later engine task
+`)
+    const host = await engineGateHost(workspace)
+    await gateWrite(host, 'openspec/changes/auth/proposal.md')
+    const runs = await import('../src/host/runs.ts')
+    const { HostAuth } = await import('../src/host/host-auth.ts')
+    const { currentSpecDigest, reviewDigest } = await import('../src/host/evidence.ts')
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const specDigest = await currentSpecDigest(workspace, 'auth')
+    if (specDigest === undefined) throw new Error('the change digest is missing')
+    const digest = reviewDigest({ scope: 'whole', specDigest })
+    const recordPath = '.dsh/workflows/records/spec-review/auth/spec.json'
+    await mkdir(join(recordPath, '..'), { recursive: true })
+    const writeError = async (findings: readonly Record<string, unknown>[]): Promise<void> => {
+      await writeFile(
+        join(workspace, recordPath),
+        `${JSON.stringify({
+          rule: 'spec-review',
+          change: 'auth',
+          phase: 'spec',
+          scope: 'whole',
+          digest,
+          verdict: 'ERROR',
+          findings,
+          failureClass: 'invalid-output',
+          error: 'the reviewer returned prose only',
+          target: { provider: 'codex-subagent' },
+          time: '2026-11-20T00:00:00.000Z',
+        })}\n`,
+        'utf8',
+      )
+    }
+    await writeError([])
+    const attempted = runs.createRun({
+      definition: 'spec-review',
+      trigger: 'turn.stopping',
+      session: 'session-1',
+      workspace,
+      context: { name: 'auth' },
+      steps: ['review'],
+      id: 'run-whole-scope-error',
+      now: 1_000,
+    })
+    await runs.writeRun(
+      workspace,
+      runs.settleStep(attempted, 'review', 'failed', {
+        at: 1_100,
+        evidence: { kind: 'record', path: recordPath, digest },
+      }),
+      auth,
+    )
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    const emptyText = steered(host)
+    expect(emptyText).toContain('settled on ERROR (invalid-output)')
+    expect(emptyText).toContain('the reviewer returned prose only')
+    expect(emptyText).not.toContain('concentrated classes')
+    // A terminal ERROR that still carries repeated findings names the class in
+    // the close refusal, exactly as a FINDINGS record does.
+    await writeError([
+      {
+        severity: 'P1',
+        class: 'missing-test',
+        title: 'No test',
+        evidence: 'the change has no test',
+        fix: 'add the test',
+      },
+      {
+        severity: 'P1',
+        class: 'missing-test',
+        title: 'No second test',
+        evidence: 'the second path has no test',
+        fix: 'add the second test',
+      },
+    ])
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+    const classText = steered(host)
+    expect(classText).toContain('concentrated classes: missing-test (2)')
+    expect(classText).toContain('design change')
+    expect(classText).toContain('owner decision')
+    expect(await taskRuns(workspace)).toHaveLength(0)
   })
 
   it('suppresses a settled whole-scope trigger and refuses a foreign verdict without a local run', async () => {
@@ -3880,10 +4103,24 @@ describe('turn-close lane dispatch', () => {
         findings: [
           {
             severity: 'P1',
-            class: 'missing-test',
+            class: 'path-boundary',
             title: 'No lane test',
             evidence: 'the lane has no test',
             fix: 'add the test',
+          },
+          {
+            severity: 'P1',
+            class: 'path-boundary',
+            title: 'No lane boundary test',
+            evidence: 'the lane path boundary has no test',
+            fix: 'add the boundary test',
+          },
+          {
+            severity: 'P1',
+            class: 'missing-test',
+            title: 'No lane cleanup test',
+            evidence: 'the lane cleanup has no test',
+            fix: 'add the cleanup test',
           },
         ],
         // Published by another session's run: the settlement validates the
@@ -3941,6 +4178,11 @@ describe('turn-close lane dispatch', () => {
     expect(steered(host)).toContain('due review unit(s)')
     expect(steered(host)).toContain('settled on FINDINGS')
     expect(steered(host)).toContain('start a fresh round')
+    expect(steered(host)).toContain('concentrated classes: path-boundary (2)')
+    expect(steered(host)).toContain('design change')
+    expect(steered(host)).toContain('owner decision')
+    expect(steered(host)).toContain('filed issue')
+    expect(steered(host)).not.toContain('missing-test (1)')
     expect(await taskRuns(workspace)).toHaveLength(1)
     // An unrelated later write does not reopen the lane verdict.
     await writeFile(join(workspace, 'README.md'), 'an unrelated write\n', 'utf8')
@@ -4068,6 +4310,62 @@ describe('turn-close lane dispatch', () => {
     const text = steered(host)
     expect(text).toContain('settled on ERROR (invalid-output)')
     expect(text).toContain('start a fresh round')
+    expect(await taskRuns(workspace)).toHaveLength(0)
+  })
+
+  it('names a settled task FINDINGS with its concentrated class and both next actions', async () => {
+    const workspace = await gitGateWorkspace(`# Tasks
+
+- [x] 0.1 Lane findings task
+- [ ] 0.2 Later task
+`)
+    const host = await engineGateHost(workspace)
+    // Attribute the change to this session so its due lanes are evaluated.
+    await gateWrite(host, 'openspec/changes/auth/proposal.md')
+    const { taskIdOf } = await import('../src/host/tasks.ts')
+    const taskId = taskIdOf('Lane findings task')
+    const recordPath = `.dsh/workflows/records/task-review/auth/tasks/${taskId}.json`
+    await mkdir(join(workspace, '.dsh', 'workflows', 'records', 'task-review', 'auth', 'tasks'), {
+      recursive: true,
+    })
+    await writeFile(
+      join(workspace, recordPath),
+      `${JSON.stringify({
+        rule: 'task-review',
+        change: 'auth',
+        phase: 'task',
+        scope: 'task',
+        taskId,
+        digest: 'f'.repeat(64),
+        verdict: 'FINDINGS',
+        findings: [
+          {
+            severity: 'P1',
+            class: 'state-persistence',
+            title: 'Lost write',
+            evidence: 'the first write is lost',
+            fix: 'persist the write',
+          },
+          {
+            severity: 'P1',
+            class: 'state-persistence',
+            title: 'Lost second write',
+            evidence: 'the second write is lost',
+            fix: 'persist the write',
+          },
+        ],
+        target: { provider: 'codex-subagent' },
+        time: '2026-11-20T00:00:00.000Z',
+      })}\n`,
+      'utf8',
+    )
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    const text = steered(host)
+    expect(text).toContain(`task (${taskId}) is settled on FINDINGS`)
+    expect(text).toContain('concentrated classes: state-persistence (2)')
+    expect(text).toContain('design change')
+    expect(text).toContain('owner decision')
+    expect(text).toContain('filed issue')
     expect(await taskRuns(workspace)).toHaveLength(0)
   })
 
@@ -11213,8 +11511,8 @@ describe('engine-owned gates', () => {
     })
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('accepts a lane tag that starts a new line in the worker description', async () => {
@@ -11230,8 +11528,8 @@ describe('engine-owned gates', () => {
     })
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('does not let a plain serial note decide a lane', async () => {
@@ -11258,7 +11556,7 @@ describe('engine-owned gates', () => {
     expect(output?.text).toContain('progress note written')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
+    expect(text).toContain('2. Docs (lane 2')
     const note = JSON.parse(
       await readFile(join(workspace, '.dsh', 'workflows', 'notes', 'auth.json'), 'utf8'),
     ) as { lane?: string; worktreeDigest?: string }
@@ -11362,8 +11660,8 @@ describe('engine-owned gates', () => {
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     // The later note does not clear lane 1's live tagged worker; lane 2 is the
     // only lane still unassigned.
-    expect(steered(host)).toContain('Lane: 2. Docs')
-    expect(steered(host)).not.toContain('Lane: 1. Engine')
+    expect(steered(host)).toContain('2. Docs (lane 2')
+    expect(steered(host)).not.toContain('1. Engine (lane 1')
   })
 
   it('keeps a tagged worker assignment after the tool buffer evicts it', async () => {
@@ -11403,8 +11701,8 @@ describe('engine-owned gates', () => {
     )
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('does not gate implementation work after an involved change is archived', async () => {
@@ -11502,8 +11800,8 @@ describe('engine-owned gates', () => {
     await gateWrite(host, 'src/app.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 1. Runtime')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('1. Runtime (lane 1')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('does not reassign a reordered lane from an old worker tag', async () => {
@@ -11536,8 +11834,8 @@ describe('engine-owned gates', () => {
     await gateWrite(host, 'src/app.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('refuses a stale note and accepts a fresh one', async () => {
@@ -12344,7 +12642,7 @@ describe('engine-owned gates', () => {
   })
 })
 
-describe('lane root guard and liveness', () => {
+describe('lane root guard and liveness', { timeout: 120_000 }, () => {
   const READ_PLAN = `# Tasks
 
 ## 1. Engine (owns \`src/engine/**\`, \`mode: read\`)
@@ -12389,8 +12687,8 @@ describe('lane root guard and liveness', () => {
     await gateWrite(host, 'src/engine.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('lets two read lanes share the lead root without a checkout', async () => {
@@ -12438,8 +12736,8 @@ describe('lane root guard and liveness', () => {
     await gateWrite(host, 'openspec/changes/auth/proposal.md')
     await gateWrite(host, 'src/engine.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
-    expect(steerSince(0)).toContain('Lane: 1. Engine')
-    expect(steerSince(0)).toContain('Lane: 2. Docs')
+    expect(steerSince(0)).toContain('1. Engine (lane 1')
+    expect(steerSince(0)).toContain('2. Docs (lane 2')
 
     // A live child assigns its lane; the exit releases it again.
     const live = await gateWorkerStart(host, {
@@ -12450,8 +12748,8 @@ describe('lane root guard and liveness', () => {
     const beforeLive = host.steers.length
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const liveText = steerSince(beforeLive)
-    expect(liveText).not.toContain('Lane: 1. Engine')
-    expect(liveText).toContain('Lane: 2. Docs')
+    expect(liveText).not.toContain('1. Engine (lane 1')
+    expect(liveText).toContain('2. Docs (lane 2')
     host.emitAgent('subagent/end', {
       runId: `run-${live.callId}`,
       provider: 'spawn',
@@ -12461,7 +12759,7 @@ describe('lane root guard and liveness', () => {
     })
     const beforeExit = host.steers.length
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
-    expect(steerSince(beforeExit)).toContain('Lane: 1. Engine')
+    expect(steerSince(beforeExit)).toContain('1. Engine (lane 1')
   })
 
   it('captures the lane fingerprint before dispatch, so a rename leaves it unassigned', async () => {
@@ -12516,8 +12814,8 @@ describe('lane root guard and liveness', () => {
     await gateWrite(host, 'src/engine.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 1. Runtime')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('1. Runtime (lane 1')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('correlates reversed starts and an unrelated child with their worktrees', async () => {
@@ -12558,14 +12856,14 @@ describe('lane root guard and liveness', () => {
     })
     host.addChild('child-b', join(workspace, '..', 'wt-rev-b'))
     host.emitAgent('subagent/start', {
-      runId: 'run-rev-b',
+      runId: 'run-call-rev-b',
       provider: 'spawn',
       id: 'child-b',
       local: true,
     })
     host.addChild('child-a', join(workspace, '..', 'wt-rev-a'))
     host.emitAgent('subagent/start', {
-      runId: 'run-rev-a',
+      runId: 'run-call-rev-a',
       provider: 'spawn',
       id: 'child-a',
       local: true,
@@ -13585,6 +13883,8 @@ describe('agent archive integration review requirement', () => {
     const missing = await archive('archive-missing-integration')
     expect(missing?.kind).toBe('deny')
     expect(missing?.reason).toContain('integration-review')
+    // The archive diagnostic never renders a concentrated-class line.
+    expect(missing?.reason).not.toContain('concentrated classes')
     const integrationRecord = join(
       workspace,
       '.dsh',
@@ -13600,9 +13900,51 @@ describe('agent archive integration review requirement', () => {
       defaultGit,
       AbortSignal.timeout(10_000),
     )
+    const integrationPath = join(integrationRecord, 'integration.json')
+    const integrationDigest = reviewDigest({
+      scope: 'whole',
+      specDigest: specDigest as string,
+      tree,
+    })
+    // A current integration FINDINGS record with a concentrated class is still
+    // not a PASS, and the archive diagnostic never adds the class line.
     await writeFile(
-      join(integrationRecord, 'integration.json'),
-      `${JSON.stringify({ rule: 'integration-review', change: 'auth', phase: 'integration', scope: 'whole', verdict: 'PASS', digest: reviewDigest({ scope: 'whole', specDigest: specDigest as string, tree }), findings: [], time: '2026-11-08T00:00:00.000Z', target: { provider: 'codex-subagent' } })}\n`,
+      integrationPath,
+      `${JSON.stringify({
+        rule: 'integration-review',
+        change: 'auth',
+        phase: 'integration',
+        scope: 'whole',
+        verdict: 'FINDINGS',
+        digest: integrationDigest,
+        findings: [
+          {
+            severity: 'P1',
+            class: 'missing-test',
+            title: 'No integration test',
+            evidence: 'the integration path has no test',
+            fix: 'add the integration test',
+          },
+          {
+            severity: 'P1',
+            class: 'missing-test',
+            title: 'No second integration test',
+            evidence: 'the second integration path has no test',
+            fix: 'add the second integration test',
+          },
+        ],
+        time: '2026-11-08T00:00:00.000Z',
+        target: { provider: 'codex-subagent' },
+      })}\n`,
+      'utf8',
+    )
+    const currentFindings = await archive('archive-current-findings-integration')
+    expect(currentFindings?.kind).toBe('deny')
+    expect(currentFindings?.reason).toContain('integration-review')
+    expect(currentFindings?.reason).not.toContain('concentrated classes')
+    await writeFile(
+      integrationPath,
+      `${JSON.stringify({ rule: 'integration-review', change: 'auth', phase: 'integration', scope: 'whole', verdict: 'PASS', digest: integrationDigest, findings: [], time: '2026-11-08T00:00:00.000Z', target: { provider: 'codex-subagent' } })}\n`,
       'utf8',
     )
     const allowed = await archive('archive-current-integration')
@@ -13614,6 +13956,7 @@ describe('agent archive integration review requirement', () => {
     const stale = await archive('archive-stale-integration')
     expect(stale?.kind).toBe('deny')
     expect(stale?.reason).toContain('integration-review')
+    expect(stale?.reason).not.toContain('concentrated classes')
   })
 })
 

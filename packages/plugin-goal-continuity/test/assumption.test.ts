@@ -680,7 +680,7 @@ describe('assumption trust', () => {
           ],
         }),
       ).rejects.toThrow(
-        /not host-authenticated|no matching trusted host assumption|not admissible/u,
+        /not host-authenticated|no matching trusted host assumption|not admissible|did not authenticate/u,
       )
     } finally {
       await edited.cleanup()

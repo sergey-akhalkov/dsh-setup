@@ -178,6 +178,22 @@ export interface RepositoryIdentity {
  * neither resolves the repository has no ancestry to measure against.
  */
 export declare function resolveRepositoryIdentity(workspace: string, options?: GitOptions): Promise<RepositoryIdentity>;
+/** The file-ID fields and entry type the marker comparison needs. */
+export interface FileIdentity {
+    readonly dev: bigint;
+    readonly ino: bigint;
+    isDirectory(): boolean;
+    isFile(): boolean;
+    isSymbolicLink(): boolean;
+}
+/**
+ * Whether two names are the same filesystem object (case variants). Equal,
+ * reliable file IDs prove identity; different reliable IDs prove distinct
+ * objects (a case-sensitive volume may hold both `.git` and `.GIT`). Only when
+ * the IDs are unavailable does the canonical path decide, and a failure to
+ * establish identity is reported as undefined so the caller can fail closed.
+ */
+export declare function sameFilesystemEntry(left: string, right: string, readIdentity?: (path: string) => Promise<FileIdentity>): Promise<boolean | undefined>;
 /** One directory entry the nested-checkout scan needs to inspect. */
 export interface NestedDirectoryEntry {
     readonly name: string;
@@ -188,7 +204,7 @@ export interface NestedDirectoryEntry {
  * included. Bounded: a scan that hits a cap or cannot read a directory proves
  * nothing about the rest, so it reports incomplete instead of clear.
  */
-export declare function readNestedCheckouts(root: string, openDirectory?: (path: string) => Promise<AsyncIterable<NestedDirectoryEntry>>, markerExists?: (path: string) => Promise<boolean>, sameEntry?: (left: string, right: string) => Promise<boolean | undefined>): Promise<{
+export declare function readNestedCheckouts(root: string, openDirectory?: (path: string) => Promise<AsyncIterable<NestedDirectoryEntry>>, markerExists?: (path: string) => Promise<boolean>, sameEntry?: (left: string, right: string) => Promise<boolean | undefined>, signal?: AbortSignal): Promise<{
     checkouts: string[];
     complete: boolean;
     issue?: string;

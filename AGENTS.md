@@ -70,7 +70,7 @@ halves, metadata, tsconfig reference, tests, regeneration, README row, definitio
 
 ## 5. OpenSpec workflow (requirements are spec-driven)
 
-`openspec/config.yaml` requires **English** for all artifacts. Accepted requirements are the main
+`openspec/config.yaml` requires **English**. Accepted requirements are the main
 specs in `openspec/specs/`; a change lives in `openspec/changes/<name>/` as `proposal.md`, `design.md`,
 delta specs, and `tasks.md`, and is archived under `openspec/changes/archive/<date>-<name>/`.
 
@@ -82,33 +82,36 @@ available, otherwise follow the same flow manually. A behavior change that touch
 requirement updates its delta spec and design rationale in the same change.
 
 When task review is owned, the unit is the lane: a `tasks.md` level-2 section with any checked task
-lacking a current `PASS` is one run over every checked task; a task outside a section is per-task.
-Every due lane starts in one pass, in parallel. One thread owns a unit; the prompt's `- Review key:`
-and a stable snapshot path resume it. Only a current `PASS` ends a unit (no round cap). A spec review
-binds the plan artifacts, not the worktree, so parallel work cannot stale it;
-`integration-review` is required for the agent archive. On a live-worktree run, restore snapshots or
-defer writes; no blocking sleep. A user stop wins over every gate: a stopped turn starts no review
-and revokes its gate messages. Stop mid-task with a `workflows` `note`, not a tick. The gate refuses
-a code-changing turn without the record; see [docs/workflows.md](docs/workflows.md).
+lacking a current `PASS` is one run over its checked tasks; a task outside a section is per-task.
+Every due lane starts at once, in parallel. One thread owns a unit; its `- Review key:` and snapshot
+path resume it. Only a current `PASS` ends a unit (no round cap). A spec review binds the plan, not
+the worktree, so parallel work cannot stale it; `integration-review` is required for the agent
+archive. On a live worktree, restore snapshots or defer writes; no blocking sleep. A user stop wins
+over every gate: it starts no review and revokes its gate messages. Stop mid-task with a `workflows`
+`note`, not a tick. A code-changing turn without the record is refused
+([docs/workflows.md](docs/workflows.md)).
+
+- Review reads `## Risk posture` (in-posture P0, outside P1, absent conservative) and names a
+  repeated finding class in the refusal.
 
 **Review and gate ownership.** `workflows` is the only review and gate owner: its definitions own the
 checkpoint (`retro`), task-review, and verification closes, while `goal-continuity` and
 `verification-gate` keep their rows and legacy sources. A legacy behavior moves
 to `own` only after the tracked parity report
-(`packages/plugin-workflows/assets/parity/retire-legacy-gates.json`) passes; `--check` must be wired
-into the release gate. Rollback is a version downgrade to the previous release; a profile that still
+(`packages/plugin-workflows/assets/parity/retire-legacy-gates.json`) passes; `--check` runs in the
+release gate. Rollback is a version downgrade to the previous release; a profile that still
 configures the removed delegation row, its `rules`/`targets`, or `delegation.gates` fails at load and
 migrates to `reviewers` and the shipped definitions
 ([migration](docs/workflows.md#migration-and-rollback)).
 
-A checked task is approved only by a committed `openspec/changes/<change>/reviews/<taskId>.json`
+A checked task needs a committed `openspec/changes/<change>/reviews/<taskId>.json`
 task-review PASS. When `openspec/review-approval.json` sets `archiveGate: true`, the engine refuses
 `openspec archive` and `mv`/`Move-Item`/`git mv` into `changes/archive/` until every checked task has
 one; the audit prints the remedy
 `workflows(action: "start", definitionId: "task-review", change: "<change>", task: "<taskId>")`. Run
 `pnpm reviews:check --change <name>` before archiving and `pnpm reviews:check --all` before
-release. Install the pre-push hook once per clone with `pnpm hooks:install` (it runs
-`pnpm reviews:check --push`); both CI workflows run `--all` with full history. See
+release. Install the pre-push hook once per clone with `pnpm hooks:install`; both CI workflows run
+`--all` with full history. See
 [docs/review-approval.md](docs/review-approval.md) and
 [docs/contributing.md](docs/contributing.md#review-approval-and-the-archive-gate).
 

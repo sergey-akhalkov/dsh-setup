@@ -37,6 +37,37 @@ export declare class InputMutationError extends Error {
 export declare const FINDING_CLASSES: readonly ["spec-ambiguity", "missing-test", "path-boundary", "state-persistence", "stale-input", "api-contract", "plan-shape", "docs-drift", "security", "other"];
 export type FindingClass = (typeof FINDING_CLASSES)[number];
 export declare function normalizeFindingClass(value: unknown): FindingClass;
+/** One finding class repeated at least twice on a settled record. */
+export interface ConcentratedFindingClass {
+    readonly class: FindingClass;
+    readonly count: number;
+}
+/** The bounded concentrated-class summary of one settled record. */
+export interface ConcentratedClassSummary {
+    /** Named classes, highest count first; at most three. */
+    readonly classes: readonly ConcentratedFindingClass[];
+    /** How many further repeated classes are summarized instead of named. */
+    readonly remainder: number;
+}
+/**
+ * Count one record's finding classes, normalizing each stored value first so a
+ * missing or unknown class renders as `other` and never as its stored text.
+ * Only repeated classes are returned, ordered by count; at most three are
+ * named and the rest are summarized as a remainder count.
+ */
+export declare function concentratedFindingClasses(findings: readonly {
+    readonly class?: unknown;
+}[]): ConcentratedClassSummary;
+/**
+ * The one refusal line for a concentrated-class summary: each named class with
+ * its count and the two intended next actions. Returns undefined when no class
+ * repeats, so a distinct or empty round adds no line.
+ */
+export declare function concentratedClassText(summary: ConcentratedClassSummary): string | undefined;
+/** The `; <class line>` suffix for a settled record, or the empty string. */
+export declare function concentratedClassSuffix(findings: readonly {
+    readonly class?: unknown;
+}[]): string;
 export interface ReviewFinding {
     readonly severity: 'P0' | 'P1';
     readonly class: FindingClass;

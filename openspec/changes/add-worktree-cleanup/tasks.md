@@ -38,12 +38,12 @@
 - [x] 5.2 Document the bundle in `docs/plugins.md`, `README.md`, and `docs/DETAIL.md`, including the four config defaults, the permanent-versus-advisory protection split, and the report path; verify `pnpm lint` passes on the edited Markdown and the documented config keys match the schema.
 - [x] 5.3 Verify the market and installer path: the setup bundle declares the new package dependency, the installer bundle lists are unchanged, `pnpm validate:repo`, `pnpm validate:composition`, and `pnpm validate:installer` pass, and the installer validator has run the installer against a throwaway Windows profile for this revision.
 
-  Remediation (2026-11-28, merged tree `95791fbc`): after merging main's lane-roots publish-list
-  fix, the vendored `@dsh-setup/plugin-goal-continuity/lib/index.js` imported successfully (9 exports)
-  with `lane-roots.js` present. `pnpm validate:installer` passed on DSH 0.2.2-rc.2 against a throwaway
-  `ci` profile (install.ps1 run, every declared bundle selected, setup last, second run a no-op, all
-  24 checks green); `packages/setup` tree under test:
-  `fe7a0793546de11033da4666b53bc774ecdbd540`.
+  Remediation (2026-11-28, final `packages/setup` tree
+  `08012bca18d245c363a77940368a091f8962551b` at `0eab4bf`, after merging main `36d04e32` and the
+  section-1 fix): the vendored `@dsh-setup/plugin-goal-continuity/lib/index.js` imports successfully
+  (9 exports) with `lane-roots.js` present. `pnpm validate:installer` passed on DSH 0.2.2-rc.2 against
+  a throwaway `ci` profile (install.ps1 run, every declared bundle selected, setup last, second run a
+  no-op, all 24 checks green). The earlier reviewed tree (`e77fa0cd`) is superseded by this run.
 
 ## Historical: first panel acceptance (superseded)
 

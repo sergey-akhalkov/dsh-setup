@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, } from 'node:fs';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync, } from 'node:fs';
 import { mkdir, readdir, rename, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
@@ -531,9 +532,51 @@ function workspaceFor(ctx, agent) {
     return agent.session.header.cwd ?? process.cwd();
 }
 /** Continuity records stay at the session's creation directory, not the mutable cwd. */
+function sessionRootsPath() {
+    return join(homedir(), '.dsh-setup', 'goal-continuity-session-roots.json');
+}
+function readSessionRoot(sessionId) {
+    try {
+        const value = JSON.parse(readFileSync(sessionRootsPath(), 'utf8'));
+        const root = value.roots?.[sessionId];
+        return typeof root === 'string' && isAbsolute(root) ? root : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+function rememberSessionRoot(sessionId, root) {
+    if (!isAbsolute(root))
+        return;
+    let roots = {};
+    try {
+        const value = JSON.parse(readFileSync(sessionRootsPath(), 'utf8'));
+        for (const [id, path] of Object.entries(value.roots ?? {})) {
+            if (typeof path === 'string' && isAbsolute(path))
+                roots[id] = path;
+        }
+    }
+    catch {
+        roots = {};
+    }
+    const entries = Object.entries(roots).filter(([id]) => id !== sessionId);
+    roots = Object.fromEntries([...entries.slice(-499), [sessionId, root]]);
+    const file = sessionRootsPath();
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    writeFileSync(temporary, `${JSON.stringify({ version: 1, roots })}\n`, 'utf8');
+    renameSync(temporary, file);
+}
 function stateWorkspaceFor(ctx, agent) {
     const cwd = agent.session.header.cwd;
-    return typeof cwd === 'string' && cwd !== '' ? cwd : workspaceFor(ctx, agent);
+    if (typeof cwd === 'string' && cwd !== '')
+        return cwd;
+    const mapped = readSessionRoot(agent.session.id);
+    if (mapped !== undefined)
+        return mapped;
+    const current = workspaceFor(ctx, agent);
+    rememberSessionRoot(agent.session.id, current);
+    return current;
 }
 /** True when a quoted value looks like an absolute machine path. */
 function quotedPathShape(body) {
@@ -851,6 +894,78 @@ function questionReviewKey(goalId, askCallId, digest, decisionDigest, classifica
         classification?.kind === 'operational' ? classification.resource : '',
     ].join('\u0000');
 }
+function reviewKeyPath() {
+    return join(homedir(), '.dsh-setup', 'goal-continuity-review.key');
+}
+let cachedReviewKey;
+function reviewKey() {
+    if (cachedReviewKey !== undefined)
+        return cachedReviewKey;
+    const file = reviewKeyPath();
+    try {
+        const raw = readFileSync(file, 'utf8').trim();
+        if (!/^[a-f0-9]{64}$/u.test(raw))
+            throw new Error('invalid goal-continuity review key');
+        cachedReviewKey = Buffer.from(raw, 'hex');
+        return cachedReviewKey;
+    }
+    catch (error) {
+        if (error.code !== 'ENOENT')
+            throw error;
+    }
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const generated = randomBytes(32).toString('hex');
+    try {
+        const fd = openSync(file, 'wx', 0o600);
+        try {
+            writeSync(fd, `${generated}\n`);
+        }
+        finally {
+            closeSync(fd);
+        }
+        cachedReviewKey = Buffer.from(generated, 'hex');
+        return cachedReviewKey;
+    }
+    catch (error) {
+        if (error.code !== 'EEXIST')
+            throw error;
+        const raw = readFileSync(file, 'utf8').trim();
+        if (!/^[a-f0-9]{64}$/u.test(raw))
+            throw new Error('invalid goal-continuity review key');
+        cachedReviewKey = Buffer.from(raw, 'hex');
+        return cachedReviewKey;
+    }
+}
+function reviewPayload(record) {
+    return JSON.stringify({
+        goalId: record.goalId,
+        askCallId: record.askCallId,
+        digest: record.digest,
+        decisionDigest: record.decisionDigest,
+        reviewed: record.reviewed,
+        classification: record.classification ?? null,
+        // The epoch and grant ledger gate an assumption, so they are signed too.
+        epoch: record.epoch ?? null,
+        grantsDigest: record.grantsDigest ?? null,
+    });
+}
+function reviewSignature(record) {
+    return createHmac('sha256', reviewKey())
+        .update(`goal-continuity/question-review\n${reviewPayload(record)}`)
+        .digest('hex');
+}
+function reviewAuthentic(record) {
+    if (typeof record.auth !== 'string' || !/^[a-f0-9]{64}$/u.test(record.auth))
+        return false;
+    try {
+        const expected = Buffer.from(reviewSignature(record), 'hex');
+        const actual = Buffer.from(record.auth, 'hex');
+        return expected.length === actual.length && timingSafeEqual(expected, actual);
+    }
+    catch {
+        return false;
+    }
+}
 function questionReviewDirectory(workspace, goalId) {
     return join(recordDirectory(workspace, goalId), 'questions');
 }
@@ -859,7 +974,7 @@ function questionReviewPathFor(workspace, goalId, callId) {
 }
 /** Persist the authenticated question classification for checkpoint write-time checks. */
 function writeQuestionReview(workspace, goal, askCallId, digest, decisionDigest, reviewed, classification, context) {
-    writeStateRecord(questionReviewPathFor(workspace, goal.id, askCallId), {
+    const record = {
         version: 1,
         goalId: goal.id,
         revision: goal.revision,
@@ -871,6 +986,10 @@ function writeQuestionReview(workspace, goal, askCallId, digest, decisionDigest,
         ...(context?.epoch === undefined ? {} : { epoch: context.epoch }),
         ...(context?.grantsDigest === undefined ? {} : { grantsDigest: context.grantsDigest }),
         at: new Date().toISOString(),
+    };
+    writeStateRecord(questionReviewPathFor(workspace, goal.id, askCallId), {
+        ...record,
+        auth: reviewSignature(record),
     });
 }
 /** Read one persisted question classification; absent or malformed is no record. */
@@ -881,7 +1000,8 @@ function readQuestionReview(workspace, goalId, askCallId) {
         value.askCallId !== askCallId ||
         typeof value.digest !== 'string' ||
         typeof value.decisionDigest !== 'string' ||
-        value.reviewed !== true) {
+        value.reviewed !== true ||
+        !reviewAuthentic(value)) {
         return undefined;
     }
     const classification = storedQuestionClassification(value.classification);
@@ -1763,7 +1883,18 @@ function installBlockReview(ctx, config) {
                 releaseDecisionGuard(reviewWorkspace, goal.id, callId);
         };
         const cached = cachedVerdict(workspace, goal.id, digest);
-        if (cached !== undefined) {
+        // An operational question verdict from another process may decide the gate,
+        // but it never restores assumption trust: a fresh review is charged instead.
+        const cachedNeedsTrust = subjectKind === 'question' &&
+            decisionDigest !== undefined &&
+            subjectComplete &&
+            cached?.classification?.kind === 'operational';
+        const cacheTrust = reviewTrustFor(ctx);
+        const cachedTrusted = !cachedNeedsTrust ||
+            (cacheTrust.digests.has(digest) &&
+                cacheTrust.classifications.get(digest) ===
+                    classificationFingerprint(cached?.classification));
+        if (cached !== undefined && cachedTrusted) {
             if (subjectKind === 'question' && decisionDigest !== undefined) {
                 writeQuestionReview(reviewWorkspace, goal, callId, digest, decisionDigest, true, subjectComplete ? cached.classification : undefined, reviewContext);
                 // A cache entry is trusted only if this process obtained the same review
@@ -2038,8 +2169,8 @@ const BOTTLENECK_ACTIONS = Object.freeze(['worker_start', 'lead_action', 'user_d
 const PLAN_LANE_ID = /^([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)$/u;
 /** The lane id grammar the one-tag parser accepts: a short name or a plan id. */
 const LANE_ID = /^[a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?$/u;
-const PLAN_TAG = /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_-])/gu;
-const CHECKPOINT_TAG = /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?)(?![0-9A-Za-z_-])/gu;
+const PLAN_TAG = /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_#-])/gu;
+const CHECKPOINT_TAG = /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?)(?![0-9A-Za-z_#-])/gu;
 /**
  * Every tag occurrence in a worker start's name or description, in field order.
  * Occurrences are never collapsed: two identical tags are two tags.
@@ -2073,6 +2204,9 @@ function startTagsOf(argumentsValue) {
     return tags;
 }
 /** A stable fingerprint of one lane as it stands now. */
+function laneIdDigest(id) {
+    return createHash('sha256').update(id).digest('hex').slice(0, 16);
+}
 function laneFingerprint(lane) {
     return createHash('sha256')
         .update(JSON.stringify({
@@ -2242,11 +2376,27 @@ function headingToken(token) {
     }
     return {};
 }
+/** The OpenSpec root enclosing a session directory; the plan lives there. */
+function planRoot(workspace) {
+    let current = resolve(workspace);
+    for (;;) {
+        try {
+            readdirSync(join(current, 'openspec', 'changes'));
+            return current;
+        }
+        catch {
+            const parent = resolve(current, '..');
+            if (parent === current)
+                return workspace;
+            current = parent;
+        }
+    }
+}
 /** The level-2 headings of one change, or undefined when its plan is unreadable. */
 function planHeadings(workspace, change) {
     let markdown;
     try {
-        markdown = readFileSync(join(workspace, 'openspec', 'changes', change, 'tasks.md'), 'utf8');
+        markdown = readFileSync(join(planRoot(workspace), 'openspec', 'changes', change, 'tasks.md'), 'utf8');
     }
     catch {
         return undefined;
@@ -4678,7 +4828,8 @@ function authenticateDecisions(ctx, agent, workspace, goal, decisions, config, t
             throw new Error(`work_checkpoint.${field} is assumed but resource "${resource}" is not admissible under assumptionPolicy "${config.assumptionPolicy}"`);
         }
         if (review === undefined ||
-            !trustedReviews.has(questionReviewKey(goal.id, decision.askCallId, review.digest, review.decisionDigest, review.classification))) {
+            (review.auth === undefined &&
+                !trustedReviews.has(questionReviewKey(goal.id, decision.askCallId, review.digest, review.decisionDigest, review.classification)))) {
             throw new Error(`work_checkpoint.${field} is assumed but its persisted question review is not host-authenticated in this process`);
         }
         const trusted = trustedAssumptionFor(ctx, goal, decision.askCallId, declared);
@@ -4987,7 +5138,7 @@ function installCheckpointTool(ctx, stateFor, config) {
                 // record redacts or bounds them, so a dispatch guard sees the same
                 // identity at start and close time.
                 laneFingerprints: lanes.map((lane) => ({
-                    id: lane.id,
+                    idDigest: laneIdDigest(lane.id),
                     fingerprint: laneFingerprint(lane),
                 })),
                 laneAges,
@@ -5123,11 +5274,15 @@ function laneStartOf(ctx, agent, args) {
     const fingerprints = new Map();
     if (Array.isArray(record.laneFingerprints)) {
         for (const entry of record.laneFingerprints) {
-            if (!isRecord(entry))
+            if (!isRecord(entry) || typeof entry.fingerprint !== 'string')
                 continue;
-            if (typeof entry.id === 'string' && typeof entry.fingerprint === 'string') {
-                fingerprints.set(entry.id, entry.fingerprint);
-            }
+            const digestId = typeof entry.idDigest === 'string'
+                ? entry.idDigest
+                : typeof entry.id === 'string'
+                    ? laneIdDigest(entry.id)
+                    : undefined;
+            if (digestId !== undefined)
+                fingerprints.set(digestId, entry.fingerprint);
         }
     }
     for (const raw of lanes) {
@@ -5150,7 +5305,7 @@ function laneStartOf(ctx, agent, args) {
             blockedBy,
             mode,
         };
-        const fingerprint = fingerprints.get(lane.id);
+        const fingerprint = fingerprints.get(laneIdDigest(lane.id));
         if (fingerprint === undefined)
             return undefined;
         return {
@@ -5193,28 +5348,17 @@ function installLaneLifecycle(ctx, stateFor) {
             try {
                 const state = stateFor(agent);
                 const workspace = workspaceFor(ctx, agent);
-                const childCwd = ctx.agents.get(String(info.id))?.session.header.cwd;
-                if (childCwd === undefined)
-                    return;
-                const sessionCwd = agent.session.header.cwd ?? workspace;
-                const expected = canonicalRoot(sessionCwd, childCwd);
-                // Correlate the scoped child with the pending tagged call by the child's
-                // own working directory: a reversed start order or an unrelated child
-                // never steals another call's lane or reservation.
-                let match;
-                for (const entry of state.pendingLaneStarts) {
-                    const [, pending] = entry;
-                    const candidate = pending.mode === 'write' ? pending.root : canonicalRoot(sessionCwd, pending.cwd ?? '.');
-                    if (candidate === expected) {
-                        match = entry;
-                        break;
-                    }
-                }
+                // Correlate the child with the call's returned run handle. A reversed
+                // start order, an untagged child, or two readers on one root never
+                // steals another call's lane or reservation.
+                const runId = String(info.runId ?? '');
+                const match = [...state.pendingLaneStarts].find(([callId]) => callId === runId || `run-${callId}` === runId);
                 if (match === undefined)
                     return;
                 const [callId, pending] = match;
                 state.pendingLaneStarts.delete(callId);
                 const handle = String(info.id);
+                state.laneRootChildren.set(handle, callId);
                 state.laneAssignments.set(pending.laneKey, {
                     laneKey: pending.laneKey,
                     fingerprint: pending.fingerprint,
@@ -5235,16 +5379,18 @@ function installLaneLifecycle(ctx, stateFor) {
             try {
                 const state = stateFor(agent);
                 const handle = String(info.id);
-                let released = false;
+                const reservedCall = state.laneRootChildren.get(handle);
+                if (reservedCall !== undefined) {
+                    state.laneRootChildren.delete(handle);
+                    // Release the reservation this child held even when a replacement
+                    // worker has since overwritten the lane assignment.
+                    void releaseLaneRoot(workspace(), reservedCall).catch(() => undefined);
+                    void releaseLaneRootByChild(workspace(), handle).catch(() => undefined);
+                }
                 for (const [key, assignment] of [...state.laneAssignments]) {
                     if (assignment.handle !== handle)
                         continue;
                     state.laneAssignments.delete(key);
-                    released = true;
-                    void releaseLaneRoot(workspace(), assignment.callId).catch(() => undefined);
-                }
-                if (released) {
-                    void releaseLaneRootByChild(workspace(), handle).catch(() => undefined);
                 }
             }
             catch {
@@ -5287,7 +5433,7 @@ function installLaneRootGuard(ctx, stateFor) {
                 return next();
             }
             const workspace = workspaceFor(ctx, agent);
-            const sessionCwd = agent.session.header.cwd ?? workspace;
+            const sessionCwd = workspace;
             if (target.cwd === undefined) {
                 return {
                     kind: 'deny',
@@ -5697,6 +5843,7 @@ export function apply(ctx, config) {
                 laneAssignments: new Map(),
                 restartReviewed: new Set(),
                 restartReviewPending: false,
+                laneRootChildren: new Map(),
             };
             states.set(agent, state);
         }

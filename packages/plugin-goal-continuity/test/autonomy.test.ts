@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { goalContinuityStateDirectory } from '../lib/index.js'
@@ -528,6 +528,41 @@ describe('local autonomy state', () => {
     }
     expect(present).toBe(false)
     expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
+  it('keeps a header-less session state after a restart in another directory', async () => {
+    const sessionId = `session-headerless-${Date.now()}`
+    let firstDir = ''
+    const first = createHarness({
+      sessionId,
+      header: { cwd: undefined },
+      workingDirectory: { get: () => firstDir },
+    })
+    firstDir = first.workspace
+    setGoal(first, { activation: 'disarmed' })
+    const goal = first.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(first, 1)
+    goalMessage(first, goal, 1)
+    checkpointCall(first, CONTINUE_CHECKPOINT, { turn: 1 })
+    turnEnd(first, COMPLETED, 1)
+    await first.flush()
+    const statePath = goalContinuityStateDirectory(first.workspace, sessionId)
+    expect(existsSync(join(statePath, 'status.json'))).toBe(true)
+    let secondDir = ''
+    const second = createHarness({
+      sessionId,
+      header: { cwd: undefined },
+      workingDirectory: { get: () => secondDir },
+    })
+    secondDir = second.workspace
+    setGoal(second, { activation: 'disarmed' })
+    turnStart(second, 2)
+    turnEnd(second, COMPLETED, 2)
+    await second.flush()
+    // The restart reuses the first workspace's records, not its new cwd.
+    const records = readdirSync(statePath)
+    expect(records.length).toBeGreaterThan(0)
   })
 
   it('anchors continuity records to the session creation directory', async () => {

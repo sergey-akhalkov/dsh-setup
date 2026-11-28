@@ -36,6 +36,11 @@ otherwise return `PASS`.
 - **P0** — the delivered change is broken, unsafe, or does not satisfy a spec requirement.
 - **P1** — the change is materially incomplete or an integration edge fails: inconsistent
   generated output, a missing caller/test/config update, or a regression across tasks.
+- **Risk posture** — when the change's `design.md` declares `## Risk posture`, read it: the
+  deployment and threat model, what counts as data loss or security exposure, and the P1 defect
+  budget. A real failure inside the declared posture is P0. A real failure outside it is P1 with
+  the same evidence and fix; it is reported, never omitted. An absent section keeps the current
+  conservative posture.
 
 Report nothing below P1. Style, wording, and speculative improvements are out of scope.
 

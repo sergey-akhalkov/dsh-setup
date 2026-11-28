@@ -7,6 +7,7 @@ import { evaluateLaneParity, evaluateProgressParity, laneScopeContains, } from '
 import { defaultGit, worktreeDigest } from './git.js';
 import { notePathFor, readProgressNote } from './notes.js';
 import { reviewerBinding, taskReviewCoverage, } from './parity.js';
+import { concentratedClassText } from './review.js';
 import { checkedTaskIds, heldSerialTail, numberedTasks, sectionSelectable, taskLanes, taskSections, } from './tasks.js';
 import { normalizedWorkspacePath } from './write-attribution.js';
 /** The plan markdown of one change, or undefined when it is unreadable. */
@@ -333,15 +334,18 @@ export function reviewUnitText(change, unit, options = {}) {
     const settledNote = settled === undefined
         ? undefined
         : `is settled on ${settled.verdict}${settled.failureClass === undefined ? '' : ` (${settled.failureClass})`} at digest ${settled.digest.slice(0, 12)}… (record ${settled.recordPath})`;
+    const classLine = settled?.classes === undefined ? undefined : concentratedClassText(settled.classes);
+    const classSuffix = classLine === undefined ? '' : `; ${classLine}`;
     if (section === undefined) {
         const task = unit.missing[0];
         if (task === undefined)
             return `change "${change}" has no outstanding review unit`;
         // The settlement note leads the head: a long task text is what clampUnitText
-        // truncates, never the verdict, digest, or record the refusal must name.
+        // truncates, never the verdict, digest, record, or class line the refusal
+        // must name.
         const head = settledNote === undefined
             ? `task "${task.number} ${task.text}" (${task.id}) has no ${rule} PASS`
-            : `task (${task.id}) ${settledNote}; "${clipped(task.text, 80)}"`;
+            : `task (${task.id}) ${settledNote}${classSuffix}; "${clipped(task.text, 80)}"`;
         const selector = `task: "${task.id}"`;
         return settled === undefined
             ? clampUnitText(head, action(selector))
@@ -349,7 +353,7 @@ export function reviewUnitText(change, unit, options = {}) {
     }
     const head = settledNote === undefined
         ? `section "${clipped(section.key, 40)}" (${clipped(section.title, 60)}) is one lane unit; covered checked tasks ${boundedNumbers(unit.covered)}; missing a ${rule} PASS: ${boundedNumbers(unit.missing)}`
-        : `section "${clipped(section.key, 40)}" ${settledNote}; "${clipped(section.title, 60)}"; covered checked tasks ${boundedNumbers(unit.covered)}`;
+        : `section "${clipped(section.key, 40)}" ${settledNote}${classSuffix}; "${clipped(section.title, 60)}"; covered checked tasks ${boundedNumbers(unit.covered)}`;
     const selector = `section: "${section.key}"`;
     return settled === undefined
         ? clampUnitText(head, action(selector))
@@ -536,7 +540,7 @@ function laneWorkerCall(change, lane, sharedResources, options) {
         ...(lane.mode === 'write'
             ? { checkout: `git worktree add ${relativeCheckout} -b ${branch}` }
             : {}),
-        call: `subagent(description: "${quotedArg(`${planLaneTag(change, lane)}. Lane: ${lane.title}`.slice(0, 160))}", cwd: "${cwd}", prompt: "${quotedArg(prompt)}")`,
+        call: `subagent(description: "${quotedArg(`${planLaneTag(change, lane)}. Take lane ${String(lane.n)}.`.slice(0, 160))}", cwd: "${cwd}", prompt: "${quotedArg(prompt)}")`,
         ...(sharedResources.length === 0 ? {} : { note: `resource:${sharedResources[0] ?? ''}` }),
     };
 }
@@ -571,6 +575,21 @@ export async function pruneLaneDecisions(workspace, change, decisions, note) {
 function isResourceEntry(entry) {
     return entry.trim().startsWith('resource:');
 }
+function scopeCovers(outer, inner) {
+    const fold = (value) => (process.platform === 'win32' ? value.toLowerCase() : value).replaceAll('\\', '/');
+    const parts = (value) => fold(value)
+        .split('/')
+        .filter((part) => part !== '' && part !== '.');
+    const one = parts(outer);
+    const other = parts(inner);
+    for (let index = 0; index < one.length; index += 1) {
+        if (one[index] === '**')
+            return true;
+        if (index >= other.length || one[index] !== other[index])
+            return false;
+    }
+    return true;
+}
 /** The plan heading one checkpoint lane covers: its plan id, or its scope. */
 function headingForLane(lane, change, headings) {
     const plan = PLAN_LANE_ID.exec(lane.id);
@@ -585,9 +604,13 @@ function headingForLane(lane, change, headings) {
         const scopes = lane.scope.filter((entry) => !isResourceEntry(entry));
         if (scopes.length === 0 || heading.owned.length === 0)
             return undefined;
-        const sameScope = scopes.every((scope) => heading.owned.some((owned) => laneScopeContains(scope, owned) || laneScopeContains(owned, scope))) &&
-            heading.owned.every((owned) => scopes.some((scope) => laneScopeContains(scope, owned) || laneScopeContains(owned, scope)));
-        return sameScope ? heading : undefined;
+        const normalize = (scope) => scope.replace(/\/\*\*$/u, '').replace(/\/+$/u, '');
+        const equivalent = (scope, owned) => normalize(scope) === normalize(owned);
+        // Coverage, not mere overlap: a one-file checkpoint lane must not make a
+        // broader heading current, while a directory and its recursive form match.
+        const headingCovered = heading.owned.every((owned) => scopes.some((scope) => scopeCovers(scope, owned) || equivalent(scope, owned)));
+        const scopesCovered = scopes.every((scope) => heading.owned.some((owned) => scopeCovers(owned, scope) || equivalent(scope, owned)));
+        return headingCovered && scopesCovered ? heading : undefined;
     }
     // An ad-hoc checkpoint lane has no plan position; its scope names the heading.
     const scopes = lane.scope.filter((entry) => !isResourceEntry(entry));
@@ -600,8 +623,8 @@ function laneRunnableView(lane, byId) {
     return lane.blockedBy.every((id) => byId.get(id)?.state === 'done');
 }
 /** The checkpoint lane views of the session's newest record up to `turn`. */
-async function readCheckpointLaneViews(workspace, session, turn) {
-    const directory = join(workspace, '.dsh', 'work-checkpoints', createHash('sha256').update(session).digest('hex').slice(0, 16));
+async function readCheckpointLaneViews(workspace, session, turn, checkpointRoot = workspace) {
+    const directory = join(checkpointRoot, '.dsh', 'work-checkpoints', createHash('sha256').update(session).digest('hex').slice(0, 16));
     let names;
     try {
         names = await readdir(directory);
@@ -659,12 +682,12 @@ function noteResource(reason) {
  * checkpoint up to the turn supplies the lead lane and the blocked headings; a
  * note decides serial only when another runnable lane names the same resource.
  */
-export async function lanePlanEvidence(workspace, change, session, turn, note) {
+export async function lanePlanEvidence(workspace, change, session, turn, note, checkpointRoot = workspace) {
     const plan = await readPlan(workspace, change);
     if (plan === undefined)
         return { current: [], blocked: [], serial: [] };
     const headings = taskLanes(plan);
-    const record = await readCheckpointLaneViews(workspace, session, turn);
+    const record = await readCheckpointLaneViews(workspace, session, turn, checkpointRoot);
     const blocked = new Set();
     const current = new Set();
     if (record !== undefined) {
@@ -808,7 +831,7 @@ export async function evaluateOwnedLaneGate(input) {
         assigned.add(lane.title);
     }
     const note = await readProgressNote(input.workspace, input.change);
-    const evidence = await lanePlanEvidence(input.workspace, input.change, input.session, input.turn, note);
+    const evidence = await lanePlanEvidence(input.workspace, input.change, input.session, input.turn, note, input.checkpointRoot ?? input.workspace);
     const decision = evaluateLaneParity({
         plan,
         ticked,
