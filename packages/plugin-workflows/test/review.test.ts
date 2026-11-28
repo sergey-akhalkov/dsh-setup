@@ -3000,36 +3000,53 @@ describe('stored verdict settlement', () => {
     ).toBe(blocked)
   })
 
-  it('settles a terminal ERROR failed with its class', async () => {
+  it('settles a terminal ERROR with its class and keeps an empty-findings text', async () => {
     const root = await workspace()
     roots.push(root)
     const definition = taskDefinition()
     const step = definition.steps[0]
     if (step === undefined) throw new Error('test step missing')
-    const failed = await settleStoredReviewRound({
-      run: baseRun(definition),
-      definition,
-      step,
-      context: { workspace: root, values: { name: 'auth', taskId: TASK_ID } },
-      settled: {
-        record: settledTaskRecord({
+    const context = { workspace: root, values: { name: 'auth', taskId: TASK_ID } }
+    const settleError = (findings: readonly ReviewFinding[]) =>
+      settleStoredReviewRound({
+        run: baseRun(definition),
+        definition,
+        step,
+        context,
+        settled: {
+          record: settledTaskRecord({
+            verdict: 'ERROR',
+            findings,
+            failureClass: 'invalid-output',
+            error: 'the reviewer returned prose only',
+          }),
           verdict: 'ERROR',
-          findings: [],
-          failureClass: 'invalid-output',
-          error: 'the reviewer returned prose only',
-        }),
-        verdict: 'ERROR',
-        digest: TASK_DIGEST,
-        recordPath: taskRecordPath(),
-        covered: [TASK_ID],
-      },
-      now: 2_000,
-    })
-    expect(failed.steps.find((entry) => entry.id === 'review')).toMatchObject({
+          digest: TASK_DIGEST,
+          recordPath: taskRecordPath(),
+          covered: [TASK_ID],
+        },
+        now: 2_000,
+      })
+    const empty = await settleError([])
+    const emptyStep = empty.steps.find((entry) => entry.id === 'review')
+    expect(emptyStep).toMatchObject({
       state: 'failed',
       failureClass: 'invalid-output',
       reason: expect.stringContaining('ERROR (invalid-output)'),
     })
+    expect(emptyStep?.reason).toContain('the reviewer returned prose only')
+    expect(emptyStep?.reason).not.toContain('concentrated classes')
+    // A terminal ERROR that still carries repeated findings names the class:
+    // the verdict never drops the findings it settled on.
+    const repeated = await settleError([
+      testFinding({ class: 'missing-test' }),
+      testFinding({ class: 'missing-test' }),
+    ])
+    const repeatedStep = repeated.steps.find((entry) => entry.id === 'review')
+    expect(repeatedStep?.reason).toContain('concentrated classes: missing-test (2)')
+    expect(repeatedStep?.reason).toContain('design change')
+    expect(repeatedStep?.reason).toContain('owner decision')
+    expect(repeatedStep?.reason).toContain('the reviewer returned prose only')
   })
 
   it('settles a matching PASS done when the step contract accepts it', async () => {
@@ -3066,8 +3083,8 @@ describe('stored verdict settlement', () => {
 describe('concentrated finding classes', () => {
   it('counts repeated classes in count order', () => {
     const summary = concentratedFindingClasses([
-      testFinding({ class: 'path-boundary' }),
       testFinding({ class: 'missing-test' }),
+      testFinding({ class: 'path-boundary' }),
       testFinding({ class: 'path-boundary' }),
       testFinding({ class: 'path-boundary' }),
       testFinding({ class: 'missing-test' }),
