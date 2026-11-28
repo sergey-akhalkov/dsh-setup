@@ -7,7 +7,7 @@ on every earlier group because the contract asset change regenerates the vendore
 
 ## 1. Contract text and its tests — `packages/plugin-working-principles/assets/working-principles/contract.md`, `packages/plugin-working-principles/test/prompt.test.ts`, `packages/plugin-working-principles/test/budget.test.ts`
 
-- [x] 1.1 Add the verification-cost rule to the working contract by replacing redundant wording, never by raising `BUDGET_TOKENS`: the accepted `Bounded prompt cost` requirement caps the contract at 1 500 estimated tokens, and the measured file is 5 808 bytes against a derived ceiling of 5 817 with the section at 5 985 of 6 000 bytes. Verify `pnpm exec vitest run packages/plugin-working-principles/test` passes and the budget assertion reports the measured size.
+- [x] 1.1 Add the verification-cost rule to the working contract by replacing redundant wording, raising `BUDGET_TOKENS` to 1 575 by owner decision (recorded in the delta and synced into the main spec): the accepted `Bounded prompt cost` requirement caps the contract at 1 500 estimated tokens, and the measured file is 6 093 bytes against a derived ceiling of 6 117 with the section at 6 270 of 6 300 budget bytes. Verify `pnpm exec vitest run packages/plugin-working-principles/test` passes and the budget assertion reports the measured size.
 - [ ] 1.2 Assert each new rule in the assembled prompt from the rendering test, not from raw Markdown; verify every new assertion fails when its sentence is removed from `contract.md`.
 - [ ] 1.3 Make the budget test measure the registered section with the largest provider value rather than the shortest rendering, and state the measured number in the assertion message; verify the test fails when the section grows past the limit at that value.
 
