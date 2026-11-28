@@ -257,7 +257,7 @@ export function writeRunSync(
   workspace: string,
   run: WorkflowRun,
   auth: HostAuth,
-  options: WriteRunOptions = {},
+  options: WriteRunOptions & { cancelled?: () => boolean } = {},
 ): void {
   const directory = runsDirectory(workspace)
   mkdirSync(directory, { recursive: true })
@@ -271,6 +271,10 @@ export function writeRunSync(
   const target = runPath(workspace, run.id)
   const temporary = `${target}.${String(process.pid)}.${randomBytes(4).toString('hex')}.tmp`
   writeFileSync(temporary, `${JSON.stringify(stored, null, 2)}\n`, 'utf8')
+  if (options.cancelled?.() === true) {
+    unlinkSync(temporary)
+    return
+  }
   try {
     ;(options.renameSync ?? renameSync)(temporary, target)
   } catch (error) {

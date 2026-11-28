@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Definition, Step } from '../src/host/definitions.ts'
 import { HostAuth } from '../src/host/host-auth.ts'
@@ -557,6 +557,66 @@ describe('resume start paths', () => {
         return text !== undefined
       })
       expect(host.activations).toHaveLength(1)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('starts a reviewer when a matching section PASS misses a portable approval', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    const host = resumeHost(workspace, { delayed: true })
+    try {
+      apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+      const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      const base = interruptedReview(workspace)
+      const run: WorkflowRun = {
+        ...base,
+        context: { ...base.context, explicitReview: true },
+      }
+      await writeRun(workspace, run, auth)
+      const recordPath = await recordPathOf(workspace)
+      await mkdir(dirname(recordPath), { recursive: true })
+      await writeFile(
+        recordPath,
+        `${JSON.stringify({
+          definition: 'task-review',
+          rule: 'task-review',
+          change: 'auth',
+          phase: 'task',
+          scope: 'task',
+          taskId: sectionRecordId('1'),
+          taskIds: [ONLY_TASK],
+          digest: 'a'.repeat(64),
+          verdict: 'PASS',
+          findings: [],
+          target: { provider: 'codex-subagent' },
+          time: '2026-11-28T00:00:00.000Z',
+          runId: 'run-older',
+        })}\n`,
+        'utf8',
+      )
+      await startWorkflows(host, {
+        action: 'start',
+        definitionId: 'task-review',
+        change: 'auth',
+        section: '1',
+      })
+      await waitFor(() => host.activations.length === 1)
+      // The shortcut was rejected (no portable approval), so the verdict-less
+      // run resumed with its request unconsumed and a real reviewer running.
+      const current = await readAuthenticatedRun(workspace, run.id, auth)
+      expect(['running', 'blocked']).toContain(current?.status)
+      expect(['open', 'blocked']).toContain(
+        current?.steps.find((step) => step.id === 'review')?.state,
+      )
+      expect(current?.context.explicitReview).toBe(true)
+      expect(current?.context.explicitReviewConsumed).toBeUndefined()
+      host.releases[0]?.()
+      await waitFor(async () => {
+        const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+        return text !== undefined && !text.includes('run-older')
+      })
     } finally {
       delete process.env.DSH_WORKFLOWS_HOST_KEY
     }

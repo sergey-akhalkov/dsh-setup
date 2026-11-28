@@ -354,7 +354,13 @@ describe('review recovery classes', () => {
     const review = settled.steps.find((step) => step.id === 'review')
     expect(review).toMatchObject({ state: 'blocked', evidence: { kind: 'record' } })
     expect(review?.reason).toContain('FINDINGS')
-    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    // The run belongs to the crashed session; its owning-session close must
+    // exercise the ordinary advance branch, not a foreign-session refusal.
+    const ownerAgent = {
+      ...host.agent,
+      session: { ...(host.agent.session as Record<string, unknown>), id: CRASHED_SESSION },
+    }
+    await host.emit('agent/turn-stopping', { agent: ownerAgent as never, turn: 1 })
     const again = await readAuthenticatedRun(
       workspace,
       run.id,
@@ -366,19 +372,26 @@ describe('review recovery classes', () => {
     // A second host restart re-runs startup reconciliation: the classified
     // blocked record must stay blocked instead of becoming interrupted.
     const restartedActivations: string[] = []
-    apply(
-      fakeHost(workspace, {
-        subagents: {
-          getProvider: () => ({ capabilities: { agentOptions: false } }),
-          startActivation: async () => {
-            restartedActivations.push('started')
-            throw new Error('a settled non-PASS must not start a reviewer')
-          },
+    const restarted = fakeHost(workspace, {
+      subagents: {
+        getProvider: () => ({ capabilities: { agentOptions: false } }),
+        startActivation: async () => {
+          restartedActivations.push('started')
+          throw new Error('a settled non-PASS must not start a reviewer')
         },
-      }).ctx as never,
-      { reviewers: { codex: { provider: 'codex-subagent' } } },
-    )
-    await new Promise((resolve) => setTimeout(resolve, 150))
+      },
+    })
+    apply(restarted.ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+    })
+    // The close awaits recovery first: no fixed sleep decides the read.
+    await restarted.emit('agent/turn-stopping', {
+      agent: {
+        ...restarted.agent,
+        session: { ...(restarted.agent.session as Record<string, unknown>), id: CRASHED_SESSION },
+      } as never,
+      turn: 2,
+    })
     const afterRestart = await readAuthenticatedRun(
       workspace,
       run.id,
@@ -416,7 +429,13 @@ describe('review recovery classes', () => {
       state: 'blocked',
       evidence: { kind: 'record' },
     })
-    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    // The run belongs to the crashed session; its owning-session close must
+    // exercise the ordinary advance branch, not a foreign-session refusal.
+    const ownerAgent = {
+      ...host.agent,
+      session: { ...(host.agent.session as Record<string, unknown>), id: CRASHED_SESSION },
+    }
+    await host.emit('agent/turn-stopping', { agent: ownerAgent as never, turn: 1 })
     const again = await readAuthenticatedRun(
       workspace,
       run.id,
@@ -428,19 +447,26 @@ describe('review recovery classes', () => {
     // A second host restart re-runs startup reconciliation: the classified
     // blocked record must stay blocked instead of becoming interrupted.
     const restartedActivations: string[] = []
-    apply(
-      fakeHost(workspace, {
-        subagents: {
-          getProvider: () => ({ capabilities: { agentOptions: false } }),
-          startActivation: async () => {
-            restartedActivations.push('started')
-            throw new Error('a settled non-PASS must not start a reviewer')
-          },
+    const restarted = fakeHost(workspace, {
+      subagents: {
+        getProvider: () => ({ capabilities: { agentOptions: false } }),
+        startActivation: async () => {
+          restartedActivations.push('started')
+          throw new Error('a settled non-PASS must not start a reviewer')
         },
-      }).ctx as never,
-      { reviewers: { codex: { provider: 'codex-subagent' } } },
-    )
-    await new Promise((resolve) => setTimeout(resolve, 150))
+      },
+    })
+    apply(restarted.ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+    })
+    // The close awaits recovery first: no fixed sleep decides the read.
+    await restarted.emit('agent/turn-stopping', {
+      agent: {
+        ...restarted.agent,
+        session: { ...(restarted.agent.session as Record<string, unknown>), id: CRASHED_SESSION },
+      } as never,
+      turn: 2,
+    })
     const afterRestart = await readAuthenticatedRun(
       workspace,
       run.id,
