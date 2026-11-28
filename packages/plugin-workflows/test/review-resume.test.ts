@@ -258,12 +258,53 @@ describe('resume matcher', () => {
     ).toBeUndefined()
     await writeFile(
       join(target, 'spec.json'),
-      JSON.stringify({ runId: 'run-publisher', verdict: 'PASS' }),
+      JSON.stringify({
+        definition: 'spec-review',
+        rule: 'spec-review',
+        change: 'auth',
+        phase: 'spec',
+        scope: 'whole',
+        digest: 'a'.repeat(64),
+        verdict: 'PASS',
+        findings: [],
+        target: { provider: 'codex-subagent' },
+        time: '2026-11-28T00:00:00.000Z',
+        runId: 'run-publisher',
+      }),
       'utf8',
     )
     expect(await publishedReviewRunId(workspace, definitionValue, stepValue, 'auth')).toBe(
       'run-publisher',
     )
+    // A malformed or wrong-unit object is not publication proof.
+    await writeFile(
+      join(target, 'spec.json'),
+      JSON.stringify({ runId: 'run-publisher', verdict: 'PASS' }),
+      'utf8',
+    )
+    expect(
+      await publishedReviewRunId(workspace, definitionValue, stepValue, 'auth'),
+    ).toBeUndefined()
+    await writeFile(
+      join(target, 'spec.json'),
+      JSON.stringify({
+        definition: 'spec-review',
+        rule: 'another-review',
+        change: 'auth',
+        phase: 'spec',
+        scope: 'whole',
+        digest: 'a'.repeat(64),
+        verdict: 'PASS',
+        findings: [],
+        target: { provider: 'codex-subagent' },
+        time: '2026-11-28T00:00:00.000Z',
+        runId: 'run-publisher',
+      }),
+      'utf8',
+    )
+    expect(
+      await publishedReviewRunId(workspace, definitionValue, stepValue, 'auth'),
+    ).toBeUndefined()
     await writeFile(join(target, 'spec.json'), '{not json', 'utf8')
     expect(
       await publishedReviewRunId(workspace, definitionValue, stepValue, 'auth'),
@@ -417,7 +458,7 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 20_0
   }
 }
 
-function interruptedReview(workspace: string): WorkflowRun {
+function interruptedReview(workspace: string, now = 1_000): WorkflowRun {
   return setRunStatus(
     createRun({
       definition: { id: 'task-review', name: 'Task review', version: 1 },
@@ -432,11 +473,11 @@ function interruptedReview(workspace: string): WorkflowRun {
         taskIds: [ONLY_TASK],
       },
       steps: ['review', 'complete-review'],
-      now: 1_000,
+      now,
       reviewKey: 'review:auth:section:1',
     }),
     'interrupted',
-    2_000,
+    now + 1_000,
     'the host restarted',
   )
 }
@@ -512,6 +553,38 @@ describe('resume start paths', () => {
         const text = await readFile(recordPath, 'utf8').catch(() => undefined)
         return text !== undefined
       })
+      expect(host.activations).toHaveLength(1)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('resumes the newest interrupted run without cancelling the other', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    const host = resumeHost(workspace)
+    try {
+      apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+      const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      const older = interruptedReview(workspace, 1_000)
+      const newer = interruptedReview(workspace, 2_000)
+      await writeRun(workspace, older, auth)
+      await writeRun(workspace, newer, auth)
+      await startWorkflows(host, {
+        action: 'start',
+        definitionId: 'task-review',
+        change: 'auth',
+        section: '1',
+      })
+      const recordPath = await recordPathOf(workspace)
+      await waitFor(async () => {
+        const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+        return text !== undefined
+      })
+      const record = JSON.parse(await readFile(recordPath, 'utf8')) as { runId?: string }
+      expect(record.runId).toBe(newer.id)
+      const runs = await listAuthenticatedRuns(workspace, auth)
+      expect(runs.find((entry) => entry.id === older.id)?.status).toBe('interrupted')
       expect(host.activations).toHaveLength(1)
     } finally {
       delete process.env.DSH_WORKFLOWS_HOST_KEY

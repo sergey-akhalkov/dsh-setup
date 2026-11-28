@@ -350,6 +350,32 @@ describe('change-intake engine', () => {
     expect(toolCalls).toHaveLength(1)
   })
 
+  it('advances the persisted branch successor instead of the first open step', async () => {
+    const workspace = await tempWorkspace()
+    const definition = intakeDefinition()
+    const base = newRun(definition, workspace)
+    const run: WorkflowRun = { ...base, nextStep: 'spec-review', branchPath: ['spec-review'] }
+    let reviewed: string | undefined
+    const result = await advanceIntake({
+      run,
+      definition,
+      values: { name: 'auth' },
+      evidenceContext: { workspace, values: { name: 'auth' } },
+      owned: new OwnedCalls(),
+      installedLegacy: new Set(['delegation-rules']),
+      enabledLegacy: new Set(['delegation-rules/spec-review']),
+      now: 2_000,
+      reviewStep: async ({ step }) => {
+        reviewed = step.id
+        return undefined
+      },
+    })
+    // The requirements step is open in definition order, but the persisted
+    // branch selects the review; the advance must start there.
+    expect(reviewed).toBe('spec-review')
+    expect(result.waiting?.stepId).toBe('spec-review')
+  })
+
   it('settles the spec review from a current native whole-spec PASS without starting a review', async () => {
     const workspace = await tempWorkspace()
     const definition = intakeDefinition()

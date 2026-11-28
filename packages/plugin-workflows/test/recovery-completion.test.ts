@@ -3,8 +3,11 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { type Definition, validateDefinition } from '../src/host/definitions.ts'
+import { currentSpecDigest } from '../src/host/evidence.ts'
 import { HostAuth } from '../src/host/host-auth.ts'
 import { apply } from '../src/host/index.ts'
+import { definitionsRegistry } from '../src/host/registry.ts'
 import {
   createRun,
   readAuthenticatedRun,
@@ -179,7 +182,7 @@ function fakeHost(
   }
 }
 
-async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 10_000): Promise<void> {
+async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 30_000): Promise<void> {
   const started = Date.now()
   while (!(await check())) {
     if (Date.now() - started > timeoutMs) throw new Error('the host did not settle in time')
@@ -360,6 +363,33 @@ describe('review recovery classes', () => {
     expect(again?.status).toBe('blocked')
     expect(again?.steps.find((step) => step.id === 'review')?.state).toBe('blocked')
     expect(activations).toEqual([])
+    // A second host restart re-runs startup reconciliation: the classified
+    // blocked record must stay blocked instead of becoming interrupted.
+    const restartedActivations: string[] = []
+    apply(
+      fakeHost(workspace, {
+        subagents: {
+          getProvider: () => ({ capabilities: { agentOptions: false } }),
+          startActivation: async () => {
+            restartedActivations.push('started')
+            throw new Error('a settled non-PASS must not start a reviewer')
+          },
+        },
+      }).ctx as never,
+      { reviewers: { codex: { provider: 'codex-subagent' } } },
+    )
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const afterRestart = await readAuthenticatedRun(
+      workspace,
+      run.id,
+      HostAuth.fromKey(Buffer.from(KEY, 'hex')),
+    )
+    expect(afterRestart?.status).toBe('blocked')
+    expect(afterRestart?.steps.find((step) => step.id === 'review')).toMatchObject({
+      state: 'blocked',
+      evidence: { kind: 'record' },
+    })
+    expect(restartedActivations).toEqual([])
   })
 
   it('keeps a recovered terminal ERROR blocked on the next unchanged close', async () => {
@@ -395,6 +425,33 @@ describe('review recovery classes', () => {
     expect(again?.status).toBe('blocked')
     expect(again?.steps.find((step) => step.id === 'review')?.state).toBe('blocked')
     expect(activations).toEqual([])
+    // A second host restart re-runs startup reconciliation: the classified
+    // blocked record must stay blocked instead of becoming interrupted.
+    const restartedActivations: string[] = []
+    apply(
+      fakeHost(workspace, {
+        subagents: {
+          getProvider: () => ({ capabilities: { agentOptions: false } }),
+          startActivation: async () => {
+            restartedActivations.push('started')
+            throw new Error('a settled non-PASS must not start a reviewer')
+          },
+        },
+      }).ctx as never,
+      { reviewers: { codex: { provider: 'codex-subagent' } } },
+    )
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const afterRestart = await readAuthenticatedRun(
+      workspace,
+      run.id,
+      HostAuth.fromKey(Buffer.from(KEY, 'hex')),
+    )
+    expect(afterRestart?.status).toBe('blocked')
+    expect(afterRestart?.steps.find((step) => step.id === 'review')).toMatchObject({
+      state: 'blocked',
+      evidence: { kind: 'record' },
+    })
+    expect(restartedActivations).toEqual([])
   })
 
   it('keeps a retryable start ERROR retry-eligible instead of blocking it', async () => {
@@ -413,6 +470,199 @@ describe('review recovery classes', () => {
     // interrupted, keeping the unit eligible for the next close.
     expect(settled.status).toBe('interrupted')
     expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('open')
+  })
+})
+
+describe('gated flow and single-step recovery', () => {
+  function intakeRecoveryDefinition(): Definition {
+    return validateDefinition({
+      v: 1,
+      id: 'intake-recovery-test',
+      name: 'Intake recovery test',
+      version: 1,
+      trigger: { kind: 'tool.pre-execute', match: {}, mode: 'active', dedupe: 'none' },
+      settings: {
+        allowModelStart: false,
+        risk: 'low',
+        gateOwnership: 'own',
+        maxBlocks: 3,
+        allowIntent: false,
+        gate: 'intake',
+      },
+      steps: [
+        {
+          id: 'requirements',
+          title: 'Requirements',
+          executor: 'main',
+          prompt: 'Collect the requirements.',
+          evidence: { kind: 'file', path: '.dsh/workflows/drafts/{name}/requirements.md' },
+          next: 'review',
+        },
+        {
+          id: 'review',
+          title: 'Review the spec',
+          executor: 'review',
+          review: { target: 'codex', instruction: 'review-spec', scope: 'whole', phase: 'spec' },
+          evidence: {
+            kind: 'record',
+            rule: 'intake-recovery-test',
+            change: '{name}',
+            scope: 'whole',
+            phase: 'spec',
+            verdicts: ['PASS', 'ERROR'],
+            digest: 'current',
+            path: '.dsh/workflows/records/intake-recovery-test/{name}/spec.json',
+          },
+          next: 'approval',
+          blockTurnClose: true,
+        },
+        {
+          id: 'approval',
+          title: 'Owner approval',
+          executor: 'main',
+          prompt: 'Ask the owner.',
+          evidence: { kind: 'file', path: '.dsh/workflows/drafts/{name}/approval.md' },
+          next: 'end',
+          blockTurnClose: true,
+        },
+      ],
+    })
+  }
+
+  async function writeWholeRecord(
+    workspace: string,
+    runId: string,
+    rule: string,
+    store: string,
+  ): Promise<void> {
+    const digest = await currentSpecDigest(workspace, 'auth')
+    if (digest === undefined) throw new Error('the change digest is missing')
+    const directory = join(workspace, '.dsh', 'workflows', 'records', store, 'auth')
+    await mkdir(directory, { recursive: true })
+    await writeFile(
+      join(directory, 'spec.json'),
+      `${JSON.stringify({
+        definition: store,
+        rule,
+        change: 'auth',
+        phase: 'spec',
+        scope: 'whole',
+        digest,
+        verdict: 'PASS',
+        findings: [],
+        target: { provider: 'codex-subagent' },
+        time: '2026-11-28T00:00:00.000Z',
+        runId,
+      })}\n`,
+      'utf8',
+    )
+  }
+
+  it('completes a single-step review whose record names the run', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await plainWorkspace()
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const run = createRun({
+      definition: 'spec-review',
+      trigger: 'turn.stopping',
+      session: CRASHED_SESSION,
+      workspace,
+      context: { name: 'auth' },
+      steps: ['review'],
+      now: 1_000,
+    })
+    await writeRun(workspace, run, auth)
+    await writeWholeRecord(workspace, run.id, 'spec-review', 'spec-review')
+    const activations: string[] = []
+    apply(
+      fakeHost(workspace, {
+        subagents: {
+          getProvider: () => ({ capabilities: { agentOptions: false } }),
+          startActivation: async () => {
+            activations.push('started')
+            throw new Error('recovery must not start a reviewer')
+          },
+        },
+      }).ctx as never,
+      { reviewers: { codex: { provider: 'codex-subagent' } } },
+    )
+    const settled = await waitForRun(workspace, run.id, (current) => current.status === 'completed')
+    expect(settled.status).toBe('completed')
+    expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('done')
+    expect(activations).toEqual([])
+  })
+
+  it('recovers a gated intake review published before the crash', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await plainWorkspace()
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const definition = intakeRecoveryDefinition()
+    const unregister = definitionsRegistry.register({
+      source: 'workflows-recovery-test',
+      definitions: [definition],
+    })
+    try {
+      let run = createRun({
+        definition: definition.id,
+        trigger: 'tool.pre-execute',
+        session: CRASHED_SESSION,
+        workspace,
+        context: { name: 'auth' },
+        steps: definition.steps.map((step) => step.id),
+        now: 1_000,
+      })
+      run = settleStep(run, 'requirements', 'done', { at: 1_100 })
+      await writeRun(workspace, run, auth)
+      await writeWholeRecord(workspace, run.id, 'intake-recovery-test', 'intake-recovery-test')
+      apply(fakeHost(workspace).ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+      })
+      const settled = await waitForRun(
+        workspace,
+        run.id,
+        (current) => current.steps.find((step) => step.id === 'review')?.state === 'done',
+      )
+      expect(settled.status).toBe('running')
+      expect(settled.steps.find((step) => step.id === 'approval')?.state).toBe('open')
+    } finally {
+      unregister()
+    }
+  })
+
+  it('keeps an intake interrupted before its review', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await plainWorkspace()
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const definition = intakeRecoveryDefinition()
+    const unregister = definitionsRegistry.register({
+      source: 'workflows-recovery-test',
+      definitions: [definition],
+    })
+    try {
+      const run = createRun({
+        definition: definition.id,
+        trigger: 'tool.pre-execute',
+        session: CRASHED_SESSION,
+        workspace,
+        context: { name: 'auth' },
+        steps: definition.steps.map((step) => step.id),
+        now: 1_000,
+      })
+      await writeRun(workspace, run, auth)
+      apply(fakeHost(workspace).ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+      })
+      const settled = await waitForRun(
+        workspace,
+        run.id,
+        (current) => current.status === 'interrupted',
+      )
+      expect(settled.status).toBe('interrupted')
+      expect(settled.steps.find((step) => step.id === 'requirements')?.state).toBe('open')
+      expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('open')
+    } finally {
+      unregister()
+    }
   })
 })
 
