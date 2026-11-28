@@ -1,6 +1,9 @@
 import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import {
   judgeRuntime,
   measuredFiles,
@@ -85,4 +88,37 @@ describe('cli pre-flight', () => {
     expect(runCli(['packages/plugin-workflows/test'])).toBe(2)
     expect(runCli(['no-such-file.test.ts'])).toBe(2)
   })
+})
+
+describe('cli decisions through the stub entry', () => {
+  const cli = fileURLToPath(new URL('../verify-runtime.ts', import.meta.url))
+  const stubDir = mkdtempSync(join(tmpdir(), 'verify-runtime-stub-'))
+  const stub = join(stubDir, 'vitest-stub.mjs')
+  writeFileSync(
+    stub,
+    [
+      'import { writeFileSync } from "node:fs"',
+      'const target = process.argv.find((value) => value.startsWith("--outputFile="))',
+      'const file = process.argv[process.argv.length - 1]',
+      'if (process.env.STUB_EMPTY !== "1" && target !== undefined) {',
+      '  writeFileSync(target.slice("--outputFile=".length), JSON.stringify({ testResults: [{ name: file, startTime: 0, endTime: 1 }] }))',
+      '}',
+      'process.exit(Number(process.env.STUB_EXIT ?? "0"))',
+    ].join('\n'),
+  )
+
+  const runCli = (args: readonly string[], env: Record<string, string>): number =>
+    spawnSync(process.execPath, [cli, ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, DSH_VERIFY_RUNTIME_VITEST: stub, ...env },
+    }).status ?? 1
+
+  it('drives the exit code from the stub outcome', () => {
+    expect(runCli(['scripts/test/verify-runtime.test.ts'], { STUB_EXIT: '1' })).toBe(1)
+    expect(runCli(['scripts/test/verify-runtime.test.ts'], { STUB_EMPTY: '1' })).toBe(1)
+    expect(runCli(['scripts/test/verify-runtime.test.ts', '--budget', '0.001'], {})).toBe(1)
+    expect(runCli(['scripts/test/verify-runtime.test.ts', '--budget', '600'], {})).toBe(0)
+  })
+
+  afterAll(() => rmSync(stubDir, { recursive: true, force: true }))
 })

@@ -221,7 +221,11 @@ function main(argv: readonly string[]): number {
   // The report goes to an OS temp directory so a slow run never leaves a
   // tracked or ignored scratch file behind.
   const scratch = mkdtempSync(join(tmpdir(), 'dsh-verify-runtime-'))
-  const vitest = fileURLToPath(new URL('../node_modules/vitest/vitest.mjs', import.meta.url))
+  // Test seam: a stub entry lets the CLI tests drive exit codes and report shapes without
+  // running real suites. Unset in normal use.
+  const vitest =
+    process.env.DSH_VERIFY_RUNTIME_VITEST ??
+    fileURLToPath(new URL('../node_modules/vitest/vitest.mjs', import.meta.url))
   try {
     // One Vitest process per file: its wall clock includes the module's afterAll hooks, which a
     // JSON-report interval (first test case to last) leaves out.
