@@ -24,7 +24,11 @@ import {
   retryDelayMs,
   type SettledRunState,
 } from './review-queue.js'
-import { type ReviewThreadEntry, readReviewThreadEntry } from './review-snapshot.js'
+import {
+  type ReviewThreadEntry,
+  readReviewThreadEntry,
+  readReviewThreadSequence,
+} from './review-snapshot.js'
 import { settleStep, type WorkflowRun } from './runs.js'
 
 /**
@@ -707,6 +711,21 @@ export class ReviewScheduler {
       entry.request = {
         ...entry.request,
         prepared: { ...entry.request.prepared, threadSequence: committed },
+      }
+    } else if (typeof committed !== 'number') {
+      // No provider entry means the merge had nothing to return; the durable
+      // map may still have advanced (a failed preparation read supplied 0).
+      // Refresh before the retry so it prepares at the committed baseline.
+      try {
+        const durable = await readReviewThreadSequence(entry.workspace, entry.snapshotKey)
+        if (durable > sequence) {
+          entry.request = {
+            ...entry.request,
+            prepared: { ...entry.request.prepared, threadSequence: durable },
+          }
+        }
+      } catch {
+        // A transient read leaves the prepared sequence as it was.
       }
     }
   }
