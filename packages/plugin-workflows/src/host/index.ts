@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -8071,11 +8071,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           // The same archived review run is skipped here as well: the advance
           // above kept its stored state, and the close owes it nothing.
           if (archivedReviewRun(current, definition)) continue
-          if (
-            definition.steps.some((step) => step.executor === 'review') &&
+          // A command-started intake has no change directory yet during its
+          // requirements step; only an existing change can be foreign to the
+          // watcher, so an absent directory keeps the gate active.
+          const foreignChange =
             typeof current.context.name === 'string' &&
+            existsSync(join(workspace, 'openspec', 'changes', current.context.name)) &&
             !involved.has(current.context.name)
-          ) {
+          if (definition.steps.some((step) => step.executor === 'review') && foreignChange) {
             if (owner !== undefined && run.id === owner.id) mainStepOwners.delete(sessionId)
             continue
           }
