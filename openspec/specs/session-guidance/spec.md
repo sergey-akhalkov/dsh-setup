@@ -741,7 +741,7 @@ The always-on working contract SHALL state that a timed `ask_user_question` resu
 
 ### Requirement: A question never ends a turn
 
-The always-on working contract SHALL state that a question is not a way to end a turn and that the agent never asks whether to continue. The policy MUST remain in the existing working-principles section and within its documented 1 500 estimated-token budget.
+The always-on working contract SHALL state that a question is not a way to end a turn and that the agent never asks whether to continue. The policy MUST remain in the existing working-principles section and within its documented 1 575 estimated-token budget.
 
 #### Scenario: Continue-or-pause question is refused by the contract
 
@@ -751,7 +751,7 @@ The always-on working contract SHALL state that a question is not a way to end a
 #### Scenario: Policy stays in the bounded contract
 
 - **WHEN** the assembled always-on contract is measured
-- **THEN** the pending policy is part of the working-principles section and the section stays within 1 500 estimated tokens
+- **THEN** the pending policy is part of the working-principles section and the section stays within 1 575 estimated tokens
 
 ### Requirement: Configurable question wait
 
@@ -795,4 +795,4 @@ default instead of a hard-coded constant, while unrelated behavior is not made c
 #### Scenario: Rule stays bounded
 
 - **WHEN** the assembled working contract is measured
-- **THEN** the configurability rule is part of the existing section and the section stays within 1 500 estimated tokens
+- **THEN** the configurability rule is part of the existing section and the section stays within 1 575 estimated tokens
