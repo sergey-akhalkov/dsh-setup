@@ -5065,10 +5065,6 @@ function composeParallelRequest(
   // Positions only: a lane id is user-authored text and is never copied into a
   // close steer, where the checkpoint record would have redacted it.
   const positions = missing.map((lane) => String(lanes.indexOf(lane) + 1)).join(', ')
-  const safe = missing.every((lane) => LANE_ID.test(lane.id) && lane.id.length <= 24)
-  const ids = missing.map((lane) => `"${lane.id}"`).join(', ')
-  const fullWithIds = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned ${missing.length === 1 ? 'lane' : 'lanes'}: ${ids}. Start each in its own call and keep the lead lane for integration (goal-continuity).`
-  if (safe && fullWithIds.length <= max) return fullWithIds
   const full = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned lane positions: ${positions}. Start each in its own call and keep the lead lane for integration (goal-continuity).`
   if (full.length <= max) return full
   return bound(
