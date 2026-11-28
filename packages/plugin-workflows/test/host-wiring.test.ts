@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,7 +26,7 @@ vi.mock('../src/host/parity.ts', async (importOriginal) => {
   }
 })
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { auditActive } from '../../../scripts/reviews-check.ts'
 import { validateDefinition } from '../src/host/definitions.ts'
 import { apply, definitionEventsOf, inject, startingReviewUnitIdOf } from '../src/host/index.ts'
@@ -11354,26 +11354,53 @@ function steered(host: ReturnType<typeof fakeHost>): string {
     .join('\n')
 }
 
+let gateTemplateRoot: string | undefined
+let gateTemplate: Promise<string> | undefined
+
+/** Build the gate repository once; every case copies it instead of reinitializing git. */
+function gateTemplateRepo(): Promise<string> {
+  gateTemplate ??= (async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'workflows-wiring-template-'))
+    gateTemplateRoot = parent
+    const directory = join(parent, 'repo')
+    await mkdir(join(directory, 'src'), { recursive: true })
+    const change = join(directory, 'openspec', 'changes', 'auth')
+    await mkdir(change, { recursive: true })
+    await writeFile(join(change, 'proposal.md'), '# Proposal\n\nWhy.\n', 'utf8')
+    await writeFile(join(change, 'tasks.md'), GATE_PLAN, 'utf8')
+    await writeFile(join(directory, '.gitignore'), 'node_modules/\n', 'utf8')
+    const git = (...args: string[]): void => {
+      execFileSync('git', args, { cwd: directory, stdio: 'ignore' })
+    }
+    git('init')
+    git('config', 'user.name', 'engine-gates')
+    git('config', 'user.email', 'engine-gates@example.test')
+    git('add', '-A')
+    git('commit', '-m', 'init')
+    return directory
+  })()
+  return gateTemplate
+}
+
+afterAll(async () => {
+  if (gateTemplateRoot === undefined) return
+  await rm(gateTemplateRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+})
+
 async function gitGateWorkspace(plan = GATE_PLAN): Promise<string> {
   // The repository sits under a unique parent so sibling worktrees never collide
-  // with another test's sibling directories.
+  // with another test's sibling directories; only the fixture copy is per case.
   const parent = await tempWorkspace()
   const directory = join(parent, 'repo')
-  await mkdir(directory, { recursive: true })
-  await mkdir(join(directory, 'src'), { recursive: true })
-  const change = join(directory, 'openspec', 'changes', 'auth')
-  await mkdir(change, { recursive: true })
-  await writeFile(join(change, 'proposal.md'), '# Proposal\n\nWhy.\n', 'utf8')
-  await writeFile(join(change, 'tasks.md'), plan, 'utf8')
-  await writeFile(join(directory, '.gitignore'), 'node_modules/\n', 'utf8')
+  await cp(await gateTemplateRepo(), directory, { recursive: true, preserveTimestamps: true })
+  if (plan === GATE_PLAN) return directory
+  // Keep an alternate plan committed, exactly as the per-case fixture did.
+  await writeFile(join(directory, 'openspec', 'changes', 'auth', 'tasks.md'), plan, 'utf8')
   const git = (...args: string[]): void => {
     execFileSync('git', args, { cwd: directory, stdio: 'ignore' })
   }
-  git('init')
-  git('config', 'user.name', 'engine-gates')
-  git('config', 'user.email', 'engine-gates@example.test')
   git('add', '-A')
-  git('commit', '-m', 'init')
+  git('commit', '-q', '--amend', '--no-edit')
   return directory
 }
 
