@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "settings": {
+    "dsh-setup-workflows": {
+      "reviewQueue": {
+        "baseDelayMs": 5000,
+        "maxAttempts": 4,
+        "maxDelayMs": 60000
+      },
+      "timeouts": {
+        "review": 1800000
+      }
+    },
+    "dsh-setup-worktrees": {
+      "autoRemove": "managed",
+      "minIdleMinutes": 15,
+      "staleDays": 9
+    }
+  }
+}
