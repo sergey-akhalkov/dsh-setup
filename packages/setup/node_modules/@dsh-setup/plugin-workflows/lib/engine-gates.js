@@ -3,7 +3,7 @@ import { readdir, readFile, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { CHANGE_NAME } from './command-parse.js';
 import { lastCodeWriteAt } from './evidence.js';
-import { evaluateLaneParity, evaluateProgressParity, } from './gates.js';
+import { evaluateLaneParity, evaluateProgressParity } from './gates.js';
 import { defaultGit, worktreeDigest } from './git.js';
 import { notePathFor, readProgressNote } from './notes.js';
 import { reviewerBinding, taskReviewCoverage, } from './parity.js';

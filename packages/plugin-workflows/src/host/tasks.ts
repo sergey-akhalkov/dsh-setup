@@ -115,7 +115,10 @@ export interface TaskLaneView {
 }
 
 /** One backticked heading token: a path, a `mode:` annotation, or a resource. */
-function headingToken(token: string): { path?: string; mode?: TaskLaneMode; resource?: string } {
+function headingToken(
+  token: string,
+  ownedContext = false,
+): { path?: string; mode?: TaskLaneMode; resource?: string } {
   const trimmed = token.trim()
   const resource = /^resource:\s*(\S.*?)\s*$/iu.exec(trimmed)
   if (resource !== null) return { resource: `resource:${resource[1] ?? ''}` }
@@ -127,7 +130,8 @@ function headingToken(token: string): { path?: string; mode?: TaskLaneMode; reso
     /[\\/]|\*/u.test(trimmed) ||
     /^\.?[A-Za-z0-9_.-]+\.[A-Za-z0-9]+$/u.test(trimmed) ||
     /^\.[A-Za-z0-9_.-]+$/u.test(trimmed) ||
-    /^(?:Makefile|Dockerfile|LICENSE|NOTICE)$/iu.test(trimmed)
+    /^(?:Makefile|Dockerfile|LICENSE|NOTICE)$/iu.test(trimmed) ||
+    (ownedContext && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u.test(trimmed))
   ) {
     return { path: trimmed }
   }

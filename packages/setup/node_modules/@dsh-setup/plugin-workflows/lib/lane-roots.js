@@ -31,7 +31,7 @@ function serialize(workspace, action) {
 }
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 /** Take the cross-process lock for one workspace, or fail after the retry bound. */
-async function acquireLock(workspace) {
+async function acquireLock(workspace, ownerWriter = writeFile) {
     const lock = join(workspace, LOCK_PATH);
     const ownerPath = join(lock, 'owner.json');
     const token = `${String(process.pid)}-${randomUUID()}`;
@@ -40,7 +40,7 @@ async function acquireLock(workspace) {
         try {
             await mkdir(lock);
             try {
-                await writeFile(ownerPath, JSON.stringify({ token, pid: process.pid }), 'utf8');
+                await ownerWriter(ownerPath, JSON.stringify({ token, pid: process.pid }));
             }
             catch (error) {
                 await rm(lock, { recursive: true, force: true });
@@ -198,12 +198,18 @@ async function writeReservations(workspace, reservations) {
     await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
     await rename(temporary, path);
 }
-async function transaction(workspace, action) {
-    return serialize(workspace, async () => {
-        const release = await acquireLock(workspace);
+/** The directory shared by every checkout of this repository that can target a root. */
+async function storeRoot(workspace) {
+    const common = await git(workspace, ['rev-parse', '--git-common-dir']);
+    return common === undefined ? resolve(workspace) : resolve(workspace, common);
+}
+async function transaction(workspace, action, ownerWriter) {
+    const root = await storeRoot(workspace);
+    return serialize(root, async () => {
+        const release = await acquireLock(root, ownerWriter);
         try {
-            const reservations = await readReservations(workspace);
-            return await action(reservations);
+            const reservations = await readReservations(root);
+            return await action(reservations, root);
         }
         finally {
             await release();
@@ -215,8 +221,8 @@ async function transaction(workspace, action) {
  * again; a different pending or live call on that root is denied. A storage
  * failure is thrown as `LaneRootStoreError`, so the caller refuses the launch.
  */
-export async function reserveLaneRoot(workspace, input) {
-    return transaction(workspace, async (reservations) => {
+export async function reserveLaneRoot(workspace, input, options = {}) {
+    return transaction(workspace, async (reservations, root) => {
         const same = reservations.find((entry) => entry.root === input.root &&
             entry.callId === input.callId &&
             entry.session === input.session);
@@ -231,7 +237,7 @@ export async function reserveLaneRoot(workspace, input) {
             };
         }
         const now = Date.now();
-        await writeReservations(workspace, [
+        await writeReservations(root, [
             ...reservations.filter((entry) => entry.callId !== input.callId || entry.session !== input.session),
             {
                 ...input,
@@ -241,33 +247,33 @@ export async function reserveLaneRoot(workspace, input) {
             },
         ]);
         return { ok: true };
-    });
+    }, options.ownerWriter);
 }
 /** Bind the reserved root to the live child handle once the start is observed. */
 export async function markLaneRootLive(workspace, callId, child, session) {
-    await transaction(workspace, async (reservations) => {
+    await transaction(workspace, async (reservations, root) => {
         const found = reservations.find((entry) => entry.callId === callId && (session === undefined || entry.session === session));
         if (found === undefined)
             return;
-        await writeReservations(workspace, reservations.map((entry) => entry.callId === callId
+        await writeReservations(root, reservations.map((entry) => entry.callId === callId
             ? { ...entry, status: 'live', child, updatedAt: Date.now() }
             : entry));
     });
 }
 /** Release one call's reservation on failure or exit. */
 export async function releaseLaneRoot(workspace, callId, session) {
-    await transaction(workspace, async (reservations) => {
+    await transaction(workspace, async (reservations, root) => {
         const next = reservations.filter((entry) => entry.callId !== callId || (session !== undefined && entry.session !== session));
         if (next.length !== reservations.length)
-            await writeReservations(workspace, next);
+            await writeReservations(root, next);
     });
 }
 /** Release the reservation a live child held when it exits. */
 export async function releaseLaneRootByChild(workspace, child) {
-    await transaction(workspace, async (reservations) => {
+    await transaction(workspace, async (reservations, root) => {
         const next = reservations.filter((entry) => entry.child !== child);
         if (next.length !== reservations.length)
-            await writeReservations(workspace, next);
+            await writeReservations(root, next);
     });
 }
 function git(cwd, args) {

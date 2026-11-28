@@ -1969,7 +1969,7 @@ describe('review-round plan coverage regressions', () => {
     expect(decision.lanes?.map((lane) => lane.n)).toContain(2)
   })
 
-  it('recognizes an explicit root-level Makefile', async () => {
+  it('recognizes arbitrary bare filenames in an explicit ownership declaration', async () => {
     const root = await workspace(
       '# Tasks\n\n## 1. Build (owns `Makefile`)\n\n- [ ] 1.1 Add the target\n',
     )

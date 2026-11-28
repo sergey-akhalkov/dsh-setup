@@ -1684,7 +1684,10 @@ export function apply(ctx, config = {}) {
                 const lane = entry;
                 if (lane.id !== tag.laneId &&
                     lane.idDigest !==
-                        createHash('sha256').update(tag.laneId ?? '').digest('hex').slice(0, 16)) {
+                        createHash('sha256')
+                            .update(tag.laneId ?? '')
+                            .digest('hex')
+                            .slice(0, 16)) {
                     continue;
                 }
                 if (typeof lane.owner !== 'string')

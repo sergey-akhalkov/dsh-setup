@@ -517,7 +517,7 @@ describe('session-1950ab52 replay', () => {
     remedy(harness)
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
-    expect(text(harness)).toContain('Unassigned lane: "docs"')
+    expect(text(harness)).toContain('Unassigned lane positions: 1')
   })
 })
 
@@ -710,3 +710,59 @@ it('scopes reservation ownership by session and call id', async () => {
   expect(stored.reservations.some((entry) => entry.session === 'session-a')).toBe(true)
   await wfReleaseLaneRoot(root, 'same-call', 'session-a')
 })
+
+  it('arbitrates one canonical root across separate lead checkouts', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'lane-shared-root-'))
+    cleanups.push(async () => {
+      await rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+    })
+    const repo = join(parent, 'repo')
+    await mkdir(repo, { recursive: true })
+    await writeFile(join(repo, '.gitignore'), '.dsh/\n', 'utf8')
+    const git = (...args: string[]): void => {
+      execFileSync('git', args, { cwd: repo, stdio: 'ignore' })
+    }
+    git('init')
+    git('config', 'user.name', 'lane-shared')
+    git('config', 'user.email', 'lane-shared@example.test')
+    git('add', '-A')
+    git('commit', '-m', 'init')
+    git('worktree', 'add', '../lead-a', '-b', 'lead-a')
+    git('worktree', 'add', '../lead-b', '-b', 'lead-b')
+    const first = await wfReserveLaneRoot(join(parent, 'lead-a'), {
+      root: '/tmp/shared-worker',
+      callId: 'call-a',
+      laneKey: 'a',
+      session: 'session-a',
+    })
+    const second = await goalReserveLaneRoot(join(parent, 'lead-b'), {
+      root: '/tmp/shared-worker',
+      callId: 'call-b',
+      laneKey: 'b',
+      session: 'session-b',
+    })
+    expect(first.ok).toBe(true)
+    expect(second.ok).toBe(false)
+  })
+  it('removes a lock whose owner could not be published and retries', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'lane-owner-write-'))
+    cleanups.push(async () => {
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+    })
+    const input = {
+      root: '/tmp/owner-write-root',
+      callId: 'owner-write-call',
+      laneKey: 'a',
+      session: 's',
+    }
+    await expect(
+      wfReserveLaneRoot(root, input, {
+        ownerWriter: async () => {
+          throw new Error('disk full')
+        },
+      }),
+    ).rejects.toThrow(/owner could not be written/)
+    const retry = await wfReserveLaneRoot(root, input)
+    expect(retry.ok).toBe(true)
+    await wfReleaseLaneRoot(root, input.callId, input.session)
+  })

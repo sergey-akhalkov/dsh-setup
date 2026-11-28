@@ -154,7 +154,7 @@ describe('resource serial groups and path overlap', () => {
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
     expect(workerText(harness)).not.toContain('overlapping path scopes')
-    expect(workerText(harness)).toContain('Unassigned lanes: "one", "two"')
+    expect(workerText(harness)).toContain('Unassigned lane positions: 1, 2')
   })
 })
 
@@ -499,7 +499,7 @@ describe('the one-lane trigger and the bounded steer', () => {
     remedy(harness)
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
-    expect(workerText(harness)).toContain('Unassigned lane: "only"')
+    expect(workerText(harness)).toContain('Unassigned lane positions: 1')
   })
 
   it('names eight missing lanes by position at the minimum budget', async () => {
@@ -674,7 +674,7 @@ describe('review-round regressions', () => {
     remedy(harness)
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
-    expect(workerText(harness)).toContain('Unassigned lane: "beta#1"')
+    expect(workerText(harness)).toContain('Unassigned lane positions: 2')
   })
 
   it('keeps a long unchanged ad-hoc scope fingerprint stable', async () => {
@@ -730,8 +730,8 @@ describe('review-round regressions', () => {
     harness.turnStart()
     await harness.checkpoint(plan([lane('one', 'lane-one', ['src/a.ts'])]))
     const id = String((await harness.readRecord()).checkpoint)
-    await mkdir(join(harness.workspace, '.dsh'), { recursive: true })
-    await writeFile(join(harness.workspace, '.dsh', 'lane-roots.json'), '{not json', 'utf8')
+    await mkdir(join(harness.workspace, '.git', '.dsh'), { recursive: true })
+    await writeFile(join(harness.workspace, '.git', '.dsh', 'lane-roots.json'), '{not json', 'utf8')
     const denied = await harness.workerStart('subagent', {
       description: `checkpoint-lane: ${id}/one. Take one.`,
       cwd: '../wt-deny',
@@ -753,7 +753,7 @@ describe('review-round lifecycle regressions', () => {
     })
     remedy(harness)
     await harness.turnStopping()
-    expect(workerText(harness)).toContain('Unassigned lane: "docs"')
+    expect(workerText(harness)).toContain('Unassigned lane positions: 1')
   })
 
   it('rejects a plan-shaped checkpoint tag for a plan lane', async () => {
@@ -768,7 +768,7 @@ describe('review-round lifecycle regressions', () => {
     })
     remedy(harness)
     await harness.turnStopping()
-    expect(workerText(harness)).toContain('Unassigned lane: "demo#1"')
+    expect(workerText(harness)).toContain('Unassigned lane positions: 1')
   })
 
   it('releases a replaced worker root when that child exits', async () => {
@@ -900,23 +900,17 @@ it('binds a start whose provider run id is an independent UUID', async () => {
   expect(harness.steers).toHaveLength(0)
   harness.endWorker('child-b')
   await harness.turnStopping()
-  expect(workerText(harness)).toContain('"read-b"')
+  expect(workerText(harness)).toContain('Unassigned lane positions: 2')
 })
 
-it('names a safe plan lane id and redacts a credential-shaped one', async () => {
-  const safe = await create({ availableTools: ['subagent'] })
-  safe.turnStart()
-  await safe.checkpoint(plan([lane('enforce-lane-parallelism#2', 'lane-a', ['src/a.ts'])]))
-  remedy(safe)
-  await safe.turnStopping()
-  expect(workerText(safe)).toContain('"enforce-lane-parallelism#2"')
-  const secret = await create({ availableTools: ['subagent'] })
-  secret.turnStart()
-  await secret.checkpoint(plan([lane('sk-abcdefghij', 'lane-a', ['src/a.ts'])]))
-  remedy(secret)
-  await secret.turnStopping()
-  expect(workerText(secret)).not.toContain('sk-abcdefghij')
-  expect(workerText(secret)).toContain('Unassigned lane positions: 1')
+it('reports positions and never copies a credential-shaped lane id', async () => {
+  const harness = await create({ availableTools: ['subagent'] })
+  harness.turnStart()
+  await harness.checkpoint(plan([lane('sk-abcdefghij', 'lane-a', ['src/a.ts'])]))
+  remedy(harness)
+  await harness.turnStopping()
+  expect(workerText(harness)).not.toContain('sk-abcdefghij')
+  expect(workerText(harness)).toContain('Unassigned lane positions: 1')
 })
 
 it('keeps a valid plan assignment when a checkpoint-shaped tag names it', async () => {

@@ -67,7 +67,7 @@ export function numberedTasks(markdown) {
     return tasks;
 }
 /** One backticked heading token: a path, a `mode:` annotation, or a resource. */
-function headingToken(token) {
+function headingToken(token, ownedContext = false) {
     const trimmed = token.trim();
     const resource = /^resource:\s*(\S.*?)\s*$/iu.exec(trimmed);
     if (resource !== null)
@@ -80,7 +80,8 @@ function headingToken(token) {
     if (/[\\/]|\*/u.test(trimmed) ||
         /^\.?[A-Za-z0-9_.-]+\.[A-Za-z0-9]+$/u.test(trimmed) ||
         /^\.[A-Za-z0-9_.-]+$/u.test(trimmed) ||
-        /^(?:Makefile|Dockerfile|LICENSE|NOTICE)$/iu.test(trimmed)) {
+        /^(?:Makefile|Dockerfile|LICENSE|NOTICE)$/iu.test(trimmed) ||
+        (ownedContext && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u.test(trimmed))) {
         return { path: trimmed };
     }
     return {};
@@ -161,8 +162,7 @@ export function heldSerialTail(lanes, preambleUnchecked = 0) {
     const tail = lanes.findLast((lane) => lane.tail);
     if (tail === undefined)
         return undefined;
-    const held = preambleUnchecked > 0 ||
-        lanes.some((lane) => lane.n < tail.n && lane.unchecked.length > 0);
+    const held = preambleUnchecked > 0 || lanes.some((lane) => lane.n < tail.n && lane.unchecked.length > 0);
     return held ? tail : undefined;
 }
 /** Unchecked numbered tasks that appear before the first level-2 heading. */

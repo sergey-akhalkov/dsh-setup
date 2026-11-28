@@ -41,6 +41,8 @@ export declare function reserveLaneRoot(workspace: string, input: {
     readonly callId: string;
     readonly laneKey: string;
     readonly session: string;
+}, options?: {
+    readonly ownerWriter?: (path: string, text: string) => Promise<void>;
 }): Promise<LaneRootReservationResult>;
 /** Bind the reserved root to the live child handle once the start is observed. */
 export declare function markLaneRootLive(workspace: string, callId: string, child: string, session?: string): Promise<void>;
