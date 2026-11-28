@@ -178,6 +178,12 @@ export interface RepositoryIdentity {
  * neither resolves the repository has no ancestry to measure against.
  */
 export declare function resolveRepositoryIdentity(workspace: string, options?: GitOptions): Promise<RepositoryIdentity>;
+/** One bounded status-only inventory for the route's post-hash recheck. */
+export declare function readStatusSnapshot(cwd: string, options?: GitOptions): Promise<{
+    changed: ChangedFile[];
+    complete: boolean;
+    issue?: string;
+}>;
 /** The file-ID fields and entry type the marker comparison needs. */
 export interface FileIdentity {
     readonly dev: bigint;
@@ -275,4 +281,4 @@ export interface CandidateRead {
  * a registered worktree; a registration that changed during the read is
  * returned with `changedReason` and unproven ancestry.
  */
-export declare function readCandidateWorktree(workspace: string, wantedPath: string, options?: GitOptions, signal?: AbortSignal): Promise<CandidateRead | undefined>;
+export declare function readCandidateWorktree(workspace: string, wantedPath: string, options?: GitOptions, signal?: AbortSignal, expectedCommonDir?: string): Promise<CandidateRead | undefined>;

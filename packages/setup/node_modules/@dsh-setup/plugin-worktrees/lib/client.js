@@ -41,6 +41,7 @@ window.__ModuleLoader__.load({
       cleanupBucket: () => cleanupBucket,
       cleanupItems: () => cleanupItems,
       cleanupKey: () => cleanupKey,
+      cleanupSelectionSignature: () => cleanupSelectionSignature,
       filterWorkspaces: () => filterWorkspaces,
       formatBytes: () => formatBytes,
       inject: () => inject,
@@ -902,6 +903,7 @@ window.__ModuleLoader__.load({
       for (const row of rows) {
         if (row.size === null || row.size.bytes === null) {
           if (rows.length > 0) partial = true;
+          if (row.size?.reason !== void 0) reasons.push(row.size.reason);
           continue;
         }
         measured = true;
@@ -929,6 +931,7 @@ window.__ModuleLoader__.load({
         bucket.rows.push(row);
         if (row.size === null || row.size.bytes === null) {
           bucket.partial = true;
+          if (row.size?.reason !== void 0) bucket.reason = row.size.reason;
           continue;
         }
         bucket.bytes += row.size.bytes;
@@ -980,13 +983,20 @@ window.__ModuleLoader__.load({
     function safeKeys(sources) {
       return cleanupItems(sources).filter((item) => cleanupBucket(item.row, item.list.repo.liveAgents) === "safe").map((item) => item.key);
     }
+    function cleanupSelectionSignature(items, selected, reviews) {
+      return items.filter((item) => selected.includes(item.key)).map((item) => {
+        const state = reviews[item.key];
+        const fingerprint = item.row.safe ? "safe" : state?.confirmation?.fingerprint ?? state?.refusal ?? "pending";
+        return `${item.key}:${fingerprint}`;
+      }).sort().join("|");
+    }
     async function runCleanupBatch(items, reviews, remove) {
       const outcomes = [];
       const stale = [];
       for (const item of items) {
         const base = {
           key: item.key,
-          label: item.row.branch ?? item.row.path,
+          label: reviews[item.key]?.branch ?? item.row.branch ?? item.row.path,
           workspaceName: item.workspaceName
         };
         if (rowLocked(item.row, item.list.repo.liveAgents)) {
@@ -1049,7 +1059,8 @@ window.__ModuleLoader__.load({
       const [cleanup, setCleanup] = (0, import_react.useState)(void 0);
       const [cleanupSelected, setCleanupSelected] = (0, import_react.useState)([]);
       const [cleanupReviews, setCleanupReviews] = (0, import_react.useState)({});
-      const [cleanupAcknowledged, setCleanupAcknowledged] = (0, import_react.useState)(false);
+      const [cleanupAck, setCleanupAck] = (0, import_react.useState)(void 0);
+      const cleanupGeneration = (0, import_react.useRef)(0);
       const [cleanupFailures, setCleanupFailures] = (0, import_react.useState)([]);
       const [outcomes, setOutcomes] = (0, import_react.useState)(void 0);
       const [notice, setNotice] = (0, import_react.useState)(void 0);
@@ -1061,6 +1072,8 @@ window.__ModuleLoader__.load({
       const overview = useRead(() => requestOverview(choice));
       const sized = (0, import_react.useRef)(/* @__PURE__ */ new Set());
       const choiceKey = `${choice.workspace ?? ""}|${choice.session ?? ""}`;
+      const choiceRef = (0, import_react.useRef)(choice);
+      choiceRef.current = choice;
       const applySizes = (payload) => {
         list.update((value) => ({
           ...value,
@@ -1102,7 +1115,7 @@ window.__ModuleLoader__.load({
       (0, import_react.useEffect)(() => {
         if (view !== "workspaces" || overview.state.phase !== "ready") return;
         const pending = overview.state.value.workspaces.filter(
-          (row) => row.total === null && !sized.current.has(row.id)
+          (row) => (row.total === null || row.total.bytes === null) && !sized.current.has(row.id)
         );
         if (pending.length === 0) return;
         for (const row of pending) sized.current.add(row.id);
@@ -1130,24 +1143,37 @@ window.__ModuleLoader__.load({
           (item) => cleanupSelected.includes(item.key) && cleanupBucket(item.row, item.list.repo.liveAgents) === "review" && cleanupReviews[item.key] === void 0
         );
         if (needed.length === 0) return;
+        const generation = cleanupGeneration.current;
         setCleanupReviews((previous) => ({
           ...previous,
           ...Object.fromEntries(needed.map((item) => [item.key, { loading: true }]))
         }));
         for (const item of needed) {
           requestDiff(item.target, item.row.path).then(
-            (data) => setCleanupReviews((previous) => ({
-              ...previous,
-              [item.key]: data.confirmation === void 0 ? { refusal: data.refusal ?? t("review.unavailable") } : {
-                confirmation: data.confirmation,
-                commits: data.confirmation.commits,
-                files: data.confirmation.files
+            (data) => {
+              if (generation !== cleanupGeneration.current) return;
+              setCleanupReviews((previous) => ({
+                ...previous,
+                [item.key]: data.confirmation === void 0 ? { refusal: data.refusal ?? t("review.unavailable") } : {
+                  confirmation: data.confirmation,
+                  commits: data.confirmation.commits,
+                  files: data.confirmation.files,
+                  branch: data.worktree.branch,
+                  detached: data.worktree.detached
+                }
+              }));
+              if (data.confirmation === void 0) {
+                setCleanupSelected((previous) => previous.filter((key) => key !== item.key));
+                setNotice(data.refusal ?? t("review.unavailable"));
               }
-            })),
-            (error) => setCleanupReviews((previous) => ({
-              ...previous,
-              [item.key]: { refusal: messageOf(error) }
-            }))
+            },
+            (error) => {
+              if (generation !== cleanupGeneration.current) return;
+              setCleanupReviews((previous) => ({
+                ...previous,
+                [item.key]: { refusal: messageOf(error) }
+              }));
+            }
           );
         }
       }, [cleanup, cleanupSelected, cleanupReviews, t]);
@@ -1160,7 +1186,7 @@ window.__ModuleLoader__.load({
         setCleanup(void 0);
         setCleanupSelected([]);
         setCleanupReviews({});
-        setCleanupAcknowledged(false);
+        setCleanupAck(void 0);
         setCleanupFailures([]);
         setOutcomes(void 0);
         setExplicitSelection([]);
@@ -1216,10 +1242,11 @@ window.__ModuleLoader__.load({
         );
       };
       const beginCleanup = (sources, selected2) => {
+        cleanupGeneration.current += 1;
         setCleanup(sources);
         setCleanupSelected(selected2);
         setCleanupReviews({});
-        setCleanupAcknowledged(false);
+        setCleanupAck(void 0);
         setCleanupFailures([]);
         setOutcomes(void 0);
       };
@@ -1292,26 +1319,37 @@ window.__ModuleLoader__.load({
           (target, path, confirmation) => requestRemove(target, path, confirmation).then(() => void 0)
         ).then((batch) => {
           setBusy(false);
-          setOutcomes(batch.outcomes);
+          const protectedOutcomes = cleanupItems(cleanup).filter(
+            (item) => !cleanupSelected.includes(item.key) && rowLocked(item.row, item.list.repo.liveAgents)
+          ).map((item) => ({
+            key: item.key,
+            label: item.row.branch ?? item.row.path,
+            workspaceName: item.workspaceName,
+            status: "skipped",
+            ...item.row.reason === void 0 ? {} : { reason: item.row.reason }
+          }));
+          setOutcomes([...batch.outcomes, ...protectedOutcomes]);
           if (batch.stale.length > 0) {
             setCleanupReviews((previous) => {
               const next = { ...previous };
               for (const key of batch.stale) delete next[key];
               return next;
             });
-            setCleanupAcknowledged(false);
+            setCleanupAck(void 0);
           }
           refresh();
         });
       };
       const sweep = () => {
+        const requestedScope = targetKey(choice);
         setBusy(true);
         setNotice(t("notice.sweepRunning"));
         requestSweep(choice).then(
           (swept) => {
             setBusy(false);
             setNotice(swept.reportError === void 0 ? t("notice.sweepDone") : swept.reportError);
-            setManualReport({ scope: targetKey(choice), report: swept.report });
+            if (targetKey(choiceRef.current) !== requestedScope) return;
+            setManualReport({ scope: requestedScope, report: swept.report });
             reports.reload();
             list.reload();
           },
@@ -1325,6 +1363,8 @@ window.__ModuleLoader__.load({
       const manualForCurrent = manualReportFor(manualReport, choice);
       const reportsCount = reports.state.phase === "ready" ? reports.state.value.reports.length + (manualForCurrent !== void 0 && !reports.state.value.reports.some((report) => report.at === manualForCurrent.at) ? 1 : 0) : void 0;
       const selected = selection ?? [];
+      const cleanupSignature = cleanup === void 0 ? "" : cleanupSelectionSignature(cleanupItems(cleanup), cleanupSelected, cleanupReviews);
+      const cleanupAcknowledged = cleanupAck !== void 0 && cleanupSignature !== "" && cleanupAck === cleanupSignature;
       const body = view === "workspaces" ? workspacesContent() : view === "history" ? historyContent() : currentContent();
       function currentContent() {
         return listContent(
@@ -1347,9 +1387,10 @@ window.__ModuleLoader__.load({
                 setSelection(
                   (previous) => (previous ?? []).includes(path) ? (previous ?? []).filter((entry) => entry !== path) : [...previous ?? [], path]
                 );
-                setExplicitSelection(
-                  (previous) => currentlySelected ? previous.filter((entry) => entry !== path) : [...previous, path]
-                );
+                setExplicitSelection((previous) => {
+                  if (currentlySelected) return previous.filter((entry) => entry !== path);
+                  return cleanupBucket(row, value.repo.liveAgents) === "review" ? [...previous, path] : previous;
+                });
               },
               onClear: () => {
                 setSelection([]);
@@ -1387,14 +1428,23 @@ window.__ModuleLoader__.load({
       }
       function rescanOverview() {
         const value = overview.state.phase === "ready" ? overview.state.value : void 0;
-        const targets = value?.workspaces.map((workspace) => workspace.id) ?? [];
+        const targets = value?.workspaces ?? [];
         if (targets.length === 0) return;
         setSizesBusy(true);
+        const failed = [];
         void Promise.all(
-          targets.map((id) => requestSizes({ workspace: id }, true).catch(() => void 0))
+          targets.map(
+            (workspace) => requestSizes({ workspace: workspace.id }, true).catch(() => {
+              failed.push(workspace.name);
+              return void 0;
+            })
+          )
         ).then(() => {
           sized.current.clear();
           setSizesBusy(false);
+          if (failed.length > 0) {
+            setNotice(`The rescan failed for ${failed.join(", ")}; the last values stay visible.`);
+          }
           overview.reload();
         });
       }
@@ -1477,21 +1527,21 @@ window.__ModuleLoader__.load({
             acknowledged: cleanupAcknowledged,
             ...outcomes === void 0 ? {} : { outcomes },
             onToggle: (key) => {
-              setCleanupAcknowledged(false);
+              setCleanupAck(void 0);
               setCleanupSelected(
                 (previous) => previous.includes(key) ? previous.filter((entry) => entry !== key) : [...previous, key]
               );
             },
-            onAcknowledge: setCleanupAcknowledged,
+            onAcknowledge: (value) => setCleanupAck(value ? cleanupSignature : void 0),
             onSelectAll: () => {
-              setCleanupAcknowledged(false);
+              setCleanupAck(void 0);
               setCleanupSelected(removableKeys(cleanup));
             },
             onRemove: removeSelected,
             onCancel: () => {
               setCleanup(void 0);
               setCleanupReviews({});
-              setCleanupAcknowledged(false);
+              setCleanupAck(void 0);
               setOutcomes(void 0);
             }
           }
@@ -2419,7 +2469,9 @@ window.__ModuleLoader__.load({
       const selectedBytes = measured.reduce((sum, item) => sum + (item.row.size?.bytes ?? 0), 0);
       const selectedPartial = selected.some((item) => item.row.size === null || item.row.size.bytes === null) || selected.some((item) => item.row.size?.partial === true);
       const includesReview = selectedReview.length > 0;
-      const includesDetached = selectedReview.some((item) => item.row.detached);
+      const includesDetached = selectedReview.some(
+        (item) => props.reviews[item.key]?.detached ?? item.row.detached
+      );
       const reviewStates = selectedReview.map((item) => props.reviews[item.key]);
       const reviewsLoading = reviewStates.some((state) => state === void 0 || state.loading === true);
       const reviewsRefused = reviewStates.some((state) => state?.refusal !== void 0);
@@ -2478,6 +2530,9 @@ window.__ModuleLoader__.load({
                 ] }),
                 group.items.map((item) => {
                   const locked = rowLocked(item.row, item.list.repo.liveAgents);
+                  const reviewed = props.reviews[item.key];
+                  const reviewedBranch = reviewed?.branch ?? item.row.branch;
+                  const reviewedDetached = reviewed?.detached ?? item.row.detached;
                   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
                     "div",
                     {
@@ -2497,7 +2552,7 @@ window.__ModuleLoader__.load({
                           {
                             type: "checkbox",
                             checked: props.selected.includes(item.key),
-                            "aria-label": item.row.branch ?? item.row.path,
+                            "aria-label": reviewedBranch ?? item.row.path,
                             disabled: props.busy === true,
                             onChange: () => props.onToggle(item.key)
                           }
@@ -2506,14 +2561,14 @@ window.__ModuleLoader__.load({
                           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-row-top", children: [
                             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("b", { children: [
                               multiple ? `${item.workspaceName} \xB7 ` : "",
-                              item.row.branch ?? item.row.path
+                              reviewedBranch ?? item.row.path
                             ] }),
                             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-meta", children: [
                               t("label.created"),
                               " ",
                               ageLabel(item.row.created, /* @__PURE__ */ new Date()) ?? "\u2014"
                             ] }),
-                            item.row.detached ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-worktrees-chip is-review", children: t("row.detached") }) : null
+                            reviewedDetached ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-worktrees-chip is-review", children: t("row.detached") }) : null
                           ] }),
                           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-facts", children: [
                             item.row.unmergedCommits > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-fact is-review", children: [
@@ -2556,12 +2611,14 @@ window.__ModuleLoader__.load({
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-worktrees-group-label", children: t("cleanup.lossInventory") }),
               selectedReview.map((item) => {
                 const state = props.reviews[item.key];
+                const reviewedBranch = state?.branch ?? item.row.branch;
+                const reviewedDetached = state?.detached ?? item.row.detached;
                 return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-worktrees-loss-item", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: `${item.workspaceName} \xB7 ${item.row.branch ?? item.row.path}` }),
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: `${item.workspaceName} \xB7 ${reviewedDetached ? t("row.detached") : reviewedBranch ?? item.row.path}` }),
                   state === void 0 || state.loading === true ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-worktrees-meta", children: t("cleanup.reviewLoading") }) : state.refusal !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-worktrees-error-text", children: state.refusal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
                     state.commits === void 0 || state.commits.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "dsh-worktrees-report-list", children: state.commits.map((commit) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "dsh-worktrees-commit", children: commit }, commit)) }),
                     state.files === void 0 || state.files.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-worktrees-meta", children: state.files.map((file) => file.path).join(", ") }),
-                    item.row.detached ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-worktrees-error-text", children: t("review.detachedWarning") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-worktrees-meta", children: t("review.branchStays") })
+                    reviewedDetached ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-worktrees-error-text", children: t("review.detachedWarning") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-worktrees-meta", children: t("review.branchStays") })
                   ] })
                 ] }, item.key);
               })

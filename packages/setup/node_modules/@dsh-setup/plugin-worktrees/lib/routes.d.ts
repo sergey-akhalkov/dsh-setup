@@ -1,5 +1,5 @@
 import type { WorktreesConfig } from './config.js';
-import { type CandidateRead, type GitOptions, type RepositoryFacts, type WorktreeFacts } from './git.js';
+import { type CandidateRead, type ChangedFile, type GitOptions, type RepositoryFacts, type WorktreeFacts } from './git.js';
 import { type PlannedWorktree, type WorktreeStatus } from './policy.js';
 import type { ReportFailure, SweepReport } from './report.js';
 import type { SweepOutcome, SweepTrigger } from './sweep.js';
@@ -221,7 +221,13 @@ export interface WorktreeRoutesHost {
     workspaceOf(sessionId: string): string | undefined;
     readRepository(workspace: string): Promise<RepositoryFacts>;
     /** A focused re-read of one candidate, used immediately before a removal. */
-    readCandidate(workspace: string, path: string): Promise<CandidateRead | undefined>;
+    readCandidate(workspace: string, path: string, expectedCommonDir?: string): Promise<CandidateRead | undefined>;
+    /** One bounded status-only inventory at a checkout path. */
+    readonly readStatus?: (path: string) => Promise<{
+        readonly changed: readonly ChangedFile[];
+        readonly complete: boolean;
+        readonly issue?: string;
+    }>;
     /** Agents executing a turn in this workspace right now. */
     liveAgentCount(workspace: string): Promise<number>;
     /**

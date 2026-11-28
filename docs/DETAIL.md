@@ -58,12 +58,14 @@ only the automatic sweep and leave the explicit manual path.
 ## Disk usage and the overview
 
 The `sizes` route measures each checkout of one Host-issued workspace scope. The walk does not follow
-symlinks or junctions; it stops at 20,000 files, 5 seconds, an unreadable directory, or another
-registered checkout root, and a stopped scan is marked `partial` with the reason instead of being
-reported as zero. Measurements are cached for two minutes; `Rescan sizes` bypasses a fresh cache,
-rescans every workspace listed in the overview (not only ones with an unknown total), and keeps the
-previous values on screen until the new ones replace them. The `list` and `overview` routes read the
-cache and never scan, so a workspace with no measurement shows `null` rather than `0`.
+symlinks or junctions; it stops descending into another registered checkout root (that subtree belongs
+to its own workspace) and continues with the remaining files, and it stops at 20,000 files, 5 seconds,
+or an unreadable directory. A limit or read failure marks the measurement `partial` with the reason
+instead of reporting zero; a nested ownership boundary alone does not. Measurements are cached for
+two minutes; `Rescan sizes` bypasses a fresh cache, rescans every workspace listed in the overview (not
+only ones with an unknown total), and keeps the previous values on screen until the new ones replace
+them. The `list` and `overview` routes read the cache and never scan, so a workspace with no
+measurement shows `null` rather than `0`.
 
 The `overview` route accepts only the current live session or a Host-issued workspace identifier, never
 a path. It maps each retained workspace to its primary checkout, dedupes by Git common directory, and
@@ -124,14 +126,17 @@ decision.
 
 ## Delete contract
 
-- **Safe row** (`safe`: merged, clean, complete read, and outside every advisory protection): one
-  click, `git worktree remove` without `--force`.
-- **Review and force delete**: any other removable row opens `View changes` first. The owner must
-  acknowledge the named loss (commits outside the base branch, uncommitted/untracked files, and the
-  ignored-files warning; a detached checkout states that no branch keeps its commits) before the
-  force button enables. The request carries the review's fingerprint; without one — unknown base, an
-  over-budget or unverifiable loss set — force delete is unavailable. A live turn is a Host-side
-  refusal even when the row's displayed status is `modified`, `unmerged`, `detached`, or `manual`.
+- **Safe row** (`safe`: merged, clean, complete read, and outside every advisory protection): the
+  cleanup preview preselects it and its final Remove action calls `git worktree remove` without
+  `--force`.
+- **Review and force delete**: any other removable row is selected in the cleanup preview; its review
+  loss loads, and the owner acknowledges the named loss (commits outside the base branch,
+  uncommitted/untracked files, and the ignored-files warning; a detached checkout states that no
+  branch keeps its commits) before the force action enables. A clean advisory row with no changed
+  files has no `View changes` control and uses the same preview acknowledgement. The request carries
+  the review's fingerprint; without one — unknown base, an over-budget or unverifiable loss set —
+  force delete is unavailable. A live turn is a Host-side refusal even when the row's displayed status
+  is `modified`, `unmerged`, `detached`, or `manual`.
 - **Advisory-protected row** (the idle window, a detached checkout, the manual scope, or
   `autoRemove: off`): the explicit manual path. A row whose contents the Host can verify gets the
   fingerprint-bound confirmation below; a populated submodule, an unknown base, or an incomplete

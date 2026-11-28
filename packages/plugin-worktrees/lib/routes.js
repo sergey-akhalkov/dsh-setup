@@ -87,6 +87,20 @@ function planCandidate(facts, identity, host, liveAgents) {
         ...(identity.base === undefined ? {} : { base: identity.base }),
     }, host.config, host.now(), liveAgents);
 }
+/** A stable comparison of the bounded status inventory. */
+function statusKey(changed) {
+    return changed
+        .map((file) => `${file.path}\u0000${file.code}`)
+        .sort()
+        .join('\u0001');
+}
+/** A changed candidate refusal that still names the refreshed inventory. */
+async function changedCandidateResponse(candidate, host, liveAgents = 0) {
+    const row = planCandidate(candidate.facts, candidate.identity, host, liveAgents);
+    return errorResponse(409, candidate.changedReason ?? 'The checkout changed during verification.', {
+        detail: await detailOf(row, candidate.facts, candidate.identity.baseCommit),
+    });
+}
 /** Whether the Host can review and confirm a force delete for this row. */
 function rowConfirmable(row, facts, baseCommit, liveAgents) {
     if (facts === undefined ||
@@ -439,12 +453,12 @@ export function createWorktreeRoutes(host) {
                     if (initialLiveRefusal !== undefined)
                         return errorResponse(409, initialLiveRefusal);
                     const liveAgents = await host.liveAgentCount(workspace);
-                    const fresh = await host.readCandidate(workspace, planned.path);
+                    const fresh = await host.readCandidate(workspace, planned.path, resolved.commonDir);
                     if (fresh === undefined) {
                         return errorResponse(409, 'That worktree is no longer registered.');
                     }
                     if (fresh.changedReason !== undefined) {
-                        return errorResponse(409, fresh.changedReason);
+                        return changedCandidateResponse(fresh, host, liveAgents);
                     }
                     const row = planCandidate(fresh.facts, fresh.identity, host, liveAgents);
                     const worktree = fresh.facts;
@@ -459,12 +473,12 @@ export function createWorktreeRoutes(host) {
                         // No state read before this asynchronous lookup may authorize the
                         // removal: re-read the candidate, then take the synchronous live
                         // count without another await.
-                        const current = await host.readCandidate(workspace, planned.path);
+                        const current = await host.readCandidate(workspace, planned.path, resolved.commonDir);
                         if (current === undefined) {
                             return errorResponse(409, 'That worktree is no longer registered.');
                         }
                         if (current.changedReason !== undefined) {
-                            return errorResponse(409, current.changedReason);
+                            return changedCandidateResponse(current, host, 0);
                         }
                         const currentAgents = host.liveAgentCountNow?.(workspace);
                         if (currentAgents === undefined) {
@@ -514,12 +528,12 @@ export function createWorktreeRoutes(host) {
                     if (fingerprint === '' || fingerprint !== confirmation.fingerprint) {
                         return errorResponse(409, 'The worktree changed after the confirmation; review the refreshed details.', { confirmation });
                     }
-                    const latest = await host.readCandidate(workspace, planned.path);
+                    const latest = await host.readCandidate(workspace, planned.path, resolved.commonDir);
                     if (latest === undefined) {
                         return errorResponse(409, 'That worktree is no longer registered.');
                     }
                     if (latest.changedReason !== undefined) {
-                        return errorResponse(409, latest.changedReason);
+                        return changedCandidateResponse(latest, host);
                     }
                     const latestAgents = host.liveAgentCountNow?.(workspace);
                     if (latestAgents === undefined) {
@@ -540,12 +554,12 @@ export function createWorktreeRoutes(host) {
                             detail: await detailOf(latestRow, latest.facts, latest.identity.baseCommit, null, latestLiveRefusal),
                         });
                     }
-                    const final = await host.readCandidate(workspace, planned.path);
+                    const final = await host.readCandidate(workspace, planned.path, resolved.commonDir);
                     if (final === undefined) {
                         return errorResponse(409, 'That worktree is no longer registered.');
                     }
                     if (final.changedReason !== undefined) {
-                        return errorResponse(409, final.changedReason);
+                        return changedCandidateResponse(final, host);
                     }
                     const finalAgents = host.liveAgentCountNow?.(workspace);
                     if (finalAgents === undefined) {
@@ -561,6 +575,52 @@ export function createWorktreeRoutes(host) {
                     // a same-path edit, or a staged-blob change that the path/status
                     // comparison cannot see.
                     const finalAttempt = await confirmationAttempt(finalRow, final.facts, final.identity.baseCommit);
+                    // Hashing is the last long read. Re-read the candidate after it so a
+                    // same-path edit made during the hash is judged against the submitted
+                    // fingerprint; the status-only check below then covers a new path.
+                    const recheck = await host.readCandidate(workspace, planned.path, resolved.commonDir);
+                    if (recheck === undefined) {
+                        return errorResponse(409, 'That worktree is no longer registered.');
+                    }
+                    if (recheck.changedReason !== undefined) {
+                        return changedCandidateResponse(recheck, host);
+                    }
+                    const recheckAttempt = await confirmationAttempt(planCandidate(recheck.facts, recheck.identity, host, 0), recheck.facts, recheck.identity.baseCommit);
+                    if (recheckAttempt.confirmation === undefined ||
+                        recheckAttempt.confirmation.fingerprint !== fingerprint ||
+                        recheck.identity.base !== final.identity.base ||
+                        recheck.identity.baseCommit !== final.identity.baseCommit) {
+                        return errorResponse(409, 'The worktree changed after the confirmation; review the refreshed details.', {
+                            ...(recheckAttempt.confirmation === undefined
+                                ? {}
+                                : { confirmation: recheckAttempt.confirmation }),
+                            detail: await detailOf(planCandidate(recheck.facts, recheck.identity, host, 0), recheck.facts, recheck.identity.baseCommit),
+                        });
+                    }
+                    // Hashing is the last long read. A bounded status recheck after it
+                    // catches a file created while the fingerprint was computed; the
+                    // final live-agent sample then happens after every await.
+                    if (host.readStatus !== undefined) {
+                        const afterHash = await host.readStatus(final.facts.checkout.path);
+                        if (!afterHash.complete ||
+                            statusKey(afterHash.changed) !== statusKey(recheck.facts.changed)) {
+                            const refreshed = await host.readCandidate(workspace, planned.path, resolved.commonDir);
+                            return errorResponse(409, 'The worktree changed after the confirmation; review the refreshed details.', {
+                                ...(refreshed === undefined
+                                    ? {}
+                                    : {
+                                        detail: await detailOf(planCandidate(refreshed.facts, refreshed.identity, host, 0), refreshed.facts, refreshed.identity.baseCommit),
+                                    }),
+                            });
+                        }
+                    }
+                    const afterHashAgents = host.liveAgentCountNow?.(workspace);
+                    if (afterHashAgents === undefined) {
+                        return errorResponse(409, 'The Host cannot establish a current live-agent count, so removal is refused');
+                    }
+                    const afterHashRefusal = liveTurnRefusal(afterHashAgents);
+                    if (afterHashRefusal !== undefined)
+                        return errorResponse(409, afterHashRefusal);
                     if (final.identity.base !== fresh.identity.base ||
                         final.identity.baseCommit !== fresh.identity.baseCommit ||
                         finalAttempt.confirmation === undefined ||

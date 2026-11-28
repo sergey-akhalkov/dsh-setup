@@ -503,6 +503,7 @@ export function measuredTotal(rows: readonly WorktreeRow[]): {
   for (const row of rows) {
     if (row.size === null || row.size.bytes === null) {
       if (rows.length > 0) partial = true
+      if (row.size?.reason !== undefined) reasons.push(row.size.reason)
       continue
     }
     measured = true
@@ -541,6 +542,7 @@ export function categorize(
     bucket.rows.push(row)
     if (row.size === null || row.size.bytes === null) {
       bucket.partial = true
+      if (row.size?.reason !== undefined) bucket.reason = row.size.reason
       continue
     }
     bucket.bytes += row.size.bytes
@@ -631,6 +633,25 @@ export function safeKeys(sources: readonly CleanupSource[]): string[] {
     .map((item) => item.key)
 }
 
+/** The exact selected keys and confirmation fingerprints an acknowledgement covers. */
+export function cleanupSelectionSignature(
+  items: readonly CleanupItem[],
+  selected: readonly string[],
+  reviews: Readonly<Record<string, CleanupReview>>,
+): string {
+  return items
+    .filter((item) => selected.includes(item.key))
+    .map((item) => {
+      const state = reviews[item.key]
+      const fingerprint = item.row.safe
+        ? 'safe'
+        : (state?.confirmation?.fingerprint ?? state?.refusal ?? 'pending')
+      return `${item.key}:${fingerprint}`
+    })
+    .sort()
+    .join('|')
+}
+
 /** One cleanup outcome, shown per row after a partial bulk removal. */
 export interface CleanupOutcome {
   readonly key: string
@@ -657,7 +678,7 @@ export async function runCleanupBatch(
   for (const item of items) {
     const base = {
       key: item.key,
-      label: item.row.branch ?? item.row.path,
+      label: reviews[item.key]?.branch ?? item.row.branch ?? item.row.path,
       workspaceName: item.workspaceName,
     }
     if (rowLocked(item.row, item.list.repo.liveAgents)) {
@@ -731,6 +752,8 @@ export interface CleanupReview {
   readonly confirmation?: Confirmation
   readonly commits?: readonly string[]
   readonly files?: readonly { readonly path: string; readonly code: string }[]
+  readonly branch?: string | null
+  readonly detached?: boolean
   readonly refusal?: string
   readonly loading?: boolean
 }
@@ -753,7 +776,8 @@ export function RootBody(props: RootBodyProps): ReactNode {
   const [cleanup, setCleanup] = useState<CleanupSource[] | undefined>(undefined)
   const [cleanupSelected, setCleanupSelected] = useState<string[]>([])
   const [cleanupReviews, setCleanupReviews] = useState<Record<string, CleanupReview>>({})
-  const [cleanupAcknowledged, setCleanupAcknowledged] = useState(false)
+  const [cleanupAck, setCleanupAck] = useState<string | undefined>(undefined)
+  const cleanupGeneration = useRef(0)
   const [cleanupFailures, setCleanupFailures] = useState<
     readonly { readonly name: string; readonly error: string }[]
   >([])
@@ -770,6 +794,8 @@ export function RootBody(props: RootBodyProps): ReactNode {
   const overview = useRead<OverviewResponse>(() => requestOverview(choice))
   const sized = useRef(new Set<string>())
   const choiceKey = `${choice.workspace ?? ''}|${choice.session ?? ''}`
+  const choiceRef = useRef(choice)
+  choiceRef.current = choice
 
   const applySizes = (payload: SizesResponse): void => {
     list.update((value) => ({
@@ -820,7 +846,7 @@ export function RootBody(props: RootBodyProps): ReactNode {
   useEffect(() => {
     if (view !== 'workspaces' || overview.state.phase !== 'ready') return
     const pending = overview.state.value.workspaces.filter(
-      (row) => row.total === null && !sized.current.has(row.id),
+      (row) => (row.total === null || row.total.bytes === null) && !sized.current.has(row.id),
     )
     if (pending.length === 0) return
     for (const row of pending) sized.current.add(row.id)
@@ -865,13 +891,15 @@ export function RootBody(props: RootBodyProps): ReactNode {
         cleanupReviews[item.key] === undefined,
     )
     if (needed.length === 0) return
+    const generation = cleanupGeneration.current
     setCleanupReviews((previous) => ({
       ...previous,
       ...Object.fromEntries(needed.map((item) => [item.key, { loading: true }])),
     }))
     for (const item of needed) {
       requestDiff(item.target, item.row.path).then(
-        (data) =>
+        (data) => {
+          if (generation !== cleanupGeneration.current) return
           setCleanupReviews((previous) => ({
             ...previous,
             [item.key]:
@@ -881,13 +909,22 @@ export function RootBody(props: RootBodyProps): ReactNode {
                     confirmation: data.confirmation,
                     commits: data.confirmation.commits,
                     files: data.confirmation.files,
+                    branch: data.worktree.branch,
+                    detached: data.worktree.detached,
                   },
-          })),
-        (error: unknown) =>
+          }))
+          if (data.confirmation === undefined) {
+            setCleanupSelected((previous) => previous.filter((key) => key !== item.key))
+            setNotice(data.refusal ?? t('review.unavailable'))
+          }
+        },
+        (error: unknown) => {
+          if (generation !== cleanupGeneration.current) return
           setCleanupReviews((previous) => ({
             ...previous,
             [item.key]: { refusal: messageOf(error) },
-          })),
+          }))
+        },
       )
     }
   }, [cleanup, cleanupSelected, cleanupReviews, t])
@@ -902,7 +939,7 @@ export function RootBody(props: RootBodyProps): ReactNode {
     setCleanup(undefined)
     setCleanupSelected([])
     setCleanupReviews({})
-    setCleanupAcknowledged(false)
+    setCleanupAck(undefined)
     setCleanupFailures([])
     setOutcomes(undefined)
     setExplicitSelection([])
@@ -964,10 +1001,11 @@ export function RootBody(props: RootBodyProps): ReactNode {
   }
 
   const beginCleanup = (sources: CleanupSource[], selected: string[]): void => {
+    cleanupGeneration.current += 1
     setCleanup(sources)
     setCleanupSelected(selected)
     setCleanupReviews({})
-    setCleanupAcknowledged(false)
+    setCleanupAck(undefined)
     setCleanupFailures([])
     setOutcomes(undefined)
   }
@@ -1057,27 +1095,41 @@ export function RootBody(props: RootBodyProps): ReactNode {
       requestRemove(target, path, confirmation).then(() => undefined),
     ).then((batch) => {
       setBusy(false)
-      setOutcomes(batch.outcomes)
+      const protectedOutcomes = cleanupItems(cleanup)
+        .filter(
+          (item) =>
+            !cleanupSelected.includes(item.key) && rowLocked(item.row, item.list.repo.liveAgents),
+        )
+        .map((item) => ({
+          key: item.key,
+          label: item.row.branch ?? item.row.path,
+          workspaceName: item.workspaceName,
+          status: 'skipped' as const,
+          ...(item.row.reason === undefined ? {} : { reason: item.row.reason }),
+        }))
+      setOutcomes([...batch.outcomes, ...protectedOutcomes])
       if (batch.stale.length > 0) {
         setCleanupReviews((previous) => {
           const next = { ...previous }
           for (const key of batch.stale) delete next[key]
           return next
         })
-        setCleanupAcknowledged(false)
+        setCleanupAck(undefined)
       }
       refresh()
     })
   }
 
   const sweep = (): void => {
+    const requestedScope = targetKey(choice)
     setBusy(true)
     setNotice(t('notice.sweepRunning'))
     requestSweep(choice).then(
       (swept) => {
         setBusy(false)
         setNotice(swept.reportError === undefined ? t('notice.sweepDone') : swept.reportError)
-        setManualReport({ scope: targetKey(choice), report: swept.report })
+        if (targetKey(choiceRef.current) !== requestedScope) return
+        setManualReport({ scope: requestedScope, report: swept.report })
         reports.reload()
         list.reload()
       },
@@ -1099,6 +1151,12 @@ export function RootBody(props: RootBodyProps): ReactNode {
           : 0)
       : undefined
   const selected = selection ?? []
+  const cleanupSignature =
+    cleanup === undefined
+      ? ''
+      : cleanupSelectionSignature(cleanupItems(cleanup), cleanupSelected, cleanupReviews)
+  const cleanupAcknowledged =
+    cleanupAck !== undefined && cleanupSignature !== '' && cleanupAck === cleanupSignature
   const body =
     view === 'workspaces'
       ? workspacesContent()
@@ -1128,9 +1186,12 @@ export function RootBody(props: RootBodyProps): ReactNode {
                 ? (previous ?? []).filter((entry) => entry !== path)
                 : [...(previous ?? []), path],
             )
-            setExplicitSelection((previous) =>
-              currentlySelected ? previous.filter((entry) => entry !== path) : [...previous, path],
-            )
+            setExplicitSelection((previous) => {
+              if (currentlySelected) return previous.filter((entry) => entry !== path)
+              return cleanupBucket(row, value.repo.liveAgents) === 'review'
+                ? [...previous, path]
+                : previous
+            })
           }}
           onClear={() => {
             setSelection([])
@@ -1169,16 +1230,25 @@ export function RootBody(props: RootBodyProps): ReactNode {
 
   function rescanOverview(): void {
     const value = overview.state.phase === 'ready' ? overview.state.value : undefined
-    const targets = value?.workspaces.map((workspace) => workspace.id) ?? []
+    const targets = value?.workspaces ?? []
     if (targets.length === 0) return
     setSizesBusy(true)
+    const failed: string[] = []
     // An explicit rescan measures every workspace in scope with rescan=true;
     // the previous values stay on screen until the overview reloads.
     void Promise.all(
-      targets.map((id) => requestSizes({ workspace: id }, true).catch(() => undefined)),
+      targets.map((workspace) =>
+        requestSizes({ workspace: workspace.id }, true).catch(() => {
+          failed.push(workspace.name)
+          return undefined
+        }),
+      ),
     ).then(() => {
       sized.current.clear()
       setSizesBusy(false)
+      if (failed.length > 0) {
+        setNotice(`The rescan failed for ${failed.join(', ')}; the last values stay visible.`)
+      }
       overview.reload()
     })
   }
@@ -1269,23 +1339,23 @@ export function RootBody(props: RootBodyProps): ReactNode {
           acknowledged={cleanupAcknowledged}
           {...(outcomes === undefined ? {} : { outcomes })}
           onToggle={(key) => {
-            setCleanupAcknowledged(false)
+            setCleanupAck(undefined)
             setCleanupSelected((previous) =>
               previous.includes(key)
                 ? previous.filter((entry) => entry !== key)
                 : [...previous, key],
             )
           }}
-          onAcknowledge={setCleanupAcknowledged}
+          onAcknowledge={(value) => setCleanupAck(value ? cleanupSignature : undefined)}
           onSelectAll={() => {
-            setCleanupAcknowledged(false)
+            setCleanupAck(undefined)
             setCleanupSelected(removableKeys(cleanup))
           }}
           onRemove={removeSelected}
           onCancel={() => {
             setCleanup(undefined)
             setCleanupReviews({})
-            setCleanupAcknowledged(false)
+            setCleanupAck(undefined)
             setOutcomes(undefined)
           }}
         />
@@ -2448,7 +2518,9 @@ export function CleanupDialog(props: CleanupDialogProps): ReactNode {
     selected.some((item) => item.row.size === null || item.row.size.bytes === null) ||
     selected.some((item) => item.row.size?.partial === true)
   const includesReview = selectedReview.length > 0
-  const includesDetached = selectedReview.some((item) => item.row.detached)
+  const includesDetached = selectedReview.some(
+    (item) => props.reviews[item.key]?.detached ?? item.row.detached,
+  )
   const reviewStates = selectedReview.map((item) => props.reviews[item.key])
   const reviewsLoading = reviewStates.some((state) => state === undefined || state.loading === true)
   const reviewsRefused = reviewStates.some((state) => state?.refusal !== undefined)
@@ -2511,6 +2583,9 @@ export function CleanupDialog(props: CleanupDialogProps): ReactNode {
                 </div>
                 {group.items.map((item) => {
                   const locked = rowLocked(item.row, item.list.repo.liveAgents)
+                  const reviewed = props.reviews[item.key]
+                  const reviewedBranch = reviewed?.branch ?? item.row.branch
+                  const reviewedDetached = reviewed?.detached ?? item.row.detached
                   return (
                     <div
                       key={item.key}
@@ -2529,7 +2604,7 @@ export function CleanupDialog(props: CleanupDialogProps): ReactNode {
                         <input
                           type="checkbox"
                           checked={props.selected.includes(item.key)}
-                          aria-label={item.row.branch ?? item.row.path}
+                          aria-label={reviewedBranch ?? item.row.path}
                           disabled={props.busy === true}
                           onChange={() => props.onToggle(item.key)}
                         />
@@ -2538,12 +2613,12 @@ export function CleanupDialog(props: CleanupDialogProps): ReactNode {
                         <span className="dsh-worktrees-row-top">
                           <b>
                             {multiple ? `${item.workspaceName} · ` : ''}
-                            {item.row.branch ?? item.row.path}
+                            {reviewedBranch ?? item.row.path}
                           </b>
                           <span className="dsh-worktrees-meta">
                             {t('label.created')} {ageLabel(item.row.created, new Date()) ?? '—'}
                           </span>
-                          {item.row.detached ? (
+                          {reviewedDetached ? (
                             <span className="dsh-worktrees-chip is-review">
                               {t('row.detached')}
                             </span>
@@ -2602,9 +2677,11 @@ export function CleanupDialog(props: CleanupDialogProps): ReactNode {
               <div className="dsh-worktrees-group-label">{t('cleanup.lossInventory')}</div>
               {selectedReview.map((item) => {
                 const state = props.reviews[item.key]
+                const reviewedBranch = state?.branch ?? item.row.branch
+                const reviewedDetached = state?.detached ?? item.row.detached
                 return (
                   <div key={item.key} className="dsh-worktrees-loss-item">
-                    <b>{`${item.workspaceName} · ${item.row.branch ?? item.row.path}`}</b>
+                    <b>{`${item.workspaceName} · ${reviewedDetached ? t('row.detached') : (reviewedBranch ?? item.row.path)}`}</b>
                     {state === undefined || state.loading === true ? (
                       <p className="dsh-worktrees-meta">{t('cleanup.reviewLoading')}</p>
                     ) : state.refusal !== undefined ? (
@@ -2625,7 +2702,7 @@ export function CleanupDialog(props: CleanupDialogProps): ReactNode {
                             {state.files.map((file) => file.path).join(', ')}
                           </p>
                         )}
-                        {item.row.detached ? (
+                        {reviewedDetached ? (
                           <p className="dsh-worktrees-error-text">{t('review.detachedWarning')}</p>
                         ) : (
                           <p className="dsh-worktrees-meta">{t('review.branchStays')}</p>

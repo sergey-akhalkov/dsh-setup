@@ -305,7 +305,7 @@ differ.
 
 The parity check renders the built Client bundle (not a reimplementation) through a small DOM shim at
 718 px and 360 px, then screenshots it with headless Chrome; the render pages and PNGs are in
-`.tmp/live-acceptance/parity/`. The current-workspace screen, the workspaces overview, the review
+`acceptance-evidence/parity/`. The current-workspace screen, the workspaces overview, the review
 sheet, and the cleanup preview keep the mockups' hierarchy, labels, states, and spacing: header links,
 size hero with a size-weighted safe/review/in-use bar, protected primary strip, selectable rows with
 facts and `View changes`, bulk bar, per-workspace cards with mini bars and `Open`/`Clean up…`, the
@@ -325,6 +325,9 @@ Intentional deviations, each backed by a requirement in this change:
   action.
 - The parity render uses the panel's CSS fallback palette (light) because the standalone harness has
   no DSH theme; the live panel inherits the host theme. No layout or state depends on the palette.
+- The cleanup and review sheets fill the panel below the header instead of the mockup's inset frame;
+  the full-width treatment keeps the dense row and loss inventory readable at 360 px. The backdrop
+  remains behind the sheet and no state or action depends on the inset.
 
 ## Risks / Trade-offs
 
@@ -372,6 +375,24 @@ Intentional deviations, each backed by a requirement in this change:
   re-run before archiving.
 - The mockups are the visual target and can drift from the implementation. → A mockup-parity task in
   the serial lane compares the rendered panel and the overview at 718px and narrow width.
+
+## Risk posture
+
+- **Supported Host and filesystem assumptions:** local checkout-backed Git repositories whose
+  worktree registrations live under the canonical common directory's `worktrees` directory; paths,
+  file IDs, and identities are compared canonically. A filesystem that cannot prove identity or
+  containment is treated as incomplete, never clean.
+- **Intended destructive outcome:** only an owner-acknowledged, fingerprint-bound force delete may
+  remove uncommitted, untracked, or ignored files. The named loss, the ignored-files warning, and the
+  detached-branch warning are the intended consequence of that confirmation; permanent protections
+  (primary, DSH-owned, locked, snapshots, containment, live turn) are never overridden.
+- **Unintended loss or disclosure:** a review never writes the index, runs a configured textconv or
+  external diff helper, or reads through an escaping link. A stale or unverifiable loss set is
+  refused with refreshed details rather than deleted.
+- **P1 defect budget:** residual P1 races (for example a change landing between the last status check
+  and the remove call) are accepted only for bounded, reviewable read paths and are recorded as
+  follow-ups; any P0 in a focused re-review blocks archive. The task record remains the authority for
+  the current defect count.
 
 ## Migration Plan
 

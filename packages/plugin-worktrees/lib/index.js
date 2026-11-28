@@ -1,5 +1,6 @@
+import { lstat } from 'node:fs/promises';
 import { resolveConfig } from './config.js';
-import { readCandidateWorktree, readRepository, removeCheckout, resolveRepositoryIdentity, } from './git.js';
+import { readCandidateWorktree, readRepository, readStatusSnapshot, removeCheckout, resolveRepositoryIdentity, } from './git.js';
 import { overviewPayload, workspaceId } from './overview.js';
 import { planRepository } from './policy.js';
 import { ReportStore } from './report.js';
@@ -59,6 +60,15 @@ export function createWorktreeHost(options) {
         partial: measurement.partial,
         ...(measurement.reason === undefined ? {} : { reason: measurement.reason }),
     });
+    const filesystemId = async (path) => {
+        try {
+            const stats = await lstat(path, { bigint: true });
+            return stats.ino === 0n ? undefined : `${String(stats.dev)}:${String(stats.ino)}`;
+        }
+        catch {
+            return undefined;
+        }
+    };
     const targetById = (id) => {
         for (const target of targets.values())
             if (target.id === id)
@@ -122,7 +132,11 @@ export function createWorktreeHost(options) {
             // the session directory that first identified it.
             readRepository: async () => {
                 const current = await options.readIdentity(primary);
-                if (current.commonDir !== identity.commonDir) {
+                const currentId = await filesystemId(current.commonDir);
+                if (current.commonDir !== identity.commonDir ||
+                    (target.commonId !== undefined &&
+                        currentId !== undefined &&
+                        currentId !== target.commonId)) {
                     throw new Error('the primary checkout no longer resolves to this repository');
                 }
                 return trackedRepository(primary);
@@ -130,7 +144,7 @@ export function createWorktreeHost(options) {
             liveAgentCount: () => options.liveAgentCount(primary),
             ...(liveAgentsNow === undefined ? {} : { liveAgentCountNow: () => liveAgentsNow(primary) }),
             refreshCandidate: async (path, signal) => {
-                const refreshed = await readCandidateWorktree(primary, path, gitOptions, signal);
+                const refreshed = await readCandidateWorktree(primary, path, gitOptions, signal, identity.commonDir);
                 // Only a confirmed absent registration is undefined; a failed or
                 // foreign read is a Git failure the sweep reports with its message.
                 if (refreshed === undefined)
@@ -146,6 +160,12 @@ export function createWorktreeHost(options) {
                 }
                 if (refreshed.identity.commonDir !== identity.commonDir) {
                     throw new Error('the checkout no longer resolves to this repository');
+                }
+                const refreshedId = await filesystemId(refreshed.identity.commonDir);
+                if (refreshedId !== undefined &&
+                    target.commonId !== undefined &&
+                    refreshedId !== target.commonId) {
+                    throw new Error('the repository identity changed during the focused read');
                 }
                 return {
                     primary: refreshed.identity.primary,
@@ -163,9 +183,11 @@ export function createWorktreeHost(options) {
             },
             candidateTimeoutMs: options.candidateTimeoutMs,
         });
+        const commonId = await filesystemId(identity.commonDir);
         const target = {
             id: workspaceId(identity.commonDir),
             identity,
+            ...(commonId === undefined ? {} : { commonId }),
             workspace: primary,
             reports,
             sweeper,
@@ -200,6 +222,12 @@ export function createWorktreeHost(options) {
             // listing, review, sweep, or removal can target the replacement.
             if (current === undefined || current.commonDir !== target.identity.commonDir)
                 return undefined;
+            const currentId = await filesystemId(current.commonDir);
+            if (target.commonId !== undefined &&
+                currentId !== undefined &&
+                currentId !== target.commonId) {
+                return undefined;
+            }
             return { workspace: target.identity.primary, commonDir: target.identity.commonDir };
         },
         async overview(currentWorkspace) {
@@ -209,6 +237,14 @@ export function createWorktreeHost(options) {
             const rows = [];
             for (const target of targets.values()) {
                 try {
+                    const current = await options.readIdentity(target.identity.primary);
+                    const currentId = await filesystemId(current.commonDir);
+                    if (current.commonDir !== target.identity.commonDir ||
+                        (target.commonId !== undefined &&
+                            currentId !== undefined &&
+                            currentId !== target.commonId)) {
+                        continue;
+                    }
                     const facts = await trackedRepository(target.identity.primary);
                     const plan = planRepository(facts, options.config, now(), await options.liveAgentCount(target.identity.primary));
                     rows.push({ id: target.id, plan, sizeOf: (path) => sizes.get(path) });
@@ -253,7 +289,8 @@ export function createWorktreeHost(options) {
         now,
         workspaceOf: options.workspaceOf,
         readRepository: trackedRepository,
-        readCandidate: (workspace, path) => readCandidateWorktree(workspace, path, gitOptions),
+        readCandidate: (workspace, path, expectedCommonDir) => readCandidateWorktree(workspace, path, gitOptions, undefined, expectedCommonDir),
+        readStatus: (path) => readStatusSnapshot(path, gitOptions),
         liveAgentCount: options.liveAgentCount,
         ...(options.runGit === undefined ? {} : { git: gitOptions }),
         ...(options.liveAgentCountNow === undefined
@@ -334,6 +371,10 @@ export function createWorktreeHost(options) {
                     // A failed re-read leaves the target paused; a later rebind retries.
                     return;
                 }
+                // A pause or a newer resume that landed during this lookup wins; it
+                // must not be overturned by an older mismatch below.
+                if (disposed || token !== generation)
+                    return;
                 if (current.commonDir !== target.identity.commonDir) {
                     // The primary path now resolves to another repository: forget the
                     // retained target instead of resuming a sweep for the wrong repo.

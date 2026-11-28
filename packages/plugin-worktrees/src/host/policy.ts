@@ -239,8 +239,20 @@ export function planWorktree(
   // is classified before dirty/unmerged/detached/manual so no confirmation can
   // authorize the removal while the agent is still working in the checkout.
   if (liveAgents > 0 && permanent === undefined) {
-    const agents = liveAgents === 1 ? 'an agent is' : `${String(liveAgents)} agents are`
-    permanent = { status: 'in use', reason: `${agents} running a turn in this workspace` }
+    if (liveAgents === Number.POSITIVE_INFINITY) {
+      permanent = {
+        status: 'in use',
+        reason: 'the current live-agent count could not be verified, so removal is refused',
+      }
+    } else {
+      const agents = liveAgents === 1 ? 'an agent is' : `${String(liveAgents)} agents are`
+      const disabled =
+        config.autoRemove === 'off' ? '; automatic removal is disabled (autoRemove: off)' : ''
+      permanent = {
+        status: 'in use',
+        reason: `${agents} running a turn in this workspace${disabled}`,
+      }
+    }
   }
 
   // With no base branch, every row displays `unknown-base`, but a protected row

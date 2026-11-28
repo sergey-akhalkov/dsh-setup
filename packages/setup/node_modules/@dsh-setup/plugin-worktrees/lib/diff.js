@@ -201,7 +201,16 @@ function parseNumstat(text) {
 /** Read the numstat map for one diff side over every changed file. */
 async function numstat(cwd, args, git) {
     try {
-        const { text } = await readGitText(['--literal-pathspecs', 'diff', '--numstat', '-z', '--no-renames', ...args], cwd, git, 1024 * 1024);
+        const { text } = await readGitText([
+            '--literal-pathspecs',
+            'diff',
+            '--numstat',
+            '-z',
+            '--no-renames',
+            '--no-ext-diff',
+            '--no-textconv',
+            ...args,
+        ], cwd, git, 1024 * 1024);
         return parseNumstat(text);
     }
     catch {
@@ -215,6 +224,7 @@ async function trackedDiffRaw(cwd, args, path, git) {
             '--literal-pathspecs',
             'diff',
             '--no-ext-diff',
+            '--no-textconv',
             '--unified=3',
             '--no-renames',
             ...args,
@@ -276,7 +286,16 @@ async function reviewCommits(facts, baseCommit, git, budget) {
     }
     let statuses = new Map();
     try {
-        const { text } = await readGitText(['--literal-pathspecs', 'diff', '--name-status', '-z', '--no-renames', diffRange], cwd, git, 256 * 1024);
+        const { text } = await readGitText([
+            '--literal-pathspecs',
+            'diff',
+            '--name-status',
+            '-z',
+            '--no-renames',
+            '--no-ext-diff',
+            '--no-textconv',
+            diffRange,
+        ], cwd, git, 256 * 1024);
         const tokens = text.split('\u0000').filter((token) => token !== '');
         for (let index = 0; index + 1 < tokens.length; index += 2) {
             statuses.set(tokens[index + 1], tokens[index] ?? 'M');
