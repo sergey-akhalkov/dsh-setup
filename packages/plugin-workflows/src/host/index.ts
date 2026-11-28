@@ -2257,7 +2257,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   /** Session-scoped live lane assignments per change; an exit removes its entry. */
   const laneAssignments = new Map<string, Map<string, Map<string, LaneAssignment>>>()
   /** Reservation ownership by child handle, independent of the lane assignment. */
-  const laneRootChildren = new Map<string, { readonly callId: string; readonly session: string }>()
+  const laneRootChildren = new Map<
+    string,
+    { readonly callId: string; readonly session: string; readonly store?: string }
+  >()
   const laneAssignmentsFor = (session: string, change: string): Map<string, LaneAssignment> => {
     let changes = laneAssignments.get(session)
     if (changes === undefined) {
@@ -2282,6 +2285,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     readonly mode: 'read' | 'write'
     /** The owned path scopes this start actually holds. */
     readonly scope?: readonly string[]
+    /** The repository store that owns this write reservation. */
+    readonly store?: string
     readonly cwd?: string
     /** The verified linked-worktree root of a write lane. */
     readonly root?: string
@@ -2314,7 +2319,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     laneStartResults.delete(`${session}\u0000${pending.callId}`)
     laneStartReceipts.delete(`${session}\u0000${pending.callId}`)
     observedLaneChildren.delete(handle)
-    laneRootChildren.set(handle, { callId: pending.callId, session })
+    laneRootChildren.set(handle, {
+      callId: pending.callId,
+      session,
+      ...(pending.store === undefined ? {} : { store: pending.store }),
+    })
     laneAssignmentsFor(session, pending.change).set(pending.planTag ?? pending.laneKey, {
       laneKey: pending.laneKey,
       ...(pending.planTag === undefined ? {} : { planTag: pending.planTag }),
@@ -2328,7 +2337,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       ...(pending.root === undefined ? {} : { root: pending.root }),
     })
     if (pending.mode === 'write') {
-      void markLaneRootLive(workspace, pending.callId, handle, session).catch(() => undefined)
+      void markLaneRootLive(workspace, pending.callId, handle, session, pending.store).catch(
+        () => undefined,
+      )
     }
   }
 
@@ -2700,6 +2711,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     // A stopped turn starts no review: every asynchronous step below re-checks
     // the caller's signal before a trigger may create or persist a run.
     const stopped = (): boolean => cancelled?.() === true
+    const explicitTargets = new Map<string, string>()
     const health = healthFor(workspace)
     activeSession.set(workspace, input.session)
     const entrySessionGeneration = sessionGeneration(input.session)
@@ -3038,7 +3050,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                         : reviewKeyOfContext(reviewStep, run.context)
                     return (
                       key !== undefined &&
-                      resumedReviewUnits.get(`${workspace}\u0000${definition.id}\u0000${key}`) ===
+                      resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) ===
                         run.id
                     )
                   })
@@ -3208,6 +3220,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   step: reviewStepOf(definition),
                   context,
                   explicit: false,
+                  ...(() => {
+                    const target = explicitTargets.get(
+                      `${definition.id}\0${String((context as { name?: unknown }).name ?? '')}`,
+                    )
+                    return target === undefined ? {} : { targetId: target }
+                  })(),
                   cancelled,
                   dedupeKey: effectiveTriggerKey(
                     obligationDedupeKey(definition.id, definition.trigger, matched, contextName),
@@ -3746,7 +3764,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           const sessionId = String(session.id)
           const callId = String(exec.callId)
           const queue = pendingLaneStarts.get(sessionId) ?? []
-          let affected = queue.some((entry) => entry.callId === callId)
+          const failedPending = queue.find((entry) => entry.callId === callId)
+          let affected = failedPending !== undefined
           if (affected) {
             const left = queue.filter((entry) => entry.callId !== callId)
             if (left.length === 0) pendingLaneStarts.delete(sessionId)
@@ -3768,7 +3787,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           // Only a call the lane module knows can hold a reservation; an
           // unrelated failed tool call must not touch the lane store.
           if (affected) {
-            void releaseLaneRoot(workspace, callId, sessionId).catch(() => undefined)
+            void releaseLaneRoot(workspace, callId, sessionId, failedPending?.store).catch(
+              () => undefined,
+            )
           }
         }
         // A successful worker receipt names an activation, not the child
@@ -3800,7 +3821,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               laneStartResults.delete(key)
               laneStartReceipts.delete(key)
               if (pending.root !== undefined) {
-                void releaseLaneRoot(workspace, callId, sessionId).catch(() => undefined)
+                void releaseLaneRoot(workspace, callId, sessionId, pending.store).catch(
+              () => undefined,
+            )
               }
               return
             }
@@ -3818,23 +3841,20 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               const subagents = optionalService<SubagentRuntime>('subagents')
               let resolved: string | undefined
               if (subagents !== undefined) {
-                const names = [
-                  ...resultText.matchAll(
-                    /(?:^|[^A-Za-z0-9/_-])([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9/_-])/gu,
-                  ),
-                ]
-                  .map((match) => match[1] ?? '')
-                  .filter((name) => name !== '' && name !== 'lead')
-                  .slice(0, 6)
-                for (const name of names) {
+                const receipt =
+                  /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(
+                    resultText,
+                  )?.[1] ?? /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(resultText)?.[1]
+                if (receipt !== undefined && receipt !== 'lead') {
                   try {
-                    const id = await subagents.resolveName(agent, name, AbortSignal.timeout(1_000))
-                    if (id !== undefined && id !== '') {
-                      resolved = String(id)
-                      break
-                    }
+                    const id = await subagents.resolveName(
+                      agent,
+                      receipt,
+                      AbortSignal.timeout(1_000),
+                    )
+                    if (id !== undefined && id !== '') resolved = String(id)
                   } catch {
-                    // Not a catalog name.
+                    // The recognized receipt name is not a catalog member.
                   }
                 }
               }
@@ -3850,7 +3870,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 laneStartResults.delete(key)
                 laneStartReceipts.delete(key)
                 if (current.root !== undefined) {
-                  void releaseLaneRoot(workspace, callId, sessionId).catch(() => undefined)
+                  void releaseLaneRoot(workspace, callId, sessionId, current.store).catch(
+              () => undefined,
+            )
                 }
                 return
               }
@@ -4151,7 +4173,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               laneStartResults.delete(key)
               laneStartReceipts.delete(key)
               if (workspace !== undefined && pending.root !== undefined) {
-                void releaseLaneRoot(workspace, pending.callId, session).catch(() => undefined)
+                void releaseLaneRoot(workspace, pending.callId, session, pending.store).catch(
+                  () => undefined,
+                )
               }
             }
             const reserved = laneRootChildren.get(handle)
@@ -4160,7 +4184,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               if (workspace !== undefined) {
                 // Release the reservation this child held even when a
                 // replacement worker has since overwritten the lane.
-                void releaseLaneRoot(workspace, reserved.callId, reserved.session).catch(
+                void releaseLaneRoot(workspace, reserved.callId, reserved.session, reserved.store).catch(
                   () => undefined,
                 )
                 void releaseLaneRootByChild(workspace, handle, reserved.session).catch(
@@ -6113,9 +6137,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     if (complete !== undefined) return { complete }
     // A cross-shape live run (a per-task reviewer) is a winner only when it
     // covers every refreshed id; any intersection is a partial overlap.
-    const cross = reviewScheduler.liveCovering(input.workspace, input.change, wanted)
+    const cross =
+      wanted.length === 0
+        ? undefined
+        : reviewScheduler.liveCovering(input.workspace, input.change, wanted)
     if (cross !== undefined) {
       const covered = coveredIdsOf(cross.context)
+      if (cross.definition.id !== input.definition.id) return {}
       if (wanted.length > 0 && wanted.every((id) => covered.includes(id))) {
         return { complete: cross }
       }
@@ -6237,7 +6265,22 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       }
       return createFresh(context)
     }
-    if (candidate === undefined) return createReviewed(input.context, coveredIdsOf(input.context))
+    if (candidate === undefined) {
+      // No resume candidate: refresh the selection under this admission before
+      // the live-coverage decision and any creation, so a concurrent resume or
+      // a checked-set change cannot create a second run for the same unit.
+      const refreshed = await refreshReviewSelection({
+        workspace: input.workspace,
+        change,
+        step,
+        selection: input.context,
+        explicit: input.explicit,
+      })
+      if (refreshed.kind === 'refused') return { kind: 'refused', reason: refreshed.reason }
+      if (refreshed.kind === 'skipped') return { kind: 'skipped' }
+      if (refreshed.kind === 'overflow') return { kind: 'overflow', ids: refreshed.ids }
+      return createReviewed(refreshed.context, refreshed.ids)
+    }
 
     let decision: ReviewStartResult | undefined
     await withRunLock(candidate.id, async () => {
@@ -7121,13 +7164,18 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           if (left.length === 0) pendingLaneStarts.delete(session)
           else pendingLaneStarts.set(session, left)
         }
-        const remember = (root?: string): void => {
+        const remember = (root?: string, store?: string): void => {
           // Read the current queue at insertion time: concurrent starts on
           // different roots must not overwrite each other.
           const current = pendingLaneStarts.get(session) ?? []
           pendingLaneStarts.set(session, [
             ...current.filter((entry) => entry.callId !== callId),
-            { ...target, callId, ...(root === undefined ? {} : { root }) },
+            {
+              ...target,
+              callId,
+              ...(root === undefined ? {} : { root }),
+              ...(store === undefined ? {} : { store }),
+            },
           ])
         }
         if (target.mode !== 'write') {
@@ -7170,7 +7218,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             reason: `lane root guard: lane "${target.laneKey}" cannot start in that root: ${reserved.reason}. Nothing was started.`,
           }
         }
-        remember(checked.root)
+        remember(checked.root, checked.root)
         return await next()
       } catch (error) {
         if (error instanceof LaneRootStoreError) {
@@ -7674,7 +7722,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   const key = reviewKeyOfContext(taskReviewStep, run.context)
                   return (
                     key !== undefined &&
-                    resumedReviewUnits.get(`${workspace}\u0000${taskReview.id}\u0000${key}`) ===
+                    resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) ===
                       run.id
                   )
                 })
@@ -7772,8 +7820,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   const reviewStep = definition?.steps.find((step) => step.executor === 'review')
                   if (definition === undefined || reviewStep === undefined) continue
                   const key = reviewKeyOfContext(reviewStep, explicit.context)
-                  if (key === undefined || handledExplicitKeys.has(key)) continue
-                  handledExplicitKeys.add(key)
+                  const handledKey =
+                    key === undefined ? undefined : `${definition.id}:${key}`
+                  if (handledKey === undefined || handledExplicitKeys.has(handledKey)) continue
+                  handledExplicitKeys.add(handledKey)
                   const started = await startOrResumeReview({
                     workspace,
                     sessionId,
@@ -8715,7 +8765,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               return (
                 candidateKey !== undefined &&
                 resumedReviewUnits.get(
-                  `${workspace}\u0000${definition.id}\u0000${candidateKey}`,
+                  `${workspace}\u0000${candidate.definition.id}\u0000${candidateKey}`,
                 ) === candidate.id
               )
             })

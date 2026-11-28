@@ -828,35 +828,9 @@ function stringList(value) {
         ? value.filter((entry) => typeof entry === 'string')
         : [];
 }
-function argumentStrings(value) {
-    if (typeof value === 'string')
-        return [value];
-    if (Array.isArray(value))
-        return value.flatMap(argumentStrings);
-    if (isRecord(value))
-        return Object.values(value).flatMap(argumentStrings);
-    return [];
+function isWorkerStart(entry) {
+    return WORKER_TOOLS.has(entry.toolName);
 }
-function mentions(value, wanted) {
-    return argumentStrings(value).some((text) => text.includes(wanted));
-}
-/** Resolve one path against the workspace, keeping its drive for root paths. */
-function resolveWorkspacePath(value, workspace) {
-    if (process.platform === 'win32' && (value === '/' || value === '\\')) {
-        const drive = /^([A-Za-z]):/u.exec(workspace)?.[1];
-        if (drive !== undefined)
-            return resolve(`${drive}:/`);
-    }
-    const normalized = value.replaceAll('\\', '/');
-    if (process.platform === 'win32' && /^\/[^/]/u.test(normalized)) {
-        const drive = /^([A-Za-z]):/u.exec(workspace)?.[1];
-        if (drive !== undefined)
-            return resolve(`${drive}:${normalized}`);
-    }
-    return isAbsolute(normalized) ? resolve(normalized) : resolve(workspace, normalized);
-}
-/** A destination matches a target when it is the target or lies beneath it. */
-/** A destination matches a target when it is the target or lies beneath it. */
 function targetMatches(targets, destination, workspace) {
     // Remedy targets may deliberately live outside the workspace (a sibling
     // checkout); resolve both sides against the workspace and compare containment.
@@ -874,16 +848,36 @@ function targetMatches(targets, destination, workspace) {
     });
 }
 const WORKER_TOOLS = new Set(['subagent', 'subagent_fork', 'spawn_teammate', 'workflow']);
-function isWorkerStart(entry) {
-    return WORKER_TOOLS.has(entry.toolName);
+function resolveWorkspacePath(value, workspace) {
+    if (process.platform === 'win32' && (value === '/' || value === '\\')) {
+        const drive = /^([A-Za-z]):/u.exec(workspace)?.[1];
+        if (drive !== undefined)
+            return resolve(`${drive}:/`);
+    }
+    const normalized = value.replaceAll('\\', '/');
+    if (process.platform === 'win32' && /^\/[^/]/u.test(normalized)) {
+        const drive = /^([A-Za-z]):/u.exec(workspace)?.[1];
+        if (drive !== undefined)
+            return resolve(`${drive}:${normalized}`);
+    }
+    return isAbsolute(normalized) ? resolve(normalized) : resolve(workspace, normalized);
+}
+/** A destination matches a target when it is the target or lies beneath it. */
+/** A destination matches a target when it is the target or lies beneath it. */
+function exactIdMention(value, id) {
+    if (id === '')
+        return false;
+    const text = typeof value === 'string' ? value : (JSON.stringify(value) ?? '');
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    return new RegExp(`(?:^|[^A-Za-z0-9_#-])${escaped}(?![A-Za-z0-9_#-])`, 'u').test(text);
 }
 function taggedWorkerStart(later, checkpointId, bottleneckId) {
     return later.some((entry) => {
         if (!isWorkerStart(entry))
             return false;
-        if (!mentions(entry.arguments, checkpointId))
+        if (!exactIdMention(entry.arguments, checkpointId))
             return false;
-        return bottleneckId === undefined || mentions(entry.arguments, bottleneckId);
+        return bottleneckId === undefined || exactIdMention(entry.arguments, bottleneckId);
     });
 }
 function lanesOf(record, stored) {
@@ -1066,10 +1060,10 @@ export function checkpointLaneIssue(record, workspace, assignments, stored, maxM
                     scope: [],
                     state: 'running',
                     blockedBy: [],
-                    mode: 'write',
+                    mode: assignment.mode ?? 'write',
                 }, workspace);
                 if (current === undefined || 'stale' in current || !assignmentCovers(assignment, current)) {
-                    return undefined;
+                    continue;
                 }
             }
             const tag = assignment.planTag ?? assignment.laneKey;

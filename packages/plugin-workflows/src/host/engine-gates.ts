@@ -690,7 +690,7 @@ function laneWorkerCall(
       ? {
           // A retry after an unfinished worker reuses the registered checkout
           // instead of trying to add the same path or branch again.
-          checkout: `git worktree add ${relativeCheckout} -b ${branch} || git -C ${relativeCheckout} rev-parse --show-toplevel`,
+          checkout: `git worktree add ${relativeCheckout} -b ${branch} || (git -C ${relativeCheckout} rev-parse --show-toplevel && test "$(git -C ${relativeCheckout} rev-parse --abbrev-ref HEAD)" = "${branch}") || git worktree add ${relativeCheckout} ${branch}`,
         }
       : {}),
     call: `subagent(description: "${quotedArg(`${planLaneTag(change, lane)}. Take lane ${String(lane.n)}.`.slice(0, 160))}", cwd: "${cwd}", prompt: "${quotedArg(prompt)}")`,
@@ -899,8 +899,17 @@ async function readCheckpointLaneViews(
 }
 
 /** The `resource:` entry a note's reason names, when it names one. */
-function noteResource(reason: string): string | undefined {
-  return /resource:\s*(.+?)\s*$/u.exec(reason)?.[1]
+function noteResource(
+  reason: string,
+  resources: readonly string[],
+): string | undefined {
+  const marker = /(?:^|[^A-Za-z0-9_])resource:\s*/u.exec(reason)
+  if (marker === null) return undefined
+  const tail = reason.slice((marker.index ?? 0) + marker[0].length)
+  return resources
+    .map((entry) => entry.slice('resource:'.length))
+    .filter((name) => name !== '' && tail.startsWith(name))
+    .sort((left, right) => right.length - left.length)[0]
 }
 
 /**
@@ -953,7 +962,8 @@ export async function lanePlanEvidence(
   }
   const serial = new Set<string>()
   if (note !== undefined && note.session === session && note.lane !== undefined) {
-    const resource = noteResource(note.reason)
+    const candidates = [...new Set(headings.flatMap((lane) => lane.resources))]
+    const resource = noteResource(note.reason, candidates)
     const heading = headings.find((entry) => entry.title === note.lane)
     const resourceEntry = resource === undefined ? undefined : `resource:${resource}`
     const heldTail = heldSerialTail(headings, unfinishedPreambleTasks(plan))

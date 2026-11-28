@@ -25,9 +25,9 @@ Refines lazy-dev rules; a direct user instruction outranks both.
   scopes in the plan before the first edit and refreshes them at each checkpoint. Reserve the lead for
   at most one runnable lane; start one tagged worker per other independent lane, with one
   `lane-tag: <change>#<n>` (plan lane) or `checkpoint-lane: <checkpointId>/<laneId>` (ad-hoc lane) in
-  its name or description, then verify in a fresh context. A `mode: write` lane, the default including a
-  new file, gets its own worktree; a `mode: read` lane may share the lead root. A shared `resource:` plan
-  tail is the serial form, never a single owner or a prose reason.
+  its name or description, then verify in a fresh context. A `mode: write` lane (default including a
+  new file) gets a sibling outside the lead tree; a `mode: read` lane may share the lead root. The
+  final heading carries `serial` and a `resource:`; that tail is serial never an owner
 
 ## Dissent, then commit
 

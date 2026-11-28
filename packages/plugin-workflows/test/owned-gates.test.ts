@@ -2037,10 +2037,12 @@ describe('review-round plan coverage regressions', () => {
 
   it('recognizes arbitrary bare filenames in an explicit ownership declaration', async () => {
     const root = await workspace(
-      '# Tasks\n\n## 1. Build (owns `Makefile`)\n\n- [ ] 1.1 Add the target\n',
+      '# Tasks\n\n## 1. Build (owns `VERSION`, `Jenkinsfile`, `Procfile`, `Makefile`)\n\n- [ ] 1.1 Add the target\n',
     )
     const decision = await gate(root)
-    expect(decision.lanes?.map((lane) => lane.title)).toEqual(['1. Build (owns `Makefile`)'])
+    expect(decision.lanes?.map((lane) => lane.title)).toEqual([
+      '1. Build (owns `VERSION`, `Jenkinsfile`, `Procfile`, `Makefile`)',
+    ])
   })
 
   it('renders a worker call with exactly one plan tag even when the heading names one', async () => {
@@ -2294,7 +2296,7 @@ describe('review-round remaining plan regressions', () => {
         change: 'change-a',
         task: '1.1 Engine task',
         status: 'in-progress',
-        reason: 'serial on resource:ci linux',
+        reason: 'serial on resource:ci linux until calibration finishes',
       },
       { runGit: fakeGit(() => IMPLEMENTATION_STATUS, root), session: 'session-1' },
     )
@@ -2309,7 +2311,7 @@ describe('review-round remaining plan regressions', () => {
     )
     const decision = await assess(root)
     expect(decision.steer).toContain(
-      'git worktree add ../wt-change-a-1 -b lane-change-a-1 || git -C ../wt-change-a-1 rev-parse --show-toplevel',
+      'git worktree add ../wt-change-a-1 -b lane-change-a-1 || (git -C ../wt-change-a-1 rev-parse --show-toplevel',
     )
   })
 
@@ -2321,6 +2323,7 @@ describe('review-round remaining plan regressions', () => {
     await writeFile(join(root, '..', 'wt-change-a-1', '.git'), 'gitdir: x', 'utf8')
     const decision = await assess(root)
     expect(decision.steer).toContain('git -C ../wt-change-a-1 rev-parse --show-toplevel')
-    expect(decision.steer).not.toContain('|| git worktree add ../wt-change-a-1')
+    expect(decision.steer).toContain('rev-parse --abbrev-ref HEAD')
+    expect(decision.steer).toContain('|| git worktree add ../wt-change-a-1 lane-change-a-1')
   })
 })

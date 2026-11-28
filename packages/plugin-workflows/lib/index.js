@@ -1766,7 +1766,11 @@ export function apply(ctx, config = {}) {
         laneStartResults.delete(`${session}\u0000${pending.callId}`);
         laneStartReceipts.delete(`${session}\u0000${pending.callId}`);
         observedLaneChildren.delete(handle);
-        laneRootChildren.set(handle, { callId: pending.callId, session });
+        laneRootChildren.set(handle, {
+            callId: pending.callId,
+            session,
+            ...(pending.store === undefined ? {} : { store: pending.store }),
+        });
         laneAssignmentsFor(session, pending.change).set(pending.planTag ?? pending.laneKey, {
             laneKey: pending.laneKey,
             ...(pending.planTag === undefined ? {} : { planTag: pending.planTag }),
@@ -1780,7 +1784,7 @@ export function apply(ctx, config = {}) {
             ...(pending.root === undefined ? {} : { root: pending.root }),
         });
         if (pending.mode === 'write') {
-            void markLaneRootLive(workspace, pending.callId, handle, session).catch(() => undefined);
+            void markLaneRootLive(workspace, pending.callId, handle, session, pending.store).catch(() => undefined);
         }
     };
     /** Join a stored result text and a start event for one call. */
@@ -2101,6 +2105,7 @@ export function apply(ctx, config = {}) {
         // A stopped turn starts no review: every asynchronous step below re-checks
         // the caller's signal before a trigger may create or persist a run.
         const stopped = () => cancelled?.() === true;
+        const explicitTargets = new Map();
         const health = healthFor(workspace);
         activeSession.set(workspace, input.session);
         const entrySessionGeneration = sessionGeneration(input.session);
@@ -2376,7 +2381,7 @@ export function apply(ctx, config = {}) {
                                         ? undefined
                                         : reviewKeyOfContext(reviewStep, run.context);
                                     return (key !== undefined &&
-                                        resumedReviewUnits.get(`${workspace}\u0000${definition.id}\u0000${key}`) ===
+                                        resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) ===
                                             run.id);
                                 });
                                 const attempted = new Set();
@@ -2540,6 +2545,10 @@ export function apply(ctx, config = {}) {
                                 step: reviewStepOf(definition),
                                 context,
                                 explicit: false,
+                                ...(() => {
+                                    const target = explicitTargets.get(`${definition.id}\0${String(context.name ?? '')}`);
+                                    return target === undefined ? {} : { targetId: target };
+                                })(),
                                 cancelled,
                                 dedupeKey: effectiveTriggerKey(obligationDedupeKey(definition.id, definition.trigger, matched, contextName)),
                                 create: createRunFor,
@@ -3026,7 +3035,8 @@ export function apply(ctx, config = {}) {
                 const sessionId = String(session.id);
                 const callId = String(exec.callId);
                 const queue = pendingLaneStarts.get(sessionId) ?? [];
-                let affected = queue.some((entry) => entry.callId === callId);
+                const failedPending = queue.find((entry) => entry.callId === callId);
+                let affected = failedPending !== undefined;
                 if (affected) {
                     const left = queue.filter((entry) => entry.callId !== callId);
                     if (left.length === 0)
@@ -3052,7 +3062,7 @@ export function apply(ctx, config = {}) {
                 // Only a call the lane module knows can hold a reservation; an
                 // unrelated failed tool call must not touch the lane store.
                 if (affected) {
-                    void releaseLaneRoot(workspace, callId, sessionId).catch(() => undefined);
+                    void releaseLaneRoot(workspace, callId, sessionId, failedPending?.store).catch(() => undefined);
                 }
             }
             // A successful worker receipt names an activation, not the child
@@ -3076,7 +3086,7 @@ export function apply(ctx, config = {}) {
                         laneStartResults.delete(key);
                         laneStartReceipts.delete(key);
                         if (pending.root !== undefined) {
-                            void releaseLaneRoot(workspace, callId, sessionId).catch(() => undefined);
+                            void releaseLaneRoot(workspace, callId, sessionId, pending.store).catch(() => undefined);
                         }
                         return;
                     }
@@ -3091,22 +3101,15 @@ export function apply(ctx, config = {}) {
                         const subagents = optionalService('subagents');
                         let resolved;
                         if (subagents !== undefined) {
-                            const names = [
-                                ...resultText.matchAll(/(?:^|[^A-Za-z0-9/_-])([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9/_-])/gu),
-                            ]
-                                .map((match) => match[1] ?? '')
-                                .filter((name) => name !== '' && name !== 'lead')
-                                .slice(0, 6);
-                            for (const name of names) {
+                            const receipt = /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(resultText)?.[1] ?? /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(resultText)?.[1];
+                            if (receipt !== undefined && receipt !== 'lead') {
                                 try {
-                                    const id = await subagents.resolveName(agent, name, AbortSignal.timeout(1_000));
-                                    if (id !== undefined && id !== '') {
+                                    const id = await subagents.resolveName(agent, receipt, AbortSignal.timeout(1_000));
+                                    if (id !== undefined && id !== '')
                                         resolved = String(id);
-                                        break;
-                                    }
                                 }
                                 catch {
-                                    // Not a catalog name.
+                                    // The recognized receipt name is not a catalog member.
                                 }
                             }
                         }
@@ -3123,7 +3126,7 @@ export function apply(ctx, config = {}) {
                             laneStartResults.delete(key);
                             laneStartReceipts.delete(key);
                             if (current.root !== undefined) {
-                                void releaseLaneRoot(workspace, callId, sessionId).catch(() => undefined);
+                                void releaseLaneRoot(workspace, callId, sessionId, current.store).catch(() => undefined);
                             }
                             return;
                         }
@@ -3407,7 +3410,7 @@ export function apply(ctx, config = {}) {
                         laneStartResults.delete(key);
                         laneStartReceipts.delete(key);
                         if (workspace !== undefined && pending.root !== undefined) {
-                            void releaseLaneRoot(workspace, pending.callId, session).catch(() => undefined);
+                            void releaseLaneRoot(workspace, pending.callId, session, pending.store).catch(() => undefined);
                         }
                     }
                     const reserved = laneRootChildren.get(handle);
@@ -3416,7 +3419,7 @@ export function apply(ctx, config = {}) {
                         if (workspace !== undefined) {
                             // Release the reservation this child held even when a
                             // replacement worker has since overwritten the lane.
-                            void releaseLaneRoot(workspace, reserved.callId, reserved.session).catch(() => undefined);
+                            void releaseLaneRoot(workspace, reserved.callId, reserved.session, reserved.store).catch(() => undefined);
                             void releaseLaneRootByChild(workspace, handle, reserved.session).catch(() => undefined);
                         }
                     }
@@ -5080,9 +5083,13 @@ export function apply(ctx, config = {}) {
             return { complete };
         // A cross-shape live run (a per-task reviewer) is a winner only when it
         // covers every refreshed id; any intersection is a partial overlap.
-        const cross = reviewScheduler.liveCovering(input.workspace, input.change, wanted);
+        const cross = wanted.length === 0
+            ? undefined
+            : reviewScheduler.liveCovering(input.workspace, input.change, wanted);
         if (cross !== undefined) {
             const covered = coveredIdsOf(cross.context);
+            if (cross.definition.id !== input.definition.id)
+                return {};
             if (wanted.length > 0 && wanted.every((id) => covered.includes(id))) {
                 return { complete: cross };
             }
@@ -5178,8 +5185,25 @@ export function apply(ctx, config = {}) {
             }
             return createFresh(context);
         };
-        if (candidate === undefined)
-            return createReviewed(input.context, coveredIdsOf(input.context));
+        if (candidate === undefined) {
+            // No resume candidate: refresh the selection under this admission before
+            // the live-coverage decision and any creation, so a concurrent resume or
+            // a checked-set change cannot create a second run for the same unit.
+            const refreshed = await refreshReviewSelection({
+                workspace: input.workspace,
+                change,
+                step,
+                selection: input.context,
+                explicit: input.explicit,
+            });
+            if (refreshed.kind === 'refused')
+                return { kind: 'refused', reason: refreshed.reason };
+            if (refreshed.kind === 'skipped')
+                return { kind: 'skipped' };
+            if (refreshed.kind === 'overflow')
+                return { kind: 'overflow', ids: refreshed.ids };
+            return createReviewed(refreshed.context, refreshed.ids);
+        }
         let decision;
         await withRunLock(candidate.id, async () => {
             if (stoppedNow()) {
@@ -5986,13 +6010,18 @@ export function apply(ctx, config = {}) {
                 else
                     pendingLaneStarts.set(session, left);
             };
-            const remember = (root) => {
+            const remember = (root, store) => {
                 // Read the current queue at insertion time: concurrent starts on
                 // different roots must not overwrite each other.
                 const current = pendingLaneStarts.get(session) ?? [];
                 pendingLaneStarts.set(session, [
                     ...current.filter((entry) => entry.callId !== callId),
-                    { ...target, callId, ...(root === undefined ? {} : { root }) },
+                    {
+                        ...target,
+                        callId,
+                        ...(root === undefined ? {} : { root }),
+                        ...(store === undefined ? {} : { store }),
+                    },
                 ]);
             };
             if (target.mode !== 'write') {
@@ -6036,7 +6065,7 @@ export function apply(ctx, config = {}) {
                     reason: `lane root guard: lane "${target.laneKey}" cannot start in that root: ${reserved.reason}. Nothing was started.`,
                 };
             }
-            remember(checked.root);
+            remember(checked.root, checked.root);
             return await next();
         }
         catch (error) {
@@ -6471,7 +6500,7 @@ export function apply(ctx, config = {}) {
                                 return true;
                             const key = reviewKeyOfContext(taskReviewStep, run.context);
                             return (key !== undefined &&
-                                resumedReviewUnits.get(`${workspace}\u0000${taskReview.id}\u0000${key}`) ===
+                                resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) ===
                                     run.id);
                         });
                         const dispatched = [];
@@ -6548,9 +6577,10 @@ export function apply(ctx, config = {}) {
                                 if (definition === undefined || reviewStep === undefined)
                                     continue;
                                 const key = reviewKeyOfContext(reviewStep, explicit.context);
-                                if (key === undefined || handledExplicitKeys.has(key))
+                                const handledKey = key === undefined ? undefined : `${definition.id}:${key}`;
+                                if (handledKey === undefined || handledExplicitKeys.has(handledKey))
                                     continue;
-                                handledExplicitKeys.add(key);
+                                handledExplicitKeys.add(handledKey);
                                 const started = await startOrResumeReview({
                                     workspace,
                                     sessionId,
@@ -7309,7 +7339,7 @@ export function apply(ctx, config = {}) {
                                 return true;
                             const candidateKey = reviewKeyOfContext(reviewStep, candidate.context);
                             return (candidateKey !== undefined &&
-                                resumedReviewUnits.get(`${workspace}\u0000${definition.id}\u0000${candidateKey}`) === candidate.id);
+                                resumedReviewUnits.get(`${workspace}\u0000${candidate.definition.id}\u0000${candidateKey}`) === candidate.id);
                         });
                         const covered = (candidate) => idsOf(candidate.context);
                         const complete = live.find((candidate) => {

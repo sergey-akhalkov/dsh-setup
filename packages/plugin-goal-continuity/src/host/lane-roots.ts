@@ -285,6 +285,7 @@ async function migrateLegacyStore(workspace: string, root: string): Promise<void
     }
   }
   let merged: LaneRootReservation[] | undefined
+  const legacyFiles: string[] = []
   for (const worktree of worktrees) {
     if (resolve(worktree) === root) continue
     const legacyPath = join(worktree, LANE_ROOTS_PATH)
@@ -313,9 +314,12 @@ async function migrateLegacyStore(workspace: string, root: string): Promise<void
       merged.push(entry)
       changed = true
     }
-    if (changed) await rm(legacyPath, { force: true })
+    if (changed) legacyFiles.push(legacyPath)
   }
-  if (merged !== undefined) await writeReservations(root, merged)
+  if (merged !== undefined) {
+    await writeReservations(root, merged)
+    for (const legacyPath of legacyFiles) await rm(legacyPath, { force: true })
+  }
 }
 async function transaction<T>(
   workspace: string,

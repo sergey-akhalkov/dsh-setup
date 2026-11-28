@@ -262,6 +262,7 @@ async function migrateLegacyStore(workspace, root) {
         }
     }
     let merged;
+    const legacyFiles = [];
     for (const worktree of worktrees) {
         if (resolve(worktree) === root)
             continue;
@@ -290,10 +291,13 @@ async function migrateLegacyStore(workspace, root) {
             changed = true;
         }
         if (changed)
+            legacyFiles.push(legacyPath);
+    }
+    if (merged !== undefined) {
+        await writeReservations(root, merged);
+        for (const legacyPath of legacyFiles)
             await rm(legacyPath, { force: true });
     }
-    if (merged !== undefined)
-        await writeReservations(root, merged);
 }
 async function transaction(workspace, action, ownerWriter) {
     const root = await storeRoot(workspace);
