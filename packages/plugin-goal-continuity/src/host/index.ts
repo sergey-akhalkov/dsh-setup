@@ -7332,27 +7332,19 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         const subagents = optionalService<SubagentRuntime>(ctx, 'subagents')
         let resolved: string | undefined
         if (subagents !== undefined) {
-          const names = [
-            ...text.matchAll(
-              /(?:^|[^A-Za-z0-9/_-])([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9/_-])/gu,
-            ),
-          ]
-            .map((match) => match[1] ?? '')
-            .filter((name) => name !== '' && name !== 'lead')
-            .slice(0, 6)
-          for (const name of names) {
+          const receipt =
+            /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(
+              text,
+            )?.[1] ?? /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(text)?.[1]
+          if (receipt !== undefined && receipt !== 'lead') {
             try {
-              const id = await subagents.resolveName(agent, name, AbortSignal.timeout(1_000))
-              if (id !== undefined && id !== '') {
-                resolved = String(id)
-                break
-              }
+              const id = await subagents.resolveName(agent, receipt, AbortSignal.timeout(1_000))
+              if (id !== undefined && id !== '') resolved = String(id)
             } catch {
-              // A token that is not a catalog name is not a receipt identity.
+              // The recognized receipt name is not a catalog member.
             }
           }
-        }
-        const pending = state.pendingLaneStarts.get(callId)
+        }        const pending = state.pendingLaneStarts.get(callId)
         if (pending === undefined) return
         if (resolved !== undefined && state.retiredLaneChildren.has(resolved)) {
           state.pendingLaneStarts.delete(callId)

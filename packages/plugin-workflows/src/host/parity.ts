@@ -1151,33 +1151,12 @@ function stringList(value: unknown): string[] {
     : []
 }
 
-function argumentStrings(value: unknown): string[] {
-  if (typeof value === 'string') return [value]
-  if (Array.isArray(value)) return value.flatMap(argumentStrings)
-  if (isRecord(value)) return Object.values(value).flatMap(argumentStrings)
-  return []
+
+function isWorkerStart(entry: CheckpointObservation): boolean {
+  return WORKER_TOOLS.has(entry.toolName)
 }
 
-function mentions(value: Readonly<Record<string, unknown>>, wanted: string): boolean {
-  return argumentStrings(value).some((text) => text.includes(wanted))
-}
 
-/** Resolve one path against the workspace, keeping its drive for root paths. */
-function resolveWorkspacePath(value: string, workspace: string): string {
-  if (process.platform === 'win32' && (value === '/' || value === '\\')) {
-    const drive = /^([A-Za-z]):/u.exec(workspace)?.[1]
-    if (drive !== undefined) return resolve(`${drive}:/`)
-  }
-  const normalized = value.replaceAll('\\', '/')
-  if (process.platform === 'win32' && /^\/[^/]/u.test(normalized)) {
-    const drive = /^([A-Za-z]):/u.exec(workspace)?.[1]
-    if (drive !== undefined) return resolve(`${drive}:${normalized}`)
-  }
-  return isAbsolute(normalized) ? resolve(normalized) : resolve(workspace, normalized)
-}
-
-/** A destination matches a target when it is the target or lies beneath it. */
-/** A destination matches a target when it is the target or lies beneath it. */
 function targetMatches(
   targets: readonly string[],
   destination: string,
@@ -1201,8 +1180,28 @@ function targetMatches(
 
 const WORKER_TOOLS = new Set(['subagent', 'subagent_fork', 'spawn_teammate', 'workflow'])
 
-function isWorkerStart(entry: CheckpointObservation): boolean {
-  return WORKER_TOOLS.has(entry.toolName)
+
+function resolveWorkspacePath(value: string, workspace: string): string {
+  if (process.platform === 'win32' && (value === '/' || value === '\\')) {
+    const drive = /^([A-Za-z]):/u.exec(workspace)?.[1]
+    if (drive !== undefined) return resolve(`${drive}:/`)
+  }
+  const normalized = value.replaceAll('\\', '/')
+  if (process.platform === 'win32' && /^\/[^/]/u.test(normalized)) {
+    const drive = /^([A-Za-z]):/u.exec(workspace)?.[1]
+    if (drive !== undefined) return resolve(`${drive}:${normalized}`)
+  }
+  return isAbsolute(normalized) ? resolve(normalized) : resolve(workspace, normalized)
+}
+
+/** A destination matches a target when it is the target or lies beneath it. */
+/** A destination matches a target when it is the target or lies beneath it. */
+
+function exactIdMention(value: unknown, id: string): boolean {
+  if (id === '') return false
+  const text = typeof value === 'string' ? value : (JSON.stringify(value) ?? '')
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  return new RegExp(`(?:^|[^A-Za-z0-9_#-])${escaped}(?![A-Za-z0-9_#-])`, 'u').test(text)
 }
 
 function taggedWorkerStart(
@@ -1212,8 +1211,8 @@ function taggedWorkerStart(
 ): boolean {
   return later.some((entry) => {
     if (!isWorkerStart(entry)) return false
-    if (!mentions(entry.arguments, checkpointId)) return false
-    return bottleneckId === undefined || mentions(entry.arguments, bottleneckId)
+    if (!exactIdMention(entry.arguments, checkpointId)) return false
+    return bottleneckId === undefined || exactIdMention(entry.arguments, bottleneckId)
   })
 }
 
@@ -1454,12 +1453,12 @@ export function checkpointLaneIssue(
             scope: [],
             state: 'running',
             blockedBy: [],
-            mode: 'write',
+            mode: assignment.mode ?? 'write',
           },
           workspace,
         )
         if (current === undefined || 'stale' in current || !assignmentCovers(assignment, current)) {
-          return undefined
+          continue
         }
       }
       const tag = assignment.planTag ?? assignment.laneKey

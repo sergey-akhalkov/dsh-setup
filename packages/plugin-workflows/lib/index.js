@@ -1760,7 +1760,11 @@ export function apply(ctx, config = {}) {
         laneStartResults.delete(`${session}\u0000${pending.callId}`);
         laneStartReceipts.delete(`${session}\u0000${pending.callId}`);
         observedLaneChildren.delete(handle);
-        laneRootChildren.set(handle, { callId: pending.callId, session });
+        laneRootChildren.set(handle, {
+            callId: pending.callId,
+            session,
+            ...(pending.store === undefined ? {} : { store: pending.store }),
+        });
         laneAssignmentsFor(session, pending.change).set(pending.planTag ?? pending.laneKey, {
             laneKey: pending.laneKey,
             ...(pending.planTag === undefined ? {} : { planTag: pending.planTag }),
@@ -1774,7 +1778,7 @@ export function apply(ctx, config = {}) {
             ...(pending.root === undefined ? {} : { root: pending.root }),
         });
         if (pending.mode === 'write') {
-            void markLaneRootLive(workspace, pending.callId, handle, session).catch(() => undefined);
+            void markLaneRootLive(workspace, pending.callId, handle, session, pending.store).catch(() => undefined);
         }
     };
     /** Join a stored result text and a start event for one call. */
@@ -3024,7 +3028,8 @@ export function apply(ctx, config = {}) {
                 const sessionId = String(session.id);
                 const callId = String(exec.callId);
                 const queue = pendingLaneStarts.get(sessionId) ?? [];
-                let affected = queue.some((entry) => entry.callId === callId);
+                const failedPending = queue.find((entry) => entry.callId === callId);
+                let affected = failedPending !== undefined;
                 if (affected) {
                     const left = queue.filter((entry) => entry.callId !== callId);
                     if (left.length === 0)
@@ -3050,7 +3055,7 @@ export function apply(ctx, config = {}) {
                 // Only a call the lane module knows can hold a reservation; an
                 // unrelated failed tool call must not touch the lane store.
                 if (affected) {
-                    void releaseLaneRoot(workspace, callId, sessionId).catch(() => undefined);
+                    void releaseLaneRoot(workspace, callId, sessionId, failedPending?.store).catch(() => undefined);
                 }
             }
             // A successful worker receipt names an activation, not the child
@@ -3074,7 +3079,7 @@ export function apply(ctx, config = {}) {
                         laneStartResults.delete(key);
                         laneStartReceipts.delete(key);
                         if (pending.root !== undefined) {
-                            void releaseLaneRoot(workspace, callId, sessionId).catch(() => undefined);
+                            void releaseLaneRoot(workspace, callId, sessionId, pending.store).catch(() => undefined);
                         }
                         return;
                     }
@@ -3089,22 +3094,15 @@ export function apply(ctx, config = {}) {
                         const subagents = optionalService('subagents');
                         let resolved;
                         if (subagents !== undefined) {
-                            const names = [
-                                ...resultText.matchAll(/(?:^|[^A-Za-z0-9/_-])([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9/_-])/gu),
-                            ]
-                                .map((match) => match[1] ?? '')
-                                .filter((name) => name !== '' && name !== 'lead')
-                                .slice(0, 6);
-                            for (const name of names) {
+                            const receipt = /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(resultText)?.[1] ?? /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(resultText)?.[1];
+                            if (receipt !== undefined && receipt !== 'lead') {
                                 try {
-                                    const id = await subagents.resolveName(agent, name, AbortSignal.timeout(1_000));
-                                    if (id !== undefined && id !== '') {
+                                    const id = await subagents.resolveName(agent, receipt, AbortSignal.timeout(1_000));
+                                    if (id !== undefined && id !== '')
                                         resolved = String(id);
-                                        break;
-                                    }
                                 }
                                 catch {
-                                    // Not a catalog name.
+                                    // The recognized receipt name is not a catalog member.
                                 }
                             }
                         }
@@ -3121,7 +3119,7 @@ export function apply(ctx, config = {}) {
                             laneStartResults.delete(key);
                             laneStartReceipts.delete(key);
                             if (current.root !== undefined) {
-                                void releaseLaneRoot(workspace, callId, sessionId).catch(() => undefined);
+                                void releaseLaneRoot(workspace, callId, sessionId, current.store).catch(() => undefined);
                             }
                             return;
                         }
@@ -3405,7 +3403,7 @@ export function apply(ctx, config = {}) {
                         laneStartResults.delete(key);
                         laneStartReceipts.delete(key);
                         if (workspace !== undefined && pending.root !== undefined) {
-                            void releaseLaneRoot(workspace, pending.callId, session).catch(() => undefined);
+                            void releaseLaneRoot(workspace, pending.callId, session, pending.store).catch(() => undefined);
                         }
                     }
                     const reserved = laneRootChildren.get(handle);
@@ -3414,7 +3412,7 @@ export function apply(ctx, config = {}) {
                         if (workspace !== undefined) {
                             // Release the reservation this child held even when a
                             // replacement worker has since overwritten the lane.
-                            void releaseLaneRoot(workspace, reserved.callId, reserved.session).catch(() => undefined);
+                            void releaseLaneRoot(workspace, reserved.callId, reserved.session, reserved.store).catch(() => undefined);
                             void releaseLaneRootByChild(workspace, handle, reserved.session).catch(() => undefined);
                         }
                     }
@@ -5997,13 +5995,18 @@ export function apply(ctx, config = {}) {
                 else
                     pendingLaneStarts.set(session, left);
             };
-            const remember = (root) => {
+            const remember = (root, store) => {
                 // Read the current queue at insertion time: concurrent starts on
                 // different roots must not overwrite each other.
                 const current = pendingLaneStarts.get(session) ?? [];
                 pendingLaneStarts.set(session, [
                     ...current.filter((entry) => entry.callId !== callId),
-                    { ...target, callId, ...(root === undefined ? {} : { root }) },
+                    {
+                        ...target,
+                        callId,
+                        ...(root === undefined ? {} : { root }),
+                        ...(store === undefined ? {} : { store }),
+                    },
                 ]);
             };
             if (target.mode !== 'write') {
@@ -6047,7 +6050,7 @@ export function apply(ctx, config = {}) {
                     reason: `lane root guard: lane "${target.laneKey}" cannot start in that root: ${reserved.reason}. Nothing was started.`,
                 };
             }
-            remember(checked.root);
+            remember(checked.root, checked.root);
             return await next();
         }
         catch (error) {
