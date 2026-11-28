@@ -2,7 +2,7 @@
 
 This page carries the repository detail that [AGENTS.md](../AGENTS.md) summarizes. The fast path is
 capped at 16,000 bytes by `scripts/lib/workspace.ts` and enforced by `pnpm validate:repo`;
-`AGENTS.md` currently measures 15,904 bytes. Put new repository-wide detail here (or in an
+`AGENTS.md` currently measures 15,944 bytes. Put new repository-wide detail here (or in an
 existing page) rather than in `AGENTS.md`.
 
 ## Repository map: handwritten vs generated
@@ -52,6 +52,8 @@ rebuild (`git diff --exit-code` after `pnpm build`, plus `pnpm gen:check`).
 | `pnpm test`                                   | Vitest (all `packages/*/test/**` and `scripts/test/**`)                                                                               | any change                                                                      |
 | `pnpm exec vitest run <file>`                 | One test file                                                                                                                         | focused work                                                                    |
 | `pnpm exec vitest run -t "<name>"`            | One test by name                                                                                                                      | focused work                                                                    |
+| `pnpm check`                                  | The full local gate: `typecheck` -> `lint` -> `build` -> `test`                                                                       | one per lane handoff                                                            |
+| `pnpm verify:runtime`                         | Per-file Vitest runtime, slowest first, against the configured budget (the package script lands with this change)                     | a change touching a dominant suite                                              |
 | `pnpm validate:repo`                          | Static manifests, fragments, defaults, installer metadata copy, machine-path/secret scan, `AGENTS.md` budget                          | before commit                                                                   |
 | `pnpm validate:composition`                   | Installs `packages/setup` into a throwaway `ci` profile with the published DSH CLI and checks the composed `--dump-config`            | setup/plugin composition change                                                 |
 | `pnpm validate:installer`                     | Runs `install.ps1` against a throwaway profile (Windows only; skipped elsewhere)                                                      | installer or composition change                                                 |
@@ -66,6 +68,28 @@ Useful environment variables: `DSH_CLI` (CLI command to use instead of `pnpm dlx
 `DSH_KEEP=1` (keep throwaway Harness homes), `DSH_VERSION` (`validate:installer` DSH version),
 `DSH_HOME`/`DSH_PROFILE` (owner profile `pnpm dogfood` copies), `PWSH` (PowerShell executable for
 `validate:installer` and `dogfood`), `MARKET_INDEX_URL` (`fetch-previous-index.ts`).
+
+### Verification cadence and measured baseline
+
+An intermediate commit runs a narrow check for its touched paths: `pnpm typecheck`, `pnpm lint:fix`,
+`pnpm exec vitest run <file>`, or `pnpm verify:runtime`. One full `pnpm check` runs at a lane handoff
+on the revision it covers. A code or shipped-asset change after a passing gate needs a fresh gate; a
+verdict-only round changes neither and runs nothing.
+
+`.github/workflows/validate.yml` runs only on a push to `main`, a pull request, or manual dispatch, so
+a lane branch without a pull request gets no run and the local handoff gate is its authority.
+
+`pnpm verify:runtime` is the per-file Vitest runtime reporter: it prints seconds per file, slowest
+first, and succeeds only when Vitest exited 0, every requested file was measured, and every file is
+under the configured budget (the package script lands with this change). It is the narrow check for a
+change touching `packages/plugin-worktrees/test/git.test.ts`,
+`packages/plugin-workflows/test/host-wiring.test.ts`, or
+`packages/plugin-goal-continuity/test/lane-gate.test.ts`.
+
+Measured on one Windows session, not a promise on other hardware: one review run ~2 min; one fix
+handoff p50 ~19 min (p90 1 h 23 min); suite runtimes `git.test.ts` 979 s, with `host-wiring.test.ts`
+and `lane-gate.test.ts` at 5-10 min each. The script's budget is set from that measurement, so a
+runtime regression is visible instead of being absorbed by a tool timeout.
 
 ## Create a new plugin package (the main task)
 
@@ -406,6 +430,11 @@ Any failing step fails the job (the merge gate when branch protection requires t
 `release.yml` reruns the same gate on `v*` tags before publishing; its `publish` job does not repeat
 the checks, so the gate must stay green. Locally, reproduce the sequence above (the last two need
 network; the installer exercise needs Windows with PowerShell 7 as `pwsh`, or set `PWSH`).
+
+Those triggers are complete: a lane branch without a pull request gets no CI run, so its local
+handoff gate is the authority. The local cadence is one narrow check per intermediate commit and one
+full `pnpm check` per handoff on the revision it covers: see
+[Verification cadence](#verification-cadence-and-measured-baseline).
 
 ## Hard rules and gotchas
 

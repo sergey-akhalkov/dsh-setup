@@ -24,8 +24,7 @@ installing it means adding the package dependency **and** appending its name to
 `dsh.profile.bundles` (what `dsh plugin --profile <name> add <spec>` does). This repo ships
 `@dsh-setup/setup`: a generated meta-bundle whose patch inserts every plugin row and then applies
 owner defaults, and which vendors every plugin's publishable files under
-`packages/setup/node_modules` so one git install delivers all code. Individual
-`@dsh-setup/plugin-*` packages are ordinary bundles installable on their own. `install.ps1` performs
+`packages/setup/node_modules` so one git install ships all code. `install.ps1` performs
 the shipped-bundle selections a third-party bundle cannot do and installs the setup last.
 
 Supported DSH today: the `enginesDsh` range **>=0.2.2-rc.2 <0.3.0** (`dsh.json`); anything
@@ -38,14 +37,22 @@ Repo package version: one version for all packages; `pnpm release:prepare` sets 
 ```sh
 pnpm install
 
-pnpm check        # typecheck -> lint -> build -> test
-pnpm gen:check    # generated YAML/manifest/vendored tree matches its sources
+pnpm check                   # full gate: typecheck -> lint -> build -> test; one per lane handoff
+pnpm exec vitest run <file>  # narrow check for the touched paths on an intermediate commit
+pnpm verify:runtime          # per-file suite runtime against the budget (script lands with this change)
+pnpm gen:check               # generated YAML/manifest/vendored tree matches its sources
 pnpm validate:repo
-pnpm dogfood      # Windows: verify install.ps1 against a copy of the live desktop profile
+pnpm dogfood                 # Windows: verify install.ps1 against a copy of the live desktop profile
 ```
 
-Full local gate, the command reference, environment variables, and the CI sequence:
-[docs/contributing.md](docs/contributing.md#commands-reference).
+An intermediate commit runs a narrow check for its touched paths; one full `pnpm check` runs at a lane
+handoff on the revision it covers. A code or shipped-asset change after a passing gate needs a fresh
+gate; a verdict-only round runs nothing. `.github/workflows/validate.yml` runs only on a push to
+`main`, a pull request, or manual dispatch, so a lane branch without a pull request gets no run and the
+local handoff gate covers it. `pnpm verify:runtime` is the narrow check for a change touching the
+three dominant suites (`git`, `host-wiring`, `lane-gate`); on one Windows session, one review run is
+~2 min, one fix handoff p50 ~19 min, and the suites run 979 s and 5-10 min. Command reference and CI
+sequence: [docs/contributing.md](docs/contributing.md#commands-reference).
 
 ## 3. Repository map: handwritten vs generated
 
@@ -54,8 +61,8 @@ Full local gate, the command reference, environment variables, and the CI sequen
 - **Generated, never hand-edited**: plugin `cordis.patch.yml` (`pnpm gen`), `lib/**` (`pnpm build`),
   `packages/setup/{package.json,cordis.patch.yml,node_modules/@dsh-setup/**}` (`pnpm gen`),
   `market/**` (CI release), vendored Ponytail/OpenSpec assets (their update scripts).
-- Generated output is committed: after a source change, run the generator and/or build, then commit
-  the result. CI rejects drift (`pnpm build && git diff --exit-code`, `pnpm gen:check`).
+- Generated output is committed: after a source change, run `pnpm gen` and/or `pnpm build`, then
+  commit; CI rejects drift.
 
 The full path-by-path table:
 [docs/contributing.md](docs/contributing.md#repository-map-handwritten-vs-generated).
@@ -75,43 +82,32 @@ specs in `openspec/specs/`; a change lives in `openspec/changes/<name>/` as `pro
 delta specs, and `tasks.md`, and is archived under `openspec/changes/archive/<date>-<name>/`.
 
 Flow: **propose** (proposal -> design -> delta specs -> tasks) -> **apply** (implement and tick
-tasks) -> **sync** deltas into main specs -> **archive**. Use the packaged OpenSpec skills
-(`openspec-propose`, `openspec-explore`, `openspec-apply-change`, `openspec-update-change`,
-`openspec-sync-specs`, `openspec-archive-change`, shipped by `@dsh-setup/plugin-openspec`) when
-available, otherwise follow the same flow manually. A behavior change that touches a documented
-requirement updates its delta spec and design rationale in the same change.
+tasks) -> **sync** deltas into main specs -> **archive**. Use the packaged OpenSpec skills (shipped by
+`@dsh-setup/plugin-openspec`) when available, otherwise follow the same flow manually. A behavior
+change that touches a documented requirement updates its delta spec and design rationale in the same
+change.
 
 When task review is owned, the unit is the lane: a `tasks.md` level-2 section with any checked task
-lacking a current `PASS` is one run over its checked tasks; a task outside a section is per-task.
-Every due lane starts at once, in parallel. One thread owns a unit; its `- Review key:` and snapshot
-path resume it. Only a current `PASS` ends a unit (no round cap). A spec review binds the plan, not
-the worktree, so parallel work cannot stale it; `integration-review` is required for the agent
-archive. On a live worktree, restore snapshots or defer writes; no blocking sleep. A user stop wins
-over every gate: it starts no review and revokes its gate messages. Stop mid-task with a `workflows`
-`note`, not a tick. A code-changing turn without the record is refused
-([docs/workflows.md](docs/workflows.md)).
+lacking a current `PASS` is one run over its checked tasks (a task outside a section is per-task),
+and every due lane starts at once. Only a current `PASS` ends a unit (no round cap); a spec review
+binds the plan, not the worktree, and `integration-review` is required for the agent archive. On a
+live worktree, restore snapshots or defer writes; no blocking sleep. A user stop wins over every gate
+and revokes its gate messages. Stop mid-task with a `workflows` `note`, not a tick; a code-changing
+turn without the record is refused ([docs/workflows.md](docs/workflows.md)).
 
 - Review reads `## Risk posture` (in-posture P0, outside P1, absent conservative) and names a
   repeated finding class in the refusal.
 
-**Review and gate ownership.** `workflows` is the only review and gate owner: its definitions own the
-checkpoint (`retro`), task-review, and verification closes, while `goal-continuity` and
-`verification-gate` keep their rows and legacy sources. A legacy behavior moves
-to `own` only after the tracked parity report
-(`packages/plugin-workflows/assets/parity/retire-legacy-gates.json`) passes; `--check` runs in the
-release gate. Rollback is a version downgrade to the previous release; a profile that still
-configures the removed delegation row, its `rules`/`targets`, or `delegation.gates` fails at load and
-migrates to `reviewers` and the shipped definitions
-([migration](docs/workflows.md#migration-and-rollback)).
+**Review and gate ownership.** `workflows` owns every review and gate close; `goal-continuity` and
+`verification-gate` keep their rows and legacy sources, and a legacy behavior moves to `own` only
+after the tracked parity report passes (`--check` in the release gate). Rollback is a version
+downgrade ([migration](docs/workflows.md#migration-and-rollback)).
 
-A checked task needs a committed `openspec/changes/<change>/reviews/<taskId>.json`
-task-review PASS. When `openspec/review-approval.json` sets `archiveGate: true`, the engine refuses
-`openspec archive` and `mv`/`Move-Item`/`git mv` into `changes/archive/` until every checked task has
-one; the audit prints the remedy
-`workflows(action: "start", definitionId: "task-review", change: "<change>", task: "<taskId>")`. Run
-`pnpm reviews:check --change <name>` before archiving and `pnpm reviews:check --all` before
-release. Install the pre-push hook once per clone with `pnpm hooks:install`; both CI workflows run
-`--all` with full history. See
+A checked task needs a committed `openspec/changes/<change>/reviews/<taskId>.json` task-review PASS.
+With `archiveGate: true` the engine refuses `openspec archive` and archive moves until every checked
+task has one, and the audit prints the remedy. Run `pnpm reviews:check --change <name>` before
+archiving and `--all` before release; install the pre-push hook once per clone with
+`pnpm hooks:install` (both CI workflows run `--all`). See
 [docs/review-approval.md](docs/review-approval.md) and
 [docs/contributing.md](docs/contributing.md#review-approval-and-the-archive-gate).
 
@@ -136,25 +132,25 @@ edit. Detail: [docs/contributing.md](docs/contributing.md#change-dsh-support).
 the same turn, without asking again.** One version identifies the whole set and the tag must be
 exactly `v<version>`: `pnpm release:prepare --version X.Y.Z`, `pnpm build`, `pnpm validate`,
 `git diff --exit-code`, `pnpm gen:check`, commit the version bump with regenerated files, tag, push.
-Detail: [docs/releasing.md](docs/releasing.md) and
-[docs/contributing.md](docs/contributing.md#release).
+Detail: [docs/releasing.md](docs/releasing.md).
 
 ## 9. Tests
 
 Vitest covers `packages/*/test/**` and `scripts/test/**`: `pnpm test`, or
 `pnpm exec vitest run <file>` / `-t "<name>"` for one file or test. Tests that load built `lib/**`
 output need `pnpm build` first. A live acceptance runs locally in a throwaway `DSH_HOME` with a fake
-change; never ask the owner to drive it. Use the Nuphus MCP browser for the Workflows view (load the
-`nuphus-discipline` skill first) instead of reporting a visual check as unavailable.
+change; never ask the owner to drive it. Check the Workflows view in the Nuphus MCP browser
+(`nuphus-discipline` skill); never report it as unavailable.
 Detail: [docs/contributing.md](docs/contributing.md#tests).
 
 ## 10. CI gate
 
-`.github/workflows/validate.yml` runs on `windows-latest` (Node 24, pnpm 11.28.5, one matrix entry
-per version the `versions` job resolves from `dsh.json` -> `enginesDsh`) through build, generation
-drift, typecheck, lint, tests, and the three validators. Any failing step blocks the merge, and
-`release.yml` repeats the gate on tags. Step list and local reproduction:
-[docs/contributing.md](docs/contributing.md#ci-gate-what-blocks-a-merge).
+`.github/workflows/validate.yml` runs on `windows-latest` through build, generation drift, typecheck,
+lint, tests, and the three validators on a push to `main`, a pull request, or manual dispatch; a lane
+branch without a pull request gets no run, so its local handoff gate is authoritative — one narrow
+check per intermediate commit, one full `pnpm check` per handoff on the revision it covers. Any
+failing step blocks the merge, and `release.yml` repeats the gate on tags. Matrix, step list, and
+local reproduction: [docs/contributing.md](docs/contributing.md#ci-gate-what-blocks-a-merge).
 
 ## 11. Hard rules and gotchas
 
