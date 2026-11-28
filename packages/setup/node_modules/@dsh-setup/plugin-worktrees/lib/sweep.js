@@ -101,7 +101,7 @@ export class WorkspaceSweeper {
                     reject(new Error('the candidate deadline expired'));
                 }, this.deps.candidateTimeoutMs ?? DEFAULT_CANDIDATE_TIMEOUT_MS);
             });
-            const operation = this.removeCandidate(row, controller.signal, () => {
+            const operation = this.removeCandidate(row, plan.base, controller.signal, () => {
                 removalStarted = true;
             });
             try {
@@ -148,10 +148,11 @@ export class WorkspaceSweeper {
      * Revalidate one candidate alone and remove it. The abort signal is checked
      * after every await so an expired deadline cannot reach the removal.
      */
-    async removeCandidate(row, signal, startedRemoval) {
+    async removeCandidate(row, expectedBase, signal, startedRemoval) {
         // Resolve agent membership first: the focused read below must be the last
         // word on the checkout's safety, so nothing may await after it.
-        const liveAgents = await this.deps.liveAgentCount();
+        // Prime the synchronous membership snapshot; the count itself is not used.
+        await this.deps.liveAgentCount();
         if (signal.aborted)
             throw new Error('the candidate deadline expired');
         const fresh = await this.deps.refreshCandidate(row.path, signal);
@@ -165,9 +166,23 @@ export class WorkspaceSweeper {
             // A confirmed changed registration is a kept row, not a vanished one.
             return { status: 'kept', row: { ...row, reason: fresh.changedReason } };
         }
+        // The row was authorized against the plan's base. A base that moved during
+        // the read cannot prove the same ancestry, so keep it instead of recording
+        // a removal against another branch.
+        if (fresh.base !== expectedBase) {
+            return {
+                status: 'kept',
+                row: {
+                    ...row,
+                    reason: 'the base branch changed during the sweep; the worktree was kept',
+                },
+            };
+        }
         // Synchronous re-check: no await between this count, the plan, and the
         // removal, so a turn that started during the read still keeps the checkout.
-        const liveAgentsNow = this.deps.liveAgentCountNow?.() ?? liveAgents;
+        // A Host without the synchronous counter cannot prove the live set; treat
+        // it as in use rather than reusing the earlier asynchronous sample.
+        const liveAgentsNow = this.deps.liveAgentCountNow?.() ?? Number.POSITIVE_INFINITY;
         if (signal.aborted)
             throw new Error('the candidate deadline expired');
         const freshRow = planWorktree(fresh.facts, { primary: fresh.primary, ...(fresh.base === undefined ? {} : { base: fresh.base }) }, this.deps.config, this.deps.now(), liveAgentsNow);

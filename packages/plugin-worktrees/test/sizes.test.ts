@@ -139,7 +139,72 @@ describe('size cache and workspace sums', () => {
     expect(total?.bytes).toBe(300)
     expect(total?.partial).toBe(true)
     expect(total?.reason).toContain('permission denied')
+    expect(total?.reason).toContain('not measured')
     expect(total?.measuredAt).toBe(2)
-    expect(aggregateSizes([undefined])).toBeUndefined()
+    // No measurement at all is unknown, not an exact zero.
+    expect(aggregateSizes([undefined])).toMatchObject({ bytes: null, partial: true })
+  })
+})
+
+describe('size retention and boundaries', () => {
+  it('keeps the last complete value when a rescan fails', async () => {
+    const root = join(await container('worktrees-sizes-'), 'checkout')
+    await file(join(root, 'a.txt'), 123)
+    const cache = new SizeCache(() => 1_000)
+    const first = await measureWorkspace([{ path: root }], cache, {
+      now: () => 1_000,
+      rescan: true,
+    })
+    expect(first.get(root)?.bytes).toBe(123)
+    await rm(root, { recursive: true, force: true })
+    const rescanned = await measureWorkspace([{ path: root }], cache, {
+      now: () => 2_000,
+      rescan: true,
+    })
+    expect(rescanned.get(root)?.bytes).toBe(123)
+    expect(rescanned.get(root)?.partial).toBe(true)
+    expect(rescanned.get(root)?.reason).toContain('root')
+    expect(cache.raw(root)?.bytes).toBeNull()
+  })
+
+  it('reports an unknown byte count when a checkout root is missing', async () => {
+    const root = join(await container('worktrees-sizes-'), 'missing')
+    const measurement = await measureCheckout({ root })
+    expect(measurement.bytes).toBeNull()
+    expect(measurement.partial).toBe(true)
+    expect(measurement.reason).toBeDefined()
+  })
+
+  it('refuses a checkout root that resolves through a link', async ({ skip }) => {
+    const containerRoot = await container('worktrees-sizes-')
+    const real = join(containerRoot, 'real')
+    await file(join(real, 'a.txt'), 10)
+    const linked = join(containerRoot, 'linked')
+    try {
+      await symlink(real, linked, 'dir')
+    } catch {
+      skip()
+      return
+    }
+    const measurement = await measureCheckout({ root: linked })
+    expect(measurement.bytes).toBeNull()
+    expect(measurement.partial).toBe(true)
+    expect(measurement.reason).toContain('link')
+  })
+
+  it('excludes a nested checkout owned by another known workspace', async () => {
+    const containerRoot = await container('worktrees-sizes-')
+    const parent = join(containerRoot, 'parent')
+    const other = join(parent, 'nested', 'child')
+    await file(join(parent, 'parent.txt'), 100)
+    await file(join(other, 'child.txt'), 700)
+    const cache = new SizeCache(() => 1_000)
+    const measured = await measureWorkspace([{ path: parent }], cache, {
+      now: () => 1_000,
+      rescan: true,
+      extraRoots: [other],
+    })
+    expect(measured.get(parent)?.bytes).toBe(100)
+    expect(measured.get(parent)?.partial).toBe(false)
   })
 })

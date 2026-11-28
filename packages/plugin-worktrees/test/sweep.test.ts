@@ -106,6 +106,8 @@ async function sweeper(options: {
   refresh?: (path: string, signal?: AbortSignal) => Promise<CandidateRefresh | undefined>
   config?: PolicyConfig
   liveAgents?: () => number | Promise<number>
+  liveAgentsNow?: () => number
+  omitLiveAgentNow?: boolean
   remove?: (primary: string, path: string, signal?: AbortSignal) => Promise<void>
   writeReport?: () => Promise<boolean>
   candidateTimeoutMs?: number
@@ -132,6 +134,15 @@ async function sweeper(options: {
       calls.liveAgentCount += 1
       return options.liveAgents?.() ?? 0
     },
+    ...(options.omitLiveAgentNow === true
+      ? {}
+      : {
+          liveAgentCountNow: () => {
+            if (options.liveAgentsNow !== undefined) return options.liveAgentsNow()
+            const value = options.liveAgents?.()
+            return typeof value === 'number' ? value : 0
+          },
+        }),
     refreshCandidate: async (path, signal) => {
       calls.refreshed += 1
       if (options.refresh !== undefined) return options.refresh(path, signal)
@@ -174,6 +185,30 @@ describe('sweep execution', () => {
     expect(outcome.report.kept.map((row) => row.status)).toContain('primary')
     expect(outcome.report.base).toBe('main')
     expect(calls.reports).toBe(1)
+  })
+
+  it('keeps a candidate whose base branch changed during the refresh', async () => {
+    const clean = repository([facts('/repo/main/../wt-1')])
+    const moved = repository([facts('/repo/main/../wt-1')], 'develop')
+    const { sweeper: run, calls } = await sweeper({ reads: [clean], refreshes: [moved] })
+    const outcome = await run.sweep('schedule')
+    expect(calls.removed).toEqual([])
+    if (outcome.status !== 'ran') return
+    expect(outcome.report.kept[0]?.reason).toContain('base branch changed')
+    expect(outcome.report.removed).toEqual([])
+  })
+
+  it('keeps a clean lane when the Host cannot provide a current agent count', async () => {
+    const lane = facts('/repo/main/../wt-1')
+    const { sweeper: run, calls } = await sweeper({
+      reads: [repository([lane])],
+      omitLiveAgentNow: true,
+    })
+    const outcome = await run.sweep('schedule')
+    expect(calls.removed).toEqual([])
+    if (outcome.status !== 'ran') return
+    expect(outcome.report.kept[0]?.status).toBe('in use')
+    expect(outcome.report.kept[0]?.reason).toContain('agents are running')
   })
 
   it('keeps a worktree made dirty between plan and removal', async () => {

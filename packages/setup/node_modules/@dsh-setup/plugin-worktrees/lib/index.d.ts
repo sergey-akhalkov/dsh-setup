@@ -48,6 +48,8 @@ export interface WorktreeHost {
     };
     /** Make one workspace a sweep target and arm its schedule (idempotent per Git common directory). */
     identify(workspace: string): Promise<void>;
+    /** Register a known workspace for the overview without arming its sweep schedule. */
+    enroll(workspace: string): Promise<void>;
     /** Stop every timer for a lost provider; targets and catch-up progress stay. */
     pause(): void;
     /** Verify each retained repository identity, then resume its schedule. */

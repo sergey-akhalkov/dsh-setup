@@ -145,6 +145,8 @@ export interface WorktreeHost {
   readonly routes: WorktreeRoutesHost & { readonly views: WorktreeViews }
   /** Make one workspace a sweep target and arm its schedule (idempotent per Git common directory). */
   identify(workspace: string): Promise<void>
+  /** Register a known workspace for the overview without arming its sweep schedule. */
+  enroll(workspace: string): Promise<void>
   /** Stop every timer for a lost provider; targets and catch-up progress stay. */
   pause(): void
   /** Verify each retained repository identity, then resume its schedule. */
@@ -171,10 +173,21 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
     for (const target of targets.values()) if (target.id === id) return target
     return undefined
   }
+  // Every checkout path the Host has read, across known repositories. A size
+  // scan of one workspace excludes all of them, so a nested linked checkout of
+  // another known repository is counted once by the workspace that owns it.
+  const knownCheckouts = new Set<string>()
+  const trackedRepository = async (workspace: string): Promise<RepositoryFacts> => {
+    const facts = await options.readRepository(workspace)
+    for (const worktree of facts.worktrees) knownCheckouts.add(worktree.checkout.path)
+    return facts
+  }
   // Provider availability: an identify that finishes after its provider left
   // stays retained, and only a later resume may arm its timer.
   let paused = false
   let disposed = false
+  // Invalidates a resume that was overtaken by a pause or a newer resume.
+  let generation = 0
 
   /** A report store bound to the enrolled checkout and its Git common directory. */
   const storeFor = (identity: RepositoryIdentity): ReportStore =>
@@ -182,7 +195,13 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       ...(identity.bare ? { noCheckout: true } : {}),
       verify: async () => {
         const current = await options.readIdentity(identity.primary).catch(() => undefined)
-        return current !== undefined && current.commonDir === identity.commonDir
+        // The bare flag is part of the identity: a transition to a bare
+        // repository must stop writes and pruning under the former checkout.
+        return (
+          current !== undefined &&
+          current.commonDir === identity.commonDir &&
+          current.bare === identity.bare
+        )
       },
     })
 
@@ -216,7 +235,7 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
         if (current.commonDir !== identity.commonDir) {
           throw new Error('the primary checkout no longer resolves to this repository')
         }
-        return options.readRepository(primary)
+        return trackedRepository(primary)
       },
       liveAgentCount: () => options.liveAgentCount(primary),
       ...(liveAgentsNow === undefined ? {} : { liveAgentCountNow: () => liveAgentsNow(primary) }),
@@ -283,7 +302,16 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
   }
 
   const views: WorktreeViews = {
-    workspaceById: (id) => targetById(id)?.identity.primary,
+    async workspaceById(id) {
+      const target = targetById(id)
+      if (target === undefined) return undefined
+      const current = await options.readIdentity(target.identity.primary).catch(() => undefined)
+      // A retained id is bound to the Git common directory it was enrolled
+      // with: a path reused by another repository is refused before any
+      // listing, review, sweep, or removal can target the replacement.
+      if (current === undefined || current.commonDir !== target.identity.commonDir) return undefined
+      return { workspace: target.identity.primary, commonDir: target.identity.commonDir }
+    },
     async overview(currentWorkspace) {
       // The current session's workspace is always part of the overview; an
       // unreadable retained workspace is left out instead of failing the list.
@@ -296,7 +324,7 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       }> = []
       for (const target of targets.values()) {
         try {
-          const facts = await options.readRepository(target.identity.primary)
+          const facts = await trackedRepository(target.identity.primary)
           const plan = planRepository(
             facts,
             options.config,
@@ -310,13 +338,20 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       }
       return overviewPayload(rows, currentTarget?.id ?? null)
     },
-    async measure(workspace, rescan) {
+    async measure(workspace, rescan, expectedCommonDir) {
       const target = await targetFor(workspace)
-      const facts = await options.readRepository(target.identity.primary)
+      if (expectedCommonDir !== undefined && target.identity.commonDir !== expectedCommonDir) {
+        throw new Error('the workspace no longer resolves to its enrolled repository')
+      }
+      const facts = await trackedRepository(target.identity.primary)
       const measured = await measureWorkspace(
         facts.worktrees.map((entry) => ({ path: entry.checkout.path })),
         sizes,
-        rescan ? { now, rescan: true } : { now },
+        {
+          now,
+          ...(rescan ? { rescan: true } : {}),
+          extraRoots: [...knownCheckouts],
+        },
       )
       const result = new Map<string, WireSize>()
       for (const [path, measurement] of measured) result.set(path, wireSize(measurement))
@@ -341,27 +376,38 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
     config: options.config,
     now,
     workspaceOf: options.workspaceOf,
-    readRepository: options.readRepository,
+    readRepository: trackedRepository,
     readCandidate: (workspace, path) => readCandidateWorktree(workspace, path, gitOptions),
     liveAgentCount: options.liveAgentCount,
+    ...(options.runGit === undefined ? {} : { git: gitOptions }),
     ...(options.liveAgentCountNow === undefined
       ? {}
       : { liveAgentCountNow: options.liveAgentCountNow }),
     views,
-    sweep: async (workspace: string, trigger: SweepTrigger): Promise<SweepOutcome> => {
+    sweep: async (
+      workspace: string,
+      trigger: SweepTrigger,
+      expectedCommonDir?: string,
+    ): Promise<SweepOutcome> => {
       // A request never makes the workspace a target: it uses the repository's
       // shared sweeper, and only live-agent discovery arms a schedule.
       const target = await targetFor(workspace)
+      if (expectedCommonDir !== undefined && target.identity.commonDir !== expectedCommonDir) {
+        throw new Error('the workspace no longer resolves to its enrolled repository')
+      }
       const outcome = await target.sweeper.sweep(trigger)
       // A manual sweep is not owned by the timer, so recompute its next time —
       // but only after it actually ran; a refused trigger changes nothing.
       if (trigger === 'manual' && outcome.status === 'ran') target.schedule?.rearm()
       return outcome
     },
-    reports: async (workspace: string): Promise<ReportsPayload> => {
+    reports: async (workspace: string, expectedCommonDir?: string): Promise<ReportsPayload> => {
       // Reading history never enrolls a workspace: a new target would start a
       // catch-up sweep for a repository no live agent has identified.
       const identity = await identityFor(workspace)
+      if (expectedCommonDir !== undefined && identity.commonDir !== expectedCommonDir) {
+        throw new Error('the workspace no longer resolves to its enrolled repository')
+      }
       const target = targets.get(identity.commonDir)
       if (target === undefined) {
         return { reports: await storeFor(identity).list() }
@@ -386,12 +432,20 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
       if (paused) return
       startSchedule(target)
     },
+    async enroll(workspace) {
+      if (disposed) return
+      // Known for the overview, but only a running turn may arm a schedule.
+      await targetFor(workspace)
+    },
     pause() {
       paused = true
+      generation += 1
       for (const target of targets.values()) target.schedule?.pause()
     },
     async resume() {
       if (disposed) return
+      const token = generation + 1
+      generation = token
       const retained = [...targets.values()]
       const verified = new Set<Target>()
       await Promise.all(
@@ -415,6 +469,8 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
           verified.add(target)
         }),
       )
+      // A pause or a newer resume that landed during the verification wins.
+      if (disposed || token !== generation) return
       paused = false
       for (const target of targets.values()) {
         if (!target.discovered) continue
@@ -465,32 +521,43 @@ function createLiveAgentCounter(
   resolve: (workspace: string) => Promise<number>
   now: (workspace: string) => number
 } {
+  let generation = 0
   let membership:
-    | { readonly workspace: string; readonly elsewhere: ReadonlyMap<unknown, string> }
+    | {
+        readonly workspace: string
+        readonly provider: HostServices
+        readonly generation: number
+        readonly elsewhere: ReadonlyMap<unknown, string>
+      }
     | undefined
   const running = (bound: HostServices): AgentLike[] =>
     bound.agents.list().filter((agent) => agent.status === 'running')
+  const current = (workspace: string, bound: HostServices): typeof membership =>
+    membership !== undefined &&
+    membership.workspace === workspace &&
+    membership.provider === bound &&
+    membership.generation === generation
+      ? membership
+      : undefined
   const now = (workspace: string): number => {
     const bound = services()
     if (bound === undefined) return 1
-    const elsewhere =
-      membership !== undefined && membership.workspace === workspace
-        ? membership.elsewhere
-        : undefined
+    const cached = current(workspace, bound)
+    const elsewhere = cached?.elsewhere
     let count = 0
     for (const agent of running(bound)) {
-      // A cached clearance is valid only for the session directory it observed.
-      // A replacement provider mapping the session back to this workspace makes
-      // the session potentially present again.
+      // A cached clearance is valid only for the session directory and the
+      // provider generation it observed. A replacement provider mapping the
+      // session back to this workspace makes the session potentially present.
       const observed = elsewhere?.get(sessionKey(agent))
       if (observed !== undefined) {
-        let current: string | undefined
+        let currentDirectory: string | undefined
         try {
-          current = bound.workingDirectory.get(agent.session)
+          currentDirectory = bound.workingDirectory.get(agent.session)
         } catch {
-          current = undefined
+          currentDirectory = undefined
         }
-        if (current === observed) continue
+        if (currentDirectory === observed) continue
       }
       count += 1
     }
@@ -499,11 +566,17 @@ function createLiveAgentCounter(
   const resolve = async (workspace: string): Promise<number> => {
     const bound = services()
     if (bound === undefined) return 1
-    // A failed lookup must not reuse the previous clearance.
+    // A failed or superseded lookup must not reuse or publish a clearance.
+    const token = generation + 1
+    generation = token
     membership = undefined
+    const publish = (elsewhere: ReadonlyMap<unknown, string>): void => {
+      if (services() !== bound || token !== generation) return
+      membership = { workspace, provider: bound, generation: token, elsewhere }
+    }
     const snapshot = running(bound)
     if (snapshot.length === 0) {
-      membership = { workspace, elsewhere: new Map() }
+      publish(new Map())
       return 0
     }
     const workspaceCommon = await commonDirOf(workspace).catch(() => undefined)
@@ -524,7 +597,7 @@ function createLiveAgentCounter(
         elsewhere.set(sessionKey(agent), directory)
       }
     }
-    membership = { workspace, elsewhere }
+    publish(elsewhere)
     // Synchronous final check after every await: a turn that started during
     // the membership lookups is not in the snapshot and therefore counts.
     return now(workspace)
@@ -586,7 +659,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
 
   if (typeof ctx.effect === 'function') ctx.effect(() => () => host.dispose())
 
-  const identify = (agent: AgentLike, force = false): void => {
+  const observe = (agent: AgentLike, force = false): void => {
     const bound = services
     if (bound === undefined) return
     const session =
@@ -595,19 +668,20 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
         : undefined
     const id = typeof session?.id === 'string' ? session.id : undefined
     const current = id === undefined ? agent : (bound.agents.get(id) ?? agent)
-    // A cataloged but idle session does not identify a sweep target; only an
-    // agent executing a turn (or a turn step, which forces) does.
-    if (!force && current.status !== 'running') return
     let directory: string
     try {
       directory = bound.workingDirectory.get(current.session)
     } catch {
       return
     }
-    void host.identify(directory).catch((error: unknown) => {
+    // Every cataloged session is a known workspace for the overview, but only
+    // an agent executing a turn (or a forced pre-step) arms a sweep schedule.
+    const running = force || current.status === 'running'
+    void (running ? host.identify(directory) : host.enroll(directory)).catch((error: unknown) => {
       console.error(`[${name}] a workspace could not be read: ${errorText(error)}`)
     })
   }
+  const identify = (agent: AgentLike, force = false): void => observe(agent, force)
 
   const register = (serviceCtx: Context): void => {
     const bound = services
@@ -632,7 +706,9 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       console.error(`[${name}] a retained workspace could not be verified: ${errorText(error)}`)
     })
     for (const agent of bound.agents.list()) {
-      if (agent.status === 'running') identify(agent)
+      // All cataloged sessions become overview rows; a running turn also arms
+      // the schedule through identify.
+      identify(agent)
     }
     if (typeof serviceCtx.on === 'function') {
       // `agent/created` and `agent/pre-step` are augmented by

@@ -1,5 +1,5 @@
 import type { WorktreesConfig } from './config.js';
-import { type CandidateRead, type RepositoryFacts, type WorktreeFacts } from './git.js';
+import { type CandidateRead, type GitOptions, type RepositoryFacts, type WorktreeFacts } from './git.js';
 import { type PlannedWorktree, type WorktreeStatus } from './policy.js';
 import type { ReportFailure, SweepReport } from './report.js';
 import type { SweepOutcome, SweepTrigger } from './sweep.js';
@@ -36,7 +36,8 @@ export interface FetchRoute {
 }
 /** One measured size as the panel receives it. */
 export interface WireSize {
-    readonly bytes: number;
+    /** null when no complete measurement exists and the latest scan failed. */
+    readonly bytes: number | null;
     /** ISO instant of the scan that produced the value. */
     readonly measuredAt: string;
     /** The scan stopped before the checkout was fully measured. */
@@ -60,6 +61,8 @@ export interface WireWorktree {
     readonly merged: boolean | null;
     readonly changedFiles: number;
     readonly unmergedCommits: number;
+    /** The Host can issue a review-bound force confirmation for this row. */
+    readonly confirmable: boolean;
     /** The last measured disk usage; null until a scan ran. */
     readonly size: WireSize | null;
 }
@@ -194,12 +197,19 @@ export interface DiffPayload {
  * path the Host has not resolved itself.
  */
 export interface WorktreeViews {
-    /** The workspace path for a retained identifier, or undefined when unknown. */
-    workspaceById(id: string): string | undefined;
+    /**
+     * The retained workspace and the Git common directory it was enrolled with.
+     * The Host verifies the path still resolves to that repository; undefined
+     * means the identifier is unknown or the path now holds another repository.
+     */
+    workspaceById(id: string): Promise<{
+        workspace: string;
+        commonDir: string;
+    } | undefined>;
     /** Every retained workspace with its cached sizes and category counts. */
     overview(currentWorkspace: string | undefined): Promise<OverviewPayload>;
     /** Measure one workspace's checkouts; a rescan bypasses a fresh cache. */
-    measure(workspace: string, rescan: boolean): Promise<Map<string, WireSize>>;
+    measure(workspace: string, rescan: boolean, expectedCommonDir?: string): Promise<Map<string, WireSize>>;
     /** The cached sizes of the given paths; never scans. */
     cachedSizes(paths: readonly string[]): ReadonlyMap<string, WireSize>;
 }
@@ -220,11 +230,13 @@ export interface WorktreeRoutesHost {
      */
     liveAgentCountNow?(workspace: string): number;
     /** Run (or refuse as already running) one sweep for the workspace's repository. */
-    sweep(workspace: string, trigger: SweepTrigger): Promise<SweepOutcome>;
+    sweep(workspace: string, trigger: SweepTrigger, expectedCommonDir?: string): Promise<SweepOutcome>;
     /** The stored reports and the latest in-memory report-write failure. */
-    reports(workspace: string): Promise<ReportsPayload>;
+    reports(workspace: string, expectedCommonDir?: string): Promise<ReportsPayload>;
     /** Remove one checkout; the caller has already applied the delete policy. */
     remove(primary: string, path: string, force: boolean): Promise<void>;
+    /** The Host's Git seam for review reads; tests inject a recording runner. */
+    readonly git?: GitOptions;
     /** The workspace registry; tests and hosts without it register the base routes only. */
     readonly views?: WorktreeViews;
 }

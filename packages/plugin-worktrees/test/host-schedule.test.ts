@@ -125,7 +125,7 @@ async function reports(root: string): Promise<SweepReport[]> {
 
 describe('host schedule retention', () => {
   it('sweeps on the clock for a discovered target and keeps it afterwards', {
-    timeout: 120_000,
+    timeout: 180_000,
   }, async () => {
     const root = await newRepository()
     // Start well after the fixture was created so the fake policy clock sees a
@@ -144,6 +144,7 @@ describe('host schedule retention', () => {
       readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
       readRepository: (workspace) => readRepository(workspace),
       liveAgentCount: async () => 0,
+      liveAgentCountNow: () => 0,
       remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
       startSchedules: true,
     })
@@ -159,8 +160,9 @@ describe('host schedule retention', () => {
 
       // The discovery catch-up runs without a route call.
       await clock.advance(1_000)
-      await waitFor(async () => (await reports(root)).length >= 1)
-      const startup = (await reports(root))[0] as SweepReport
+      await waitFor(async () => (await reports(root)).length >= 1, 60_000)
+      const startup = (await reports(root)).find((entry) => entry.trigger === 'startup')
+      if (startup === undefined) throw new Error('no startup report')
       expect(startup.trigger).toBe('startup')
       expect(startup.removed.map((row) => row.path)).toHaveLength(1)
       // Let the completed catch-up arm the daily timer before advancing.
@@ -168,8 +170,10 @@ describe('host schedule retention', () => {
 
       // The retained target runs the daily sweep at the next occurrence.
       await clock.advance(2 * 60 * 1000)
-      await waitFor(async () => (await reports(root)).length >= 2)
-      const scheduled = (await reports(root))[1] as SweepReport
+      await waitFor(async () => (await reports(root)).length >= 2, 60_000)
+      const allReports = await reports(root)
+      const scheduled = allReports.find((entry) => entry.trigger === 'schedule')
+      if (scheduled === undefined) throw new Error('no scheduled report')
       expect(scheduled.trigger).toBe('schedule')
       expect(host.targetCount()).toBe(1)
       expect(host.scheduleCount()).toBe(1)

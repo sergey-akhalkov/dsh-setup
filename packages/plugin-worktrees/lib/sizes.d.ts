@@ -4,15 +4,16 @@
  * A scan walks one checkout without following symlinks or junctions. It stops
  * at a file count, an elapsed time, an unreadable directory, or another
  * registered checkout root; a stopped scan is reported as partial with the
- * reason, never as zero. The cache keeps the last value so the panel can show it
- * until a rescan replaces it.
+ * reason. A failed rescan never replaces a complete value: the cache keeps the
+ * last complete measurement and marks it partial with the new failure reason.
  */
 /** One checkout's measured disk usage. */
 export interface SizeMeasurement {
-    readonly bytes: number;
+    /** null when no complete measurement exists and the latest scan failed. */
+    readonly bytes: number | null;
     /** When the scan finished, epoch milliseconds. */
     readonly measuredAt: number;
-    /** The scan stopped before the whole checkout was measured. */
+    /** The scan stopped before the checkout was fully measured. */
     readonly partial: boolean;
     /** Why the scan stopped early; set only when `partial` is true. */
     readonly reason?: string;
@@ -32,15 +33,22 @@ export interface SizeScanOptions {
 }
 /** Measure one checkout; never follows a symlink or junction. */
 export declare function measureCheckout(options: SizeScanOptions): Promise<SizeMeasurement>;
-/** The measurement cache: the last value per checkout path plus its lifetime. */
+/** The measurement cache: the last scan, the last complete value, and their lifetime. */
 export declare class SizeCache {
     private readonly now;
     private readonly freshMs;
-    private readonly values;
+    private readonly latest;
+    private readonly complete;
     constructor(now?: () => number, freshMs?: number);
-    /** The last measurement, even a stale one; undefined when never measured. */
+    /**
+     * The value to display: a partial rescan retains the last complete bytes and
+     * adds the new failure reason. A partial value before any complete scan keeps
+     * its measured lower bound; a failed root scan reports unknown (null).
+     */
     get(path: string): SizeMeasurement | undefined;
-    /** Whether the stored measurement is still fresh. */
+    /** The stored value, without the last-complete substitution. */
+    raw(path: string): SizeMeasurement | undefined;
+    /** Whether the last scan is still fresh. */
     isFresh(path: string): boolean;
     set(path: string, measurement: SizeMeasurement): void;
 }
@@ -55,6 +63,8 @@ export interface WorkspaceScanOptions {
     readonly maxElapsedMs?: number;
     /** Bypass a fresh cache entry. */
     readonly rescan?: boolean;
+    /** Other known checkouts whose subtrees belong to another workspace. */
+    readonly extraRoots?: readonly string[];
 }
 /**
  * Measure every checkout of one workspace, reusing fresh cache entries unless
@@ -62,5 +72,9 @@ export interface WorkspaceScanOptions {
  * a parent scan stops at a nested checkout and every file has one owner.
  */
 export declare function measureWorkspace(checkouts: readonly SizedCheckout[], cache: SizeCache, options?: WorkspaceScanOptions): Promise<Map<string, SizeMeasurement>>;
-/** Sum several measurements; null when none exists. A partial child makes the total partial. */
+/**
+ * Sum several measurements; undefined when nothing was measured. A missing
+ * measurement or a partial child makes the total partial; the bytes are a known
+ * subtotal, never presented as exact.
+ */
 export declare function aggregateSizes(measurements: readonly (SizeMeasurement | undefined)[]): SizeMeasurement | undefined;
