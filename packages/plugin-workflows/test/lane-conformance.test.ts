@@ -72,23 +72,37 @@ async function worktreeFixture(): Promise<{ repo: string; sibling: string }> {
   git('add', '-A')
   git('commit', '-m', 'init')
   git('worktree', 'add', '../wt-write-a', '-b', 'wt-write-a')
-  await mkdir(join(parent, 'wt-write-a', 'src'), { recursive: true })
+  await mkdir(join(parent, 'LaneTests', 'wt-write-a', 'src'), { recursive: true })
   return { repo, sibling: join(parent, 'LaneTests', 'wt-write-a') }
 }
 
 /**
  * The minimal host the lane root guard needs: the agent's workspace, the
- * session directory, and the event bus. The workflows definition engine is
+ * session directory, and both event buses. The workflows definition engine is
  * inert without its optional services.
  */
 function readerGuardHost(repo: string) {
   const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
+  const agentListeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
   const effects: Array<() => void> = []
+  const register = (
+    target: Map<string, Array<(...args: unknown[]) => unknown>>,
+    name: string,
+    listener: (...args: unknown[]) => unknown,
+  ): (() => void) => {
+    const list = target.get(name) ?? []
+    list.push(listener)
+    target.set(name, list)
+    return () => undefined
+  }
   const agent = {
     id: 'session-1',
     session: { id: 'session-1', header: { origin: 'root' as const, cwd: repo } },
     status: 'idle',
-    ctx: { on: () => () => undefined },
+    ctx: {
+      on: (name: string, listener: (...args: unknown[]) => unknown) =>
+        register(agentListeners, name, listener),
+    },
   }
   const ctx = {
     get(name: string): unknown {
@@ -127,17 +141,35 @@ function readerGuardHost(repo: string) {
       }
     }
   })
+  const emitAgent = async (name: string, info: Record<string, unknown>): Promise<void> => {
+    for (const listener of agentListeners.get(name) ?? []) await listener(info)
+  }
+  const preExecute = async (
+    description: string,
+    callId: string,
+    cwd = '.',
+  ): Promise<unknown> => {
+    let result: unknown
+    for (const listener of listeners.get('tools/pre-execute') ?? []) {
+      result = await listener(
+        { agent, callId, name: 'subagent', arguments: { description, cwd } },
+        async () => ({ kind: 'continue' }),
+      )
+    }
+    return result
+  }
   return {
     agent,
-    async preExecute(description: string, callId: string): Promise<unknown> {
-      let result: unknown
-      for (const listener of listeners.get('tools/pre-execute') ?? []) {
-        result = await listener(
-          { agent, callId, name: 'subagent', arguments: { description, cwd: '.' } },
-          async () => ({ kind: 'continue' }),
-        )
-      }
-      return result
+    preExecute,
+    async start(description: string, callId: string, cwd = '.'): Promise<unknown> {
+      const decision = await preExecute(description, callId, cwd)
+      await emitAgent('subagent/start', {
+        runId: `run-${callId}`,
+        provider: 'spawn',
+        id: `child-${callId}`,
+        local: true,
+      })
+      return decision
     },
   }
 }
@@ -216,16 +248,28 @@ describe('the shared lane conformance fixture', () => {
       'utf8',
     )
     const host = readerGuardHost(repo)
-    for (const lane of lanes) {
-      const decision = await host.preExecute(
-        `checkpoint-lane: ${checkpoint}/${lane.id}. Take ${lane.id}.`,
-        `call-${lane.id}`,
-      )
-      expect(
-        (decision as { kind?: string }).kind,
-        `${lane.id} must be admitted on the shared lead root`,
-      ).toBe('continue')
-    }
+    const [first, second] = lanes
+    expect(first).toBeDefined()
+    expect(second).toBeDefined()
+    const firstDecision = await host.start(
+      `checkpoint-lane: ${checkpoint}/${first?.id ?? ''}. Take ${first?.id ?? ''}.`,
+      `call-${first?.id ?? ''}`,
+      readers?.lanes[0]?.cwd ?? '.',
+    )
+    expect(
+      (firstDecision as { kind?: string }).kind,
+      `${first?.id ?? ''} must be admitted on the shared lead root`,
+    ).toBe('continue')
+    // The first reader is now live; the second must still be admitted.
+    const secondDecision = await host.preExecute(
+      `checkpoint-lane: ${checkpoint}/${second?.id ?? ''}. Take ${second?.id ?? ''}.`,
+      `call-${second?.id ?? ''}`,
+      readers?.lanes[1]?.cwd ?? '.',
+    )
+    expect(
+      (secondDecision as { kind?: string }).kind,
+      `${second?.id ?? ''} must be admitted beside a live reader`,
+    ).toBe('continue')
   })
 
   it('exercises the writer and rejected-root decisions on real worktrees', async () => {

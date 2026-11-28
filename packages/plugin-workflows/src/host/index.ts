@@ -3571,7 +3571,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             if (workspace === undefined) return
             const runId = String((info as { runId?: unknown }).runId ?? '')
             const queue = pendingLaneStarts.get(session) ?? []
-            console.log('LANESTART', runId, JSON.stringify(queue.map((e) => e.callId)), session)
             const pending = queue.find(
               (entry) => entry.callId === runId || `run-${entry.callId}` === runId,
             )

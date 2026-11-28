@@ -2920,7 +2920,6 @@ export function apply(ctx, config = {}) {
                         return;
                     const runId = String(info.runId ?? '');
                     const queue = pendingLaneStarts.get(session) ?? [];
-                    console.log('LANESTART', runId, JSON.stringify(queue.map((e) => e.callId)), session);
                     const pending = queue.find((entry) => entry.callId === runId || `run-${entry.callId}` === runId);
                     if (pending === undefined)
                         return;

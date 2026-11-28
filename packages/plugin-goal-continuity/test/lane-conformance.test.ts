@@ -77,7 +77,7 @@ async function worktreeFixture(): Promise<{ repo: string; sibling: string }> {
   git('add', '-A')
   git('commit', '-m', 'init')
   git('worktree', 'add', '../wt-write-a', '-b', 'wt-write-a')
-  await mkdir(join(parent, 'wt-write-a', 'src'), { recursive: true })
+  await mkdir(join(parent, 'LaneTests', 'wt-write-a', 'src'), { recursive: true })
   return { repo, sibling: join(parent, 'LaneTests', 'wt-write-a') }
 }
 
