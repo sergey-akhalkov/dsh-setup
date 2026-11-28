@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -16,6 +16,7 @@ import {
   workerStartTag,
 } from '../../packages/plugin-workflows/src/host/engine-gates.ts'
 import {
+  linkedWorktreeRoot as wfLinkedWorktreeRoot,
   releaseLaneRoot as wfReleaseLaneRoot,
   reserveLaneRoot as wfReserveLaneRoot,
 } from '../../packages/plugin-workflows/src/host/lane-roots.ts'
@@ -220,8 +221,8 @@ describe('session-1950ab52 replay', () => {
     expect(harness.steers).toHaveLength(0)
   })
 
-  it('accepts an earlier live start for the lane but not for the remedy', async () => {
-    const { harness } = await goal()
+  it('accepts a lane start whose remedy call predates the amended checkpoint', async () => {
+    const { harness } = await goal({ config: { checkpoint: { bottleneckAge: 100 } } })
     const change = join(harness.workspace, 'openspec', 'changes', 'demo')
     await mkdir(change, { recursive: true })
     await writeFile(
@@ -230,9 +231,21 @@ describe('session-1950ab52 replay', () => {
       'utf8',
     )
     harness.turnStart()
+    await harness.checkpoint(
+      plan([lane('demo#1', 'lane-demo', ['src/**'])], {
+        id: 'dispatch',
+        owner: 'lead',
+        action: 'worker_start',
+        blockingLanes: ['demo#1'],
+      }),
+    )
+    const id = String((await harness.readRecord()).checkpoint)
+    // Both successful calls carry the same ids; only the amendment moves the
+    // checkpoint behind the first one.
     await harness.workerStart('subagent', {
       description: 'lane-tag: demo#1. Take lane one.',
-      cwd: '../wt-demo',
+      cwd: '../wt-demo-early',
+      prompt: `checkpoint ${id} dispatch`,
     })
     await harness.checkpoint(
       plan([lane('demo#1', 'lane-demo', ['src/**'])], {
@@ -242,16 +255,17 @@ describe('session-1950ab52 replay', () => {
         blockingLanes: ['demo#1'],
       }),
     )
+    expect(String((await harness.readRecord()).checkpoint)).toBe(id)
     await harness.turnStopping()
-    // The lane is assigned by the earlier live start; the accepted remedy still
-    // needs its own later start naming the checkpoint and the bottleneck.
+    // The lane is assigned by the earlier live start; the remedy remains
+    // outstanding because its call predates the amendment.
     expect(text(harness)).not.toContain('Unassigned')
     expect(text(harness)).toContain('dispatch')
     expect(text(harness)).toContain('worker_start')
     await harness.workerStart('subagent', {
       description: 'lane-tag: demo#1. Take lane one.',
-      cwd: '../wt-demo-remedy',
-      prompt: `checkpoint ${String((await harness.readRecord()).checkpoint)} dispatch`,
+      cwd: '../wt-demo-late',
+      prompt: `checkpoint ${id} dispatch`,
     })
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
@@ -375,7 +389,7 @@ describe('session-1950ab52 replay', () => {
     await wfReleaseLaneRoot(root, 'workflow-call')
   })
 
-  it('retains an aged live reservation until its exit', async () => {
+  it('retains aged live and pending reservations until confirmed termination', async () => {
     const root = await mkdtemp(join(tmpdir(), 'lane-aged-'))
     cleanups.push(async () => {
       await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
@@ -387,8 +401,8 @@ describe('session-1950ab52 replay', () => {
         version: 1,
         reservations: [
           {
-            root: '/tmp/aged-root',
-            callId: 'old-call',
+            root: '/tmp/aged-live',
+            callId: 'old-live-call',
             laneKey: 'a',
             session: 's',
             status: 'live',
@@ -396,17 +410,43 @@ describe('session-1950ab52 replay', () => {
             at: 1,
             updatedAt: 1,
           },
+          {
+            root: '/tmp/aged-pending',
+            callId: 'old-pending-call',
+            laneKey: 'b',
+            session: 's',
+            status: 'pending',
+            at: 1,
+            updatedAt: Date.now() - 600_001,
+          },
         ],
       }),
       'utf8',
     )
-    const denied = await wfReserveLaneRoot(root, {
-      root: '/tmp/aged-root',
-      callId: 'new-call',
-      laneKey: 'b',
+    const live = await wfReserveLaneRoot(root, {
+      root: '/tmp/aged-live',
+      callId: 'new-live-call',
+      laneKey: 'c',
       session: 's',
     })
-    expect(denied.ok).toBe(false)
+    const pending = await goalReserveLaneRoot(root, {
+      root: '/tmp/aged-pending',
+      callId: 'new-pending-call',
+      laneKey: 'd',
+      session: 's',
+    })
+    expect(live.ok).toBe(false)
+    expect(pending.ok).toBe(false)
+    // A confirmed failure/cancellation releases the pending reservation.
+    await goalReleaseLaneRoot(root, 'old-pending-call')
+    const retried = await wfReserveLaneRoot(root, {
+      root: '/tmp/aged-pending',
+      callId: 'retry-call',
+      laneKey: 'e',
+      session: 's',
+    })
+    expect(retried.ok).toBe(true)
+    await wfReleaseLaneRoot(root, 'retry-call')
   })
 
   it('prints a checkpoint commit that succeeds in a clean repository', async () => {
@@ -448,18 +488,101 @@ describe('session-1950ab52 replay', () => {
     expect(decision.steer).toContain('cwd: "../wt-replay-1"')
   })
 
-  it('expires a legacy prompt-only start', async () => {
-    const { harness } = await goal()
-    harness.turnStart()
-    // The stored history carries a successful prompt-only start; it is never a
-    // lane assignment because the tag parser reads only name and description.
-    await harness.workerStart('subagent', {
-      prompt: 'checkpoint-lane: checkpoint-1-legacy/docs. Take it.',
+  it('restores a matching prompt-only start without assigning the lane', async () => {
+    const original = await goal()
+    original.harness.turnStart()
+    await original.harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
+    const id = String((await original.harness.readRecord()).checkpoint)
+    // A fresh engine over the same workspace and session: the same turn
+    // produces the same checkpoint id, so the stored prompt tag matches.
+    const restored = await goal({
+      workspace: original.harness.workspace,
+      sessionId: original.harness.sessionId,
     })
+    const harness = restored.harness
+    harness.turnStart()
+    const call = harness.toolCall('subagent', {
+      prompt: `checkpoint-lane: ${id}/docs. Take it.`,
+    })
+    harness.toolResult(call, 'started')
     await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
+    expect(String((await harness.readRecord()).checkpoint)).toBe(id)
     remedy(harness)
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
-    expect(text(harness)).toContain('Unassigned lane positions: 1')
+    expect(text(harness)).toContain('Unassigned lane: "docs"')
   })
+})
+
+it('does not reclaim a live lock just because it is old', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lane-lock-'))
+  cleanups.push(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  })
+  const lock = join(root, '.dsh', 'lane-roots.lock')
+  await mkdir(lock, { recursive: true })
+  await writeFile(
+    join(lock, 'owner.json'),
+    JSON.stringify({ token: 'other', pid: process.pid }),
+    'utf8',
+  )
+  const old = new Date(Date.now() - 60_000)
+  await utimes(lock, old, old)
+  await expect(
+    wfReserveLaneRoot(root, {
+      root: '/tmp/locked-root',
+      callId: 'waiting-call',
+      laneKey: 'a',
+      session: 's',
+    }),
+  ).rejects.toThrow(/lock/u)
+})
+
+it('denies a reservation whose timestamp cannot be verified', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lane-stamp-'))
+  cleanups.push(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  })
+  await mkdir(join(root, '.dsh'), { recursive: true })
+  await writeFile(
+    join(root, '.dsh', 'lane-roots.json'),
+    JSON.stringify({
+      version: 1,
+      reservations: [
+        { root: '/tmp/stamp-root', callId: 'old', laneKey: 'a', session: 's', status: 'pending' },
+      ],
+    }),
+    'utf8',
+  )
+  await expect(
+    wfReserveLaneRoot(root, {
+      root: '/tmp/stamp-root',
+      callId: 'new',
+      laneKey: 'b',
+      session: 's',
+    }),
+  ).rejects.toThrow(/verifiable timestamp/u)
+})
+
+it('rejects a linked checkout nested inside the lead tree', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lane-nested-'))
+  cleanups.push(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  })
+  const repo = join(root, 'repo')
+  await mkdir(repo, { recursive: true })
+  await writeFile(join(repo, '.gitignore'), '.agents/\n', 'utf8')
+  const git = (...args: string[]): void => {
+    execFileSync('git', args, { cwd: repo, stdio: 'ignore' })
+  }
+  git('init')
+  git('config', 'user.name', 'lane-nested')
+  git('config', 'user.email', 'lane-nested@example.test')
+  git('add', '-A')
+  git('commit', '-m', 'init')
+  git('worktree', 'add', '.agents/nested', '-b', 'nested')
+  git('worktree', 'add', '../sibling', '-b', 'sibling')
+  expect(await wfLinkedWorktreeRoot(repo, '.agents/nested')).toHaveProperty('reason')
+  const sibling = await wfLinkedWorktreeRoot(repo, '../sibling')
+  expect(sibling).toHaveProperty('root')
 })

@@ -39,7 +39,6 @@ import {
 import {
   activeChangeNames,
   archivedChangeNames,
-  canonicalLaneRoot,
   codeChangedThisTurn,
   evaluateOwnedLaneGate,
   evaluateOwnedProgressGate,
@@ -48,6 +47,7 @@ import {
   type LaneDecision,
   type LaneStartTag,
   laneFingerprint,
+  PLAN_LANE_ID,
   pruneLaneDecisions,
   type ReviewUnit,
   type ReviewUnitSettlementResolver,
@@ -450,9 +450,18 @@ function openSpecWorkspace(workspace: string): string {
 /** The workspace one session's local files belong to, or undefined if it is gone. */
 function workspaceFor(services: HostServices, session: Session): string | undefined {
   try {
-    return openSpecWorkspace(services.workingDirectory.get(session))
+    return openSpecWorkspace(sessionCwd(services, session))
   } catch {
     return undefined
+  }
+}
+
+/** The session's effective working directory, not its inherited creation header. */
+function sessionCwd(services: HostServices, session: Session): string {
+  try {
+    return services.workingDirectory.get(session)
+  } catch {
+    return session.header.cwd ?? process.cwd()
   }
 }
 
@@ -2060,6 +2069,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   >()
   /** Session-scoped live lane assignments per change; an exit removes its entry. */
   const laneAssignments = new Map<string, Map<string, Map<string, LaneAssignment>>>()
+  /** Reservation ownership by child handle, independent of the lane assignment. */
+  const laneRootChildren = new Map<string, string>()
   const laneAssignmentsFor = (session: string, change: string): Map<string, LaneAssignment> => {
     let changes = laneAssignments.get(session)
     if (changes === undefined) {
@@ -2078,6 +2089,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     readonly callId: string
     readonly change: string
     readonly laneKey: string
+    /** The exact plan tag for a plan lane; absent for an ad-hoc lane. */
+    readonly planTag?: string
     readonly fingerprint: string
     readonly mode: 'read' | 'write'
     readonly cwd?: string
@@ -2092,10 +2105,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     session: string,
     turn: number | undefined,
     tag: LaneStartTag,
+    checkpointRoot: string = workspace,
   ):
     | { id: string; owner: string; scope: string[]; mode: 'read' | 'write'; fingerprint: string }
     | undefined => {
-    const directory = join(workspace, '.dsh', 'work-checkpoints', sessionHash(session))
+    if (tag.laneId === undefined || PLAN_LANE_ID.test(tag.laneId)) return undefined
+    const directory = join(checkpointRoot, '.dsh', 'work-checkpoints', sessionHash(session))
     let names: string[]
     try {
       names = readdirSync(directory)
@@ -2122,9 +2137,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         for (const entry of record.laneFingerprints) {
           if (typeof entry !== 'object' || entry === null) continue
           const value = entry as Record<string, unknown>
-          if (typeof value.id === 'string' && typeof value.fingerprint === 'string') {
-            fingerprints.set(value.id, value.fingerprint)
-          }
+          if (typeof value.fingerprint !== 'string') continue
+          const digestId =
+            typeof value.idDigest === 'string'
+              ? value.idDigest
+              : typeof value.id === 'string'
+                ? createHash('sha256').update(value.id).digest('hex').slice(0, 16)
+                : undefined
+          if (digestId !== undefined) fingerprints.set(digestId, value.fingerprint)
         }
       }
       for (const entry of record.lanes) {
@@ -2134,7 +2154,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const scope = Array.isArray(lane.scope)
           ? lane.scope.filter((item): item is string => typeof item === 'string')
           : []
-        const fingerprint = fingerprints.get(tag.laneId ?? '')
+        const fingerprint = fingerprints.get(
+          createHash('sha256')
+            .update(tag.laneId ?? '')
+            .digest('hex')
+            .slice(0, 16),
+        )
         if (fingerprint === undefined) return undefined
         return {
           id: tag.laneId ?? '',
@@ -2156,6 +2181,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     session: string,
     turn: number | undefined,
     args: Readonly<Record<string, unknown>>,
+    checkpointRoot: string = workspace,
   ): PendingLaneStart | undefined => {
     const tags: readonly LaneStartTag[] = startTagsOf(args)
     if (tags.length !== 1) return undefined
@@ -2180,12 +2206,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         callId: '',
         change,
         laneKey: lane.title,
+        planTag: `${change}#${String(lane.n)}`,
         fingerprint: laneFingerprint(change, lane),
         mode: lane.mode,
         ...(cwd === undefined ? {} : { cwd }),
       }
     }
-    const lane = goalCheckpointLane(workspace, session, turn, tag)
+    const lane = goalCheckpointLane(workspace, session, turn, tag, checkpointRoot)
     if (lane === undefined) return undefined
     return {
       callId: '',
@@ -2327,14 +2354,16 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   /** The session directory and its Git worktree root for printed lane paths. */
   const lanePathsFor = async (
     agent: Agent,
-    workspace: string,
+    _workspace: string,
   ): Promise<{ readonly sessionCwd: string; readonly leadRoot: string }> => {
-    const sessionCwd = agent.session.header.cwd ?? workspace
+    const effectiveCwd = sessionCwd(services, agent.session)
     try {
-      const top = (await defaultGit(['rev-parse', '--show-toplevel'], sessionCwd)).toString().trim()
-      return { sessionCwd, leadRoot: top === '' ? sessionCwd : top }
+      const top = (await defaultGit(['rev-parse', '--show-toplevel'], effectiveCwd))
+        .toString()
+        .trim()
+      return { sessionCwd: effectiveCwd, leadRoot: top === '' ? effectiveCwd : top }
     } catch {
-      return { sessionCwd, leadRoot: sessionCwd }
+      return { sessionCwd: effectiveCwd, leadRoot: effectiveCwd }
     }
   }
   const ownedLaneRefusal = async (
@@ -2362,6 +2391,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       codeChanged,
       session,
       assignments: [...laneAssignmentsFor(session, change).values()],
+      checkpointRoot: sessionCwd(services, agent.session),
       resolvePaths: () => lanePathsFor(agent, workspace),
       ...(retainedTicks === undefined ? {} : { retainedTicks: [...retainedTicks] }),
     })
@@ -3326,6 +3356,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             }
             if (lanes.size === 0) laneAssignments.get(sessionId)?.delete(change)
           }
+          for (const [handle, reserved] of [...laneRootChildren]) {
+            if (reserved === callId) laneRootChildren.delete(handle)
+          }
           // Only a call the lane module knows can hold a reservation; an
           // unrelated failed tool call must not touch the lane store.
           if (affected) void releaseLaneRoot(workspace, callId).catch(() => undefined)
@@ -3534,33 +3567,27 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         agent.ctx.on('subagent/start', (info) => {
           try {
             recordSubagent(agent, 'subagent/start', info)
-            // Correlate the scoped child with the pending tagged call by the
-            // child's own working directory: a reversed start order or an
-            // unrelated child never steals another call's lane or reservation.
+            // Correlate the child with the call's returned run handle. A
+            // reversed start order, an unrelated child, or two readers on one
+            // root never steals another call's lane or reservation.
             const session = String(agent.session.id)
             const workspace = workspaceFor(services, agent.session)
             if (workspace === undefined) return
-            const childCwd = services.agents.get(String(info.id))?.session.header.cwd
-            if (childCwd === undefined) return
-            const sessionCwd = agent.session.header.cwd ?? workspace
-            const expected = canonicalLaneRoot(sessionCwd, childCwd)
+            const runId = String((info as { runId?: unknown }).runId ?? '')
             const queue = pendingLaneStarts.get(session) ?? []
-            const index = queue.findIndex((pending) => {
-              const candidate =
-                pending.mode === 'write'
-                  ? pending.root
-                  : canonicalLaneRoot(sessionCwd, pending.cwd ?? '.')
-              return candidate === expected
-            })
-            if (index < 0) return
-            const pending = queue[index] as PendingLaneStart
+            const pending = queue.find(
+              (entry) => entry.callId === runId || `run-${entry.callId}` === runId,
+            )
+            if (pending === undefined) return
             const left = queue.filter((entry) => entry.callId !== pending.callId)
             if (left.length === 0) pendingLaneStarts.delete(session)
             else pendingLaneStarts.set(session, left)
             if (pending.mode === 'write' && pending.root === undefined) return
             const handle = String(info.id)
+            laneRootChildren.set(handle, pending.callId)
             laneAssignmentsFor(session, pending.change).set(pending.laneKey, {
               laneKey: pending.laneKey,
+              ...(pending.planTag === undefined ? {} : { planTag: pending.planTag }),
               ...(pending.change === '' ? {} : { change: pending.change }),
               fingerprint: pending.fingerprint,
               handle,
@@ -3588,23 +3615,22 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             const session = String(agent.session.id)
             const workspace = workspaceFor(services, agent.session)
             const handle = String(info.id)
-            let released = false
+            const reservedCall = laneRootChildren.get(handle)
+            if (reservedCall !== undefined) {
+              laneRootChildren.delete(handle)
+              if (workspace !== undefined) {
+                // Release the reservation this child held even when a
+                // replacement worker has since overwritten the lane.
+                void releaseLaneRoot(workspace, reservedCall).catch(() => undefined)
+                void releaseLaneRootByChild(workspace, handle).catch(() => undefined)
+              }
+            }
             for (const [change, lanes] of [...(laneAssignments.get(session) ?? [])]) {
               for (const [key, assignment] of [...lanes]) {
                 if (assignment.handle !== handle) continue
                 lanes.delete(key)
-                released = true
-                if (workspace !== undefined) {
-                  void releaseLaneRoot(workspace, assignment.callId).catch(() => undefined)
-                }
               }
               if (lanes.size === 0) laneAssignments.get(session)?.delete(change)
-            }
-            // A child with no assignment (an unrelated or untagged start) has
-            // no reservation to release; touching the store would be a write
-            // outside the engine's own directory.
-            if (released && workspace !== undefined) {
-              void releaseLaneRootByChild(workspace, handle).catch(() => undefined)
             }
           } catch (error) {
             publishListenerError(workspaceFor(services, agent.session), error)
@@ -5883,15 +5909,16 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const workspace = workspaceFor(services, agent.session)
         if (workspace === undefined) return await next()
         const session = String(agent.session.id)
+        const effectiveCwd = sessionCwd(services, agent.session)
         const target = laneStartTarget(
           workspace,
           session,
           turns.get(session),
           exec.arguments as Record<string, unknown>,
+          effectiveCwd,
         )
         if (target === undefined) return await next()
         const callId = String(exec.callId)
-        const queue = pendingLaneStarts.get(session) ?? []
         const release = (): void => {
           const current = pendingLaneStarts.get(session) ?? []
           const left = current.filter((entry) => entry.callId !== callId)
@@ -5899,8 +5926,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           else pendingLaneStarts.set(session, left)
         }
         const remember = (root?: string): void => {
+          // Read the current queue at insertion time: concurrent starts on
+          // different roots must not overwrite each other.
+          const current = pendingLaneStarts.get(session) ?? []
           pendingLaneStarts.set(session, [
-            ...queue.filter((entry) => entry.callId !== callId),
+            ...current.filter((entry) => entry.callId !== callId),
             { ...target, callId, ...(root === undefined ? {} : { root }) },
           ])
         }
@@ -5914,8 +5944,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             reason: `lane root guard: lane "${target.laneKey}" runs in write mode and needs a cwd that resolves to its own sibling checkout; the lead root stays reserved for read lanes. Nothing was started.`,
           }
         }
-        const sessionCwd = agent.session.header.cwd ?? workspace
-        const checked = await linkedWorktreeRoot(sessionCwd, target.cwd)
+        const checked = await linkedWorktreeRoot(effectiveCwd, target.cwd)
         if ('reason' in checked) {
           return {
             kind: 'deny' as const,

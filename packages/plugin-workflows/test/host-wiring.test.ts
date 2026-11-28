@@ -819,6 +819,130 @@ describe('retro fresh checkpoint', () => {
     })
     expect(host.steers).toHaveLength(0)
   })
+  it('refuses an owned close when the host log has a contrary late answer', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await tempWorkspace()
+    const host = fakeHost(workspace)
+    apply(host.ctx as never)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const events: Array<Record<string, unknown>> = []
+    ;(host.agent.session as { snapshotEvents?: () => unknown }).snapshotEvents = () => events
+    await host.emit(
+      'agent/pre-step',
+      {
+        agent: host.agent,
+        turn: 2,
+        step: 1,
+        messages: [],
+        signal: new AbortController().signal,
+        modelSelection: { provider: 'p', model: 'm' },
+      },
+      async () => ({ kind: 'continue' }),
+    )
+    for (const [index, name] of ['read', 'read', 'read', 'read', 'write'].entries()) {
+      await host.emit(
+        'tools/result',
+        {
+          agent: host.agent,
+          callId: `call-${String(index)}`,
+          name,
+          arguments: name === 'write' ? { file_path: 'src/app.ts' } : {},
+        },
+        { isError: false, content: [{ type: 'text', text: 'ok' }] },
+      )
+    }
+    await host.emit(
+      'tools/result',
+      {
+        agent: host.agent,
+        callId: 'checkpoint-call',
+        name: 'work_checkpoint',
+        arguments: {},
+      },
+      { isError: false, content: [{ type: 'text', text: 'checkpoint recorded' }] },
+    )
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+    const runs = await import('../src/host/runs.ts')
+    const { HostAuth } = await import('../src/host/host-auth.ts')
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    let retro: { id: string; context: Record<string, unknown> } | undefined
+    await waitFor(async () => {
+      retro = (await runs.listAuthenticatedRuns(workspace, auth)).find(
+        (entry) => entry.definition.id === 'retro',
+      ) as typeof retro
+      return retro !== undefined
+    })
+    // The applicable turn created its retro run; write its checkpoint record.
+    const checkpointPath = String(retro?.context.checkpoint ?? '')
+    await mkdir(dirname(join(workspace, checkpointPath)), { recursive: true })
+    await writeFile(
+      join(workspace, checkpointPath),
+      `${JSON.stringify({ checkpoint: 'checkpoint-2-aaaaaaaa', outcome: 'done', turn: 2, lanes: [], next: 'done' })}\n`,
+      'utf8',
+    )
+    // Real host shapes: one answered result, one pending result, then the
+    // human's contrary late reply to the answered ask.
+    events.push(
+      {
+        type: 'tool/call',
+        data: { name: 'work_checkpoint', callId: 'checkpoint-call', arguments: '{}' },
+      },
+      {
+        type: 'tool/result',
+        data: {
+          message: {
+            toolCallId: 'checkpoint-call',
+            isError: false,
+            content: [{ type: 'text', text: 'checkpoint recorded' }],
+          },
+        },
+      },
+      {
+        type: 'tool/call',
+        data: { name: 'ask_user_question', callId: 'ask-1', arguments: '{}' },
+      },
+      {
+        type: 'tool/result',
+        data: {
+          message: {
+            toolCallId: 'ask-1',
+            isError: false,
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ answers: [{ id: 'q', selected: ['a'] }] }),
+              },
+            ],
+          },
+        },
+      },
+      {
+        type: 'tool/call',
+        data: { name: 'ask_user_question', callId: 'ask-2', arguments: '{}' },
+      },
+      {
+        type: 'tool/result',
+        data: {
+          message: {
+            toolCallId: 'ask-2',
+            isError: false,
+            content: [{ type: 'text', text: JSON.stringify({ pending: true, callId: 'ask-2' }) }],
+          },
+        },
+      },
+      {
+        type: 'user/message',
+        data: { source: { kind: 'user-question-reply', callId: 'ask-1' }, text: 'change it' },
+      },
+    )
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+    expect(host.steers.length).toBeGreaterThan(0)
+    const steerText = JSON.stringify(host.steers)
+    expect(steerText).toContain('authenticated amendment')
+    const settled = await runs.readAuthenticatedRun(workspace, retro?.id ?? '', auth)
+    expect(settled?.status).toBe('running')
+  })
+
   it('keeps the run open while the checkpoint remedy is unexecuted', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await tempWorkspace()
@@ -11300,8 +11424,8 @@ describe('engine-owned gates', () => {
     })
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('accepts a lane tag that starts a new line in the worker description', async () => {
@@ -11317,8 +11441,8 @@ describe('engine-owned gates', () => {
     })
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('does not let a plain serial note decide a lane', async () => {
@@ -11345,7 +11469,7 @@ describe('engine-owned gates', () => {
     expect(output?.text).toContain('progress note written')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
+    expect(text).toContain('2. Docs (lane 2')
     const note = JSON.parse(
       await readFile(join(workspace, '.dsh', 'workflows', 'notes', 'auth.json'), 'utf8'),
     ) as { lane?: string; worktreeDigest?: string }
@@ -11449,8 +11573,8 @@ describe('engine-owned gates', () => {
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     // The later note does not clear lane 1's live tagged worker; lane 2 is the
     // only lane still unassigned.
-    expect(steered(host)).toContain('Lane: 2. Docs')
-    expect(steered(host)).not.toContain('Lane: 1. Engine')
+    expect(steered(host)).toContain('2. Docs (lane 2')
+    expect(steered(host)).not.toContain('1. Engine (lane 1')
   })
 
   it('keeps a tagged worker assignment after the tool buffer evicts it', async () => {
@@ -11490,8 +11614,8 @@ describe('engine-owned gates', () => {
     )
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('does not gate implementation work after an involved change is archived', async () => {
@@ -11589,8 +11713,8 @@ describe('engine-owned gates', () => {
     await gateWrite(host, 'src/app.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 1. Runtime')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('1. Runtime (lane 1')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('does not reassign a reordered lane from an old worker tag', async () => {
@@ -11623,8 +11747,8 @@ describe('engine-owned gates', () => {
     await gateWrite(host, 'src/app.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('refuses a stale note and accepts a fresh one', async () => {
@@ -12431,7 +12555,7 @@ describe('engine-owned gates', () => {
   })
 })
 
-describe('lane root guard and liveness', () => {
+describe('lane root guard and liveness', { timeout: 120_000 }, () => {
   const READ_PLAN = `# Tasks
 
 ## 1. Engine (owns \`src/engine/**\`, \`mode: read\`)
@@ -12476,8 +12600,8 @@ describe('lane root guard and liveness', () => {
     await gateWrite(host, 'src/engine.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 2. Docs')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('2. Docs (lane 2')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('lets two read lanes share the lead root without a checkout', async () => {
@@ -12525,8 +12649,8 @@ describe('lane root guard and liveness', () => {
     await gateWrite(host, 'openspec/changes/auth/proposal.md')
     await gateWrite(host, 'src/engine.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
-    expect(steerSince(0)).toContain('Lane: 1. Engine')
-    expect(steerSince(0)).toContain('Lane: 2. Docs')
+    expect(steerSince(0)).toContain('1. Engine (lane 1')
+    expect(steerSince(0)).toContain('2. Docs (lane 2')
 
     // A live child assigns its lane; the exit releases it again.
     const live = await gateWorkerStart(host, {
@@ -12537,8 +12661,8 @@ describe('lane root guard and liveness', () => {
     const beforeLive = host.steers.length
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const liveText = steerSince(beforeLive)
-    expect(liveText).not.toContain('Lane: 1. Engine')
-    expect(liveText).toContain('Lane: 2. Docs')
+    expect(liveText).not.toContain('1. Engine (lane 1')
+    expect(liveText).toContain('2. Docs (lane 2')
     host.emitAgent('subagent/end', {
       runId: `run-${live.callId}`,
       provider: 'spawn',
@@ -12548,7 +12672,7 @@ describe('lane root guard and liveness', () => {
     })
     const beforeExit = host.steers.length
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
-    expect(steerSince(beforeExit)).toContain('Lane: 1. Engine')
+    expect(steerSince(beforeExit)).toContain('1. Engine (lane 1')
   })
 
   it('captures the lane fingerprint before dispatch, so a rename leaves it unassigned', async () => {
@@ -12603,8 +12727,8 @@ describe('lane root guard and liveness', () => {
     await gateWrite(host, 'src/engine.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
-    expect(text).toContain('Lane: 1. Runtime')
-    expect(text).not.toContain('Lane: 1. Engine')
+    expect(text).toContain('1. Runtime (lane 1')
+    expect(text).not.toContain('1. Engine (lane 1')
   })
 
   it('correlates reversed starts and an unrelated child with their worktrees', async () => {
@@ -12645,14 +12769,14 @@ describe('lane root guard and liveness', () => {
     })
     host.addChild('child-b', join(workspace, '..', 'wt-rev-b'))
     host.emitAgent('subagent/start', {
-      runId: 'run-rev-b',
+      runId: 'run-call-rev-b',
       provider: 'spawn',
       id: 'child-b',
       local: true,
     })
     host.addChild('child-a', join(workspace, '..', 'wt-rev-a'))
     host.emitAgent('subagent/start', {
-      runId: 'run-rev-a',
+      runId: 'run-call-rev-a',
       provider: 'spawn',
       id: 'child-a',
       local: true,

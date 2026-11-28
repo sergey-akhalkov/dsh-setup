@@ -49,6 +49,8 @@ export declare function adHocLaneFingerprint(lane: {
 export interface LaneAssignment {
     /** The plan heading title for a plan lane, or the lane id for an ad-hoc lane. */
     readonly laneKey: string;
+    /** The exact `change#n` plan tag; absent for an ad-hoc lane. */
+    readonly planTag?: string;
     /** The change a plan assignment belongs to; absent for an ad-hoc lane. */
     readonly change?: string;
     readonly fingerprint: string;

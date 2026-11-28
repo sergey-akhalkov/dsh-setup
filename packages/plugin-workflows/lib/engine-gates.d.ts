@@ -129,6 +129,8 @@ export interface LaneGateInput extends GateEvidence {
      * root; a renamed heading or an exited worker leaves the lane unassigned.
      */
     readonly assignments?: readonly LaneAssignment[];
+    /** The effective session directory holding the goal checkpoint records. */
+    readonly checkpointRoot?: string;
     /** The lead worktree root and the session directory the printed paths resolve from. */
     readonly leadRoot?: string;
     readonly sessionCwd?: string;
@@ -152,7 +154,7 @@ export interface LanePlanEvidence {
  * checkpoint up to the turn supplies the lead lane and the blocked headings; a
  * note decides serial only when another runnable lane names the same resource.
  */
-export declare function lanePlanEvidence(workspace: string, change: string, session: string, turn: number | undefined, note: ProgressNote | undefined): Promise<LanePlanEvidence>;
+export declare function lanePlanEvidence(workspace: string, change: string, session: string, turn: number | undefined, note: ProgressNote | undefined, checkpointRoot?: string): Promise<LanePlanEvidence>;
 /**
  * The owned lane-assignment gate. An assignment is a live tagged worker whose
  * fingerprint still matches the heading; a serial note decides a lane only when

@@ -1,13 +1,17 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import {
+  closeSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs'
 import { mkdir, readdir, rename, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
@@ -627,6 +631,8 @@ interface AgentState {
   pendingLaneStarts: Map<string, PendingLaneStart>
   /** Live lane assignments, keyed by lane key; an exit removes its entry. */
   laneAssignments: Map<string, LaneAssignment>
+  /** Reservation ownership by child handle, independent of the lane assignment. */
+  laneRootChildren: Map<string, string>
 }
 
 /** What a shell tool's structured result proves about the command's exit. */
@@ -946,9 +952,52 @@ function workspaceFor(ctx: Context, agent: Agent): string {
 }
 
 /** Continuity records stay at the session's creation directory, not the mutable cwd. */
+function sessionRootsPath(): string {
+  return join(homedir(), '.dsh-setup', 'goal-continuity-session-roots.json')
+}
+
+function readSessionRoot(sessionId: string): string | undefined {
+  try {
+    const value = JSON.parse(readFileSync(sessionRootsPath(), 'utf8')) as {
+      roots?: Record<string, unknown>
+    }
+    const root = value.roots?.[sessionId]
+    return typeof root === 'string' && isAbsolute(root) ? root : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function rememberSessionRoot(sessionId: string, root: string): void {
+  if (!isAbsolute(root)) return
+  let roots: Record<string, string> = {}
+  try {
+    const value = JSON.parse(readFileSync(sessionRootsPath(), 'utf8')) as {
+      roots?: Record<string, unknown>
+    }
+    for (const [id, path] of Object.entries(value.roots ?? {})) {
+      if (typeof path === 'string' && isAbsolute(path)) roots[id] = path
+    }
+  } catch {
+    roots = {}
+  }
+  const entries = Object.entries(roots).filter(([id]) => id !== sessionId)
+  roots = Object.fromEntries([...entries.slice(-499), [sessionId, root]])
+  const file = sessionRootsPath()
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const temporary = `${file}.${randomUUID()}.tmp`
+  writeFileSync(temporary, `${JSON.stringify({ version: 1, roots })}\n`, 'utf8')
+  renameSync(temporary, file)
+}
+
 function stateWorkspaceFor(ctx: Context, agent: Agent): string {
   const cwd = agent.session.header.cwd
-  return typeof cwd === 'string' && cwd !== '' ? cwd : workspaceFor(ctx, agent)
+  if (typeof cwd === 'string' && cwd !== '') return cwd
+  const mapped = readSessionRoot(agent.session.id)
+  if (mapped !== undefined) return mapped
+  const current = workspaceFor(ctx, agent)
+  rememberSessionRoot(agent.session.id, current)
+  return current
 }
 
 /** True when a quoted value looks like an absolute machine path. */
@@ -1371,7 +1420,73 @@ interface QuestionReviewRecord {
   readonly decisionDigest: string
   readonly reviewed: boolean
   readonly classification?: QuestionClassification
+  readonly auth?: string
   readonly at: string
+}
+
+function reviewKeyPath(): string {
+  return join(homedir(), '.dsh-setup', 'goal-continuity-review.key')
+}
+
+let cachedReviewKey: Buffer | undefined
+
+function reviewKey(): Buffer {
+  if (cachedReviewKey !== undefined) return cachedReviewKey
+  const file = reviewKeyPath()
+  try {
+    const raw = readFileSync(file, 'utf8').trim()
+    if (!/^[a-f0-9]{64}$/u.test(raw)) throw new Error('invalid goal-continuity review key')
+    cachedReviewKey = Buffer.from(raw, 'hex')
+    return cachedReviewKey
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const generated = randomBytes(32).toString('hex')
+  try {
+    const fd = openSync(file, 'wx', 0o600)
+    try {
+      writeSync(fd, `${generated}\n`)
+    } finally {
+      closeSync(fd)
+    }
+    cachedReviewKey = Buffer.from(generated, 'hex')
+    return cachedReviewKey
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    const raw = readFileSync(file, 'utf8').trim()
+    if (!/^[a-f0-9]{64}$/u.test(raw)) throw new Error('invalid goal-continuity review key')
+    cachedReviewKey = Buffer.from(raw, 'hex')
+    return cachedReviewKey
+  }
+}
+
+function reviewPayload(record: QuestionReviewRecord): string {
+  return JSON.stringify({
+    goalId: record.goalId,
+    askCallId: record.askCallId,
+    digest: record.digest,
+    decisionDigest: record.decisionDigest,
+    reviewed: record.reviewed,
+    classification: record.classification ?? null,
+  })
+}
+
+function reviewSignature(record: QuestionReviewRecord): string {
+  return createHmac('sha256', reviewKey())
+    .update(`goal-continuity/question-review\n${reviewPayload(record)}`)
+    .digest('hex')
+}
+
+function reviewAuthentic(record: QuestionReviewRecord): boolean {
+  if (typeof record.auth !== 'string' || !/^[a-f0-9]{64}$/u.test(record.auth)) return false
+  try {
+    const expected = Buffer.from(reviewSignature(record), 'hex')
+    const actual = Buffer.from(record.auth, 'hex')
+    return expected.length === actual.length && timingSafeEqual(expected, actual)
+  } catch {
+    return false
+  }
 }
 
 function questionReviewDirectory(workspace: string, goalId: string): string {
@@ -1392,7 +1507,7 @@ function writeQuestionReview(
   reviewed: boolean,
   classification?: QuestionClassification,
 ): void {
-  writeStateRecord(questionReviewPathFor(workspace, goal.id, askCallId), {
+  const record: QuestionReviewRecord = {
     version: 1,
     goalId: goal.id,
     revision: goal.revision,
@@ -1402,7 +1517,11 @@ function writeQuestionReview(
     reviewed,
     ...(classification === undefined ? {} : { classification }),
     at: new Date().toISOString(),
-  } satisfies QuestionReviewRecord)
+  }
+  writeStateRecord(questionReviewPathFor(workspace, goal.id, askCallId), {
+    ...record,
+    auth: reviewSignature(record),
+  })
 }
 
 /** Read one persisted question classification; absent or malformed is no record. */
@@ -1420,7 +1539,8 @@ function readQuestionReview(
     value.askCallId !== askCallId ||
     typeof value.digest !== 'string' ||
     typeof value.decisionDigest !== 'string' ||
-    value.reviewed !== true
+    value.reviewed !== true ||
+    !reviewAuthentic(value)
   ) {
     return undefined
   }
@@ -2891,9 +3011,9 @@ interface LaneStartTag {
 }
 
 const PLAN_TAG =
-  /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_-])/gu
+  /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_#-])/gu
 const CHECKPOINT_TAG =
-  /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?)(?![0-9A-Za-z_-])/gu
+  /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?)(?![0-9A-Za-z_#-])/gu
 
 /**
  * Every tag occurrence in a worker start's name or description, in field order.
@@ -2948,6 +3068,10 @@ interface LaneAssignment {
 }
 
 /** A stable fingerprint of one lane as it stands now. */
+function laneIdDigest(id: string): string {
+  return createHash('sha256').update(id).digest('hex').slice(0, 16)
+}
+
 function laneFingerprint(lane: LanePlan): string {
   return createHash('sha256')
     .update(
@@ -3142,11 +3266,29 @@ function headingToken(token: string): {
   return {}
 }
 
+/** The OpenSpec root enclosing a session directory; the plan lives there. */
+function planRoot(workspace: string): string {
+  let current = resolve(workspace)
+  for (;;) {
+    try {
+      readdirSync(join(current, 'openspec', 'changes'))
+      return current
+    } catch {
+      const parent = resolve(current, '..')
+      if (parent === current) return workspace
+      current = parent
+    }
+  }
+}
+
 /** The level-2 headings of one change, or undefined when its plan is unreadable. */
 function planHeadings(workspace: string, change: string): PlanHeading[] | undefined {
   let markdown: string
   try {
-    markdown = readFileSync(join(workspace, 'openspec', 'changes', change, 'tasks.md'), 'utf8')
+    markdown = readFileSync(
+      join(planRoot(workspace), 'openspec', 'changes', change, 'tasks.md'),
+      'utf8',
+    )
   } catch {
     return undefined
   }
@@ -5616,15 +5758,16 @@ function authenticateDecisions(
     }
     if (
       review === undefined ||
-      !trustedReviews.has(
-        questionReviewKey(
-          goal.id,
-          decision.askCallId,
-          review.digest,
-          review.decisionDigest,
-          review.classification,
-        ),
-      )
+      (review.auth === undefined &&
+        !trustedReviews.has(
+          questionReviewKey(
+            goal.id,
+            decision.askCallId,
+            review.digest,
+            review.decisionDigest,
+            review.classification,
+          ),
+        ))
     ) {
       throw new Error(
         `work_checkpoint.${field} is assumed but its persisted question review is not host-authenticated in this process`,
@@ -5908,7 +6051,7 @@ function installCheckpointTool(
         // record redacts or bounds them, so a dispatch guard sees the same
         // identity at start and close time.
         laneFingerprints: lanes.map((lane) => ({
-          id: lane.id,
+          idDigest: laneIdDigest(lane.id),
           fingerprint: laneFingerprint(lane),
         })),
         laneAges,
@@ -6040,10 +6183,14 @@ function laneStartOf(
   const fingerprints = new Map<string, string>()
   if (Array.isArray(record.laneFingerprints)) {
     for (const entry of record.laneFingerprints) {
-      if (!isRecord(entry)) continue
-      if (typeof entry.id === 'string' && typeof entry.fingerprint === 'string') {
-        fingerprints.set(entry.id, entry.fingerprint)
-      }
+      if (!isRecord(entry) || typeof entry.fingerprint !== 'string') continue
+      const digestId =
+        typeof entry.idDigest === 'string'
+          ? entry.idDigest
+          : typeof entry.id === 'string'
+            ? laneIdDigest(entry.id)
+            : undefined
+      if (digestId !== undefined) fingerprints.set(digestId, entry.fingerprint)
     }
   }
   for (const raw of lanes) {
@@ -6064,7 +6211,7 @@ function laneStartOf(
       blockedBy,
       mode,
     }
-    const fingerprint = fingerprints.get(lane.id)
+    const fingerprint = fingerprints.get(laneIdDigest(lane.id))
     if (fingerprint === undefined) return undefined
     return {
       callId: '',
@@ -6109,27 +6256,18 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
       try {
         const state = stateFor(agent)
         const workspace = workspaceFor(ctx, agent)
-        const childCwd = ctx.agents.get(String(info.id) as never)?.session.header.cwd
-        if (childCwd === undefined) return
-        const sessionCwd = agent.session.header.cwd ?? workspace
-        const expected = canonicalRoot(sessionCwd, childCwd)
-        // Correlate the scoped child with the pending tagged call by the child's
-        // own working directory: a reversed start order or an unrelated child
-        // never steals another call's lane or reservation.
-        let match: [string, PendingLaneStart] | undefined
-        for (const entry of state.pendingLaneStarts) {
-          const [, pending] = entry
-          const candidate =
-            pending.mode === 'write' ? pending.root : canonicalRoot(sessionCwd, pending.cwd ?? '.')
-          if (candidate === expected) {
-            match = entry
-            break
-          }
-        }
+        // Correlate the child with the call's returned run handle. A reversed
+        // start order, an untagged child, or two readers on one root never
+        // steals another call's lane or reservation.
+        const runId = String((info as { runId?: unknown }).runId ?? '')
+        const match = [...state.pendingLaneStarts].find(
+          ([callId]) => callId === runId || `run-${callId}` === runId,
+        )
         if (match === undefined) return
         const [callId, pending] = match
         state.pendingLaneStarts.delete(callId)
         const handle = String(info.id)
+        state.laneRootChildren.set(handle, callId)
         state.laneAssignments.set(pending.laneKey, {
           laneKey: pending.laneKey,
           fingerprint: pending.fingerprint,
@@ -6149,15 +6287,17 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
       try {
         const state = stateFor(agent)
         const handle = String(info.id)
-        let released = false
+        const reservedCall = state.laneRootChildren.get(handle)
+        if (reservedCall !== undefined) {
+          state.laneRootChildren.delete(handle)
+          // Release the reservation this child held even when a replacement
+          // worker has since overwritten the lane assignment.
+          void releaseLaneRoot(workspace(), reservedCall).catch(() => undefined)
+          void releaseLaneRootByChild(workspace(), handle).catch(() => undefined)
+        }
         for (const [key, assignment] of [...state.laneAssignments]) {
           if (assignment.handle !== handle) continue
           state.laneAssignments.delete(key)
-          released = true
-          void releaseLaneRoot(workspace(), assignment.callId).catch(() => undefined)
-        }
-        if (released) {
-          void releaseLaneRootByChild(workspace(), handle).catch(() => undefined)
         }
       } catch {
         // Liveness observation never fails a delegation.
@@ -6195,7 +6335,7 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
         return next()
       }
       const workspace = workspaceFor(ctx, agent)
-      const sessionCwd = agent.session.header.cwd ?? workspace
+      const sessionCwd = workspace
       if (target.cwd === undefined) {
         return {
           kind: 'deny' as const,
@@ -6715,6 +6855,7 @@ export function apply(ctx: Context, config?: Config): void {
         recoveryCause: undefined,
         pendingLaneStarts: new Map(),
         laneAssignments: new Map(),
+        laneRootChildren: new Map(),
       }
       states.set(agent, state)
     }
