@@ -691,30 +691,40 @@ describe('local autonomy state', () => {
 })
 
 describe('effective default policy', () => {
-  function status(config: Parameters<typeof createHarness>[0]): boolean | undefined {
+  async function status(config: Parameters<typeof createHarness>[0]): Promise<boolean | undefined> {
     const harness = createHarness(config)
+    await harness.flush()
     return (harness.ctx.get('goalContinuityStatus') as { defaultOnPending?: boolean } | undefined)
       ?.defaultOnPending
   }
 
-  it('is enabled only while every authenticating prerequisite is present', () => {
-    expect(status({ subagents: true })).toBe(false)
-    expect(status({ reviewVerdict: 'verdict' })).toBe(true)
-    expect(status({ reviewVerdict: 'verdict', config: { defaultOnPending: false } })).toBe(false)
-    expect(status({ subagents: false })).toBe(false)
-    expect(status({ reviewVerdict: 'verdict', config: { checkpoint: { enabled: false } } })).toBe(
+  it('is enabled only while every authenticating prerequisite is present', async () => {
+    expect(await status({ subagents: true })).toBe(false)
+    expect(await status({ reviewVerdict: 'verdict' })).toBe(true)
+    expect(await status({ reviewVerdict: 'verdict', config: { defaultOnPending: false } })).toBe(
       false,
     )
-    expect(status({ reviewVerdict: 'verdict', config: { blockReview: { enabled: false } } })).toBe(
+    expect(await status({ subagents: false })).toBe(false)
+    expect(
+      await status({ reviewVerdict: 'verdict', config: { checkpoint: { enabled: false } } }),
+    ).toBe(false)
+    expect(
+      await status({ reviewVerdict: 'verdict', config: { blockReview: { enabled: false } } }),
+    ).toBe(false)
+    expect(
+      await status({
+        reviewVerdict: 'verdict',
+        config: { blockReview: { reviewQuestions: false } },
+      }),
+    ).toBe(false)
+    expect(await status({ reviewVerdict: 'verdict', reviewProvider: { agentPreset: false } })).toBe(
       false,
     )
     expect(
-      status({ reviewVerdict: 'verdict', config: { blockReview: { reviewQuestions: false } } }),
+      await status({ reviewVerdict: 'verdict', reviewProvider: { inheritsParentContext: true } }),
     ).toBe(false)
-    expect(status({ reviewVerdict: 'verdict', reviewProvider: { agentPreset: false } })).toBe(false)
-    expect(
-      status({ reviewVerdict: 'verdict', reviewProvider: { inheritsParentContext: true } }),
-    ).toBe(false)
+    expect(await status({ reviewVerdict: 'verdict', presets: [] })).toBe(false)
+    expect(await status({ reviewVerdict: 'verdict', presets: ['other'] })).toBe(false)
   })
 })
 

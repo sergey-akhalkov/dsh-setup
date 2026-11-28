@@ -325,6 +325,8 @@ export interface HarnessOptions {
     readonly agentPreset?: boolean
     readonly inheritsParentContext?: boolean
   }
+  /** Preset ids the fake agent-preset roster exposes. */
+  readonly presets?: readonly string[]
 }
 
 export async function flush(): Promise<void> {
@@ -431,6 +433,11 @@ export function createHarness(options: HarnessOptions = {}): Harness {
           stopReason: 'completed',
         }),
         dispose: async () => undefined,
+      }),
+    } as never)
+    ctx.provide('agentPresets', {
+      remoteExportList: async () => ({
+        presets: (options.presets ?? ['goal-reviewer']).map((id) => ({ id })),
       }),
     } as never)
   } else if (options.subagents === true) ctx.provide('subagents', {} as never)

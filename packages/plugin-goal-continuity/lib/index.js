@@ -1369,7 +1369,9 @@ async function awaitReview(activation, timeoutMs, signal) {
     return settled;
 }
 /** Whether the configured reviewer could actually start a fresh read-only child. */
-function reviewRuntimeAvailable(ctx, config) {
+function reviewRuntimeAvailable(ctx, config, presetAvailable = true) {
+    if (!presetAvailable)
+        return false;
     const subagents = optionalService(ctx, 'subagents');
     if (subagents === undefined)
         return false;
@@ -4228,6 +4230,10 @@ function authenticateDecisions(agent, workspace, goal, decisions, config, truste
         return { ...decision, option: declared };
     });
 }
+/** A fixed-length identity for a complete decision label, stored beside its display text. */
+function decisionIdentity(value) {
+    return createHash('sha256').update(value).digest('hex').slice(0, 32);
+}
 /** The bounded, redacted decisions the checkpoint record stores. */
 function storedDecisions(decisions, workspace) {
     return decisions.map((decision) => ({
@@ -4460,6 +4466,10 @@ function installCheckpointTool(ctx, stateFor, config) {
                 })),
                 laneAges,
                 decisions: decisionRecord,
+                decisionKeys: decisionRecord.map((decision) => ({
+                    id: decisionIdentity(decision.id),
+                    askCallId: decisionIdentity(decision.askCallId),
+                })),
                 ...(input.bottleneck === undefined
                     ? {}
                     : {
@@ -5039,6 +5049,7 @@ export function apply(ctx, config) {
     const resolved = resolveConfig(config);
     const states = new WeakMap();
     let checkpointToolInstalled = false;
+    let reviewerPresetAvailable = true;
     /** The assumption policy is effective only when a usable reviewer runtime exists. */
     function effectiveDefaultOnPending() {
         if (!resolved.enabled || !resolved.defaultOnPending)
@@ -5047,7 +5058,7 @@ export function apply(ctx, config) {
             return false;
         if (!resolved.blockReview.enabled || !resolved.blockReview.reviewQuestions)
             return false;
-        return reviewRuntimeAvailable(ctx, resolved.blockReview);
+        return reviewRuntimeAvailable(ctx, resolved.blockReview, reviewerPresetAvailable);
     }
     // The workflow engine resolves per-signal legacy ownership from this status:
     // `automation: false` means the checkpoint gates will not steer.
@@ -5065,6 +5076,19 @@ export function apply(ctx, config) {
         installReviewerScope(ctx, resolved.blockReview.reviewerPreset);
     }
     installBlockReview(ctx, resolved.blockReview);
+    ctx.inject(['agentPresets'], (scope) => {
+        const service = scope.get('agentPresets');
+        if (service === undefined || typeof service.remoteExportList !== 'function')
+            return;
+        void service
+            .remoteExportList()
+            .then((roster) => {
+            reviewerPresetAvailable = roster.presets.some((preset) => preset.id === resolved.blockReview.reviewerPreset);
+        })
+            .catch(() => {
+            reviewerPresetAvailable = false;
+        });
+    });
     installReviewerPresetHiding(ctx);
     const mountedAt = Date.now();
     if (resolved.checkpoint.enabled) {

@@ -1161,11 +1161,18 @@ export function checkpointCloseIssue(input) {
             return `an answer to ask ${uncovered.askCallId} has no authenticated amendment; record one before the close`;
         }
         const decision = decisions.find((entry) => entry.id === id || entry.askCallId === id);
-        if (decision === undefined) {
+        let matched = decision;
+        if (matched === undefined && Array.isArray(record.decisionKeys)) {
+            const wanted = createHash('sha256').update(id).digest('hex').slice(0, 32);
+            const index = record.decisionKeys.findIndex((entry) => isRecord(entry) && (entry.id === wanted || entry.askCallId === wanted));
+            if (index >= 0)
+                matched = decisions[index];
+        }
+        if (matched === undefined) {
             return `bottleneck "${id}" needs the authenticated answer or assumption recorded in an amended work_checkpoint; a dispatched or pending question alone does not satisfy it`;
         }
-        if (decision.kind === 'assumed') {
-            if (decision.reversible !== true) {
+        if (matched.kind === 'assumed') {
+            if (matched.reversible !== true) {
                 return `bottleneck "${id}" records an assumed decision that is not reversible; record an authenticated answer or a reversible operational default`;
             }
             if (input.defaultOnPending !== true) {
@@ -1198,18 +1205,18 @@ export function checkpointCloseIssue(input) {
         const order = input.checkpointOrder ?? lastCheckpointCall.seq;
         // Any answer after the checkpoint, even for a different question, needs an
         // amendment before the close can prove the decision set is current.
-        const newerAnswer = (input.questionReplies ?? []).find((reply) => reply.askCallId !== decision.askCallId && order !== undefined && reply.order > order);
+        const newerAnswer = (input.questionReplies ?? []).find((reply) => reply.askCallId !== matched.askCallId && order !== undefined && reply.order > order);
         if (newerAnswer !== undefined) {
             return `a newer answer to ask ${newerAnswer.askCallId} arrived after the checkpoint; record an amended work_checkpoint naming it before the close`;
         }
-        if (decision.kind === 'assumed') {
-            const superseded = (input.questionReplies ?? []).some((reply) => reply.askCallId === decision.askCallId && (order === undefined || reply.order > order));
+        if (matched.kind === 'assumed') {
+            const superseded = (input.questionReplies ?? []).some((reply) => reply.askCallId === matched.askCallId && (order === undefined || reply.order > order));
             if (superseded) {
                 return `a late answer to the question behind bottleneck "${id}" supersedes its assumed decision; record the answered decision in a new work_checkpoint`;
             }
         }
         else {
-            const reply = (input.questionReplies ?? []).find((entry) => entry.askCallId === decision.askCallId);
+            const reply = (input.questionReplies ?? []).find((entry) => entry.askCallId === matched.askCallId);
             if (reply !== undefined && order !== undefined && reply.order >= order) {
                 return `the answer recorded for bottleneck "${id}" arrived after the checkpoint; record the amended answered decision before the close`;
             }

@@ -1096,6 +1096,55 @@ describe('owned checkpoint decisions', () => {
     ).toContain('arrived after the checkpoint')
   })
 
+  it('matches a long decision id through its stored identity digest', () => {
+    const longId = 'x'.repeat(200)
+    const storedId = longId.slice(0, 120)
+    const decisions = [{ id: storedId, askCallId: 'ask-long', kind: 'answered' }]
+    const digest = createHash('sha256')
+      .update(JSON.stringify({ checkpointId: 'checkpoint-1-aaaaaaaa', revision: 1, decisions }))
+      .digest('hex')
+    expect(
+      checkpointCloseIssue({
+        record: {
+          version: 2,
+          checkpoint: 'checkpoint-1-aaaaaaaa',
+          revision: 1,
+          outcome: 'continue',
+          callId: 'call-cp',
+          digest,
+          lanes: [],
+          decisions,
+          decisionKeys: [
+            {
+              id: createHash('sha256').update(longId).digest('hex').slice(0, 32),
+              askCallId: createHash('sha256').update('ask-long').digest('hex').slice(0, 32),
+            },
+          ],
+          bottleneck: {
+            id: longId,
+            owner: 'lead',
+            action: 'user_decision',
+            blockingLanes: [],
+          },
+        },
+        checkpointId: 'checkpoint-1-aaaaaaaa',
+        observations: [
+          {
+            toolName: 'work_checkpoint',
+            arguments: {},
+            ok: true,
+            seq: 1,
+            callId: 'call-cp',
+            detail: `Decision digest ${digest}; call call-cp.`,
+          },
+        ],
+        bottleneckAge: 0,
+        checkpointOrder: 2,
+        defaultOnPending: true,
+      }),
+    ).toBeUndefined()
+  })
+
   it('binds the persisted bottleneck age to the write-time digest', () => {
     const decisions = [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }]
     const digest = createHash('sha256')
