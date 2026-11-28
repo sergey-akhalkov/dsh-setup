@@ -127,6 +127,12 @@ importers:
         specifier: 0.2.2-rc.2
         version: 0.2.2-rc.2(9243c02afbda0c330f1e62374057fbfd)
 
+  packages/plugin-dependencies:
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.1.0
+        version: 4.1.0
+
   packages/plugin-exploratory-testing:
     devDependencies:
       '@deepseek-ai/cordis':

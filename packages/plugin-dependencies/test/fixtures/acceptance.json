@@ -1,0 +1,70 @@
+{
+  "checkedAt": "2026-11-28T12:00:00.000Z",
+  "runtimes": { "dsh": "0.2.2-rc.2", "node": "24.18.0" },
+  "rowIds": [
+    "openspec-assets",
+    "huashu-design",
+    "codex-fork",
+    "pnpm",
+    "serena-agent",
+    "node",
+    "hindsight-embed",
+    "uv"
+  ],
+  "presence": {
+    "files": ["home\\.local\\bin\\hindsight-embed.exe", "bin\\uv.exe"],
+    "denied": []
+  },
+  "responses": {
+    "https://api.github.com/repos/Fission-AI/OpenSpec/releases?per_page=100": [
+      {
+        "tag_name": "v1.16.0",
+        "html_url": "https://github.com/Fission-AI/OpenSpec/releases/tag/v1.16.0"
+      },
+      {
+        "tag_name": "v1.17.0",
+        "html_url": "https://github.com/Fission-AI/OpenSpec/releases/tag/v1.17.0"
+      }
+    ],
+    "https://api.github.com/repos/alchaincyf/huashu-design/releases?per_page=100": [
+      {
+        "tag_name": "v2.0.0",
+        "html_url": "https://github.com/alchaincyf/huashu-design/releases/tag/v2.0.0"
+      }
+    ],
+    "https://api.github.com/repos/alchaincyf/huashu-design/git/ref/tags/v2.0.0": {
+      "object": { "type": "commit", "sha": "cccccccccccccccccccccccccccccccccccccccc" }
+    },
+    "https://api.github.com/repos/alchaincyf/huashu-design/compare/937113133ae446a69ea19d4ceed6cbd2ed3c7735...cccccccccccccccccccccccccccccccccccccccc": {
+      "status": "ahead"
+    },
+    "https://registry.npmjs.org/@deepseek-ai%2Fdsh-subagent-codex": {
+      "versions": {
+        "0.2.1-rc.3": {},
+        "0.3.0": {}
+      }
+    },
+    "https://registry.npmjs.org/pnpm": {
+      "versions": {
+        "11.28.5": {},
+        "11.28.6": {}
+      }
+    },
+    "https://nodejs.org/dist/index.json": [
+      { "version": "v25.0.0" },
+      { "version": "v24.18.0" },
+      { "version": "v24.7.0" }
+    ],
+    "https://pypi.org/pypi/serena-agent/json": {
+      "releases": {
+        "1.7.0": {},
+        "2.0.0": {}
+      }
+    },
+    "https://pypi.org/pypi/hindsight-embed/json": {
+      "releases": {
+        "1.1.0": {}
+      }
+    }
+  }
+}

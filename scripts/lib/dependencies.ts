@@ -1,0 +1,647 @@
+/**
+ * Dependency-inventory validation: derives the required upstream set from the
+ * owning documents, proves every derived upstream has exactly one row, and
+ * fails when a row's pin disagrees with the document that owns it. Runs fully
+ * offline. The inventory schema itself lives in the plugin package so the Host
+ * and this validator share one definition.
+ */
+
+import { readdirSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { parse as parseYaml } from 'yaml'
+import {
+  type Inventory,
+  type InventoryRow,
+  readInventory,
+} from '../../packages/plugin-dependencies/src/host/inventory.ts'
+import {
+  formatVersion,
+  normalizeRange,
+  validVersionText,
+} from '../../packages/plugin-dependencies/src/host/version.ts'
+
+/** Repository path of the one inventory document. */
+export const INVENTORY_PATH = 'packages/plugin-dependencies/dependencies.yml'
+
+/** The generated data module the Host imports. */
+export const INVENTORY_MODULE_PATH = 'packages/plugin-dependencies/src/host/inventory.generated.ts'
+
+/** Read-only view of the repository the checker needs. */
+export interface RepoSource {
+  /** File text, or undefined when the path does not exist. */
+  read(path: string): string | undefined
+  /** Direct child names of a directory, or an empty list when it does not exist. */
+  list(directory: string): string[]
+}
+
+/** A filesystem-backed source rooted at the repository. */
+export function createFileRepo(root: string): RepoSource {
+  const absolute = (path: string): string => resolve(root, path)
+  return {
+    read(path) {
+      try {
+        return readFileSync(absolute(path), 'utf8')
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOENT' || code === 'ENOTDIR') return undefined
+        throw error
+      }
+    },
+    list(directory) {
+      try {
+        return readdirSync(absolute(directory))
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOENT' || code === 'ENOTDIR') return []
+        throw error
+      }
+    },
+  }
+}
+
+/** Parse the committed inventory, or throw with the YAML/schema message. */
+export function loadInventory(text: string): Inventory {
+  return readInventory(parseYaml(text))
+}
+
+/** Render the Host's generated data module from the parsed inventory. */
+export function renderInventoryModule(inventory: Inventory): string {
+  const data = JSON.stringify(inventory, null, 2)
+  return `// Generated from dependencies.yml by scripts/generate.ts; do not edit.
+import type { Inventory } from './inventory.js'
+
+export const INVENTORY: Inventory = ${data}
+`
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readJson(repo: RepoSource, path: string): unknown {
+  const text = repo.read(path)
+  if (text === undefined) throw new Error(`${path} is missing`)
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new Error(`${path} is not valid JSON`)
+  }
+}
+
+function asRecord(value: unknown, field: string): Record<string, unknown> {
+  if (!isRecord(value)) throw new Error(`${field} must be an object`)
+  return value
+}
+
+function packageDirs(repo: RepoSource): string[] {
+  return repo.list('packages').filter((name) => !name.startsWith('.'))
+}
+
+/** One workspace package manifest and its repository path. */
+interface WorkspaceManifest {
+  readonly path: string
+  readonly name: string
+  readonly dependencies: Readonly<Record<string, string>>
+  readonly devDependencies: Readonly<Record<string, string>>
+}
+
+function workspaceManifests(repo: RepoSource): WorkspaceManifest[] {
+  const manifests: WorkspaceManifest[] = []
+  for (const directory of packageDirs(repo)) {
+    const path = `packages/${directory}/package.json`
+    const text = repo.read(path)
+    if (text === undefined) continue
+    let value: unknown
+    try {
+      value = JSON.parse(text)
+    } catch {
+      throw new Error(`${path} is not valid JSON`)
+    }
+    const manifest = asRecord(value, path)
+    if (typeof manifest.name !== 'string') throw new Error(`${path}: name is missing`)
+    manifests.push({
+      path,
+      name: manifest.name,
+      dependencies: isRecord(manifest.dependencies)
+        ? (manifest.dependencies as Record<string, string>)
+        : {},
+      devDependencies: isRecord(manifest.devDependencies)
+        ? (manifest.devDependencies as Record<string, string>)
+        : {},
+    })
+  }
+  return manifests
+}
+
+/** A row keyed by the third-party package it describes. */
+function rowForPackage(rows: readonly InventoryRow[], name: string): InventoryRow[] {
+  return rows.filter((row) => {
+    if (row.source.kind === 'npm' || row.source.kind === 'pypi') return row.source.package === name
+    if (row.source.kind === 'github') return false
+    return false
+  })
+}
+
+function rowForRepository(rows: readonly InventoryRow[], repository: string): InventoryRow[] {
+  return rows.filter((row) => row.source.kind === 'github' && row.source.repository === repository)
+}
+
+function short(value: string, limit = 24): string {
+  return value.length <= limit ? value : `${value.slice(0, limit)}…`
+}
+
+/**
+ * Check one inventory against the repository documents.
+ * @param inventory - parsed inventory.
+ * @param repo - repository view.
+ * @returns human-readable problems; an empty list is a pass.
+ */
+export function checkDependencies(inventory: Inventory, repo: RepoSource): string[] {
+  const problems: string[] = []
+  const fail = (message: string): void => {
+    problems.push(message)
+  }
+
+  const rows = inventory.rows
+  const rowById = new Map(rows.map((row) => [row.id, row]))
+
+  // Row-level shape and display checks.
+  for (const row of rows) {
+    const where = `row "${row.id}"`
+    if (repo.read(row.owner.document) === undefined) {
+      fail(`${where}: owning document "${row.owner.document}" is missing`)
+    }
+    if (row.shape === 'release') {
+      if (row.pinned !== null && !validVersionText(row.pinned)) {
+        fail(`${where}: pinned "${row.pinned}" is not a version`)
+      }
+      if (
+        row.range !== undefined &&
+        row.range !== null &&
+        normalizeRange(row.range) === undefined
+      ) {
+        fail(`${where}: range "${row.range}" is not one of the accepted forms`)
+      }
+      if (row.pinned !== null && !row.update.command.includes('{target}')) {
+        fail(`${where}: update command does not name {target}`)
+      }
+    }
+    if (row.shape === 'fork') {
+      if (row.pinned === null || !validVersionText(row.pinned)) {
+        fail(`${where}: fork pin is not a version`)
+      }
+      if (row.fork === undefined) fail(`${where}: fork metadata is missing`)
+      if (row.pinned !== null && !row.update.command.includes('{target}')) {
+        fail(`${where}: update command does not name {target}`)
+      }
+    }
+    if (row.shape === 'commit') {
+      if (row.pinned === null || !/^[0-9a-f]{40}$/u.test(row.pinned)) {
+        fail(`${where}: commit pin is not 40 hex characters`)
+      }
+      if (!row.update.command.includes('{target}')) {
+        fail(`${where}: update command does not name {target}`)
+      }
+    }
+    if (row.shape === 'range') {
+      if (
+        row.range === undefined ||
+        row.range === null ||
+        normalizeRange(row.range) === undefined
+      ) {
+        fail(`${where}: range "${row.range ?? ''}" is not one of the accepted forms`)
+      }
+      if (!row.update.command.includes('{range}')) {
+        fail(`${where}: update command does not name {range}`)
+      }
+    }
+    if (row.shape === 'presence' && row.presence === undefined) {
+      fail(`${where}: presence locations are missing`)
+    }
+  }
+
+  // 1. Provenance locks: one row per lock, pinned at the lock's upstream version.
+  for (const directory of packageDirs(repo)) {
+    const packageDir = `packages/${directory}`
+    for (const file of repo.list(packageDir).filter((name) => name.endsWith('.lock.json'))) {
+      const path = `${packageDir}/${file}`
+      try {
+        const lock = asRecord(readJson(repo, path), path)
+        const upstream = asRecord(lock.upstream, `${path}.upstream`)
+        const version = asRecord(upstream, `${path}.upstream`).version
+        if (typeof version !== 'string' || !validVersionText(version)) {
+          fail(`${path}: upstream.version is not a version`)
+          continue
+        }
+        const matching = rows.filter((row) => row.owner.document === path)
+        if (matching.length === 0) {
+          fail(`${path}: derived provenance upstream ${short(version)} has no inventory row`)
+          continue
+        }
+        if (matching.length > 1) {
+          fail(`${path}: more than one row owns this lock`)
+        }
+        for (const row of matching) {
+          if (row.pinned !== version) {
+            fail(
+              `${path}: lock version ${version} disagrees with row "${row.id}" pin ${row.pinned ?? 'none'}`,
+            )
+          }
+          if (
+            row.source.kind === 'github' &&
+            typeof upstream.repository === 'string' &&
+            row.source.repository !== upstream.repository.replace(/^https:\/\/github\.com\//u, '')
+          ) {
+            fail(`${path}: upstream.repository disagrees with row "${row.id}" source`)
+          }
+        }
+      } catch (error) {
+        fail(error instanceof Error ? error.message : String(error))
+      }
+    }
+  }
+
+  // 2. Git bundle specifications: each pinned spec is a commit row.
+  try {
+    const dsh = asRecord(readJson(repo, 'dsh.json'), 'dsh.json')
+    const installBundles = asRecord(dsh.installBundles, 'dsh.json.installBundles')
+    const git = installBundles.git
+    if (!Array.isArray(git)) throw new Error('dsh.json.installBundles.git must be a list')
+    for (const spec of git) {
+      if (typeof spec !== 'string')
+        throw new Error('dsh.json.installBundles.git entry must be a string')
+      const match = /^(?:github:)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([0-9a-f]{40})$/u.exec(spec)
+      if (match === null) throw new Error(`dsh.json: git bundle spec is not commit-pinned: ${spec}`)
+      const repository = match[1] ?? ''
+      const commit = match[2] ?? ''
+      const matching = rowForRepository(rows, repository).filter((row) => row.shape === 'commit')
+      if (matching.length === 0) {
+        fail(`dsh.json: derived git upstream ${repository} has no commit row`)
+        continue
+      }
+      for (const row of matching) {
+        if (row.pinned !== commit) {
+          fail(
+            `dsh.json: git pin ${commit} disagrees with row "${row.id}" pin ${row.pinned ?? 'none'}`,
+          )
+        }
+      }
+    }
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error))
+  }
+
+  // 3. Setup owner-default pins: each `name==version` or `name@version` has a row.
+  const defaultsText = repo.read('packages/setup/defaults.yml')
+  if (defaultsText !== undefined) {
+    const pins = new Set<string>()
+    for (const match of defaultsText.matchAll(
+      /(?<![@\w])(@?[A-Za-z0-9][A-Za-z0-9._/-]*)(?:==|@)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/gu,
+    )) {
+      const name = match[1] ?? ''
+      const version = match[2] ?? ''
+      pins.add(`${name}@${version}`)
+    }
+    for (const pin of pins) {
+      const separator = pin.lastIndexOf('@')
+      const name = pin.slice(0, separator)
+      const version = pin.slice(separator + 1)
+      const matching = rowForPackage(rows, name)
+      if (matching.length === 0) {
+        fail(`packages/setup/defaults.yml: derived pin ${name} has no inventory row`)
+        continue
+      }
+      for (const row of matching) {
+        if (row.pinned !== version) {
+          fail(
+            `packages/setup/defaults.yml: pin ${name} ${version} disagrees with row "${row.id}" pin ${row.pinned ?? 'none'}`,
+          )
+        }
+      }
+    }
+  } else {
+    fail('packages/setup/defaults.yml is missing')
+  }
+
+  // 4. Engine and toolchain ranges from dsh.json and the root package.json.
+  try {
+    const dsh = asRecord(readJson(repo, 'dsh.json'), 'dsh.json')
+    const root = asRecord(readJson(repo, 'package.json'), 'package.json')
+    const engines = asRecord(root.engines, 'package.json.engines')
+    const engineRange = dsh.enginesDsh
+    const nodeRange = engines.node
+    const pnpmRange = engines.pnpm
+    const packageManager = root.packageManager
+    if (typeof engineRange !== 'string' || normalizeRange(engineRange) === undefined) {
+      fail('dsh.json: enginesDsh is not an accepted range')
+    }
+    if (typeof nodeRange !== 'string' || normalizeRange(nodeRange) === undefined) {
+      fail('package.json: engines.node is not an accepted range')
+    }
+    if (typeof pnpmRange !== 'string' || normalizeRange(pnpmRange) === undefined) {
+      fail('package.json: engines.pnpm is not an accepted range')
+    }
+    if (
+      typeof packageManager !== 'string' ||
+      !/^pnpm@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(packageManager)
+    ) {
+      fail('package.json: packageManager is not a pinned pnpm version')
+    }
+    const rangeRows = rows.filter((row) => row.shape === 'range')
+    const engine = rangeRows.find((row) => row.runtime === 'dsh')
+    if (engine === undefined) fail('dsh.json: derived engine range has no inventory row')
+    else if (engine.range !== engineRange) {
+      fail(
+        `dsh.json: enginesDsh ${String(engineRange)} disagrees with row "${engine.id}" range ${String(engine.range)}`,
+      )
+    }
+    const node = rangeRows.find((row) => row.runtime === 'node')
+    if (node === undefined) fail('package.json: derived Node range has no inventory row')
+    else if (node.range !== nodeRange) {
+      fail(
+        `package.json: engines.node ${String(nodeRange)} disagrees with row "${node.id}" range ${String(node.range)}`,
+      )
+    }
+    if (typeof packageManager === 'string') {
+      const version = packageManager.slice('pnpm@'.length)
+      const pnpm = rowForPackage(rows, 'pnpm').filter((row) => row.shape === 'release')
+      if (pnpm.length === 0) fail('package.json: derived pnpm pin has no inventory row')
+      for (const row of pnpm) {
+        if (row.pinned !== version) {
+          fail(
+            `package.json: packageManager ${version} disagrees with row "${row.id}" pin ${row.pinned ?? 'none'}`,
+          )
+        }
+        if (row.range !== undefined && row.range !== pnpmRange) {
+          fail(
+            `package.json: engines.pnpm ${String(pnpmRange)} disagrees with row "${row.id}" range ${String(row.range)}`,
+          )
+        }
+      }
+    }
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error))
+  }
+
+  // 5. NOTICE forks: the fork version and its bundled runtime dependency.
+  for (const directory of packageDirs(repo)) {
+    const path = `packages/${directory}/NOTICE`
+    const text = repo.read(path)
+    if (text === undefined) continue
+    const version = /\bversion\s*`([^`]+)`/u.exec(text)?.[1]
+    const provider = /\bprovider\s*`([^`]+)`/u.exec(text)?.[1]
+    const bundled = /pinned npm release\s+`([^`]+)`\s+`([^`]+)`/u.exec(text)
+    if (version === undefined || provider === undefined) {
+      fail(`${path}: NOTICE does not declare a provider version`)
+      continue
+    }
+    const matching = rows.filter((row) => row.shape === 'fork' && row.owner.document === path)
+    if (matching.length === 0) {
+      fail(`${path}: derived fork ${provider} ${version} has no inventory row`)
+      continue
+    }
+    for (const row of matching) {
+      if (row.pinned !== version) {
+        fail(
+          `${path}: NOTICE version ${version} disagrees with row "${row.id}" pin ${row.pinned ?? 'none'}`,
+        )
+      }
+      if (row.fork === undefined || row.fork.upstream !== provider) {
+        fail(`${path}: NOTICE provider ${provider} disagrees with row "${row.id}" fork upstream`)
+      } else if (bundled !== null) {
+        const bundledName = bundled[1] ?? ''
+        const bundledVersion = bundled[2] ?? ''
+        const declared = row.fork.bundled.find((entry) => entry.package === bundledName)
+        if (declared === undefined) {
+          fail(`${path}: NOTICE bundled ${bundledName} has no entry in row "${row.id}"`)
+        } else if (declared.version !== bundledVersion) {
+          fail(
+            `${path}: NOTICE bundled ${bundledName} ${bundledVersion} disagrees with row "${row.id}" (${declared.version})`,
+          )
+        }
+      }
+    }
+  }
+
+  // 6. Production dependencies of every shipped/workspace package.
+  const production = new Map<string, Set<string>>()
+  for (const manifest of workspaceManifests(repo)) {
+    for (const [name, version] of Object.entries(manifest.dependencies)) {
+      if (name.startsWith('@dsh-setup/')) continue
+      const versions = production.get(name) ?? new Set<string>()
+      versions.add(version)
+      production.set(name, versions)
+    }
+  }
+  for (const [name, versions] of production) {
+    const byPackage = rowForPackage(rows, name)
+    const covered = rows.filter((row) => row.covers?.[name] !== undefined)
+    const matched = [...byPackage, ...covered]
+    if (matched.length === 0) {
+      fail(`derived production dependency ${name} has no inventory row and no covering row`)
+      continue
+    }
+    if (matched.length > 1) {
+      fail(
+        `derived production dependency ${name} has ${String(matched.length)} rows; exactly one row must own it`,
+      )
+      continue
+    }
+    for (const version of versions) {
+      const row = matched[0] as InventoryRow
+      if (byPackage.length === 1) {
+        if (validVersionText(version)) {
+          if (row.pinned !== version) {
+            fail(
+              `production dependency ${name} declares ${version}, row "${row.id}" pins ${row.pinned ?? 'none'}`,
+            )
+          }
+        } else if (normalizeRange(version) !== undefined) {
+          const declaredRange =
+            row.range === undefined || row.range === null ? undefined : normalizeRange(row.range)
+          if (
+            declaredRange === undefined ||
+            formatRange(declaredRange) !== formatRange(normalizeRange(version)!)
+          ) {
+            fail(
+              `production dependency ${name} declares range ${version}, row "${row.id}" declares ${row.range ?? 'none'}`,
+            )
+          }
+        } else {
+          fail(`production dependency ${name} declares unsupported version syntax ${version}`)
+        }
+      } else {
+        const coveredVersion = row.covers?.[name]
+        if (coveredVersion !== version) {
+          fail(
+            `production dependency ${name} declares ${version}, covering row "${row.id}" records ${String(coveredVersion)}`,
+          )
+        }
+      }
+    }
+  }
+
+  // 6b. Vendored baselines: a vendored copy's concrete version is the row's baseline.
+  const vendored = vendoredPackages(repo)
+  for (const [name, version] of vendored) {
+    if (!production.has(name)) continue
+    const matching = [
+      ...rowForPackage(rows, name),
+      ...rows.filter((row) => row.covers?.[name] !== undefined),
+    ]
+    if (matching.length !== 1) continue
+    const row = matching[0] as InventoryRow
+    const actual = row.covers?.[name] ?? row.pinned
+    if (actual !== version) {
+      fail(
+        `vendored package ${name} ${version} disagrees with row "${row.id}" baseline ${String(actual ?? 'none')}`,
+      )
+    }
+  }
+
+  // 7. Declared prerequisite coverage: every entry has a row and the row's document still names the command.
+  const coverageIds = new Set<string>()
+  for (const entry of inventory.prerequisiteCoverage) {
+    coverageIds.add(entry.id)
+    const row = rowById.get(entry.id)
+    if (row === undefined) {
+      fail(`prerequisite coverage "${entry.id}" has no inventory row`)
+      continue
+    }
+    if (row.owner.document !== entry.document) {
+      fail(
+        `prerequisite coverage "${entry.id}" names ${entry.document}, row owner is ${row.owner.document}`,
+      )
+    }
+    const document = repo.read(entry.document)
+    if (document === undefined) {
+      fail(`prerequisite coverage "${entry.id}": ${entry.document} is missing`)
+    } else if (!document.includes(entry.command)) {
+      fail(
+        `prerequisite coverage "${entry.id}": ${entry.document} no longer contains its command "${entry.command}"`,
+      )
+    }
+  }
+  for (const row of rows.filter((candidate) => candidate.shape === 'presence')) {
+    if (!coverageIds.has(row.id)) {
+      fail(`row "${row.id}" is a documented prerequisite but is missing from prerequisite coverage`)
+    }
+  }
+
+  // Documented OpenSpec CLI drift: the command, the row, and the assets are one version.
+  const assets = rows.find((row) => row.id === 'openspec-assets')
+  const cliCommand = inventory.prerequisiteCoverage.find(
+    (entry) => entry.id === 'openspec-cli',
+  )?.command
+  if (cliCommand !== undefined) {
+    const commandVersion = /@fission-ai\/openspec@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/u.exec(
+      cliCommand,
+    )?.[1]
+    if (commandVersion === undefined) {
+      fail('prerequisite coverage "openspec-cli": the documented command does not name a version')
+    } else if (assets?.pinned !== undefined && assets.pinned !== commandVersion) {
+      fail(
+        `documented OpenSpec CLI command names ${commandVersion}, the vendored assets are ${String(assets.pinned)}`,
+      )
+    }
+  }
+
+  // 8. Installer-owned tool pin: `$ToolVersion` paired with a `tool install <name>==`.
+  const installer = repo.read('install.ps1')
+  if (installer !== undefined) {
+    const toolVersion = /\$ToolVersion\s*=\s*'([^']+)'/u.exec(installer)?.[1]
+    const toolName = /'install'\s*,\s*\('([A-Za-z0-9._-]+)==/u.exec(installer)?.[1]
+    if (toolVersion === undefined || toolName === undefined) {
+      fail('install.ps1: the installer-owned tool pin could not be read')
+    } else if (!validVersionText(toolVersion)) {
+      fail(`install.ps1: $ToolVersion "${toolVersion}" is not a version`)
+    } else {
+      const matching = rowForPackage(rows, toolName).filter((row) => row.shape === 'release')
+      if (matching.length === 0) {
+        fail(`install.ps1: derived installer pin ${toolName} ${toolVersion} has no inventory row`)
+      }
+      for (const row of matching) {
+        if (row.pinned !== toolVersion) {
+          fail(
+            `install.ps1: $ToolVersion ${toolVersion} disagrees with row "${row.id}" pin ${row.pinned ?? 'none'}`,
+          )
+        }
+      }
+    }
+  } else {
+    fail('install.ps1 is missing')
+  }
+
+  // Exclusions: build-only and host requirement classes stay out of rows and derived sets.
+  try {
+    const root = asRecord(readJson(repo, 'package.json'), 'package.json')
+    const devDependencies = isRecord(root.devDependencies) ? Object.keys(root.devDependencies) : []
+    const productionNames = new Set(production.keys())
+    for (const excluded of inventory.exclusions.build) {
+      if (!devDependencies.includes(excluded.package)) {
+        fail(`exclusion "${excluded.package}" is not in the root devDependencies`)
+      }
+      if (productionNames.has(excluded.package)) {
+        fail(`exclusion "${excluded.package}" is a production dependency and keeps its row`)
+      }
+      if (
+        rows.some(
+          (row) =>
+            (row.source.kind === 'npm' || row.source.kind === 'pypi') &&
+            row.source.package === excluded.package,
+        ) ||
+        rows.some((row) => row.covers?.[excluded.package] !== undefined)
+      ) {
+        fail(`exclusion "${excluded.package}" also appears in the inventory rows`)
+      }
+    }
+    const excludedBuild = new Set(inventory.exclusions.build.map((entry) => entry.package))
+    for (const name of devDependencies) {
+      if (!productionNames.has(name) && !excludedBuild.has(name)) {
+        fail(`root devDependency "${name}" is build-time only and must be named in the exclusions`)
+      }
+    }
+    const hostNames = new Set(inventory.exclusions.host.map((entry) => entry.name))
+    for (const row of rows) {
+      if (hostNames.has(row.id) || hostNames.has(row.name)) {
+        fail(`host requirement exclusion also appears as row "${row.id}"`)
+      }
+    }
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error))
+  }
+
+  return problems
+}
+
+function formatRange(range: ReturnType<typeof normalizeRange>): string {
+  if (range === undefined) return ''
+  return `${range.floor.operator}${formatVersion(range.floor.version)} ${range.ceiling.operator}${formatVersion(range.ceiling.version)}`
+}
+
+/** Concrete versions of the packages vendored beside the setup bundle. */
+function vendoredPackages(repo: RepoSource): Map<string, string> {
+  const found = new Map<string, string>()
+  const readManifest = (path: string, name: string): void => {
+    const text = repo.read(path)
+    if (text === undefined) return
+    try {
+      const manifest = JSON.parse(text) as { version?: unknown }
+      if (typeof manifest.version === 'string') found.set(name, manifest.version)
+    } catch {
+      // A malformed vendored manifest is reported by the production-dependency checks.
+    }
+  }
+  const root = 'packages/setup/node_modules'
+  for (const entry of repo.list(root)) {
+    if (entry.startsWith('@dsh-setup') || entry.startsWith('.')) continue
+    if (entry.startsWith('@')) {
+      for (const name of repo.list(`${root}/${entry}`)) {
+        readManifest(`${root}/${entry}/${name}/package.json`, `${entry}/${name}`)
+      }
+    } else {
+      readManifest(`${root}/${entry}/package.json`, entry)
+    }
+  }
+  return found
+}

@@ -1,0 +1,252 @@
+import { describe, expect, it } from 'vitest'
+import type { CheckOutcome } from '../../src/host/check.ts'
+import type { InventoryRow } from '../../src/host/inventory.ts'
+import { createDependenciesRoute, DEPENDENCIES_ROUTE } from '../../src/host/routes.ts'
+import { failingFetch, fakeFetch, inventory, presenceEnvironment, row } from './fixture.ts'
+
+const NOW = new Date('2026-11-28T12:00:00.000Z')
+const GITHUB_RELEASES = 'https://api.github.com/repos/o/r/releases?per_page=100'
+const NODE_INDEX = 'https://nodejs.org/dist/index.json'
+
+function library(): InventoryRow {
+  return row({
+    id: 'library',
+    shape: 'release',
+    pinned: '1.15.0',
+    source: { kind: 'github', repository: 'o/r' },
+  })
+}
+
+function outcome(checkedAt: string): CheckOutcome {
+  return {
+    checkedAt,
+    degraded: false,
+    rows: [
+      {
+        id: 'library',
+        state: 'update',
+        current: '1.15.0',
+        target: '1.16.0',
+        detail: 'Update.',
+        releaseAvailable: true,
+        releaseUrl: 'https://github.com/o/r/releases/tag/v1.16.0',
+        presence: null,
+      },
+    ],
+  }
+}
+
+function releaseResponses(): Record<string, unknown> {
+  return {
+    [GITHUB_RELEASES]: [
+      { tag_name: 'v1.16.0', html_url: 'https://github.com/o/r/releases/tag/v1.16.0' },
+    ],
+  }
+}
+
+describe('dependencies list route', () => {
+  it('runs one check for two plain reads and shares its snapshot', async () => {
+    let checks = 0
+    const host = createDependenciesRoute({
+      inventory: inventory([library()]),
+      now: () => NOW.getTime(),
+      evaluate: async () => {
+        checks += 1
+        return outcome('2026-11-28T00:00:00.000Z')
+      },
+    })
+    const [first, second] = await Promise.all([host.read(), host.read()])
+    expect(checks).toBe(1)
+    expect(first.checkedAt).toBe('2026-11-28T00:00:00.000Z')
+    expect(second.checkedAt).toBe(first.checkedAt)
+    expect(first.rows).toHaveLength(1)
+  })
+
+  it('starts exactly one new check for an explicit refresh and returns its result', async () => {
+    let checks = 0
+    const host = createDependenciesRoute({
+      inventory: inventory([library()]),
+      now: () => NOW.getTime(),
+      evaluate: async () => {
+        checks += 1
+        return outcome(`2026-11-28T00:00:0${String(checks)}.000Z`)
+      },
+    })
+    await host.read()
+    const refreshed = await host.refresh()
+    expect(checks).toBe(2)
+    expect(refreshed.checkedAt).toBe('2026-11-28T00:00:02.000Z')
+    await host.read()
+    expect(checks).toBe(2)
+  })
+
+  it('returns one state per row', async () => {
+    const { fetcher } = fakeFetch(releaseResponses())
+    const host = createDependenciesRoute({
+      inventory: inventory(
+        [library(), library(), library()].map((entry, index) => ({
+          ...entry,
+          id: `library-${String(index)}`,
+        })),
+      ),
+      fetcher,
+      now: () => NOW.getTime(),
+    })
+    const payload = await host.read()
+    expect(payload.rows.map((entry) => entry.id)).toEqual(['library-0', 'library-1', 'library-2'])
+    expect(new Set(payload.rows.map((entry) => entry.state))).toEqual(new Set(['update']))
+  })
+
+  it('never yields current from a state-determining source failure', async () => {
+    const network = failingFetch()
+    const host = createDependenciesRoute({
+      inventory: inventory([library()]),
+      fetcher: network.fetcher,
+      now: () => NOW.getTime(),
+    })
+    const payload = await host.read()
+    expect(payload.rows[0]?.state).toBe('could-not-check')
+    expect(payload.degraded).toBe(true)
+  })
+
+  it('keeps a supported Node runtime current when its release source redirects', async () => {
+    const nodeRow = row({
+      id: 'node',
+      shape: 'range',
+      runtime: 'node',
+      range: '>=24.18.0 <25',
+      source: { kind: 'nodejs' },
+    })
+    const network = fakeFetch({
+      [NODE_INDEX]: new Response(null, {
+        status: 302,
+        headers: { location: 'https://evil.example/index.json' },
+      }),
+    })
+    const host = createDependenciesRoute({
+      inventory: inventory([nodeRow]),
+      fetcher: network.fetcher,
+      nodeVersion: '24.18.0',
+      now: () => NOW.getTime(),
+    })
+    const payload = await host.read()
+    expect(payload.rows[0]?.state).toBe('current')
+    expect(payload.rows[0]?.releaseAvailable).toBe(false)
+    expect(network.calls.map((call) => call.url)).toEqual([NODE_INDEX])
+    expect(network.calls.some((call) => call.url.includes('evil.example'))).toBe(false)
+  })
+
+  it('keeps machine presence separate from the versioned row state', async () => {
+    const cli = row({
+      id: 'openspec-cli',
+      shape: 'release',
+      pinned: '1.15.0',
+      source: { kind: 'npm', package: '@fission-ai/openspec' },
+      presence: { command: 'openspec', locations: ['path'] },
+    })
+    const command = row({
+      id: 'uv',
+      shape: 'presence',
+      source: { kind: 'github', repository: 'astral-sh/uv' },
+      presence: { command: 'uv', locations: ['path'] },
+    })
+    const network = fakeFetch({
+      'https://registry.npmjs.org/@fission-ai%2Fopenspec': {
+        versions: { '1.15.0': {}, '1.16.0': {} },
+      },
+    })
+    const host = createDependenciesRoute({
+      inventory: inventory([cli, command]),
+      fetcher: network.fetcher,
+      presence: presenceEnvironment({ files: ['bin\\openspec.exe', 'bin\\uv.exe'] }),
+      now: () => NOW.getTime(),
+    })
+    const payload = await host.read()
+    const cliRow = payload.rows.find((entry) => entry.id === 'openspec-cli')
+    expect(cliRow?.state).toBe('update')
+    expect(cliRow?.presence?.state).toBe('installed')
+    expect(payload.rows.find((entry) => entry.id === 'uv')?.state).toBe('installed')
+  })
+
+  it('keeps the previous snapshot when a later check fails', async () => {
+    let checks = 0
+    const host = createDependenciesRoute({
+      inventory: inventory([library()]),
+      now: () => NOW.getTime(),
+      evaluate: async () => {
+        checks += 1
+        if (checks === 2) throw new Error('the check failed before evaluating any row')
+        return outcome('2026-11-28T00:00:00.000Z')
+      },
+    })
+    const first = await host.read()
+    const second = await host.refresh()
+    expect(second.checkedAt).toBe(first.checkedAt)
+    expect(second.lastAttemptFailed).toBe(true)
+    expect(second.rows).toEqual(first.rows)
+  })
+
+  it('reports every source-backed row as unknown when all sources fail', async () => {
+    const cli = row({
+      id: 'openspec-cli',
+      shape: 'release',
+      pinned: '1.15.0',
+      source: { kind: 'npm', package: '@fission-ai/openspec' },
+    })
+    const presenceRow = row({
+      id: 'uv',
+      shape: 'presence',
+      source: { kind: 'github', repository: 'astral-sh/uv' },
+      presence: { command: 'uv', locations: ['path'] },
+    })
+    const host = createDependenciesRoute({
+      inventory: inventory([cli, presenceRow]),
+      fetcher: failingFetch().fetcher,
+      presence: presenceEnvironment({ files: ['bin\\uv.exe'] }),
+      now: () => NOW.getTime(),
+    })
+    const payload = await host.read()
+    expect(payload.degraded).toBe(true)
+    expect(payload.rows.find((entry) => entry.id === 'openspec-cli')?.state).toBe('could-not-check')
+    expect(payload.rows.find((entry) => entry.id === 'uv')?.state).toBe('installed')
+  })
+
+  it('serves the route with a GET and rejects a refresh flag it does not understand as a plain read', async () => {
+    const { fetcher } = fakeFetch(releaseResponses())
+    const host = createDependenciesRoute({
+      inventory: inventory([library()]),
+      fetcher,
+      now: () => NOW.getTime(),
+    })
+    const response = await host.route.fetch(
+      new Request(`http://local.test${DEPENDENCIES_ROUTE}?refresh=0`),
+    )
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { checkedAt: string | null }
+    expect(body.checkedAt).not.toBeNull()
+  })
+
+  it('starts one new check for a refresh even while a plain read is in flight', async () => {
+    let checks = 0
+    let release: (() => void) | undefined
+    const first = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createDependenciesRoute({
+      inventory: inventory([library()]),
+      now: () => NOW.getTime(),
+      evaluate: async () => {
+        checks += 1
+        if (checks === 1) await first
+        return outcome(`2026-11-28T00:00:0${String(checks)}.000Z`)
+      },
+    })
+    const read = host.read()
+    const refreshed = host.refresh()
+    release?.()
+    await read
+    const payload = await refreshed
+    expect(checks).toBe(2)
+    expect(payload.checkedAt).toBe('2026-11-28T00:00:02.000Z')
+  })
+})

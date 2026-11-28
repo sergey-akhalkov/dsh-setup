@@ -1,0 +1,205 @@
+import { describe, expect, it } from 'vitest'
+import {
+  announcedCount,
+  decisionDraft,
+  defaultSelection,
+  isSelectable,
+  navLabel,
+  primaryLabel,
+  selectAll,
+  toggleSelection,
+  updatePlan,
+} from '../../src/client/plan.ts'
+import type { WireRow, WireSnapshot } from '../../src/client/wire.ts'
+
+const COMMIT_A = 'a'.repeat(40)
+const COMMIT_B = 'b'.repeat(40)
+
+function wire(overrides: Partial<WireRow> & Pick<WireRow, 'id' | 'shape' | 'state'>): WireRow {
+  return {
+    name: overrides.id,
+    group: 'bundled',
+    current: '1.0.0',
+    target: '1.1.0',
+    detail: 'detail',
+    releaseAvailable: true,
+    releaseUrl: null,
+    presence: null,
+    range: null,
+    owner: { document: 'docs/example.md' },
+    update: { class: 'edit', command: 'Edit docs/example.md to {target}', followUp: [] },
+    risk: 'risk',
+    ...overrides,
+  } as WireRow
+}
+
+function snapshot(
+  rows: readonly WireRow[],
+  checkedAt: string | null = '2026-11-28T00:00:00.000Z',
+): WireSnapshot {
+  return {
+    checkedAt,
+    lastAttemptAt: checkedAt,
+    lastAttemptFailed: false,
+    degraded: false,
+    rows,
+  }
+}
+
+const RELEASE = wire({
+  id: 'release',
+  shape: 'release',
+  state: 'update',
+  current: '1.0.0',
+  target: '1.1.0',
+})
+const COMMIT = wire({
+  id: 'commit',
+  shape: 'commit',
+  state: 'update',
+  current: COMMIT_A,
+  target: COMMIT_B,
+  update: { class: 'edit', command: 'Edit dsh.json to {target}', followUp: [] },
+})
+const FORK = wire({ id: 'fork', shape: 'fork', state: 'update', current: '0.1.0', target: '0.2.0' })
+const MACHINE = wire({
+  id: 'pnpm',
+  shape: 'release',
+  state: 'update',
+  current: '11.28.5',
+  target: '11.29.0',
+  update: { class: 'machine', command: 'npm install --global pnpm@{target}', followUp: [] },
+})
+
+describe('selection eligibility', () => {
+  const rows = [
+    RELEASE,
+    COMMIT,
+    FORK,
+    MACHINE,
+    wire({ id: 'current', shape: 'release', state: 'current', target: null }),
+    wire({ id: 'decision', shape: 'release', state: 'decision', target: '2.0.0' }),
+    wire({ id: 'unknown', shape: 'release', state: 'could-not-check', target: null }),
+    wire({ id: 'unpinned', shape: 'release', state: 'unpinned', current: null, target: null }),
+    wire({
+      id: 'needs-attention',
+      shape: 'range',
+      state: 'needs-attention',
+      current: '25.0.0',
+      target: null,
+      group: 'engine',
+    }),
+    wire({ id: 'missing', shape: 'presence', state: 'not-installed', current: null, target: null }),
+  ]
+
+  it('selects only release, commit, and fork updates by default', () => {
+    expect([...defaultSelection(rows)].sort()).toEqual(['commit', 'fork', 'pnpm', 'release'])
+  })
+
+  it('makes select-all identical to the default', () => {
+    expect([...selectAll(rows)].sort()).toEqual([...defaultSelection(rows)].sort())
+  })
+
+  it('refuses a hand selection of a current, decision, unknown, unpinned, range, or presence row', () => {
+    for (const row of rows.filter((candidate) => !isSelectable(candidate))) {
+      const selection = toggleSelection(rows, new Set(), row.id, true)
+      expect(selection.size, row.id).toBe(0)
+    }
+  })
+
+  it('announces exactly the selection size', () => {
+    const selection = defaultSelection(rows)
+    expect(announcedCount(selection)).toBe(4)
+    expect(primaryLabel(announcedCount(selection))).toBe('Review and hand off 4 updates')
+  })
+})
+
+describe('deterministic plan', () => {
+  const rows = [
+    RELEASE,
+    COMMIT,
+    FORK,
+    MACHINE,
+    wire({ id: 'current', shape: 'release', state: 'current', target: null }),
+  ]
+
+  it('lists repository work before machine work, one line per selected row', () => {
+    const plan = updatePlan(rows, defaultSelection(rows))
+    expect(plan.count).toBe(4)
+    expect(plan.text).toContain('Repository work')
+    expect(plan.text).toContain('Machine work')
+    expect(plan.text.indexOf('- release')).toBeLessThan(plan.text.indexOf('Machine work'))
+    expect(plan.text.indexOf('Machine work')).toBeLessThan(plan.text.indexOf('pnpm'))
+    expect(plan.text).toContain('Run: npm install --global pnpm@11.29.0')
+    expect(plan.text).toContain(`Edit: Edit dsh.json to ${COMMIT_B}`)
+    expect(plan.text).toContain('This handoff installs nothing and writes no pin.')
+    expect(plan.text).toContain('A global install needs an application restart')
+  })
+
+  it('is byte-identical across calls', () => {
+    expect(updatePlan(rows, defaultSelection(rows)).text).toBe(
+      updatePlan(rows, defaultSelection(rows)).text,
+    )
+  })
+
+  it('never prints an invalid version or link', () => {
+    const bad = wire({
+      id: 'bad',
+      shape: 'release',
+      state: 'update',
+      current: 'not-a-version',
+      target: 'also-not',
+      releaseUrl: 'http://insecure.example',
+    })
+    const selection = defaultSelection([...rows, bad])
+    const plan = updatePlan([...rows, bad], selection)
+    expect(plan.text).not.toContain('not-a-version')
+    expect(plan.text).not.toContain('also-not')
+    expect(plan.text).not.toContain('insecure.example')
+    expect(plan.count).toBe(4)
+  })
+
+  it('omits an invalid release link while keeping a validated one', () => {
+    const linked = wire({
+      id: 'linked',
+      shape: 'release',
+      state: 'update',
+      releaseUrl: 'https://example.test/release',
+    })
+    const plan = updatePlan([linked], new Set(['linked']))
+    expect(plan.text).toContain('Release: https://example.test/release')
+    const insecure = wire({
+      id: 'insecure',
+      shape: 'release',
+      state: 'update',
+      releaseUrl: 'http://example.test/release',
+    })
+    expect(updatePlan([insecure], new Set(['insecure'])).text).not.toContain('http://example.test')
+  })
+
+  it('reports no machine work when only repository rows are selected', () => {
+    const plan = updatePlan(rows, new Set(['release']))
+    expect(plan.text).toContain('No machine work selected.')
+  })
+})
+
+describe('navigation and decision draft', () => {
+  it('says no check has run before the first check and then carries the count', () => {
+    expect(navLabel(null)).toBe('Dependencies · no check has run')
+    expect(navLabel(snapshot([], null))).toBe('Dependencies · no check has run')
+    expect(navLabel(snapshot([RELEASE, COMMIT]))).toBe('Dependencies · 2 updates')
+    expect(navLabel(snapshot([RELEASE]))).toBe('Dependencies · 1 update')
+  })
+
+  it('builds one assessment draft naming the row and release', () => {
+    const decision = wire({
+      id: 'library',
+      name: 'Library',
+      shape: 'release',
+      state: 'decision',
+      target: '2.0.0',
+    })
+    expect(decisionDraft(decision)).toContain('Assess the newer release 2.0.0 of Library')
+    expect(decisionDraft({ ...decision, target: 'latest' })).toBeUndefined()
+  })
+})
