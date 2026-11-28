@@ -25,19 +25,17 @@ every commit. This change closes those two gaps and bounds the suites that make 
 
 ## What Changes
 
-- The always-on contract SHALL bound a wait on another agent: the shortest timeout that covers the
-  expected event, no repeated identical wait while the same work is pending, and independent work or a
-  turn end instead of a second 15-minute block.
-- The always-on contract SHALL separate verification cost from verification depth: a narrow check for the
-  touched scope on an intermediate commit, the full repository gate once per lane before handoff, and
-  every long-running check launched once and observed on the same job handle.
-- The contract SHALL state that a configured verification command takes precedence over that cadence, and
-  that a full-gate result covers only the revision it ran on: a lane that changes code runs it again,
-  a verdict-only round runs nothing.
+- The always-on contract SHALL state one new rule for verification cost: a narrow check per intermediate
+  commit, one full gate per handoff on that handoff's revision, a longer check launched once and observed
+  on the same handle, and a configured verification command taking precedence over that cadence.
 - The contributor gate documentation SHALL state the same split, so the documented command and the
   contract agree.
 - The suites that dominate a round SHALL be bounded and measured, so the narrow check stays cheap and a
   regression in per-file runtime is visible instead of being absorbed by a 10-minute timeout.
+- **Not in this change**: no new contract text for the wait bound. The accepted `Goal-round wait handling`
+  requirement already prescribes `job_output(wait: true)` or independent work, and the session deviated
+  from it — 133 waits and 12 full timeouts are an enforcement question, not a missing sentence, and the
+  contract has no byte budget left for a restatement.
 - **Not in this change**: review acceptance (`PASS` requires every prior finding closed and no new
   findings) stays exactly as specified — the evidence above rejects relaxing it. Also excluded: freezing
   the integration branch for a wave (the repeat-round correlation is not proven), queuing newly added
@@ -53,9 +51,9 @@ None.
 
 ### Modified Capabilities
 
-- `session-guidance`: `Goal-round wait handling` gains the agent-wait bound, and three new requirements —
-  `Verification cost per round`, `Configured verification precedence`, and `Full gate lifetime` — state the
-  narrow-check/handoff split, the precedence of a configured command, and the revision a gate covers.
+- `session-guidance`: one new requirement, `Verification cost per round`, states the narrow-check/handoff
+  split, the revision a gate covers, the single launch of a long check, and the precedence of a configured
+  command.
 
 ## Impact
 

@@ -45,12 +45,17 @@ have stamped approvals on code that is not finished.
 Alternative considered: severity gate (block on P0/P1 only). Rejected: the review already reports almost
 exclusively P0/P1, so the gate would change nothing except the label.
 
-### D2: Bound the wait in the contract, not the engine
+### D2: The wait bound stays out of the contract
 
-The cost was agent policy: 133 `wait_agent` calls totalling 7 h 29 m, with 12 full 15-minute timeouts and
-nothing arriving. The existing `Goal-round wait handling` requirement covers background jobs; nothing
-covers a wait on another agent. A contract sentence rides the mechanism that already ships to every
-session and costs no new code, which beats a new service limit for a policy problem.
+The measured cost was agent policy — 133 `wait_agent` calls totalling 7 h 29 m, with 12 full 15-minute
+timeouts and nothing arriving — but the accepted `Goal-round wait handling` requirement already prescribes
+`job_output(wait: true)` or independent work, and a timeout is explicitly not a blocker. The session
+deviated from shipped text; restating it would not have changed the run. The contract also has nine bytes
+of slack, so a restatement would cost behavior elsewhere. This change therefore adds no wait text and the
+gap is treated as enforcement, not specification.
+
+Alternative considered: a new contract sentence plus a cut pass on unrelated behavior. Rejected: it would
+trade a real rule for a duplicate of an existing one.
 
 ### D3: Verification cost is a contract and contributor-guide concern
 
@@ -74,14 +79,15 @@ script makes the claim falsifiable on another machine. It succeeds only when Vit
 requested file was measured under budget: a fast failing suite and an empty selection are not cheap
 rounds, they are missing evidence.
 
-### D6: Configured verification wins, and the full gate covers a revision
+### D6: One contract clause carries cost, precedence, and revision
 
 A profile that requires a foreground command after a code write would otherwise be unsatisfiable by the
 new cadence: `Owned verification` accepts only a foreground zero-exit result, so a successful background
-run of `pnpm check` proves nothing there. The contract therefore states the precedence explicitly — a
-configured command runs as written. The full gate covers the revision it ran on, so a lane that changes
-code after it passed runs it again before integration, while a verdict-only round runs nothing: that split
-is what stops the repeated full gates without weakening the evidence.
+run of `pnpm check` proves nothing there. The contract therefore carries one clause — narrow per commit,
+one full gate per handoff on its revision, one launch of a long check, configured command outranks — and
+its 140 bytes are paid for by cutting unpinned prose in the same file, leaving the file one byte under the
+derived ceiling and the section 15 bytes under the token budget. The revision clause is what stops the
+repeated full gates without weakening the evidence.
 
 ## Risks / Trade-offs
 

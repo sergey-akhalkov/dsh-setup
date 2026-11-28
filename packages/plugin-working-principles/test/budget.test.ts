@@ -95,6 +95,17 @@ describe('always-on contract budget', () => {
     expect(section).toContain('leave unrelated behavior fixed')
   })
 
+  it('bounds verification cost by commit, handoff, and one launch', () => {
+    const claims = (contract.split('## Claims are evidence or they are nothing')[1] ?? '').replace(
+      /\s+/gu,
+      ' ',
+    )
+    expect(claims).toContain('Check cost: narrow per commit')
+    expect(claims).toContain('one full gate per handoff on its revision')
+    expect(claims).toContain('launched once and observed on its handle')
+    expect(claims).toContain('a configured command outranks')
+  })
+
   it('states the user-only blocker, means, and scope rules', () => {
     const scope = contract.split('## Scope belongs to the user')[1]?.split('## Delegate')[0] ?? ''
     expect(scope).toContain('is a means')
