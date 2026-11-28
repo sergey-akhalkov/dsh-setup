@@ -186,6 +186,19 @@ function readReport(file: string): VitestReport | undefined {
   }
 }
 
+/** Case- and separator-insensitive path key for comparing report entries. */
+function normalizedPath(value: string): string {
+  return value.replaceAll('\\', '/').toLowerCase()
+}
+
+/** Whether the report names this exact file among its results. */
+function reportCovers(report: unknown, file: string): boolean {
+  const results = (report as { testResults?: { name?: unknown }[] } | undefined)?.testResults
+  if (!Array.isArray(results)) return false
+  const wanted = normalizedPath(file)
+  return results.some((entry) => typeof entry?.name === 'string' && normalizedPath(entry.name) === wanted)
+}
+
 function main(argv: readonly string[]): number {
   const parsed = parseArguments(argv)
   if (parsed.error !== undefined) {
@@ -228,19 +241,18 @@ function main(argv: readonly string[]): number {
       const shown = file.replaceAll('\\', '/')
       const line = `${seconds.toFixed(1)} s  ${shown}`
       const exit = result.status ?? 1
+      // Record the wall clock first: a failing suite still reports how long it took.
+      measured.push({ seconds, line })
       if (exit !== 0) {
         failures += 1
         lines.push(`FAIL ${shown}: Vitest exited with code ${String(exit)}`)
         continue
       }
-      const report = readReport(reportFile)
-      const leaf = file.split(/[\\/]/u).pop() ?? file
-      if (report === undefined || !JSON.stringify(report).includes(leaf)) {
+      if (!reportCovers(readReport(reportFile), file)) {
         failures += 1
         lines.push(`FAIL ${shown}: the report does not cover this file`)
         continue
       }
-      measured.push({ seconds, line })
       if (seconds >= parsed.budgetSeconds) {
         failures += 1
         lines.push(
