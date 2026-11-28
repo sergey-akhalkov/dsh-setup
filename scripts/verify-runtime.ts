@@ -194,6 +194,15 @@ function main(argv: readonly string[]): number {
     return 2
   }
   const requested = parsed.paths.map((path) => resolve(rootDir, path))
+  // Validate the selectors before Vitest starts: a directory would otherwise run
+  // every suite it contains and only then report that the argument is unusable.
+  const unusable = requested.filter((path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true)
+  if (unusable.length > 0) {
+    for (const path of unusable) {
+      console.error(`verify-runtime: "${path}" is a directory; pass the test files to measure`)
+    }
+    return 2
+  }
   // The report goes to an OS temp directory so a slow run never leaves a
   // tracked or ignored scratch file behind.
   const scratch = mkdtempSync(join(tmpdir(), 'dsh-verify-runtime-'))
