@@ -1682,19 +1682,29 @@ export async function settleStoredReviewRound(input: {
   }
   const remedy = `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${input.definition.id}", change: "${settled.record.change}")`
   if (settled.verdict === 'FINDINGS') {
-    if (existing?.state === 'blocked' && carries) return run
+    const reason = `the review settled on FINDINGS (${String(settled.record.findings.length)} P0/P1) at digest ${settled.digest} (record ${settled.recordPath})${concentratedClassSuffix(settled.record.findings)}; ${remedy}`
+    // A replacement round at the same digest can change the finding classes:
+    // reuse the blocked step only when its rendered reason still matches.
+    if (existing?.state === 'blocked' && carries && existing.reason === reason) return run
     return settleStep(run, step.id, 'blocked', {
       at: input.now,
-      reason: `the review settled on FINDINGS (${String(settled.record.findings.length)} P0/P1) at digest ${settled.digest} (record ${settled.recordPath})${concentratedClassSuffix(settled.record.findings)}; ${remedy}`,
+      reason,
       evidence,
     })
   }
-  if ((existing?.state === 'failed' || existing?.state === 'blocked') && carries) return run
   const failureClass = settled.record.failureClass
   const detail = settled.record.error === undefined ? '' : `: ${settled.record.error.slice(0, 160)}`
+  const reason = `the review settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}${concentratedClassSuffix(settled.record.findings)}; ${remedy}`
+  if (
+    (existing?.state === 'failed' || existing?.state === 'blocked') &&
+    carries &&
+    existing.reason === reason
+  ) {
+    return run
+  }
   return settleStep(run, step.id, 'failed', {
     at: input.now,
-    reason: `the review settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}${concentratedClassSuffix(settled.record.findings)}; ${remedy}`,
+    reason,
     evidence,
     ...(failureClass === undefined ? {} : { failureClass }),
   })
