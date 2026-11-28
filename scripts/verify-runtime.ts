@@ -186,9 +186,10 @@ function readReport(file: string): VitestReport | undefined {
   }
 }
 
-/** Case- and separator-insensitive path key for comparing report entries. */
+/** Path key for comparing report entries: case-insensitive only where the filesystem is. */
 function normalizedPath(value: string): string {
-  return value.replaceAll('\\', '/').toLowerCase()
+  const slashed = value.replaceAll('\\', '/')
+  return process.platform === 'win32' ? slashed.toLowerCase() : slashed
 }
 
 /** Whether the report names this exact file among its results. */
@@ -241,14 +242,15 @@ function main(argv: readonly string[]): number {
       const shown = file.replaceAll('\\', '/')
       const line = `${seconds.toFixed(1)} s  ${shown}`
       const exit = result.status ?? 1
-      // Record the wall clock first: a failing suite still reports how long it took.
-      measured.push({ seconds, line })
+      const covered = reportCovers(readReport(reportFile), file)
+      // Only a covered run can be attributed to this suite; a covered failure still reports its time.
+      if (covered) measured.push({ seconds, line })
       if (exit !== 0) {
         failures += 1
         lines.push(`FAIL ${shown}: Vitest exited with code ${String(exit)}`)
         continue
       }
-      if (!reportCovers(readReport(reportFile), file)) {
+      if (!covered) {
         failures += 1
         lines.push(`FAIL ${shown}: the report does not cover this file`)
         continue
