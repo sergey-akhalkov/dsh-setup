@@ -264,10 +264,12 @@ function fakeHost(
   }>
   emit(name: string, ...args: unknown[]): Promise<unknown>
   emitAgent(name: string, ...args: unknown[]): void
+  addChild(id: string, cwd: string): void
   fireFs(error?: Error): void
 } {
   const listeners = new Map<string, Listener[]>()
   const agentListeners = new Map<string, Listener[]>()
+  const children = new Map<string, Record<string, unknown>>()
   const provided = new Map<string, unknown>()
   const fsWatchers: Array<(error?: Error) => void> = []
   const steers: unknown[] = []
@@ -279,7 +281,7 @@ function fakeHost(
   }> = []
   const agent = {
     id: 'session-1',
-    session: { id: 'session-1', header: { origin: 'root' as const } },
+    session: { id: 'session-1', header: { origin: 'root' as const, cwd: workspace } },
     ctx: {
       on: (name: string, listener: Listener) => {
         const list = agentListeners.get(name) ?? []
@@ -386,7 +388,14 @@ function fakeHost(
       },
     },
     get(name: string): unknown {
-      if (name === 'agents') return { get: () => agent, list: () => [agent] }
+      if (name === 'agents') {
+        return {
+          get: (id: string) =>
+            children.get(String(id)) ??
+            (String(id) === agent.id || String(id).startsWith('session-') ? agent : undefined),
+          list: () => [agent, ...children.values()],
+        }
+      }
       if (name === 'workingDirectory') {
         return {
           get: (session?: { id?: string } | string) => {
@@ -486,6 +495,12 @@ function fakeHost(
     toolExecutions,
     fireFs(error) {
       for (const changed of fsWatchers) changed(error)
+    },
+    addChild(id: string, cwd: string): void {
+      children.set(id, {
+        id,
+        session: { id, header: { version: 1, id, createdAt: Date.now(), cwd } },
+      })
     },
     emitAgent(name, ...args): void {
       for (const listener of agentListeners.get(name) ?? []) listener(...args)
@@ -11002,7 +11017,12 @@ function steered(host: ReturnType<typeof fakeHost>): string {
 }
 
 async function gitGateWorkspace(plan = GATE_PLAN): Promise<string> {
-  const directory = await tempWorkspace()
+  // The repository sits under a unique parent so sibling worktrees never collide
+  // with another test's sibling directories.
+  const parent = await tempWorkspace()
+  const directory = join(parent, 'repo')
+  await mkdir(directory, { recursive: true })
+  await mkdir(join(directory, 'src'), { recursive: true })
   const change = join(directory, 'openspec', 'changes', 'auth')
   await mkdir(change, { recursive: true })
   await writeFile(join(change, 'proposal.md'), '# Proposal\n\nWhy.\n', 'utf8')
@@ -11100,7 +11120,35 @@ async function gateWorkerStart(
 ): Promise<{ callId: string; child: string; held: unknown }> {
   const callId = options.callId ?? `worker-${String(Math.random()).slice(2)}`
   const child = options.child ?? `child-${callId}`
+  const repo = String((host.agent.session as { header?: { cwd?: string } }).header?.cwd ?? '')
+  const cwdArg = typeof args.cwd === 'string' ? args.cwd : undefined
+  if (cwdArg !== undefined && /^\.\.\/wt-/u.test(cwdArg)) {
+    try {
+      execFileSync('git', ['worktree', 'add', cwdArg, '-b', cwdArg.replace(/^\.\.\//u, '')], {
+        cwd: repo,
+        stdio: 'ignore',
+      })
+    } catch {
+      // An existing sibling worktree is reused (the shared-root case).
+    }
+  }
   const held = await gatePreExecute(host, args, callId)
+  if ((held as { kind?: string } | undefined)?.kind === 'deny') {
+    await host.emit(
+      'tools/result',
+      { agent: host.agent, callId, name: 'subagent', arguments: args },
+      { isError: true, content: [{ type: 'text', text: 'lane root denied' }] },
+    )
+    return { callId, child, held }
+  }
+  host.addChild(
+    child,
+    cwdArg === undefined
+      ? repo
+      : cwdArg.startsWith('/') || /^[A-Za-z]:[\\/]/u.test(cwdArg)
+        ? cwdArg
+        : join(repo, cwdArg),
+  )
   host.emitAgent('subagent/start', {
     runId: `run-${callId}`,
     provider: 'spawn',
@@ -11146,7 +11194,7 @@ describe('engine-owned gates', () => {
     expect(text).toContain('lane-tag: auth#1')
     expect(text).toContain('workflows { action: "note"')
     expect(text).toContain('git add -A :/; git add -f ":(top)openspec/changes/auth"')
-    expect(text).toContain('git commit -m "lane checkpoint before fan-out"')
+    expect(text).toContain('git commit --allow-empty -m "lane checkpoint before fan-out"')
     expect(text).toContain('git worktree add ../wt-auth-1 -b lane-auth-1')
     expect(text).toContain('Do not tick tasks.md')
     expect(text.indexOf('lane checkpoint before fan-out')).toBeLessThan(text.indexOf('subagent('))
@@ -12323,7 +12371,9 @@ describe('lane root guard and liveness', () => {
       'call-sub',
     )
     expect(subdirectory).toMatchObject({ kind: 'deny' })
-    expect((subdirectory as { reason?: string }).reason).toContain('subdirectory of the lead tree')
+    expect((subdirectory as { reason?: string }).reason).toContain(
+      'subdirectory of a worktree, not the worktree root',
+    )
     const first = await gateWorkerStart(host, {
       description: 'lane-tag: auth#1. Take lane one.',
       cwd: '../wt-shared',
@@ -12423,6 +12473,14 @@ describe('lane root guard and liveness', () => {
         checkpointApplicability: { minToolCalls: 1000 },
       },
     )
+    try {
+      execFileSync('git', ['worktree', 'add', '../wt-renamed', '-b', 'wt-renamed'], {
+        cwd: workspace,
+        stdio: 'ignore',
+      })
+    } catch {
+      // An existing sibling worktree is reused.
+    }
     const pending = await gatePreExecute(
       host,
       { description: 'lane-tag: auth#1. Take lane one.', cwd: '../wt-renamed' },
@@ -12437,6 +12495,7 @@ describe('lane root guard and liveness', () => {
       'utf8',
     )
     await seedSpecPass(workspace)
+    host.addChild('child-rename', join(workspace, '..', 'wt-renamed'))
     host.emitAgent('subagent/start', {
       runId: 'run-call-rename',
       provider: 'spawn',
@@ -12459,6 +12518,109 @@ describe('lane root guard and liveness', () => {
     const text = steered(host)
     expect(text).toContain('Lane: 1. Runtime')
     expect(text).not.toContain('Lane: 1. Engine')
+  })
+
+  it('correlates reversed starts and an unrelated child with their worktrees', async () => {
+    const workspace = await gitGateWorkspace()
+    const host = await engineGateHost(
+      workspace,
+      { taskProgress: false, laneFanout: false },
+      { checkpointApplicability: { minToolCalls: 1000 } },
+    )
+    for (const name of ['wt-rev-a', 'wt-rev-b']) {
+      try {
+        execFileSync('git', ['worktree', 'add', `../${name}`, '-b', name], {
+          cwd: workspace,
+          stdio: 'ignore',
+        })
+      } catch {
+        // An existing sibling worktree is reused.
+      }
+    }
+    const first = await gatePreExecute(
+      host,
+      { description: 'lane-tag: auth#1. Take lane one.', cwd: '../wt-rev-a' },
+      'call-rev-a',
+    )
+    expect(first).toMatchObject({ kind: 'continue' })
+    const second = await gatePreExecute(
+      host,
+      { description: 'lane-tag: auth#2. Take lane two.', cwd: '../wt-rev-b' },
+      'call-rev-b',
+    )
+    expect(second).toMatchObject({ kind: 'continue' })
+    host.addChild('child-unrelated', join(workspace, 'src'))
+    host.emitAgent('subagent/start', {
+      runId: 'run-unrelated',
+      provider: 'spawn',
+      id: 'child-unrelated',
+      local: true,
+    })
+    host.addChild('child-b', join(workspace, '..', 'wt-rev-b'))
+    host.emitAgent('subagent/start', {
+      runId: 'run-rev-b',
+      provider: 'spawn',
+      id: 'child-b',
+      local: true,
+    })
+    host.addChild('child-a', join(workspace, '..', 'wt-rev-a'))
+    host.emitAgent('subagent/start', {
+      runId: 'run-rev-a',
+      provider: 'spawn',
+      id: 'child-a',
+      local: true,
+    })
+    for (const [callId, cwd] of [
+      ['call-rev-a', '../wt-rev-a'],
+      ['call-rev-b', '../wt-rev-b'],
+    ] as const) {
+      await host.emit(
+        'tools/result',
+        {
+          agent: host.agent,
+          callId,
+          name: 'subagent',
+          arguments: { description: 'lane-tag: auth#1. Take lane one.', cwd },
+        },
+        { isError: false, content: [{ type: 'text', text: 'started' }] },
+      )
+    }
+    await gateWrite(host, 'openspec/changes/auth/proposal.md')
+    await gateWrite(host, 'src/engine.ts')
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    expect(steered(host)).not.toContain('lane assignment is missing')
+  })
+
+  it('releases a bound-start reservation after a failed result and allows a retry', async () => {
+    const workspace = await gitGateWorkspace()
+    const host = await engineGateHost(
+      workspace,
+      { taskProgress: false, laneFanout: false },
+      { checkpointApplicability: { minToolCalls: 1000 } },
+    )
+    const first = await gateWorkerStart(host, {
+      description: 'lane-tag: auth#1. Take lane one.',
+      cwd: '../wt-retry',
+    })
+    expect(first.held).toMatchObject({ kind: 'continue' })
+    await host.emit(
+      'tools/result',
+      {
+        agent: host.agent,
+        callId: first.callId,
+        name: 'subagent',
+        arguments: { description: 'lane-tag: auth#1. Take lane one.', cwd: '../wt-retry' },
+      },
+      { isError: true, content: [{ type: 'text', text: 'the child could not start' }] },
+    )
+    // The failed-result listener releases asynchronously; a real retry happens
+    // in a later step, so let the release settle.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const retry = await gateWorkerStart(host, {
+      description: 'lane-tag: auth#1. Take lane one.',
+      cwd: '../wt-retry',
+    })
+    expect(retry.held).toMatchObject({ kind: 'continue' })
   })
 })
 

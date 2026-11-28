@@ -93,10 +93,18 @@
       "parallel": true
     },
     {
-      "name": "an explicitly blocked lane is not runnable",
+      "name": "the only non-lead lane is blocked",
       "lanes": [
-        { "id": "a", "owner": "lane-a", "scope": ["src/a.ts"], "state": "running" },
+        { "id": "a", "owner": "lead", "scope": ["src/a.ts"], "state": "running" },
         { "id": "b", "owner": "lane-b", "scope": ["src/b.ts"], "state": "blocked" }
+      ],
+      "parallel": false
+    },
+    {
+      "name": "the same blocked lane updated to running is work",
+      "lanes": [
+        { "id": "a", "owner": "lead", "scope": ["src/a.ts"], "state": "running" },
+        { "id": "b", "owner": "lane-b", "scope": ["src/b.ts"], "state": "running" }
       ],
       "parallel": true
     },
@@ -133,6 +141,31 @@
         { "id": "b", "owner": "lane-b", "scope": ["src2/file.ts"], "state": "running" }
       ],
       "parallel": true
+    }
+  ],
+  "roots": [
+    {
+      "name": "a reader pair shares the lead root",
+      "lanes": [
+        { "id": "read-a", "mode": "read", "cwd": "." },
+        { "id": "read-b", "mode": "read", "cwd": "." }
+      ],
+      "expected": { "read-a": "share", "read-b": "share" }
+    },
+    {
+      "name": "a writer uses a distinct sibling root",
+      "lanes": [{ "id": "write-a", "mode": "write", "cwd": "../wt-write-a" }],
+      "expected": { "write-a": "distinct" }
+    },
+    {
+      "name": "a writer at the lead root is rejected",
+      "lanes": [{ "id": "write-a", "mode": "write", "cwd": "." }],
+      "expected": { "write-a": "reject" }
+    },
+    {
+      "name": "a writer in a sibling subdirectory is rejected",
+      "lanes": [{ "id": "write-a", "mode": "write", "cwd": "../wt-write-a/src" }],
+      "expected": { "write-a": "reject" }
     }
   ]
 }

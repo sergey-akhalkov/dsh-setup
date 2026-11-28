@@ -38,7 +38,6 @@ import {
 } from './editor-api.js'
 import {
   activeChangeNames,
-  adHocLaneFingerprint,
   archivedChangeNames,
   canonicalLaneRoot,
   codeChangedThisTurn,
@@ -58,7 +57,6 @@ import {
   reviewUnitText,
   startTagsOf,
   taskTicksOf,
-  writeRootIssue,
 } from './engine-gates.js'
 import { evaluateEvent, type ObservedEvent } from './evaluate.js'
 import {
@@ -105,6 +103,8 @@ import {
   workflowsDirectory,
 } from './journal.js'
 import {
+  LaneRootStoreError,
+  linkedWorktreeRoot,
   markLaneRootLive,
   releaseLaneRoot,
   releaseLaneRootByChild,
@@ -2074,16 +2074,20 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     readonly fingerprint: string
     readonly mode: 'read' | 'write'
     readonly cwd?: string
+    /** The verified linked-worktree root of a write lane. */
+    readonly root?: string
   }
   const pendingLaneStarts = new Map<string, PendingLaneStart[]>()
 
-  /** One ad-hoc lane of the session's newest checkpoint record, as the guard sees it. */
+  /** One ad-hoc lane of the checkpoint record the tag names, as the guard sees it. */
   const goalCheckpointLane = (
     workspace: string,
     session: string,
     turn: number | undefined,
-    laneId: string,
-  ): { id: string; owner: string; scope: string[]; mode: 'read' | 'write' } | undefined => {
+    tag: LaneStartTag,
+  ):
+    | { id: string; owner: string; scope: string[]; mode: 'read' | 'write'; fingerprint: string }
+    | undefined => {
     const directory = join(workspace, '.dsh', 'work-checkpoints', sessionHash(session))
     let names: string[]
     try {
@@ -2101,25 +2105,36 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       const raw = JSON.parse(
         readFileSync(join(directory, `${String(candidate)}.json`), 'utf8'),
       ) as unknown
-      if (
-        typeof raw !== 'object' ||
-        raw === null ||
-        !Array.isArray((raw as { lanes?: unknown }).lanes)
-      ) {
-        return undefined
+      if (typeof raw !== 'object' || raw === null) return undefined
+      const record = raw as Record<string, unknown>
+      // The initial tag must name this exact checkpoint record, not merely an
+      // ad-hoc lane id some later record happens to carry.
+      if (record.checkpoint !== tag.checkpointId || !Array.isArray(record.lanes)) return undefined
+      const fingerprints = new Map<string, string>()
+      if (Array.isArray(record.laneFingerprints)) {
+        for (const entry of record.laneFingerprints) {
+          if (typeof entry !== 'object' || entry === null) continue
+          const value = entry as Record<string, unknown>
+          if (typeof value.id === 'string' && typeof value.fingerprint === 'string') {
+            fingerprints.set(value.id, value.fingerprint)
+          }
+        }
       }
-      for (const entry of (raw as { lanes: unknown[] }).lanes) {
+      for (const entry of record.lanes) {
         if (typeof entry !== 'object' || entry === null) continue
         const lane = entry as Record<string, unknown>
-        if (lane.id !== laneId || typeof lane.owner !== 'string') continue
+        if (lane.id !== tag.laneId || typeof lane.owner !== 'string') continue
         const scope = Array.isArray(lane.scope)
           ? lane.scope.filter((item): item is string => typeof item === 'string')
           : []
+        const fingerprint = fingerprints.get(tag.laneId ?? '')
+        if (fingerprint === undefined) return undefined
         return {
-          id: laneId,
+          id: tag.laneId ?? '',
           owner: lane.owner,
           scope,
           mode: lane.mode === 'read' ? 'read' : 'write',
+          fingerprint,
         }
       }
     } catch {
@@ -2163,13 +2178,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         ...(cwd === undefined ? {} : { cwd }),
       }
     }
-    const lane = goalCheckpointLane(workspace, session, turn, tag.laneId ?? '')
+    const lane = goalCheckpointLane(workspace, session, turn, tag)
     if (lane === undefined) return undefined
     return {
       callId: '',
       change: '',
       laneKey: lane.id,
-      fingerprint: adHocLaneFingerprint(lane),
+      fingerprint: lane.fingerprint,
       mode: lane.mode,
       ...(cwd === undefined ? {} : { cwd }),
     }
@@ -2302,6 +2317,19 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
    * prunes lane decisions: a note that decides a completed lane is still evidence
    * the close's progress gate reads.
    */
+  /** The session directory and its Git worktree root for printed lane paths. */
+  const lanePathsFor = async (
+    agent: Agent,
+    workspace: string,
+  ): Promise<{ readonly sessionCwd: string; readonly leadRoot: string }> => {
+    const sessionCwd = agent.session.header.cwd ?? workspace
+    try {
+      const top = (await defaultGit(['rev-parse', '--show-toplevel'], sessionCwd)).toString().trim()
+      return { sessionCwd, leadRoot: top === '' ? sessionCwd : top }
+    } catch {
+      return { sessionCwd, leadRoot: sessionCwd }
+    }
+  }
   const ownedLaneRefusal = async (
     workspace: string,
     session: string,
@@ -2310,6 +2338,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     calls: readonly ToolCallObservation[],
     codeChanged: boolean,
     retainedTicks: ReadonlySet<string> | undefined,
+    agent: Agent,
   ): Promise<string | undefined> => {
     const parity = readParityReport()
     const uncertified = (['task-progress', 'lane-assignment'] as const).some(
@@ -2326,6 +2355,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       codeChanged,
       session,
       assignments: [...laneAssignmentsFor(session, change).values()],
+      resolvePaths: () => lanePathsFor(agent, workspace),
       ...(retainedTicks === undefined ? {} : { retainedTicks: [...retainedTicks] }),
     })
     return decision.decision === 'refuse' ? decision.steer : undefined
@@ -3189,6 +3219,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     calls,
                     codeChanged,
                     metrics.ticked.get(change),
+                    payload.agent,
                   )
                   if (text !== undefined) texts.push(text)
                 }
@@ -3264,6 +3295,31 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const session = agent.session
         workspace = workspaceFor(services, session)
         if (workspace === undefined) return
+        // A failed tagged start assigns nothing and releases the pending or
+        // already-bound reservation; a successful one is bound on its scoped
+        // subagent/start.
+        if (result.isError) {
+          const sessionId = String(session.id)
+          const callId = String(exec.callId)
+          const queue = pendingLaneStarts.get(sessionId) ?? []
+          let affected = queue.some((entry) => entry.callId === callId)
+          if (affected) {
+            const left = queue.filter((entry) => entry.callId !== callId)
+            if (left.length === 0) pendingLaneStarts.delete(sessionId)
+            else pendingLaneStarts.set(sessionId, left)
+          }
+          for (const [change, lanes] of [...(laneAssignments.get(sessionId) ?? [])]) {
+            for (const [key, assignment] of [...lanes]) {
+              if (assignment.callId !== callId) continue
+              lanes.delete(key)
+              affected = true
+            }
+            if (lanes.size === 0) laneAssignments.get(sessionId)?.delete(change)
+          }
+          // Only a call the lane module knows can hold a reservation; an
+          // unrelated failed tool call must not touch the lane store.
+          if (affected) void releaseLaneRoot(workspace, callId).catch(() => undefined)
+        }
         const metrics = metricsFor(String(session.id), turns.get(String(session.id)) ?? 0)
         metrics.toolCalls += 1
         metrics.lastTool = exec.name
@@ -3292,26 +3348,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const summary = toolSummary(exec.name, result.isError, text)
         const bytes = Buffer.byteLength(text, 'utf8')
         const sessionId = String(session.id)
-        // A failed tagged start assigns nothing and releases the pending
-        // reservation; a successful one is bound on its scoped subagent/start.
-        if (result.isError) {
-          const callId = String(exec.callId)
-          const queue = pendingLaneStarts.get(sessionId) ?? []
-          const pending = queue.find((entry) => entry.callId === callId)
-          if (pending !== undefined) {
-            pendingLaneStarts.set(
-              sessionId,
-              queue.filter((entry) => entry.callId !== callId),
-            )
-            for (const [change, lanes] of laneAssignments.get(sessionId) ?? []) {
-              for (const [key, assignment] of [...lanes]) {
-                if (assignment.callId === callId) lanes.delete(key)
-              }
-              if (lanes.size === 0) laneAssignments.get(sessionId)?.delete(change)
-            }
-            void releaseLaneRoot(workspace, callId).catch(() => undefined)
-          }
-        }
         const shellOutcome = shellOutcomeOf(result)
         const isShellTool = exec.name === 'pwsh' || exec.name === 'bash'
         const observed = sessionToolCalls.get(sessionId) ?? []
@@ -3485,48 +3521,39 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         agent.ctx.on('subagent/start', (info) => {
           try {
             recordSubagent(agent, 'subagent/start', info)
-            // Bind the pending tagged call to this live child. The pre-execute
-            // order is the queue order, so the oldest pending start owns it.
+            // Correlate the scoped child with the pending tagged call by the
+            // child's own working directory: a reversed start order or an
+            // unrelated child never steals another call's lane or reservation.
             const session = String(agent.session.id)
             const workspace = workspaceFor(services, agent.session)
-            const queue = pendingLaneStarts.get(session) ?? []
-            const pending = queue.shift()
-            if (pending === undefined) return
-            if (queue.length === 0) pendingLaneStarts.delete(session)
-            else pendingLaneStarts.set(session, queue)
             if (workspace === undefined) return
+            const childCwd = services.agents.get(String(info.id))?.session.header.cwd
+            if (childCwd === undefined) return
+            const sessionCwd = agent.session.header.cwd ?? workspace
+            const expected = canonicalLaneRoot(sessionCwd, childCwd)
+            const queue = pendingLaneStarts.get(session) ?? []
+            const index = queue.findIndex((pending) => {
+              const candidate =
+                pending.mode === 'write'
+                  ? pending.root
+                  : canonicalLaneRoot(sessionCwd, pending.cwd ?? '.')
+              return candidate === expected
+            })
+            if (index < 0) return
+            const pending = queue[index] as PendingLaneStart
+            const left = queue.filter((entry) => entry.callId !== pending.callId)
+            if (left.length === 0) pendingLaneStarts.delete(session)
+            else pendingLaneStarts.set(session, left)
+            if (pending.mode === 'write' && pending.root === undefined) return
             const handle = String(info.id)
-            const root =
-              pending.mode === 'write' && pending.cwd !== undefined
-                ? canonicalLaneRoot(workspace, pending.cwd)
-                : undefined
-            // A write lane is assigned only with its own valid root; the guard
-            // denies a reused root before the launch, and this check keeps a
-            // bypassed guard from recording an unusable assignment.
-            if (pending.mode === 'write') {
-              const reused = [
-                ...(
-                  laneAssignments.get(session) ?? new Map<string, Map<string, LaneAssignment>>()
-                ).values(),
-              ].some((lanes) =>
-                [...lanes.values()].some(
-                  (entry) =>
-                    entry.root !== undefined &&
-                    entry.root === root &&
-                    entry.laneKey !== pending.laneKey,
-                ),
-              )
-              if (root === undefined || writeRootIssue(workspace, root) !== undefined || reused) {
-                return
-              }
-            }
             laneAssignmentsFor(session, pending.change).set(pending.laneKey, {
               laneKey: pending.laneKey,
+              ...(pending.change === '' ? {} : { change: pending.change }),
               fingerprint: pending.fingerprint,
               handle,
               callId: pending.callId,
               mode: pending.mode,
-              ...(root === undefined ? {} : { root }),
+              ...(pending.root === undefined ? {} : { root: pending.root }),
             })
             if (pending.mode === 'write') {
               void markLaneRootLive(workspace, pending.callId, handle).catch(() => undefined)
@@ -3548,17 +3575,22 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             const session = String(agent.session.id)
             const workspace = workspaceFor(services, agent.session)
             const handle = String(info.id)
+            let released = false
             for (const [change, lanes] of [...(laneAssignments.get(session) ?? [])]) {
               for (const [key, assignment] of [...lanes]) {
                 if (assignment.handle !== handle) continue
                 lanes.delete(key)
+                released = true
                 if (workspace !== undefined) {
                   void releaseLaneRoot(workspace, assignment.callId).catch(() => undefined)
                 }
               }
               if (lanes.size === 0) laneAssignments.get(session)?.delete(change)
             }
-            if (workspace !== undefined) {
+            // A child with no assignment (an unrelated or untagged start) has
+            // no reservation to release; touching the store would be a write
+            // outside the engine's own directory.
+            if (released && workspace !== undefined) {
               void releaseLaneRootByChild(workspace, handle).catch(() => undefined)
             }
           } catch (error) {
@@ -5841,40 +5873,52 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         if (target === undefined) return await next()
         const callId = String(exec.callId)
         const queue = pendingLaneStarts.get(session) ?? []
-        const pending: PendingLaneStart = { ...target, callId }
-        pendingLaneStarts.set(session, [
-          ...queue.filter((entry) => entry.callId !== callId),
-          pending,
-        ])
         const release = (): void => {
           const current = pendingLaneStarts.get(session) ?? []
           const left = current.filter((entry) => entry.callId !== callId)
           if (left.length === 0) pendingLaneStarts.delete(session)
           else pendingLaneStarts.set(session, left)
         }
-        if (target.mode !== 'write') return await next()
+        const remember = (root?: string): void => {
+          pendingLaneStarts.set(session, [
+            ...queue.filter((entry) => entry.callId !== callId),
+            { ...target, callId, ...(root === undefined ? {} : { root }) },
+          ])
+        }
+        if (target.mode !== 'write') {
+          remember()
+          return await next()
+        }
         if (target.cwd === undefined) {
-          release()
           return {
             kind: 'deny' as const,
             reason: `lane root guard: lane "${target.laneKey}" runs in write mode and needs a cwd that resolves to its own sibling checkout; the lead root stays reserved for read lanes. Nothing was started.`,
           }
         }
-        const root = canonicalLaneRoot(workspace, target.cwd)
-        const issue = root === undefined ? 'does not resolve' : writeRootIssue(workspace, root)
-        if (issue !== undefined || root === undefined) {
-          release()
+        const sessionCwd = agent.session.header.cwd ?? workspace
+        const checked = await linkedWorktreeRoot(sessionCwd, target.cwd)
+        if ('reason' in checked) {
           return {
             kind: 'deny' as const,
-            reason: `lane root guard: lane "${target.laneKey}" runs in write mode but its cwd ${issue}. Nothing was started.`,
+            reason: `lane root guard: lane "${target.laneKey}" runs in write mode but ${checked.reason}; a write lane needs its own linked worktree of this repository. Nothing was started.`,
           }
         }
-        const reserved = await reserveLaneRoot(workspace, {
-          root,
-          callId,
-          laneKey: target.laneKey,
-          session,
-        })
+        let reserved: Awaited<ReturnType<typeof reserveLaneRoot>>
+        try {
+          reserved = await reserveLaneRoot(workspace, {
+            root: checked.root,
+            callId,
+            laneKey: target.laneKey,
+            session,
+          })
+        } catch (error) {
+          release()
+          const detail = error instanceof LaneRootStoreError ? error.message : String(error)
+          return {
+            kind: 'deny' as const,
+            reason: `lane root guard: the root reservation could not be verified or committed (${detail}); the write start was not launched.`,
+          }
+        }
         if (!reserved.ok) {
           release()
           return {
@@ -5882,9 +5926,15 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             reason: `lane root guard: lane "${target.laneKey}" cannot start in that root: ${reserved.reason}. Nothing was started.`,
           }
         }
+        remember(checked.root)
         return await next()
-      } catch {
-        // The guard fails open; the close gate still checks the assignment.
+      } catch (error) {
+        if (error instanceof LaneRootStoreError) {
+          return {
+            kind: 'deny' as const,
+            reason: `lane root guard: the root reservation could not be verified or committed (${error.message}); the write start was not launched.`,
+          }
+        }
         return await next()
       }
     }),
@@ -5924,6 +5974,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     workspace: string,
     session: string,
     turn: number,
+    agent: Agent,
   ): Promise<string | undefined> => {
     const calls = sessionToolCalls.get(session) ?? []
     const metrics = turnMetrics.get(session)
@@ -5981,6 +6032,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           calls,
           codeChanged,
           retainedTicks,
+          agent,
         )
         if (laneText !== undefined) texts.push(laneText)
       } catch (error) {
@@ -6192,6 +6244,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           ...checkpointFreshness(sessionId, turn),
           workerVisible: workerToolVisible(payload.agent),
           enforceParallel: checkpointApplicability.enforceParallel,
+          assignments: [
+            ...(
+              laneAssignments.get(sessionId) ?? new Map<string, Map<string, LaneAssignment>>()
+            ).values(),
+          ].flatMap((lanes) => [...lanes.values()]),
         })
         const checkpointTurnOf = (path: string): number | undefined => {
           const name = path.replaceAll('\\', '/').split('/').at(-1) ?? ''
@@ -6835,7 +6892,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             definitions.find((entry) => entry.id === 'task-review')?.settings.maxBlocks ?? 3,
           )
           if (delivery.remaining() > 0) {
-            const ownedText = await ownedGateRefusal(workspace, sessionId, payload.turn)
+            const ownedText = await ownedGateRefusal(
+              workspace,
+              sessionId,
+              payload.turn,
+              payload.agent,
+            )
             if (ownedText !== undefined) {
               steer(ownedText)
               delivery.spend()

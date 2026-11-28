@@ -90,5 +90,8 @@ describe('locale dictionary guard', () => {
     // The only serial form is a shared resource on the plan tail.
     expect(card).toContain('resource:')
     expect(card).toContain('plan tail')
+    expect(card).toContain('first pending write start reserves')
+    expect(card).toContain('competing write start is denied')
+    expect(card).toContain('final serial heading')
   })
 })

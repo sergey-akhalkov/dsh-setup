@@ -60,7 +60,7 @@ describe('reference-session regressions', () => {
     expect(harness.steers).toHaveLength(1)
     const text = noticeText(harness.steers[0] as never)
     expect(text).toContain(id)
-    expect(text).toContain('Unassigned: docs')
+    expect(text).toContain('Unassigned lane positions: 2')
     expect(text).toContain('every runnable non-lead lane needs one tagged worker start')
   })
 

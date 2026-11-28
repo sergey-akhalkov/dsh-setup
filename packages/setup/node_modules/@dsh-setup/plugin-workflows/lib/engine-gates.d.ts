@@ -4,7 +4,6 @@ import { type LaneParityLane } from './gates.js';
 import { type GitRunner } from './git.js';
 import { type ProgressNote } from './notes.js';
 import { type ReviewUnit, type ReviewUnitSettlement, type ReviewUnitTextOptions } from './parity.js';
-import { type TaskLaneView } from './tasks.js';
 export type { ReviewUnit };
 /** Resolve one due unit's stored non-PASS verdict, or undefined when none is settled. */
 export type ReviewUnitSettlementResolver = (change: string, unit: ReviewUnit) => Promise<ReviewUnitSettlement | undefined>;
@@ -97,44 +96,8 @@ export interface ProgressGateInput extends GateEvidence {
  */
 export declare function evaluateOwnedProgressGate(input: ProgressGateInput): Promise<GateDecision>;
 /** One worker-start tag: a plan lane key or an ad-hoc checkpoint lane key. */
-export interface LaneStartTag {
-    readonly kind: 'plan' | 'checkpoint';
-    /** The exact normalized tag text, for deduplication. */
-    readonly text: string;
-    readonly change?: string;
-    readonly n?: number;
-    readonly checkpointId?: string;
-    readonly laneId?: string;
-}
-/** Every distinct tag in a worker start's name or description. */
-export declare function startTagsOf(argumentsValue: Readonly<Record<string, unknown>>): LaneStartTag[];
-/**
- * The one tag of a successful worker start, or undefined for any other call or
- * a call carrying two tags. The prompt is not a field: a mention there assigns
- * nothing.
- */
-export declare function workerStartTag(name: string, ok: boolean, argumentsValue: Readonly<Record<string, unknown>>): LaneStartTag | undefined;
-/** A stable lane fingerprint: the plan heading identity, never its position alone. */
-export declare function laneFingerprint(change: string, lane: TaskLaneView): string;
-/** A stable ad-hoc lane fingerprint: id, scope, mode, and owner. */
-export declare function adHocLaneFingerprint(lane: {
-    readonly id: string;
-    readonly owner: string;
-    readonly scope: readonly string[];
-    readonly mode: string;
-}): string;
-/** One session-scoped assignment of a lane to a live worker. */
-export interface LaneAssignment {
-    /** The lane title for a plan lane, or the lane id for an ad-hoc lane. */
-    readonly laneKey: string;
-    readonly fingerprint: string;
-    /** The live child handle (the subagent name or session id). */
-    readonly handle: string;
-    readonly callId: string;
-    readonly mode: 'read' | 'write';
-    /** The canonical worktree root, for a write lane. */
-    readonly root?: string;
-}
+import { type LaneAssignment } from './lanes.js';
+export { adHocLaneFingerprint, checkpointLaneTag, isCheckpointId, LANE_ID, type LaneAssignment, type LaneStartTag, laneFingerprint, laneIdentityOf, PLAN_LANE_ID, planHeadingFingerprint, planLaneTag, startTagsOf, tagNamesLane, workerStartTag, } from './lanes.js';
 /** The canonical absolute root of one `cwd` value, or undefined when absent. */
 export declare function canonicalLaneRoot(workspace: string, cwd: unknown): string | undefined;
 /**
@@ -143,10 +106,6 @@ export declare function canonicalLaneRoot(workspace: string, cwd: unknown): stri
  * caller against the reservation record.
  */
 export declare function writeRootIssue(workspace: string, root: string): string | undefined;
-/** The tag text one plan lane's worker start must carry. */
-export declare function planLaneTag(change: string, lane: {
-    readonly n: number;
-}): string;
 /** How one lane was satisfied for the session: a tagged worker or a serial note. */
 export type LaneDecision = 'assigned' | 'serial';
 /**
@@ -170,6 +129,14 @@ export interface LaneGateInput extends GateEvidence {
      * root; a renamed heading or an exited worker leaves the lane unassigned.
      */
     readonly assignments?: readonly LaneAssignment[];
+    /** The lead worktree root and the session directory the printed paths resolve from. */
+    readonly leadRoot?: string;
+    readonly sessionCwd?: string;
+    /** Resolve the two paths lazily, only when a refusal actually renders. */
+    readonly resolvePaths?: () => Promise<{
+        readonly leadRoot: string;
+        readonly sessionCwd: string;
+    }>;
 }
 export interface LaneGateDecision extends GateDecision {
     readonly lanes?: readonly LaneParityLane[];

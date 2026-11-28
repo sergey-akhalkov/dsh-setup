@@ -308,16 +308,18 @@ export interface LaneOverlap {
     readonly left: LaneParityLane;
     readonly right: LaneParityLane;
 }
-/** Whether one owned path covers the other, with a trailing `**` matching any depth. */
+/** Whether one owned path covers the other, with a `**` segment matching any depth. */
 export declare function laneScopeContains(outer: string, inner: string): boolean;
 /**
  * The plan-level lane gate. It reports every unassigned non-serial lane with
  * owned paths, including exactly one, and never offers a `blockedBy` remedy it
  * cannot observe: overlapping headings are refused with the merge remedy only.
- * A plan tail is the last `serial` heading naming a resource; it is excluded
- * while an earlier non-serial lane still has unchecked tasks. A heading matched
- * to a checkpoint-blocked lane is suppressed. The gate fails open on a plan
- * without level-2 headings and never reports a lane without owned paths.
+ * A plan tail is the final `serial` heading naming a resource; it is excluded
+ * while an earlier unfinished lane remains. A heading matched to a
+ * checkpoint-blocked lane is suppressed. The gate fails open on a plan without
+ * level-2 headings and never reports a lane without owned paths; no refusal is
+ * produced on a turn that neither ticked a task nor changed implementation
+ * files.
  */
 export declare function evaluateLaneParity(input: LaneParityInput): ParityGateDecision & {
     readonly lanes?: readonly LaneParityLane[];

@@ -23,6 +23,8 @@ import type {
 } from '@deepseek-ai/dsh-tools'
 import type { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
 import {
+  LaneRootStoreError,
+  linkedWorktreeRoot,
   markLaneRootLive,
   releaseLaneRoot,
   releaseLaneRootByChild,
@@ -2140,6 +2142,9 @@ interface BottleneckPlan {
 /** A plan-bound lane id names the change and the heading position: `<change>#<n>`. */
 const PLAN_LANE_ID = /^([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)$/u
 
+/** The lane id grammar the one-tag parser accepts: a short name or a plan id. */
+const LANE_ID = /^[a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?$/u
+
 /** One worker-start tag a lane start carries in its name or description. */
 interface LaneStartTag {
   readonly kind: 'plan' | 'checkpoint'
@@ -2151,13 +2156,16 @@ interface LaneStartTag {
 }
 
 const PLAN_TAG =
-  /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_])/gu
+  /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_-])/gu
 const CHECKPOINT_TAG =
-  /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([A-Za-z0-9][A-Za-z0-9#-]*)/gu
+  /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?)(?![0-9A-Za-z_-])/gu
 
-/** Every distinct tag in a worker start's name or description; never its prompt. */
+/**
+ * Every tag occurrence in a worker start's name or description, in field order.
+ * Occurrences are never collapsed: two identical tags are two tags.
+ */
 function startTagsOf(argumentsValue: Readonly<Record<string, unknown>>): LaneStartTag[] {
-  const tags = new Map<string, LaneStartTag>()
+  const tags: LaneStartTag[] = []
   for (const field of ['name', 'description'] as const) {
     const value = argumentsValue[field]
     if (typeof value !== 'string') continue
@@ -2165,18 +2173,21 @@ function startTagsOf(argumentsValue: Readonly<Record<string, unknown>>): LaneSta
       const change = match[1]
       const n = Number(match[2])
       if (change === undefined || !Number.isSafeInteger(n)) continue
-      const text = `lane-tag: ${change}#${String(n)}`
-      tags.set(text, { kind: 'plan', text, change, n })
+      tags.push({ kind: 'plan', text: `lane-tag: ${change}#${String(n)}`, change, n })
     }
     for (const match of value.matchAll(CHECKPOINT_TAG)) {
       const checkpointId = match[1]
       const laneId = match[2]
       if (checkpointId === undefined || laneId === undefined) continue
-      const text = `checkpoint-lane: ${checkpointId}/${laneId}`
-      tags.set(text, { kind: 'checkpoint', text, checkpointId, laneId })
+      tags.push({
+        kind: 'checkpoint',
+        text: `checkpoint-lane: ${checkpointId}/${laneId}`,
+        checkpointId,
+        laneId,
+      })
     }
   }
-  return [...tags.values()]
+  return tags
 }
 
 /** One pending tagged start captured before dispatch, with its lane fingerprint. */
@@ -2187,6 +2198,8 @@ interface PendingLaneStart {
   readonly fingerprint: string
   readonly mode: 'read' | 'write'
   readonly cwd?: string
+  /** The verified linked-worktree root of a write lane. */
+  readonly root?: string
 }
 
 /** One live lane assignment: the child handle and the fingerprint captured at start. */
@@ -2437,16 +2450,17 @@ function planHeadingFingerprint(
 
 /**
  * Resolve every plan-bound lane's mode from its heading: an omitted mode
- * inherits the heading's, and an explicit mismatch is refused. An unreadable
- * plan or a missing heading keeps the declared mode (the gate fails open).
+ * inherits the heading's, and an explicit mismatch is refused at recording time.
+ * An unreadable plan or a missing heading keeps the declared mode (the gate
+ * fails open).
  */
 function resolveLaneModes(lanes: readonly LanePlan[], workspace: string): LanePlan[] {
   return lanes.map((lane) => {
     const plan = PLAN_LANE_ID.exec(lane.id)
     if (plan === null) return lane
-    const headings = planHeadings(workspace, plan[1] ?? '')
-    const n = Number(plan[2])
-    const heading = headings?.find((entry) => entry.n === n)
+    const heading = planHeadings(workspace, plan[1] ?? '')?.find(
+      (entry) => entry.n === Number(plan[2]),
+    )
     if (heading === undefined) return lane
     if (lane.modeOmitted === true) return { ...lane, mode: heading.mode }
     if (lane.mode !== heading.mode) {
@@ -2459,9 +2473,44 @@ function resolveLaneModes(lanes: readonly LanePlan[], workspace: string): LanePl
 }
 
 /**
+ * The close-time mode resolution: an unchanged heading inherits its mode, but a
+ * heading edited after the checkpoint makes the recorded plan stale. A stale
+ * plan is a refusal, never an unreadable plan that lets every outstanding lane
+ * through.
+ */
+function currentLaneModes(
+  lanes: readonly LanePlan[],
+  workspace: string,
+  storedModes: ReadonlyMap<string, string> = new Map(),
+): { readonly lanes: LanePlan[]; readonly stale?: string } {
+  let stale: string | undefined
+  const current = lanes.map((lane) => {
+    const plan = PLAN_LANE_ID.exec(lane.id)
+    if (plan === null) return lane
+    const heading = planHeadings(workspace, plan[1] ?? '')?.find(
+      (entry) => entry.n === Number(plan[2]),
+    )
+    if (heading === undefined) return lane
+    if (lane.modeOmitted === true) {
+      const stored = storedModes.get(lane.id)
+      if (stored !== undefined && stored !== heading.mode) {
+        stale ??= `the checkpoint lane "${lane.id}" changed its heading mode from "${stored}" to "${heading.mode}"; amend the checkpoint with work_checkpoint before the close`
+      }
+      return { ...lane, mode: heading.mode }
+    }
+    if (lane.mode !== heading.mode) {
+      stale ??= `the checkpoint lane "${lane.id}" changed its heading mode from "${lane.mode}" to "${heading.mode}"; amend the checkpoint with work_checkpoint before the close`
+    }
+    return lane
+  })
+  return stale === undefined ? { lanes: current } : { lanes: current, stale }
+}
+
+/**
  * The plan-level ownership and overlap refusal: at most one runnable lead lane
- * (before any resource grouping), and two runnable lanes with overlapping paths
- * must be merged or ordered. Resource-shared lanes are serial, not overlapping.
+ * (before any resource grouping), and two runnable lanes with overlapping path
+ * scopes must be merged or ordered. A shared resource never excuses overlapping
+ * writes; it is applied only to otherwise disjoint lanes.
  */
 function lanePlanIssues(lanes: readonly LanePlan[], workspace: string): string[] {
   const byId = new Map(lanes.map((lane) => [lane.id, lane]))
@@ -2470,19 +2519,21 @@ function lanePlanIssues(lanes: readonly LanePlan[], workspace: string): string[]
   const lead = runnable.filter((lane) => lane.owner === 'lead')
   if (lead.length > 1) {
     issues.push(
-      `the plan has ${String(lead.length)} runnable lead-owned lanes (${lead.map((lane) => lane.id).join(', ')}); at most one runnable lane may be owned by lead, even when two lead lanes share a resource. Reassign the others to a non-lead owner or order them with blockedBy.`,
+      `the plan has ${String(lead.length)} runnable lead-owned lanes (positions ${lead
+        .map((lane) => String(lanes.indexOf(lane) + 1))
+        .join(
+          ', ',
+        )}); at most one runnable lane may be owned by lead, even when two lead lanes share a resource. Reassign the others to a non-lead owner or order them with blockedBy.`,
     )
   }
+  const pathScopes = (lane: LanePlan): string[] =>
+    lane.scope.filter((entry) => !isResourceScope(entry))
   for (let left = 0; left < runnable.length; left += 1) {
     for (let right = left + 1; right < runnable.length; right += 1) {
       const one = runnable[left] as LanePlan
       const other = runnable[right] as LanePlan
-      if (!scopesOverlap(one.scope, other.scope, workspace)) continue
-      const sharedResource = one.scope.some(
-        (entry) =>
-          isResourceScope(entry) && other.scope.some((peer) => peer.trim() === entry.trim()),
-      )
-      if (sharedResource) continue
+      if (pathScopes(one).length === 0 || pathScopes(other).length === 0) continue
+      if (!scopesOverlap(pathScopes(one), pathScopes(other), workspace)) continue
       issues.push(
         `lanes "${one.id}" and "${other.id}" have overlapping path scopes; merge their scopes or order one with blockedBy instead of treating them as parallel work.`,
       )
@@ -2508,7 +2559,7 @@ function liveAssignments(
       (entry) => entry.n === Number(plan[2]),
     )
     if (heading !== undefined) {
-      current.set(heading.title, planHeadingFingerprint(plan[1] ?? '', heading))
+      current.set(lane.id, planHeadingFingerprint(plan[1] ?? '', heading))
     }
   }
   const live: LaneAssignment[] = []
@@ -2528,6 +2579,7 @@ function missingWorkerLanes(
   lanes: readonly LanePlan[],
   workspace: string,
   assignments: ReadonlyMap<string, LaneAssignment>,
+  leadRoot = workspace,
 ): LanePlan[] {
   const byId = new Map(lanes.map((lane) => [lane.id, lane]))
   const runnable = lanes.filter((lane) => laneRunnable(lane, byId))
@@ -2537,33 +2589,27 @@ function missingWorkerLanes(
     if (assignment.mode !== 'write' || assignment.root === undefined) continue
     if (!writeRoots.has(assignment.root)) writeRoots.set(assignment.root, assignment.laneKey)
   }
-  const leadRoot = canonicalRoot(workspace, workspace)
+  const lead = canonicalRoot(leadRoot, leadRoot)
   const missing: LanePlan[] = []
   for (const lane of runnable) {
     if (lane.owner === 'lead' || resourceSerial(lane, runnable)) continue
     const plan = PLAN_LANE_ID.exec(lane.id)
-    let laneKey = lane.id
     let fingerprint = laneFingerprint(lane)
-    let mode = lane.mode
     if (plan !== null) {
       const heading = planHeadings(workspace, plan[1] ?? '')?.find(
         (entry) => entry.n === Number(plan[2]),
       )
-      if (heading !== undefined) {
-        laneKey = heading.title
-        fingerprint = planHeadingFingerprint(plan[1] ?? '', heading)
-        mode = lane.modeOmitted === true ? heading.mode : lane.mode
-      }
+      if (heading !== undefined) fingerprint = planHeadingFingerprint(plan[1] ?? '', heading)
     }
     const assignment = live.find(
-      (entry) => entry.laneKey === laneKey && entry.fingerprint === fingerprint,
+      (entry) => entry.laneKey === lane.id && entry.fingerprint === fingerprint,
     )
     let covered = assignment !== undefined
-    if (covered && assignment !== undefined && mode === 'write') {
+    if (covered && assignment !== undefined && lane.mode === 'write') {
       const root = assignment.root
       covered =
         root !== undefined &&
-        !rootContains(leadRoot, root) &&
+        !rootContains(lead, root) &&
         writeRoots.get(root) === assignment.laneKey
     }
     if (!covered) missing.push(lane)
@@ -2940,6 +2986,24 @@ interface CheckpointPlan {
   readonly lanes: readonly LanePlan[]
   readonly bottleneck: BottleneckPlan | undefined
   readonly parallelComputed: boolean
+  /** A heading changed after the checkpoint; the close refuses the stale plan. */
+  readonly stale?: string
+}
+
+/** The lane modes the checkpoint recorded after resolving each heading. */
+function storedLaneModes(
+  workspace: string,
+  sessionId: string,
+  turn: number,
+): ReadonlyMap<string, string> {
+  const record = checkpointRecords(workspace, sessionId, turn, 1)[0]
+  const modes = new Map<string, string>()
+  if (!Array.isArray(record?.lanes)) return modes
+  for (const entry of record.lanes) {
+    if (!isRecord(entry) || typeof entry.id !== 'string') continue
+    if (entry.mode === 'read' || entry.mode === 'write') modes.set(entry.id, entry.mode)
+  }
+  return modes
 }
 
 /**
@@ -2950,17 +3014,19 @@ interface CheckpointPlan {
 function checkpointPlan(
   evidence: CheckpointEvidence,
   workspace: string,
+  storedModes: ReadonlyMap<string, string> = new Map(),
 ): CheckpointPlan | undefined {
   const checkpoint = evidence.checkpoint
   if (checkpoint === undefined) return undefined
   try {
     const input = parseCheckpointInput(JSON.parse(checkpoint.arguments))
-    const lanes = resolveLaneModes(input.lanes, workspace)
+    const current = currentLaneModes(input.lanes, workspace, storedModes)
     return {
       outcome: input.outcome,
-      lanes,
+      lanes: current.lanes,
       bottleneck: input.bottleneck,
-      parallelComputed: computesParallel(lanes, workspace),
+      parallelComputed: computesParallel(current.lanes, workspace),
+      ...(current.stale === undefined ? {} : { stale: current.stale }),
     }
   } catch {
     return undefined
@@ -3335,9 +3401,11 @@ function composeParallelRequest(
   max: number,
   lanes: readonly LanePlan[],
 ): string {
-  const full = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned: ${missing.map((lane) => lane.id).join(', ')}. Start each in its own call and keep the lead lane for integration (goal-continuity).`
-  if (full.length <= max) return full
+  // Positions only: a lane id is user-authored text and is never copied into a
+  // close steer, where the checkpoint record would have redacted it.
   const positions = missing.map((lane) => String(lanes.indexOf(lane) + 1)).join(', ')
+  const full = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned lane positions: ${positions}. Start each in its own call and keep the lead lane for integration (goal-continuity).`
+  if (full.length <= max) return full
   return bound(
     `Work checkpoint ${id}: runnable non-lead lanes at positions ${positions} are unassigned (goal-continuity). Start one tagged worker per lane.`,
     max,
@@ -3449,6 +3517,11 @@ function checkpointLane(raw: unknown, index: number): LanePlan {
     if (!allowed.has(key)) throw new Error(`work_checkpoint.${field}: unknown field "${key}"`)
   }
   const id = checkpointRequiredText(raw.id, `${field}.id`)
+  if (!LANE_ID.test(id)) {
+    throw new Error(
+      `work_checkpoint.${field}.id must be a short lane name ([a-z0-9-]) or a plan lane <change>#<n>`,
+    )
+  }
   const owner = checkpointRequiredText(raw.owner, `${field}.owner`)
   const state = raw.state
   if (!LANE_STATES.includes(state as LaneState)) {
@@ -3809,6 +3882,13 @@ function installCheckpointTool(ctx: Context, stateFor: (agent: Agent) => AgentSt
         outcome: input.outcome,
         verified: storedList(input.verified, workspace),
         lanes: storedPlan,
+        // The fingerprint is computed from the validated values before the
+        // record redacts or bounds them, so a dispatch guard sees the same
+        // identity at start and close time.
+        laneFingerprints: lanes.map((lane) => ({
+          id: lane.id,
+          fingerprint: laneFingerprint(lane),
+        })),
         laneAges,
         ...(input.bottleneck === undefined
           ? {}
@@ -3864,20 +3944,32 @@ function laneStartOf(
     return {
       callId: '',
       tag,
-      laneKey: heading.title,
+      laneKey: `${change}#${String(tag.n)}`,
       fingerprint: planHeadingFingerprint(change, heading),
       mode: heading.mode,
       ...(cwd === undefined ? {} : { cwd }),
     }
   }
-  // An ad-hoc lane already exists in the checkpoint record the lead wrote.
+  // An ad-hoc lane already exists in the checkpoint record the lead wrote. The
+  // initial tag must name this exact record; a later checkpoint retains the
+  // assignment by its live handle and unchanged fingerprint, not by this tag.
   const turn = openTurnNumber(agent)
   const record =
     turn === undefined
       ? checkpointRecords(workspace, agent.session.id, Number.MAX_SAFE_INTEGER, 1)[0]
       : readJsonRecord(checkpointPathFor(workspace, agent.session.id, turn))
-  const lanes = record?.lanes
+  if (record === undefined || record.checkpoint !== tag.checkpointId) return undefined
+  const lanes = record.lanes
   if (!Array.isArray(lanes)) return undefined
+  const fingerprints = new Map<string, string>()
+  if (Array.isArray(record.laneFingerprints)) {
+    for (const entry of record.laneFingerprints) {
+      if (!isRecord(entry)) continue
+      if (typeof entry.id === 'string' && typeof entry.fingerprint === 'string') {
+        fingerprints.set(entry.id, entry.fingerprint)
+      }
+    }
+  }
   for (const raw of lanes) {
     if (!isRecord(raw) || raw.id !== tag.laneId) continue
     if (typeof raw.owner !== 'string' || typeof raw.id !== 'string') return undefined
@@ -3896,11 +3988,13 @@ function laneStartOf(
       blockedBy,
       mode,
     }
+    const fingerprint = fingerprints.get(lane.id)
+    if (fingerprint === undefined) return undefined
     return {
       callId: '',
       tag,
-      laneKey: raw.id,
-      fingerprint: laneFingerprint(lane),
+      laneKey: lane.id,
+      fingerprint,
       mode,
       ...(cwd === undefined ? {} : { cwd }),
     }
@@ -3938,27 +4032,38 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
     scoped.on('subagent/start', (info: SubagentRunInfo) => {
       try {
         const state = stateFor(agent)
-        // The pending queue is the pre-execute order; one tagged call follows
-        // each reservation, so the oldest pending start owns this child.
-        const first = state.pendingLaneStarts.entries().next()
-        if (first.done === true) return
-        const [callId, pending] = first.value
+        const workspace = workspaceFor(ctx, agent)
+        const childCwd = ctx.agents.get(String(info.id) as never)?.session.header.cwd
+        if (childCwd === undefined) return
+        const sessionCwd = agent.session.header.cwd ?? workspace
+        const expected = canonicalRoot(sessionCwd, childCwd)
+        // Correlate the scoped child with the pending tagged call by the child's
+        // own working directory: a reversed start order or an unrelated child
+        // never steals another call's lane or reservation.
+        let match: [string, PendingLaneStart] | undefined
+        for (const entry of state.pendingLaneStarts) {
+          const [, pending] = entry
+          const candidate =
+            pending.mode === 'write' ? pending.root : canonicalRoot(sessionCwd, pending.cwd ?? '.')
+          if (candidate === expected) {
+            match = entry
+            break
+          }
+        }
+        if (match === undefined) return
+        const [callId, pending] = match
         state.pendingLaneStarts.delete(callId)
         const handle = String(info.id)
-        const root =
-          pending.mode === 'write' && pending.cwd !== undefined
-            ? canonicalRoot(workspace(), pending.cwd)
-            : undefined
         state.laneAssignments.set(pending.laneKey, {
           laneKey: pending.laneKey,
           fingerprint: pending.fingerprint,
           handle,
           callId,
           mode: pending.mode,
-          ...(root === undefined ? {} : { root }),
+          ...(pending.root === undefined ? {} : { root: pending.root }),
         })
         if (pending.mode === 'write') {
-          void markLaneRootLive(workspace(), callId, handle).catch(() => undefined)
+          void markLaneRootLive(workspace, callId, handle).catch(() => undefined)
         }
       } catch {
         // Liveness observation never fails a delegation.
@@ -3968,12 +4073,16 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
       try {
         const state = stateFor(agent)
         const handle = String(info.id)
+        let released = false
         for (const [key, assignment] of [...state.laneAssignments]) {
           if (assignment.handle !== handle) continue
           state.laneAssignments.delete(key)
+          released = true
           void releaseLaneRoot(workspace(), assignment.callId).catch(() => undefined)
         }
-        void releaseLaneRootByChild(workspace(), handle).catch(() => undefined)
+        if (released) {
+          void releaseLaneRootByChild(workspace(), handle).catch(() => undefined)
+        }
       } catch {
         // Liveness observation never fails a delegation.
       }
@@ -4005,41 +4114,56 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
       if (target === undefined) return next()
       const callId = String(exec.callId)
       const state = stateFor(agent)
-      state.pendingLaneStarts.set(callId, { ...target, callId })
-      if (target.mode !== 'write') return next()
+      if (target.mode !== 'write') {
+        state.pendingLaneStarts.set(callId, { ...target, callId })
+        return next()
+      }
       const workspace = workspaceFor(ctx, agent)
+      const sessionCwd = agent.session.header.cwd ?? workspace
       if (target.cwd === undefined) {
-        state.pendingLaneStarts.delete(callId)
         return {
           kind: 'deny' as const,
           reason: `lane root guard: lane "${target.laneKey}" runs in write mode and needs a cwd that resolves to its own sibling checkout; the lead root stays reserved for read lanes. Nothing was started.`,
         }
       }
-      const root = canonicalRoot(workspace, target.cwd)
-      const lead = canonicalRoot(workspace, workspace)
-      if (rootContains(lead, root)) {
-        state.pendingLaneStarts.delete(callId)
+      const checked = await linkedWorktreeRoot(sessionCwd, target.cwd)
+      if ('reason' in checked) {
         return {
           kind: 'deny' as const,
-          reason: `lane root guard: lane "${target.laneKey}" runs in write mode but its cwd ${root === lead ? 'is the lead root' : 'is a subdirectory of the lead tree'}; a write lane needs its own sibling checkout. Nothing was started.`,
+          reason: `lane root guard: lane "${target.laneKey}" runs in write mode but ${checked.reason}; a write lane needs its own linked worktree of this repository. Nothing was started.`,
         }
       }
-      const reserved = await reserveLaneRoot(workspace, {
-        root,
-        callId,
-        laneKey: target.laneKey,
-        session: String(agent.session.id),
-      })
+      let reserved: Awaited<ReturnType<typeof reserveLaneRoot>>
+      try {
+        reserved = await reserveLaneRoot(workspace, {
+          root: checked.root,
+          callId,
+          laneKey: target.laneKey,
+          session: String(agent.session.id),
+        })
+      } catch (error) {
+        const detail = error instanceof LaneRootStoreError ? error.message : String(error)
+        return {
+          kind: 'deny' as const,
+          reason: `lane root guard: the root reservation could not be verified or committed (${detail}); the write start was not launched.`,
+        }
+      }
       if (!reserved.ok) {
-        state.pendingLaneStarts.delete(callId)
         return {
           kind: 'deny' as const,
           reason: `lane root guard: lane "${target.laneKey}" cannot start in that root: ${reserved.reason}. Nothing was started.`,
         }
       }
+      state.pendingLaneStarts.set(callId, { ...target, callId, root: checked.root })
       return next()
-    } catch {
-      // The guard fails open; the close gate still checks the assignment.
+    } catch (error) {
+      // A reservation failure must not authorize a writer.
+      if (error instanceof LaneRootStoreError) {
+        return {
+          kind: 'deny' as const,
+          reason: `lane root guard: the root reservation could not be verified or committed (${error.message}); the write start was not launched.`,
+        }
+      }
       return next()
     }
   })
@@ -4186,7 +4310,11 @@ function installCheckpointGate(
     if (!freshCheckpoint(evidence, state)) {
       // A readable checkpoint still owes its remedy, even once it is too old to
       // satisfy the close; the obligation is not erased by the new request.
-      const stalePlan = checkpointPlan(evidence, workspace)
+      const stalePlan = checkpointPlan(
+        evidence,
+        workspace,
+        storedLaneModes(workspace, agent.session.id, turn),
+      )
       if (
         stalePlan !== undefined &&
         stalePlan.outcome === 'continue' &&
@@ -4268,11 +4396,26 @@ function installCheckpointGate(
       )
       return
     }
-    const plan = checkpointPlan(evidence, workspace)
+    const plan = checkpointPlan(
+      evidence,
+      workspace,
+      storedLaneModes(workspace, agent.session.id, turn),
+    )
     // A logged successful call is a checkpoint even if its arguments are
     // unreadable; only a readable plan still gates the close.
     if (plan === undefined || plan.outcome === 'done') return
     const id = checkpointIdFor(agent.session.id, turn)
+    if (plan.stale !== undefined) {
+      refuse(
+        agent,
+        budget,
+        bound(plan.stale, config.maxMessageChars),
+        `goal-continuity: work checkpoint ${id} is stale`,
+        `the lane plan of checkpoint ${id} no longer matches its heading after the refusal cap`,
+        signal,
+      )
+      return
+    }
     // A later amendment replaces the plan, so only the latest plan gates here.
     if (config.enforceParallel && workerVisible) {
       const issues = lanePlanIssues(plan.lanes, workspace)

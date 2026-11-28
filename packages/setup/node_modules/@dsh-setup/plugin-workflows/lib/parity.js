@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveOwnership, } from './definitions.js';
-import { sectionSelectable, taskSections } from './tasks.js';
+import { adHocLaneFingerprint, PLAN_LANE_ID, planHeadingFingerprint, startTagsOf, tagNamesLane, } from './lanes.js';
+import { sectionSelectable, taskLanes, taskSections } from './tasks.js';
 /**
  * The release-bound retirement parity: the tracked report, its template
  * hashes, the verify settings contract, and the legacy decisions the owned
@@ -844,6 +845,7 @@ function lanesOf(record) {
                 : [],
         state: typeof lane.state === 'string' ? lane.state.trim() : 'running',
         blockedBy: stringList(lane.blockedBy).map((entry) => entry.trim()),
+        mode: lane.mode === 'read' ? 'read' : 'write',
     }));
 }
 function runnableLanes(lanes) {
@@ -862,19 +864,117 @@ function resourceSerial(lane, runnable) {
     return runnable.some((other) => other.id !== lane.id &&
         lane.scope.some((entry) => isResourceScope(entry) && other.scope.some((peer) => peer === entry)));
 }
-/** One runnable lane key; a plan lane's id is `<change>#<n>`, an ad-hoc id is a name. */
-const PLAN_LANE = /^[a-z0-9][a-z0-9-]*#[1-9][0-9]*$/u;
-/** The tag text one checkpoint lane's worker start must carry, in name or description. */
-function laneTagText(checkpointId, lane) {
-    return PLAN_LANE.test(lane.id)
-        ? `lane-tag: ${lane.id}`
-        : `checkpoint-lane: ${checkpointId}/${lane.id}`;
+/** One path scope as folded path components. */
+function scopeParts(value, workspace) {
+    const absolute = resolveWorkspacePath(value, workspace).replaceAll('\\', '/');
+    const folded = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+    return folded.split('/').filter((part) => part !== '' && part !== '.');
 }
-function mentionsTag(entry, tag) {
-    return ['name', 'description'].some((field) => {
-        const value = entry.arguments[field];
-        return typeof value === 'string' && value.includes(tag);
-    });
+/** Whether two owned path scopes overlap, with a `**` segment covering the rest. */
+function pathScopesOverlap(left, right, workspace) {
+    const overlap = (one, other) => {
+        const [shorter, longer] = one.length <= other.length ? [one, other] : [other, one];
+        for (let index = 0; index < shorter.length; index += 1) {
+            const part = shorter[index];
+            if (part === '**')
+                return true;
+            if (part !== longer[index])
+                return false;
+        }
+        return true;
+    };
+    const leftPaths = left.filter((entry) => !isResourceScope(entry));
+    const rightPaths = right.filter((entry) => !isResourceScope(entry));
+    return leftPaths.some((one) => rightPaths.some((other) => overlap(scopeParts(one, workspace), scopeParts(other, workspace))));
+}
+/** The human position of one lane in its checkpoint record. */
+function lanePosition(lanes, lane) {
+    return lanes.indexOf(lane) + 1;
+}
+/**
+ * The current lane identity and fingerprint of one checkpoint lane. A plan
+ * lane is resolved through the current `tasks.md` heading; a missing heading or
+ * a changed mode means the checkpoint no longer matches the plan, so the close
+ * refuses a stale plan instead of silently dropping every lane.
+ */
+function currentLaneIdentity(lane, workspace) {
+    const plan = PLAN_LANE_ID.exec(lane.id);
+    if (plan === null) {
+        return {
+            laneKey: lane.id,
+            change: '',
+            fingerprint: adHocLaneFingerprint(lane),
+        };
+    }
+    const change = plan[1] ?? '';
+    let markdown;
+    try {
+        markdown = readFileSync(join(workspace, 'openspec', 'changes', change, 'tasks.md'), 'utf8');
+    }
+    catch {
+        // An unreadable plan is not evidence against the checkpoint.
+        return undefined;
+    }
+    const heading = taskLanes(markdown).find((entry) => entry.n === Number(plan[2]));
+    if (heading === undefined) {
+        return { stale: `the checkpoint lane "${lane.id}" no longer exists in the plan` };
+    }
+    if (heading.mode !== lane.mode) {
+        return {
+            stale: `the checkpoint lane "${lane.id}" changed mode from "${lane.mode}" to "${heading.mode}" in the plan`,
+        };
+    }
+    return {
+        laneKey: heading.title,
+        change,
+        fingerprint: planHeadingFingerprint(change, heading),
+    };
+}
+/**
+ * The planning rules the shipped checkpoint close enforces: at most one
+ * runnable lead lane, no overlapping path scopes (a shared resource never
+ * excuses overlapping writes), a stale checkpoint when a plan heading moved,
+ * and one live assignment per runnable non-lead, non-resource-serial lane.
+ */
+export function checkpointLaneIssue(record, workspace, assignments) {
+    const lanes = lanesOf(record);
+    const runnable = runnableLanes(lanes);
+    // An unnamed or scoped-less lane is part of an unreadable plan: the close
+    // fails open on it instead of refusing a worker it cannot match.
+    const valid = runnable.filter((lane) => lane.id !== '' && lane.owner !== '' && lane.scope.length > 0);
+    const positions = (entries) => entries.map((lane) => String(lanePosition(lanes, lane))).join(', ');
+    const lead = valid.filter((lane) => lane.owner === 'lead');
+    if (lead.length > 1) {
+        return `the checkpoint has ${String(lead.length)} runnable lead-owned lanes (positions ${positions(lead)}); at most one runnable lane may be owned by lead, even when two lead lanes share a resource. Reassign one to a non-lead owner or order it with blockedBy`;
+    }
+    for (let left = 0; left < valid.length; left += 1) {
+        for (let right = left + 1; right < valid.length; right += 1) {
+            const one = valid[left];
+            const other = valid[right];
+            if (!pathScopesOverlap(one.scope, other.scope, workspace))
+                continue;
+            return `lanes at positions ${String(lanePosition(lanes, one))} and ${String(lanePosition(lanes, other))} overlap in their path scopes; merge them into one lane or order one with blockedBy (a shared resource does not resolve overlapping writes)`;
+        }
+    }
+    const missing = [];
+    for (const lane of valid) {
+        if (lane.owner === 'lead' || resourceSerial(lane, valid))
+            continue;
+        const identity = currentLaneIdentity(lane, workspace);
+        if (identity === undefined)
+            continue;
+        if ('stale' in identity)
+            return `${identity.stale}; call work_checkpoint again before the close`;
+        const covered = assignments.some((assignment) => assignment.laneKey === identity.laneKey &&
+            assignment.fingerprint === identity.fingerprint &&
+            (identity.change === '' || assignment.change === identity.change));
+        if (!covered)
+            missing.push(lane);
+    }
+    if (missing.length > 0) {
+        return `the checkpoint has runnable non-lead lanes without a live tagged worker at positions ${positions(missing)}; start one tagged worker per lane whose name or description carries its lane tag, or amend the plan in a new work_checkpoint`;
+    }
+    return undefined;
 }
 /**
  * Whether the plan holds independent work a worker must take: any runnable
@@ -886,22 +986,32 @@ export function parallelPlan(record, _workspace) {
     return runnable.some((lane) => lane.owner !== 'lead' && !resourceSerial(lane, runnable));
 }
 /**
- * The runnable lanes without a tagged worker start after the checkpoint. A
- * `continue` plan is not one Boolean: every runnable non-lead lane that is not
- * resource-serial must be covered by its own tagged start, so one worker can
- * never satisfy a sibling lane.
+ * The runnable lanes without an assignment. When live assignments are supplied
+ * they decide coverage by lane key and fingerprint; otherwise this is the raw
+ * list a conformance check compares (no observations can cover it).
  */
-export function missingWorkerLanes(record, _workspace, later, checkpointId) {
+export function missingWorkerLanes(record, workspace, later, checkpointId, assignments) {
     const runnable = runnableLanes(lanesOf(record));
-    return runnable.filter((lane) => 
-    // An unnamed or scoped-less lane is part of an unreadable plan: the close
-    // fails open on it instead of demanding a worker it cannot match.
-    lane.id !== '' &&
-        lane.owner !== '' &&
-        lane.scope.length > 0 &&
-        lane.owner !== 'lead' &&
-        !resourceSerial(lane, runnable) &&
-        !later.some((entry) => isWorkerStart(entry) && mentionsTag(entry, laneTagText(checkpointId, lane))));
+    return runnable.filter((lane) => {
+        if (lane.id === '' || lane.owner === '' || lane.scope.length === 0)
+            return false;
+        if (lane.owner === 'lead' || resourceSerial(lane, runnable))
+            return false;
+        if (assignments !== undefined) {
+            const identity = currentLaneIdentity(lane, workspace);
+            if (identity === undefined || 'stale' in identity)
+                return false;
+            return !assignments.some((assignment) => assignment.laneKey === identity.laneKey &&
+                assignment.fingerprint === identity.fingerprint &&
+                (identity.change === '' || assignment.change === identity.change));
+        }
+        return !later.some((entry) => {
+            if (!isWorkerStart(entry) || !entry.ok)
+                return false;
+            const tags = startTagsOf(entry.arguments);
+            return tags.length === 1 && tagNamesLane(tags[0], checkpointId, lane);
+        });
+    });
 }
 /**
  * The owned checkpoint rules beyond the tool's own validation: freshness, a
@@ -947,13 +1057,9 @@ export function checkpointCloseIssue(input) {
     }
     const workerVisible = input.workerVisible !== false;
     if (!stale && input.enforceParallel !== false && workerVisible) {
-        const missing = missingWorkerLanes(lanesSource, workspace, later, input.checkpointId);
-        if (missing.length > 0) {
-            const tags = missing.map((lane) => laneTagText(input.checkpointId, lane)).join(', ');
-            return `the checkpoint has parallel runnable lanes without a live tagged worker: ${missing
-                .map((lane) => lane.id)
-                .join(', ')}; start one tagged worker per lane whose name or description carries its lane tag (${tags}), or amend the plan in a new work_checkpoint`;
-        }
+        const issue = checkpointLaneIssue(lanesSource, workspace, input.assignments ?? []);
+        if (issue !== undefined)
+            return issue;
     }
     const bottleneck = rawBottleneck ?? record.bottleneck;
     if (bottleneck === undefined) {
