@@ -916,11 +916,12 @@ contract, size cache, and routes are in [DETAIL.md](DETAIL.md).
 | `autoRemove`     | `managed` | `managed` (lane worktrees), `all`, or `off`                    |
 | `minIdleMinutes` | `15`      | Coupling window after creation or last activity                |
 
-**Disk usage.** The Host measures each checkout without following symlinks or junctions, stopping at
-a file count, an elapsed-time limit, an unreadable directory, or another registered checkout root, so
-every file has one owner. A stopped scan is marked partial with its reason and never reported as
-zero; the last value stays visible until `Rescan sizes` replaces it. Per-workspace totals sum linked
-checkouts only — the primary checkout has its own size and is never part of a reclaimable total.
+**Disk usage.** The Host measures each checkout without following symlinks or junctions. It stops
+descending into another registered checkout root (that subtree belongs to its own workspace) and
+continues with the remaining files; a file count, elapsed-time limit, or unreadable directory marks
+the scan partial with its reason and never reports it as zero. Nested ownership alone does not. The
+last value stays visible until `Rescan sizes` replaces it. Per-workspace totals sum linked checkouts
+only — the primary checkout has its own size and is never part of a reclaimable total.
 
 **Safe automatic removal.** A sweep removes a checkout only when every commit of its branch is
 reachable from the base branch (`main`, else the primary checkout's branch), the status read is
@@ -957,14 +958,17 @@ changes with file stats and a unified diff, separates staged from unstaged conte
 output, and names files it cannot review (a binary, a submodule, or a path that escapes the checkout
 through a symlink or junction). The review never writes to the checkout and stays readable when the
 loss set cannot be fingerprinted (unknown base, over-limit content, or an unverifiable file); force
-delete is then unavailable. A row marked safe — merged, clean, and outside every advisory protection
-— is deleted in one click. Any other removable row opens the review, and the owner must acknowledge
-the named loss before the fingerprint-bound force delete; the confirmation names its commits outside
-the base branch and its uncommitted files, states that ignored files are also deleted, and the Host
-recomputes the fingerprint and refuses a mismatch with refreshed details. A permanent protection is
-applied before the confirmation and refuses even a matching one. The cleanup preview preselects safe
-rows, leaves review rows explicit, disables in-use and permanently protected rows, and reports each
-row's outcome for a partial bulk removal.
+delete is then unavailable. A safe row — merged, clean, and outside every advisory protection — is
+preselected in the cleanup preview and removed by its final Remove action. Any other removable row
+opens the preview too: selecting it loads its review loss, the owner acknowledges the named loss, and
+the final action is the fingerprint-bound force delete. A row with no changed files or unmerged
+commits (for example a clean manual checkout) has no `View changes` control; select it in the preview
+and acknowledge the loss there. The confirmation names its commits outside the base branch and its
+uncommitted files, states that ignored files are also deleted, and warns when a detached checkout has
+no branch to keep its commits. The Host recomputes the fingerprint and refuses a mismatch with
+refreshed details. A permanent protection is applied before the confirmation and refuses even a
+matching one. The preview preselects safe rows, leaves review rows explicit, disables in-use and
+permanently protected rows, and reports each row's outcome for a partial bulk removal.
 
 ## Adding a package
 

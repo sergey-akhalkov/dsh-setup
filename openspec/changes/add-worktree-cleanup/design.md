@@ -305,7 +305,7 @@ differ.
 
 The parity check renders the built Client bundle (not a reimplementation) through a small DOM shim at
 718 px and 360 px, then screenshots it with headless Chrome; the render pages and PNGs are in
-`.tmp/live-acceptance/parity/`. The current-workspace screen, the workspaces overview, the review
+`acceptance-evidence/parity/`. The current-workspace screen, the workspaces overview, the review
 sheet, and the cleanup preview keep the mockups' hierarchy, labels, states, and spacing: header links,
 size hero with a size-weighted safe/review/in-use bar, protected primary strip, selectable rows with
 facts and `View changes`, bulk bar, per-workspace cards with mini bars and `Open`/`Clean up…`, the
@@ -325,6 +325,9 @@ Intentional deviations, each backed by a requirement in this change:
   action.
 - The parity render uses the panel's CSS fallback palette (light) because the standalone harness has
   no DSH theme; the live panel inherits the host theme. No layout or state depends on the palette.
+- The cleanup and review sheets fill the panel below the header instead of the mockup's inset frame;
+  the full-width treatment keeps the dense row and loss inventory readable at 360 px. The backdrop
+  remains behind the sheet and no state or action depends on the inset.
 
 ## Risks / Trade-offs
 
