@@ -4987,14 +4987,6 @@ export function apply(ctx, config) {
             return;
         if (readKnownClear(workspace, sessionId) === undefined)
             return;
-        // A goal-less turn must not adopt past an unresolved decision in this turn.
-        const ask = unsettledAsk(agent, turn, 'turn');
-        if (ask !== undefined) {
-            writeWithholding(workspace, sessionId, ask.kind === 'pending' ? 'pending-decision' : 'user_decision', ask.kind === 'pending'
-                ? `a timed question (${bound(ask.questions.join(', ') || 'unnamed', 120)}) is pending with no recorded outcome`
-                : `an answer to ${bound(ask.questions.join(', ') || 'a question', 120)} has no amended checkpoint`, { subject: ask.askCallId });
-            return;
-        }
         // Path groups and lane targets are tool paths, not continuity-state paths.
         const evidenceWorkspace = workspaceFor(ctx, agent);
         const evidence = checkpointEvidence(agent, turn, evidenceWorkspace, state.shellOutcomes);
@@ -5005,15 +4997,6 @@ export function apply(ctx, config) {
         // A done plan declares nothing to adopt.
         if (plan?.outcome === 'done')
             return;
-        if (plan?.outcome === 'continue' && plan.bottleneck?.action === 'user_decision') {
-            const resolvedDecision = plan.decisions?.some((decision) => (decision.id === plan.bottleneck?.id || decision.askCallId === plan.bottleneck?.id) &&
-                (decision.kind === 'answered' ||
-                    (decision.kind === 'assumed' && decision.reversible === true)));
-            if (resolvedDecision !== true) {
-                writeWithholding(workspace, sessionId, 'user_decision', `bottleneck "${bound(plan.bottleneck.id, 80)}" waits for an authenticated decision`, { subject: plan.bottleneck.id });
-                return;
-            }
-        }
         // The continue checkpoint must follow the turn's latest direct request.
         const latestDirect = lastDirectSignalIndex(agent, turn);
         if (latestDirect !== undefined && evidence.checkpoint !== undefined) {
@@ -5026,6 +5009,23 @@ export function apply(ctx, config) {
             hasOpenTodo(agent, turn);
         if (!continueTrigger && !(resolved.autoGoal === 'substantial' && thresholdTrigger))
             return;
+        // Only an eligible turn writes a wait; an ordinary direct Q&A does not.
+        const ask = unsettledAsk(agent, turn, 'turn');
+        if (ask !== undefined) {
+            writeWithholding(workspace, sessionId, ask.kind === 'pending' ? 'pending-decision' : 'user_decision', ask.kind === 'pending'
+                ? `a timed question (${bound(ask.questions.join(', ') || 'unnamed', 120)}) is pending with no recorded outcome`
+                : `an answer to ${bound(ask.questions.join(', ') || 'a question', 120)} has no amended checkpoint`, { subject: ask.askCallId });
+            return;
+        }
+        if (plan?.outcome === 'continue' && plan.bottleneck?.action === 'user_decision') {
+            const resolvedDecision = plan.decisions?.some((decision) => (decision.id === plan.bottleneck?.id || decision.askCallId === plan.bottleneck?.id) &&
+                (decision.kind === 'answered' ||
+                    (decision.kind === 'assumed' && decision.reversible === true)));
+            if (resolvedDecision !== true) {
+                writeWithholding(workspace, sessionId, 'user_decision', `bottleneck "${bound(plan.bottleneck.id, 80)}" waits for an authenticated decision`, { subject: plan.bottleneck.id });
+                return;
+            }
+        }
         const objective = adoptionObjective(agent, plan?.next);
         if (objective === undefined)
             return;
@@ -5938,6 +5938,14 @@ export function apply(ctx, config) {
             terminate(agent, state, goal, state.suppression.cause, state.suppression.detail, 'resume manually with /goal resume after fixing the blocker, or pause with /goal pause');
             return;
         }
+        if (restart && goal.activation === 'armed') {
+            const claim = readRecoveryClaim(stateWorkspaceFor(ctx, agent), agent.session.id);
+            if (claim !== undefined) {
+                removeStateRecord(recoveryClaimPath(stateWorkspaceFor(ctx, agent), agent.session.id));
+                appendStatus(stateWorkspaceFor(ctx, agent), agent.session.id, 'recovery', 'the claimed resume already committed');
+            }
+            return;
+        }
         if (goal.activation !== 'disarmed')
             return;
         if (restart && !restartAllowsResume(agent, state, goal))
@@ -6085,7 +6093,10 @@ export function apply(ctx, config) {
     function evidenceStop(agent, state, turn) {
         const ask = unsettledAsk(agent, turn);
         const plan = latestCheckpointPlan(agent, turn);
-        const stop = ask !== undefined
+        const covered = ask !== undefined &&
+            plan?.decisions?.some((decision) => decision.askCallId === ask.askCallId &&
+                (ask.questions.length === 0 || ask.questions.includes(decision.id))) === true;
+        const stop = ask !== undefined && !covered
             ? {
                 cause: ask.kind === 'pending'
                     ? 'pending-decision'

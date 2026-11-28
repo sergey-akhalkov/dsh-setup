@@ -553,6 +553,21 @@ describe('work checkpoint record', () => {
     })
   })
 
+  it('rejects duplicate decision ids across different ask calls', async () => {
+    const harness = await create()
+    workingTurn(harness)
+    await expect(
+      harness.checkpoint({
+        outcome: 'done',
+        decisions: [
+          { id: 'same', askCallId: 'call-a', kind: 'answered', option: 'a' },
+          { id: 'same', askCallId: 'call-b', kind: 'answered', option: 'a' },
+        ],
+        next: 'finish',
+      }),
+    ).rejects.toThrow(/duplicate id/u)
+  })
+
   it('rejects two lane ids that collide after the record bounds them', async () => {
     const harness = await create()
     harness.turnStart()

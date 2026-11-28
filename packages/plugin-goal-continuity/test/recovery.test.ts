@@ -9,6 +9,7 @@ import {
   createHarness,
   goalMessage,
   type Harness,
+  lateAnswer,
   noticeText,
   setGoal,
   turnEnd,
@@ -130,6 +131,238 @@ describe('compaction recovery', () => {
     expect(countCalls(harness, 'resume')).toBe(2)
     expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
     expect(harness.injected).toHaveLength(1)
+  })
+
+  it('does not bypass the hard cap when replaying a compacted claim', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      config: { hardMaxGoalRounds: 10 },
+      initialGoal: { roundsStarted: 11, maxGoalRounds: 20, activation: 'disarmed' },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+      ],
+    })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    writeRecord(harness, 'recovery.json', {
+      version: 1,
+      goalId: goal.id,
+      revision: goal.revision,
+      turn: 1,
+      cause: 'agent-error',
+      phase: 'compacted',
+      at: 'now',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+
+  it('settles a claim whose resume already committed before the crash', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { roundsStarted: 2, activation: 'armed', revision: 2 },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+      ],
+    })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    writeRecord(harness, 'recovery.json', {
+      version: 1,
+      goalId: goal.id,
+      revision: 1,
+      turn: 1,
+      cause: 'agent-error',
+      phase: 'compacted',
+      at: 'now',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    let claim = true
+    try {
+      readRecord(harness, 'recovery.json')
+    } catch {
+      claim = false
+    }
+    expect(claim).toBe(false)
+  })
+
+  it('blocks visibly when compaction rejects with a non-error value', async () => {
+    const harness = createHarness({
+      compaction: { compactNow: vi.fn(async () => Promise.reject(null)) },
+    })
+    setGoal(harness, { roundsStarted: 2 })
+    await terminalAbort(harness, FINAL)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    let claim = true
+    try {
+      readRecord(harness, 'recovery.json')
+    } catch {
+      claim = false
+    }
+    expect(claim).toBe(false)
+  })
+
+  it('claims the settled identity before waiting for idle', async () => {
+    const compaction = compactionFake()
+    const harness = createHarness({ compaction })
+    setGoal(harness, { roundsStarted: 2 })
+    harness.emitStatus('running')
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness)
+    goalMessage(harness, goal, 1)
+    turnEnd(harness, FINAL)
+    expect(readRecord(harness, 'recovery.json')).toMatchObject({ phase: 'claimed', turn: 1 })
+    goal.revision += 1
+    harness.emitStatus('idle')
+    await settle(harness)
+    expect(compaction.compactNow).not.toHaveBeenCalled()
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+
+  it('releases a late answer before the terminal recovery veto', async () => {
+    const compaction = compactionFake()
+    const harness = createHarness({ compaction })
+    setGoal(harness, { roundsStarted: 2 })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    const question = askCall(
+      harness,
+      { questions: [{ id: 'which', question: 'Which?' }] },
+      { pending: true },
+      { turn: 1 },
+    )
+    turnEnd(harness, COMPLETED, 1)
+    await settle(harness)
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'pending-decision' })
+    turnStart(harness, 2)
+    lateAnswer(harness, question, JSON.stringify({ answers: [{ id: 'which', selected: ['a'] }] }))
+    checkpointCall(
+      harness,
+      {
+        outcome: 'continue',
+        verified: ['the answer is available'],
+        lanes: [{ id: 'main', owner: 'lead', scope: ['src'], state: 'running' }],
+        bottleneck: {
+          id: 'next',
+          owner: 'lead',
+          action: 'lead_action',
+          blockingLanes: [],
+          targets: ['src/a.ts'],
+        },
+        decisions: [{ id: 'which', askCallId: question, kind: 'answered', option: 'a' }],
+        next: 'continue',
+      },
+      { turn: 2 },
+    )
+    turnEnd(harness, FINAL, 2)
+    await settle(harness)
+    let present = true
+    try {
+      readRecord(harness, 'withholding.json')
+    } catch {
+      present = false
+    }
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(present).toBe(false)
+    expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
+  it('keeps a logged Stop from the watchdog after a failed marker write', async () => {
+    vi.useFakeTimers()
+    try {
+      const harness = createHarness({
+        restart: true,
+        knownClear: true,
+        config: { watchdogSeconds: 5, watchdogGraceSeconds: 0 },
+        initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+        events: [
+          { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+          {
+            type: 'user/message',
+            data: { source: { kind: 'goal' } },
+            seq: 2,
+          },
+          {
+            type: 'turn/end',
+            data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } },
+            seq: 3,
+          },
+        ],
+      })
+      await harness.flush()
+      expect(countCalls(harness, 'resume')).toBe(0)
+      await vi.advanceTimersByTimeAsync(5_000)
+      await harness.flush()
+      expect(countCalls(harness, 'resume')).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('replays the non-goal Stop opt-in at restart', async () => {
+    const optedIn = createHarness({
+      restart: true,
+      knownClear: true,
+      config: { resumeAfterUserStop: 'non-goal' },
+      initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'user/message', data: { source: { kind: 'user' } }, seq: 2 },
+        {
+          type: 'turn/end',
+          data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } },
+          seq: 3,
+        },
+      ],
+    })
+    await settle(optedIn)
+    expect(countCalls(optedIn, 'resume')).toBe(1)
+
+    const goalRound = createHarness({
+      restart: true,
+      knownClear: true,
+      config: { resumeAfterUserStop: 'non-goal' },
+      initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'user/message', data: { source: { kind: 'goal' } }, seq: 2 },
+        {
+          type: 'turn/end',
+          data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } },
+          seq: 3,
+        },
+      ],
+    })
+    await settle(goalRound)
+    expect(countCalls(goalRound, 'resume')).toBe(0)
+  })
+
+  it('starts maintenance on idle and then retries if the driver wakes first', async () => {
+    const compaction = compactionFake()
+    const harness = createHarness({ compaction })
+    setGoal(harness, { roundsStarted: 2 })
+    harness.emitStatus('running')
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness)
+    goalMessage(harness, goal, 1)
+    turnEnd(harness, FINAL)
+    harness.emitStatus('idle')
+    harness.emitStatus('running')
+    await settle(harness)
+    expect(compaction.compactNow).toHaveBeenCalledTimes(1)
+    expect(countCalls(harness, 'resume')).toBe(1)
   })
 
   it('does not bypass the session budget, the round cap, or recovery.enabled false', async () => {

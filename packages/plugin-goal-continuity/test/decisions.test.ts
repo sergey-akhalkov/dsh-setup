@@ -287,6 +287,43 @@ describe('checkpoint decision authentication', () => {
           ]),
         ),
       ).rejects.toThrow(/did not authenticate/u)
+      // A genuine user-only review cannot be edited into an operational one.
+      const goal = userOnlyReview.harness.goal
+      if (goal === undefined) throw new Error('test goal missing')
+      const directory = join(
+        userOnlyReview.harness.workspace,
+        '.dsh',
+        'goal-continuity',
+        'block-review',
+        goal.id,
+        'questions',
+      )
+      const name = readdirSync(directory)[0] as string
+      const record = JSON.parse(readFileSync(join(directory, name), 'utf8')) as Record<
+        string,
+        unknown
+      >
+      writeFileSync(
+        join(directory, name),
+        `${JSON.stringify({
+          ...record,
+          classification: { kind: 'operational', default: DEFAULT_LABEL, reversible: true },
+        })}\n`,
+        'utf8',
+      )
+      await expect(
+        userOnlyReview.harness.checkpoint(
+          planWith([
+            {
+              id: 'stand-mode-context',
+              askCallId: call.callId,
+              kind: 'assumed',
+              option: DEFAULT_LABEL,
+              reversible: true,
+            },
+          ]),
+        ),
+      ).rejects.toThrow(/not host-authenticated/u)
     } finally {
       await userOnlyReview.cleanup()
     }
@@ -515,6 +552,44 @@ it('keeps duplicate protection when question review is disabled', async () => {
     expect(second.decision).not.toEqual({ kind: 'allow' })
     expect(JSON.stringify(second.decision)).toContain('GOAL_DECISION_ALREADY_ASKED')
     expect(harness.startCalls).toHaveLength(0)
+  } finally {
+    await cleanup()
+  }
+})
+
+it('does not treat a pending payload with a different ask identity as pending', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const call = await harness.question(ASK)
+    harness.dispatchQuestion(call.callId, { pending: true, callId: 'call-other' })
+    await expect(
+      harness.checkpoint(
+        planWith([
+          {
+            id: 'stand-mode-context',
+            askCallId: call.callId,
+            kind: 'assumed',
+            option: DEFAULT_LABEL,
+            reversible: true,
+          },
+        ]),
+      ),
+    ).rejects.toThrow(/not still pending/u)
+  } finally {
+    await cleanup()
+  }
+})
+
+it('keeps a reservation answerable after a TOOL_OUTCOME_UNKNOWN repair', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const first = await harness.question(ASK)
+    harness.dispatchOnly(first.callId)
+    harness.toolResult(first.callId, 'TOOL_OUTCOME_UNKNOWN', true)
+    const second = await harness.question(ASK)
+    expect(JSON.stringify(second.decision)).toContain('GOAL_DECISION_ALREADY_ASKED')
   } finally {
     await cleanup()
   }

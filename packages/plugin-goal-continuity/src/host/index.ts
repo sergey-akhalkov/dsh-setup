@@ -6516,7 +6516,26 @@ export function apply(ctx: Context, config?: Config): void {
     if (readWithholding(workspace, sessionId) !== undefined) return
     if (readRecoveryClaim(workspace, sessionId) !== undefined) return
     if (readKnownClear(workspace, sessionId) === undefined) return
-    // A goal-less turn must not adopt past an unresolved decision in this turn.
+    // Path groups and lane targets are tool paths, not continuity-state paths.
+    const evidenceWorkspace = workspaceFor(ctx, agent)
+    const evidence = checkpointEvidence(agent, turn, evidenceWorkspace, state.shellOutcomes)
+    // Any done checkpoint in the turn vetoes adoption, even a later continue.
+    if (turnCheckpointHasDone(evidence)) return
+    const plan = checkpointPlan(evidence, evidenceWorkspace)
+    // A done plan declares nothing to adopt.
+    if (plan?.outcome === 'done') return
+    // The continue checkpoint must follow the turn's latest direct request.
+    const latestDirect = lastDirectSignalIndex(agent, turn)
+    if (latestDirect !== undefined && evidence.checkpoint !== undefined) {
+      if (evidence.checkpoint.index < latestDirect) return
+    }
+    const continueTrigger = plan?.outcome === 'continue'
+    const thresholdTrigger =
+      evidence.toolCalls >= resolved.autoGoalMinToolCalls &&
+      evidence.groups.length >= 2 &&
+      hasOpenTodo(agent, turn)
+    if (!continueTrigger && !(resolved.autoGoal === 'substantial' && thresholdTrigger)) return
+    // Only an eligible turn writes a wait; an ordinary direct Q&A does not.
     const ask = unsettledAsk(agent, turn, 'turn')
     if (ask !== undefined) {
       writeWithholding(
@@ -6530,14 +6549,6 @@ export function apply(ctx: Context, config?: Config): void {
       )
       return
     }
-    // Path groups and lane targets are tool paths, not continuity-state paths.
-    const evidenceWorkspace = workspaceFor(ctx, agent)
-    const evidence = checkpointEvidence(agent, turn, evidenceWorkspace, state.shellOutcomes)
-    // Any done checkpoint in the turn vetoes adoption, even a later continue.
-    if (turnCheckpointHasDone(evidence)) return
-    const plan = checkpointPlan(evidence, evidenceWorkspace)
-    // A done plan declares nothing to adopt.
-    if (plan?.outcome === 'done') return
     if (plan?.outcome === 'continue' && plan.bottleneck?.action === 'user_decision') {
       const resolvedDecision = plan.decisions?.some(
         (decision) =>
@@ -6556,17 +6567,6 @@ export function apply(ctx: Context, config?: Config): void {
         return
       }
     }
-    // The continue checkpoint must follow the turn's latest direct request.
-    const latestDirect = lastDirectSignalIndex(agent, turn)
-    if (latestDirect !== undefined && evidence.checkpoint !== undefined) {
-      if (evidence.checkpoint.index < latestDirect) return
-    }
-    const continueTrigger = plan?.outcome === 'continue'
-    const thresholdTrigger =
-      evidence.toolCalls >= resolved.autoGoalMinToolCalls &&
-      evidence.groups.length >= 2 &&
-      hasOpenTodo(agent, turn)
-    if (!continueTrigger && !(resolved.autoGoal === 'substantial' && thresholdTrigger)) return
     const objective = adoptionObjective(agent, plan?.next)
     if (objective === undefined) return
     const trigger = continueTrigger ? 'a continue checkpoint' : 'a substantial turn'
@@ -7748,6 +7748,19 @@ export function apply(ctx: Context, config?: Config): void {
       )
       return
     }
+    if (restart && goal.activation === 'armed') {
+      const claim = readRecoveryClaim(stateWorkspaceFor(ctx, agent), agent.session.id)
+      if (claim !== undefined) {
+        removeStateRecord(recoveryClaimPath(stateWorkspaceFor(ctx, agent), agent.session.id))
+        appendStatus(
+          stateWorkspaceFor(ctx, agent),
+          agent.session.id,
+          'recovery',
+          'the claimed resume already committed',
+        )
+      }
+      return
+    }
     if (goal.activation !== 'disarmed') return
     if (restart && !restartAllowsResume(agent, state, goal)) return
     releaseForPlan(ctx, agent, state)
@@ -7923,8 +7936,15 @@ export function apply(ctx: Context, config?: Config): void {
   function evidenceStop(agent: Agent, state: AgentState, turn: number): EvidenceStop | undefined {
     const ask = unsettledAsk(agent, turn)
     const plan = latestCheckpointPlan(agent, turn)
+    const covered =
+      ask !== undefined &&
+      plan?.decisions?.some(
+        (decision) =>
+          decision.askCallId === ask.askCallId &&
+          (ask.questions.length === 0 || ask.questions.includes(decision.id)),
+      ) === true
     const stop =
-      ask !== undefined
+      ask !== undefined && !covered
         ? {
             cause:
               ask.kind === 'pending'

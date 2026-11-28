@@ -683,6 +683,78 @@ describe('goal adoption', () => {
     expect(countCalls(harness, 'create')).toBe(0)
   })
 
+  it('does not adopt an unanswered user-decision bottleneck without a dispatched ask', async () => {
+    const harness = createHarness()
+    await completedTurn(harness, () => {
+      checkpointCall(harness, {
+        ...CONTINUE_CHECKPOINT,
+        bottleneck: { ...CONTINUE_CHECKPOINT.bottleneck, action: 'user_decision' },
+      })
+    })
+    expect(countCalls(harness, 'create')).toBe(0)
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({
+      reason: 'user_decision',
+    })
+  })
+
+  it('does not adopt over a done checkpoint followed by a continue in one turn', async () => {
+    const harness = createHarness()
+    await completedTurn(harness, () => {
+      checkpointCall(harness, { outcome: 'done', next: 'finished' })
+      checkpointCall(harness, CONTINUE_CHECKPOINT)
+    })
+    expect(countCalls(harness, 'create')).toBe(0)
+  })
+
+  it('does not adopt a checkpoint that precedes a same-turn request change', async () => {
+    const harness = createHarness()
+    await completedTurn(harness, () => {
+      checkpointCall(harness, CONTINUE_CHECKPOINT)
+      directMessageText(harness, 'Actually summarize the file instead.')
+    })
+    expect(countCalls(harness, 'create')).toBe(0)
+  })
+
+  it('adopts after a working-directory change with absolute writes in two groups', async () => {
+    let effective = ''
+    const harness = createHarness({
+      config: { autoGoalMinToolCalls: 20 },
+      workingDirectory: { get: () => effective },
+    })
+    effective = harness.workspace
+    await harness.flush()
+    effective = join(harness.workspace, 'nested')
+    mkdirSync(effective, { recursive: true })
+    await completedTurn(harness, (turn) => {
+      readCalls(harness, 18, turn)
+      writeCall(harness, join(effective, 'src', 'a.ts'), turn)
+      writeCall(harness, join(effective, 'test', 'b.ts'), turn)
+      todoWrite(harness, [{ content: 'finish', status: 'in_progress' }], turn)
+    })
+    expect(countCalls(harness, 'create')).toBe(1)
+  })
+
+  it('ignores an answered ask from an earlier direct turn for adoption', async () => {
+    const harness = createHarness()
+    await completedTurn(harness, (turn) => {
+      askCall(
+        harness,
+        { questions: [{ id: 'earlier', question: 'Earlier?' }] },
+        { answers: [{ id: 'earlier', selected: ['a'] }] },
+        { turn },
+      )
+    })
+    expect(countCalls(harness, 'create')).toBe(0)
+    await completedTurn(
+      harness,
+      () => {
+        checkpointCall(harness, CONTINUE_CHECKPOINT)
+      },
+      2,
+    )
+    expect(countCalls(harness, 'create')).toBe(1)
+  })
+
   it('requires two path groups exactly at the configured call threshold', async () => {
     const below = createHarness({ config: { autoGoalMinToolCalls: 20 } })
     await completedTurn(below, (turn) => {
@@ -1132,6 +1204,28 @@ describe('decision outcomes in continuation', () => {
     await asked.flush()
     expect(countCalls(asked, 'resume')).toBe(0)
     expect(readRecord(asked, 'withholding.json')).toMatchObject({ reason: 'user_decision' })
+  })
+
+  it('does not release a user decision on an acknowledgement or unrelated instruction', async () => {
+    for (const text of ['Thanks for the update.', 'fix the failing test']) {
+      const harness = createHarness()
+      setGoal(harness, { activation: 'disarmed' })
+      writeRecord(harness, 'withholding.json', {
+        version: 1,
+        reason: 'user_decision',
+        detail: 'a decision waits',
+        subject: 'pick-colour',
+        at: 'now',
+      })
+      turnStart(harness)
+      directMessageText(harness, text)
+      turnEnd(harness, COMPLETED)
+      await harness.flush()
+      expect(countCalls(harness, 'resume')).toBe(0)
+      expect(readRecord(harness, 'withholding.json')).toMatchObject({
+        reason: 'user_decision',
+      })
+    }
   })
 
   it('withholds an unresolved decision and closes only after the amended checkpoint', async () => {
