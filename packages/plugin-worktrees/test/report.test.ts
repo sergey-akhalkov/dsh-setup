@@ -160,6 +160,21 @@ describe('report store', () => {
     expect(await readdir(primary)).toEqual([])
   })
 
+  it('removes its temporary report after a transient verification failure', async () => {
+    const primary = await newDirectory()
+    let verifications = 0
+    const store = new ReportStore(primary, {
+      verify: async () => {
+        verifications += 1
+        return verifications !== 2
+      },
+    })
+    expect(await store.write(report(AT))).toBe(false)
+    expect(store.failure?.message).toContain('identity changed')
+    const names = await readdir(reportsDirectory(primary))
+    expect(names.filter((name) => name.includes('.tmp'))).toEqual([])
+  })
+
   it('refuses to publish into a reports directory replaced after validation', async () => {
     const primary = await newDirectory()
     const outside = await newDirectory()
