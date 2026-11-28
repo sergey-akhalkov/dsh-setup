@@ -21,7 +21,7 @@ not time. The measured cost sat elsewhere.
 The repository already specifies the review loop in detail and already states that a goal round must not
 end only to wait for background work. What it does not specify is the **cost** of one verification round
 and the **wait** on another agent; and its contributor guide still asks for the full repository gate on
-every commit. This change closes those two gaps and bounds the suites that make them expensive.
+every commit. This change closes the verification-cost gap and bounds the suites that make it expensive; the agent-wait policy stays deferred, because the accepted Goal-round wait handling already specifies it and this session deviated from it.
 
 ## What Changes
 
