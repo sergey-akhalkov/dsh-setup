@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Gives the setup's plugin rows one in-app settings surface with live editing and a git-trackable export of the visible override layer.
+Gives the setup's plugin rows one in-app settings surface with live editing and a git-trackable export of their visible values.
 
 ## ADDED Requirements
 
@@ -13,7 +13,7 @@ The Harness SHALL present a `DSH setup` section in Settings that lists every act
 #### Scenario: Editable setup rows are listed
 
 - **WHEN** the profile has active `dsh-setup-*` rows that declare editable fields
-- **THEN** the section lists each one by display name and row id, with a marker when the row has a user override
+- **THEN** the section lists each one by display name and row id, with a marker when the field carries an explicit value in the profile
 
 #### Scenario: Rows without editable fields are omitted
 
@@ -34,19 +34,19 @@ Saving a listed field SHALL apply the new value to the running plugin without re
 - **WHEN** the user changes a listed field and saves
 - **THEN** the form reports success, the page does not reload, and the plugin's next operation uses the new value
 
-### Requirement: Whole-row reset
+### Requirement: Value reset
 
-Resetting an editable row SHALL clear its entire user override in one revision-guarded write, and the row MUST show the inherited values afterwards. Reset MUST be unavailable while the row declares a configured secret, so a reset can never clear a stored secret.
+Resetting a row SHALL write the inherited value of every editable field in one revision-guarded operation and the form MUST show the inherited values afterwards. The page MUST NOT claim that reset removes the row from the profile, because the profile layer stores whole row configs and an explicit value may remain recorded while equal to the default.
 
-#### Scenario: Reset restores inheritance
+#### Scenario: Reset restores inherited values
 
-- **WHEN** the user resets a row that has overrides and no configured secret
-- **THEN** the row's user override is cleared in one write and the form shows the shipped values again
+- **WHEN** the user resets a row that has explicit values
+- **THEN** one write sets the editable fields to their inherited values and the form shows those values
 
-#### Scenario: Secret blocks reset
+#### Scenario: Explicit default is labelled
 
-- **WHEN** the row declares a configured secret
-- **THEN** reset is disabled with a notice and no write is made
+- **WHEN** an editable field still carries an explicit value equal to its inherited value after reset
+- **THEN** the page labels it as an explicit default rather than hiding that it remains recorded
 
 ### Requirement: Revision-guarded writes
 
@@ -69,17 +69,17 @@ Every write SHALL carry the configuration revision the page read. A refused writ
 
 ### Requirement: Deterministic export
 
-The page SHALL export the user overrides that the settings surface exposes for setup rows as one JSON document with `version` 1 and a `settings` object keyed by row id. Entries and keys MUST be sorted, formatting MUST be stable, and the document MUST contain no secret value, timestamp, host name, or unevaluated expression.
+The page SHALL export the values that the settings surface exposes for setup rows as one JSON document with `version` 1 and a `settings` object keyed by row id. The document MUST contain only portable plain values: no secret, no unevaluated expression, no array or other shape the page cannot reproduce, no timestamp, and no host name; entries and keys MUST be sorted and formatting MUST be stable.
 
-#### Scenario: Export contains only exposed setup overrides
+#### Scenario: Export contains only exposed portable values
 
 - **WHEN** the user exports settings
-- **THEN** the file contains one entry per setup row with an exposed override and no entry for any other row
+- **THEN** the file contains one entry per setup row with an exposed value and no entry for any other row
 
-#### Scenario: Expression-backed value is excluded
+#### Scenario: Non-portable value is excluded
 
-- **WHEN** an exposed override is an unevaluated expression rather than plain data
-- **THEN** the file omits that field and the page reports how many fields were excluded
+- **WHEN** an exposed value is an unevaluated expression or an unsupported container
+- **THEN** the file omits that value and the page reports how many values were excluded
 
 #### Scenario: Repeated export is identical
 
@@ -88,22 +88,27 @@ The page SHALL export the user overrides that the settings surface exposes for s
 
 #### Scenario: Nothing overridden
 
-- **WHEN** the user exports with no setup override present
-- **THEN** the file is valid with an empty `settings` object and the page states that no override exists
+- **WHEN** the user exports with no exposed value present
+- **THEN** the file is valid with an empty `settings` object and the page states that no value exists
 
-### Requirement: Validated import with per-row report
+### Requirement: Apply-only import with per-row report
 
-Import SHALL validate the whole document before writing, apply only the rows it names as one atomic revision-guarded write each, and report each row as applied, unchanged, missing, or rejected. A row absent from the document MUST stay untouched; an invalid document MUST cause no write; a rejected row MUST NOT block the others.
+Import SHALL validate the whole document before writing, apply only values it names as one atomic revision-guarded write each, and NEVER remove or unset a stored value. A row or field absent from the document MUST stay untouched; re-importing an unchanged export MUST produce no write. An invalid document MUST cause no write; a rejected row MUST NOT block the others.
 
 #### Scenario: Valid document applies
 
 - **WHEN** the user imports a valid document whose rows exist in the profile
 - **THEN** each changed row is written atomically and reported as applied, and each identical row is reported as unchanged
 
-#### Scenario: Absent row is left untouched
+#### Scenario: Absent rows and fields are untouched
 
-- **WHEN** a configured row is absent from the imported document, including an empty document
-- **THEN** that row's stored override is not changed and the import is reported as having nothing to apply for it
+- **WHEN** a configured row or a stored field is absent from the imported document, including an empty document
+- **THEN** its stored value is not changed
+
+#### Scenario: Unknown path rejects the row
+
+- **WHEN** a named row's section contains a path that is not an editable field of that row
+- **THEN** the whole row is rejected before any diff and no value of it is written
 
 #### Scenario: Unsupported document is refused
 
@@ -117,22 +122,27 @@ Import SHALL validate the whole document before writing, apply only the rows it 
 
 #### Scenario: Rejected row does not block others
 
-- **WHEN** a row's section fails validation, carries an expression, or the write is refused
+- **WHEN** a row's section fails validation, carries an expression or an unsupported shape, or the write is refused
 - **THEN** that row is reported as rejected with its classification and the remaining rows still apply
+
+#### Scenario: Unconfirmed write is reported
+
+- **WHEN** a row's write raises instead of returning a result, including a lost response after the Host may have persisted it
+- **THEN** that row is reported as unconfirmed, the page re-reads the row when possible, and the remaining rows still receive a report
 
 ### Requirement: Secrets are never portable
 
-The export MUST NOT contain a value for any schema-declared secret slot, and the import MUST NOT write a value into a secret slot or clear an object that contains one. The page SHALL show only whether a secret is configured.
+The export MUST NOT contain a value for any schema-declared secret slot, and the import MUST NOT write a value into a secret slot. The page SHALL show only whether a secret is configured.
 
 #### Scenario: Export omits secrets
 
 - **WHEN** a setup row declares a configured secret
 - **THEN** the exported document contains no value for that field and the page shows the secret as configured
 
-#### Scenario: Import cannot clear a secret through a container
+#### Scenario: Import refuses a secret path
 
-- **WHEN** the imported document removes the last visible field of an object that also contains a configured secret
-- **THEN** that row is rejected and the secret's stored value survives
+- **WHEN** the imported document supplies a path that the row's schema declares secret
+- **THEN** that row is rejected and no secret value is written
 
 ### Requirement: File-only configuration is named
 
@@ -141,7 +151,7 @@ The section SHALL state which configuration stays in the profile layer and SHALL
 #### Scenario: File-only categories are named
 
 - **WHEN** the user opens the section
-- **THEN** it names the question timeout and its preset switch, the Hindsight server address and export timers, the goal-continuity checkpoint switches and watchdog timers, the workflow checkpoint mirror and verify commands and reviewers, the worktree sweep time, the MCP server fleet, and observability rows
+- **THEN** it names the question timeout and its preset switch, the Hindsight server address and export timers, the goal-continuity checkpoint enable, automation, and periodic switches, mirrored checkpoint thresholds, and watchdog timers, the workflow checkpoint mirror, verify commands and reviewers, the worktree sweep time, the MCP server fleet, and observability rows
 
 ### Requirement: Setup scope isolation
 
