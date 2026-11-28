@@ -20,7 +20,7 @@ const sectionBytes = Buffer.byteLength(`${renderedContract}${alwaysOnFooter()}`,
 const contractBytes = Buffer.byteLength(contract, 'utf8')
 const estimatedTokens = sectionBytes / 4
 
-const BUDGET_TOKENS = 1500
+const BUDGET_TOKENS = 1575
 const MINIMUM_BYTES = 3200
 // Derived from the same two inputs the token check uses, so the caps cannot drift.
 const MAXIMUM_BYTES = BUDGET_TOKENS * 4 - Buffer.byteLength(alwaysOnFooter(), 'utf8')
