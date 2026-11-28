@@ -680,9 +680,18 @@ export class ReviewScheduler {
     // A retry of the same run is a distinct settlement even when it resumes the
     // same provider thread: the run id alone is not an attempt identity.
     const settlement = `${entry.run.id}\u0000${String(entry.file.attempts ?? 1)}`
-    await this.host
-      .preserveThreads(entry.workspace, entry.snapshotKey, reviewCwdOf(entry), sequence, settlement)
-      .catch(() => undefined)
+    try {
+      await this.host.preserveThreads(
+        entry.workspace,
+        entry.snapshotKey,
+        reviewCwdOf(entry),
+        sequence,
+        settlement,
+      )
+    } catch {
+      // A failed or synchronously throwing preservation never blocks the
+      // verdict settlement; the map is best effort.
+    }
   }
 
   /** Publish the settled attempt, then release or quarantine the key. */

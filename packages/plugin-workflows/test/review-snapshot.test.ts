@@ -831,6 +831,39 @@ describe('snapshot lifecycle', () => {
     expect(durable.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-new')
   })
 
+  it('restores only the selected unit thread into the checkout', async () => {
+    const { dir } = await lifecycleFixture('run-restore')
+    const durable = join(dir, '.dsh', 'workflows', 'review-threads.json')
+    await writeFile(
+      durable,
+      JSON.stringify({
+        version: 1,
+        threads: [
+          { key: 'run-restore-2', threadId: 'thread-a', sequence: 1 },
+          { key: 'other-unit', threadId: 'thread-b', sequence: 1 },
+        ],
+      }),
+      'utf8',
+    )
+    const changeDir = join(dir, 'openspec', 'changes', 'change-a')
+    const snapshot = await createReviewSnapshot(
+      dir,
+      change('change-a', changeDir),
+      'run-restore-2',
+      defaultGit,
+      new AbortController().signal,
+    )
+    if (snapshot === undefined) throw new Error('expected a review snapshot')
+    const map = JSON.parse(
+      await readFile(
+        join(snapshot.worktree, '.dsh', 'delegation', 'codex-review-threads.json'),
+        'utf8',
+      ),
+    ) as { threads: Array<{ key: string; threadId: string }> }
+    expect(map.threads).toEqual([{ key: 'run-restore-2', threadId: 'thread-a', sequence: 1 }])
+    expect(map.threads.some((entry) => entry.threadId === 'thread-b')).toBe(false)
+  })
+
   it('a pre-upgrade lease cannot overwrite a newer live settlement', async () => {
     const { dir, snapshot } = await lifecycleFixture('run-preupgrade')
     const key = 'run-preupgrade'

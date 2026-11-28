@@ -228,10 +228,13 @@ in the same session without another restart.
   fresh thread.
 - **Thread loss vs. disclosure**: losing a thread (missing map, provider rejects the resume, corrupt
   store) is a continuity cost only: the run id, pending step, verdict contract, approval, and archive
-  gate are unchanged, and the record omits the fields or marks them `inferred`. Thread disclosure
-  means a `threadId` appearing outside the local record and `.dsh/workflows/review-threads.json` —
-  the portable approval, prompts, gate messages, status text, tool output, or logs — or a thread
-  attributed to a different unit.
+  gate are unchanged. When the activation supplies no trusted metadata, the record omits the fields or
+  marks them `inferred`; when the provider reports a new thread, the confirmed id and `created` are
+  recorded even if the best-effort map write fails. Thread disclosure means a `threadId` appearing
+  outside three authorized local locations — the local record, `.dsh/workflows/review-threads.json`,
+  and the provider's local `.dsh/delegation/codex-review-threads.json` map for the selected unit — or
+  a thread attributed to a different unit. A review checkout receives only the selected unit's entry;
+  the durable map is never copied whole into it.
 - **Severity budget**: in-posture defects (P0) are a wrong-unit/verdict-less resume, a lost run or
   record, a cancellation or restart safety breach, or confirmed-evidence misattribution. Outside
   posture is P1: cosmetic thread ordering/labeling, an unobservable map-write delay, or a stale

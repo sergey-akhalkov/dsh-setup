@@ -238,7 +238,7 @@ describe('thread record evidence', () => {
       {
         persistRun: async (_workspace, run) => run,
         discardSnapshot: async () => undefined,
-        preserveThreads: async () => {
+        preserveThreads: () => {
           throw new Error('the map write failed')
         },
       },
@@ -413,7 +413,7 @@ describe('thread record evidence', () => {
       {
         persistRun: async (_workspace, entry) => entry,
         discardSnapshot: async () => undefined,
-        preserveThreads: async () => {
+        preserveThreads: () => {
           throw new Error('the map write failed')
         },
       },
@@ -473,7 +473,7 @@ describe('thread record evidence', () => {
       {
         persistRun: async (_workspace, entry) => entry,
         discardSnapshot: async () => undefined,
-        preserveThreads: async () => {
+        preserveThreads: () => {
           throw new Error('the map write failed')
         },
       },
