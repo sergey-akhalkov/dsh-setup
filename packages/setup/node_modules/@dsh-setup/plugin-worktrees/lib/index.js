@@ -3,7 +3,7 @@ import { resolveConfig } from './config.js';
 import { readCandidateWorktree, readRepository, readStatusSnapshot, removeCheckout, resolveRepositoryIdentity, } from './git.js';
 import { overviewPayload, workspaceId } from './overview.js';
 import { planRepository } from './policy.js';
-import { ReportStore } from './report.js';
+import { ReportStore, reportStoreId } from './report.js';
 import { createWorktreeRoutes, } from './routes.js';
 import { SweepSchedule } from './schedule.js';
 import { measureWorkspace, SizeCache } from './sizes.js';
@@ -93,7 +93,10 @@ export function createWorktreeHost(options) {
     let generation = 0;
     /** A report store bound to the enrolled checkout and its Git common directory. */
     const storeFor = (identity, commonId) => new ReportStore(identity.primary, {
-        ...(identity.bare ? { noCheckout: true } : {}),
+        ...(options.reportRoot === undefined ? {} : { root: options.reportRoot }),
+        ...(commonId === undefined
+            ? { unavailable: true }
+            : { repositoryId: reportStoreId(identity.commonDir, commonId) }),
         verify: async () => {
             const current = await options.readIdentity(identity.primary).catch(() => undefined);
             if (current === undefined)
@@ -354,7 +357,12 @@ export function createWorktreeHost(options) {
                 throw new Error('the workspace no longer resolves to its enrolled repository');
             }
             if (target === undefined) {
-                return { reports: await storeFor(identity, commonId).list() };
+                const store = storeFor(identity, commonId);
+                const reports = await store.list();
+                return {
+                    reports,
+                    ...(store.failure === undefined ? {} : { failure: store.failure }),
+                };
             }
             const reports = await target.reports.list();
             return {
@@ -594,6 +602,9 @@ export function apply(ctx, rawConfig) {
         readRepository: (workspace) => readRepository(workspace),
         liveAgentCount: (workspace) => liveAgents.resolve(workspace),
         liveAgentCountNow: (workspace) => liveAgents.now(workspace),
+        ...(process.env.DSH_SETUP_WORKTREE_REPORT_ROOT === undefined
+            ? {}
+            : { reportRoot: process.env.DSH_SETUP_WORKTREE_REPORT_ROOT }),
         remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
         onError: (error) => {
             console.error(`[${name}] a sweep failed: ${errorText(error)}`);

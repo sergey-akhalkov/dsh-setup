@@ -13,7 +13,7 @@ import {
 } from './git.js'
 import { overviewPayload, workspaceId } from './overview.js'
 import { planRepository } from './policy.js'
-import { ReportStore } from './report.js'
+import { ReportStore, reportStoreId } from './report.js'
 import {
   createWorktreeRoutes,
   type FetchRoute,
@@ -123,6 +123,8 @@ export interface WorktreeHostOptions {
   /** Per-candidate deadline covering revalidation and removal. */
   readonly candidateTimeoutMs?: number
   /** Start one schedule per repository; tests turn this off. */
+  /** Override the machine-local report root; tests use a throwaway directory. */
+  readonly reportRoot?: string
   readonly startSchedules?: boolean
   readonly catchUpDelayMs?: number
   /** Timer seam for the schedules; tests inject a fake clock. */
@@ -204,7 +206,10 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
   /** A report store bound to the enrolled checkout and its Git common directory. */
   const storeFor = (identity: RepositoryIdentity, commonId: string | undefined): ReportStore =>
     new ReportStore(identity.primary, {
-      ...(identity.bare ? { noCheckout: true } : {}),
+      ...(options.reportRoot === undefined ? {} : { root: options.reportRoot }),
+      ...(commonId === undefined
+        ? { unavailable: true }
+        : { repositoryId: reportStoreId(identity.commonDir, commonId) }),
       verify: async () => {
         const current = await options.readIdentity(identity.primary).catch(() => undefined)
         if (current === undefined) return false
@@ -499,7 +504,12 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
         throw new Error('the workspace no longer resolves to its enrolled repository')
       }
       if (target === undefined) {
-        return { reports: await storeFor(identity, commonId).list() }
+        const store = storeFor(identity, commonId)
+        const reports = await store.list()
+        return {
+          reports,
+          ...(store.failure === undefined ? {} : { failure: store.failure }),
+        }
       }
       const reports = await target.reports.list()
       return {
@@ -743,6 +753,9 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     readRepository: (workspace) => readRepository(workspace),
     liveAgentCount: (workspace) => liveAgents.resolve(workspace),
     liveAgentCountNow: (workspace) => liveAgents.now(workspace),
+    ...(process.env.DSH_SETUP_WORKTREE_REPORT_ROOT === undefined
+      ? {}
+      : { reportRoot: process.env.DSH_SETUP_WORKTREE_REPORT_ROOT }),
     remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
     onError: (error) => {
       console.error(`[${name}] a sweep failed: ${errorText(error)}`)

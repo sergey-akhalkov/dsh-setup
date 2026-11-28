@@ -111,13 +111,16 @@ async function newRepository(): Promise<string> {
 async function reports(root: string): Promise<SweepReport[]> {
   try {
     const { readdir, readFile } = await import('node:fs/promises')
-    const directory = join(root, '.dsh', 'worktrees', 'reports')
-    const names = (await readdir(directory)).sort()
+    const stateRoot = join(root, '.dsh-setup-reports')
     const parsed: SweepReport[] = []
-    for (const name of names) {
-      parsed.push(JSON.parse(await readFile(join(directory, name), 'utf8')) as SweepReport)
+    for (const entry of await readdir(stateRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const directory = join(stateRoot, entry.name)
+      for (const name of (await readdir(directory)).sort()) {
+        parsed.push(JSON.parse(await readFile(join(directory, name), 'utf8')) as SweepReport)
+      }
     }
-    return parsed
+    return parsed.sort((left, right) => left.at.localeCompare(right.at))
   } catch {
     return []
   }
@@ -146,6 +149,7 @@ describe('host schedule retention', () => {
       liveAgentCount: async () => 0,
       liveAgentCountNow: () => 0,
       remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
+      reportRoot: join(root, '.dsh-setup-reports'),
       startSchedules: true,
     })
     try {

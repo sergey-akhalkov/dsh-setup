@@ -35,6 +35,8 @@ export interface WorktreeHostOptions {
     /** Per-candidate deadline covering revalidation and removal. */
     readonly candidateTimeoutMs?: number;
     /** Start one schedule per repository; tests turn this off. */
+    /** Override the machine-local report root; tests use a throwaway directory. */
+    readonly reportRoot?: string;
     readonly startSchedules?: boolean;
     readonly catchUpDelayMs?: number;
     /** Timer seam for the schedules; tests inject a fake clock. */
