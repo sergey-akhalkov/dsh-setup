@@ -899,10 +899,7 @@ async function readCheckpointLaneViews(
 }
 
 /** The `resource:` entry a note's reason names, when it names one. */
-function noteResource(
-  reason: string,
-  resources: readonly string[],
-): string | undefined {
+function noteResource(reason: string, resources: readonly string[]): string | undefined {
   const marker = /(?:^|[^A-Za-z0-9_])resource:\s*/u.exec(reason)
   if (marker === null) return undefined
   const tail = reason.slice((marker.index ?? 0) + marker[0].length)

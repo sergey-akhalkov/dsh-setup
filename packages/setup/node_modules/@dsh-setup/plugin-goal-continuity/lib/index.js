@@ -5564,7 +5564,8 @@ function installLaneLifecycle(ctx, stateFor) {
                 const subagents = optionalService(ctx, 'subagents');
                 let resolved;
                 if (subagents !== undefined) {
-                    const receipt = /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(text)?.[1] ?? /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(text)?.[1];
+                    const receipt = /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(text)?.[1] ??
+                        /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(text)?.[1];
                     if (receipt !== undefined && receipt !== 'lead') {
                         try {
                             const id = await subagents.resolveName(agent, receipt, AbortSignal.timeout(1_000));

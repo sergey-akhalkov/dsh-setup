@@ -1151,11 +1151,9 @@ function stringList(value: unknown): string[] {
     : []
 }
 
-
 function isWorkerStart(entry: CheckpointObservation): boolean {
   return WORKER_TOOLS.has(entry.toolName)
 }
-
 
 function targetMatches(
   targets: readonly string[],
@@ -1179,7 +1177,6 @@ function targetMatches(
 }
 
 const WORKER_TOOLS = new Set(['subagent', 'subagent_fork', 'spawn_teammate', 'workflow'])
-
 
 function resolveWorkspacePath(value: string, workspace: string): string {
   if (process.platform === 'win32' && (value === '/' || value === '\\')) {

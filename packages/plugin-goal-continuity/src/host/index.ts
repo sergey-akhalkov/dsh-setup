@@ -7335,7 +7335,8 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
           const receipt =
             /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(
               text,
-            )?.[1] ?? /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(text)?.[1]
+            )?.[1] ??
+            /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(text)?.[1]
           if (receipt !== undefined && receipt !== 'lead') {
             try {
               const id = await subagents.resolveName(agent, receipt, AbortSignal.timeout(1_000))
@@ -7344,7 +7345,8 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
               // The recognized receipt name is not a catalog member.
             }
           }
-        }        const pending = state.pendingLaneStarts.get(callId)
+        }
+        const pending = state.pendingLaneStarts.get(callId)
         if (pending === undefined) return
         if (resolved !== undefined && state.retiredLaneChildren.has(resolved)) {
           state.pendingLaneStarts.delete(callId)
