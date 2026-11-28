@@ -14,7 +14,9 @@ import { alwaysOnFooter } from '../lib/index.js'
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
 const contractPath = join(packageDir, 'assets', 'working-principles', 'contract.md')
 const contract = readFileSync(contractPath, 'utf8')
-const sectionBytes = Buffer.byteLength(`${contract}${alwaysOnFooter()}`, 'utf8')
+// The longest effective policy value is the rendered worst case for the budget.
+const renderedContract = contract.replace('{{goal_default_on_pending}}', 'disabled')
+const sectionBytes = Buffer.byteLength(`${renderedContract}${alwaysOnFooter()}`, 'utf8')
 const contractBytes = Buffer.byteLength(contract, 'utf8')
 const estimatedTokens = sectionBytes / 4
 
@@ -63,24 +65,22 @@ describe('always-on contract budget', () => {
 
   it('states the pending-question policy and forbids a continue question', () => {
     const section = (contract.split('## Recover instead of repeating')[1] ?? '').replace(
-      /\s+/g,
+      /\s+/gu,
       ' ',
     )
     expect(section).toContain('`pending`')
-    expect(section).toContain('not a pause, a decision, or permission')
-    expect(section).toContain('continue independent work')
-    expect(section).toContain('reversible operational choice')
-    expect(section).toContain('record the assumption in the next checkpoint')
-    expect(section).toContain(
-      'leave scope, product, release, credential, and destructive choices open',
-    )
-    expect(section).toContain('stop and report it')
+    expect(section).toContain('declared reversible operational default')
+    expect(section).toContain('record an `assumed` decision')
+    expect(section).toContain('`askCallId`')
     expect(section).toContain('never re-ask')
-    expect(section).toContain('stays answerable')
-    expect(section).toContain('`timeout: -1` only before the call')
+    expect(section).toContain('late answer supersedes it')
+    expect(section).toContain('only after it succeeds')
+    expect(section).toContain('if unverified or the write fails, withhold')
     expect(section).toContain(
-      'only when the decision is irreversible and no independent work can proceed',
+      'Scope, product, new-feature, publication, credential, physical, and destructive choices have no default',
     )
+    expect(section).toContain('use `timeout: -1`')
+    expect(section).toContain('Effective `defaultOnPending` is {{goal_default_on_pending}}')
     expect(section).toContain('Never ask whether to continue')
   })
 
@@ -105,8 +105,13 @@ describe('always-on contract budget', () => {
   })
 
   it('makes a multi-step task a goal and exempts single-turn requests', () => {
-    expect(contract).toContain('A multi-step task runs under a goal created before the first step')
-    expect(contract).toContain('single-turn, one-line, or informational request is exempt')
+    const normalized = contract.replace(/\s+/gu, ' ')
+    expect(normalized).toContain(
+      'A multi-step task runs under an active goal created before the first step',
+    )
+    expect(normalized).toContain('A `continue` checkpoint adopts one')
+    expect(normalized).toContain('a worker start alone is not enough')
+    expect(normalized).toContain('Stopped, done, one-line, and single-turn requests adopt nothing')
   })
 
   it('names the workflow as the review owner while the tools and records remain', () => {
@@ -176,7 +181,7 @@ describe('always-on contract budget', () => {
 
   it('exempts a one-line fix from the plan and worker rule', () => {
     expect(contract).toContain('one-line fix needs no plan or worker')
-    expect(contract).toContain('single-turn, one-line, or informational request is exempt')
+    expect(contract).toContain('one-line, and single-turn requests adopt nothing')
   })
 
   it('checks in at the configured step interval with a bottleneck and its remedy', () => {

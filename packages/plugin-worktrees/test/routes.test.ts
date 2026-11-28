@@ -19,8 +19,11 @@ import {
   type FetchRoute,
   type ListPayload,
   WORKTREE_DETAIL_ROUTE,
+  WORKTREE_DIFF_ROUTE,
+  WORKTREE_OVERVIEW_ROUTE,
   WORKTREE_REMOVE_ROUTE,
   WORKTREE_REPORTS_ROUTE,
+  WORKTREE_SIZES_ROUTE,
   WORKTREE_SWEEP_ROUTE,
   WORKTREES_ROUTE,
 } from '../src/host/routes.ts'
@@ -302,13 +305,16 @@ describe('worktree routes', { retry: 0 }, () => {
     routes = createWorktreeRoutes(host.routes)
   })
 
-  it('registers the five routes', () => {
+  it('registers the eight routes', () => {
     expect(routes.map((route) => route.path)).toEqual([
       WORKTREES_ROUTE,
       WORKTREE_DETAIL_ROUTE,
       WORKTREE_REPORTS_ROUTE,
       WORKTREE_SWEEP_ROUTE,
       WORKTREE_REMOVE_ROUTE,
+      WORKTREE_OVERVIEW_ROUTE,
+      WORKTREE_SIZES_ROUTE,
+      WORKTREE_DIFF_ROUTE,
     ])
   })
 
@@ -352,14 +358,14 @@ describe('worktree routes', { retry: 0 }, () => {
     expect(injected[0]?.deps).toEqual(['connection', 'agents', 'workingDirectory'])
     available = true
     injected[0]?.callback(ctx)
-    expect(registered).toHaveLength(5)
+    expect(registered).toHaveLength(8)
     expect(listeners.has('agent/created')).toBe(true)
     // The provider disappears: Cordis disposes the injected context's effects.
     for (const dispose of disposers.splice(0)) dispose()
     expect(registered).toHaveLength(0)
-    // It comes back: the same callback must register the five routes again.
+    // It comes back: the same callback must register the eight routes again.
     injected[0]?.callback(ctx)
-    expect(registered).toHaveLength(5)
+    expect(registered).toHaveLength(8)
     for (const dispose of disposers.splice(0)) dispose()
   })
 
@@ -1275,5 +1281,145 @@ describe('submodule refusal', () => {
     })
     expect(refused.status).toBe(409)
     expectPaths(worktreePaths(root), lane)
+  })
+})
+
+/** One isolated repository with a merged and clean lane. */
+async function mergedLane(prefix: string): Promise<{ root: string; lane: string }> {
+  const container = await mkdtemp(join(tmpdir(), prefix))
+  temporary.push(container)
+  const root = join(container, 'repo')
+  await initRepo(root)
+  const lane = join(container, 'lane')
+  git(root, ['worktree', 'add', '-q', '-b', 'lane-idle', lane])
+  await writeFile(join(lane, 'lane.txt'), 'lane work\n', 'utf8')
+  git(lane, ['add', '.'])
+  git(lane, ['commit', '-qm', 'lane work'])
+  git(root, ['merge', '-q', '--ff-only', 'lane-idle'])
+  return { root, lane }
+}
+
+describe('live turn is a permanent removal refusal', { timeout: 240_000 }, () => {
+  it('refuses a dirty worktree when a turn starts after the confirmation', async () => {
+    const { root, lane } = await confirmableLane('worktrees-turn-after-confirm-')
+    let live = 0
+    const removals: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') removals.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const host = hostFor({ root }, CONFIG, {
+      runGit: recording,
+      liveAgentCount: async () => live,
+      liveAgentCountNow: () => live,
+    })
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const detail = await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const shown = (await detail.json()) as DetailPayload
+      expect(shown.worktree.status).toBe('modified')
+      expect(shown.confirmation).toBeDefined()
+
+      // The owner acknowledges; a turn starts in the workspace before the request.
+      live = 1
+      const refused = await post(routes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: shown.confirmation?.fingerprint,
+      })
+      expect(refused.status).toBe(409)
+      const body = (await refused.json()) as { error?: string; confirmation?: unknown }
+      expect(body.error).toContain('removal is refused')
+      expect(body.confirmation).toBeUndefined()
+      expect(removals).toHaveLength(0)
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('refuses a confirmed dirty delete when the turn starts during the request', async () => {
+    const { root, lane } = await confirmableLane('worktrees-turn-during-confirm-')
+    let currentCalls = 0
+    const removals: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') removals.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const host = hostFor({ root }, CONFIG, {
+      runGit: recording,
+      liveAgentCount: async () => 0,
+      // The first synchronous recheck sees no turn; the final one sees it.
+      liveAgentCountNow: () => {
+        currentCalls += 1
+        return currentCalls >= 2 ? 1 : 0
+      },
+    })
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const detail = await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const shown = (await detail.json()) as DetailPayload
+      expect(shown.confirmation).toBeDefined()
+      const refused = await post(routes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: shown.confirmation?.fingerprint,
+      })
+      expect(refused.status).toBe(409)
+      expect(((await refused.json()) as { error?: string }).error).toContain('removal is refused')
+      expect(removals).toHaveLength(0)
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('refuses a dirty row before classification while a turn is running', async () => {
+    const { root, lane } = await confirmableLane('worktrees-turn-detail-')
+    const host = hostFor({ root }, CONFIG, {
+      liveAgentCount: async () => 1,
+      liveAgentCountNow: () => 1,
+    })
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const detail = await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const shown = (await detail.json()) as DetailPayload
+      expect(shown.worktree.status).toBe('modified')
+      expect(shown.confirmation).toBeUndefined()
+      expect(shown.refusal).toContain('removal is refused')
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('still issues the idle-window confirmation with zero agents', async () => {
+    const { root, lane } = await mergedLane('worktrees-idle-window-')
+    const idleConfig: WorktreesConfig = { ...CONFIG, minIdleMinutes: 60 }
+    const host = hostFor({ root }, idleConfig, {
+      liveAgentCount: async () => 0,
+      liveAgentCountNow: () => 0,
+    })
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const detail = await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const shown = (await detail.json()) as DetailPayload
+      expect(shown.worktree.status).toBe('in use')
+      expect(shown.worktree.reason).toContain('activity within the last 60 minutes')
+      expect(shown.confirmation).toBeDefined()
+      const removed = await post(routes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: shown.confirmation?.fingerprint,
+      })
+      expect(removed.status).toBe(200)
+      expect(((await removed.json()) as { forced?: boolean }).forced).toBe(true)
+      expectNoPath(worktreePaths(root), lane)
+      expect(() => git(root, ['rev-parse', '--verify', 'refs/heads/lane-idle'])).not.toThrow()
+    } finally {
+      host.dispose()
+    }
   })
 })

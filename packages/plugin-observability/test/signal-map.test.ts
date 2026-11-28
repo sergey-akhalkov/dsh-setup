@@ -106,6 +106,7 @@ function stubContext(captured: CapturedRegistry, pending: Array<() => unknown>):
         if (typeof definition.name === 'string') captured.sections.add(definition.name)
         return () => {}
       },
+      variable: () => () => {},
     },
   }
   return new Proxy(base, {

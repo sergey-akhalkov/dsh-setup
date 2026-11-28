@@ -51,6 +51,15 @@ export interface GitOptions {
     /** Concurrency of per-worktree reads. */
     readonly worktreeConcurrency?: number;
 }
+/**
+ * One read-only Git command for the panel's review and fingerprint paths.
+ * Reaching the byte cap is reported, never thrown, so the caller can render the
+ * available content with a truncation marker.
+ */
+export declare function readGitText(args: readonly string[], cwd: string, options?: GitOptions, maxBytes?: number): Promise<{
+    text: string;
+    truncated: boolean;
+}>;
 /** One linked checkout as `git worktree list --porcelain` reports it. */
 export interface CheckoutEntry {
     readonly path: string;
@@ -175,8 +184,16 @@ export declare function readBoundedMarker(handle: Pick<FileHandle, 'read'>): Pro
 export declare function readRepository(workspace: string, options?: GitOptions): Promise<RepositoryFacts>;
 /** Run `mapper` over `items` with at most `limit` in flight. */
 export declare function mapLimit<T, R>(items: readonly T[], limit: number, mapper: (item: T) => Promise<R>): Promise<R[]>;
-/** The sha256 of one file's content, its symlink target bytes, or a fixed marker. */
-export declare function contentDigest(path: string): Promise<string>;
+/** One file's content exceeded the fingerprint input budget. */
+export declare class ContentBudgetError extends Error {
+    constructor(message: string);
+}
+/**
+ * The sha256 of one file's content, its symlink target bytes, or a fixed marker.
+ * `maxBytes` bounds one regular file's read so an oversized loss set cannot
+ * allocate without limit; the error leaves the fingerprint unissued.
+ */
+export declare function contentDigest(path: string, maxBytes?: number): Promise<string>;
 /**
  * The index entries for the given paths, one `mode sha stage\tpath` line per
  * stage, sorted. A partially staged file keeps the same worktree bytes while

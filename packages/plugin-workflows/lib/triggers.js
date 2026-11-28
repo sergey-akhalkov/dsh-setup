@@ -555,11 +555,28 @@ export function evaluateIntents(definitions, classification, context) {
     }
     return rows;
 }
+/** The outcome of one final `ask_user_question` result, when it is readable. */
+export function askResultOutcome(resultText, isError) {
+    if (isError)
+        return undefined;
+    try {
+        const value = JSON.parse(resultText);
+        if (typeof value !== 'object' || value === null)
+            return undefined;
+        if (value.pending === true)
+            return 'pending';
+        return Array.isArray(value.answers) ? 'answered' : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
 export function checkpointRequired(input) {
     const minToolCalls = input.minToolCalls ?? 4;
     if (input.toolCalls < minToolCalls)
         return false;
-    if (input.lastTool === 'ask_user_question')
+    // A pending timed question withholds the close; a final answer still needs its amendment.
+    if (input.lastTool === 'ask_user_question' && input.lastAskOutcome !== 'answered')
         return false;
     if ((input.requireWrite ?? true) && input.written === 0 && input.workers === 0)
         return false;

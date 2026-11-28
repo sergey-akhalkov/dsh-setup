@@ -174,9 +174,11 @@ describe('deferred reconciliation', () => {
 })
 
 describe('restart policy', () => {
-  it('leaves a restored goal disarmed by default', async () => {
+  it('leaves a restored known-clear goal disarmed when restart resume is false', async () => {
     const harness = createHarness({
       restart: true,
+      knownClear: true,
+      config: { resumeAfterRestart: false },
       initialGoal: { phase: 'active', activation: 'disarmed' },
     })
     await harness.flush()
@@ -184,9 +186,28 @@ describe('restart policy', () => {
     expect(harness.goals.goal?.activation).toBe('disarmed')
   })
 
+  it('withholds a restored goal when no durable state exists', async () => {
+    const harness = createHarness({
+      restart: true,
+      initialGoal: { phase: 'active', activation: 'disarmed' },
+    })
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.activation).toBe('disarmed')
+
+    const known = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { phase: 'active', activation: 'disarmed' },
+    })
+    await known.flush()
+    expect(countCalls(known, 'resume')).toBe(1)
+  })
+
   it('resumes once with the flag and reconciles a later in-process disarm', async () => {
     const harness = createHarness({
       restart: true,
+      knownClear: true,
       config: { resumeAfterRestart: true },
       initialGoal: { phase: 'active', activation: 'disarmed' },
     })
@@ -197,6 +218,16 @@ describe('restart policy', () => {
     driverDisarm(harness)
     await harness.flush()
     expect(countCalls(harness, 'resume')).toBe(2)
+  })
+
+  it('resumes an unattended restart and treats manual goals the same', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { phase: 'active', activation: 'disarmed' },
+    })
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(1)
   })
 
   it('reconciles an in-process disarm when restart resume is off', async () => {
@@ -210,14 +241,18 @@ describe('restart policy', () => {
   it('falls back to the first observation when the header lacks a creation time', async () => {
     const harness = createHarness({
       missingCreatedAt: true,
+      knownClear: true,
+      config: { resumeAfterRestart: false },
       initialGoal: { phase: 'active', activation: 'disarmed' },
     })
     await harness.flush()
     expect(countCalls(harness, 'resume')).toBe(0)
     const goal = harness.goals.goal
     if (goal === undefined) throw new Error('test goal missing')
-    goal.activation = 'armed'
-    driverDisarm(harness)
+    turnStart(harness, 2)
+    directMessage(harness)
+    turnEnd(harness, COMPLETED, 2)
+    harness.emitStatus('idle')
     await harness.flush()
     expect(countCalls(harness, 'resume')).toBe(1)
   })
@@ -285,6 +320,7 @@ describe('pause prevention', () => {
     expect(harness.goals.goal?.activation).toBe('disarmed')
     expect(harness.injected).toHaveLength(1)
     expect(noticeText(harness.injected[0] as UserMessage)).toContain('loop guard')
+    expect(noticeText(harness.injected[0] as UserMessage)).toContain('automatic follow-up')
   })
 
   it('prevents the pause for a final cause and then blocks the goal', async () => {
@@ -601,7 +637,7 @@ describe('terminal stops', () => {
     expect(harness.injected).toHaveLength(0)
   })
 
-  it('does not let a goal-service resume clear a terminal suppression', async () => {
+  it('lets a manual resume clear the terminal block', async () => {
     const harness = createHarness()
     setGoal(harness)
     await goalRoundAbort(harness, FINAL)
@@ -615,11 +651,8 @@ describe('terminal stops', () => {
     })
     await harness.flush()
     expect(harness.goals.goal?.phase).toBe('active')
-
-    driverDisarm(harness)
-    await harness.flush()
-    expect(countCalls(harness, 'resume')).toBe(1)
-    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(harness.goals.goal?.activation).toBe('armed')
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
   })
 
   it('does not resume after a user clear or complete', async () => {

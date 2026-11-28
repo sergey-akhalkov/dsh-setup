@@ -32,6 +32,9 @@ const BUNDLED_SKILL_RANK = 600
 /** Namespaced prompt-section name, unique inside the system-prompt registry. */
 const SECTION_NAME = 'dsh-setup:working-principles'
 
+/** Prompt variable carrying the effective assumption policy. */
+export const DEFAULT_ON_PENDING_VARIABLE = 'goal_default_on_pending'
+
 /** Directly after the packaged lazy-dev ruleset (`100`), before plan policy (`500`). */
 const SECTION_ORDER = 110
 
@@ -140,14 +143,31 @@ function createSkillProvider(note: string): SkillProvider {
   }
 }
 
-/** Register the working contract as a literal system-prompt section. */
+/** The goal-continuity status this plugin reads without depending on its package. */
+interface GoalContinuityStatus {
+  readonly defaultOnPending?: boolean
+}
+
+/** Read the effective policy; absent goal-continuity means an unauthenticated default. */
+function effectiveDefaultOnPending(ctx: Context): 'enabled' | 'disabled' {
+  try {
+    const status = (ctx as unknown as { get(name: string): unknown }).get('goalContinuityStatus') as
+      | GoalContinuityStatus
+      | undefined
+    return status?.defaultOnPending === true ? 'enabled' : 'disabled'
+  } catch {
+    return 'disabled'
+  }
+}
+
+/** Register the working contract as an interpolated system-prompt section. */
 function registerContract(ctx: Context): void {
+  ctx.systemPrompt.variable(DEFAULT_ON_PENDING_VARIABLE, () => effectiveDefaultOnPending(ctx))
   const contract = readFileSync(contractFile, 'utf8')
   const section: PromptSection = {
     name: SECTION_NAME,
     order: SECTION_ORDER,
     text: `${contract}${alwaysOnFooter()}`,
-    interpolate: false,
   }
   ctx.systemPrompt.section(section)
 }

@@ -204,36 +204,48 @@ with one line naming the remedy when either is missing. Acceptance evidence:
 ## Goal continuity
 
 [`packages/plugin-goal-continuity`](../packages/plugin-goal-continuity) is the Host-only supervisor
-for an existing root-agent goal. It reconciles an active but disarmed goal after recoverable harness
-stops, prevents the goal driver's pause and stops continuation when the loop guard resets a repeated
-line, extends a reached round cap under a bounded budget, and records a visible `continuity-stopped`
-block on real stops. Notices are non-waking (`agent.inject`); the supervisor never starts a turn,
-forks the driver, or calls the model.
+for a root-agent goal. It adopts a goal for an eligible substantial turn that has none, reconciles an
+active but disarmed goal after recoverable harness stops, re-arms an idle goal from a watchdog,
+prevents the goal driver's pause and hands a loop-guard reset to the guard's own follow-up, extends a
+reached round cap under a bounded budget, and records a visible `continuity-stopped` block on real
+stops. It carries the authenticated decision outcomes and the work checkpoint with it. Notices are
+non-waking (`agent.inject`); the supervisor never starts a turn, forks the driver, or calls the model
+except one bounded compaction recovery.
 
-Automatic continuation is a decision, not a reflex. A user Stop ends it by default, and the
-supervisor otherwise reads the session's latest successful `work_checkpoint` plan before it resumes:
+Automatic continuation is a decision, not a reflex. A user Stop writes a durable marker that only a
+later direct message clears, and the supervisor otherwise reads the session's latest successful
+`work_checkpoint` plan before it resumes:
 
+- adoption is eligibility first: no current goal, no user abort, no `done` checkpoint, no marker or
+  withholding, and either a `continue` checkpoint or the substantial threshold (the configured call
+  count, writes under two path groups, and an open todo); a worker start alone never qualifies, and a
+  one-line or done turn adopts nothing;
 - a fresh plan (recorded in the settled turn or the one before it, and after the most recent direct
-  user message) that declares `outcome: done`, or names a `user_decision` bottleneck, stops the run:
-  an armed goal is **disarmed** so the driver admits no further round, a disarmed one is not resumed,
-  and one bounded notice names the plan. The goal phase never changes, so a message or `/goal resume`
-  continues;
-- a plan that stops nothing supplies the resume notice's next action; with no readable plan the
-  resumed notice requires a concrete step or a `work_checkpoint` plan instead of instructing the
-  agent to continue;
-- two consecutive no-effect goal rounds — no write, no worker start, no checkpoint, whatever the end
-  reason — stop the run the same way; an effective round or a direct user message resets the count;
-- a loop-guard reset stops the run: it is not a recoverable harness stop, because the model a resume
-  would drive is still looping. The driver's pause is prevented, the goal stays active and disarmed,
-  and one bounded notice names the reset and its recovery — a message, or `/goal resume` below the
-  round cap; at or above it the notice names the cap, because `/goal resume` is refused until a
-  message lets the supervisor raise it. A stop the rules above already made keeps its own cause and
-  single notice;
+  user message) that declares `outcome: done`, or names a `user_decision` bottleneck with no
+  authenticated `answered` or eligible `assumed` decision, stops the run: an armed goal is
+  **disarmed** so the driver admits no further round, a disarmed one is not resumed, and one bounded
+  notice names the plan. The goal phase never changes, so a message or `/goal resume` continues;
+- a timed `ask_user_question` that returns `pending` holds the next round until an authenticated
+  `assumed` (or a later `answered`) decision is recorded; a pending ask with no outcome writes the
+  `pending-decision` withholding. The same decision is denied at dispatch while its reservation or
+  outcome is current, including across goal rounds and a restart;
+- two consecutive no-effect goal rounds — no write, no worker start, no checkpoint — stop the run;
+  an effective round or a direct user message resets the count;
+- a loop-guard reset stops the run: the goal stays active and disarmed, one notice names the guard
+  follow-up, and the follow-up's resumable settlement releases the suppression and lets the ordinary
+  rules resume. A below-threshold follow-up with no checkpoint records one visible stop;
+- a `loop-guard` final stop, an unrecognized hook cancellation, `max-tokens`, an agent error, or an
+  exhausted transport claims one compaction recovery, compacts, and resumes once; a done plan, an
+  unresolved or pending decision, a user Stop, a spent budget or round cap, an unavailable or failed
+  compaction, or `recovery.enabled: false` blocks with `continuity-stopped` instead;
 - a user-aborted goal round is the exception: it already ends through the driver's durable pause, so
-  the supervisor never disarms it;
-- the rules apply to a recoverable end; a token limit, an agent error, or a final or unrecognized hook
-  cancellation keeps its own single notice and record, may block the goal, and the evidence stop
-  yields to it while the round still counts.
+  the supervisor never disarms it.
+
+The durable local state sits under `.dsh/goal-continuity/state/<hashed-session>/`: the versioned
+`known-clear` record, the user-stop marker, the per-reason withholding, the consumed resume and
+extension counters, the recovery claim, and the bounded `status.json` lines. A restored session with
+missing state withholds rather than resuming. `resumeAfterRestart` is `false`, `true`, or
+`unattended` (the shipped default); origin does not affect it.
 
 `resumeAfterUserStop: never` (the shipped default) applies the first rule to a Stop on any turn;
 `non-goal` stays an opt-in that submits the same Stop to the evidence rules.
@@ -243,35 +255,43 @@ The same row makes one bounded, read-only review call and delivers the work-chec
 - a **user-decision review** gates both a proposed `blocked` update and an `ask_user_question` call
   through a `tools/pre-execute` decision, using the shared `goal-reviewer` preset: a `blocker`
   verdict allows the call, and a `not-blocker` verdict denies it with the reviewer's next action, so
-  an unjustified question never holds the turn open; the block and the question share the
-  digest-bound record (which keeps the `block` or `question` subject), the per-goal review bound, and
-  the error, unavailable, and exhausted policies;
+  an unjustified question never holds the turn open. An allowed operational question carries the
+  reviewer's `classification` (the declared reversible default), persisted under
+  `.dsh/goal-continuity/block-review/<goal-id>/questions/<ask-call-id>.json` for the checkpoint
+  tool's write-time authentication; the block and the question share the digest-bound record (which
+  keeps the `block` or `question` subject), the per-goal review bound, and the error, unavailable,
+  and exhausted policies. A question review that allowed the question unverified never authorizes an
+  assumption;
 - a **work checkpoint** requires one structured `work_checkpoint` decision at a substantial root
   turn close: it steers a bounded request naming the turn's tool calls, written paths, last shell
   result, failed tool, and worker starts, refuses the close until a successful checkpoint exists for
   the turn (at most `maxBlocks` refusals, then a visible UNCHECKED notice), and, when the decision
-  declares parallel remaining work, requires a tagged worker start or a serial reason. The request is
-  non-waking, and the record stays local under `.dsh/work-checkpoints/`.
+  declares parallel remaining work, requires a tagged worker start. The request is non-waking, and the
+  record stays local under `.dsh/work-checkpoints/`. A checkpoint may carry authenticated `decisions`
+  (`answered` or `assumed`); a `user_decision` remedy needs one of them, never a dispatched or pending
+  question alone.
 
 How long a question may hold the turn is a preset setting, not the review's: the setup's
 `dsh-setup-question-timeout` row derives the timed `ask_user_question` of every preset, its watched
 settings file is the supported knob, and the policy for a pending result is in
 [autonomy.md](autonomy.md).
 
-The row ships enabled with `resumeAfterRestart: false`, `resumeAfterUserStop: never`,
+The row ships enabled with `resumeAfterRestart: unattended`, `resumeAfterUserStop: never`,
+`autoGoal: substantial`, `autoGoalMinToolCalls: 20`, `watchdogSeconds: 30`,
+`watchdogGraceSeconds: 60`, `defaultOnPending: true`, `recovery.enabled: true`,
 `maxSessionResumes: 20`, `roundExtension: 1000`, `maxRoundExtensions: 2`, `hardMaxGoalRounds: 5000`,
 `blockReview.enabled: true`, `blockReview.reviewQuestions: true`, and `checkpoint.enabled: true`. The
 checkpoint defaults to `minToolCalls: 4`, `requireWrite: true`, `maxBlocks: 3`, `enforceParallel:
 true`, `stepInterval: 40`, `maxMessageChars: 1200`, and `periodic: false`. The setup ships
 `checkpoint.automation: false` with `checkpoint.periodic: true`: the `retro` definition owns the
-close, and the plugin keeps the bounded mid-turn request, which names the steps since the last worker
-start, the written path groups, and one conditional split sentence. Restart resume is opt-in: set
-`resumeAfterRestart: true` on the row in the profile's `cordis.patch.yml`. Set
-`blockReview.reviewQuestions: false` to review only blocks and leave questions unexamined, set
-`checkpoint.periodic: false` to silence only the mid-turn request, set
+close, and the plugin keeps the bounded mid-turn request. Set `resumeAfterRestart: false` to keep a
+restored goal disarmed, `autoGoal: off` to supervise only user-created goals, `defaultOnPending:
+false` to forbid assumptions, or `recovery.enabled: false` to block terminal stops instead of
+compacting. Set `blockReview.reviewQuestions: false` to review only blocks and leave questions
+unexamined, set `checkpoint.periodic: false` to silence only the mid-turn request, set
 `checkpoint.enabled: false` to keep continuity and the review while disabling only the checkpoint, or
-set `enabled: false`/disable the row to restore stock DSH goal behavior with no disarm, resume,
-extension, block, suppression, notice, user-decision review, or checkpoint.
+set `enabled: false`/disable the row to restore stock DSH goal behavior with no adoption, watchdog,
+recovery, disarm, resume, extension, block, suppression, notice, question review, or checkpoint.
 
 The checkpoint was added by the `replace-rare-triggers-with-work-checkpoints` change, which removed
 the earlier goal-round speed review; a leftover `speedReview` object in a profile is accepted, warns
@@ -875,13 +895,18 @@ and the plugin never writes `.dsh/workflows/`.
 ## Worktrees panel
 
 [`packages/plugin-worktrees`](../packages/plugin-worktrees) contributes one right-sidebar tab type
-(`sidebar://worktrees`) with a Start-page guide card, a `Worktrees` segment, and a `Report` segment.
-The Host reads `git worktree list --porcelain` plus each checkout's status, merge-base, log, birth
-time, and `git ls-files -v`; no plugin-owned registry is authoritative, so a checkout changed outside
-DSH is reflected on the next read. It never modifies the existing workflow or OpenSpec plugins.
+(`sidebar://worktrees`) with a Start-page guide card. It opens on the current workspace's
+cleanup-first view: a measured linked size with a safe/review/in-use bar, a protected primary strip,
+selectable rows, and a bulk bar. `All workspaces` opens a vertical overview with per-workspace sizes
+and counts; `History` holds the sweep log and `Sweep now`; there is no peer `Report` segment and no
+horizontal workspace tab strip. `View changes` opens a read-only review of the commits outside the
+base branch and the working-tree changes, capped at 256 KiB / 2000 lines / 50 files per view. The
+Host reads `git worktree list --porcelain` plus each checkout's status, merge-base, log, birth time,
+and `git ls-files -v`; no plugin-owned registry is authoritative, so a checkout changed outside DSH
+is reflected on the next read. It never modifies the existing workflow or OpenSpec plugins.
 
 The short version is here; the exact configuration, protection matrix, report format, delete
-contract, and routes are in [DETAIL.md](DETAIL.md).
+contract, size cache, and routes are in [DETAIL.md](DETAIL.md).
 
 | Key              | Default   | Meaning                                                        |
 | ---------------- | --------- | -------------------------------------------------------------- |
@@ -889,6 +914,12 @@ contract, and routes are in [DETAIL.md](DETAIL.md).
 | `sweepAt`        | `"04:00"` | Local wall-clock time of the daily sweep                       |
 | `autoRemove`     | `managed` | `managed` (lane worktrees), `all`, or `off`                    |
 | `minIdleMinutes` | `15`      | Coupling window after creation or last activity                |
+
+**Disk usage.** The Host measures each checkout without following symlinks or junctions, stopping at
+a file count, an elapsed-time limit, an unreadable directory, or another registered checkout root, so
+every file has one owner. A stopped scan is marked partial with its reason and never reported as
+zero; the last value stays visible until `Rescan sizes` replaces it. Per-workspace totals sum linked
+checkouts only — the primary checkout has its own size and is never part of a reclaimable total.
 
 **Safe automatic removal.** A sweep removes a checkout only when every commit of its branch is
 reachable from the base branch (`main`, else the primary checkout's branch), the status read is
@@ -904,13 +935,13 @@ checkout. The default `managed` scope limits that exposure to agent-created lane
 
 **Permanent versus advisory protection.** Permanent protections refuse every removal, including a
 confirmed manual delete: the primary checkout, a checkout under `.agents/worktrees/`, a Git-locked
-checkout, a workflow review snapshot under `.dsh/workflows/snapshots/` (detached ones included), and
-a checkout whose directory contains another registered worktree or an independent Git checkout,
-including one under an ignored directory (an incomplete containment scan also refuses). Advisory
-protections block only the automatic sweep and leave the explicit manual path: an agent executing a
-turn in the workspace in this Host (a turn in another Host process is not visible, so separate Hosts
-do not coordinate removal), the `minIdleMinutes` window, a detached checkout, and the `managed` scope
-for a non-`lane-` branch.
+checkout, a workflow review snapshot under `.dsh/workflows/snapshots/` (detached ones included), a
+checkout whose directory contains another registered worktree or an independent Git checkout,
+including one under an ignored directory (an incomplete containment scan also refuses), and a
+workspace where an agent is executing a turn in this Host. A turn that starts after a confirmation
+was issued also refuses the removal; the check runs again before every direct removal. Advisory
+protections block only the automatic sweep and leave the explicit manual path: the `minIdleMinutes`
+window, a detached checkout, and the `managed` scope for a non-`lane-` branch.
 
 **Report path.** Every sweep attempts one report at
 `<primary checkout>/.dsh/worktrees/reports/<YYYYMMDDTHHMMSSmmmZ>.json` (the full local timestamp is
@@ -918,20 +949,21 @@ in `at`, so the name is valid on Windows) with the trigger, base, and the remove
 worktrees with the reason for each. The last 14 recognized regular files are retained; the Host
 writes and prunes only when the canonical directory resolves inside the primary checkout, so a
 junction or symlink that escapes it writes nothing. A failed write is logged, never changes a removal
-decision, and stays in memory for the Host lifetime; the Report segment shows it even when no report
-file exists.
+decision, and stays in memory for the Host lifetime; History shows it even when no report file exists.
 
-**Delete.** A row marked safe — merged, clean, and outside every advisory protection — is deleted in
-one click. Any other non-permanent row whose contents the Host can verify opens a confirmation even
-when merged and clean (for example a non-`lane-` branch under `managed`, a detached checkout, or a
-checkout inside the `minIdleMinutes` window); the confirmation names its commits outside the base
-branch and its uncommitted files, bound to the Host's fingerprint of the head, the branch or detached
-state, those commits, and the content digest of every changed, staged, and untracked file. A row with
-a populated submodule, an unknown base, or an incomplete status, activity, or flagged-file read is
-refused instead of confirmed. Ignored files are omitted from the confirmation and are deleted with the
-checkout. The Host recomputes the fingerprint on confirmation and refuses a mismatch with refreshed
-details, so content the owner was shown is not force-deleted. A permanent protection is applied before
-the confirmation and refuses even a matching one.
+**Review and delete.** `View changes` lists the commits outside the base branch and the working-tree
+changes with file stats and a unified diff, separates staged from unstaged content, marks truncated
+output, and names files it cannot review (a binary, a submodule, or a path that escapes the checkout
+through a symlink or junction). The review never writes to the checkout and stays readable when the
+loss set cannot be fingerprinted (unknown base, over-limit content, or an unverifiable file); force
+delete is then unavailable. A row marked safe — merged, clean, and outside every advisory protection
+— is deleted in one click. Any other removable row opens the review, and the owner must acknowledge
+the named loss before the fingerprint-bound force delete; the confirmation names its commits outside
+the base branch and its uncommitted files, states that ignored files are also deleted, and the Host
+recomputes the fingerprint and refuses a mismatch with refreshed details. A permanent protection is
+applied before the confirmation and refuses even a matching one. The cleanup preview preselects safe
+rows, leaves review rows explicit, disables in-use and permanently protected rows, and reports each
+row's outcome for a partial bulk removal.
 
 ## Adding a package
 

@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -86,8 +87,11 @@ export class BlockReviewHarness {
   readonly globals = new Set<string>([...REVIEWER_TOOLS, ...MUTATION_TOOLS])
   readonly disposals: Array<ReturnType<typeof vi.fn>> = []
   readonly startCalls: number[] = []
+  readonly toolDefinitions = new Map<string, import('@deepseek-ai/dsh-tools').ToolDefinition>()
   goal: FakeGoal | undefined
   events: SessionEvent[] = []
+  private questionSeq = 0
+  private readonly questionArgs = new Map<string, Record<string, unknown>>()
   private readonly workspaceDirectory: string
   private readonly options: FakeSubagentsOptions
   private readonly capabilities: SubagentCapabilities
@@ -161,6 +165,13 @@ export class BlockReviewHarness {
     this.ctx.provide('goals', { get: () => this.goalView() } as never)
     this.ctx.provide('subagents', subagents as never)
     this.ctx.provide('workingDirectory', { get: () => this.workspaceDirectory } as never)
+    this.ctx.provide('tools', {
+      register: (definition: import('@deepseek-ai/dsh-tools').ToolDefinition) => {
+        this.toolDefinitions.set(definition.name, definition)
+        return () => undefined
+      },
+      get: (name: string) => this.toolDefinitions.get(name),
+    } as never)
     apply(this.ctx, config)
   }
 
@@ -168,13 +179,14 @@ export class BlockReviewHarness {
     options: FakeSubagentsOptions = {},
     config: Config = {},
     goal: Partial<FakeGoal> = {},
+    existingWorkspace?: string,
   ): Promise<{ harness: BlockReviewHarness; cleanup: () => Promise<void> }> {
-    const workspace = await mkdtemp(join(tmpdir(), 'dsh-goal-review-'))
+    const workspace = existingWorkspace ?? (await mkdtemp(join(tmpdir(), 'dsh-goal-review-')))
     const harness = new BlockReviewHarness(workspace, config, options, goal)
     return {
       harness,
       cleanup: async () => {
-        await rm(workspace, { recursive: true, force: true })
+        if (existingWorkspace === undefined) await rm(workspace, { recursive: true, force: true })
       },
     }
   }
@@ -400,35 +412,133 @@ export class BlockReviewHarness {
     args: Record<string, unknown> = {},
     agent: Agent = this.agent,
     signal = new AbortController().signal,
-  ): Promise<{ decision: unknown; next: ReturnType<typeof vi.fn> }> {
+  ): Promise<{ decision: unknown; next: ReturnType<typeof vi.fn>; callId: string }> {
     const next = vi.fn(async () => ({ kind: 'allow' }))
     const waterfall = this.ctx.waterfall as unknown as (
       name: string,
       exec: unknown,
       next: unknown,
     ) => Promise<unknown>
+    const callId = `call-q-${++this.questionSeq}`
+    const argumentsValue = {
+      questions: [
+        {
+          question: 'Only a test-only activation hook makes the HMI testable; approve it?',
+          options: [{ label: 'Add the test-only hook (Recommended)' }, { label: 'Stop here' }],
+        },
+      ],
+      ...args,
+    }
+    this.questionArgs.set(callId, argumentsValue)
     const decision = await waterfall(
       'tools/pre-execute',
       {
         agent,
         name: 'ask_user_question',
-        arguments: {
-          questions: [
-            {
-              question: 'Only a test-only activation hook makes the HMI testable; approve it?',
-              options: [{ label: 'Add the test-only hook (Recommended)' }, { label: 'Stop here' }],
-            },
-          ],
-          ...args,
-        },
+        arguments: argumentsValue,
         signal,
-        callId: 'call-1',
-        rootCallId: 'call-1',
+        callId,
+        rootCallId: callId,
         token: Symbol('token'),
       },
       next,
     )
-    return { decision, next }
+    return { decision, next, callId }
+  }
+
+  /** Append the dispatched ask call without its result, as an in-flight ask. */
+  dispatchOnly(callId: string): void {
+    const args = this.questionArgs.get(callId) ?? {}
+    this.append({
+      type: 'tool/call',
+      data: {
+        turn: 1,
+        step: 1,
+        callId,
+        name: 'ask_user_question',
+        arguments: JSON.stringify(args),
+      },
+    })
+  }
+
+  /** Append the dispatched ask call and its result after the gate allowed it. */
+  dispatchQuestion(callId: string, result: Record<string, unknown> | string): void {
+    const args = this.questionArgs.get(callId) ?? {}
+    this.append({
+      type: 'tool/call',
+      data: {
+        turn: 1,
+        step: 1,
+        callId,
+        name: 'ask_user_question',
+        arguments: JSON.stringify(args),
+      },
+    })
+    this.toolResult(callId, typeof result === 'string' ? result : JSON.stringify(result))
+  }
+
+  /** Append one late answer to a pending ask. */
+  lateReply(callId: string, answers: readonly Record<string, unknown>[]): void {
+    this.append({
+      type: 'user/message',
+      data: {
+        id: `late-${this.events.length}`,
+        role: 'user',
+        content: [{ type: 'text', text: JSON.stringify({ answers }) }],
+        source: { kind: 'user-question-reply', callId, outcome: 'answered' },
+      },
+    })
+  }
+
+  /** Emit and execute one successful `work_checkpoint` call. */
+  async checkpoint(
+    args: Record<string, unknown>,
+    callId = `call-c-${this.events.length}`,
+  ): Promise<{
+    text: string
+    callId: string
+  }> {
+    const definition = this.toolDefinitions.get('work_checkpoint')
+    if (definition === undefined) throw new Error('the checkpoint tool is not registered')
+    this.append({
+      type: 'tool/call',
+      data: { turn: 1, step: 1, callId, name: 'work_checkpoint', arguments: JSON.stringify(args) },
+    })
+    const value = (await definition.execute(args, { agent: this.agent, callId } as never)) as {
+      text: string
+    }
+    this.toolResult(callId, value.text)
+    return { text: value.text, callId }
+  }
+
+  /** Append a failed ask result, as a cancelled or rejected dispatch does. */
+  failQuestion(callId: string): void {
+    this.toolResult(callId, 'cancelled', true)
+  }
+
+  /** Read the current turn's checkpoint record. */
+  async readCheckpoint(turn = 1): Promise<Record<string, unknown>> {
+    const session = createHash('sha256').update(String(this.session.id)).digest('hex').slice(0, 16)
+    const path = join(this.workspaceDirectory, '.dsh', 'work-checkpoints', session, `${turn}.json`)
+    return JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+  }
+
+  /** Drop the duplicate-guard ledger, as a fresh goal would. */
+  async clearDecisionGuard(): Promise<void> {
+    try {
+      await unlink(
+        join(
+          this.workspaceDirectory,
+          '.dsh',
+          'goal-continuity',
+          'block-review',
+          'goal-1',
+          'decisions.json',
+        ),
+      )
+    } catch {
+      // An absent ledger is already clear.
+    }
   }
 
   async writeFile(relativePath: string, content: string): Promise<void> {

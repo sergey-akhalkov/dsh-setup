@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { type WorktreesConfig } from './config.js';
 import { type GitRunner, type RepositoryFacts, type RepositoryIdentity } from './git.js';
-import { type WorktreeRoutesHost } from './routes.js';
+import { type WorktreeRoutesHost, type WorktreeViews } from './routes.js';
 import { type ScheduleClock } from './schedule.js';
 /**
  * Worktrees: a safe scheduled sweep over the workspace's linked Git worktrees
@@ -43,7 +43,9 @@ export interface WorktreeHostOptions {
 }
 /** The concrete Host wiring: routes, targets, schedules, and their disposal. */
 export interface WorktreeHost {
-    readonly routes: WorktreeRoutesHost;
+    readonly routes: WorktreeRoutesHost & {
+        readonly views: WorktreeViews;
+    };
     /** Make one workspace a sweep target and arm its schedule (idempotent per Git common directory). */
     identify(workspace: string): Promise<void>;
     /** Stop every timer for a lost provider; targets and catch-up progress stay. */

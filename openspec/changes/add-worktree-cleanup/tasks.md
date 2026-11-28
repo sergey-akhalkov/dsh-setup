@@ -80,70 +80,82 @@
 
 ## 7. Shared contract and Host reads (lane 7, owns `packages/plugin-worktrees/src/host/**`, `packages/plugin-worktrees/src/client/panel.ts`, `packages/plugin-worktrees/test/git.test.ts`, `packages/plugin-worktrees/test/routes.test.ts`, `packages/plugin-worktrees/test/sizes.test.ts`, `packages/plugin-worktrees/test/overview.test.ts`, `packages/plugin-worktrees/test/diff.test.ts`)
 
-- [ ] 7.1 Serial contract first: add the wire shapes for size/measurement/partial state, workspace
+- [x] 7.1 Serial contract first: add the wire shapes for size/measurement/partial state, workspace
   overview, and bounded diff to `src/client/panel.ts` and the Host route handlers; add decoder and
   route fixtures. Commit the change directory plus these contract files before dispatching the Client
   lane. Verify `pnpm typecheck` for `@dsh-setup/plugin-worktrees` and the decoder fixtures pass.
-- [ ] 7.2 Implement the bounded size scan and cache: walk each linked checkout without following
+- [x] 7.2 Implement the bounded size scan and cache: walk each linked checkout without following
   symlinks or junctions, stop on a limit/error and report partial with a reason, record `measuredAt`,
   keep the primary checkout separate from linked totals, stop a parent scan at another registered checkout root so every file has one owner, add the `sizes` rescan route, and aggregate per workspace. Verify
   `test/sizes.test.ts` covers complete, partial, rescan retention, primary exclusion, and workspace
   sums.
-- [ ] 7.3 Implement the `overview` Host route: enumerate workspaces known to the Host, map them to
+- [x] 7.3 Implement the `overview` Host route: enumerate workspaces known to the Host, map them to
   primary checkouts, dedupe by Git common directory, aggregate linked size and safe/review/in-use
   counts, and refuse caller-supplied paths. Verify `test/overview.test.ts` covers unregistered paths,
   duplicate session directories, primary/base resolution, and empty overviews.
-- [ ] 7.4 Implement the `diff` Host route: commits outside the base branch and working-tree changes,
+- [x] 7.4 Implement the `diff` Host route: commits outside the base branch and working-tree changes,
   file status/stats, unified diff, fixed byte/line/file caps with a truncation flag, read-only Git
   arguments, fresh-inventory path resolution, and detached/unknown-base handling. Verify
   `test/diff.test.ts` covers unmerged commits, dirty/untracked files, truncation, a stale path,
   detached commits, and no working-tree write.
 
-- [ ] 7.5 Make a live turn a permanent Host removal refusal independently of displayed status: evaluate the current live-agent count before dirty/unmerged/detached/manual classification and again before a direct removal. A fingerprint issued while idle must not remove once a turn starts; a minIdleMinutes-only row must still receive its documented confirmation. Verify a direct route test for a dirty checkout with a turn starting after confirmation (zero Git removal calls) and a zero-agent idle-window confirmation.
+- [x] 7.5 Make a live turn a permanent Host removal refusal independently of displayed status: evaluate the current live-agent count before dirty/unmerged/detached/manual classification and again before a direct removal. A fingerprint issued while idle must not remove once a turn starts; a minIdleMinutes-only row must still receive its documented confirmation. Verify a direct route test for a dirty checkout with a turn starting after confirmation (zero Git removal calls) and a zero-agent idle-window confirmation.
 ## 8. Client: C panel, overview, review, and force delete (lane 8, owns `packages/plugin-worktrees/src/client/index.tsx`, `packages/plugin-worktrees/src/client/panel.ts` consumers, `packages/plugin-worktrees/test/client.test.ts`, `packages/plugin-worktrees/test/pane.test.ts`, `packages/plugin-worktrees/locale/en.json`)
 
-- [ ] 8.1 Replace the old segments/table with the cleanup-first current-workspace panel matching
+- [x] 8.1 Replace the old segments/table with the cleanup-first current-workspace panel matching
   `mockups/worktrees-c-cleanup.png`: `All workspaces` and `History` in the header, size hero with the
   safe/review/in-use bar, primary strip, selectable rows with `View changes`, and the bulk bar. No
   `Report` segment and no horizontal tabs. Verify `test/client.test.ts` renders the default current
   workspace and the narrow-width layout.
-- [ ] 8.2 Implement the vertical workspaces overview matching `mockups/worktrees-c-workspaces.png`:
+- [x] 8.2 Implement the vertical workspaces overview matching `mockups/worktrees-c-workspaces.png`:
   current first, per-workspace size and counts, mini bars, filter above eight workspaces, `Open`,
   per-workspace `Clean up…`, and global `Review all…`. Verify a render test covers the current row,
   filter, and empty state.
-- [ ] 8.3 Implement the changes review and force delete matching `mockups/worktrees-d-diff.png`:
+- [x] 8.3 Implement the changes review and force delete matching `mockups/worktrees-d-diff.png`:
   unmerged-commit and working-tree tabs, files/stats/diff with truncation, required acknowledgement,
   force request carrying the fingerprint only after the acknowledgement, detached warning, and the
   in-use lock. Verify tests assert no request before confirmation and refusal on a changed
   fingerprint.
-- [ ] 8.4 Implement the cleanup preview and bulk outcome matching `mockups/worktrees-review-sheet.png`:
+- [x] 8.4 Implement the cleanup preview and bulk outcome matching `mockups/worktrees-review-sheet.png`:
   safe rows selected by default, review rows explicit, in-use disabled, `Select all removable`, total
   count/size, loss copy, and per-row partial outcomes. Verify tests cover the default, select-all,
   in-use skip, and a partial failure.
-- [ ] 8.5 Move the report UI behind `History`: the header link with the report count, the History view
+- [x] 8.5 Move the report UI behind `History`: the header link with the report count, the History view
   with trigger/time/base and removed/kept/failed reasons, `Sweep now`, and the empty/write-failure
   states. Verify `test/client.test.ts` proves no `Report` segment remains and History renders the
   fixture failure.
 
 ## 9. Serial integration, docs, and acceptance (serial, owns `packages/setup/**`, `docs/**`, `README.md`, `packages/plugin-worktrees/locale/en.json`, `openspec/changes/add-worktree-cleanup/mockups/**`, `openspec/changes/add-worktree-cleanup/acceptance.json`)
 
-- [ ] 9.1 Update `docs/plugins.md`, `README.md`, and `docs/DETAIL.md` for sizes, the overview, the
+- [x] 9.1 Update `docs/plugins.md`, `README.md`, and `docs/DETAIL.md` for sizes, the overview, the
   bounded diff, force delete, and History; keep the documented config keys and safety split; verify
   `pnpm lint` passes on the edited Markdown.
-- [ ] 9.2 Run `pnpm build` and `pnpm gen`; verify `pnpm gen:check` reports no drift and the vendored
+- [x] 9.2 Run `pnpm build` and `pnpm gen`; verify `pnpm gen:check` reports no drift and the vendored
   `@dsh-setup/plugin-worktrees` serves the new Host routes and Client bundle.
-- [ ] 9.3 Run the live acceptance in a throwaway `DSH_HOME` with a seeded repository: measured sizes
+- [x] 9.3 Run the live acceptance in a throwaway `DSH_HOME` with a seeded repository: measured sizes
   (including a partial scan), the overview with per-workspace totals, a diff for an unmerged commit
   and a dirty file, a confirmed force delete that keeps the branch, an in-use refusal, a bulk partial
   outcome, History after a sweep, a retained workspace after its last session ends, a direct in-use remove refusal, a dirty checkout whose turn starts after confirmation, a staged-only edit, a nested checkout counted once, a rescan before cache expiry, a same-path edit between diff and confirmation, an unknown-base review with force unavailable, an intermediate symlink that reads no external file, a fingerprint input budget exceeded by small-diff binaries with force unavailable, the ignored-files warning for a manual worktree, and History with `Sweep now` on the selected retained workspace. Record the before/after `git worktree list`, report files, and
   the key screenshots in `acceptance.json`.
-- [ ] 9.4 Check mockup parity: render the panel and overview at 718px and at a narrow width and compare
+- [x] 9.4 Check mockup parity: render the panel and overview at 718px and at a narrow width and compare
   the hierarchy, labels, states, and spacing with `mockups/worktrees-c-cleanup.png`,
   `worktrees-c-workspaces.png`, `worktrees-d-diff.png`, and `worktrees-review-sheet.png`; record any
   intentional deviation in `design.md` before closing.
 - [ ] 9.5 Run the full gate (`pnpm build`, `git diff --exit-code`, `pnpm gen:check`, `pnpm
   typecheck`, `pnpm lint`, `pnpm test`, `pnpm validate:repo`, `pnpm validate:composition`, `pnpm
   validate:installer`) and record the result.
+
+  Gate result (2026-11-27, branch `impl/worktree-cleanup` at `b9d4643`): `pnpm build` emitted 23
+  package projects and 5 client bundles; `git diff --exit-code` was empty; `pnpm gen:check` matched
+  742 files; `pnpm typecheck` was clean; `pnpm lint` exited 0 with 21 warnings and 22 infos (none in
+  `plugin-worktrees`); `pnpm validate:repo` scanned 1548 files, 23 packages, and the workspace
+  instruction budget; `pnpm validate:composition` and `pnpm validate:installer` passed with
+  `DSH_CLI` pointed at the installed DSH 0.2.2-rc.5 CLI. `pnpm test` FAILED with 4 failures in
+  `packages/plugin-workflows/test/host-wiring.test.ts` and `review-host.test.ts` (timeouts and an
+  `EBUSY` cleanup), all outside this change; the `plugin-worktrees` suite passed 243/251 (8 platform
+  skips), including the built-pane, acceptance, sizes, overview, and diff suites. The failing
+  workflow tests reproduce outside this change, so 9.5 stays unchecked pending a green full test
+  run.
 
 ## Workflow follow-up
 
