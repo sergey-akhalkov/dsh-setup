@@ -58,6 +58,8 @@ export interface LaneAssignment {
     readonly handle: string;
     readonly callId: string;
     readonly mode: 'read' | 'write';
+    /** The owned path scopes this live worker actually holds. */
+    readonly scope?: readonly string[];
     /** The canonical worktree root, for a write lane. */
     readonly root?: string;
 }

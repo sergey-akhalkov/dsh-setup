@@ -115,7 +115,10 @@ export interface TaskLaneView {
 }
 
 /** One backticked heading token: a path, a `mode:` annotation, or a resource. */
-function headingToken(token: string): { path?: string; mode?: TaskLaneMode; resource?: string } {
+function headingToken(
+  token: string,
+  ownedContext = false,
+): { path?: string; mode?: TaskLaneMode; resource?: string } {
   const trimmed = token.trim()
   const resource = /^resource:\s*(\S.*?)\s*$/iu.exec(trimmed)
   if (resource !== null) return { resource: `resource:${resource[1] ?? ''}` }
@@ -127,7 +130,8 @@ function headingToken(token: string): { path?: string; mode?: TaskLaneMode; reso
     /[\\/]|\*/u.test(trimmed) ||
     /^\.?[A-Za-z0-9_.-]+\.[A-Za-z0-9]+$/u.test(trimmed) ||
     /^\.[A-Za-z0-9_.-]+$/u.test(trimmed) ||
-    /^(?:Makefile|Dockerfile|LICENSE|NOTICE)$/iu.test(trimmed)
+    /^(?:Makefile|Dockerfile|LICENSE|NOTICE)$/iu.test(trimmed) ||
+    (ownedContext && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u.test(trimmed))
   ) {
     return { path: trimmed }
   }
@@ -173,7 +177,11 @@ export function taskLanes(markdown: string): TaskLaneView[] {
         owned,
         unchecked: [],
         checked: [],
-        serial: /(^|[^A-Za-z0-9_])serial(?![A-Za-z0-9_])/iu.test(title.replace(/`[^`]*`/gu, ' ')),
+        serial: /(^|[^A-Za-z0-9_])serial(?![A-Za-z0-9_])/iu.test(
+          title.replace(/`([^`]*)`/gu, (_match, token: string) =>
+            token.trim().toLowerCase() === 'serial' ? ' serial ' : ' ',
+          ),
+        ),
         mode,
         resources,
       }
@@ -211,11 +219,22 @@ export function taskLanes(markdown: string): TaskLaneView[] {
  * is positional, so a middle serial lane and a peer that drops its own resource
  * but stays unfinished both hold the tail.
  */
-export function heldSerialTail(lanes: readonly TaskLaneView[]): TaskLaneView | undefined {
+export function heldSerialTail(
+  lanes: readonly TaskLaneView[],
+  preambleUnchecked = 0,
+): TaskLaneView | undefined {
   const tail = lanes.findLast((lane) => lane.tail)
   if (tail === undefined) return undefined
-  const held = lanes.some((lane) => lane.n < tail.n && lane.unchecked.length > 0)
+  const held =
+    preambleUnchecked > 0 || lanes.some((lane) => lane.n < tail.n && lane.unchecked.length > 0)
   return held ? tail : undefined
+}
+
+/** Unchecked numbered tasks that appear before the first level-2 heading. */
+export function unfinishedPreambleTasks(markdown: string): number {
+  const first = markdown.search(/^## /mu)
+  const preamble = first < 0 ? markdown : markdown.slice(0, first)
+  return numberedTasks(preamble).filter((task) => !task.checked).length
 }
 
 const normalizeText = (text: string): string => text.replace(/\s+/gu, ' ').trim()

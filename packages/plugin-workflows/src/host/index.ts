@@ -2243,11 +2243,62 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     readonly planTag?: string
     readonly fingerprint: string
     readonly mode: 'read' | 'write'
+    /** The owned path scopes this start actually holds. */
+    readonly scope?: readonly string[]
     readonly cwd?: string
     /** The verified linked-worktree root of a write lane. */
     readonly root?: string
   }
   const pendingLaneStarts = new Map<string, PendingLaneStart[]>()
+  /** Started children whose tagged call has not been joined to them yet. */
+  const observedLaneChildren = new Map<
+    string,
+    { readonly handle: string; readonly runId: string; readonly parentSessionId: string }
+  >()
+  /** Successful worker-call results, until a start event names their child. */
+  const laneStartResults = new Map<string, string>()
+
+  /** Bind one tagged call to its returned child handle and publish the assignment. */
+  const completeLaneStart = (
+    session: string,
+    pending: PendingLaneStart,
+    handle: string,
+    workspace: string,
+  ): void => {
+    const queue = pendingLaneStarts.get(session) ?? []
+    const left = queue.filter((entry) => entry.callId !== pending.callId)
+    if (left.length === 0) pendingLaneStarts.delete(session)
+    else pendingLaneStarts.set(session, left)
+    laneStartResults.delete(`${session}\u0000${pending.callId}`)
+    observedLaneChildren.delete(handle)
+    laneRootChildren.set(handle, pending.callId)
+    laneAssignmentsFor(session, pending.change).set(pending.planTag ?? pending.laneKey, {
+      laneKey: pending.laneKey,
+      ...(pending.planTag === undefined ? {} : { planTag: pending.planTag }),
+      ...(pending.change === '' ? {} : { change: pending.change }),
+      fingerprint: pending.fingerprint,
+      handle,
+      callId: pending.callId,
+      mode: pending.mode,
+      ...(pending.root === undefined ? {} : { root: pending.root }),
+    })
+    if (pending.mode === 'write') {
+      void markLaneRootLive(workspace, pending.callId, handle, session).catch(() => undefined)
+    }
+  }
+
+  /** Join a stored result text and a start event for one call. */
+  const joinLaneStart = (
+    session: string,
+    pending: PendingLaneStart,
+    text: string,
+    child: { readonly handle: string; readonly runId: string },
+    workspace: string,
+  ): boolean => {
+    if (!text.includes(child.handle) && !text.includes(child.runId)) return false
+    completeLaneStart(session, pending, child.handle, workspace)
+    return true
+  }
 
   /** One ad-hoc lane of the checkpoint record the tag names, as the guard sees it. */
   const goalCheckpointLane = (
@@ -2300,7 +2351,17 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       for (const entry of record.lanes) {
         if (typeof entry !== 'object' || entry === null) continue
         const lane = entry as Record<string, unknown>
-        if (lane.id !== tag.laneId || typeof lane.owner !== 'string') continue
+        if (
+          lane.id !== tag.laneId &&
+          lane.idDigest !==
+            createHash('sha256')
+              .update(tag.laneId ?? '')
+              .digest('hex')
+              .slice(0, 16)
+        ) {
+          continue
+        }
+        if (typeof lane.owner !== 'string') continue
         const scope = Array.isArray(lane.scope)
           ? lane.scope.filter((item): item is string => typeof item === 'string')
           : []
@@ -2541,7 +2602,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       codeChanged,
       session,
       assignments: [...laneAssignmentsFor(session, change).values()],
-      checkpointRoot: sessionCwd(services, agent.session),
+      checkpointRoot: agent.session.header.cwd ?? workspace,
       resolvePaths: () => lanePathsFor(agent, workspace),
       ...(retainedTicks === undefined ? {} : { retainedTicks: [...retainedTicks] }),
     })
@@ -3607,7 +3668,28 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           }
           // Only a call the lane module knows can hold a reservation; an
           // unrelated failed tool call must not touch the lane store.
-          if (affected) void releaseLaneRoot(workspace, callId).catch(() => undefined)
+          if (affected) {
+            void releaseLaneRoot(workspace, callId, sessionId).catch(() => undefined)
+          }
+        }
+        // A successful worker result names the child it started; join it to the
+        // pending tagged call (the provider run id is an independent UUID).
+        if (!result.isError && WORKER_TOOL_NAMES.has(exec.name)) {
+          const sessionId = String(session.id)
+          const callId = String(exec.callId)
+          const pending = (pendingLaneStarts.get(sessionId) ?? []).find(
+            (entry) => entry.callId === callId,
+          )
+          if (pending !== undefined) {
+            const resultText = `${toolResultText(result)}\n${JSON.stringify(
+              (result as { value?: unknown }).value ?? '',
+            )}`.slice(0, 20_000)
+            const child = [...observedLaneChildren.values()].find(
+              (entry) => resultText.includes(entry.handle) || resultText.includes(entry.runId),
+            )
+            if (child !== undefined) completeLaneStart(sessionId, pending, child.handle, workspace)
+            else laneStartResults.set(`${sessionId}\u0000${callId}`, resultText)
+          }
         }
         const metrics = metricsFor(String(session.id), turns.get(String(session.id)) ?? 0)
         metrics.toolCalls += 1
@@ -3820,29 +3902,29 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             const workspace = workspaceFor(services, agent.session)
             if (workspace === undefined) return
             const runId = String((info as { runId?: unknown }).runId ?? '')
+            const handle = String(info.id)
             const queue = pendingLaneStarts.get(session) ?? []
-            const pending = queue.find(
+            // Older hosts and tests still carry the call id as the run id.
+            const byCall = queue.find(
               (entry) => entry.callId === runId || `run-${entry.callId}` === runId,
             )
-            if (pending === undefined) return
-            const left = queue.filter((entry) => entry.callId !== pending.callId)
-            if (left.length === 0) pendingLaneStarts.delete(session)
-            else pendingLaneStarts.set(session, left)
-            if (pending.mode === 'write' && pending.root === undefined) return
-            const handle = String(info.id)
-            laneRootChildren.set(handle, pending.callId)
-            laneAssignmentsFor(session, pending.change).set(pending.laneKey, {
-              laneKey: pending.laneKey,
-              ...(pending.planTag === undefined ? {} : { planTag: pending.planTag }),
-              ...(pending.change === '' ? {} : { change: pending.change }),
-              fingerprint: pending.fingerprint,
-              handle,
-              callId: pending.callId,
-              mode: pending.mode,
-              ...(pending.root === undefined ? {} : { root: pending.root }),
+            if (byCall !== undefined) {
+              completeLaneStart(session, byCall, handle, workspace)
+              return
+            }
+            const child = { handle, runId }
+            observedLaneChildren.set(handle, {
+              ...child,
+              parentSessionId: String(
+                (info as { parentSessionId?: unknown }).parentSessionId ?? session,
+              ),
             })
-            if (pending.mode === 'write') {
-              void markLaneRootLive(workspace, pending.callId, handle).catch(() => undefined)
+            // The provider mints an independent run UUID. The call's returned
+            // result names the child handle, so join the two halves here.
+            for (const pending of queue) {
+              const text = laneStartResults.get(`${session}\u0000${pending.callId}`)
+              if (text !== undefined && joinLaneStart(session, pending, text, child, workspace))
+                return
             }
           } catch (error) {
             publishListenerError(workspaceFor(services, agent.session), error)
@@ -3867,7 +3949,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               if (workspace !== undefined) {
                 // Release the reservation this child held even when a
                 // replacement worker has since overwritten the lane.
-                void releaseLaneRoot(workspace, reservedCall).catch(() => undefined)
+                void releaseLaneRoot(workspace, reservedCall, session).catch(() => undefined)
                 void releaseLaneRootByChild(workspace, handle).catch(() => undefined)
               }
             }

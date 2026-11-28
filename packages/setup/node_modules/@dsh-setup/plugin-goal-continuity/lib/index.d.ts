@@ -196,6 +196,8 @@ export interface LanePlan {
     readonly mode: 'read' | 'write';
     /** Whether the call omitted `mode`; a plan-bound lane then inherits the heading's. */
     readonly modeOmitted?: boolean;
+    /** Digest of the unredacted lane id, for a bounded record id. */
+    readonly idDigest?: string;
 }
 /**
  * Whether the plan holds work a worker must take: a runnable lane whose owner is

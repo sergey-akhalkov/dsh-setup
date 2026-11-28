@@ -658,6 +658,13 @@ interface AgentState {
   recoveryCause: StopCause | undefined
   /** Tagged starts captured before dispatch, keyed by call id. */
   pendingLaneStarts: Map<string, PendingLaneStart>
+  /** Started children not yet joined to their tagged call. */
+  observedLaneChildren: Map<
+    string,
+    { readonly handle: string; readonly runId: string; readonly parentSessionId: string }
+  >
+  /** Successful worker results, until their start event names the child. */
+  laneStartResults: Map<string, string>
   /** Live lane assignments, keyed by lane key; an exit removes its entry. */
   laneAssignments: Map<string, LaneAssignment>
   /** Restored pending asks this process already re-reviewed. */
@@ -3099,6 +3106,8 @@ export interface LanePlan {
   readonly mode: 'read' | 'write'
   /** Whether the call omitted `mode`; a plan-bound lane then inherits the heading's. */
   readonly modeOmitted?: boolean
+  /** Digest of the unredacted lane id, for a bounded record id. */
+  readonly idDigest?: string
 }
 
 /** The bottleneck and the remedy the plugin verifies before the close. */
@@ -6157,6 +6166,7 @@ function storedLanes(lanes: readonly LanePlan[], workspace: string): LanePlan[] 
     state: lane.state,
     blockedBy: storedList(lane.blockedBy, workspace, MAX_CHECKPOINT_PATH_CHARS),
     mode: lane.mode,
+    idDigest: laneIdDigest(lane.id),
   }))
 }
 
@@ -6967,6 +6977,7 @@ function laneStartOf(
   if (tags.length !== 1) return undefined
   const tag = tags[0] as LaneStartTag
   const workspace = workspaceFor(ctx, agent)
+  const recordRoot = stateWorkspaceFor(ctx, agent)
   const cwd =
     typeof args.cwd === 'string'
       ? args.cwd
@@ -6989,11 +7000,12 @@ function laneStartOf(
   // An ad-hoc lane already exists in the checkpoint record the lead wrote. The
   // initial tag must name this exact record; a later checkpoint retains the
   // assignment by its live handle and unchanged fingerprint, not by this tag.
+  if (tag.laneId === undefined || PLAN_LANE_ID.test(tag.laneId)) return undefined
   const turn = openTurnNumber(agent)
   const record =
     turn === undefined
-      ? checkpointRecords(workspace, agent.session.id, Number.MAX_SAFE_INTEGER, 1)[0]
-      : readJsonRecord(checkpointPathFor(workspace, agent.session.id, turn))
+      ? checkpointRecords(recordRoot, agent.session.id, Number.MAX_SAFE_INTEGER, 1)[0]
+      : readJsonRecord(checkpointPathFor(recordRoot, agent.session.id, turn))
   if (record === undefined || record.checkpoint !== tag.checkpointId) return undefined
   const lanes = record.lanes
   if (!Array.isArray(lanes)) return undefined
@@ -7011,7 +7023,8 @@ function laneStartOf(
     }
   }
   for (const raw of lanes) {
-    if (!isRecord(raw) || raw.id !== tag.laneId) continue
+    if (!isRecord(raw)) continue
+    if (raw.id !== tag.laneId && raw.idDigest !== laneIdDigest(tag.laneId)) continue
     if (typeof raw.owner !== 'string' || typeof raw.id !== 'string') return undefined
     const scope = Array.isArray(raw.scope)
       ? raw.scope.filter((entry): entry is string => typeof entry === 'string')
@@ -7028,12 +7041,12 @@ function laneStartOf(
       blockedBy,
       mode,
     }
-    const fingerprint = fingerprints.get(laneIdDigest(lane.id))
+    const fingerprint = fingerprints.get(laneIdDigest(tag.laneId ?? lane.id))
     if (fingerprint === undefined) return undefined
     return {
       callId: '',
       tag,
-      laneKey: lane.id,
+      laneKey: tag.laneId ?? lane.id,
       fingerprint,
       mode,
       ...(cwd === undefined ? {} : { cwd }),
@@ -7068,33 +7081,65 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
     ).ctx
     if (scoped?.on === undefined) return
     bound.add(agent)
-    const workspace = (): string => workspaceFor(ctx, agent)
+    const workspace = (): string => stateWorkspaceFor(ctx, agent)
+    const completeLaneStart = (
+      state: AgentState,
+      pending: PendingLaneStart,
+      handle: string,
+    ): void => {
+      state.pendingLaneStarts.delete(pending.callId)
+      state.laneStartResults.delete(pending.callId)
+      state.observedLaneChildren.delete(handle)
+      state.laneRootChildren.set(handle, pending.callId)
+      state.laneAssignments.set(pending.laneKey, {
+        laneKey: pending.laneKey,
+        fingerprint: pending.fingerprint,
+        handle,
+        callId: pending.callId,
+        mode: pending.mode,
+        ...(pending.root === undefined ? {} : { root: pending.root }),
+      })
+      if (pending.mode === 'write') {
+        void markLaneRootLive(workspace(), pending.callId, handle, String(agent.session.id)).catch(
+          () => undefined,
+        )
+      }
+    }
+    const joinLaneStart = (
+      state: AgentState,
+      pending: PendingLaneStart,
+      text: string,
+      child: { readonly handle: string; readonly runId: string },
+    ): boolean => {
+      if (!text.includes(child.handle) && !text.includes(child.runId)) return false
+      completeLaneStart(state, pending, child.handle)
+      return true
+    }
     scoped.on('subagent/start', (info: SubagentRunInfo) => {
       try {
         const state = stateFor(agent)
-        const workspace = workspaceFor(ctx, agent)
-        // Correlate the child with the call's returned run handle. A reversed
-        // start order, an untagged child, or two readers on one root never
-        // steals another call's lane or reservation.
         const runId = String((info as { runId?: unknown }).runId ?? '')
-        const match = [...state.pendingLaneStarts].find(
+        const handle = String(info.id)
+        // Older hosts and tests still carry the call id as the run id.
+        const match = [...state.pendingLaneStarts.entries()].find(
           ([callId]) => callId === runId || `run-${callId}` === runId,
         )
-        if (match === undefined) return
-        const [callId, pending] = match
-        state.pendingLaneStarts.delete(callId)
-        const handle = String(info.id)
-        state.laneRootChildren.set(handle, callId)
-        state.laneAssignments.set(pending.laneKey, {
-          laneKey: pending.laneKey,
-          fingerprint: pending.fingerprint,
-          handle,
-          callId,
-          mode: pending.mode,
-          ...(pending.root === undefined ? {} : { root: pending.root }),
+        if (match !== undefined) {
+          completeLaneStart(state, match[1], handle)
+          return
+        }
+        const child = { handle, runId }
+        state.observedLaneChildren.set(handle, {
+          ...child,
+          parentSessionId: String(
+            (info as { parentSessionId?: unknown }).parentSessionId ?? agent.session.id,
+          ),
         })
-        if (pending.mode === 'write') {
-          void markLaneRootLive(workspace, callId, handle).catch(() => undefined)
+        // The provider mints an independent run UUID. The call's returned
+        // result names the child handle, so join the two halves here.
+        for (const pending of state.pendingLaneStarts.values()) {
+          const text = state.laneStartResults.get(pending.callId)
+          if (text !== undefined && joinLaneStart(state, pending, text, child)) return
         }
       } catch {
         // Liveness observation never fails a delegation.
@@ -7109,7 +7154,9 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
           state.laneRootChildren.delete(handle)
           // Release the reservation this child held even when a replacement
           // worker has since overwritten the lane assignment.
-          void releaseLaneRoot(workspace(), reservedCall).catch(() => undefined)
+          void releaseLaneRoot(workspace(), reservedCall, String(agent.session.id)).catch(
+            () => undefined,
+          )
           void releaseLaneRootByChild(workspace(), handle).catch(() => undefined)
         }
         for (const [key, assignment] of [...state.laneAssignments]) {
@@ -7130,6 +7177,47 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
   } catch {
     // An unreadable registry leaves the lifecycle inert; the gates fail open.
   }
+  // A successful worker result names the child it started; join it to the
+  // pending tagged call even when the provider run id is an independent UUID.
+  ctx.on('tools/result', (exec, result) => {
+    try {
+      const agent = exec.agent
+      if (agent === undefined || result.isError) return
+      if (!WORKER_START_TOOLS.includes(exec.name)) return
+      const state = stateFor(agent)
+      const callId = String(exec.callId)
+      const pending = state.pendingLaneStarts.get(callId)
+      if (pending === undefined) return
+      const text = JSON.stringify(result).slice(0, 20_000)
+      const child = [...state.observedLaneChildren.values()].find(
+        (entry) => text.includes(entry.handle) || text.includes(entry.runId),
+      )
+      if (child !== undefined) {
+        state.laneStartResults.delete(callId)
+        state.pendingLaneStarts.delete(callId)
+        state.observedLaneChildren.delete(child.handle)
+        state.laneRootChildren.set(child.handle, callId)
+        state.laneAssignments.set(pending.laneKey, {
+          laneKey: pending.laneKey,
+          fingerprint: pending.fingerprint,
+          handle: child.handle,
+          callId,
+          mode: pending.mode,
+          ...(pending.root === undefined ? {} : { root: pending.root }),
+        })
+        if (pending.mode === 'write') {
+          const workspace = workspaceFor(ctx, agent)
+          void markLaneRootLive(workspace, callId, child.handle, String(agent.session.id)).catch(
+            () => undefined,
+          )
+        }
+      } else {
+        state.laneStartResults.set(callId, text)
+      }
+    } catch {
+      // A malformed result never fails the tool call.
+    }
+  })
 }
 
 /**
@@ -7151,8 +7239,8 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
         state.pendingLaneStarts.set(callId, { ...target, callId })
         return next()
       }
-      const workspace = workspaceFor(ctx, agent)
-      const sessionCwd = workspace
+      const workspace = stateWorkspaceFor(ctx, agent)
+      const sessionCwd = workspaceFor(ctx, agent)
       if (target.cwd === undefined) {
         return {
           kind: 'deny' as const,
@@ -7684,6 +7772,8 @@ export function apply(ctx: Context, config?: Config): void {
         recoveryPending: false,
         recoveryCause: undefined,
         pendingLaneStarts: new Map(),
+        observedLaneChildren: new Map(),
+        laneStartResults: new Map(),
         laneAssignments: new Map(),
         restartReviewed: new Set(),
         restartReviewPending: false,

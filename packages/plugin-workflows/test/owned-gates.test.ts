@@ -2035,7 +2035,7 @@ describe('review-round plan coverage regressions', () => {
     expect(decision.lanes?.map((lane) => lane.n)).toContain(2)
   })
 
-  it('recognizes an explicit root-level Makefile', async () => {
+  it('recognizes arbitrary bare filenames in an explicit ownership declaration', async () => {
     const root = await workspace(
       '# Tasks\n\n## 1. Build (owns `Makefile`)\n\n- [ ] 1.1 Add the target\n',
     )
@@ -2162,4 +2162,154 @@ it('reads a nested session checkpoint from the effective session directory', asy
     checkpointRoot: nested,
   })
   expect(decision.lanes?.map((lane) => lane.n)).toEqual([1])
+})
+
+it('does not let a one-file ad-hoc lead lane make a broader heading current', async () => {
+  const root = await workspace(
+    `# Tasks
+
+## 1. Engine (owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Docs (owns \`docs/**\`)
+
+- [ ] 2.1 Doc task
+`,
+  )
+  const directory = join(
+    root,
+    '.dsh',
+    'work-checkpoints',
+    createHash('sha256').update('session-1').digest('hex').slice(0, 16),
+  )
+  await mkdir(directory, { recursive: true })
+  await writeFile(
+    join(directory, '1.json'),
+    JSON.stringify({
+      checkpoint: 'checkpoint-1-aaaaaaaa',
+      lanes: [
+        {
+          id: 'adhoc',
+          owner: 'lead',
+          scope: ['src/one.ts'],
+          state: 'running',
+          blockedBy: [],
+        },
+      ],
+    }),
+    'utf8',
+  )
+  const decision = await evaluateOwnedLaneGate({
+    workspace: root,
+    change: 'change-a',
+    calls: [
+      {
+        callId: 'write-1',
+        name: 'write',
+        arguments: { file_path: 'src/engine.ts' },
+        ok: true,
+        turn: 1,
+      },
+    ],
+    turn: 1,
+    codeChanged: true,
+    session: 'session-1',
+    retainedTicks: [taskIdOf('Doc task')],
+  })
+  expect(decision.lanes?.map((lane) => lane.n)).toEqual([1])
+})
+describe('review-round remaining plan regressions', () => {
+  const assess = (root: string, change = 'change-a') =>
+    evaluateOwnedLaneGate({
+      workspace: root,
+      change,
+      calls: [
+        {
+          callId: 'write-1',
+          name: 'write',
+          arguments: { file_path: 'src/engine.ts' },
+          ok: true,
+          turn: 1,
+        },
+      ],
+      turn: 1,
+      codeChanged: true,
+      session: 'session-1',
+    })
+
+  it('normalizes parent-directory segments before overlap comparison', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Lib (owns \`lib/**\`)
+
+- [ ] 1.1 Lib task
+
+## 2. Other (owns \`src/../lib/file.ts\`)
+
+- [ ] 2.1 Other task
+`,
+    )
+    const decision = await assess(root)
+    expect(decision.steer).toContain('overlap in change "change-a"')
+  })
+
+  it('holds the tail for an unfinished task before the first heading', async () => {
+    const root = await workspace(
+      `# Tasks
+
+- [ ] 0.1 Setup task
+
+## 1. Engine (owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Merge (serial, \`resource:merge-gate\`, owns \`merge/**\`)
+
+- [ ] 2.1 Merge task
+`,
+    )
+    const decision = await assess(root)
+    expect(decision.lanes?.map((lane) => lane.n)).not.toContain(2)
+    expect(decision.lanes?.map((lane) => lane.n)).toContain(1)
+  })
+
+  it('round-trips a resource name containing a slash through the note', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Engine (owns \`src/**\`, \`resource:ci/linux\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Docs (owns \`docs/**\`, \`resource:ci/linux\`)
+
+- [ ] 2.1 Doc task
+`,
+    )
+    await writeProgressNote(
+      root,
+      {
+        change: 'change-a',
+        task: '1.1 Engine task',
+        status: 'in-progress',
+        reason: 'serial on resource:ci/linux',
+      },
+      { runGit: fakeGit(() => IMPLEMENTATION_STATUS, root), session: 'session-1' },
+    )
+    const decision = await assess(root)
+    expect(decision.steer).not.toContain('1. Engine (owns `src/**`, `resource:ci/linux`)')
+    expect(decision.steer).toContain('2. Docs (owns `docs/**`, `resource:ci/linux`)')
+  })
+
+  it('renders a checkout that can retry an existing branch', async () => {
+    const root = await workspace(
+      '# Tasks\n\n## 1. Engine (owns `src/**`)\n\n- [ ] 1.1 Engine task\n',
+    )
+    const decision = await assess(root)
+    expect(decision.steer).toContain(
+      'git worktree add ../wt-change-a-1 -b lane-change-a-1 || git worktree add ../wt-change-a-1 lane-change-a-1',
+    )
+  })
 })

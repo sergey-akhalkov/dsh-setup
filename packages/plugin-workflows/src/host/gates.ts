@@ -13,7 +13,7 @@ import {
   type WorkflowRun,
 } from './runs.js'
 import { renderMainSteer, type SteerTarget } from './steer.js'
-import { heldSerialTail, taskLanes } from './tasks.js'
+import { heldSerialTail, taskLanes, unfinishedPreambleTasks } from './tasks.js'
 
 /**
  * The turn-close gate. It refuses a root turn close while the run has an open
@@ -1124,12 +1124,18 @@ export interface LaneOverlap {
 }
 
 function scopeSegments(path: string): string[] {
-  return path
+  const parts = path
     .replaceAll('\\', '/')
     .replace(/^\.\/+/u, '')
     .replace(/\/+$/u, '')
     .split('/')
     .filter((part) => part !== '' && part !== '.')
+  const normalized: string[] = []
+  for (const part of parts) {
+    if (part === '..') normalized.pop()
+    else normalized.push(part)
+  }
+  return normalized
 }
 
 /** Whether one owned path covers the other, with a `**` segment matching any depth. */
@@ -1180,7 +1186,7 @@ export function evaluateLaneParity(input: LaneParityInput): ParityGateDecision &
       reason: 'the turn ticked no task and changed no implementation file',
     }
   }
-  const heldTail = heldSerialTail(lanes)
+  const heldTail = heldSerialTail(lanes, unfinishedPreambleTasks(input.plan))
   const blocked = new Set(input.blocked ?? [])
   const serial = new Set(input.serial ?? [])
   // Resource-note exemptions apply only after the overlap check: a shared

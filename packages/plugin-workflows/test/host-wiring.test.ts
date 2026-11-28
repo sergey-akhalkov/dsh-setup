@@ -11457,7 +11457,7 @@ async function gateWorkerStart(
   await host.emit(
     'tools/result',
     { agent: host.agent, callId, name: 'subagent', arguments: args },
-    { isError: false, content: [{ type: 'text', text: 'started' }] },
+    { isError: false, content: [{ type: 'text', text: `started ${child}` }] },
   )
   return { callId, child, held }
 }
@@ -14066,5 +14066,106 @@ describe('preparing-review unit identity', () => {
         'run-shared-identity',
       ),
     ).toBeUndefined()
+  })
+})
+
+describe('review-round lane launch regressions', () => {
+  it('admits concurrent pre-executes on distinct roots and binds both UUID starts', async () => {
+    const workspace = await gitGateWorkspace()
+    const host = await engineGateHost(
+      workspace,
+      { taskProgress: true, laneFanout: false },
+      { checkpointApplicability: { minToolCalls: 1000 } },
+    )
+    for (const name of ['wt-auth-1', 'wt-auth-2']) {
+      try {
+        execFileSync('git', ['worktree', 'add', `../${name}`, '-b', name], {
+          cwd: workspace,
+          stdio: 'ignore',
+        })
+      } catch {
+        // An existing sibling worktree is reused.
+      }
+    }
+    const [one, two] = await Promise.all([
+      gatePreExecute(
+        host,
+        { description: 'lane-tag: auth#1. Take one.', cwd: '../wt-auth-1' },
+        'call-1',
+      ),
+      gatePreExecute(
+        host,
+        { description: 'lane-tag: auth#2. Take two.', cwd: '../wt-auth-2' },
+        'call-2',
+      ),
+    ])
+    expect(one).toMatchObject({ kind: 'continue' })
+    expect(two).toMatchObject({ kind: 'continue' })
+    for (const [callId, child, cwd, runId] of [
+      ['call-1', 'child-1', '../wt-auth-1', 'uuid-one'],
+      ['call-2', 'child-2', '../wt-auth-2', 'uuid-two'],
+    ] as const) {
+      host.addChild(child, join(workspace, '..', cwd.replace('../', '')))
+      host.emitAgent('subagent/start', {
+        runId,
+        provider: 'spawn',
+        id: child,
+        local: true,
+      })
+      await host.emit(
+        'tools/result',
+        {
+          agent: host.agent,
+          callId,
+          name: 'subagent',
+          arguments: { description: 'lane-tag: auth#1. Take one.', cwd },
+        },
+        { isError: false, content: [{ type: 'text', text: `started ${child}` }] },
+      )
+    }
+    await gateWrite(host, 'openspec/changes/auth/proposal.md')
+    await gateWrite(host, 'src/engine.ts')
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    expect(steered(host)).not.toContain('lane assignment is missing')
+  })
+})
+
+describe('review-round tag-to-worker replay', () => {
+  it('assigns only the sibling after one tag, then both remain after two tags', {
+    timeout: 120_000,
+  }, async () => {
+    const one = await gitGateWorkspace()
+    const oneHost = await engineGateHost(
+      one,
+      { taskProgress: true, laneFanout: false },
+      { checkpointApplicability: { minToolCalls: 1000 } },
+    )
+    await gateWorkerStart(oneHost, {
+      description: 'lane-tag: auth#1. Take lane one.',
+      cwd: '../wt-auth-1',
+    })
+    await gateWrite(oneHost, 'openspec/changes/auth/proposal.md')
+    await gateWrite(oneHost, 'src/engine.ts')
+    await oneHost.emit('agent/turn-stopping', { agent: oneHost.agent, turn: 1 })
+    const oneText = steered(oneHost)
+    expect(oneText).toContain('2. Docs (lane 2')
+    expect(oneText).not.toContain('1. Engine (lane 1')
+
+    const two = await gitGateWorkspace()
+    const twoHost = await engineGateHost(
+      two,
+      { taskProgress: true, laneFanout: false },
+      { checkpointApplicability: { minToolCalls: 1000 } },
+    )
+    await gateWorkerStart(twoHost, {
+      description: 'lane-tag: auth#1. lane-tag: auth#2. Take both.',
+      cwd: '../wt-auth-both',
+    })
+    await gateWrite(twoHost, 'openspec/changes/auth/proposal.md')
+    await gateWrite(twoHost, 'src/engine.ts')
+    await twoHost.emit('agent/turn-stopping', { agent: twoHost.agent, turn: 1 })
+    const twoText = steered(twoHost)
+    expect(twoText).toContain('1. Engine (lane 1')
+    expect(twoText).toContain('2. Docs (lane 2')
   })
 })

@@ -58,7 +58,9 @@ export declare function taskLanes(markdown: string): TaskLaneView[];
  * is positional, so a middle serial lane and a peer that drops its own resource
  * but stays unfinished both hold the tail.
  */
-export declare function heldSerialTail(lanes: readonly TaskLaneView[]): TaskLaneView | undefined;
+export declare function heldSerialTail(lanes: readonly TaskLaneView[], preambleUnchecked?: number): TaskLaneView | undefined;
+/** Unchecked numbered tasks that appear before the first level-2 heading. */
+export declare function unfinishedPreambleTasks(markdown: string): number;
 /** One `tasks.md` level-2 section with its numbered tasks and checked coverage. */
 export interface TaskSection {
     readonly key: string;

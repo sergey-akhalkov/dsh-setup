@@ -41,11 +41,13 @@ export declare function reserveLaneRoot(workspace: string, input: {
     readonly callId: string;
     readonly laneKey: string;
     readonly session: string;
+}, options?: {
+    readonly ownerWriter?: (path: string, text: string) => Promise<void>;
 }): Promise<LaneRootReservationResult>;
 /** Bind the reserved root to the live child handle once the start is observed. */
-export declare function markLaneRootLive(workspace: string, callId: string, child: string): Promise<void>;
+export declare function markLaneRootLive(workspace: string, callId: string, child: string, session?: string): Promise<void>;
 /** Release one call's reservation on failure or exit. */
-export declare function releaseLaneRoot(workspace: string, callId: string): Promise<void>;
+export declare function releaseLaneRoot(workspace: string, callId: string, session?: string): Promise<void>;
 /** Release the reservation a live child held when it exits. */
 export declare function releaseLaneRootByChild(workspace: string, child: string): Promise<void>;
 export type WorktreeCheck = {
