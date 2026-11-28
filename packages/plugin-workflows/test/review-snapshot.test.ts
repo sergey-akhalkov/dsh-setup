@@ -619,13 +619,20 @@ describe('snapshot lifecycle', () => {
     )
     const durable = join(dir, '.dsh', 'workflows', 'review-threads.json')
     await mergeReviewThread(dir, key, snapshot.worktree, 0)
-    await mergeReviewThread(dir, key, snapshot.worktree, 0)
     const first = JSON.parse(await readFile(durable, 'utf8')) as {
       threads: Array<{ key: string; threadId: string; sequence?: number }>
     }
-    expect(first.threads.filter((entry) => entry.key === key)).toHaveLength(1)
-    expect(first.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-1')
-    expect(await readReviewThreadSequence(dir, key)).toBeGreaterThanOrEqual(1)
+    const firstEntry = first.threads.find((entry) => entry.key === key)
+    expect(firstEntry?.threadId).toBe('thread-1')
+    // Replaying the same settlement must not move the entry or its sequence:
+    // a recovery decision depends on the sequence staying put.
+    await mergeReviewThread(dir, key, snapshot.worktree, 0)
+    const replay = JSON.parse(await readFile(durable, 'utf8')) as {
+      threads: Array<{ key: string; threadId: string; sequence?: number }>
+    }
+    expect(replay.threads.find((entry) => entry.key === key)).toEqual(firstEntry)
+    expect(replay.threads.filter((entry) => entry.key === key)).toHaveLength(1)
+    expect(await readReviewThreadSequence(dir, key)).toBe(firstEntry?.sequence)
     // A corrupt map is best effort: the merge writes a fresh valid map.
     await writeFile(durable, '{not json', 'utf8')
     await mergeReviewThread(dir, key, snapshot.worktree, 0)
@@ -761,6 +768,43 @@ describe('snapshot lifecycle', () => {
       await readFile(join(dir, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
     ) as { threads: Array<{ key: string; threadId: string }> }
     expect(durable.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-new')
+  })
+
+  it('a pre-upgrade lease cannot overwrite a newer live settlement', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-preupgrade')
+    const key = 'run-preupgrade'
+    // A checkout prepared by a host that predates settlement sequencing.
+    const leasePath = `${snapshot.worktree}.lease`
+    const lease = JSON.parse(await readFile(leasePath, 'utf8')) as Record<string, unknown>
+    delete lease.sequence
+    await writeFile(leasePath, `${JSON.stringify(lease)}\n`, 'utf8')
+    // A resumed live attempt settles a newer thread from outside the checkout.
+    const live = join(dir, 'live-preupgrade')
+    await mkdir(join(live, '.dsh', 'delegation'), { recursive: true })
+    await writeFile(
+      join(live, '.dsh', 'delegation', 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key, threadId: 'thread-live', cwd: live, sandbox: 'read-only' }],
+      }),
+    )
+    await mergeReviewThread(dir, key, live, 0)
+    // The pre-upgrade checkout's cleanup must treat its missing sequence as the
+    // zero baseline and leave the newer live thread alone.
+    const delegation = join(snapshot.worktree, '.dsh', 'delegation')
+    await mkdir(delegation, { recursive: true })
+    await writeFile(
+      join(delegation, 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key, threadId: 'thread-old', cwd: snapshot.worktree, sandbox: 'read-only' }],
+      }),
+    )
+    await discardReviewSnapshot(dir, key, defaultGit)
+    const durable = JSON.parse(
+      await readFile(join(dir, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
+    ) as { threads: Array<{ key: string; threadId: string }> }
+    expect(durable.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-live')
   })
 
   it('sweeps a lease-less checkout without overwriting another lane thread', async () => {

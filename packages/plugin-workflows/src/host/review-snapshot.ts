@@ -84,11 +84,21 @@ export async function readReviewThreadEntry(
   return entries.find((entry) => entry.key === key)
 }
 
+/** One unit's nonblank provider thread id, trimmed; undefined when unusable. */
+function threadIdOfEntry(entry: ReviewThreadEntry | undefined): string | undefined {
+  const value = entry?.threadId
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
 /**
  * Merge one unit's thread from the attempt's actual working directory into the
  * durable map. The attempt's preparation sequence orders the write: the entry's
- * own sequence advances past every earlier settlement of the same unit.
- * Best effort: a missing provider map is a no-op and a write fault never throws.
+ * own sequence advances past every earlier settlement of the same unit. A
+ * replay of an already-applied settlement (the same thread id) is a no-op, so a
+ * recovery decision never moves on a duplicate call. Best effort: a missing
+ * provider map is a no-op and a write fault never throws.
  */
 export async function mergeReviewThread(
   workspace: string,
@@ -102,14 +112,19 @@ export async function mergeReviewThread(
   } catch {
     return
   }
-  if (incoming === undefined) return
+  const threadId = threadIdOfEntry(incoming)
+  if (incoming === undefined || threadId === undefined) return
   const path = resolve(workspace, REVIEW_THREADS_STATE)
   await withPathLock(threadStateChains, path, async () => {
     const prior = await readThreadEntries(path)
+    const existing = prior.find((entry) => entry.key === key)
+    // The same settlement applied twice keeps its entry and sequence.
+    if (threadIdOfEntry(existing) === threadId) return
     const merged = new Map(prior.map((entry) => [entry.key, entry]))
     const nextSequence = Math.max(sequenceOf(prior, key), sequence) + 1
     merged.set(key, {
       ...incoming,
+      threadId,
       sequence: nextSequence,
     })
     await writeJsonAtomic(path, { version: 1, threads: [...merged.values()] })
@@ -161,7 +176,8 @@ async function preserveReviewThreads(
   // checkout must never overwrite another lane's newer thread.
   if (unitKey === undefined) return
   const incoming = await readReviewThreadEntry(worktree, unitKey)
-  if (incoming === undefined) return
+  const incomingId = threadIdOfEntry(incoming)
+  if (incoming === undefined || incomingId === undefined) return
   const path = resolve(cwd, REVIEW_THREADS_STATE)
   await withPathLock(threadStateChains, path, async () => {
     const prior = await readThreadEntries(path)
@@ -170,9 +186,13 @@ async function preserveReviewThreads(
     // baseline is zero and a newer settlement still fences it out.
     const baseline = leaseSequence ?? 0
     if (baseline < durable) return
+    // Cleanup after the settlement already merged this same thread: no replay
+    // write and no sequence change.
+    if (threadIdOfEntry(prior.find((entry) => entry.key === unitKey)) === incomingId) return
     const merged = new Map(prior.map((entry) => [entry.key, entry]))
     merged.set(unitKey, {
       ...incoming,
+      threadId: incomingId,
       sequence: Math.max(durable, baseline) + 1,
     })
     await writeJsonAtomic(path, { version: 1, threads: [...merged.values()] })

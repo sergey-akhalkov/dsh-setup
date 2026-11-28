@@ -16,8 +16,10 @@ export declare function readReviewThreadEntry(cwd: string, key: string): Promise
 /**
  * Merge one unit's thread from the attempt's actual working directory into the
  * durable map. The attempt's preparation sequence orders the write: the entry's
- * own sequence advances past every earlier settlement of the same unit.
- * Best effort: a missing provider map is a no-op and a write fault never throws.
+ * own sequence advances past every earlier settlement of the same unit. A
+ * replay of an already-applied settlement (the same thread id) is a no-op, so a
+ * recovery decision never moves on a duplicate call. Best effort: a missing
+ * provider map is a no-op and a write fault never throws.
  */
 export declare function mergeReviewThread(workspace: string, key: string, reviewCwd: string, sequence: number): Promise<void>;
 /**

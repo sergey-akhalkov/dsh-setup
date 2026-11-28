@@ -214,6 +214,29 @@ in the same session without another restart.
 - Generated output drift → `pnpm build` and `pnpm gen` in the serial tail; `pnpm gen:check` and
   `pnpm validate:repo` in the gate.
 
+## Risk posture
+
+- **Deployment model**: one local, single-user DSH host per workspace. The review provider is an
+  activation spawned by the same OS user as the host; the change adds no remote, multi-tenant, or
+  cross-user boundary. The `threadId` is a provider conversation handle, not a credential.
+- **Trusted activation fields**: the host trusts exactly two provider result fields — a nonblank
+  string `threadId` and a `threadReuse` of `resumed` or `created`. Every other activation field is
+  ignored. The shared `localRecordError` validator re-checks the persisted values; a blank, malformed,
+  or non-string value is omitted, never inferred as `resumed`. A missing or unusable entry starts a
+  fresh thread.
+- **Thread loss vs. disclosure**: losing a thread (missing map, provider rejects the resume, corrupt
+  store) is a continuity cost only: the run id, pending step, verdict contract, approval, and archive
+  gate are unchanged, and the record omits the fields or marks them `inferred`. Thread disclosure
+  means a `threadId` appearing outside the local record and `.dsh/workflows/review-threads.json` —
+  the portable approval, prompts, gate messages, status text, tool output, or logs — or a thread
+  attributed to a different unit.
+- **Severity budget**: in-posture defects (P0) are a wrong-unit/verdict-less resume, a lost run or
+  record, a cancellation or restart safety breach, or confirmed-evidence misattribution. Outside
+  posture is P1: cosmetic thread ordering/labeling, an unobservable map-write delay, or a stale
+  non-authoritative entry that never publishes. The P1 budget is zero for thread disclosure and for
+  a confirmed field accepted without provider evidence; at most one open P1 is acceptable for an
+  unobservable ordering or cosmetic defect, and any P0 blocks the archive.
+
 ## Migration Plan
 
 Additive and backward compatible: no config or data migration. Ship with the code commit, the rebuilt
