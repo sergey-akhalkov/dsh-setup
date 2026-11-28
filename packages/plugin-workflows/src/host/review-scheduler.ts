@@ -24,11 +24,7 @@ import {
   retryDelayMs,
   type SettledRunState,
 } from './review-queue.js'
-import {
-  type ReviewThreadEntry,
-  readReviewThreadEntry,
-  readReviewThreadSequence,
-} from './review-snapshot.js'
+import { type ReviewThreadEntry, readReviewThreadEntry } from './review-snapshot.js'
 import { settleStep, type WorkflowRun } from './runs.js'
 
 /**
@@ -119,7 +115,7 @@ export interface ReviewSchedulerHost {
     reviewCwd: string,
     sequence: number,
     settlement?: string,
-  ) => Promise<void>
+  ) => Promise<number | void>
   /** Persist the bounded attempt facts on the stored review step of a run. */
   persistReviewAttempts?: (
     workspace: string,
@@ -691,8 +687,9 @@ export class ReviewScheduler {
     // A retry of the same run is a distinct settlement even when it resumes the
     // same provider thread: the run id alone is not an attempt identity.
     const settlement = entry.settlementId ?? randomUUID()
+    let committed: number | void
     try {
-      await this.host.preserveThreads(
+      committed = await this.host.preserveThreads(
         entry.workspace,
         entry.snapshotKey,
         reviewCwdOf(entry),
@@ -702,19 +699,15 @@ export class ReviewScheduler {
     } catch {
       // A failed or synchronously throwing preservation never blocks the
       // verdict settlement; the map is best effort.
+      committed = undefined
     }
-    // The settlement may have advanced the durable sequence; a retry of this
-    // admission must prepare from the committed baseline, not the original 0.
-    try {
-      const committed = await readReviewThreadSequence(entry.workspace, entry.snapshotKey)
-      if (committed > sequence) {
-        entry.request = {
-          ...entry.request,
-          prepared: { ...entry.request.prepared, threadSequence: committed },
-        }
+    // The serialized merge returns the sequence it committed; a retry of this
+    // admission prepares from that baseline, never from a post-commit re-read.
+    if (typeof committed === 'number' && committed > sequence) {
+      entry.request = {
+        ...entry.request,
+        prepared: { ...entry.request.prepared, threadSequence: committed },
       }
-    } catch {
-      // A transient map read leaves the prepared sequence as it was.
     }
   }
 

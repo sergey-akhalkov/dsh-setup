@@ -3149,6 +3149,60 @@ describe('stored verdict settlement', () => {
     ).toBe(recovered)
   })
 
+  it('refreshes a replacement by structured verdict and distinct classes, not free text', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const definition = taskDefinition()
+    const step = definition.steps[0]
+    if (step === undefined) throw new Error('test step missing')
+    const context = { workspace: root, values: { name: 'auth', taskId: TASK_ID } }
+    const failed = await settleStoredReviewRound({
+      run: baseRun(definition),
+      definition,
+      step,
+      context,
+      settled: {
+        record: settledTaskRecord({
+          verdict: 'ERROR',
+          failureClass: 'invalid-output',
+          error: 'the reviewer mentioned FINDINGS in its prose',
+          findings: [
+            testFinding({ class: 'missing-test' }),
+            testFinding({ class: 'missing-test' }),
+          ],
+        }),
+        verdict: 'ERROR' as const,
+        digest: TASK_DIGEST,
+        recordPath: taskRecordPath(),
+        covered: [TASK_ID],
+      },
+      now: 2_000,
+    })
+    const refreshed = await settleStoredReviewRound({
+      run: failed,
+      definition,
+      step,
+      context,
+      settled: {
+        record: settledTaskRecord({
+          findings: [
+            testFinding({ class: 'missing-test' }),
+            testFinding({ class: 'api-contract' }),
+          ],
+        }),
+        verdict: 'FINDINGS' as const,
+        digest: TASK_DIGEST,
+        recordPath: taskRecordPath(),
+        covered: [TASK_ID],
+      },
+      now: 3_000,
+    })
+    const reason = refreshed.steps.find((entry) => entry.id === 'review')?.reason ?? ''
+    expect(reason).toContain('FINDINGS')
+    expect(reason).not.toContain('the reviewer mentioned FINDINGS')
+    expect(reason).not.toContain('concentrated classes:')
+  })
+
   it('settles a terminal ERROR with its class and keeps an empty-findings text', async () => {
     const root = await workspace()
     roots.push(root)

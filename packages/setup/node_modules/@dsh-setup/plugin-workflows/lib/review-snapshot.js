@@ -87,12 +87,13 @@ export async function mergeReviewThread(workspace, key, reviewCwd, sequence, set
         incoming = await readReviewThreadEntry(reviewCwd, key);
     }
     catch {
-        return;
+        return undefined;
     }
     const threadId = threadIdOfEntry(incoming);
     if (incoming === undefined || threadId === undefined)
-        return;
+        return undefined;
     const path = resolve(workspace, REVIEW_THREADS_STATE);
+    let committed;
     await withPathLock(threadStateChains, path, async () => {
         const prior = await readThreadEntriesForWrite(path);
         if (prior === undefined)
@@ -109,8 +110,11 @@ export async function mergeReviewThread(workspace, key, reviewCwd, sequence, set
             : []);
         if (typeof existing?.settlement === 'string')
             applied.add(existing.settlement);
-        if (applied.has(identity) || sequence < durable)
+        if (applied.has(identity) || sequence < durable) {
+            // The caller carries the committed baseline into a retry.
+            committed = durable;
             return;
+        }
         applied.add(identity);
         const merged = new Map(prior.map((entry) => [entry.key, entry]));
         const nextSequence = Math.max(durable, sequence) + 1;
@@ -125,7 +129,9 @@ export async function mergeReviewThread(workspace, key, reviewCwd, sequence, set
         // A retry reuses this checkout: its lease baseline must advance with the
         // settlement, or cleanup would treat the retry's newer thread as stale.
         await syncSnapshotLeaseSequence(workspace, key, nextSequence, reviewCwd);
+        committed = nextSequence;
     });
+    return committed;
 }
 /**
  * Move one unit's snapshot lease baseline to the durable settlement sequence a

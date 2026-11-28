@@ -117,16 +117,17 @@ export async function mergeReviewThread(
   reviewCwd: string,
   sequence: number,
   settlement?: string,
-): Promise<void> {
+): Promise<number | undefined> {
   let incoming: ReviewThreadEntry | undefined
   try {
     incoming = await readReviewThreadEntry(reviewCwd, key)
   } catch {
-    return
+    return undefined
   }
   const threadId = threadIdOfEntry(incoming)
-  if (incoming === undefined || threadId === undefined) return
+  if (incoming === undefined || threadId === undefined) return undefined
   const path = resolve(workspace, REVIEW_THREADS_STATE)
+  let committed: number | undefined
   await withPathLock(threadStateChains, path, async () => {
     const prior = await readThreadEntriesForWrite(path)
     if (prior === undefined) return
@@ -143,7 +144,11 @@ export async function mergeReviewThread(
         : [],
     )
     if (typeof existing?.settlement === 'string') applied.add(existing.settlement)
-    if (applied.has(identity) || sequence < durable) return
+    if (applied.has(identity) || sequence < durable) {
+      // The caller carries the committed baseline into a retry.
+      committed = durable
+      return
+    }
     applied.add(identity)
     const merged = new Map(prior.map((entry) => [entry.key, entry]))
     const nextSequence = Math.max(durable, sequence) + 1
@@ -158,7 +163,9 @@ export async function mergeReviewThread(
     // A retry reuses this checkout: its lease baseline must advance with the
     // settlement, or cleanup would treat the retry's newer thread as stale.
     await syncSnapshotLeaseSequence(workspace, key, nextSequence, reviewCwd)
+    committed = nextSequence
   })
+  return committed
 }
 
 /**

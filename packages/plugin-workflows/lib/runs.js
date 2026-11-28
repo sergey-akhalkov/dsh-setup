@@ -330,13 +330,14 @@ export function settleStep(run, stepId, state, patch = {}) {
         ...run,
         updatedAt: at,
         steps: run.steps.map((step) => step.id === stepId
-            ? (({ failureClass: _oldClass, reason: _oldReason, ...base }) => ({
+            ? (({ failureClass: _oldClass, reason: _oldReason, settlement: _oldSettlement, ...base }) => ({
                 ...base,
                 state,
                 at,
                 ...(evidence === undefined ? {} : { evidence }),
                 ...(patch.attempts === undefined ? {} : { attempts: patch.attempts }),
                 ...(reason === undefined ? {} : { reason }),
+                ...(patch.settlement === undefined ? {} : { settlement: patch.settlement }),
                 ...(failureClass === undefined ? {} : { failureClass }),
             }))(step)
             : step),

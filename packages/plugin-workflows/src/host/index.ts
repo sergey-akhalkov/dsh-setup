@@ -133,6 +133,7 @@ import { definitionsRegistry, type WorkflowsDefinitionsService } from './registr
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js'
 import {
   concentratedClassSuffix,
+  concentratedClassText,
   concentratedFindingClasses,
   consumeReviewRequest,
   DEFAULT_REVIEW_TIMEOUT_MS,
@@ -1990,6 +1991,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               settleStep(run, reviewStep.id, 'done', {
                 at: journal.time(),
                 evidence: check.evidence,
+                settlement: { verdict: 'PASS', findings: 0, classes: '' },
               }),
               'running',
               journal.time(),
@@ -2014,6 +2016,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               at: journal.time(),
               reason: reason.slice(0, 400),
               evidence,
+              settlement: { verdict: 'PASS', findings: 0, classes: '' },
             }),
             'blocked',
             journal.time(),
@@ -2031,6 +2034,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               at: journal.time(),
               reason,
               evidence,
+              settlement: {
+                verdict: 'FINDINGS',
+                findings: recordFindings.length,
+                classes: concentratedClassText(concentratedFindingClasses(recordFindings)) ?? '',
+              },
             }),
             'blocked',
             journal.time(),
@@ -2049,6 +2057,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               reason,
               evidence,
               failureClass: 'invalid-output',
+              settlement: {
+                verdict: 'ERROR',
+                findings: recordFindings.length,
+                classes: concentratedClassText(concentratedFindingClasses(recordFindings)) ?? '',
+              },
             }),
             'blocked',
             journal.time(),
@@ -2070,6 +2083,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             settleStep(run, reviewStep.id, 'done', {
               at: journal.time(),
               evidence: recovered,
+              settlement: { verdict: 'PASS', findings: 0, classes: '' },
             }),
             'running',
             journal.time(),

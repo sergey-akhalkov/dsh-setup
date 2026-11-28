@@ -18,7 +18,7 @@ import { isInside } from './fs-change.js'
 import { defaultGit, type GitRunner, repositoryRoot } from './git.js'
 import { localRecordError } from './projection.js'
 import { classifyFailure, type FailureClass } from './review-queue.js'
-import { setRunStatus, settleStep, type WorkflowRun } from './runs.js'
+import { type StepSettlement, setRunStatus, settleStep, type WorkflowRun } from './runs.js'
 
 /**
  * The native review executor. It resolves a reviewer from the row's
@@ -1459,7 +1459,11 @@ async function settleFromRecord(
     check.evidence.digest === record.digest &&
     samePublication
   if (bound) {
-    return settleStep(input.run, input.step.id, 'done', { at: now, evidence: check.evidence })
+    return settleStep(input.run, input.step.id, 'done', {
+      at: now,
+      evidence: check.evidence,
+      settlement: { verdict: 'PASS', findings: 0, classes: '' },
+    })
   }
   // An ERROR that otherwise matches the step's record contract is provisional
   // turn-close evidence: only a PASS completes the step, so the close stays
@@ -1478,6 +1482,11 @@ async function settleFromRecord(
       at: now,
       reason: `the review returned ERROR; the step stays incomplete without approval or completion, the close is allowed with the failure visible, and the next close retries the review: ${detail.slice(0, 160)}`,
       evidence: { kind: 'record', path: recordPath, digest: record.digest },
+      settlement: {
+        verdict: 'ERROR',
+        findings: record.findings.length,
+        classes: concentratedClassText(concentratedFindingClasses(record.findings)) ?? '',
+      },
       // The record's class is the attempt's fact: it keeps the retry budget and
       // the refusal diagnostic consistent across the lifecycle write.
       ...(typeof record.failureClass === 'string' ? { failureClass: record.failureClass } : {}),
@@ -1492,6 +1501,11 @@ async function settleFromRecord(
     at: now,
     reason,
     evidence: { kind: 'record', path: recordPath, digest: record.digest },
+    settlement: {
+      verdict: record.verdict === 'PASS' ? 'PASS' : record.verdict,
+      findings: record.findings.length,
+      classes: concentratedClassText(concentratedFindingClasses(record.findings)) ?? '',
+    },
     ...(typeof record.failureClass === 'string' ? { failureClass: record.failureClass } : {}),
   })
 }
@@ -1661,6 +1675,22 @@ export async function settleStoredReviewRound(input: {
     existing.evidence.path === settled.recordPath &&
     existing.evidence.digest === settled.digest
   const evidence = { kind: 'record', path: settled.recordPath, digest: settled.digest }
+  const signatureOf = (
+    verdict: StepSettlement['verdict'],
+    findings: readonly { readonly class?: unknown }[],
+  ): StepSettlement => ({
+    verdict,
+    findings: findings.length,
+    classes: concentratedClassText(concentratedFindingClasses(findings)) ?? '',
+  })
+  const sameSettlement = (
+    entry: (typeof run.steps)[number] | undefined,
+    signature: StepSettlement,
+  ): boolean =>
+    entry?.settlement?.verdict === signature.verdict &&
+    entry.settlement.findings === signature.findings &&
+    entry.settlement.classes === signature.classes
+  const signature = signatureOf(settled.verdict, settled.record.findings)
   if (settled.verdict === 'PASS') {
     const declared = step.evidence ?? { kind: 'declaration' }
     const check = await verifyEvidence(passContractOf(declared) ?? declared, context)
@@ -1669,35 +1699,36 @@ export async function settleStoredReviewRound(input: {
       check.evidence.path === settled.recordPath &&
       check.evidence.digest === settled.digest
     if (accepted) {
-      if (existing?.state === 'done' && carries) return run
-      return settleStep(run, step.id, 'done', { at: input.now, evidence: check.evidence })
+      if (existing?.state === 'done' && carries && sameSettlement(existing, signature)) return run
+      return settleStep(run, step.id, 'done', {
+        at: input.now,
+        evidence: check.evidence,
+        settlement: signature,
+      })
     }
-    if (existing?.state === 'blocked' && carries) return run
+    if (existing?.state === 'blocked' && carries && sameSettlement(existing, signature)) return run
     const detail = check.ok ? 'the verified evidence is not this record' : check.failure.detail
     return settleStep(run, step.id, 'blocked', {
       at: input.now,
       reason: `the stored PASS at ${settled.recordPath} does not satisfy the step: ${detail.slice(0, 160)}`,
       evidence,
+      settlement: signature,
     })
   }
   const remedy = `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${input.definition.id}", change: "${settled.record.change}")`
   if (settled.verdict === 'FINDINGS') {
     const classSummary = concentratedClassSuffix(settled.record.findings)
     // An unchanged record keeps its state, reason, and timestamp even when a
-    // different formatter produced the first text: compare the verdict and the
-    // repeated-class summary, not the whole sentence.
-    if (
-      existing?.state === 'blocked' &&
-      carries &&
-      existing.reason?.includes('FINDINGS') === true &&
-      (classSummary === '' || existing.reason.includes(classSummary))
-    ) {
+    // different formatter produced the first text: compare the structured
+    // verdict/finding-count/class identity, never the rendered sentence.
+    if (existing?.state === 'blocked' && carries && sameSettlement(existing, signature)) {
       return run
     }
     return settleStep(run, step.id, 'blocked', {
       at: input.now,
       reason: `the review settled on FINDINGS (${String(settled.record.findings.length)} P0/P1) at digest ${settled.digest} (record ${settled.recordPath})${classSummary}; ${remedy}`,
       evidence,
+      settlement: signature,
     })
   }
   const failureClass = settled.record.failureClass
@@ -1706,8 +1737,7 @@ export async function settleStoredReviewRound(input: {
   if (
     (existing?.state === 'failed' || existing?.state === 'blocked') &&
     carries &&
-    existing.reason?.includes('ERROR') === true &&
-    (classSummary === '' || existing.reason.includes(classSummary))
+    sameSettlement(existing, signature)
   ) {
     return run
   }
@@ -1715,6 +1745,7 @@ export async function settleStoredReviewRound(input: {
     at: input.now,
     reason: `the review settled on ERROR${failureClass === undefined ? '' : ` (${failureClass})`} at digest ${settled.digest} (record ${settled.recordPath})${detail}${classSummary}; ${remedy}`,
     evidence,
+    settlement: signature,
     ...(failureClass === undefined ? {} : { failureClass }),
   })
 }
