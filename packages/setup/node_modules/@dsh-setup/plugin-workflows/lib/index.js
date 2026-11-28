@@ -30,7 +30,7 @@ import { registerActiveRunsContext } from './prompt.js';
 import { issueCompletionReceipt, listReceipts } from './receipts.js';
 import { definitionsRegistry } from './registry.js';
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js';
-import { concentratedClassSuffix, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
+import { concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, readReviewThreadSequence, reviewedInputs, reviewInputTree, signatureHash, specInputs, } from './review-snapshot.js';
@@ -1516,6 +1516,7 @@ export function apply(ctx, config = {}) {
                         const reviewedRun = setRunStatus(settleStep(run, reviewStep.id, 'done', {
                             at: journal.time(),
                             evidence: check.evidence,
+                            settlement: { verdict: 'PASS', findings: 0, classes: '' },
                         }), 'running', journal.time());
                         // A gated flow settles only its owned review here; subsequent
                         // steps belong to normal advancement.
@@ -1534,6 +1535,7 @@ export function apply(ctx, config = {}) {
                         at: journal.time(),
                         reason: reason.slice(0, 400),
                         evidence,
+                        settlement: { verdict: 'PASS', findings: 0, classes: '' },
                     }), 'blocked', journal.time(), reason.slice(0, 400));
                 }
                 if (verdict === 'FINDINGS') {
@@ -1546,6 +1548,11 @@ export function apply(ctx, config = {}) {
                         at: journal.time(),
                         reason,
                         evidence,
+                        settlement: {
+                            verdict: 'FINDINGS',
+                            findings: recordFindings.length,
+                            classes: concentratedClassText(concentratedFindingClasses(recordFindings)) ?? '',
+                        },
                     }), 'blocked', journal.time(), reason);
                 }
                 if (verdict === 'ERROR' && record.failureClass === 'invalid-output') {
@@ -1559,6 +1566,11 @@ export function apply(ctx, config = {}) {
                         reason,
                         evidence,
                         failureClass: 'invalid-output',
+                        settlement: {
+                            verdict: 'ERROR',
+                            findings: recordFindings.length,
+                            classes: concentratedClassText(concentratedFindingClasses(recordFindings)) ?? '',
+                        },
                     }), 'blocked', journal.time(), reason);
                 }
                 // A start/transport/discarded-input ERROR proves no attempt outcome: it
@@ -1575,6 +1587,7 @@ export function apply(ctx, config = {}) {
                 const reviewed = await settleRemaining(setRunStatus(settleStep(run, reviewStep.id, 'done', {
                     at: journal.time(),
                     evidence: recovered,
+                    settlement: { verdict: 'PASS', findings: 0, classes: '' },
                 }), 'running', journal.time()));
                 if (reviewed === undefined)
                     return undefined;
