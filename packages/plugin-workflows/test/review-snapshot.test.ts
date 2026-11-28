@@ -657,14 +657,30 @@ describe('snapshot lifecycle', () => {
       )
     await writeCheckoutThread('thread-old')
     await mergeReviewThread(dir, key, snapshot.worktree, 0)
-    // A newer settlement exists; the leftover checkout's newer-looking thread
-    // must not replace it when that checkout is discarded.
+    // A newer settlement from another attempt (the live fallback) owns the
+    // unit now; it must not advance this leftover checkout's lease baseline.
+    const live = join(dir, 'live')
+    await mkdir(join(live, '.dsh', 'delegation'), { recursive: true })
+    await writeFile(
+      join(live, '.dsh', 'delegation', 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key, threadId: 'thread-new', cwd: live, sandbox: 'read-only' }],
+      }),
+    )
+    await mergeReviewThread(dir, key, live, 1)
+    const lease = JSON.parse(await readFile(`${snapshot.worktree}.lease`, 'utf8')) as {
+      sequence?: number
+    }
+    expect(lease.sequence).toBe(1)
+    // The leftover checkout's newer-looking thread must not replace it when
+    // that checkout is discarded.
     await writeCheckoutThread('thread-newer')
     await discardReviewSnapshot(dir, key, defaultGit)
     const durable = JSON.parse(
       await readFile(join(dir, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
     ) as { threads: Array<{ key: string; threadId: string }> }
-    expect(durable.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-old')
+    expect(durable.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-new')
   })
 
   it('keeps a thread created after the last settlement when the host crashes', async () => {
@@ -687,6 +703,64 @@ describe('snapshot lifecycle', () => {
       await readFile(join(dir, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
     ) as { threads: Array<{ key: string; threadId: string }> }
     expect(durable.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-crashed')
+  })
+
+  it('advances the lease baseline so a retry thread survives a crash before its settlement', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-retry')
+    const key = 'run-retry'
+    const delegation = join(snapshot.worktree, '.dsh', 'delegation')
+    await mkdir(delegation, { recursive: true })
+    const checkoutThread = (threadId: string): Promise<void> =>
+      writeFile(
+        join(delegation, 'codex-review-threads.json'),
+        JSON.stringify({
+          version: 1,
+          threads: [{ key, threadId, cwd: snapshot.worktree, sandbox: 'read-only' }],
+        }),
+      )
+    await checkoutThread('thread-attempt-1')
+    await mergeReviewThread(dir, key, snapshot.worktree, 0)
+    // The first attempt's settlement advanced the durable sequence; the reused
+    // checkout's lease must carry that baseline into the retry.
+    const lease = JSON.parse(await readFile(`${snapshot.worktree}.lease`, 'utf8')) as {
+      sequence?: number
+    }
+    expect(lease.sequence).toBe(1)
+    // The retry creates a different thread and the host crashes before settling.
+    await checkoutThread('thread-attempt-2')
+    await discardReviewSnapshot(dir, key, defaultGit)
+    const durable = JSON.parse(
+      await readFile(join(dir, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
+    ) as { threads: Array<{ key: string; threadId: string }> }
+    expect(durable.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-attempt-2')
+  })
+
+  it('treats a legacy lease without a sequence as the zero baseline', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-legacy')
+    const key = 'run-legacy'
+    const delegation = join(snapshot.worktree, '.dsh', 'delegation')
+    await mkdir(delegation, { recursive: true })
+    const checkoutThread = (threadId: string): Promise<void> =>
+      writeFile(
+        join(delegation, 'codex-review-threads.json'),
+        JSON.stringify({
+          version: 1,
+          threads: [{ key, threadId, cwd: snapshot.worktree, sandbox: 'read-only' }],
+        }),
+      )
+    await checkoutThread('thread-new')
+    await mergeReviewThread(dir, key, snapshot.worktree, 0)
+    // A lease written before sequencing carries no sequence field.
+    const leasePath = `${snapshot.worktree}.lease`
+    const lease = JSON.parse(await readFile(leasePath, 'utf8')) as Record<string, unknown>
+    delete lease.sequence
+    await writeFile(leasePath, `${JSON.stringify(lease)}\n`, 'utf8')
+    await checkoutThread('thread-old')
+    await discardReviewSnapshot(dir, key, defaultGit)
+    const durable = JSON.parse(
+      await readFile(join(dir, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
+    ) as { threads: Array<{ key: string; threadId: string }> }
+    expect(durable.threads.find((entry) => entry.key === key)?.threadId).toBe('thread-new')
   })
 
   it('sweeps a lease-less checkout without overwriting another lane thread', async () => {

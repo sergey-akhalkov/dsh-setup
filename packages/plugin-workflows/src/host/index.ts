@@ -171,6 +171,7 @@ import {
   discardReviewSnapshot,
   type InputSignature,
   mergeReviewThread,
+  readReviewThreadSequence,
   reviewedInputs,
   reviewInputTree,
   signatureHash,
@@ -4770,6 +4771,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const reviewRunner = hostSubagentRunner(agent)
         const change = reviewRun.context.name
         if (typeof change !== 'string' || !CHANGE_NAME.test(change)) return undefined
+        // A live fallback runs in the session's worktree, which may sit below
+        // the OpenSpec workspace root; the activation and thread map both use it.
+        const liveAttemptCwd = sessionCwd(services, agent.session)
         // A review started on a later turn keeps its identity in the run context.
         const initialSpecDigest = await currentSpecDigest(workspace, change)
         if (aborted()) return undefined
@@ -5202,6 +5206,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   specDigest,
                   ...(fallbackTree === undefined ? {} : { tree: fallbackTree }),
                   liveGuard,
+                  liveCwd: liveAttemptCwd,
+                  threadSequence: await readReviewThreadSequence(workspace, unitKey),
                 },
                 digest: reviewDigest({
                   scope: spec.scope,
@@ -5322,6 +5328,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   artifactDigest: specDigest,
                   ...(liveTree === undefined ? {} : { tree: liveTree }),
                   liveGuard: guardFor(signature, liveTree),
+                  liveCwd: liveAttemptCwd,
+                  threadSequence: await readReviewThreadSequence(workspace, unitKey),
                   section: liveSection,
                 },
                 digest: sectionReviewDigest(liveSection, specDigest, liveTree),
@@ -5342,6 +5350,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 artifactDigest: specDigest,
                 ...(liveTree === undefined ? {} : { tree: liveTree }),
                 liveGuard: guardFor(signature, liveTree),
+                liveCwd: liveAttemptCwd,
+                threadSequence: await readReviewThreadSequence(workspace, unitKey),
               },
               digest: reviewDigest({
                 scope: 'task',

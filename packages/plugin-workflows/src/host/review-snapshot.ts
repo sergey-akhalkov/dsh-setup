@@ -107,12 +107,39 @@ export async function mergeReviewThread(
   await withPathLock(threadStateChains, path, async () => {
     const prior = await readThreadEntries(path)
     const merged = new Map(prior.map((entry) => [entry.key, entry]))
+    const nextSequence = Math.max(sequenceOf(prior, key), sequence) + 1
     merged.set(key, {
       ...incoming,
-      sequence: Math.max(sequenceOf(prior, key), sequence) + 1,
+      sequence: nextSequence,
     })
     await writeJsonAtomic(path, { version: 1, threads: [...merged.values()] })
+    // A retry reuses this checkout: its lease baseline must advance with the
+    // settlement, or cleanup would treat the retry's newer thread as stale.
+    await syncSnapshotLeaseSequence(workspace, key, nextSequence, reviewCwd)
   })
+}
+
+/**
+ * Move one unit's snapshot lease baseline to the durable settlement sequence a
+ * merge just established, keeping its key, owner, and renewing expiry. Only the
+ * merge from the checkout the lease owns advances it: a live-fallback settlement
+ * must not make a stale leftover checkout look current.
+ */
+export async function syncSnapshotLeaseSequence(
+  cwd: string,
+  key: string,
+  sequence: number,
+  reviewCwd?: string,
+): Promise<void> {
+  const name = reviewSnapshotName(key)
+  const state = snapshotLeases.get(snapshotKey(cwd, name))
+  if (state === undefined) return
+  if (reviewCwd !== undefined && resolve(reviewCwd) !== state.worktree) return
+  state.sequence = sequence
+  state.writes = state.writes
+    .then(() => writeSnapshotLease(cwd, name, state.key, state.owner, sequence))
+    .catch(() => undefined)
+  await state.writes
 }
 
 /**
@@ -139,13 +166,14 @@ async function preserveReviewThreads(
   await withPathLock(threadStateChains, path, async () => {
     const prior = await readThreadEntries(path)
     const durable = sequenceOf(prior, unitKey)
-    // A settlement since this checkout was prepared owns the unit's entry; a
-    // leftover checkout must not replace it.
-    if (leaseSequence !== undefined && leaseSequence < durable) return
+    // A legacy lease has no recorded sequence: it predates the guard, so its
+    // baseline is zero and a newer settlement still fences it out.
+    const baseline = leaseSequence ?? 0
+    if (baseline < durable) return
     const merged = new Map(prior.map((entry) => [entry.key, entry]))
     merged.set(unitKey, {
       ...incoming,
-      sequence: Math.max(durable, leaseSequence ?? 0) + 1,
+      sequence: Math.max(durable, baseline) + 1,
     })
     await writeJsonAtomic(path, { version: 1, threads: [...merged.values()] })
   })
@@ -226,6 +254,12 @@ interface SnapshotLease {
   stopped: boolean
   writes: Promise<void>
   timer?: NodeJS.Timeout
+  /** The durable settlement sequence this checkout is based on; renewed. */
+  sequence: number
+  key: string
+  /** The checkout this lease owns; only that attempt's merge advances it. */
+  worktree: string
+  owner?: string
 }
 const snapshotLeases = new Map<string, SnapshotLease>()
 const snapshotSweeps = new Map<string, number>()
@@ -339,11 +373,15 @@ async function startSnapshotLeaseByName(
   const state: SnapshotLease = {
     stopped: false,
     writes: writeSnapshotLease(cwd, name, key, owner, sequence),
+    sequence,
+    key,
+    worktree: resolve(cwd, SNAPSHOT_DIR, name),
+    ...(owner === undefined ? {} : { owner }),
   }
   const timer = setInterval(() => {
     if (state.stopped) return
     state.writes = state.writes
-      .then(() => writeSnapshotLease(cwd, name, key, owner, sequence))
+      .then(() => writeSnapshotLease(cwd, name, state.key, state.owner, state.sequence))
       .catch(() => undefined)
   }, refreshMs)
   timer.unref()

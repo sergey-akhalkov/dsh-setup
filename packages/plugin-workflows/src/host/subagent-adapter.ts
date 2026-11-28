@@ -33,14 +33,12 @@ function threadMetadataOf(value: unknown): {
 } {
   if (typeof value !== 'object' || value === null) return {}
   const record = value as { threadId?: unknown; threadReuse?: unknown }
-  return {
-    ...(typeof record.threadId === 'string' && record.threadId !== ''
-      ? { threadId: record.threadId }
-      : {}),
-    ...(record.threadReuse === 'resumed' || record.threadReuse === 'created'
-      ? { threadReuse: record.threadReuse }
-      : {}),
-  }
+  // The shared record validator rejects a blank id; never forward evidence a
+  // later reader would have to reject. Both fields are omitted together.
+  const threadId = typeof record.threadId === 'string' ? record.threadId.trim() : ''
+  if (threadId === '') return {}
+  if (record.threadReuse !== 'resumed' && record.threadReuse !== 'created') return {}
+  return { threadId, threadReuse: record.threadReuse }
 }
 
 export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): ReviewSubagentRunner {

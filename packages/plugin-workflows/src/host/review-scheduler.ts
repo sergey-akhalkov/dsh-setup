@@ -183,14 +183,16 @@ function coverageOf(request: ReviewRunInput): string[] {
   return request.task === undefined ? [] : [request.task.id]
 }
 
-/** The attempt's actual working directory: its checkout, else the live worktree. */
+/** The attempt's actual working directory: its checkout, live fallback, or the workspace. */
 function reviewCwdOf(entry: ScheduledEntry): string {
-  return entry.request.prepared.reviewCwd ?? entry.workspace
+  return entry.request.prepared.reviewCwd ?? entry.request.prepared.liveCwd ?? entry.workspace
 }
 
 function threadIdOf(entry: ReviewThreadEntry | undefined): string | undefined {
   const value = entry?.threadId
-  return typeof value === 'string' && value !== '' ? value : undefined
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
 }
 
 /** The bounded wait for a child teardown; an unresponsive dispose is unconfirmed. */

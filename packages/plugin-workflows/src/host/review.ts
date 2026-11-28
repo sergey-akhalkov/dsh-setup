@@ -1189,6 +1189,13 @@ export interface ReviewRunInput {
     readonly artifactDigest?: string
     /** The frozen checkout to run in; absent means the live worktree. */
     readonly reviewCwd?: string
+    /**
+     * The live worktree a fallback attempt actually runs in: the session's
+     * working directory, which may sit below the OpenSpec workspace root. The
+     * activation and thread preservation both use it; `reviewCwd` stays absent
+     * so the live-input mutation guard still applies.
+     */
+    readonly liveCwd?: string
     /** The unit's durable settlement sequence this attempt's checkout was prepared at. */
     readonly threadSequence?: number
     /** The authoritative section coverage of a section-scope task review. */
@@ -2098,6 +2105,9 @@ async function executeAttempt(
   stopped: Promise<never>,
 ): Promise<ReviewAttemptOutcome> {
   let child: SubagentRunResult
+  // A frozen snapshot runs in its checkout; a live fallback runs where the
+  // session works, not implicitly in the parent's directory.
+  const attemptCwd = input.prepared.reviewCwd ?? input.prepared.liveCwd
   try {
     child = await Promise.race([
       input.runner.run(
@@ -2107,7 +2117,7 @@ async function executeAttempt(
           reviewer: input.reviewer.id,
           label: `delegation:${record.rule}`,
           delivery: 'parent',
-          ...(input.prepared.reviewCwd === undefined ? {} : { cwd: input.prepared.reviewCwd }),
+          ...(attemptCwd === undefined ? {} : { cwd: attemptCwd }),
           ...(input.reviewer.model === undefined ? {} : { model: input.reviewer.model }),
           ...(input.reviewer.reasoningEffort === undefined
             ? {}
@@ -2374,29 +2384,20 @@ export async function publishReviewOutcome(
       error,
     }
   }
+  // Trusted attempt evidence belongs to the local record in every publication
+  // path; a failed portable approval must not drop it.
+  const recordWithThread: ReviewRecordBase =
+    outcome.thread === undefined
+      ? record
+      : { ...record, threadId: outcome.thread.id, threadReuse: outcome.thread.reuse }
   if (result.kind === 'failure') {
-    return writeErrorRecord(
-      input,
-      outcome.thread === undefined
-        ? record
-        : {
-            ...record,
-            threadId: outcome.thread.id,
-            threadReuse: outcome.thread.reuse,
-          },
-      result.error,
-      result.failureClass,
-      now,
-    )
+    return writeErrorRecord(input, recordWithThread, result.error, result.failureClass, now)
   }
   const published: ReviewRecord = {
-    ...record,
+    ...recordWithThread,
     verdict: result.verdict,
     findings: result.findings,
     ...(result.previous === undefined ? {} : { previous: result.previous }),
-    ...(outcome.thread === undefined
-      ? {}
-      : { threadId: outcome.thread.id, threadReuse: outcome.thread.reuse }),
   }
   if (published.scope === 'task' && published.verdict === 'PASS') {
     // The committed approval is written first; a failed publish publishes no PASS.
@@ -2411,7 +2412,7 @@ export async function publishReviewOutcome(
     if (approved.length === 0 || approved.some((taskId) => taskId === undefined)) {
       return await writeErrorRecord(
         input,
-        record,
+        recordWithThread,
         'a PASS review has no covered task to approve',
         'unknown',
         now,
@@ -2429,7 +2430,7 @@ export async function publishReviewOutcome(
       if (!approval.ok) {
         return await writeErrorRecord(
           input,
-          record,
+          recordWithThread,
           `the committed approval at ${portableApprovalPath(published.change, taskId)} could not be written: ${approval.error}`,
           'unknown',
           now,

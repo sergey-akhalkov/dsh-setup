@@ -29,6 +29,8 @@ import {
   resolveReviewer,
   resolveReviewers,
   reviewDigest,
+  beginReviewAttempt,
+  publishReviewOutcome,
   runReviewStep,
   type SectionReview,
   sectionReviewDigest,
@@ -3142,5 +3144,66 @@ describe('concentrated finding classes', () => {
     expect(line).toContain('other (2)')
     expect(line).not.toContain('xxxx')
     expect(line.length).toBeLessThan(400)
+  })
+})
+
+describe('thread evidence on publication failure', () => {
+  it('keeps confirmed thread evidence on the local ERROR when the approval write fails', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const definition = taskDefinition()
+    const step = definition.steps[0]
+    if (step === undefined) throw new Error('test step missing')
+    const runner: SubagentRunner = {
+      run: async () => ({
+        childId: 'child-1',
+        completed: true,
+        text: PASS_TEXT,
+        threadId: 'thread-1',
+        threadReuse: 'created',
+      }),
+    }
+    const request = {
+      run: baseRun(definition),
+      definition,
+      step,
+      reviewer: reviewer(),
+      runner,
+      context: { workspace: root, values: { name: 'auth', taskId: TASK_ID } },
+      change: 'auth',
+      task: { id: TASK_ID, number: '1.1', text: 'Do the thing' },
+      prepared: { specDigest: DIGEST },
+      timeoutMs: 5_000,
+      session: 'session-1',
+      now: 2_000,
+      renderPrompt: () => 'test prompt',
+    }
+    const attempt = await beginReviewAttempt(request)
+    const outcome = await attempt.result
+    expect(outcome.thread).toEqual({ id: 'thread-1', reuse: 'created' })
+    const written: ReviewRecord[] = []
+    const result = await publishReviewOutcome(
+      {
+        ...request,
+        writePortable: async () => ({ ok: false, error: 'the approval store is read-only' }),
+        writeLocal: async (_workspace, record) => {
+          written.push(record)
+          return { ok: true, path: taskRecordPath() }
+        },
+      },
+      outcome,
+    )
+    // The approval failure is an ERROR publication; it must not drop the
+    // attempt's trusted thread evidence.
+    expect(result.record).toMatchObject({
+      verdict: 'ERROR',
+      threadId: 'thread-1',
+      threadReuse: 'created',
+    })
+    expect(written.at(-1)).toMatchObject({
+      verdict: 'ERROR',
+      threadId: 'thread-1',
+      threadReuse: 'created',
+    })
   })
 })
