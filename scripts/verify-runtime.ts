@@ -208,7 +208,11 @@ function reportCovers(report: unknown, file: string): boolean {
   )
 }
 
-function main(argv: readonly string[]): number {
+export interface CliDeps {
+  spawn: typeof spawnSync
+}
+
+export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync }): number {
   const parsed = parseArguments(argv)
   if (parsed.error !== undefined) {
     console.error(`verify-runtime: ${parsed.error}`)
@@ -243,7 +247,7 @@ function main(argv: readonly string[]): number {
       // previous child's report.
       const reportFile = join(scratch, `vitest-${String(index)}.json`)
       const began = process.hrtime.bigint()
-      const result = spawnSync(
+      const result = deps.spawn(
         process.execPath,
         [vitest, 'run', '--reporter=json', `--outputFile=${reportFile}`, file],
         { cwd: rootDir, stdio: 'inherit' },

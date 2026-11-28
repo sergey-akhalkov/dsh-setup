@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   judgeRuntime,
+  main,
   measuredFiles,
   type RuntimeRun,
   type VitestReport,
@@ -84,5 +86,32 @@ describe('cli pre-flight', () => {
   it('refuses a directory and a missing file before launching Vitest', () => {
     expect(runCli(['packages/plugin-workflows/test'])).toBe(2)
     expect(runCli(['no-such-file.test.ts'])).toBe(2)
+  })
+})
+
+describe('cli decisions through an injected spawn', () => {
+  const target = fileURLToPath(new URL('./verify-runtime.test.ts', import.meta.url))
+  const fake =
+    (options: { status?: number; empty?: boolean } = {}) =>
+    (_command: string, args: readonly string[]): { status: number } => {
+      const flag = args.find((value) => value.startsWith('--outputFile='))
+      const output = flag?.slice('--outputFile='.length)
+      if (output !== undefined && options.empty !== true) {
+        writeFileSync(
+          output,
+          JSON.stringify({ testResults: [{ name: target, startTime: 0, endTime: 1 }] }),
+        )
+      }
+      return { status: options.status ?? 0 }
+    }
+
+  const run = (args: readonly string[], spawn: ReturnType<typeof fake>): number =>
+    main([target, ...args], { spawn: spawn as never })
+
+  it('decides from the spawned run', () => {
+    expect(run([], fake({ status: 1 }))).toBe(1)
+    expect(run([], fake({ empty: true }))).toBe(1)
+    expect(run(['--budget', '0.001'], fake())).toBe(1)
+    expect(run(['--budget', '600'], fake())).toBe(0)
   })
 })
