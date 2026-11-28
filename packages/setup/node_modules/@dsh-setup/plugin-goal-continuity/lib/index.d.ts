@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
-import z from '@deepseek-ai/schemastery';
 import type { ContextFormed } from '@deepseek-ai/dsh-llm';
+import z from '@deepseek-ai/schemastery';
 declare module '@deepseek-ai/dsh-llm' {
     interface MessageSourceMap {
         'goal-continuity': {

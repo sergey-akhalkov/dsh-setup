@@ -359,7 +359,8 @@ window.__ModuleLoader__.load({
       if (field.kind === "boolean") return typeof value === "boolean";
       if (field.kind === "number") return typeof value === "number" && Number.isFinite(value);
       if (field.kind === "string") return typeof value === "string";
-      if (field.kind === "choice") return typeof value === "string" && (field.choices ?? []).includes(value);
+      if (field.kind === "choice")
+        return typeof value === "string" && (field.choices ?? []).includes(value);
       return false;
     }
     function collect(field, user, target, excluded) {
@@ -393,7 +394,8 @@ window.__ModuleLoader__.load({
       for (const row of view.rows) {
         const values = {};
         for (const field of row.model.fields) collect(field, row.user, values, excluded);
-        if (Object.keys(values).length > 0) entries.push([row.id, sorted(values)]);
+        if (Object.keys(values).length > 0)
+          entries.push([row.id, sorted(values)]);
       }
       entries.sort(([left], [right]) => left.localeCompare(right));
       const settings = Object.fromEntries(entries);
@@ -482,7 +484,13 @@ window.__ModuleLoader__.load({
         }
         const section = document2.settings[id];
         if (!isPlainObject(section)) {
-          plans.push({ id, row, status: "rejected", reason: "the row value must be an object", ops: [] });
+          plans.push({
+            id,
+            row,
+            status: "rejected",
+            reason: "the row value must be an object",
+            ops: []
+          });
           continue;
         }
         if (Object.keys(section).length === 0) {
@@ -524,7 +532,8 @@ window.__ModuleLoader__.load({
             ops.push({ op: "set", path: leaf.path, value: leaf.value });
           }
         }
-        if (rejection !== void 0) plans.push({ id, row, status: "rejected", reason: rejection, ops: [] });
+        if (rejection !== void 0)
+          plans.push({ id, row, status: "rejected", reason: rejection, ops: [] });
         else if (ops.length === 0) plans.push({ id, row, status: "unchanged", ops: [] });
         else plans.push({ id, row, ops });
       }
@@ -997,9 +1006,7 @@ window.__ModuleLoader__.load({
       };
       const exportAll = () => {
         const result = exportDocument(view);
-        setExportNotice(
-          t(result.empty ? "exportEmpty" : "exportDone", { count: result.excluded })
-        );
+        setExportNotice(t(result.empty ? "exportEmpty" : "exportDone", { count: result.excluded }));
         download(result.text);
       };
       const importFile = async (file) => {
