@@ -181,6 +181,15 @@
   workflow tests reproduce outside this change, so 9.5 stays unchecked pending a green full test
   run.
 
+  Merged-tree gate attempt (2026-11-28, merge `95791fbc`, task evidence commit `27cba118`): `pnpm
+  build`, `git diff --exit-code`, `pnpm gen:check` (748 files), `pnpm typecheck`, `pnpm lint` (0
+  errors; 24 warnings / 23 infos), `pnpm validate:repo` (1548 files), `pnpm validate:composition`,
+  and `pnpm validate:installer` all passed. `pnpm test` exited 1 under concurrent review load, not a
+  clean gate: real-timer tests hit their 40-100 s timeouts across `plugin-worktrees` (routes, host
+  index, host schedule, git submodule), `plugin-workflows`, `plugin-hindsight`, `reviews-check`, and
+  the documented `review-host` flake; the lead stopped the concurrent runs. This is not evidence for
+  a tick, so 9.5 stays unchecked.
+
 ## Workflow follow-up
 
 - After lanes 7 and 8 and serial 9 pass, start task review for each due lane and run
