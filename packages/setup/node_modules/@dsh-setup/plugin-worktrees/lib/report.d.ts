@@ -62,6 +62,8 @@ export declare class ReportStore {
     /** The latest write failure; cleared by a later successful write. */
     failure: ReportFailure | undefined;
     private readonly options;
+    /** A store-level failure such as an unwritable or checkout-local directory. */
+    private storeFailure;
     constructor(primary: string, options?: ReportStoreOptions);
     private fail;
     private unavailableMessage;
@@ -73,6 +75,8 @@ export declare class ReportStore {
     write(report: SweepReport): Promise<boolean>;
     /** The stored reports, newest first. */
     list(): Promise<SweepReport[]>;
+    /** The former checkout-local reports directory, only when it is inside the primary. */
+    private legacyDirectory;
     /** Keep only the newest {@link REPORT_RETENTION} recognized regular files. */
     private prune;
 }

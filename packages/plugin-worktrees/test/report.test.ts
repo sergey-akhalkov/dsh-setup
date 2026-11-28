@@ -132,6 +132,61 @@ describe('machine-local report store', () => {
     expect(await storeFor(root).list()).toHaveLength(1)
   })
 
+  it('reads legacy checkout-local reports without moving or pruning them', async () => {
+    const primary = await newDirectory()
+    const legacy = join(primary, '.dsh', 'worktrees', 'reports')
+    await mkdir(legacy, { recursive: true })
+    const name = reportName(new Date(AT))
+    await writeFile(join(legacy, name), JSON.stringify(report(AT)), 'utf8')
+    const listed = await new ReportStore(primary, {
+      root: await newDirectory(),
+      repositoryId: 'repo-a',
+    }).list()
+    expect(listed).toHaveLength(1)
+    expect(listed[0]?.trigger).toBe('schedule')
+    expect(await readdir(legacy)).toEqual([name])
+  })
+
+  it('refuses a store root inside a checkout', async () => {
+    const primary = await newDirectory()
+    const store = new ReportStore(primary, {
+      root: join(primary, 'state'),
+      repositoryId: 'repo-a',
+    })
+    expect(await store.write(report(AT))).toBe(false)
+    expect(store.failure?.message).toContain('inside a checkout')
+    expect(await store.list()).toEqual([])
+  })
+
+  it('refuses a per-repository junction into the checkout', async ({ skip }) => {
+    const primary = await newDirectory()
+    const root = await newDirectory()
+    const inside = join(primary, 'reports')
+    await mkdir(inside, { recursive: true })
+    try {
+      await symlink(inside, join(root, 'repo-a'), process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      skip()
+      return
+    }
+    const store = storeFor(root)
+    expect(await store.write(report(AT))).toBe(false)
+    expect(store.failure?.message).toContain('inside a checkout')
+    expect(await readdir(inside)).toEqual([])
+  })
+
+  it('refuses a same-timestamp second report without overwriting the first', async () => {
+    const root = await newDirectory()
+    const first = storeFor(root)
+    const second = storeFor(root)
+    expect(await first.write(report(AT, 'startup'))).toBe(true)
+    expect(await second.write(report(AT, 'manual'))).toBe(false)
+    const raw = JSON.parse(
+      await readFile(join(storeDirectory(root), reportName(new Date(AT))), 'utf8'),
+    ) as SweepReport
+    expect(raw.trigger).toBe('startup')
+  })
+
   it('cleans its temporary report after a verification failure', async () => {
     const root = await newDirectory()
     let verifications = 0

@@ -205,6 +205,7 @@ export interface WorktreeViews {
     workspaceById(id: string): Promise<{
         workspace: string;
         commonDir: string;
+        commonId: string;
     } | undefined>;
     /** Every retained workspace with its cached sizes and category counts. */
     overview(currentWorkspace: string | undefined): Promise<OverviewPayload>;
@@ -236,9 +237,9 @@ export interface WorktreeRoutesHost {
      */
     liveAgentCountNow?(workspace: string): number;
     /** Run (or refuse as already running) one sweep for the workspace's repository. */
-    sweep(workspace: string, trigger: SweepTrigger, expectedCommonDir?: string): Promise<SweepOutcome>;
+    sweep(workspace: string, trigger: SweepTrigger, expectedCommonDir?: string, expectedCommonId?: string): Promise<SweepOutcome>;
     /** The stored reports and the latest in-memory report-write failure. */
-    reports(workspace: string, expectedCommonDir?: string): Promise<ReportsPayload>;
+    reports(workspace: string, expectedCommonDir?: string, expectedCommonId?: string): Promise<ReportsPayload>;
     /** Remove one checkout; the caller has already applied the delete policy. */
     remove(primary: string, path: string, force: boolean): Promise<void>;
     /** The Host's Git seam for review reads; tests inject a recording runner. */

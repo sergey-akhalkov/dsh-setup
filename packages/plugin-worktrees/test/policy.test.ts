@@ -185,6 +185,18 @@ describe('derived status', () => {
     expect(row.reason).toContain('autoRemove: off')
   })
 
+  it('keeps a lane with an ignored user file under .dsh', () => {
+    const row = plan(
+      facts('/repo/main/../wt-dsh-ignored', {
+        ignored: ['.dsh/notes.txt'],
+        ignoredComplete: true,
+      }),
+    )
+    expect(row.safe).toBe(false)
+    expect(row.eligible).toBe(false)
+    expect(row.reason).toContain('ignored local file')
+  })
+
   it('keeps an otherwise clean lane with an ignored local file', () => {
     const row = plan(
       facts('/repo/main/../wt-ignored', {

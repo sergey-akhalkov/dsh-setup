@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { RepositoryFacts, RepositoryIdentity, WorktreeFacts } from '../src/host/git.ts'
 import {
@@ -195,7 +195,7 @@ function mountPlugin(services: MockAgentServices): {
 }
 
 async function reports(primary: string): Promise<SweepReport[]> {
-  const root = join(primary, '.dsh-setup-reports')
+  const root = join(primary, '..', basename(primary) + '-reports')
   try {
     const parsed: SweepReport[] = []
     for (const entry of await readdir(root, { withFileTypes: true })) {
@@ -275,7 +275,7 @@ function repositoryHost(
     readRepository: async () => facts,
     liveAgentCount: async () => 0,
     remove: async () => undefined,
-    reportRoot: join(identity.primary, '.dsh-setup-reports'),
+    reportRoot: join(identity.primary, '..', basename(identity.primary) + '-reports'),
     startSchedules: false,
     ...extra,
   })
@@ -441,7 +441,7 @@ describe('candidate refresh', () => {
         throw new Error('a changed registration must never be removed')
       },
       runGit: recording,
-      reportRoot: join(root, '.dsh-setup-reports'),
+      reportRoot: join(root, '..', basename(root) + '-reports'),
       startSchedules: false,
     })
     try {

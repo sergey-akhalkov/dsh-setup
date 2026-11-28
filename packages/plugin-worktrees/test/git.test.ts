@@ -202,6 +202,30 @@ describe('worktree inventory', () => {
     expect(facts.statusIssue).toContain('timed out')
   })
 
+  it('refuses a flagged regular file replaced by a leaf symlink before hashing', async ({
+    skip,
+  }) => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'flagged-symlink')
+    await writeFile(join(lane, 'leaf.txt'), 'tracked\n', 'utf8')
+    git(lane, ['add', 'leaf.txt'])
+    git(lane, ['commit', '-qm', 'leaf'])
+    git(lane, ['update-index', '--assume-unchanged', 'leaf.txt'])
+    const outside = await mkdtemp(join(tmpdir(), 'git-symlink-'))
+    temporary.push(outside)
+    await writeFile(join(outside, 'target.txt'), 'outside\n', 'utf8')
+    await rm(join(lane, 'leaf.txt'))
+    try {
+      await symlink(join(outside, 'target.txt'), join(lane, 'leaf.txt'))
+    } catch {
+      skip()
+      return
+    }
+    const facts = await laneFacts(lane)
+    expect(facts.flaggedComplete).toBe(false)
+    expect(facts.flaggedIssue).toContain('symlink')
+  })
+
   it('detects an edited assume-unchanged file', async () => {
     const root = await newRepo()
     const lane = join(root, '..', `${root.split(/[\\/]/u).pop() ?? 'repo'}-flag`)
@@ -1057,6 +1081,67 @@ describe('incomplete and opaque reads', () => {
     }
   })
 
+  it('keeps a regular ignored file named .dsh', async () => {
+    const root = await newRepo()
+    await writeFile(join(root, '.gitignore'), '.dsh/\n.dsh\n', 'utf8')
+    git(root, ['add', '.gitignore'])
+    git(root, ['commit', '-qm', 'ignore .dsh file'])
+    const lane = await laneFor(root, 'dsh-file')
+    await writeFile(join(lane, '.dsh'), 'user file\n', 'utf8')
+    const facts = await laneFacts(lane)
+    expect(facts.ignoredComplete).toBe(true)
+    expect(facts.ignored).toContain('.dsh')
+  })
+
+  it('marks an ignored-file listing with a traversal diagnostic incomplete', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'ignored-diagnostic')
+    const runner: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'ls-files' && args.includes('--ignored')) {
+        return { stdout: Buffer.alloc(0), truncated: false, stderr: 'warning: traversal' }
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const facts = await laneFacts(lane, { run: runner })
+    expect(facts.ignoredComplete).toBe(false)
+    expect(facts.ignoredIssue).toContain('diagnostic')
+  })
+
+  it('marks an unterminated ignored-file list incomplete', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'ignored-unterminated')
+    const runner: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'ls-files' && args.includes('--ignored')) {
+        return { stdout: Buffer.from('.dsh/record'), truncated: false }
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const facts = await laneFacts(lane, { run: runner })
+    expect(facts.ignoredComplete).toBe(false)
+    expect(facts.ignoredIssue).toContain('mid-record')
+  })
+
+  it('marks a dirty file incomplete when its flag is cleared across status', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'flag-cleared')
+    await writeFile(join(lane, 'dirty.txt'), 'committed\n', 'utf8')
+    git(lane, ['add', 'dirty.txt'])
+    git(lane, ['commit', '-qm', 'dirty file'])
+    git(lane, ['update-index', '--assume-unchanged', 'dirty.txt'])
+    await writeFile(join(lane, 'dirty.txt'), 'edited\n', 'utf8')
+    let cleared = false
+    const runner: GitRunner = async (args, cwd, options) => {
+      if (!cleared && resolve(cwd) === resolve(lane) && args[0] === 'status') {
+        cleared = true
+        git(lane, ['update-index', '--no-assume-unchanged', 'dirty.txt'])
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const facts = await laneFacts(lane, { run: runner })
+    expect(cleared).toBe(true)
+    expect(facts.flaggedComplete).toBe(false)
+    expect(facts.flaggedIssue).toContain('membership changed')
+  })
   it('treats a failed index inspection as an opaque checkout', async () => {
     const root = await newRepo()
     const lane = await laneFor(root, 'index-fail')

@@ -175,7 +175,7 @@ async function git(options, args, cwd, extra = {}) {
         // shortcut: a runner that ignores its abort signal makes this wait unbounded;
         // upgrade if an injected runner becomes untrusted.
         if (extra.waitForExit === true || outer?.aborted === true || error instanceof GitTimeoutError) {
-            if (options.signal === undefined && extra.waitForExit !== true) {
+            if (options.inventorySlot !== true && extra.waitForExit !== true) {
                 // A direct read has no repository-level slot to protect; a runner that
                 // never settles must not hang it forever.
                 let shutdown;
@@ -561,10 +561,10 @@ function stripGitfileEnd(text) {
  * The base is `main` when it exists, else the primary checkout's branch; when
  * neither resolves the repository has no ancestry to measure against.
  */
-export async function resolveRepositoryIdentity(workspace, options = {}) {
+export async function resolveRepositoryIdentity(workspace, options = {}, knownCheckouts) {
     const resolved = optionsWithDefaults(options);
     const cwd = await canonical(workspace);
-    const checkouts = await listCheckouts(cwd, options);
+    const checkouts = knownCheckouts ?? (await listCheckouts(cwd, options));
     const first = checkouts[0];
     if (first === undefined) {
         throw new GitCommandError('the repository reports no primary checkout', null);
@@ -623,18 +623,30 @@ function parseStatus(text, truncated) {
 export async function readStatusSnapshot(cwd, options = {}) {
     return readStatus(optionsWithDefaults(options), cwd);
 }
-/** Detect ignored local files; `.dsh/` is Host-owned state, not user data. */
+/** Detect ignored local files; every ignored path is owner data for removal. */
 async function readIgnored(options, cwd) {
     try {
         const result = await git(options, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], cwd, { maxBytes: 512 * 1024 });
         if (result.truncated) {
             return { files: [], complete: false, issue: 'the ignored-file list was truncated' };
         }
+        if ((result.stderr ?? '').trim() !== '') {
+            return {
+                files: [],
+                complete: false,
+                issue: 'the ignored-file listing reported a traversal diagnostic',
+            };
+        }
+        const text = result.stdout.toString('utf8');
+        if (text !== '' && !text.endsWith('\u0000')) {
+            return {
+                files: [],
+                complete: false,
+                issue: 'the ignored-file list ended mid-record',
+            };
+        }
         return {
-            files: result.stdout
-                .toString('utf8')
-                .split('\u0000')
-                .filter((path) => path !== '' && path !== '.dsh' && !path.startsWith('.dsh/')),
+            files: text.split('\u0000').filter((path) => path !== ''),
             complete: true,
         };
     }
@@ -711,7 +723,8 @@ async function readFlagged(options, cwd) {
     // Verify containment before Git hashes a flagged path: hash-object follows an
     // intermediate junction even though the leaf itself is a plain file.
     for (const entry of flaggedPaths) {
-        if ((await containedLeaf(cwd, entry.path)) === undefined) {
+        const leaf = await containedLeaf(cwd, entry.path);
+        if (leaf === undefined) {
             return {
                 flagged: flaggedPaths.map((item) => ({
                     path: item.path,
@@ -720,6 +733,31 @@ async function readFlagged(options, cwd) {
                 })),
                 complete: false,
                 issue: `flagged file "${entry.path}" resolves outside the checkout through a symlink or junction`,
+            };
+        }
+        try {
+            const stats = await lstat(leaf.path);
+            if ((indexEntries.get(entry.path)?.mode ?? '') !== '120000' && stats.isSymbolicLink()) {
+                return {
+                    flagged: flaggedPaths.map((item) => ({
+                        path: item.path,
+                        tag: item.tag,
+                        differs: true,
+                    })),
+                    complete: false,
+                    issue: `flagged file "${entry.path}" changed to a symlink before hashing`,
+                };
+            }
+        }
+        catch (error) {
+            return {
+                flagged: flaggedPaths.map((item) => ({
+                    path: item.path,
+                    tag: item.tag,
+                    differs: false,
+                })),
+                complete: false,
+                issue: `flagged file "${entry.path}" could not be inspected: ${errorText(error)}`,
             };
         }
     }
@@ -1109,8 +1147,8 @@ async function fileIdentity(path) {
     }
 }
 /** One bounded, failure-safe read of one linked checkout. */
-export async function readWorktree(checkout, identity, options = {}, signal) {
-    const resolved = { ...optionsWithDefaults(options), signal };
+export async function readWorktree(checkout, identity, options = {}, signal, inventorySlot = false) {
+    const resolved = { ...optionsWithDefaults(options), signal, inventorySlot };
     const cwd = checkout.path;
     if (signal?.aborted) {
         return incompleteWorktreeFacts(checkout, 'the worktree read was cancelled');
@@ -1569,26 +1607,45 @@ export async function readRepository(workspace, options = {}) {
     const resolved = optionsWithDefaults(options);
     const identity = await resolveRepositoryIdentity(workspace, options);
     const checkouts = await listCheckouts(workspace, options);
+    let stalled = false;
     const facts = await mapLimit(checkouts, resolved.worktreeConcurrency, async (checkout) => {
+        if (stalled) {
+            return incompleteWorktreeFacts(checkout, 'a previous worktree read did not stop after its deadline');
+        }
         const controller = new AbortController();
         let expired = false;
+        let releaseBound;
+        let shutdown;
+        const bound = new Promise((settle) => {
+            releaseBound = () => settle(undefined);
+        });
         const timer = setTimeout(() => {
             expired = true;
             controller.abort(new Error('the worktree read exceeded its deadline'));
+            // A filesystem call can ignore the abort. Bound the caller's wait, but
+            // stop starting rows once no slot can make progress.
+            shutdown = setTimeout(() => releaseBound?.(), 2_000);
         }, resolved.worktreeTimeoutMs);
         try {
             // The slot stays reserved until the aborted read actually settles; the
             // cancellation starts at the configured deadline, not a fixed shim.
-            const read = await readWorktree(checkout, identity, options, controller.signal);
+            const read = readWorktree(checkout, identity, options, controller.signal, true);
+            const result = await Promise.race([read, bound]);
+            if (result === undefined) {
+                stalled = true;
+                return incompleteWorktreeFacts(checkout, `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms and did not stop`);
+            }
             return expired
                 ? incompleteWorktreeFacts(checkout, `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms`)
-                : read;
+                : result;
         }
         catch (error) {
             return incompleteWorktreeFacts(checkout, `the worktree read failed: ${errorText(error)}`);
         }
         finally {
             clearTimeout(timer);
+            if (shutdown !== undefined)
+                clearTimeout(shutdown);
         }
     });
     let resolvedInTime = true;
@@ -1949,7 +2006,7 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
     if (lastIndex === -1)
         return undefined;
     const lastEntry = last[lastIndex];
-    const lastRepository = await resolveRepositoryIdentity(workspace, options);
+    const lastRepository = await resolveRepositoryIdentity(workspace, options, last);
     const lastCommonId = await fileIdentity(lastRepository.commonDir);
     const lastIdentity = {
         primary: lastRepository.primary,
@@ -1965,8 +2022,7 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
         checkout: lastEntry,
         contains: lastContains,
     };
-    const identityLost = initialCommonId !== undefined &&
-        (lastCommonId === undefined || lastCommonId !== initialCommonId);
+    const identityLost = initialCommonId === undefined || lastCommonId === undefined || lastCommonId !== initialCommonId;
     const registrationMoved = registrationChange(afterEntry, lastEntry) !== undefined ||
         lastRepository.base !== finalBase.base ||
         lastRepository.baseCommit !== finalBase.baseCommit ||

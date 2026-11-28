@@ -173,7 +173,7 @@ async function sleep(ms: number): Promise<void> {
 }
 
 async function reportFiles(root: string): Promise<string[]> {
-  const stateRoot = join(root, '.dsh-setup-reports')
+  const stateRoot = join(root, '..', basename(root) + '-reports')
   try {
     const names: string[] = []
     for (const entry of await readdir(stateRoot, { withFileTypes: true })) {
@@ -354,7 +354,7 @@ function harnessFor(
     readRepository: (workspace) => readRepository(workspace),
     liveAgentCount: async () => (live.running ? 1 : 0),
     remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
-    reportRoot: join(root, '.dsh-setup-reports'),
+    reportRoot: join(root, '..', basename(root) + '-reports'),
     startSchedules: false,
   })
   return {
@@ -424,7 +424,7 @@ async function applyHarness(root: string): Promise<ApplyHarness> {
   const home = await mkdtemp(join(tmpdir(), 'worktrees-acceptance-home-'))
   temporary.push(home)
   process.env.DSH_HOME = home
-  process.env.DSH_SETUP_WORKTREE_REPORT_ROOT = join(root, '.dsh-setup-reports')
+  process.env.DSH_SETUP_WORKTREE_REPORT_ROOT = join(root, '..', basename(root) + '-reports')
   try {
     apply(ctx as never, {
       staleDays: 7,
@@ -570,7 +570,10 @@ describe('acceptance: worktree cleanup', { retry: 0 }, () => {
       const reports = await waitForReportFiles(lateRoot)
       expect(reports.length).toBeGreaterThanOrEqual(1)
       const payload = JSON.parse(
-        await readFile(join(lateRoot, '.dsh-setup-reports', reports[0] as string), 'utf8'),
+        await readFile(
+          join(lateRoot, '..', basename(lateRoot) + '-reports', reports[0] as string),
+          'utf8',
+        ),
       ) as { trigger?: string }
       expect(payload.trigger).toBe('startup')
       const after = worktreePaths(lateRoot)

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readdir, readFile, realpath, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 /**
  * The persistent sweep report: one JSON file per sweep under the machine-local
  * Host state directory
@@ -40,6 +40,8 @@ export class ReportStore {
     /** The latest write failure; cleared by a later successful write. */
     failure;
     options;
+    /** A store-level failure such as an unwritable or checkout-local directory. */
+    storeFailure;
     constructor(primary, options = {}) {
         this.primary = primary;
         this.options = options;
@@ -57,15 +59,49 @@ export class ReportStore {
         }
         const root = this.options.root ?? join(homedir(), '.dsh-setup', 'worktree-reports');
         const target = join(root, this.options.repositoryId);
+        let primary;
+        let rootReal;
+        try {
+            ;
+            [primary, rootReal] = await Promise.all([
+                realpath(this.primary).catch(() => resolve(this.primary)),
+                realpath(root).catch(() => resolve(root)),
+            ]);
+        }
+        catch (error) {
+            this.storeFailure = `the report store could not be resolved: ${errorText(error)}`;
+            return undefined;
+        }
+        const inside = (candidate) => {
+            const rel = relative(primary, candidate);
+            return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+        };
+        if (inside(rootReal)) {
+            this.storeFailure = 'the report store resolves inside a checkout, so nothing was written';
+            return undefined;
+        }
         if (create) {
             try {
                 await mkdir(target, { recursive: true });
             }
-            catch {
+            catch (error) {
+                this.storeFailure = `the report store directory could not be created: ${errorText(error)}`;
                 return undefined;
             }
         }
-        return target;
+        let targetReal;
+        try {
+            targetReal = await realpath(target);
+        }
+        catch {
+            // A missing directory is not a write target; create mode would have made it.
+            return undefined;
+        }
+        if (inside(targetReal)) {
+            this.storeFailure = 'the report store resolves inside a checkout, so nothing was written';
+            return undefined;
+        }
+        return targetReal;
     }
     /** Re-prove the enrolled repository identity supplied by the Host wiring. */
     async identityHolds() {
@@ -95,7 +131,7 @@ export class ReportStore {
         }
         const directory = await this.directory(true);
         if (directory === undefined) {
-            this.fail(at, this.unavailableMessage());
+            this.fail(at, this.storeFailure ?? this.unavailableMessage());
             return false;
         }
         const target = join(directory, name);
@@ -119,9 +155,11 @@ export class ReportStore {
                 this.fail(at, 'the repository identity changed while the report was written');
                 return false;
             }
-            // Atomic publication in the Host-owned directory.
-            await rename(temporary, target);
+            // Atomic publication without replacing an existing report: a same-
+            // timestamp second sweep keeps the first record and surfaces its failure.
+            await link(temporary, target);
             created = false;
+            await unlink(temporary).catch(() => undefined);
         }
         catch (error) {
             if (created)
@@ -141,23 +179,30 @@ export class ReportStore {
     /** The stored reports, newest first. */
     async list() {
         const directory = await this.directory(false);
+        let names = [];
         if (directory === undefined) {
-            if (this.failure === undefined &&
-                (this.options.unavailable === true || this.options.repositoryId === undefined)) {
-                this.fail(new Date().toISOString(), this.unavailableMessage());
+            if (this.options.unavailable === true || this.options.repositoryId === undefined) {
+                if (this.failure === undefined)
+                    this.fail(new Date().toISOString(), this.unavailableMessage());
+                return [];
             }
-            return [];
+            if (this.storeFailure !== undefined) {
+                if (this.failure === undefined)
+                    this.fail(new Date().toISOString(), this.storeFailure);
+                return [];
+            }
         }
-        let names;
-        try {
-            names = (await readdir(directory, { withFileTypes: true }))
-                .filter((entry) => entry.isFile() && REPORT_NAME.test(entry.name))
-                .map((entry) => entry.name)
-                .sort()
-                .reverse();
-        }
-        catch {
-            return [];
+        else {
+            try {
+                names = (await readdir(directory, { withFileTypes: true }))
+                    .filter((entry) => entry.isFile() && REPORT_NAME.test(entry.name))
+                    .map((entry) => entry.name)
+                    .sort()
+                    .reverse();
+            }
+            catch {
+                names = [];
+            }
         }
         const reports = [];
         for (const name of names) {
@@ -170,7 +215,43 @@ export class ReportStore {
                 // A malformed or unreadable report is skipped, never fatal.
             }
         }
-        return reports;
+        // Read-only compatibility: reports from the former checkout-local store
+        // remain visible, but are never written, migrated, or pruned by this store.
+        const legacy = await this.legacyDirectory();
+        if (legacy !== undefined) {
+            for (const name of (await readdir(legacy, { withFileTypes: true }))
+                .filter((entry) => entry.isFile() && REPORT_NAME.test(entry.name))
+                .map((entry) => entry.name)
+                .sort()
+                .reverse()) {
+                try {
+                    const parsed = JSON.parse(await readFile(join(legacy, name), 'utf8'));
+                    if (isSweepReport(parsed))
+                        reports.push(parsed);
+                }
+                catch {
+                    // The legacy entry is ignored, never repaired.
+                }
+            }
+        }
+        return reports.sort((left, right) => right.at.localeCompare(left.at));
+    }
+    /** The former checkout-local reports directory, only when it is inside the primary. */
+    async legacyDirectory() {
+        const candidate = join(this.primary, '.dsh', 'worktrees', 'reports');
+        try {
+            const [primaryReal, legacyReal] = await Promise.all([
+                realpath(this.primary),
+                realpath(candidate),
+            ]);
+            const rel = relative(primaryReal, legacyReal);
+            if (rel.startsWith('..') || isAbsolute(rel))
+                return undefined;
+            return legacyReal;
+        }
+        catch {
+            return undefined;
+        }
     }
     /** Keep only the newest {@link REPORT_RETENTION} recognized regular files. */
     async prune(directory) {

@@ -227,8 +227,10 @@ store per enrolled Git common directory SHALL be keyed by the canonical common d
 filesystem identity, independent of session order and without requiring an OpenSpec ancestor. The
 Host SHALL write no report files into a checkout, so no checkout path, junction, or replacement can
 redirect publication, pruning, or History reads. It SHALL write and prune only inside that Host-owned
-directory, SHALL prune only recognized regular files, and SHALL retain the last 14 reports across
-restarts. When the repository identity cannot be established, the Host SHALL write and prune nothing
+directory after resolving it outside every checkout, refusing an override or junction that lands
+inside one, SHALL prune only recognized regular files, and SHALL retain the last 14 reports across
+restarts. It SHALL read legacy checkout-local reports read-only without writing or pruning them.
+When the repository identity cannot be established, the Host SHALL write and prune nothing
 and SHALL expose the report-write failure. A failed write SHALL be logged, SHALL NOT change a removal
 decision, and the Host SHALL keep the latest failure in memory for the Host lifetime and expose it
 through the `reports` route.
