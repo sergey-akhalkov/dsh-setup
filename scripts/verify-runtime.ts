@@ -186,10 +186,10 @@ function readReport(file: string): VitestReport | undefined {
   }
 }
 
-/** Path key for comparing report entries: case-insensitive only where the filesystem is. */
+/** Path key for comparing report entries: separators and case fold only where the platform does. */
 function normalizedPath(value: string): string {
-  const slashed = value.replaceAll('\\', '/')
-  return process.platform === 'win32' ? slashed.toLowerCase() : slashed
+  if (process.platform !== 'win32') return value
+  return value.replaceAll('\\', '/').toLowerCase()
 }
 
 /** Whether the report names this exact file among its results. */
