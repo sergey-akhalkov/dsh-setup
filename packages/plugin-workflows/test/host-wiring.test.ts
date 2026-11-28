@@ -13825,3 +13825,62 @@ describe('review-round tag-to-worker replay', () => {
     expect(twoText).toContain('2. Docs (lane 2')
   })
 })
+
+describe('review-round exit ordering', () => {
+  it('leaves a lane unassigned when a result arrives after its child exits', {
+    timeout: 120_000,
+  }, async () => {
+    const workspace = await gitGateWorkspace()
+    const host = await engineGateHost(
+      workspace,
+      { taskProgress: true, laneFanout: false },
+      { checkpointApplicability: { minToolCalls: 1000 } },
+    )
+    try {
+      execFileSync('git', ['worktree', 'add', '../wt-late-result', '-b', 'wt-late-result'], {
+        cwd: workspace,
+        stdio: 'ignore',
+      })
+    } catch {
+      // An existing sibling is reused.
+    }
+    const started = await gatePreExecute(
+      host,
+      { description: 'lane-tag: auth#1. Take one.', cwd: '../wt-late-result' },
+      'call-late-result',
+    )
+    expect(started).toMatchObject({ kind: 'continue' })
+    host.addChild('child-late-result', join(workspace, '..', 'wt-late-result'))
+    host.emitAgent('subagent/start', {
+      runId: 'uuid-late-result',
+      provider: 'spawn',
+      id: 'child-late-result',
+      parentSessionId: (host.agent.session as { id: string }).id,
+      local: true,
+    })
+    host.emitAgent('subagent/end', {
+      id: 'child-late-result',
+      runId: 'uuid-late-result',
+      stopReason: 'completed',
+    })
+    await host.emit(
+      'tools/result',
+      {
+        agent: host.agent,
+        callId: 'call-late-result',
+        name: 'subagent',
+        arguments: { description: 'lane-tag: auth#1. Take one.', cwd: '../wt-late-result' },
+      },
+      { isError: false, content: [{ type: 'text', text: 'started child-late-result' }] },
+    )
+    await gateWrite(host, 'openspec/changes/auth/proposal.md')
+    await gateWrite(host, 'src/engine.ts')
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    expect(steered(host)).toContain('lane assignment is missing')
+    const retry = await gateWorkerStart(host, {
+      description: 'lane-tag: auth#1. Take one again.',
+      cwd: '../wt-late-result',
+    })
+    expect((retry.held as { kind?: string }).kind).not.toBe('deny')
+  })
+})

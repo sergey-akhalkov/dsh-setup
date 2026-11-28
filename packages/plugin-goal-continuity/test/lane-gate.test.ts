@@ -500,6 +500,7 @@ describe('the one-lane trigger and the bounded steer', () => {
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
     expect(workerText(harness)).toContain('Unassigned lane positions: 1')
+    expect(workerText(harness)).toContain('"only"')
   })
 
   it('names eight missing lanes by position at the minimum budget', async () => {
@@ -792,8 +793,11 @@ describe('review-round lifecycle regressions', () => {
     expect((retry.decision as { kind?: string }).kind).toBe('continue')
   })
 
-  it('binds an external worker through its run handle without a local child entry', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
+  it('binds an external worker through its catalog name without a local child entry', async () => {
+    const harness = await create({
+      availableTools: ['subagent'],
+      resolveName: (name) => (name === 'external-worker' ? 'external-child' : undefined),
+    })
     harness.turnStart()
     await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
     harness.createWorktree('../wt-docs')
@@ -813,7 +817,8 @@ describe('review-round lifecycle regressions', () => {
       id: 'external-child',
       local: false,
     })
-    harness.toolOutcome('subagent', 'call-external', { text: 'started external-child' })
+    harness.toolOutcome('subagent', 'call-external', { text: 'started external-worker' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
     remedy(harness)
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
@@ -964,4 +969,83 @@ it('finds the checkpoint in the creation directory after the effective cwd moves
   remedy(harness)
   await harness.turnStopping()
   expect(workerText(harness)).not.toContain('Unassigned')
+})
+
+it('resolves an activation name through the catalog and binds the child', async () => {
+  const harness = await create({
+    availableTools: ['subagent'],
+    resolveName: (name) => (name === 'lane-worker' ? 'child-catalog' : undefined),
+  })
+  harness.turnStart()
+  await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'], { mode: 'read' })]))
+  const id = String((await harness.readRecord()).checkpoint)
+  harness.toolCall('subagent', { description: `checkpoint-lane: ${id}/docs. Take it.` })
+  await harness.preExecute(
+    'subagent',
+    { description: `checkpoint-lane: ${id}/docs. Take it.` },
+    'call-catalog',
+  )
+  harness.addChild('child-catalog', harness.workspace)
+  harness.emitAgent('subagent/start', {
+    id: 'child-catalog',
+    runId: 'uuid-catalog',
+    parentSessionId: harness.session.id,
+    provider: 'spawn',
+    local: true,
+  })
+  harness.toolOutcome('subagent', 'call-catalog', { text: 'started lane-worker' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  remedy(harness)
+  await harness.turnStopping()
+  expect(harness.steers).toHaveLength(0)
+})
+
+it('never binds a receipt to a foreign parent child', async () => {
+  const harness = await create({ availableTools: ['subagent'] })
+  harness.turnStart()
+  await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'], { mode: 'read' })]))
+  const id = String((await harness.readRecord()).checkpoint)
+  harness.toolCall('subagent', { description: `checkpoint-lane: ${id}/docs. Take it.` })
+  await harness.preExecute(
+    'subagent',
+    { description: `checkpoint-lane: ${id}/docs. Take it.` },
+    'call-foreign',
+  )
+  harness.emitAgent('subagent/start', {
+    id: 'foreign-child',
+    runId: 'uuid-foreign',
+    parentSessionId: 'other-session',
+    provider: 'spawn',
+    local: true,
+  })
+  harness.toolOutcome('subagent', 'call-foreign', { text: 'started foreign-child' })
+  remedy(harness)
+  await harness.turnStopping()
+  expect(workerText(harness)).toContain('Unassigned lane positions: 1')
+})
+
+it('does not resurrect a worker whose result arrives after its exit', async () => {
+  const harness = await create({ availableTools: ['subagent'] })
+  harness.turnStart()
+  await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'], { mode: 'read' })]))
+  const id = String((await harness.readRecord()).checkpoint)
+  harness.toolCall('subagent', { description: `checkpoint-lane: ${id}/docs. Take it.` })
+  await harness.preExecute(
+    'subagent',
+    { description: `checkpoint-lane: ${id}/docs. Take it.` },
+    'call-late',
+  )
+  harness.addChild('child-late', harness.workspace)
+  harness.emitAgent('subagent/start', {
+    id: 'child-late',
+    runId: 'uuid-late',
+    parentSessionId: harness.session.id,
+    provider: 'spawn',
+    local: true,
+  })
+  harness.endWorker('child-late')
+  harness.toolOutcome('subagent', 'call-late', { text: 'started child-late' })
+  remedy(harness)
+  await harness.turnStopping()
+  expect(workerText(harness)).toContain('Unassigned lane positions: 1')
 })

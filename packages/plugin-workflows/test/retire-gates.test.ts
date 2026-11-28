@@ -2518,7 +2518,7 @@ it('reconciles a live plan assignment with an omitted or lead-relabelled lane', 
     fresh: true,
     workerVisible: true,
     enforceParallel: true,
-    workspace: '/workspace',
+    workspace: root,
     assignments: [assignment],
   })
   expect(omitted).toContain('omits the live worker lane "demo#1"')
@@ -2660,4 +2660,80 @@ it('allows the lead successor after a completed predecessor, with no live assign
       workspace: '/workspace',
     }),
   ).toBeUndefined()
+})
+
+it('redacts a credential-shaped omitted lane and names the checkpoint', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'retire-redact-omit-'))
+  const changeDir = join(root, 'openspec', 'changes', 'sk-abcdefghij')
+  await mkdir(changeDir, { recursive: true })
+  await writeFile(
+    join(changeDir, 'tasks.md'),
+    '# Tasks\n\n## 1. Engine\n\n- [ ] 1.1 Work\n',
+    'utf8',
+  )
+  const heading = { title: '1. Engine', owned: [] as string[] }
+  const issue = checkpointCloseIssue({
+    record: {
+      checkpoint: 'checkpoint-1-aaaaaaaa',
+      outcome: 'continue',
+      lanes: [],
+      bottleneck: undefined,
+    },
+    checkpointId: 'checkpoint-1-aaaaaaaa',
+    observations: [],
+    bottleneckAge: 2,
+    fresh: true,
+    workerVisible: true,
+    enforceParallel: true,
+    workspace: root,
+    assignments: [
+      {
+        laneKey: '1. Engine',
+        planTag: 'sk-abcdefghij#1',
+        change: 'sk-abcdefghij',
+        fingerprint: planHeadingFingerprint('sk-abcdefghij', heading),
+        handle: 'child-a',
+        callId: 'call-a',
+        mode: 'write',
+        scope: [],
+        root: '/tmp/wt-a',
+      },
+    ],
+  })
+  expect(issue).not.toContain('sk-abcdefghij')
+  expect(issue).toContain('checkpoint-1-aaaaaaaa')
+})
+it('does not let a removed heading veto an unrelated checkpoint', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'retire-removed-'))
+  const changeDir = join(root, 'openspec', 'changes', 'demo')
+  await mkdir(changeDir, { recursive: true })
+  await writeFile(join(changeDir, 'tasks.md'), '# Tasks\n', 'utf8')
+  const issue = checkpointCloseIssue({
+    record: {
+      checkpoint: 'checkpoint-1-aaaaaaaa',
+      outcome: 'continue',
+      lanes: [],
+      bottleneck: undefined,
+    },
+    checkpointId: 'checkpoint-1-aaaaaaaa',
+    observations: [],
+    bottleneckAge: 2,
+    fresh: true,
+    workerVisible: true,
+    enforceParallel: true,
+    workspace: root,
+    assignments: [
+      {
+        laneKey: '1. Engine',
+        planTag: 'demo#1',
+        change: 'demo',
+        fingerprint: planHeadingFingerprint('demo', { title: '1. Engine', owned: [] }),
+        handle: 'child-old',
+        callId: 'call-old',
+        mode: 'write',
+        scope: [],
+      },
+    ],
+  })
+  expect(issue).not.toContain('omits the live worker lane')
 })

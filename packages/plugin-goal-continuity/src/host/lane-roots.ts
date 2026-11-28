@@ -66,42 +66,52 @@ async function acquireLock(
   const lock = join(workspace, LOCK_PATH)
   const ownerPath = join(lock, 'owner.json')
   const token = `${String(process.pid)}-${randomUUID()}`
+  const staged = `${lock}.${token}.tmp`
+  const stagedOwner = join(staged, 'owner.json')
   await mkdir(dirname(lock), { recursive: true })
+  await mkdir(staged)
+  try {
+    await ownerWriter(stagedOwner, JSON.stringify({ token, pid: process.pid }))
+  } catch (error) {
+    await rm(staged, { recursive: true, force: true })
+    throw new LaneRootStoreError(`the lane root lock owner could not be written: ${String(error)}`)
+  }
+  const release = async (): Promise<void> => {
+    // Release only the lock this transaction acquired: a holder that was
+    // recovered by a later transaction must not remove its successor.
+    let owner: unknown
+    try {
+      owner = JSON.parse(await readFile(ownerPath, 'utf8'))
+    } catch {
+      return
+    }
+    if (typeof owner !== 'object' || owner === null) return
+    if ((owner as { token?: unknown }).token !== token) return
+    await rm(lock, { recursive: true, force: true })
+  }
   for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
     try {
-      await mkdir(lock)
-      try {
-        await ownerWriter(ownerPath, JSON.stringify({ token, pid: process.pid }))
-      } catch (error) {
-        await rm(lock, { recursive: true, force: true })
-        throw new LaneRootStoreError(
-          `the lane root lock owner could not be written: ${String(error)}`,
-        )
-      }
-      return async () => {
-        // Release only the lock this transaction acquired: a holder that was
-        // recovered by a later transaction must not remove its successor.
-        let owner: unknown
-        try {
-          owner = JSON.parse(await readFile(ownerPath, 'utf8'))
-        } catch {
-          return
-        }
-        if (typeof owner !== 'object' || owner === null) return
-        if ((owner as { token?: unknown }).token !== token) return
-        await rm(lock, { recursive: true, force: true })
-      }
+      // Publishing the fully initialized directory atomically closes the gap
+      // between taking the lock and making its owner readable.
+      await rename(staged, lock)
+      return release
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'EEXIST' && code !== 'EPERM' && code !== 'ENOTEMPTY' && code !== 'EACCES') {
+        await rm(staged, { recursive: true, force: true })
         throw new LaneRootStoreError(`the lane root lock could not be taken: ${String(error)}`)
       }
       if (await lockIsStale(lock, ownerPath)) {
         // Reclaim under a second, exclusive claim: two hosts that both saw the
-        // dead owner must not remove each other's replacement lock.
+        // dead owner must not remove each other's replacement lock. An
+        // abandoned claim is itself recoverable.
         const claim = `${lock}.reclaim`
         try {
           await mkdir(claim)
         } catch {
+          if (await isAbandonedClaim(claim)) {
+            await rm(claim, { recursive: true, force: true })
+          }
           await sleep(LOCK_RETRY_MS)
           continue
         }
@@ -117,7 +127,34 @@ async function acquireLock(
       await sleep(LOCK_RETRY_MS)
     }
   }
+  await rm(staged, { recursive: true, force: true })
   throw new LaneRootStoreError('the lane root lock is held by another reservation')
+}
+
+/** A reclaim claim whose owner never became readable is abandoned by age. */
+async function isAbandonedClaim(claim: string): Promise<boolean> {
+  try {
+    const info = await stat(claim)
+    if (Date.now() - info.mtimeMs <= LOCK_STALE_MS) return false
+    try {
+      const owner = JSON.parse(await readFile(join(claim, 'owner.json'), 'utf8')) as {
+        pid?: unknown
+      }
+      if (typeof owner.pid !== 'number' || !Number.isInteger(owner.pid) || owner.pid <= 0) {
+        return true
+      }
+      if (owner.pid === process.pid) return false
+      process.kill(owner.pid, 0)
+      return false
+    } catch (error) {
+      return (
+        (error as NodeJS.ErrnoException).code === 'ENOENT' ||
+        (error as NodeJS.ErrnoException).code === 'ESRCH'
+      )
+    }
+  } catch {
+    return false
+  }
 }
 
 /** Whether an existing lock can be reclaimed because its owner is verifiably gone. */
@@ -230,6 +267,56 @@ async function storeRoot(workspace: string): Promise<string> {
   return common === undefined ? resolve(workspace) : resolve(workspace, common)
 }
 
+/**
+ * Reconcile reservations written under a checkout's `.dsh` before the store
+ * moved to the repository common directory. This runs under the shared lock,
+ * so an upgrade cannot admit two writers for one root.
+ */
+async function migrateLegacyStore(workspace: string, root: string): Promise<void> {
+  const base = resolve(workspace)
+  if (base === root) return
+  const worktrees = new Set<string>([base])
+  const listed = await git(base, ['worktree', 'list', '--porcelain'])
+  if (listed !== undefined) {
+    for (const line of listed.split(/\r?\n/u)) {
+      if (!line.startsWith('worktree ')) continue
+      const path = line.slice('worktree '.length).trim()
+      if (path !== '') worktrees.add(resolve(path))
+    }
+  }
+  let merged: LaneRootReservation[] | undefined
+  for (const worktree of worktrees) {
+    if (resolve(worktree) === root) continue
+    const legacyPath = join(worktree, LANE_ROOTS_PATH)
+    let text: string
+    try {
+      text = await readFile(legacyPath, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw new LaneRootStoreError(`the lane root store could not be read: ${String(error)}`)
+    }
+    if (text.trim() === '') continue
+    const legacy = await readReservations(worktree)
+    merged ??= await readReservations(root)
+    let changed = false
+    for (const entry of legacy) {
+      if (
+        merged.some(
+          (current) =>
+            current.root === entry.root &&
+            current.callId === entry.callId &&
+            current.session === entry.session,
+        )
+      ) {
+        continue
+      }
+      merged.push(entry)
+      changed = true
+    }
+    if (changed) await rm(legacyPath, { force: true })
+  }
+  if (merged !== undefined) await writeReservations(root, merged)
+}
 async function transaction<T>(
   workspace: string,
   action: (reservations: LaneRootReservation[], root: string) => Promise<T>,
@@ -239,6 +326,7 @@ async function transaction<T>(
   return serialize(root, async () => {
     const release = await acquireLock(root, ownerWriter)
     try {
+      await migrateLegacyStore(workspace, root)
       const reservations = await readReservations(root)
       return await action(reservations, root)
     } finally {
@@ -264,42 +352,48 @@ export async function reserveLaneRoot(
     readonly laneKey: string
     readonly session: string
   },
-  options: { readonly ownerWriter?: (path: string, text: string) => Promise<void> } = {},
+  options: {
+    readonly ownerWriter?: (path: string, text: string) => Promise<void>
+    readonly store?: string
+  } = {},
 ): Promise<LaneRootReservationResult> {
-  return transaction(workspace, async (reservations, root) => {
-    const same = reservations.find(
-      (entry) =>
-        entry.root === input.root &&
-        entry.callId === input.callId &&
-        entry.session === input.session,
-    )
-    if (same !== undefined) return { ok: true }
-    const existing = reservations.find(
-      (entry) =>
-        entry.root === input.root &&
-        !(entry.callId === input.callId && entry.session === input.session),
-    )
-    if (existing !== undefined) {
-      return {
-        ok: false,
-        reason: `the worktree root is already reserved by lane "${existing.laneKey}" (${existing.status}); the first valid write start keeps the root`,
+  return transaction(
+    options.store ?? workspace,
+    async (reservations, root) => {
+      const same = reservations.find(
+        (entry) =>
+          entry.root === input.root &&
+          entry.callId === input.callId &&
+          entry.session === input.session,
+      )
+      if (same !== undefined) return { ok: true }
+      const existing = reservations.find(
+        (entry) =>
+          entry.root === input.root &&
+          !(entry.callId === input.callId && entry.session === input.session),
+      )
+      if (existing !== undefined) {
+        return {
+          ok: false,
+          reason: `the worktree root is already reserved by lane "${existing.laneKey}" (${existing.status}); the first valid write start keeps the root`,
+        }
       }
-    }
-    const now = Date.now()
-    await writeReservations(root, [
-
-      ...reservations.filter(
-        (entry) => entry.callId !== input.callId || entry.session !== input.session,
-      ),
-      {
-        ...input,
-        status: 'pending',
-        at: now,
-        updatedAt: now,
-      },
-    ])
-    return { ok: true }
-  }, options.ownerWriter)
+      const now = Date.now()
+      await writeReservations(root, [
+        ...reservations.filter(
+          (entry) => entry.callId !== input.callId || entry.session !== input.session,
+        ),
+        {
+          ...input,
+          status: 'pending',
+          at: now,
+          updatedAt: now,
+        },
+      ])
+      return { ok: true }
+    },
+    options.ownerWriter,
+  )
 }
 
 /** Bind the reserved root to the live child handle once the start is observed. */
@@ -308,8 +402,9 @@ export async function markLaneRootLive(
   callId: string,
   child: string,
   session?: string,
+  store?: string,
 ): Promise<void> {
-  await transaction(workspace, async (reservations, root) => {
+  await transaction(store ?? workspace, async (reservations, root) => {
     const found = reservations.find(
       (entry) => entry.callId === callId && (session === undefined || entry.session === session),
     )
@@ -330,8 +425,9 @@ export async function releaseLaneRoot(
   workspace: string,
   callId: string,
   session?: string,
+  store?: string,
 ): Promise<void> {
-  await transaction(workspace, async (reservations, root) => {
+  await transaction(store ?? workspace, async (reservations, root) => {
     const next = reservations.filter(
       (entry) => entry.callId !== callId || (session !== undefined && entry.session !== session),
     )
@@ -340,9 +436,16 @@ export async function releaseLaneRoot(
 }
 
 /** Release the reservation a live child held when it exits. */
-export async function releaseLaneRootByChild(workspace: string, child: string): Promise<void> {
-  await transaction(workspace, async (reservations, root) => {
-    const next = reservations.filter((entry) => entry.child !== child)
+export async function releaseLaneRootByChild(
+  workspace: string,
+  child: string,
+  session?: string,
+  store?: string,
+): Promise<void> {
+  await transaction(store ?? workspace, async (reservations, root) => {
+    const next = reservations.filter(
+      (entry) => entry.child !== child || (session !== undefined && entry.session !== session),
+    )
     if (next.length !== reservations.length) await writeReservations(root, next)
   })
 }

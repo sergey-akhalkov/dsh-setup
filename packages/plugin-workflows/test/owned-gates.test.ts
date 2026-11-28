@@ -2213,11 +2213,11 @@ describe('review-round remaining plan regressions', () => {
     const root = await workspace(
       `# Tasks
 
-## 1. Engine (owns \`src/**\`, \`resource:ci/linux\`)
+## 1. Engine (owns \`src/**\`, \`resource:ci linux\`)
 
 - [ ] 1.1 Engine task
 
-## 2. Docs (owns \`docs/**\`, \`resource:ci/linux\`)
+## 2. Docs (owns \`docs/**\`, \`resource:ci linux\`)
 
 - [ ] 2.1 Doc task
 `,
@@ -2228,13 +2228,13 @@ describe('review-round remaining plan regressions', () => {
         change: 'change-a',
         task: '1.1 Engine task',
         status: 'in-progress',
-        reason: 'serial on resource:ci/linux',
+        reason: 'serial on resource:ci linux',
       },
       { runGit: fakeGit(() => IMPLEMENTATION_STATUS, root), session: 'session-1' },
     )
     const decision = await assess(root)
-    expect(decision.steer).not.toContain('1. Engine (owns `src/**`, `resource:ci/linux`)')
-    expect(decision.steer).toContain('2. Docs (owns `docs/**`, `resource:ci/linux`)')
+    expect(decision.steer).not.toContain('1. Engine (owns `src/**`, `resource:ci linux`)')
+    expect(decision.steer).toContain('2. Docs (owns `docs/**`, `resource:ci linux`)')
   })
 
   it('renders a checkout that can retry an existing branch', async () => {
@@ -2243,7 +2243,18 @@ describe('review-round remaining plan regressions', () => {
     )
     const decision = await assess(root)
     expect(decision.steer).toContain(
-      'git worktree add ../wt-change-a-1 -b lane-change-a-1 || git worktree add ../wt-change-a-1 lane-change-a-1',
+      'git worktree add ../wt-change-a-1 -b lane-change-a-1 || git -C ../wt-change-a-1 rev-parse --show-toplevel',
     )
+  })
+
+  it('reuses an existing sibling checkout instead of adding it again', async () => {
+    const root = await workspace(
+      '# Tasks\n\n## 1. Engine (owns `src/**`)\n\n- [ ] 1.1 Engine task\n',
+    )
+    await mkdir(join(root, '..', 'wt-change-a-1'), { recursive: true })
+    await writeFile(join(root, '..', 'wt-change-a-1', '.git'), 'gitdir: x', 'utf8')
+    const decision = await assess(root)
+    expect(decision.steer).toContain('git -C ../wt-change-a-1 rev-parse --show-toplevel')
+    expect(decision.steer).not.toContain('|| git worktree add ../wt-change-a-1')
   })
 })
