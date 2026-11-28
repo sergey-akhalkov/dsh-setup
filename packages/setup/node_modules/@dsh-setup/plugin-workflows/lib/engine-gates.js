@@ -3,7 +3,7 @@ import { readdir, readFile, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { CHANGE_NAME } from './command-parse.js';
 import { lastCodeWriteAt } from './evidence.js';
-import { evaluateLaneParity, evaluateProgressParity, laneScopeContains, } from './gates.js';
+import { evaluateLaneParity, evaluateProgressParity, } from './gates.js';
 import { defaultGit, worktreeDigest } from './git.js';
 import { notePathFor, readProgressNote } from './notes.js';
 import { reviewerBinding, taskReviewCoverage, } from './parity.js';
@@ -611,7 +611,8 @@ function headingForLane(lane, change, headings) {
     // An ad-hoc checkpoint lane has no plan position; its scope names the heading.
     const scopes = lane.scope.filter((entry) => !isResourceEntry(entry));
     return headings.find((heading) => heading.owned.length > 0 &&
-        heading.owned.some((owned) => scopes.some((scope) => laneScopeContains(scope, owned) || laneScopeContains(owned, scope))));
+        heading.owned.every((owned) => scopes.some((scope) => scopeCovers(scope, owned))) &&
+        scopes.every((scope) => heading.owned.some((owned) => scopeCovers(owned, scope))));
 }
 function laneRunnableView(lane, byId) {
     if (lane.state !== 'running')
@@ -713,7 +714,7 @@ export async function lanePlanEvidence(workspace, change, session, turn, note, c
             const lead = record.lanes.find((lane) => lane.owner === 'lead' &&
                 laneRunnableView(lane, byId) &&
                 headingForLane(lane, change, headings)?.title === heading.title);
-            if (lead !== undefined)
+            if (lead !== undefined && current.size === 0)
                 current.add(heading.title);
         }
     }

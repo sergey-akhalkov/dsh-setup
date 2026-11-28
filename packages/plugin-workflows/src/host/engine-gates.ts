@@ -8,7 +8,6 @@ import {
   evaluateLaneParity,
   evaluateProgressParity,
   type LaneParityLane,
-  laneScopeContains,
 } from './gates.js'
 import { defaultGit, type GitRunner, worktreeDigest } from './git.js'
 import { notePathFor, type ProgressNote, readProgressNote } from './notes.js'
@@ -823,9 +822,8 @@ function headingForLane(
   return headings.find(
     (heading) =>
       heading.owned.length > 0 &&
-      heading.owned.some((owned) =>
-        scopes.some((scope) => laneScopeContains(scope, owned) || laneScopeContains(owned, scope)),
-      ),
+      heading.owned.every((owned) => scopes.some((scope) => scopeCovers(scope, owned))) &&
+      scopes.every((scope) => heading.owned.some((owned) => scopeCovers(owned, scope))),
   )
 }
 
@@ -944,7 +942,7 @@ export async function lanePlanEvidence(
           laneRunnableView(lane, byId) &&
           headingForLane(lane, change, headings)?.title === heading.title,
       )
-      if (lead !== undefined) current.add(heading.title)
+      if (lead !== undefined && current.size === 0) current.add(heading.title)
     }
   }
   const serial = new Set<string>()

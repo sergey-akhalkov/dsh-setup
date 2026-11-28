@@ -2636,3 +2636,28 @@ it('redacts a credential-shaped missing lane id and keeps the checkpoint id', ()
     })
     expect(issue).not.toContain('relabels the live worker lane')
   })
+
+it('allows the lead successor after a completed predecessor, with no live assignment', () => {
+  expect(
+    checkpointCloseIssue({
+      record: {
+        outcome: 'continue',
+        lanes: [{ id: 'a', owner: 'lane-a', scope: ['src'], state: 'done' }],
+        bottleneck: {
+          id: 'guard',
+          owner: 'lead',
+          action: 'lead_action',
+          blockingLanes: [],
+          targets: ['src/app.ts'],
+        },
+      },
+      checkpointId: 'checkpoint-1-aaaaaaaa',
+      observations: [{ toolName: 'write', arguments: { file_path: 'src/app.ts' }, ok: true }],
+      bottleneckAge: 2,
+      fresh: true,
+      workerVisible: true,
+      enforceParallel: true,
+      workspace: '/workspace',
+    }),
+  ).toBeUndefined()
+})

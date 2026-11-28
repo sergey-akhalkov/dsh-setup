@@ -2097,3 +2097,59 @@ it('reads a nested session checkpoint from the effective session directory', asy
   })
   expect(decision.lanes?.map((lane) => lane.n)).toEqual([1])
 })
+
+  it('does not let a one-file ad-hoc lead lane make a broader heading current', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Engine (owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Docs (owns \`docs/**\`)
+
+- [ ] 2.1 Doc task
+`,
+    )
+    const directory = join(
+      root,
+      '.dsh',
+      'work-checkpoints',
+      createHash('sha256').update('session-1').digest('hex').slice(0, 16),
+    )
+    await mkdir(directory, { recursive: true })
+    await writeFile(
+      join(directory, '1.json'),
+      JSON.stringify({
+        checkpoint: 'checkpoint-1-aaaaaaaa',
+        lanes: [
+          {
+            id: 'adhoc',
+            owner: 'lead',
+            scope: ['src/one.ts'],
+            state: 'running',
+            blockedBy: [],
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const decision = await evaluateOwnedLaneGate({
+      workspace: root,
+      change: 'change-a',
+      calls: [
+        {
+          callId: 'write-1',
+          name: 'write',
+          arguments: { file_path: 'src/engine.ts' },
+          ok: true,
+          turn: 1,
+        },
+      ],
+      turn: 1,
+      codeChanged: true,
+      session: 'session-1',
+      retainedTicks: [taskIdOf('Doc task')],
+    })
+    expect(decision.lanes?.map((lane) => lane.n)).toEqual([1])
+  })

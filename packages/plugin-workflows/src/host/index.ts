@@ -2197,7 +2197,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       for (const entry of record.lanes) {
         if (typeof entry !== 'object' || entry === null) continue
         const lane = entry as Record<string, unknown>
-        if (lane.id !== tag.laneId || typeof lane.owner !== 'string') continue
+        if (
+          lane.id !== tag.laneId &&
+          lane.idDigest !==
+            createHash('sha256').update(tag.laneId ?? '').digest('hex').slice(0, 16)
+        ) {
+          continue
+        }
+        if (typeof lane.owner !== 'string') continue
         const scope = Array.isArray(lane.scope)
           ? lane.scope.filter((item): item is string => typeof item === 'string')
           : []

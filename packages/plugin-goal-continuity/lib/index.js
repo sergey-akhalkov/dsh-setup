@@ -4016,6 +4016,7 @@ function storedLanes(lanes, workspace) {
         state: lane.state,
         blockedBy: storedList(lane.blockedBy, workspace, MAX_CHECKPOINT_PATH_CHARS),
         mode: lane.mode,
+        idDigest: laneIdDigest(lane.id),
     }));
 }
 /** The bounded, redacted bottleneck the local record stores. */
@@ -4612,7 +4613,9 @@ function laneStartOf(ctx, agent, args) {
         }
     }
     for (const raw of lanes) {
-        if (!isRecord(raw) || raw.id !== tag.laneId)
+        if (!isRecord(raw))
+            continue;
+        if (raw.id !== tag.laneId && raw.idDigest !== laneIdDigest(tag.laneId))
             continue;
         if (typeof raw.owner !== 'string' || typeof raw.id !== 'string')
             return undefined;
@@ -4631,13 +4634,13 @@ function laneStartOf(ctx, agent, args) {
             blockedBy,
             mode,
         };
-        const fingerprint = fingerprints.get(laneIdDigest(lane.id));
+        const fingerprint = fingerprints.get(laneIdDigest(tag.laneId ?? lane.id));
         if (fingerprint === undefined)
             return undefined;
         return {
             callId: '',
             tag,
-            laneKey: lane.id,
+            laneKey: tag.laneId ?? lane.id,
             fingerprint,
             mode,
             ...(cwd === undefined ? {} : { cwd }),
@@ -4669,7 +4672,7 @@ function installLaneLifecycle(ctx, stateFor) {
         if (scoped?.on === undefined)
             return;
         bound.add(agent);
-        const workspace = () => workspaceFor(ctx, agent);
+        const workspace = () => stateWorkspaceFor(ctx, agent);
         const completeLaneStart = (state, pending, handle) => {
             state.pendingLaneStarts.delete(pending.callId);
             state.laneStartResults.delete(pending.callId);
@@ -4820,8 +4823,8 @@ function installLaneRootGuard(ctx, stateFor) {
                 state.pendingLaneStarts.set(callId, { ...target, callId });
                 return next();
             }
-            const workspace = workspaceFor(ctx, agent);
-            const sessionCwd = workspace;
+            const workspace = stateWorkspaceFor(ctx, agent);
+            const sessionCwd = workspaceFor(ctx, agent);
             if (target.cwd === undefined) {
                 return {
                     kind: 'deny',

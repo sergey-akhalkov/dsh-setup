@@ -2872,6 +2872,8 @@ export interface LanePlan {
   readonly mode: 'read' | 'write'
   /** Whether the call omitted `mode`; a plan-bound lane then inherits the heading's. */
   readonly modeOmitted?: boolean
+  /** Digest of the unredacted lane id, for a bounded record id. */
+  readonly idDigest?: string
 }
 
 /** The bottleneck and the remedy the plugin verifies before the close. */
@@ -5360,6 +5362,7 @@ function storedLanes(lanes: readonly LanePlan[], workspace: string): LanePlan[] 
     state: lane.state,
     blockedBy: storedList(lane.blockedBy, workspace, MAX_CHECKPOINT_PATH_CHARS),
     mode: lane.mode,
+    idDigest: laneIdDigest(lane.id),
   }))
 }
 
@@ -6091,7 +6094,8 @@ function laneStartOf(
     }
   }
   for (const raw of lanes) {
-    if (!isRecord(raw) || raw.id !== tag.laneId) continue
+    if (!isRecord(raw)) continue
+    if (raw.id !== tag.laneId && raw.idDigest !== laneIdDigest(tag.laneId)) continue
     if (typeof raw.owner !== 'string' || typeof raw.id !== 'string') return undefined
     const scope = Array.isArray(raw.scope)
       ? raw.scope.filter((entry): entry is string => typeof entry === 'string')
@@ -6108,12 +6112,12 @@ function laneStartOf(
       blockedBy,
       mode,
     }
-    const fingerprint = fingerprints.get(laneIdDigest(lane.id))
+    const fingerprint = fingerprints.get(laneIdDigest(tag.laneId ?? lane.id))
     if (fingerprint === undefined) return undefined
     return {
       callId: '',
       tag,
-      laneKey: lane.id,
+      laneKey: tag.laneId ?? lane.id,
       fingerprint,
       mode,
       ...(cwd === undefined ? {} : { cwd }),
@@ -6148,7 +6152,7 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
     ).ctx
     if (scoped?.on === undefined) return
     bound.add(agent)
-    const workspace = (): string => workspaceFor(ctx, agent)
+    const workspace = (): string => stateWorkspaceFor(ctx, agent)
     const completeLaneStart = (
       state: AgentState,
       pending: PendingLaneStart,
@@ -6300,8 +6304,8 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
         state.pendingLaneStarts.set(callId, { ...target, callId })
         return next()
       }
-      const workspace = workspaceFor(ctx, agent)
-      const sessionCwd = workspace
+      const workspace = stateWorkspaceFor(ctx, agent)
+      const sessionCwd = workspaceFor(ctx, agent)
       if (target.cwd === undefined) {
         return {
           kind: 'deny' as const,

@@ -808,11 +808,12 @@ describe('review-round lifecycle regressions', () => {
       'call-external',
     )
     harness.emitAgent('subagent/start', {
-      runId: 'run-call-external',
+      runId: 'uuid-external-provider',
       provider: 'external',
       id: 'external-child',
       local: false,
     })
+    harness.toolOutcome('subagent', 'call-external', { text: 'started external-child' })
     remedy(harness)
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
@@ -936,3 +937,19 @@ it('keeps a valid plan assignment when a checkpoint-shaped tag names it', async 
   await harness.turnStopping()
   expect(workerText(harness)).not.toContain('Unassigned')
 })
+
+  it('assigns a long ad-hoc lane id through its stored digest', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    const long = 'a'.repeat(130)
+    harness.turnStart()
+    await harness.checkpoint(plan([lane(long, 'lane-a', ['src/a.ts'])]))
+    const id = String((await harness.readRecord()).checkpoint)
+    const started = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/${long}. Take it.`,
+      cwd: '../wt-long',
+    })
+    expect((started.decision as { kind?: string }).kind).toBe('continue')
+    remedy(harness)
+    await harness.turnStopping()
+    expect(workerText(harness)).not.toContain('Unassigned')
+  })
