@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveOwnership, } from './definitions.js';
-import { sectionSelectable, taskSections } from './tasks.js';
+import { adHocLaneFingerprint, PLAN_LANE_ID, planHeadingFingerprint, startTagsOf, tagNamesLane, } from './lanes.js';
+import { sectionSelectable, taskLanes, taskSections } from './tasks.js';
 /**
  * The release-bound retirement parity: the tracked report, its template
  * hashes, the verify settings contract, and the legacy decisions the owned
@@ -768,6 +769,49 @@ export function taskReviewCoverage(workspace, change, rule, options = {}) {
     }
     return { ok: gaps.length === 0, gaps };
 }
+function persistedDecisions(record) {
+    if (!Array.isArray(record.decisions))
+        return [];
+    return record.decisions.flatMap((entry) => {
+        if (!isRecord(entry))
+            return [];
+        if (typeof entry.id !== 'string' || typeof entry.askCallId !== 'string')
+            return [];
+        if (entry.kind !== 'answered' && entry.kind !== 'assumed')
+            return [];
+        return [
+            {
+                id: entry.id,
+                askCallId: entry.askCallId,
+                kind: entry.kind,
+                ...(typeof entry.reversible === 'boolean' ? { reversible: entry.reversible } : {}),
+            },
+        ];
+    });
+}
+/** Recompute the write-time digest over the persisted record the close reads. */
+function checkpointRecordDigest(record) {
+    if (typeof record.checkpoint !== 'string' ||
+        typeof record.revision !== 'number' ||
+        !Array.isArray(record.decisions)) {
+        return undefined;
+    }
+    return createHash('sha256')
+        .update(JSON.stringify({
+        checkpointId: record.checkpoint,
+        revision: record.revision,
+        decisions: record.decisions,
+        ...(typeof record.bottleneckAge === 'number'
+            ? {
+                bottleneckAge: record.bottleneckAge,
+                ...(typeof record.bottleneckChanged === 'boolean'
+                    ? { bottleneckChanged: record.bottleneckChanged }
+                    : {}),
+            }
+            : {}),
+    }))
+        .digest('hex');
+}
 function stringList(value) {
     return Array.isArray(value)
         ? value.filter((entry) => typeof entry === 'string')
@@ -844,6 +888,7 @@ function lanesOf(record) {
                 : [],
         state: typeof lane.state === 'string' ? lane.state.trim() : 'running',
         blockedBy: stringList(lane.blockedBy).map((entry) => entry.trim()),
+        mode: lane.mode === 'read' ? 'read' : 'write',
     }));
 }
 function runnableLanes(lanes) {
@@ -857,38 +902,159 @@ function runnableLanes(lanes) {
 function isResourceScope(value) {
     return value.startsWith('resource:');
 }
-function scopeOverlaps(left, right, workspace) {
-    const parts = (value) => {
-        const absolute = resolveWorkspacePath(value, workspace);
-        const folded = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
-        return folded.replaceAll('\\', '/').split('/').filter(Boolean);
-    };
-    return left.some((a) => right.some((b) => {
-        // Resource scopes are exact identifiers, never paths.
-        if (isResourceScope(a) || isResourceScope(b)) {
-            return isResourceScope(a) && isResourceScope(b) && a === b;
-        }
-        const x = parts(a);
-        const y = parts(b);
-        // The repository root contains every scope, including a '.' entry.
-        if (x.length === 0 || y.length === 0)
-            return true;
-        const min = Math.min(x.length, y.length);
-        return x.slice(0, min).every((part, index) => part === y[index]);
-    }));
+/** Whether one runnable lane shares a `resource:` entry with another runnable lane. */
+function resourceSerial(lane, runnable) {
+    return runnable.some((other) => other.id !== lane.id &&
+        lane.scope.some((entry) => isResourceScope(entry) && other.scope.some((peer) => peer === entry)));
 }
-function parallelPlan(record, workspace) {
-    const runnable = runnableLanes(lanesOf(record));
-    for (let i = 0; i < runnable.length; i += 1) {
-        for (let j = i + 1; j < runnable.length; j += 1) {
-            const left = runnable[i];
-            const right = runnable[j];
-            if (left.owner !== right.owner && !scopeOverlaps(left.scope, right.scope, workspace)) {
+/** One path scope as folded path components. */
+function scopeParts(value, workspace) {
+    const absolute = resolveWorkspacePath(value, workspace).replaceAll('\\', '/');
+    const folded = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+    return folded.split('/').filter((part) => part !== '' && part !== '.');
+}
+/** Whether two owned path scopes overlap, with a `**` segment covering the rest. */
+function pathScopesOverlap(left, right, workspace) {
+    const overlap = (one, other) => {
+        const [shorter, longer] = one.length <= other.length ? [one, other] : [other, one];
+        for (let index = 0; index < shorter.length; index += 1) {
+            const part = shorter[index];
+            if (part === '**')
                 return true;
-            }
+            if (part !== longer[index])
+                return false;
+        }
+        return true;
+    };
+    const leftPaths = left.filter((entry) => !isResourceScope(entry));
+    const rightPaths = right.filter((entry) => !isResourceScope(entry));
+    return leftPaths.some((one) => rightPaths.some((other) => overlap(scopeParts(one, workspace), scopeParts(other, workspace))));
+}
+/** The human position of one lane in its checkpoint record. */
+function lanePosition(lanes, lane) {
+    return lanes.indexOf(lane) + 1;
+}
+/**
+ * The current lane identity and fingerprint of one checkpoint lane. A plan
+ * lane is resolved through the current `tasks.md` heading; a missing heading or
+ * a changed mode means the checkpoint no longer matches the plan, so the close
+ * refuses a stale plan instead of silently dropping every lane.
+ */
+function currentLaneIdentity(lane, workspace) {
+    const plan = PLAN_LANE_ID.exec(lane.id);
+    if (plan === null) {
+        return {
+            laneKey: lane.id,
+            change: '',
+            fingerprint: adHocLaneFingerprint(lane),
+        };
+    }
+    const change = plan[1] ?? '';
+    let markdown;
+    try {
+        markdown = readFileSync(join(workspace, 'openspec', 'changes', change, 'tasks.md'), 'utf8');
+    }
+    catch {
+        // An unreadable plan is not evidence against the checkpoint.
+        return undefined;
+    }
+    const heading = taskLanes(markdown).find((entry) => entry.n === Number(plan[2]));
+    if (heading === undefined) {
+        return { stale: `the checkpoint lane "${lane.id}" no longer exists in the plan` };
+    }
+    if (heading.mode !== lane.mode) {
+        return {
+            stale: `the checkpoint lane "${lane.id}" changed mode from "${lane.mode}" to "${heading.mode}" in the plan`,
+        };
+    }
+    return {
+        laneKey: heading.title,
+        change,
+        fingerprint: planHeadingFingerprint(change, heading),
+    };
+}
+/**
+ * The planning rules the shipped checkpoint close enforces: at most one
+ * runnable lead lane, no overlapping path scopes (a shared resource never
+ * excuses overlapping writes), a stale checkpoint when a plan heading moved,
+ * and one live assignment per runnable non-lead, non-resource-serial lane.
+ */
+export function checkpointLaneIssue(record, workspace, assignments) {
+    const lanes = lanesOf(record);
+    const runnable = runnableLanes(lanes);
+    // An unnamed or scoped-less lane is part of an unreadable plan: the close
+    // fails open on it instead of refusing a worker it cannot match.
+    const valid = runnable.filter((lane) => lane.id !== '' && lane.owner !== '' && lane.scope.length > 0);
+    const positions = (entries) => entries.map((lane) => String(lanePosition(lanes, lane))).join(', ');
+    const lead = valid.filter((lane) => lane.owner === 'lead');
+    if (lead.length > 1) {
+        return `the checkpoint has ${String(lead.length)} runnable lead-owned lanes (positions ${positions(lead)}); at most one runnable lane may be owned by lead, even when two lead lanes share a resource. Reassign one to a non-lead owner or order it with blockedBy`;
+    }
+    for (let left = 0; left < valid.length; left += 1) {
+        for (let right = left + 1; right < valid.length; right += 1) {
+            const one = valid[left];
+            const other = valid[right];
+            if (!pathScopesOverlap(one.scope, other.scope, workspace))
+                continue;
+            return `lanes at positions ${String(lanePosition(lanes, one))} and ${String(lanePosition(lanes, other))} overlap in their path scopes; merge them into one lane or order one with blockedBy (a shared resource does not resolve overlapping writes)`;
         }
     }
-    return false;
+    const missing = [];
+    for (const lane of valid) {
+        if (lane.owner === 'lead' || resourceSerial(lane, valid))
+            continue;
+        const identity = currentLaneIdentity(lane, workspace);
+        if (identity === undefined)
+            continue;
+        if ('stale' in identity)
+            return `${identity.stale}; call work_checkpoint again before the close`;
+        const covered = assignments.some((assignment) => assignment.laneKey === identity.laneKey &&
+            assignment.fingerprint === identity.fingerprint &&
+            (identity.change === '' || assignment.change === identity.change));
+        if (!covered)
+            missing.push(lane);
+    }
+    if (missing.length > 0) {
+        return `the checkpoint has runnable non-lead lanes without a live tagged worker at positions ${positions(missing)}; start one tagged worker per lane whose name or description carries its lane tag, or amend the plan in a new work_checkpoint`;
+    }
+    return undefined;
+}
+/**
+ * Whether the plan holds independent work a worker must take: any runnable
+ * lane whose owner is not the lead and that is not part of a shared-resource
+ * serial group. One lane is enough.
+ */
+export function parallelPlan(record, _workspace) {
+    const runnable = runnableLanes(lanesOf(record));
+    return runnable.some((lane) => lane.owner !== 'lead' && !resourceSerial(lane, runnable));
+}
+/**
+ * The runnable lanes without an assignment. When live assignments are supplied
+ * they decide coverage by lane key and fingerprint; otherwise this is the raw
+ * list a conformance check compares (no observations can cover it).
+ */
+export function missingWorkerLanes(record, workspace, later, checkpointId, assignments) {
+    const runnable = runnableLanes(lanesOf(record));
+    return runnable.filter((lane) => {
+        if (lane.id === '' || lane.owner === '' || lane.scope.length === 0)
+            return false;
+        if (lane.owner === 'lead' || resourceSerial(lane, runnable))
+            return false;
+        if (assignments !== undefined) {
+            const identity = currentLaneIdentity(lane, workspace);
+            if (identity === undefined || 'stale' in identity)
+                return false;
+            return !assignments.some((assignment) => assignment.laneKey === identity.laneKey &&
+                assignment.fingerprint === identity.fingerprint &&
+                (identity.change === '' || assignment.change === identity.change));
+        }
+        return !later.some((entry) => {
+            if (!isWorkerStart(entry) || !entry.ok)
+                return false;
+            const tags = startTagsOf(entry.arguments);
+            return tags.length === 1 && tagNamesLane(tags[0], checkpointId, lane);
+        });
+    });
 }
 /**
  * The owned checkpoint rules beyond the tool's own validation: freshness, a
@@ -920,6 +1086,22 @@ export function checkpointCloseIssue(input) {
         return (input.checkpointAt === undefined || (entry.at !== undefined && entry.at > input.checkpointAt));
     });
     const stale = input.fresh === false;
+    // A newer failed overwrite must keep the close pending; the older passing
+    // record is superseded and cannot authorize this turn.
+    let latestAttempt;
+    let latestAttemptOrder = -1;
+    for (const [index, entry] of input.observations.entries()) {
+        if (entry.toolName !== 'work_checkpoint')
+            continue;
+        const order = entry.seq ?? index;
+        if (order > latestAttemptOrder) {
+            latestAttempt = entry;
+            latestAttemptOrder = order;
+        }
+    }
+    if (latestAttempt !== undefined && !latestAttempt.ok) {
+        return 'the latest work_checkpoint failed to record; retry it before the close';
+    }
     // The producer can fail to overwrite an older done record; the latest
     // validated arguments are the authoritative attempted outcome.
     const outcome = typeof rawArguments?.outcome === 'string'
@@ -928,17 +1110,22 @@ export function checkpointCloseIssue(input) {
             ? record.outcome
             : '';
     if (outcome !== 'continue') {
+        // A done plan is stale once a newer human answer is in the log; the owned
+        // close cannot prove that answer was considered without an amendment.
+        const latest = input.checkpointOrder;
+        const newer = (input.questionReplies ?? []).find((reply) => latest === undefined || reply.order > latest);
+        if (!stale && newer !== undefined) {
+            return `a newer answer to ask ${newer.askCallId} arrived after this checkpoint; record an amended work_checkpoint naming it before the close`;
+        }
         return stale
             ? 'the checkpoint is older than the configured step interval; call work_checkpoint again before the close'
             : undefined;
     }
     const workerVisible = input.workerVisible !== false;
-    if (!stale &&
-        input.enforceParallel !== false &&
-        workerVisible &&
-        parallelPlan(lanesSource, workspace) &&
-        !taggedWorkerStart(later, input.checkpointId)) {
-        return `the checkpoint has parallel runnable lanes; start one tagged worker whose arguments name "${input.checkpointId}", or amend the plan in a new work_checkpoint`;
+    if (!stale && input.enforceParallel !== false && workerVisible) {
+        const issue = checkpointLaneIssue(lanesSource, workspace, input.assignments ?? []);
+        if (issue !== undefined)
+            return issue;
     }
     const bottleneck = rawBottleneck ?? record.bottleneck;
     if (bottleneck === undefined) {
@@ -950,6 +1137,7 @@ export function checkpointCloseIssue(input) {
     if (id === '') {
         return 'the checkpoint bottleneck has no id; refresh work_checkpoint with a named bottleneck';
     }
+    let decisionEscape = false;
     if (action === 'worker_start') {
         if (!taggedWorkerStart(later, input.checkpointId, id)) {
             return `execute the bottleneck remedy: start a tagged worker that names checkpoint "${input.checkpointId}" and bottleneck "${id}", or record a route change in a new work_checkpoint`;
@@ -968,9 +1156,62 @@ export function checkpointCloseIssue(input) {
         }
     }
     else if (action === 'user_decision') {
-        if (!later.some((entry) => entry.toolName === 'ask_user_question')) {
-            return `bottleneck "${id}" needs a user decision; ask the user before the close`;
+        const decisions = persistedDecisions(record);
+        const decision = decisions.find((entry) => entry.id === id || entry.askCallId === id);
+        if (decision === undefined) {
+            return `bottleneck "${id}" needs the authenticated answer or assumption recorded in an amended work_checkpoint; a dispatched or pending question alone does not satisfy it`;
         }
+        if (decision.kind === 'assumed') {
+            if (decision.reversible !== true) {
+                return `bottleneck "${id}" records an assumed decision that is not reversible; record an authenticated answer or a reversible operational default`;
+            }
+            if (input.defaultOnPending !== true) {
+                return `bottleneck "${id}" records an assumed decision while the effective defaultOnPending policy is not enabled; record the authenticated answer instead`;
+            }
+        }
+        // The record must be the latest host-observed write, not an older file a failed overwrite left behind.
+        const lastCheckpointCall = input.observations
+            .filter((entry) => entry.ok && entry.toolName === 'work_checkpoint')
+            .reduce((last, entry) => (last === undefined || (entry.seq ?? 0) >= (last.seq ?? 0) ? entry : last), undefined);
+        if (lastCheckpointCall === undefined) {
+            return `bottleneck "${id}" has no host-observed authenticated checkpoint; call work_checkpoint again before the close`;
+        }
+        const digest = typeof lastCheckpointCall.detail === 'string'
+            ? /Decision digest ([a-f0-9]{64})/u.exec(lastCheckpointCall.detail)?.[1]
+            : undefined;
+        if (lastCheckpointCall.callId === undefined ||
+            record.callId !== lastCheckpointCall.callId ||
+            digest === undefined ||
+            record.digest !== digest) {
+            return `bottleneck "${id}" records a stale checkpoint decision; the latest host-observed work_checkpoint does not match the record, so call work_checkpoint again before the close`;
+        }
+        // The tool result proves the call; the persisted fields prove the decision the
+        // close reads. A record edited after the write keeps the same digest only if
+        // this recomputation matches both copies.
+        const recomputed = checkpointRecordDigest(record);
+        if (recomputed === undefined || record.digest !== recomputed || digest !== recomputed) {
+            return `bottleneck "${id}" records decisions that do not match its write-time digest; call work_checkpoint again before the close`;
+        }
+        const order = input.checkpointOrder ?? lastCheckpointCall.seq;
+        // Any answer after the checkpoint, even for a different question, needs an
+        // amendment before the close can prove the decision set is current.
+        const newerAnswer = (input.questionReplies ?? []).find((reply) => reply.askCallId !== decision.askCallId && order !== undefined && reply.order > order);
+        if (newerAnswer !== undefined) {
+            return `a newer answer to ask ${newerAnswer.askCallId} arrived after the checkpoint; record an amended work_checkpoint naming it before the close`;
+        }
+        if (decision.kind === 'assumed') {
+            const superseded = (input.questionReplies ?? []).some((reply) => reply.askCallId === decision.askCallId && (order === undefined || reply.order > order));
+            if (superseded) {
+                return `a late answer to the question behind bottleneck "${id}" supersedes its assumed decision; record the answered decision in a new work_checkpoint`;
+            }
+        }
+        else {
+            const reply = (input.questionReplies ?? []).find((entry) => entry.askCallId === decision.askCallId);
+            if (reply !== undefined && order !== undefined && reply.order >= order) {
+                return `the answer recorded for bottleneck "${id}" arrived after the checkpoint; record the amended answered decision before the close`;
+            }
+        }
+        decisionEscape = true;
     }
     else {
         return `bottleneck "${id}" has an unknown action "${action}"; use worker_start, lead_action, or user_decision`;
@@ -999,10 +1240,8 @@ export function checkpointCloseIssue(input) {
         : typeof record.bottleneckAge === 'number'
             ? record.bottleneckAge
             : 0;
-    if (age >= input.bottleneckAge &&
-        record.bottleneckChanged !== true &&
-        action !== 'user_decision') {
-        return `bottleneck "${id}" survived ${String(age)} consecutive checkpoints; change the owner, the blocking lane, or ask the user for a decision before the close`;
+    if (age >= input.bottleneckAge && record.bottleneckChanged !== true && !decisionEscape) {
+        return `bottleneck "${id}" survived ${String(age)} consecutive checkpoints; change the owner, the blocking lane, or record an authenticated user decision before the close`;
     }
     if (stale) {
         return 'the checkpoint is older than the configured step interval; call work_checkpoint again before the close';

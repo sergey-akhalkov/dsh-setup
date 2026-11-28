@@ -71,16 +71,40 @@ At the deadline the tool returns `{pending: true, callId}` with a message and th
 question stays answerable, so a pending result is not a lost question. It is neither a pause nor
 permission:
 
-- continue independent work; a question never ends a turn and the agent never asks whether to
-  continue;
-- take the `(Recommended)` option only for a reversible operational choice, and record that assumption
-  in the next checkpoint so it is visible and can be revised;
-- leave scope, product, release, credential, and destructive choices open and unauthorized.
+- a goal-round question that offers a default marks it `(Recommended)` and states that the choice is
+  reversible; only a reversible **operational** choice (an equivalent tool, order, or retry timing)
+  may become a default;
+- on `pending`, do independent work and record an **assumed** decision with the question's `askCallId`
+  and the declared default in the next `work_checkpoint`; an authenticated assumption lets the goal
+  continue, and the same decision is never asked again;
+- a late answer supersedes the assumption; record it as an **answered** decision in an amended
+  checkpoint;
+- question without a reversible default: use `timeout: -1` and leave the dependent work withheld;
+- scope, product, new-feature, publication, credential, physical, and destructive choices never take a
+  default.
 
-The rule lives in the `Recover instead of repeating` section of the
+The effective `defaultOnPending` policy is rendered into the always-on contract before the call:
+enabled only when the row allows it, the question review is on, the checkpoint tool is registered, and
+the reviewer service is available; otherwise the contract directs `timeout: -1`. The rule lives in the
+`Recover instead of repeating` section of the
 [working contract](../packages/plugin-working-principles/assets/working-principles/contract.md), so a
 profile that mounts that plugin follows it in every session; [principles.md](principles.md) describes
 the plugin.
+
+## Adoption and the idle watchdog
+
+A multi-step task runs under a goal. A root turn with no goal can be adopted when it was not stopped,
+has no `done` or one-line outcome, and records either a `continue` checkpoint or the substantial work
+threshold (the configured tool-call minimum, writes under two path groups, and an open todo); a worker
+start alone never qualifies. A cleared goal, a current withholding, or `autoGoal: off` blocks
+adoption.
+
+The supervisor re-arms an active, idle, disarmed goal after `watchdogGraceSeconds` when the local
+`known-clear` state is present and no user-stop marker, withholding, or recovery claim applies. A user
+Stop, pause, or clear writes the durable marker and only a later direct message clears it. Missing
+state on a restored session withholds instead of resuming; `resumeAfterRestart` is `false`, `true`, or
+`unattended` (shipped `unattended`). Terminal stops attempt one compaction resume, and a failed or
+unavailable compaction blocks with `continuity-stopped`.
 
 ## Acceptance check
 
@@ -99,6 +123,9 @@ proceeding. An already-returned pending result is never converted into an indefi
   user answers; the pending policy describes only the timed result.
 - The goal-continuity question review applies to goal-round questions only; a question on a direct turn
   is not reviewed.
-- A loop-guard final stop stays deliberate; a pending result does not resume it.
-- Pending is not an answer and not permission, and the question stays answerable for a late answer.
+- A `loop-guard` reset is still owned by the guard's automatic follow-up; the supervisor starts no
+  second turn. A final stop, token limit, agent error, or exhausted transport gets one compaction
+  resume, then blocks if it cannot be verified.
+- An assumption is a recorded assumption, never a fabricated human answer; the question stays
+  answerable and a late answer supersedes it.
 - The setup ships no auto-answer plugin: nothing selects an option on the user's behalf.

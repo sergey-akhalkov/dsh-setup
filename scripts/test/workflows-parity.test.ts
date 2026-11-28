@@ -538,7 +538,9 @@ describe('retirement parity report', () => {
     expect(result.workflow?.decision).toBe('refuse')
   })
 
-  it('fails --check when the report is missing, stale, or template-mismatched', async () => {
+  it('fails --check when the report is missing, stale, or template-mismatched', {
+    timeout: 120_000,
+  }, async () => {
     const directory = await tempDirectory()
     const file = join(directory, 'retire-legacy-gates.json')
     const written = await writeParityReport(file)

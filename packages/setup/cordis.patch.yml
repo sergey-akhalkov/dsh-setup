@@ -18,8 +18,15 @@
       name: "@dsh-setup/plugin-goal-continuity"
       config:
         enabled: true
-        resumeAfterRestart: false
+        resumeAfterRestart: unattended
         resumeAfterUserStop: never
+        autoGoal: substantial
+        autoGoalMinToolCalls: 20
+        watchdogSeconds: 30
+        watchdogGraceSeconds: 60
+        defaultOnPending: true
+        recovery:
+          enabled: true
         maxSessionResumes: 20
         roundExtension: 1000
         maxRoundExtensions: 2
@@ -381,8 +388,15 @@
 - id: dsh-setup-goal-continuity
   config:
     enabled: true
-    resumeAfterRestart: false
+    resumeAfterRestart: unattended
     resumeAfterUserStop: never
+    autoGoal: substantial
+    autoGoalMinToolCalls: 20
+    watchdogSeconds: 30
+    watchdogGraceSeconds: 60
+    defaultOnPending: true
+    recovery:
+      enabled: true
     maxSessionResumes: 20
     roundExtension: 1000
     maxRoundExtensions: 2

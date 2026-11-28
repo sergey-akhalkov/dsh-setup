@@ -132,6 +132,17 @@ describe('live-session proxy', () => {
       },
     }
     const emit = (name: string, ...args: unknown[]): unknown => {
+      // A pre-execute dispatch is a waterfall: each listener's `next` continues
+      // into the next listener, and the outermost decision wins.
+      if (name === 'tools/pre-execute') {
+        const [payload, finalNext] = args
+        let next = finalNext as (...values: unknown[]) => unknown
+        for (const listener of [...(listeners.get(name) ?? [])].reverse()) {
+          const following = next
+          next = () => listener(payload, following)
+        }
+        return next()
+      }
       let result: unknown
       for (const listener of listeners.get(name) ?? []) result = listener(...args)
       return result
@@ -365,6 +376,17 @@ describe('obligation engine live proxy', () => {
       },
     }
     const emit = async (name: string, ...args: unknown[]): Promise<unknown> => {
+      // A pre-execute dispatch is a waterfall: each listener's `next` continues
+      // into the next listener, and the outermost decision wins.
+      if (name === 'tools/pre-execute') {
+        const [payload, finalNext] = args
+        let next = finalNext as (...values: unknown[]) => unknown
+        for (const listener of [...(listeners.get(name) ?? [])].reverse()) {
+          const following = next
+          next = () => listener(payload, following)
+        }
+        return await next()
+      }
       let result: unknown
       for (const listener of listeners.get(name) ?? []) result = await listener(...args)
       return result

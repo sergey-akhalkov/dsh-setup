@@ -143,13 +143,22 @@ describe('substantial-pause trigger', () => {
     expect(harness.steers).toHaveLength(0)
   })
 
-  it('requires no checkpoint when the last tool call asks the user', async () => {
+  it('requires no checkpoint when the last tool call is a pending question', async () => {
     const harness = await create()
     workingTurn(harness)
     const question = harness.toolCall('ask_user_question', { question: 'which lane?' })
-    harness.toolResult(question, 'answered')
+    harness.toolResult(question, JSON.stringify({ pending: true, callId: question }))
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
+  })
+
+  it('requires an amendment checkpoint when the last tool call returned an answer', async () => {
+    const harness = await create()
+    workingTurn(harness)
+    const question = harness.toolCall('ask_user_question', { question: 'which lane?' })
+    harness.toolResult(question, JSON.stringify({ answers: [{ id: 'q1', selected: ['lane-a'] }] }))
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
   })
 
   it('requires no checkpoint for a subagent turn', async () => {
@@ -298,7 +307,7 @@ describe('periodic mid-turn trigger', () => {
     const harness = await create({ config: { checkpoint: { stepInterval: 5 } } })
     workingTurn(harness)
     const question = harness.toolCall('ask_user_question', { question: 'which lane?' })
-    harness.toolResult(question, 'answered')
+    harness.toolResult(question, JSON.stringify({ pending: true, callId: question }))
     await steps(harness, 5)
     expect(harness.steers).toHaveLength(0)
   })
@@ -380,7 +389,7 @@ describe('periodic notice with the gate retired', () => {
     const harness = await retired()
     workingTurn(harness)
     const question = harness.toolCall('ask_user_question', { question: 'which lane?' })
-    harness.toolResult(question, 'answered')
+    harness.toolResult(question, JSON.stringify({ pending: true, callId: question }))
     await steps(harness, 5)
     expect(harness.steers).toHaveLength(0)
   })

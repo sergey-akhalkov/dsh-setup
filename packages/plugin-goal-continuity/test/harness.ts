@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { GoalBlockReason, GoalOperation, GoalRef, GoalView } from '@deepseek-ai/dsh-goal'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
-import { apply, type Config } from '../lib/index.js'
+import { vi } from 'vitest'
+import { apply, type Config, goalContinuityStateDirectory } from '../lib/index.js'
 
 /**
  * Test doubles for the supervisor: a fake live agent, a fake goal service that
@@ -42,6 +46,8 @@ export class FakeGoals {
   failResumeAttempts = 0
   /** Successful edits before forced edit failures begin. */
   failEditAfter = 0
+  /** Test-only publication boundary: the real session rejects goal/change during turn/end. */
+  assertCreateAllowed: (() => void) | undefined
   /** Forced stale edit failures to inject after failEditAfter successes. */
   failEditAttempts = 0
 
@@ -103,6 +109,19 @@ export class FakeGoals {
     this.#assertAgent(agent)
     this.reads.push(agent)
     return this.#view()
+  }
+
+  create(agent: Agent, request: { objective: string; maxGoalRounds?: number }): GoalView {
+    this.assertCreateAllowed?.()
+    this.#assertAgent(agent)
+    this.calls.push('create')
+    if (this.goal !== undefined) throw goalError('GOAL_EXISTS')
+    this.goal = makeGoal({
+      objective: request.objective,
+      ...(request.maxGoalRounds === undefined ? {} : { maxGoalRounds: request.maxGoalRounds }),
+    })
+    this.#change('create')
+    return this.#view(this.goal) as GoalView
   }
 
   disarm(agent: Agent): GoalView | undefined {
@@ -257,9 +276,16 @@ export interface Harness {
   readonly followups: UserMessage[]
   readonly steers: UserMessage[]
   readonly mountedAt: number
+  readonly workspace: string
   emitSession(event: unknown): void
   emitStatus(status: 'idle' | 'running'): void
   emitError(): void
+  executeCheckpoint(args: Record<string, unknown>): Promise<{ callId: string; text: string }>
+  questionGate(
+    args: Record<string, unknown>,
+    result: Record<string, unknown>,
+    callId?: string,
+  ): Promise<{ decision: unknown; callId: string; allowed: boolean }>
   flush(): Promise<void>
 }
 
@@ -274,6 +300,31 @@ export interface HarnessOptions {
   readonly throwOnInject?: boolean
   /** Omit the session creation time to exercise the first-observation fallback. */
   readonly missingCreatedAt?: boolean
+  /** The workspace directory; a fresh temp directory by default. */
+  readonly workspace?: string
+  /** Reuse one session identity, as a restart over the same session does. */
+  readonly sessionId?: string
+  /** Seed the restored session log before the supervisor observes it. */
+  readonly events?: readonly unknown[]
+  /** Seed the versioned known-clear record before the first observation. */
+  readonly knownClear?: boolean
+  /** Seed durable consumed-resume counters before the first observation. */
+  readonly consumed?: { readonly resumes: number; readonly extensions?: Record<string, number> }
+  /** A fake compaction service; absent means compaction is unavailable. */
+  readonly compaction?: {
+    compactNow(agent: unknown, signal: AbortSignal): Promise<unknown>
+  }
+  /** Provide a subagent service, as the question review requires. */
+  readonly subagents?: boolean
+  /** A mutable effective working directory service, distinct from the header cwd. */
+  readonly workingDirectory?: { get(session: unknown): string }
+  /** A fake question reviewer that returns this verdict text. */
+  readonly reviewVerdict?: string
+  /** Shape the fake reviewer provider's capabilities. */
+  readonly reviewProvider?: {
+    readonly agentPreset?: boolean
+    readonly inheritsParentContext?: boolean
+  }
 }
 
 export async function flush(): Promise<void> {
@@ -282,10 +333,12 @@ export async function flush(): Promise<void> {
 
 export function createHarness(options: HarnessOptions = {}): Harness {
   const ctx = new Context()
-  const sessionId = `session-${randomUUID()}`
+  const sessionId = options.sessionId ?? `session-${randomUUID()}`
+  const workspace = options.workspace ?? mkdtempSync(join(tmpdir(), 'dsh-goal-continuity-'))
   // The supervisor and the checkpoint gate read the committed log; the harness
   // keeps every emitted event so those reads see the history the host would.
   const events: unknown[] = []
+  let eventSeq = 0
   const session = {
     id: sessionId,
     header: {
@@ -293,10 +346,24 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       id: sessionId,
       createdAt: Date.now(),
       isSeeded: false,
+      cwd: workspace,
       ...options.header,
     },
     snapshotEvents: () => events,
   } as unknown as Session
+  const stateDirectory = goalContinuityStateDirectory(workspace, sessionId)
+  const writeState = (name: string, value: unknown): void => {
+    mkdirSync(stateDirectory, { recursive: true })
+    writeFileSync(join(stateDirectory, name), `${JSON.stringify(value)}\n`, 'utf8')
+  }
+  if (options.knownClear === true) writeState('known-clear.json', { version: 1, at: 'seeded' })
+  if (options.consumed !== undefined) {
+    writeState('consumed.json', {
+      version: 1,
+      resumes: options.consumed.resumes,
+      extensions: options.consumed.extensions ?? {},
+    })
+  }
   const injected: UserMessage[] = []
   const followups: UserMessage[] = []
   const steers: UserMessage[] = []
@@ -316,21 +383,172 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     },
   } as unknown as Agent
   const goals = new FakeGoals(ctx, agent)
+  let publishingTurnEnd = 0
+  goals.assertCreateAllowed = () => {
+    if (publishingTurnEnd > 0) {
+      throw new Error('goal/change cannot be appended during turn/end publication')
+    }
+  }
   if (options.initialGoal !== undefined) goals.goal = makeGoal(options.initialGoal)
   const existing = options.existing ?? false
+  let published = existing
   const agents = new Map<string, Agent>([[sessionId, agent]])
   ctx.provide('agents', {
-    list: () => (existing ? [agent] : []),
+    list: () => (published ? [agent] : []),
     get: (id: string) => agents.get(id),
   } as never)
   ctx.provide('goals', goals as never)
+  const toolDefinitions = new Map<string, unknown>()
+  ctx.provide('tools', {
+    register: (definition: { name: string }) => {
+      toolDefinitions.set(definition.name, definition)
+      return () => undefined
+    },
+    get: (name: string) => toolDefinitions.get(name),
+  } as never)
+  if (options.compaction !== undefined) ctx.provide('compaction', options.compaction as never)
+  if (options.workingDirectory !== undefined) {
+    ctx.provide('workingDirectory', options.workingDirectory as never)
+  }
+  if (options.reviewVerdict !== undefined) {
+    const verdict = options.reviewVerdict
+    ctx.provide('subagents', {
+      getProvider: (provider: string) =>
+        provider === 'spawn'
+          ? {
+              name: 'spawn',
+              capabilities: {
+                agentPreset: options.reviewProvider?.agentPreset ?? true,
+                agentOptions: false,
+              },
+              inheritsParentContext: options.reviewProvider?.inheritsParentContext ?? false,
+            }
+          : undefined,
+      startActivation: async () => ({
+        childId: 'reviewer',
+        result: Promise.resolve({
+          output: [{ type: 'text', text: verdict }],
+          stopReason: 'completed',
+        }),
+        dispose: async () => undefined,
+      }),
+    } as never)
+  } else if (options.subagents === true) ctx.provide('subagents', {} as never)
   const mountedAt = Date.now()
+  if (options.events !== undefined) events.push(...options.events)
   apply(ctx, options.config)
   if (!existing) {
     const header = session.header as { createdAt?: number }
     if (options.missingCreatedAt === true) header.createdAt = undefined
     else header.createdAt = options.restart === true ? mountedAt - 1000 : mountedAt + 1000
     ctx.emit('agent/created', { agent, source: options.restart === true ? 'resume' : 'startup' })
+    published = true
+  }
+  const emitSession = (event: unknown): void => {
+    eventSeq += 1
+    const stored =
+      typeof event === 'object' && event !== null && !Array.isArray(event)
+        ? { ...(event as Record<string, unknown>), seq: eventSeq }
+        : event
+    events.push(stored)
+    const turnEnd = (stored as { type?: string }).type === 'turn/end'
+    if (turnEnd) publishingTurnEnd += 1
+    try {
+      ctx.emit('session/event', session, stored as SessionEvent)
+    } finally {
+      if (turnEnd) publishingTurnEnd -= 1
+    }
+  }
+  let checkpointCallSeq = 0
+  let questionCallSeq = 0
+  const executeCheckpoint = async (
+    args: Record<string, unknown>,
+  ): Promise<{ callId: string; text: string }> => {
+    const definition = toolDefinitions.get('work_checkpoint') as
+      | {
+          execute(value: unknown, exec: unknown): Promise<unknown>
+        }
+      | undefined
+    if (definition === undefined) throw new Error('the checkpoint tool is not registered')
+    const callId = `call-cp-${++checkpointCallSeq}`
+    emitSession({
+      type: 'tool/call',
+      time: Date.now(),
+      data: { turn: 1, step: 1, callId, name: 'work_checkpoint', arguments: JSON.stringify(args) },
+    })
+    const value = (await definition.execute(args, { agent, callId })) as { text: string }
+    emitSession({
+      type: 'tool/result',
+      time: Date.now(),
+      data: {
+        turn: 1,
+        step: 1,
+        message: {
+          role: 'tool',
+          source: { kind: 'tool', callId },
+          toolCallId: callId,
+          content: [{ type: 'text', text: value.text }],
+          isError: false,
+        },
+      },
+    })
+    return { callId, text: value.text }
+  }
+  const questionGate = async (
+    args: Record<string, unknown>,
+    result: Record<string, unknown>,
+    callId = `call-q-${++questionCallSeq}`,
+  ): Promise<{ decision: unknown; callId: string; allowed: boolean }> => {
+    const next = vi.fn(async () => ({ kind: 'allow' }))
+    const waterfall = ctx.waterfall as unknown as (
+      name: string,
+      exec: unknown,
+      next: unknown,
+    ) => Promise<unknown>
+    const decision = await waterfall(
+      'tools/pre-execute',
+      {
+        agent,
+        name: 'ask_user_question',
+        arguments: args,
+        signal: new AbortController().signal,
+        callId,
+        rootCallId: callId,
+      },
+      next,
+    )
+    const allowed = (decision as { kind?: string }).kind !== 'deny'
+    if (allowed) {
+      const payload =
+        result.pending === true && result.callId === undefined ? { ...result, callId } : result
+      emitSession({
+        type: 'tool/call',
+        time: Date.now(),
+        data: {
+          turn: 1,
+          step: 1,
+          callId,
+          name: 'ask_user_question',
+          arguments: JSON.stringify(args),
+        },
+      })
+      emitSession({
+        type: 'tool/result',
+        time: Date.now(),
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: 'tool',
+            source: { kind: 'tool', callId },
+            toolCallId: callId,
+            content: [{ type: 'text', text: JSON.stringify(payload) }],
+            isError: false,
+          },
+        },
+      })
+    }
+    return { decision, callId, allowed }
   }
   return {
     ctx,
@@ -341,16 +559,17 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     followups,
     steers,
     mountedAt,
-    emitSession(event: unknown): void {
-      events.push(event)
-      ctx.emit('session/event', session, event as SessionEvent)
-    },
+    workspace,
+    emitSession,
     emitStatus(status: 'idle' | 'running'): void {
+      ;(agent as { status: string }).status = status
       ctx.emit('agent/status', { agent, status } as never)
     },
     emitError(): void {
       ctx.emit('agent/error', { agent, turn: 1, step: 1, error: new Error('boom') } as never)
     },
+    executeCheckpoint,
+    questionGate,
     flush,
   }
 }
@@ -380,7 +599,7 @@ export function goalMessage(harness: Harness, goal: FakeGoal, round = 1): void {
 }
 
 /** A late answer to a timed question: a user message whose source names the answered call. */
-export function lateAnswer(harness: Harness, callId = 'call-pending'): void {
+export function lateAnswer(harness: Harness, callId = 'call-pending', text = 'the answer'): void {
   harness.emitSession({
     type: 'user/message',
     seq: 1,
@@ -388,12 +607,16 @@ export function lateAnswer(harness: Harness, callId = 'call-pending'): void {
     data: {
       id: randomUUID(),
       role: 'user',
-      content: [{ type: 'text', text: 'the answer' }],
-      source: { kind: 'user-question-reply', callId },
+      content: [{ type: 'text', text }],
+      source: { kind: 'user-question-reply', callId, outcome: 'answered' },
     },
   } as never)
 }
 export function directMessage(harness: Harness): void {
+  directMessageText(harness, 'keep going')
+}
+
+export function directMessageText(harness: Harness, text: string): void {
   harness.emitSession({
     type: 'user/message',
     seq: 1,
@@ -401,7 +624,7 @@ export function directMessage(harness: Harness): void {
     data: {
       id: randomUUID(),
       role: 'user',
-      content: [{ type: 'text', text: 'keep going' }],
+      content: [{ type: 'text', text }],
       source: { kind: 'user' },
     },
   })
@@ -437,14 +660,30 @@ export function countCalls(harness: Harness, name: string): number {
   return harness.goals.calls.filter((call) => call === name).length
 }
 
-/** Append one tool call and its result to the session log. */
+/** Append one tool call and its result to the session log; returns the call id. */
 export function toolCall(
   harness: Harness,
   name: string,
   args: Record<string, unknown>,
-  options: { isError?: boolean; turn?: number; result?: string } = {},
-): void {
-  const callId = `call-${randomUUID()}`
+  options: { isError?: boolean; turn?: number; result?: string; callId?: string } = {},
+): string {
+  const callId = options.callId ?? `call-${randomUUID()}`
+  let resultText = options.result
+  if (name === 'ask_user_question' && resultText !== undefined) {
+    try {
+      const value: unknown = JSON.parse(resultText)
+      if (
+        typeof value === 'object' &&
+        value !== null &&
+        (value as { pending?: unknown }).pending === true &&
+        (value as { callId?: unknown }).callId === undefined
+      ) {
+        resultText = JSON.stringify({ ...(value as Record<string, unknown>), callId })
+      }
+    } catch {
+      // A non-JSON ask result is emitted unchanged.
+    }
+  }
   const turn = options.turn ?? 1
   harness.emitSession({
     type: 'tool/call',
@@ -464,11 +703,46 @@ export function toolCall(
         source: { kind: 'tool', callId },
         toolCallId: callId,
         content: [
-          { type: 'text', text: options.isError === true ? 'failed' : (options.result ?? 'ok') },
+          {
+            type: 'text',
+            text: options.isError === true ? 'failed' : (resultText ?? 'ok'),
+          },
         ],
         isError: options.isError === true,
       },
     },
+  })
+  return callId
+}
+
+/** Append one `todo_write` snapshot event. */
+export function todoWrite(
+  harness: Harness,
+  todos: readonly { content: string; status: 'pending' | 'in_progress' | 'completed' }[],
+  turn = 1,
+): void {
+  harness.emitSession({
+    type: 'todo/write',
+    seq: 1,
+    time: Date.now(),
+    data: { turn, todos },
+  })
+}
+
+/** Append one timed `ask_user_question` call and its structured result. */
+export function askCall(
+  harness: Harness,
+  args: Record<string, unknown>,
+  result: Record<string, unknown>,
+  options: { isError?: boolean; turn?: number } = {},
+): string {
+  const callId = `call-${randomUUID()}`
+  const payload =
+    result.pending === true && result.callId === undefined ? { ...result, callId } : result
+  return toolCall(harness, 'ask_user_question', args, {
+    ...options,
+    callId,
+    result: JSON.stringify(payload),
   })
 }
 

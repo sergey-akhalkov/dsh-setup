@@ -1,4 +1,5 @@
 import { type Definition, type LegacySignalState } from './definitions.js';
+import { type LaneAssignment } from './lanes.js';
 import { type NumberedTaskLine } from './tasks.js';
 /**
  * The release-bound retirement parity: the tracked report, its template
@@ -187,9 +188,16 @@ export declare function portableTaskReview(workspace: string, change: string, ta
  */
 export declare function taskReviewCoverage(workspace: string, change: string, rule?: string, options?: ReviewUnitTextOptions): TaskReviewCoverage;
 export interface CheckpointCloseRecord {
+    readonly version?: unknown;
     readonly checkpoint?: unknown;
+    readonly revision?: unknown;
+    readonly callId?: unknown;
+    readonly digest?: unknown;
     readonly outcome?: unknown;
     readonly lanes?: unknown;
+    readonly decisions?: unknown;
+    readonly bottleneckAge?: unknown;
+    readonly bottleneckChanged?: unknown;
     readonly bottleneck?: {
         readonly id?: unknown;
         readonly owner?: unknown;
@@ -197,8 +205,6 @@ export interface CheckpointCloseRecord {
         readonly blockingLanes?: unknown;
         readonly targets?: unknown;
     };
-    readonly bottleneckAge?: unknown;
-    readonly bottleneckChanged?: unknown;
 }
 export interface CheckpointObservation {
     readonly toolName: string;
@@ -209,7 +215,36 @@ export interface CheckpointObservation {
     readonly detail?: string;
     /** Observation order, so calls after the checkpoint are unambiguous. */
     readonly seq?: number;
+    /** The host tool-call id, so the verifier can bind the record to the latest call. */
+    readonly callId?: string;
 }
+interface LanePlan {
+    readonly id: string;
+    readonly owner: string;
+    readonly scope: readonly string[];
+    readonly state: string;
+    readonly blockedBy: readonly string[];
+    readonly mode: string;
+}
+/**
+ * The planning rules the shipped checkpoint close enforces: at most one
+ * runnable lead lane, no overlapping path scopes (a shared resource never
+ * excuses overlapping writes), a stale checkpoint when a plan heading moved,
+ * and one live assignment per runnable non-lead, non-resource-serial lane.
+ */
+export declare function checkpointLaneIssue(record: CheckpointCloseRecord, workspace: string, assignments: readonly LaneAssignment[]): string | undefined;
+/**
+ * Whether the plan holds independent work a worker must take: any runnable
+ * lane whose owner is not the lead and that is not part of a shared-resource
+ * serial group. One lane is enough.
+ */
+export declare function parallelPlan(record: CheckpointCloseRecord, _workspace: string): boolean;
+/**
+ * The runnable lanes without an assignment. When live assignments are supplied
+ * they decide coverage by lane key and fingerprint; otherwise this is the raw
+ * list a conformance check compares (no observations can cover it).
+ */
+export declare function missingWorkerLanes(record: CheckpointCloseRecord, workspace: string, later: readonly CheckpointObservation[], checkpointId: string, assignments?: readonly LaneAssignment[]): LanePlan[];
 /**
  * The owned checkpoint rules beyond the tool's own validation: freshness, a
  * computed parallel plan needing a tagged worker, a `continue` remedy executed
@@ -235,6 +270,21 @@ export declare function checkpointCloseIssue(input: {
     readonly checkpointArguments?: Readonly<Record<string, unknown>>;
     /** Observation order of the successful checkpoint, for exact later-call ordering. */
     readonly checkpointSeq?: number;
+    /**
+     * The session's live lane assignments. The host verifies the child handle and
+     * removes the entry on exit; the close matches the lane key and the current
+     * fingerprint, never a tag substring in an old observation.
+     */
+    readonly assignments?: readonly LaneAssignment[];
+    /** Ordered late replies to pending questions, by event order. */
+    readonly questionReplies?: readonly {
+        readonly askCallId: string;
+        readonly order: number;
+    }[];
+    /** Event order of the latest successful checkpoint result, for reply ordering. */
+    readonly checkpointOrder?: number;
+    /** The effective assumption policy; absent means unknown, so an assumption is not eligible. */
+    readonly defaultOnPending?: boolean;
 }): string | undefined;
 /** The completion branch: applies only when the task list is fully checked. */
 export declare function taskReviewCompletion(workspace: string, change: string, options?: ReviewUnitTextOptions): {
@@ -249,6 +299,13 @@ export declare function checkpointGateIssue(workspace: string, checkpointPath: s
     readonly checkpointAt?: number;
     readonly workerVisible?: boolean;
     readonly enforceParallel?: boolean;
+    readonly assignments?: readonly LaneAssignment[];
+    readonly questionReplies?: readonly {
+        readonly askCallId: string;
+        readonly order: number;
+    }[];
+    readonly checkpointOrder?: number;
+    readonly defaultOnPending?: boolean;
 }): {
     readonly text: string;
 } | undefined;

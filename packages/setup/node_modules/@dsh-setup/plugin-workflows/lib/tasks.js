@@ -66,10 +66,30 @@ export function numberedTasks(markdown) {
     }
     return tasks;
 }
+/** One backticked heading token: a path, a `mode:` annotation, or a resource. */
+function headingToken(token) {
+    const trimmed = token.trim();
+    const resource = /^resource:\s*(\S.*?)\s*$/iu.exec(trimmed);
+    if (resource !== null)
+        return { resource: `resource:${resource[1] ?? ''}` };
+    const mode = /^mode:\s*(read|write)\s*$/iu.exec(trimmed);
+    if (mode !== null)
+        return { mode: mode[1]?.toLowerCase() };
+    // A root-level filename (`CHANGELOG.md`, `.gitignore`) is an owned path even
+    // without a separator; another bare word is prose, not a path.
+    if (/[\\/]|\*/u.test(trimmed) ||
+        /^\.?[A-Za-z0-9_.-]+\.[A-Za-z0-9]+$/u.test(trimmed) ||
+        /^\.[A-Za-z0-9_.-]+$/u.test(trimmed)) {
+        return { path: trimmed };
+    }
+    return {};
+}
 /**
  * Parse the level-2 headings as lanes. A heading's backticked path-like tokens
- * are its owned paths; the numbered tasks until the next level-2 heading belong
- * to it. A title carrying "serial" is the plan's tail and never parallel work.
+ * are its owned paths; `mode:` and `resource:` annotations are metadata, not
+ * paths. The numbered tasks until the next level-2 heading belong to it. A
+ * heading is a serial tail only when it is the last heading and names a shared
+ * resource; a middle or bare `serial` heading stays ordinary work.
  */
 export function taskLanes(markdown) {
     const lanes = [];
@@ -77,17 +97,38 @@ export function taskLanes(markdown) {
     for (const line of markdown.split(/\r?\n/u)) {
         if (line.startsWith('## ')) {
             const title = line.slice(3).trim();
-            const owned = [...title.matchAll(/`([^`]+)`/gu)]
-                .map((match) => match[1]?.trim() ?? '')
-                .filter((entry) => /[\\/]|\*/u.test(entry));
-            current = { n: lanes.length + 1, title, owned, unchecked: [], checked: [] };
+            const owned = [];
+            const resources = [];
+            let mode = 'write';
+            for (const match of title.matchAll(/`([^`]+)`/gu)) {
+                const token = headingToken(match[1] ?? '');
+                if (token.path !== undefined)
+                    owned.push(token.path);
+                else if (token.resource !== undefined)
+                    resources.push(token.resource);
+                else if (token.mode !== undefined)
+                    mode = token.mode;
+            }
+            current = {
+                n: lanes.length + 1,
+                title,
+                owned,
+                unchecked: [],
+                checked: [],
+                serial: /serial/iu.test(title),
+                mode,
+                resources,
+            };
             lanes.push({
                 n: current.n,
                 title,
                 owned,
                 unchecked: current.unchecked,
                 checked: current.checked,
-                serial: /serial/iu.test(title),
+                serial: current.serial,
+                mode,
+                resources,
+                tail: false,
             });
             continue;
         }
@@ -102,7 +143,25 @@ export function taskLanes(markdown) {
         else
             current.unchecked.push(task[2] ?? '');
     }
+    // Only the actual final level-2 heading can be the plan tail; a serial
+    // heading in the middle stays ordinary gated work.
+    const last = lanes.at(-1);
+    if (last !== undefined && last.serial && last.resources.length > 0) {
+        lanes[last.n - 1] = { ...last, tail: true };
+    }
     return lanes;
+}
+/**
+ * The plan tail while an earlier unfinished lane still holds it: its exclusion
+ * is positional, so a middle serial lane and a peer that drops its own resource
+ * but stays unfinished both hold the tail.
+ */
+export function heldSerialTail(lanes) {
+    const tail = lanes.findLast((lane) => lane.tail);
+    if (tail === undefined)
+        return undefined;
+    const held = lanes.some((lane) => lane.n < tail.n && lane.unchecked.length > 0);
+    return held ? tail : undefined;
 }
 const normalizeText = (text) => text.replace(/\s+/gu, ' ').trim();
 /** The leading heading number (`1`, `2.1`) of a level-2 title, when it has one. */

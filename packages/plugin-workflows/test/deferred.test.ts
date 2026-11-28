@@ -266,8 +266,11 @@ describe('retro applicability', () => {
     const evaluate = (input: {
       toolCalls: number
       lastTool?: string
+      lastAskOutcome?: 'pending' | 'answered'
       written?: number
       workers?: number
+      minToolCalls?: number
+      requireWrite?: boolean
     }): { runs: number; reason: string | undefined } => {
       let runs = 0
       const rows = evaluateDefinitions([retro], event, {
@@ -276,8 +279,11 @@ describe('retro applicability', () => {
           checkpointRequired({
             toolCalls: input.toolCalls,
             ...(input.lastTool === undefined ? {} : { lastTool: input.lastTool }),
+            ...(input.lastAskOutcome === undefined ? {} : { lastAskOutcome: input.lastAskOutcome }),
             written: input.written ?? 0,
             workers: input.workers ?? 0,
+            ...(input.minToolCalls === undefined ? {} : { minToolCalls: input.minToolCalls }),
+            ...(input.requireWrite === undefined ? {} : { requireWrite: input.requireWrite }),
           }),
         startRun: () => {
           runs += 1
@@ -292,6 +298,60 @@ describe('retro applicability', () => {
       runs: 0,
       reason: 'not-applicable',
     })
+    // A final pending ask withholds; a final answer still needs its amendment.
+    expect(
+      evaluate({
+        toolCalls: 5,
+        lastTool: 'ask_user_question',
+        lastAskOutcome: 'pending',
+        written: 1,
+      }),
+    ).toEqual({ runs: 0, reason: 'not-applicable' })
+    expect(
+      evaluate({
+        toolCalls: 5,
+        lastTool: 'ask_user_question',
+        lastAskOutcome: 'answered',
+        written: 1,
+      }),
+    ).toEqual({ runs: 1, reason: 'run-created' })
+    // A short final-answer turn creates no run.
+    expect(
+      evaluate({
+        toolCalls: 3,
+        lastTool: 'ask_user_question',
+        lastAskOutcome: 'answered',
+        written: 1,
+      }),
+    ).toEqual({ runs: 0, reason: 'not-applicable' })
+    // A worker-only final-answer turn is applicable.
+    expect(
+      evaluate({
+        toolCalls: 5,
+        lastTool: 'ask_user_question',
+        lastAskOutcome: 'answered',
+        workers: 1,
+      }),
+    ).toEqual({ runs: 1, reason: 'run-created' })
+    // A read-only final-answer turn follows requireWrite.
+    expect(
+      evaluate({
+        toolCalls: 5,
+        lastTool: 'ask_user_question',
+        lastAskOutcome: 'answered',
+        written: 0,
+        requireWrite: true,
+      }),
+    ).toEqual({ runs: 0, reason: 'not-applicable' })
+    expect(
+      evaluate({
+        toolCalls: 5,
+        lastTool: 'ask_user_question',
+        lastAskOutcome: 'answered',
+        written: 0,
+        requireWrite: false,
+      }),
+    ).toEqual({ runs: 1, reason: 'run-created' })
     expect(evaluate({ toolCalls: 5, written: 1 })).toEqual({ runs: 1, reason: 'run-created' })
   })
 

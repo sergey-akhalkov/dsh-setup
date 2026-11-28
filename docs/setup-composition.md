@@ -120,6 +120,24 @@ both homes exist. The setup never reads or rewrites the profile patch.
 Defaults describe the baseline every machine receives. Machine-specific values — credentials, proxy
 settings, a personal model list — stay in the profile's own patch and are never committed.
 
+### Shipped autonomy defaults
+
+The setup ships one `dsh-setup-goal-continuity` row. Its effective defaults are `resumeAfterRestart:
+unattended`, `resumeAfterUserStop: never`, `autoGoal: substantial`, `autoGoalMinToolCalls: 20`,
+`watchdogSeconds: 30`, `watchdogGraceSeconds: 60`, `defaultOnPending: true`, `recovery.enabled: true`,
+`maxSessionResumes: 20`, `roundExtension: 1000`, `maxRoundExtensions: 2`, `hardMaxGoalRounds: 5000`,
+`blockReview.enabled: true`, `blockReview.reviewQuestions: true`, `checkpoint.enabled: true`,
+`checkpoint.minToolCalls: 4`, `checkpoint.requireWrite: true`, `checkpoint.maxBlocks: 3`, and
+`checkpoint.enforceParallel: true`. The setup also sets `checkpoint.automation: false` and
+`checkpoint.periodic: true` so the `retro` workflow owns the checkpoint close.
+
+Outside the profile, autonomy state is machine-local scratch under the ignored `.dsh/` root. Inspect
+`.dsh/goal-continuity/state/<session-hash>/` for `status.json`, the user-stop marker, the withholding,
+the consumed-progress counters, `known-clear.json`, and a recovery claim; inspect
+`.dsh/goal-continuity/block-review/<goal-id>/` for review records and question classifications; the
+turn's plan and its authenticated decisions are in `.dsh/work-checkpoints/<session-hash>/<turn>.json`.
+A corrupt safety record withholds continuation rather than being read as absent.
+
 ## Adding or removing a plugin
 
 Adding a package: create `packages/plugin-<name>` with a fragment, run `pnpm gen`, commit the

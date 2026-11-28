@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  askCall,
   checkpointCall,
   countCalls,
   createHarness,
@@ -201,22 +202,21 @@ describe('checkpoint-evidenced continuation', () => {
     if (goal === undefined) throw new Error('test goal missing')
     goalMessage(harness, goal, 1)
     checkpointCall(harness, continuePlan('user_decision', 'first-night', 'check the log at 07:00'))
-    toolCall(
+    askCall(
       harness,
-      'ask_user_question',
       { questions: [{ id: 'first-night', question: 'Check the log now?' }] },
-      { result: '{"pending":true,"callId":"call-pending"}' },
+      { pending: true },
     )
     turnEnd(harness, COMPLETED, 1)
     harness.emitStatus('idle')
     await harness.flush()
 
-    // A pending result settles the ask without deciding it, so the plan that
-    // asked cannot replay as a stop.
-    expect(countCalls(harness, 'resume')).toBe(1)
-    expect(notices(harness)).not.toContain('first-night')
+    // A pending result settles the ask without deciding it: the supervisor withholds the
+    // next round instead of replaying the plan or treating the timeout as an answer.
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(notices(harness)).toContain('pending with no recorded outcome')
     expect(harness.goals.goal?.phase).toBe('active')
-    expect(harness.goals.goal?.activation).toBe('armed')
+    expect(harness.goals.goal?.activation).toBe('disarmed')
   })
 
   it('treats a late question answer as a user signal', async () => {
@@ -273,8 +273,9 @@ describe('checkpoint-evidenced continuation', () => {
     harness.emitStatus('idle')
     await harness.flush()
 
-    // The token limit owns the outcome: one stop, one notice, and its own record.
-    expect(notices(harness)).not.toContain('declares the objective done')
+    // The token limit owns the outcome: one stop, one notice naming the veto,
+    // and its own record; no second evidence notice is queued.
+    expect(notices(harness)).toContain('declares the objective done')
     expect(harness.injected).toHaveLength(1)
     expect(notices(harness)).toContain('token limit')
     expect(harness.goals.goal?.phase).toBe('blocked')

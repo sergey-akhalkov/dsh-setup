@@ -22,6 +22,8 @@ const PROVIDER_NAME = 'dsh-setup-working-principles';
 const BUNDLED_SKILL_RANK = 600;
 /** Namespaced prompt-section name, unique inside the system-prompt registry. */
 const SECTION_NAME = 'dsh-setup:working-principles';
+/** Prompt variable carrying the effective assumption policy. */
+export const DEFAULT_ON_PENDING_VARIABLE = 'goal_default_on_pending';
 /** Directly after the packaged lazy-dev ruleset (`100`), before plan policy (`500`). */
 const SECTION_ORDER = 110;
 const assetsDirectory = fileURLToPath(new URL('../assets', import.meta.url));
@@ -109,14 +111,24 @@ function createSkillProvider(note) {
         },
     };
 }
-/** Register the working contract as a literal system-prompt section. */
+/** Read the effective policy; absent goal-continuity means an unauthenticated default. */
+function effectiveDefaultOnPending(ctx) {
+    try {
+        const status = ctx.get('goalContinuityStatus');
+        return status?.defaultOnPending === true ? 'enabled' : 'disabled';
+    }
+    catch {
+        return 'disabled';
+    }
+}
+/** Register the working contract as an interpolated system-prompt section. */
 function registerContract(ctx) {
+    ctx.systemPrompt.variable(DEFAULT_ON_PENDING_VARIABLE, () => effectiveDefaultOnPending(ctx));
     const contract = readFileSync(contractFile, 'utf8');
     const section = {
         name: SECTION_NAME,
         order: SECTION_ORDER,
         text: `${contract}${alwaysOnFooter()}`,
-        interpolate: false,
     };
     ctx.systemPrompt.section(section);
 }

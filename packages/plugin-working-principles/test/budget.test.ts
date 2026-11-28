@@ -14,7 +14,9 @@ import { alwaysOnFooter } from '../lib/index.js'
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
 const contractPath = join(packageDir, 'assets', 'working-principles', 'contract.md')
 const contract = readFileSync(contractPath, 'utf8')
-const sectionBytes = Buffer.byteLength(`${contract}${alwaysOnFooter()}`, 'utf8')
+// The longest effective policy value is the rendered worst case for the budget.
+const renderedContract = contract.replace('{{goal_default_on_pending}}', 'disabled')
+const sectionBytes = Buffer.byteLength(`${renderedContract}${alwaysOnFooter()}`, 'utf8')
 const contractBytes = Buffer.byteLength(contract, 'utf8')
 const estimatedTokens = sectionBytes / 4
 
@@ -63,24 +65,22 @@ describe('always-on contract budget', () => {
 
   it('states the pending-question policy and forbids a continue question', () => {
     const section = (contract.split('## Recover instead of repeating')[1] ?? '').replace(
-      /\s+/g,
+      /\s+/gu,
       ' ',
     )
     expect(section).toContain('`pending`')
-    expect(section).toContain('not a pause, a decision, or permission')
-    expect(section).toContain('continue independent work')
-    expect(section).toContain('reversible operational choice')
-    expect(section).toContain('record the assumption in the next checkpoint')
-    expect(section).toContain(
-      'leave scope, product, release, credential, and destructive choices open',
-    )
-    expect(section).toContain('stop and report it')
+    expect(section).toContain('declared reversible operational default')
+    expect(section).toContain('record an `assumed` decision')
+    expect(section).toContain('`askCallId`')
     expect(section).toContain('never re-ask')
-    expect(section).toContain('stays answerable')
-    expect(section).toContain('`timeout: -1` only before the call')
+    expect(section).toContain('late answer supersedes it')
+    expect(section).toContain('only after it succeeds')
+    expect(section).toContain('if unverified or the write fails, withhold')
     expect(section).toContain(
-      'only when the decision is irreversible and no independent work can proceed',
+      'Scope, product, new-feature, publication, credential, physical, and destructive choices have no default',
     )
+    expect(section).toContain('use `timeout: -1`')
+    expect(section).toContain('Effective `defaultOnPending` is {{goal_default_on_pending}}')
     expect(section).toContain('Never ask whether to continue')
   })
 
@@ -105,8 +105,14 @@ describe('always-on contract budget', () => {
   })
 
   it('makes a multi-step task a goal and exempts single-turn requests', () => {
-    expect(contract).toContain('A multi-step task runs under a goal created before the first step')
-    expect(contract).toContain('single-turn, one-line, or informational request is exempt')
+    const normalized = contract.replace(/\s+/gu, ' ')
+    expect(normalized).toContain(
+      'A multi-step task runs under an active goal created before the first step',
+    )
+    expect(normalized).toContain('A `continue` checkpoint adopts one')
+    expect(normalized).toContain('two written path groups')
+    expect(normalized).toContain('a worker start alone is not enough')
+    expect(normalized).toContain('Stopped, done, one-line, and single-turn requests adopt nothing')
   })
 
   it('names the workflow as the review owner while the tools and records remain', () => {
@@ -128,8 +134,10 @@ describe('always-on contract budget', () => {
       'the lane plan, `verified`, `bottleneck`, its owner, blocking lanes, remedy, `next`',
     )
     expect(section).toContain('Execute the remedy before the close; the workflow checks it')
-    expect(section).toContain('Independent lanes start a worker before the close')
-    expect(section).toContain('integrated in the main agent')
+    expect(section).toContain(
+      'Every independent runnable non-lead lane starts its tagged worker before the close',
+    )
+    expect(section).toContain('integration in the main agent')
     expect(contract).not.toContain('serialReason')
     expect(contract).not.toContain('speedup')
   })
@@ -149,25 +157,32 @@ describe('always-on contract budget', () => {
       contract.split('## Delegate only to parallelize')[1]?.split('## ')[0] ?? ''
     ).replace(/\s+/g, ' ')
     expect(delegation).toContain('One agent is the default')
-    expect(delegation).toContain('Multi-file or multi-step work')
+    expect(delegation).toContain('A multi-file or multi-step task')
     expect(delegation).toContain('independent lanes, owners, and scopes')
     expect(delegation).toContain('in the plan before the first edit')
-    expect(delegation).toContain('refreshed at each checkpoint')
-    expect(delegation).toContain('Start a worker per independent lane')
+    expect(delegation).toContain('refreshes them at each checkpoint')
+    expect(delegation).toContain('one tagged worker per other independent lane')
     expect(delegation).toContain('verify in a fresh context')
   })
 
-  it('expresses serial work as a shared scope or a single owner, never a serial reason', () => {
+  it('expresses serial work as a shared resource tail, never a single owner or prose reason', () => {
     const delegation = (
       contract.split('## Delegate only to parallelize')[1]?.split('## ')[0] ?? ''
     ).replace(/\s+/g, ' ')
-    expect(delegation).toContain('serial form: shared scope or single owner')
-    expect(delegation).toContain('not a serial-reason sentence')
+    expect(delegation).toContain('at most one runnable lane')
+    expect(delegation).toContain('`lane-tag: <change>#<n>`')
+    expect(delegation).toContain('`checkpoint-lane: <checkpointId>/<laneId>`')
+    expect(delegation).toContain('in its name or description')
+    expect(delegation).toContain('A shared `resource:` plan tail is the serial form')
+    expect(delegation).toContain('never a single owner or a prose reason')
+    expect(delegation).toContain('A `mode: write` lane')
+    expect(delegation).toContain('gets its own worktree')
+    expect(delegation).toContain('a `mode: read` lane may share the lead root')
   })
 
   it('exempts a one-line fix from the plan and worker rule', () => {
     expect(contract).toContain('one-line fix needs no plan or worker')
-    expect(contract).toContain('single-turn, one-line, or informational request is exempt')
+    expect(contract).toContain('one-line, and single-turn requests adopt nothing')
   })
 
   it('checks in at the configured step interval with a bottleneck and its remedy', () => {
@@ -175,7 +190,9 @@ describe('always-on contract budget', () => {
       /\s+/g,
       ' ',
     )
-    expect(section).toContain('A substantial pause ends with the workflow checkpoint')
+    expect(section).toContain(
+      'A substantial pause and each configured step interval end with the workflow checkpoint',
+    )
     expect(section).toContain('`bottleneck`')
     expect(section).toContain('blocking lanes, remedy')
   })

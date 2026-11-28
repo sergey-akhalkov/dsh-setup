@@ -178,7 +178,11 @@ export interface CheckpointApplicabilityInput {
     readonly workers: number;
     readonly minToolCalls?: number;
     readonly requireWrite?: boolean;
+    /** The final ask's outcome; a pending question withholds the close, an answer needs its amendment. */
+    readonly lastAskOutcome?: 'pending' | 'answered';
 }
+/** The outcome of one final `ask_user_question` result, when it is readable. */
+export declare function askResultOutcome(resultText: string, isError: boolean): 'pending' | 'answered' | undefined;
 export declare function checkpointRequired(input: CheckpointApplicabilityInput): boolean;
 /**
  * Forget a run's turn key once the run can no longer stand for its trigger: a

@@ -285,15 +285,43 @@ export declare function evaluateProgressParity(input: ProgressParityInput): Pari
 export interface LaneParityInput {
     readonly plan: string;
     readonly ticked: readonly string[];
+    /** Lane titles a live matching tagged start assigned. */
     readonly assigned: readonly string[];
     readonly implementationChanged: boolean;
+    /** The one lead lane current from a running checkpoint lane or a lead-owned note. */
+    readonly current?: readonly string[];
+    /** Headings whose matching checkpoint lane is blocked or has an unmet dependency. */
+    readonly blocked?: readonly string[];
+    /** Middle lanes a serial note with a shared `resource:` decided. */
+    readonly serial?: readonly string[];
 }
 /** One lane the lane gate reports, with its owned paths and plan position. */
 export interface LaneParityLane {
     readonly n: number;
     readonly title: string;
     readonly owned: readonly string[];
+    readonly mode: 'read' | 'write';
+    readonly resources: readonly string[];
 }
+/** One overlap refusal, naming both headings and the observable remedy. */
+export interface LaneOverlap {
+    readonly left: LaneParityLane;
+    readonly right: LaneParityLane;
+}
+/** Whether one owned path covers the other, with a `**` segment matching any depth. */
+export declare function laneScopeContains(outer: string, inner: string): boolean;
+/**
+ * The plan-level lane gate. It reports every unassigned non-serial lane with
+ * owned paths, including exactly one, and never offers a `blockedBy` remedy it
+ * cannot observe: overlapping headings are refused with the merge remedy only.
+ * A plan tail is the final `serial` heading naming a resource; it is excluded
+ * while an earlier unfinished lane remains. A heading matched to a
+ * checkpoint-blocked lane is suppressed. The gate fails open on a plan without
+ * level-2 headings and never reports a lane without owned paths; no refusal is
+ * produced on a turn that neither ticked a task nor changed implementation
+ * files.
+ */
 export declare function evaluateLaneParity(input: LaneParityInput): ParityGateDecision & {
     readonly lanes?: readonly LaneParityLane[];
+    readonly overlap?: LaneOverlap;
 };

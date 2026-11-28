@@ -184,12 +184,37 @@ describe('executed bottleneck remedy', () => {
     expect(harness.steers).toHaveLength(1)
   })
 
-  it('accepts a question to the user as the user_decision remedy', async () => {
+  it('refuses a question alone and accepts the authenticated decision in an amended checkpoint', async () => {
     const harness = await create()
-    await checkpointed(harness, 'user_decision')
-    call(harness, 'ask_user_question', { question: 'which lane first?' }, 'answered')
+    harness.turnStart()
+    const planValue = plan('user_decision')
+    await harness.checkpoint(planValue)
+    const question = harness.toolCall('ask_user_question', {
+      questions: [
+        { id: 'guard-missing', question: 'which lane first?', options: [{ label: 'lane-a' }] },
+      ],
+    })
+    harness.toolResult(
+      question,
+      JSON.stringify({ answers: [{ id: 'guard-missing', selected: ['lane-a'] }] }),
+    )
     await harness.turnStopping()
-    expect(harness.steers).toHaveLength(0)
+    expect(harness.steers).toHaveLength(1)
+    expect(noticeText(harness.steers[0] as never)).toContain('amended work_checkpoint')
+
+    await harness.checkpoint({
+      ...planValue,
+      decisions: [
+        {
+          id: 'guard-missing',
+          askCallId: question,
+          kind: 'answered',
+          option: 'lane-a',
+        },
+      ],
+    })
+    await harness.turnStopping()
+    expect(harness.steers).toHaveLength(1)
   })
 
   it('refuses the close naming the checkpoint, the bottleneck, its action, and its lanes', async () => {

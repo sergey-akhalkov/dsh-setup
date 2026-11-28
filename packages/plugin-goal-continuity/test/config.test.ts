@@ -51,8 +51,14 @@ describe('goal continuity configuration', () => {
   it('applies the documented defaults', () => {
     expect(DEFAULT_CONFIG).toEqual({
       enabled: true,
-      resumeAfterRestart: false,
+      resumeAfterRestart: 'unattended',
       resumeAfterUserStop: 'never',
+      autoGoal: 'substantial',
+      autoGoalMinToolCalls: 20,
+      watchdogSeconds: 30,
+      watchdogGraceSeconds: 60,
+      defaultOnPending: true,
+      recovery: { enabled: true },
       maxSessionResumes: 20,
       roundExtension: 1000,
       maxRoundExtensions: 2,
@@ -64,6 +70,7 @@ describe('goal continuity configuration', () => {
     expect(DEFAULT_CHECKPOINT_CONFIG).toEqual(CHECKPOINT_DEFAULTS)
     expect(Object.isFrozen(DEFAULT_BLOCK_REVIEW_CONFIG)).toBe(true)
     expect(Object.isFrozen(DEFAULT_CHECKPOINT_CONFIG)).toBe(true)
+    expect(Object.isFrozen(DEFAULT_CONFIG.recovery)).toBe(true)
     expect(resolveConfig(undefined)).toEqual(DEFAULT_CONFIG)
     expect(resolveConfig({})).toEqual(DEFAULT_CONFIG)
   })
@@ -72,8 +79,14 @@ describe('goal continuity configuration', () => {
     expect(
       resolveConfig({
         enabled: false,
-        resumeAfterRestart: true,
+        resumeAfterRestart: 'unattended',
         resumeAfterUserStop: 'never',
+        autoGoal: 'checkpoint',
+        autoGoalMinToolCalls: 1,
+        watchdogSeconds: 0,
+        watchdogGraceSeconds: 0,
+        defaultOnPending: false,
+        recovery: { enabled: false },
         maxSessionResumes: 0,
         roundExtension: 1,
         maxRoundExtensions: 0,
@@ -108,8 +121,14 @@ describe('goal continuity configuration', () => {
       }),
     ).toEqual({
       enabled: false,
-      resumeAfterRestart: true,
+      resumeAfterRestart: 'unattended',
       resumeAfterUserStop: 'never',
+      autoGoal: 'checkpoint',
+      autoGoalMinToolCalls: 1,
+      watchdogSeconds: 0,
+      watchdogGraceSeconds: 0,
+      defaultOnPending: false,
+      recovery: { enabled: false },
       maxSessionResumes: 0,
       roundExtension: 1,
       maxRoundExtensions: 0,
@@ -192,7 +211,7 @@ describe('goal continuity configuration', () => {
   })
 
   it('rejects every invalid boolean', () => {
-    for (const field of ['enabled', 'resumeAfterRestart']) {
+    for (const field of ['enabled', 'defaultOnPending']) {
       for (const value of ['yes', 1, 0, null]) {
         expect(() => resolveConfig({ [field]: value })).toThrow(new RegExp(field, 'u'))
       }
@@ -210,6 +229,59 @@ describe('goal continuity configuration', () => {
         expect(() => resolveConfig({ checkpoint: { [field]: value } })).toThrow(
           new RegExp(`checkpoint\\.${field}`, 'u'),
         )
+      }
+    }
+    for (const value of ['yes', 1, null]) {
+      expect(() => resolveConfig({ recovery: { enabled: value } })).toThrow(/recovery\.enabled/u)
+    }
+  })
+
+  it('accepts the three restart policies and defaults to unattended', () => {
+    expect(resolveConfig({}).resumeAfterRestart).toBe('unattended')
+    expect(resolveConfig({ resumeAfterRestart: false }).resumeAfterRestart).toBe(false)
+    expect(resolveConfig({ resumeAfterRestart: true }).resumeAfterRestart).toBe(true)
+    expect(resolveConfig({ resumeAfterRestart: 'unattended' }).resumeAfterRestart).toBe(
+      'unattended',
+    )
+    for (const value of ['always', 'never', '', 1, null, 0]) {
+      expect(() => resolveConfig({ resumeAfterRestart: value })).toThrow(/resumeAfterRestart/u)
+    }
+  })
+
+  it('accepts the three auto-goal policies and rejects another value', () => {
+    expect(resolveConfig({}).autoGoal).toBe('substantial')
+    for (const value of ['checkpoint', 'substantial', 'off'] as const) {
+      expect(resolveConfig({ autoGoal: value }).autoGoal).toBe(value)
+    }
+    for (const value of ['always', 'never', '', 1, null, true]) {
+      expect(() => resolveConfig({ autoGoal: value })).toThrow(/autoGoal/u)
+    }
+  })
+
+  it('validates the autonomy integer boundaries and the recovery section', () => {
+    expect(resolveConfig({ autoGoalMinToolCalls: 1 }).autoGoalMinToolCalls).toBe(1)
+    expect(resolveConfig({ autoGoalMinToolCalls: 1000 }).autoGoalMinToolCalls).toBe(1000)
+    expect(resolveConfig({ watchdogSeconds: 0 }).watchdogSeconds).toBe(0)
+    expect(resolveConfig({ watchdogSeconds: 86_400 }).watchdogSeconds).toBe(86_400)
+    expect(resolveConfig({ watchdogGraceSeconds: 0 }).watchdogGraceSeconds).toBe(0)
+    expect(resolveConfig({ watchdogGraceSeconds: 86_400 }).watchdogGraceSeconds).toBe(86_400)
+    expect(resolveConfig({ recovery: { enabled: false } }).recovery.enabled).toBe(false)
+    expect(resolveConfig({ recovery: {} }).recovery.enabled).toBe(true)
+    expect(resolveConfig({ recovery: undefined }).recovery.enabled).toBe(true)
+    for (const value of [null, [], 'recovery', 4]) {
+      expect(() => resolveConfig({ recovery: value })).toThrow(/recovery/u)
+    }
+    expect(() => resolveConfig({ recovery: { unknown: true } })).toThrow(
+      /unknown config field "recovery\.unknown"/u,
+    )
+    const invalid: Record<string, unknown[]> = {
+      autoGoalMinToolCalls: [0, 1001, 1.5, '20', Number.NaN],
+      watchdogSeconds: [-1, 86_401, 1.5, '30'],
+      watchdogGraceSeconds: [-1, 86_401, 1.5, '60', Number.POSITIVE_INFINITY],
+    }
+    for (const [field, values] of Object.entries(invalid)) {
+      for (const value of values) {
+        expect(() => resolveConfig({ [field]: value })).toThrow(new RegExp(field, 'u'))
       }
     }
   })

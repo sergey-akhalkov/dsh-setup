@@ -1,9 +1,15 @@
+import { createHash } from 'node:crypto'
 import { readdir, readFile, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { CHANGE_NAME } from './command-parse.js'
 import type { Definition } from './definitions.js'
 import { lastCodeWriteAt, type ToolCallObservation } from './evidence.js'
-import { evaluateLaneParity, evaluateProgressParity, type LaneParityLane } from './gates.js'
+import {
+  evaluateLaneParity,
+  evaluateProgressParity,
+  type LaneParityLane,
+  laneScopeContains,
+} from './gates.js'
 import { defaultGit, type GitRunner, worktreeDigest } from './git.js'
 import { notePathFor, type ProgressNote, readProgressNote } from './notes.js'
 import {
@@ -16,9 +22,11 @@ import {
 } from './parity.js'
 import {
   checkedTaskIds,
+  heldSerialTail,
   type NumberedTaskLine,
   numberedTasks,
   sectionSelectable,
+  type TaskLaneView,
   taskLanes,
   taskSections,
 } from './tasks.js'
@@ -58,10 +66,6 @@ export interface GateDecision {
   /** The ready-to-paste remedy a steer prints; present on a refusal. */
   readonly steer?: string
 }
-
-const WORKER_LANE_TOOLS = new Set(['subagent', 'subagent_fork', 'spawn_teammate', 'workflow'])
-const LANE_TAG =
-  /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_])/gu
 
 /** The plan markdown of one change, or undefined when it is unreadable. */
 async function readPlan(workspace: string, change: string): Promise<string | undefined> {
@@ -591,51 +595,57 @@ export async function evaluateOwnedProgressGate(input: ProgressGateInput): Promi
   }
 }
 
-/** The change and lane number one worker-start argument tree tags. */
-export interface LaneTag {
-  readonly change: string
-  readonly n: number
+/** One worker-start tag: a plan lane key or an ad-hoc checkpoint lane key. */
+import { type LaneAssignment, laneFingerprint, PLAN_LANE_ID, planLaneTag } from './lanes.js'
+
+export {
+  adHocLaneFingerprint,
+  checkpointLaneTag,
+  isCheckpointId,
+  LANE_ID,
+  type LaneAssignment,
+  type LaneStartTag,
+  laneFingerprint,
+  laneIdentityOf,
+  PLAN_LANE_ID,
+  planHeadingFingerprint,
+  planLaneTag,
+  startTagsOf,
+  tagNamesLane,
+  workerStartTag,
+} from './lanes.js'
+
+/** The canonical absolute root of one `cwd` value, or undefined when absent. */
+export function canonicalLaneRoot(workspace: string, cwd: unknown): string | undefined {
+  if (typeof cwd !== 'string' || cwd.trim() === '') return undefined
+  const trimmed = cwd.trim()
+  const absolute =
+    isAbsolute(trimmed) || /^[A-Za-z]:[\\/]/u.test(trimmed)
+      ? resolve(trimmed)
+      : resolve(workspace, trimmed)
+  const folded = absolute.replaceAll('\\', '/').replace(/\/+$/u, '')
+  return process.platform === 'win32' ? folded.toLowerCase() : folded
 }
 
-/** Collect every string value in a tool-argument tree, decoded (never JSON-escaped). */
-function argumentStrings(value: unknown, into: string[]): void {
-  if (typeof value === 'string') {
-    into.push(value)
-    return
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) argumentStrings(item, into)
-    return
-  }
-  if (isRecord(value)) {
-    for (const item of Object.values(value)) argumentStrings(item, into)
-  }
+/** Whether one canonical path is the other or lies beneath it. */
+function rootContains(outer: string, inner: string): boolean {
+  return outer === inner || inner.startsWith(`${outer}/`)
 }
 
 /**
- * The first lane tag in a worker start's arguments. The tag is searched in
- * decoded argument strings, so a tag that starts a new line still matches.
+ * Why a write lane's `cwd` is not a distinct checkout: it is the lead root or a
+ * subdirectory of it. A different root from another live lane is checked by the
+ * caller against the reservation record.
  */
-export function laneTagOf(argumentsValue: Readonly<Record<string, unknown>>): LaneTag | undefined {
-  const strings: string[] = []
-  argumentStrings(argumentsValue, strings)
-  for (const text of strings) {
-    for (const match of text.matchAll(LANE_TAG)) {
-      const n = Number(match[2])
-      if (match[1] !== undefined && Number.isSafeInteger(n)) return { change: match[1], n }
-    }
+export function writeRootIssue(workspace: string, root: string): string | undefined {
+  const lead = canonicalLaneRoot(workspace, workspace)
+  if (lead === undefined) return undefined
+  if (rootContains(lead, root)) {
+    return root === lead
+      ? 'it is the lead root; a write lane needs its own sibling checkout'
+      : 'it is a subdirectory of the lead tree; a write lane needs a sibling checkout'
   }
   return undefined
-}
-
-/** The lane tag of a successful worker start, or undefined for any other tool call. */
-export function workerLaneTag(
-  name: string,
-  ok: boolean,
-  argumentsValue: Readonly<Record<string, unknown>>,
-): LaneTag | undefined {
-  if (!WORKER_LANE_TOOLS.has(name) || !ok) return undefined
-  return laneTagOf(argumentsValue)
 }
 
 /** An argument value safe to print inside a double-quoted suggested call. */
@@ -644,24 +654,43 @@ function quotedArg(text: string): string {
 }
 
 /**
- * One ready-to-paste worker call for a lane. It carries the lane tag, and the
- * worker gets its own sibling worktree and branch and never ticks `tasks.md`;
- * ported from the legacy lane-assignment steer so the migrated gate keeps the
- * same isolation instructions.
+ * One ready-to-paste worker call for a lane. It carries exactly one plan tag in
+ * its description, a `cwd` that exists once the printed checkout ran, a sibling
+ * worktree for a write lane, and the lead worktree root for a read lane. The
+ * prompt does not carry the tag. Paths are relative to the session's own
+ * directory, so a session nested under the repository still names a checkout
+ * outside the lead tree.
  */
-function laneWorkerCall(change: string, lane: LaneParityLane): string {
+function laneWorkerCall(
+  change: string,
+  lane: LaneParityLane,
+  sharedResources: readonly string[],
+  options: { readonly leadRoot: string; readonly sessionCwd: string },
+): { checkout?: string; call: string; note?: string } {
   const worktree = `wt-${change}-${lane.n}`
   const branch = `lane-${change}-${lane.n}`
+  const owned = lane.owned.length === 0 ? 'the heading' : lane.owned.join(', ')
+  const sibling = options.leadRoot.replace(/[\\/]+$/u, '') + '/../' + worktree
+  const relativeCheckout = relative(options.sessionCwd, sibling).replaceAll('\\', '/')
+  const leadRelative = relative(options.sessionCwd, options.leadRoot).replaceAll('\\', '/') || '.'
+  const cwd = lane.mode === 'write' ? relativeCheckout : leadRelative
+  const isolation =
+    lane.mode === 'write'
+      ? `Work in your own sibling worktree at ${cwd} and branch ${branch}; never inside the lead tree. `
+      : `You share the lead root; work only inside ${owned}. `
   const prompt =
-    `lane-tag: ${change}#${lane.n}. Implement the unchecked tasks under the heading '${lane.title}' in openspec/changes/${change}/tasks.md. ` +
-    `Work in your own worktree: resolve the repository root with git rev-parse --show-toplevel, ` +
-    `then from that root run git worktree add ../${worktree} -b ${branch} ` +
-    '(pick another suffix if that path already exists; the worktree must be a sibling of the ' +
-    'repository, never inside it), then run pnpm install --frozen-lockfile inside it. ' +
+    `Implement the unchecked tasks under the heading '${lane.title}' in openspec/changes/${change}/tasks.md. ` +
     `Read that change's proposal.md, design.md, and spec deltas first. ` +
-    `Work only inside ${lane.owned.join(', ')}. ` +
-    `Do not tick tasks.md; report the branch ${branch}, the files changed, and the commands you ran.`
-  return `subagent(description: "${quotedArg(`Lane: ${lane.title}`.slice(0, 80))}", prompt: "${quotedArg(prompt)}")`
+    isolation +
+    `Work only inside ${owned}. ` +
+    `Do not tick tasks.md; report the branch, the files changed, and the commands you ran.`
+  return {
+    ...(lane.mode === 'write'
+      ? { checkout: `git worktree add ${relativeCheckout} -b ${branch}` }
+      : {}),
+    call: `subagent(description: "${quotedArg(`${planLaneTag(change, lane)}. Lane: ${lane.title}`.slice(0, 160))}", cwd: "${cwd}", prompt: "${quotedArg(prompt)}")`,
+    ...(sharedResources.length === 0 ? {} : { note: `resource:${sharedResources[0] ?? ''}` }),
+  }
 }
 
 /** How one lane was satisfied for the session: a tagged worker or a serial note. */
@@ -701,41 +730,298 @@ export async function pruneLaneDecisions(
 
 export interface LaneGateInput extends GateEvidence {
   readonly codeChanged: boolean
-  /** The calling session; its own lane decisions and session-bound notes decide. */
+  /** The calling session; its own live assignments and session-bound notes decide. */
   readonly session: string
   /**
-   * The session's satisfied lanes for this change, kept beyond the bounded tool
-   * buffer and the single latest note; the host records them as they happen. A
-   * tagged worker start records the lane title captured at start time, never a
-   * numeric tag resolved against a later plan.
+   * The session's live lane assignments, kept beyond the bounded tool buffer.
+   * The host records one only for a live matching child and a distinct write
+   * root; a renamed heading or an exited worker leaves the lane unassigned.
    */
-  readonly decisions?: ReadonlyMap<string, LaneDecision>
+  readonly assignments?: readonly LaneAssignment[]
+  /** The lead worktree root and the session directory the printed paths resolve from. */
+  readonly leadRoot?: string
+  readonly sessionCwd?: string
+  /** Resolve the two paths lazily, only when a refusal actually renders. */
+  readonly resolvePaths?: () => Promise<{
+    readonly leadRoot: string
+    readonly sessionCwd: string
+  }>
 }
 
 export interface LaneGateDecision extends GateDecision {
   readonly lanes?: readonly LaneParityLane[]
 }
 
-/**
- * Whether a persisted note still describes the lane it would decide serial for
- * the calling session. A note records its lane title and its writing session,
- * so another session's note never decides this session's lane.
- */
-async function noteDecidesLane(
-  input: LaneGateInput,
-  note: ProgressNote,
-  title: string,
-): Promise<boolean> {
-  return note.lane === title && note.session === input.session
+/** One checkpoint lane as the plan-level gate reads it. */
+interface CheckpointLaneView {
+  readonly id: string
+  readonly owner: string
+  readonly scope: readonly string[]
+  readonly state: string
+  readonly blockedBy: readonly string[]
+}
+
+/** The current from a running lead-owned checkpoint lane or a lead-owned note. */
+export interface LanePlanEvidence {
+  readonly current: readonly string[]
+  readonly blocked: readonly string[]
+  readonly serial: readonly string[]
+}
+
+function isResourceEntry(entry: string): boolean {
+  return entry.trim().startsWith('resource:')
+}
+
+/** The plan heading one checkpoint lane covers: its plan id, or its scope. */
+function headingForLane(
+  lane: CheckpointLaneView,
+  change: string,
+  headings: readonly TaskLaneView[],
+): TaskLaneView | undefined {
+  const plan = PLAN_LANE_ID.exec(lane.id)
+  if (plan !== null) {
+    // A plan-bound lane is current only in its own change and while its path
+    // scope still matches the heading. A replaced heading is not current.
+    if (plan[1] !== change) return undefined
+    const heading = headings.find((entry) => String(entry.n) === plan[2])
+    if (heading === undefined) return undefined
+    const scopes = lane.scope.filter((entry) => !isResourceEntry(entry))
+    if (scopes.length === 0 || heading.owned.length === 0) return undefined
+    const sameScope =
+      scopes.every((scope) =>
+        heading.owned.some(
+          (owned) => laneScopeContains(scope, owned) || laneScopeContains(owned, scope),
+        ),
+      ) &&
+      heading.owned.every((owned) =>
+        scopes.some((scope) => laneScopeContains(scope, owned) || laneScopeContains(owned, scope)),
+      )
+    return sameScope ? heading : undefined
+  }
+  // An ad-hoc checkpoint lane has no plan position; its scope names the heading.
+  const scopes = lane.scope.filter((entry) => !isResourceEntry(entry))
+  return headings.find(
+    (heading) =>
+      heading.owned.length > 0 &&
+      heading.owned.some((owned) =>
+        scopes.some((scope) => laneScopeContains(scope, owned) || laneScopeContains(owned, scope)),
+      ),
+  )
+}
+
+function laneRunnableView(
+  lane: CheckpointLaneView,
+  byId: ReadonlyMap<string, CheckpointLaneView>,
+): boolean {
+  if (lane.state !== 'running') return false
+  return lane.blockedBy.every((id) => byId.get(id)?.state === 'done')
+}
+
+/** The checkpoint lane views of the session's newest record up to `turn`. */
+async function readCheckpointLaneViews(
+  workspace: string,
+  session: string,
+  turn: number | undefined,
+): Promise<{ readonly id: string; readonly lanes: readonly CheckpointLaneView[] } | undefined> {
+  const directory = join(
+    workspace,
+    '.dsh',
+    'work-checkpoints',
+    createHash('sha256').update(session).digest('hex').slice(0, 16),
+  )
+  let names: string[]
+  try {
+    names = await readdir(directory)
+  } catch {
+    return undefined
+  }
+  const turns = names
+    .map((name) => Number(/^(\d+)\.json$/u.exec(name)?.[1] ?? Number.NaN))
+    .filter((value) => Number.isSafeInteger(value) && (turn === undefined || value <= turn))
+    .sort((left, right) => right - left)
+  const candidate = turns[0]
+  if (candidate === undefined) return undefined
+  try {
+    const raw: unknown = JSON.parse(
+      await readFile(join(directory, `${String(candidate)}.json`), 'utf8'),
+    )
+    if (!isRecord(raw) || !Array.isArray(raw.lanes)) return undefined
+    const lanes: CheckpointLaneView[] = []
+    for (const entry of raw.lanes) {
+      if (!isRecord(entry)) continue
+      if (typeof entry.id !== 'string' || entry.id === '') continue
+      if (typeof entry.owner !== 'string' || entry.owner === '') continue
+      const scope = Array.isArray(entry.scope)
+        ? entry.scope.filter((item): item is string => typeof item === 'string')
+        : typeof entry.scope === 'string'
+          ? [entry.scope]
+          : []
+      const blockedBy = Array.isArray(entry.blockedBy)
+        ? entry.blockedBy.filter((item): item is string => typeof item === 'string')
+        : []
+      lanes.push({
+        id: entry.id,
+        owner: entry.owner,
+        scope,
+        state: typeof entry.state === 'string' ? entry.state : 'running',
+        blockedBy,
+      })
+    }
+    return { id: typeof raw.checkpoint === 'string' ? raw.checkpoint : '', lanes }
+  } catch {
+    return undefined
+  }
+}
+
+/** The `resource:` entry a note's reason names, when it names one. */
+function noteResource(reason: string): string | undefined {
+  return /resource:\s*([A-Za-z0-9_.:-]+)/u.exec(reason)?.[1]
 }
 
 /**
- * The owned lane-assignment gate. A serial note naming a task in a lane decides
- * only that lane, only for the session that wrote it, and only while the note
- * still names the current lane title. Every other unassigned lane stays
- * reported. The gate fails open on an unreadable plan, a plan without level-2
- * headings, and a lane without owned paths (the shared parity table enforces
- * the last one).
+ * The current, blocked, and serial lane evidence for one close. The newest
+ * checkpoint up to the turn supplies the lead lane and the blocked headings; a
+ * note decides serial only when another runnable lane names the same resource.
+ */
+export async function lanePlanEvidence(
+  workspace: string,
+  change: string,
+  session: string,
+  turn: number | undefined,
+  note: ProgressNote | undefined,
+): Promise<LanePlanEvidence> {
+  const plan = await readPlan(workspace, change)
+  if (plan === undefined) return { current: [], blocked: [], serial: [] }
+  const headings = taskLanes(plan)
+  const record = await readCheckpointLaneViews(workspace, session, turn)
+  const blocked = new Set<string>()
+  const current = new Set<string>()
+  if (record !== undefined) {
+    const byId = new Map(record.lanes.map((lane) => [lane.id, lane]))
+    const lead = record.lanes.find((lane) => {
+      if (lane.owner !== 'lead' || !laneRunnableView(lane, byId)) return false
+      return headingForLane(lane, change, headings) !== undefined
+    })
+    for (const lane of record.lanes) {
+      const heading = headingForLane(lane, change, headings)
+      if (heading === undefined) continue
+      if (!laneRunnableView(lane, byId) && lane.state !== 'done') blocked.add(heading.title)
+    }
+    const leadHeading = lead === undefined ? undefined : headingForLane(lead, change, headings)
+    if (leadHeading !== undefined) current.add(leadHeading.title)
+  }
+  // A note makes a lane current only when a running lead-owned checkpoint lane
+  // covers it; a note for a worker-owned lane never suppresses its worker.
+  if (note !== undefined && note.session === session && note.lane !== undefined) {
+    const heading = headings.find((entry) => entry.title === note.lane)
+    if (heading !== undefined && record !== undefined) {
+      const byId = new Map(record.lanes.map((lane) => [lane.id, lane]))
+      const lead = record.lanes.find(
+        (lane) =>
+          lane.owner === 'lead' &&
+          laneRunnableView(lane, byId) &&
+          headingForLane(lane, change, headings)?.title === heading.title,
+      )
+      if (lead !== undefined) current.add(heading.title)
+    }
+  }
+  const serial = new Set<string>()
+  if (note !== undefined && note.session === session && note.lane !== undefined) {
+    const resource = noteResource(note.reason)
+    const heading = headings.find((entry) => entry.title === note.lane)
+    const resourceEntry = resource === undefined ? undefined : `resource:${resource}`
+    const heldTail = heldSerialTail(headings)
+    if (
+      resourceEntry !== undefined &&
+      heading !== undefined &&
+      heading.resources.includes(resourceEntry)
+    ) {
+      // The note decides its lane only when another *runnable* peer owns the
+      // same resource: a blocked peer or the held tail is not a serial group.
+      const peer = headings.some(
+        (lane) =>
+          lane.title !== heading.title &&
+          lane.unchecked.length > 0 &&
+          lane.resources.includes(resourceEntry) &&
+          !blocked.has(lane.title) &&
+          lane.title !== heldTail?.title,
+      )
+      if (peer) serial.add(heading.title)
+    }
+  }
+  return { current: [...current], blocked: [...blocked], serial: [...serial] }
+}
+
+/** The lane-assignment steer body: one commit, the checkouts, then the calls. */
+function laneAssignmentSteer(
+  change: string,
+  decision: {
+    readonly lanes?: readonly LaneParityLane[]
+    readonly overlap?: { readonly left: LaneParityLane; readonly right: LaneParityLane }
+  },
+  headings: readonly TaskLaneView[],
+  tasks: readonly NumberedTaskLine[],
+  options: {
+    readonly blocked: readonly string[]
+    readonly heldTail: string | undefined
+    readonly leadRoot: string
+    readonly sessionCwd: string
+  },
+): string {
+  const overlap = decision.overlap
+  if (overlap !== undefined) {
+    const left = overlap.left.owned.join(', ')
+    const right = overlap.right.owned.join(', ')
+    return `rule "lane-assignment": the headings "${overlap.left.title}" and "${overlap.right.title}" overlap in change "${change}" (${left} vs ${right}); overlapping writes are not parallel work. Merge them into one heading (a shared resource: does not resolve overlapping writes) before dispatching a worker.`
+  }
+  const lines = [
+    `rule "lane-assignment": lane assignment is missing in change "${change}": ${String(decision.lanes?.length ?? 0)} unassigned non-serial lane(s) with owned paths and unchecked tasks; this turn ticked a task or changed implementation files, and no live tagged worker covers them.`,
+    'commit the current worktree first, because a new checkout only sees commits; the :/ and :(top) pathspecs keep both commands anchored to the repository root:',
+    `  git add -A :/; git add -f ":(top)openspec/changes/${change}"; git commit --allow-empty -m "lane checkpoint before fan-out"`,
+  ]
+  const blocked = new Set(options.blocked)
+  const actionable = (decision.lanes ?? []).map((lane) => {
+    const heading = headings.find((entry) => entry.title === lane.title)
+    return { lane, heading }
+  })
+  for (const { lane, heading } of actionable) {
+    const shared =
+      heading === undefined
+        ? []
+        : heading.resources
+            .map((entry) => entry.replace(/^resource:/u, ''))
+            .filter((resource) =>
+              headings.some(
+                (peer) =>
+                  peer.n !== heading.n &&
+                  peer.unchecked.length > 0 &&
+                  peer.resources.includes(`resource:${resource}`) &&
+                  !blocked.has(peer.title) &&
+                  peer.title !== options.heldTail,
+              ),
+            )
+    const rendered = laneWorkerCall(change, lane, shared, options)
+    if (rendered.checkout !== undefined) lines.push(`  ${rendered.checkout}`)
+    lines.push(`  ${rendered.call}`)
+    if (rendered.note !== undefined && heading !== undefined) {
+      const nextNumber = heading.unchecked.at(0)
+      const task = tasks.find((entry) => entry.number === nextNumber)
+      if (task !== undefined) {
+        lines.push(
+          `  workflows { action: "note", change: "${change}", task: "${task.number} ${task.text}", status: "in-progress", reason: "serial on ${rendered.note}" }`,
+        )
+      }
+    }
+  }
+  return lines.join('\n')
+}
+
+/**
+ * The owned lane-assignment gate. An assignment is a live tagged worker whose
+ * fingerprint still matches the heading; a serial note decides a lane only when
+ * another runnable lane names the same `resource:` entry. The gate fails open on
+ * an unreadable plan, a plan without level-2 headings, and a lane without owned
+ * paths, and reports exactly one remaining lane.
  */
 export async function evaluateOwnedLaneGate(input: LaneGateInput): Promise<LaneGateDecision> {
   const plan = await readPlan(input.workspace, input.change)
@@ -750,64 +1036,60 @@ export async function evaluateOwnedLaneGate(input: LaneGateInput): Promise<LaneG
     return { decision: 'allow', reason: 'the plan has no level-2 lane headings' }
   }
   const tasks = numberedTasks(plan)
-  const ticked = new Set(
-    [
-      ...newlyCheckedTaskIds(input.calls, input.workspace, input.change, input.turn),
-      ...(input.retainedTicks ?? []),
-    ]
-      .map((taskId) => tasks.find((task) => task.id === taskId)?.number)
-      .filter((number): number is string => number !== undefined),
-  )
+  // Tick order, not plan order, selects the current lane: a later tick wins.
+  const tickIds: string[] = []
+  for (const id of [
+    ...newlyCheckedTaskIds(input.calls, input.workspace, input.change, input.turn),
+    ...(input.retainedTicks ?? []),
+  ]) {
+    const existing = tickIds.indexOf(id)
+    if (existing >= 0) tickIds.splice(existing, 1)
+    tickIds.push(id)
+  }
+  const ticked = tickIds
+    .map((taskId) => tasks.find((task) => task.id === taskId)?.number)
+    .filter((number): number is string => number !== undefined)
   const assigned = new Set<string>()
-  // A kept decision outlives the tool buffer and a later note for another lane;
-  // a decision whose lane completed or disappeared no longer counts.
-  for (const title of input.decisions?.keys() ?? []) {
-    const lane = lanes.find((entry) => entry.title === title)
-    if (lane !== undefined && lane.unchecked.length > 0) assigned.add(title)
+  for (const assignment of input.assignments ?? []) {
+    if (assignment.change !== undefined && assignment.change !== input.change) continue
+    const lane = lanes.find((entry) => entry.title === assignment.laneKey)
+    if (lane === undefined || lane.unchecked.length === 0) continue
+    if (laneFingerprint(input.change, lane) !== assignment.fingerprint) continue
+    assigned.add(lane.title)
   }
   const note = await readProgressNote(input.workspace, input.change)
-  if (note !== undefined) {
-    const task = tasks.find((entry) => entry.id === note.taskId)
-    if (task !== undefined) {
-      const lane = lanes.find(
-        (entry) => entry.checked.includes(task.number) || entry.unchecked.includes(task.number),
-      )
-      if (lane !== undefined && (await noteDecidesLane(input, note, lane.title))) {
-        assigned.add(lane.title)
-      }
-    }
-  }
+  const evidence = await lanePlanEvidence(
+    input.workspace,
+    input.change,
+    input.session,
+    input.turn,
+    note,
+  )
   const decision = evaluateLaneParity({
     plan,
-    ticked: [...ticked],
+    ticked,
     assigned: [...assigned],
     implementationChanged: input.codeChanged,
+    current: evidence.current,
+    blocked: evidence.blocked,
+    serial: evidence.serial,
   })
   if (decision.decision === 'allow') return decision
-  const lines = [
-    `rule "lane-assignment": lane assignment is missing in change "${input.change}": ${String(decision.lanes?.length ?? 0)} unassigned non-serial lane(s) with owned paths and unchecked tasks; this turn ticked a task or changed implementation files, and no tagged worker start or serial note covers them.`,
-    'commit the current worktree first, because a new checkout only sees commits; the :/ and :(top) pathspecs keep both commands anchored to the repository root:',
-    `  git add -A :/; git add -f ":(top)openspec/changes/${input.change}"; git commit -m "lane checkpoint before fan-out"`,
-    'start one worker per unassigned lane (they run in parallel); each call carries its lane-tag:',
-  ]
-  for (const lane of decision.lanes ?? []) {
-    lines.push(`  ${laneWorkerCall(input.change, lane)}`)
-  }
-  lines.push('or record a serial decision for a lane that cannot run in parallel:')
-  for (const lane of decision.lanes ?? []) {
-    const planLane = lanes.find((entry) => entry.title === lane.title)
-    const nextNumber = planLane?.unchecked.at(0)
-    const task = tasks.find((entry) => entry.number === nextNumber)
-    if (task !== undefined) {
-      lines.push(
-        `  workflows { action: "note", change: "${input.change}", task: "${task.number} ${task.text}", status: "in-progress", reason: "why this lane stays serial" }`,
-      )
-    }
-  }
+  const resolved =
+    input.leadRoot !== undefined && input.sessionCwd !== undefined
+      ? { leadRoot: input.leadRoot, sessionCwd: input.sessionCwd }
+      : input.resolvePaths === undefined
+        ? { leadRoot: input.workspace, sessionCwd: input.workspace }
+        : await input.resolvePaths()
   return {
     decision: 'refuse',
     reason: decision.reason,
-    steer: lines.join('\n'),
+    steer: laneAssignmentSteer(input.change, decision, lanes, tasks, {
+      blocked: evidence.blocked,
+      heldTail: heldSerialTail(lanes)?.title,
+      leadRoot: resolved.leadRoot,
+      sessionCwd: resolved.sessionCwd,
+    }),
     ...(decision.lanes === undefined ? {} : { lanes: decision.lanes }),
   }
 }

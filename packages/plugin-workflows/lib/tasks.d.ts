@@ -27,6 +27,8 @@ export interface NumberedTaskLine extends NumberedTask {
 }
 /** Every numbered task in file order, checked or not. */
 export declare function numberedTasks(markdown: string): NumberedTaskLine[];
+/** How a lane's worker runs: a `write` lane needs its own worktree root. */
+export type TaskLaneMode = 'read' | 'write';
 /** One level-2 lane heading: its title, owned paths, and unchecked tasks. */
 export interface TaskLaneView {
     readonly n: number;
@@ -34,14 +36,29 @@ export interface TaskLaneView {
     readonly owned: readonly string[];
     readonly unchecked: readonly string[];
     readonly checked: readonly string[];
+    /** Whether the title carries `serial`. Only the tail form is excluded from work. */
     readonly serial: boolean;
+    /** `read` only when the heading says so; everything else is write-scoped. */
+    readonly mode: TaskLaneMode;
+    /** The `resource:` entries the heading names, e.g. `resource:stand`. */
+    readonly resources: readonly string[];
+    /** The plan tail: the last heading, labelled `serial`, naming a resource. */
+    readonly tail: boolean;
 }
 /**
  * Parse the level-2 headings as lanes. A heading's backticked path-like tokens
- * are its owned paths; the numbered tasks until the next level-2 heading belong
- * to it. A title carrying "serial" is the plan's tail and never parallel work.
+ * are its owned paths; `mode:` and `resource:` annotations are metadata, not
+ * paths. The numbered tasks until the next level-2 heading belong to it. A
+ * heading is a serial tail only when it is the last heading and names a shared
+ * resource; a middle or bare `serial` heading stays ordinary work.
  */
 export declare function taskLanes(markdown: string): TaskLaneView[];
+/**
+ * The plan tail while an earlier unfinished lane still holds it: its exclusion
+ * is positional, so a middle serial lane and a peer that drops its own resource
+ * but stays unfinished both hold the tail.
+ */
+export declare function heldSerialTail(lanes: readonly TaskLaneView[]): TaskLaneView | undefined;
 /** One `tasks.md` level-2 section with its numbered tasks and checked coverage. */
 export interface TaskSection {
     readonly key: string;

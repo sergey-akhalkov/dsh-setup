@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -52,10 +53,13 @@ export class CheckpointHarness {
   readonly tools = new Map<string, ToolDefinition>()
   readonly availableTools: Set<string>
   readonly goalCalls: string[] = []
+  /** The parent-agent scoped event bus the plugin binds its lifecycle listeners to. */
+  readonly agentListeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
   sessionId: string
   readonly workspace: string
   private readonly snapshotError: boolean
   private readonly goal: Record<string, unknown> | undefined
+  private readonly agentRegistry: Map<string, Agent>
 
   private constructor(workspace: string, options: CheckpointHarnessOptions) {
     this.workspace = workspace
@@ -85,6 +89,14 @@ export class CheckpointHarness {
       id: this.sessionId as never,
       session: this.session,
       status: 'running',
+      ctx: {
+        on: (name: string, listener: (...args: unknown[]) => unknown) => {
+          const list = this.agentListeners.get(name) ?? []
+          list.push(listener)
+          this.agentListeners.set(name, list)
+          return () => {}
+        },
+      },
       inject: (message: UserMessage) => {
         this.injected.push(message)
       },
@@ -94,6 +106,7 @@ export class CheckpointHarness {
       inbox: this.inbox,
     } as unknown as Agent
     const agents = new Map<string, Agent>([[this.sessionId, this.agent]])
+    this.agentRegistry = agents
     this.ctx.provide('agents', {
       list: () => [this.agent],
       get: (id: string) => agents.get(id),
@@ -149,15 +162,66 @@ export class CheckpointHarness {
     harness: CheckpointHarness
     cleanup: () => Promise<void>
   }> {
-    const workspace = options.workspace ?? (await mkdtemp(join(tmpdir(), 'dsh-goal-checkpoint-')))
+    const scratch =
+      options.workspace === undefined
+        ? await mkdtemp(join(tmpdir(), 'dsh-goal-checkpoint-'))
+        : undefined
+    const workspace = options.workspace ?? join(scratch as string, 'repo')
+    if (options.workspace === undefined) await mkdir(workspace, { recursive: true })
+    if (options.workspace === undefined) {
+      // The lane guards verify real linked worktrees, so a scratch workspace is
+      // a repository with an initial commit and the two directories the guard
+      // tests probe as subdirectories.
+      await mkdir(join(workspace, 'src'), { recursive: true })
+      await mkdir(join(workspace, 'notes'), { recursive: true })
+      await writeFile(join(workspace, '.gitignore'), '.dsh/\n', 'utf8')
+      const git = (...args: string[]): void => {
+        execFileSync('git', args, { cwd: workspace, stdio: 'ignore' })
+      }
+      git('init')
+      git('config', 'user.name', 'lane-harness')
+      git('config', 'user.email', 'lane-harness@example.test')
+      git('add', '-A')
+      git('commit', '-m', 'init')
+    }
     const harness = new CheckpointHarness(workspace, options)
     return {
       harness,
       cleanup: async () => {
-        // A shared workspace belongs to the caller; only a scratch one is removed.
-        if (options.workspace === undefined) await rm(workspace, { recursive: true, force: true })
+        // A shared workspace belongs to the caller; only a scratch tree (with
+        // its sibling worktrees) is removed.
+        if (options.workspace === undefined) {
+          await rm(scratch as string, {
+            recursive: true,
+            force: true,
+            maxRetries: 20,
+            retryDelay: 100,
+          })
+        }
       },
     }
+  }
+
+  /** Register the child agent a scoped `subagent/start` names. */
+  addChild(id: string, cwd: string): void {
+    this.agentRegistry.set(id, {
+      id,
+      session: { id, header: { version: 1, id, createdAt: Date.now(), isSeeded: false, cwd } },
+    } as unknown as Agent)
+  }
+
+  /** Create a real sibling linked worktree and return its cwd argument. */
+  createWorktree(name: string): string {
+    if (!/^\.\.\//u.test(name)) throw new Error('a test worktree must be a sibling path')
+    try {
+      execFileSync('git', ['worktree', 'add', name, '-b', name.replace(/^\.\.\//u, '')], {
+        cwd: this.workspace,
+        stdio: 'ignore',
+      })
+    } catch {
+      // An existing worktree (the shared-root case) is reused.
+    }
+    return name
   }
 
   /** The hashed session directory the record must live under. */
@@ -275,6 +339,76 @@ export class CheckpointHarness {
     this.append({ type: 'turn/end', data: { turn, reason } })
   }
 
+  /** Run every parent-agent scoped lifecycle listener (a `subagent/start`). */
+  emitAgent(name: string, ...args: unknown[]): void {
+    for (const listener of this.agentListeners.get(name) ?? []) listener(...args)
+  }
+
+  /** Dispatch the real pre-execute waterfall with a fake inner `next`. */
+  async preExecute(
+    name: string,
+    args: Record<string, unknown>,
+    callId = `pre-${String(this.events.length)}`,
+  ): Promise<unknown> {
+    const waterfall = this.ctx.waterfall as unknown as (
+      name: string,
+      payload: unknown,
+      next: unknown,
+    ) => Promise<unknown>
+    return waterfall.call(
+      this.ctx,
+      'tools/pre-execute',
+      { agent: this.agent, callId, name, arguments: args },
+      async () => ({ kind: 'continue' }),
+    )
+  }
+
+  /**
+   * One tagged worker start through the real pre-execute guard and the scoped
+   * lifecycle: the call, its decision, the child start, then the result.
+   */
+  async workerStart(
+    tool: string,
+    args: Record<string, unknown>,
+    options: { readonly child?: string; readonly resultText?: string } = {},
+  ): Promise<{ callId: string; child: string; decision: unknown }> {
+    const callId = this.toolCall(tool, args)
+    const cwdArg = typeof args.cwd === 'string' ? args.cwd : undefined
+    if (cwdArg !== undefined && /^\.\.\/wt-/u.test(cwdArg)) this.createWorktree(cwdArg)
+    const decision = await this.preExecute(tool, args, callId)
+    const child = options.child ?? `child-${callId}`
+    if ((decision as { kind?: string } | undefined)?.kind === 'deny') {
+      this.toolResult(callId, 'lane root denied', true)
+      return { callId, child, decision }
+    }
+    const cwd =
+      cwdArg === undefined
+        ? this.workspace
+        : cwdArg.startsWith('/') || /^[A-Za-z]:[\\/]/u.test(cwdArg)
+          ? cwdArg
+          : join(this.workspace, cwdArg)
+    this.addChild(child, cwd)
+    this.emitAgent('subagent/start', {
+      runId: `run-${callId}`,
+      provider: 'spawn',
+      id: child,
+      local: true,
+    })
+    this.toolResult(callId, options.resultText ?? 'started')
+    return { callId, child, decision }
+  }
+
+  /** End one live child so its lane assignment no longer counts. */
+  endWorker(child: string): void {
+    this.emitAgent('subagent/end', {
+      runId: `run-${child}`,
+      provider: 'spawn',
+      id: child,
+      local: true,
+      stopReason: { kind: 'completed' },
+    })
+  }
+
   /** Run the registered turn-stopping listeners. */
   async turnStopping(
     turn = 1,
@@ -318,16 +452,20 @@ export class CheckpointHarness {
   }
 
   /** Run one tool definition the plugin registered. */
-  async execute(name: string, args: unknown): Promise<unknown> {
+  async execute(
+    name: string,
+    args: unknown,
+    callId = `call-${this.events.length}`,
+  ): Promise<unknown> {
     const definition = this.tools.get(name)
     if (definition === undefined) throw new Error(`tool "${name}" is not registered`)
-    return definition.execute(args, { agent: this.agent } as never)
+    return definition.execute(args, { agent: this.agent, callId } as never)
   }
 
   /** Emit one successful work_checkpoint call and run the real tool. */
   async checkpoint(args: unknown): Promise<{ text: string }> {
     const callId = this.toolCall(CHECKPOINT_TOOL, args)
-    const value = (await this.execute(CHECKPOINT_TOOL, args)) as { text: string }
+    const value = (await this.execute(CHECKPOINT_TOOL, args, callId)) as { text: string }
     this.toolResult(callId, value.text)
     return value
   }
@@ -336,7 +474,7 @@ export class CheckpointHarness {
   async failedCheckpoint(args: unknown): Promise<string> {
     const callId = this.toolCall(CHECKPOINT_TOOL, args)
     try {
-      await this.execute(CHECKPOINT_TOOL, args)
+      await this.execute(CHECKPOINT_TOOL, args, callId)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       this.toolResult(callId, message, true)

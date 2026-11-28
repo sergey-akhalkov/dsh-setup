@@ -87,15 +87,51 @@ describe('bottleneck age', () => {
     expect(harness.steers).toHaveLength(0)
   })
 
-  it('lets a user_decision question escape an aged bottleneck', async () => {
+  it('does not let a mere question escape an aged user_decision bottleneck', async () => {
     const harness = await create()
     harness.turnStart(1)
     await harness.checkpoint(plan())
     harness.turnStart(2)
     await harness.checkpoint(plan({ action: 'user_decision' }))
     expect((await harness.readRecord(2)).bottleneckAge).toBe(2)
-    const question = harness.toolCall('ask_user_question', { question: 'which route?' })
-    harness.toolResult(question, 'answered')
+    const question = harness.toolCall('ask_user_question', {
+      questions: [{ id: 'guard-missing', question: 'which route?' }],
+    })
+    harness.toolResult(question, JSON.stringify({ pending: true, callId: question }))
+    await harness.turnStopping(2)
+    expect(harness.steers).toHaveLength(1)
+  })
+
+  it('lets an authenticated answered user_decision escape an aged bottleneck', async () => {
+    const harness = await create()
+    harness.turnStart(1)
+    await harness.checkpoint(plan())
+    harness.turnStart(2)
+    const question = harness.toolCall('ask_user_question', {
+      questions: [
+        {
+          id: 'guard-missing',
+          question: 'which route?',
+          options: [{ label: 'src/a.ts' }],
+        },
+      ],
+    })
+    harness.toolResult(
+      question,
+      JSON.stringify({ answers: [{ id: 'guard-missing', selected: ['src/a.ts'] }] }),
+    )
+    await harness.checkpoint({
+      ...plan({ action: 'user_decision' }),
+      decisions: [
+        {
+          id: 'guard-missing',
+          askCallId: question,
+          kind: 'answered',
+          option: 'src/a.ts',
+        },
+      ],
+    })
+    expect((await harness.readRecord(2)).bottleneckAge).toBe(2)
     await harness.turnStopping(2)
     expect(harness.steers).toHaveLength(0)
   })

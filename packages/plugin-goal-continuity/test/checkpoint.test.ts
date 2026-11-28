@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CheckpointHarness, type CheckpointHarnessOptions } from './checkpoint-harness.js'
 import { noticeText } from './harness.js'
@@ -42,17 +42,6 @@ const PARALLEL = {
     targets: ['src/a.ts'],
   },
   next: 'dispatch the docs lane',
-}
-
-/** The same parallel plan, with the worker start as its declared remedy. */
-const PARALLEL_WORKER = {
-  ...PARALLEL,
-  bottleneck: {
-    id: 'split',
-    owner: 'lead',
-    action: 'worker_start',
-    blockingLanes: ['host'],
-  },
 }
 
 let cleanup: (() => Promise<void>) | undefined
@@ -513,24 +502,65 @@ describe('work checkpoint record', () => {
       next: 'write the regression test',
     })
     const record = await harness.readRecord(3)
-    const { checkpoint, time, session, ...decision } = record
+    const { checkpoint, time, session, callId, digest, ...decision } = record
     expect(checkpoint).toMatch(/^checkpoint-3-[a-f0-9]{8}$/u)
     expect(typeof time).toBe('string')
     expect(session).toBe(harness.sessionId)
+    expect(callId).toMatch(/^call-/u)
+    expect(digest).toMatch(/^[a-f0-9]{64}$/u)
     expect(decision).toEqual({
       version: 2,
       revision: 1,
       turn: 3,
       outcome: 'continue',
       verified: ['the parser test fails on the empty input'],
+      decisions: [],
       lanes: [
-        { id: 'guard', owner: 'lead', scope: ['src/parser.ts'], state: 'done', blockedBy: [] },
+        {
+          id: 'guard',
+          owner: 'lead',
+          scope: ['src/parser.ts'],
+          state: 'done',
+          blockedBy: [],
+          mode: 'write',
+        },
         {
           id: 'test',
           owner: 'lead',
           scope: ['test/parser.test.ts'],
           state: 'running',
           blockedBy: ['guard'],
+          mode: 'write',
+        },
+      ],
+      laneFingerprints: [
+        {
+          id: 'guard',
+          fingerprint: createHash('sha256')
+            .update(
+              JSON.stringify({
+                id: 'guard',
+                owner: 'lead',
+                scope: ['src/parser.ts'],
+                mode: 'write',
+              }),
+            )
+            .digest('hex')
+            .slice(0, 16),
+        },
+        {
+          id: 'test',
+          fingerprint: createHash('sha256')
+            .update(
+              JSON.stringify({
+                id: 'test',
+                owner: 'lead',
+                scope: ['test/parser.test.ts'],
+                mode: 'write',
+              }),
+            )
+            .digest('hex')
+            .slice(0, 16),
         },
       ],
       laneAges: [
@@ -551,6 +581,21 @@ describe('work checkpoint record', () => {
       bottleneckAge: 1,
       next: 'write the regression test',
     })
+  })
+
+  it('rejects duplicate decision ids across different ask calls', async () => {
+    const harness = await create()
+    workingTurn(harness)
+    await expect(
+      harness.checkpoint({
+        outcome: 'done',
+        decisions: [
+          { id: 'same', askCallId: 'call-a', kind: 'answered', option: 'a' },
+          { id: 'same', askCallId: 'call-b', kind: 'answered', option: 'a' },
+        ],
+        next: 'finish',
+      }),
+    ).rejects.toThrow(/duplicate id/u)
   })
 
   it('rejects two lane ids that collide after the record bounds them', async () => {
@@ -580,6 +625,37 @@ describe('work checkpoint record', () => {
     expect(await harness.tryReadRecord()).toBeUndefined()
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
+  })
+
+  it('rejects a decision when the record write fails and accepts the retry', async () => {
+    const harness = await create({ availableTools: ['subagent'] })
+    workingTurn(harness)
+    const callId = harness.toolCall('ask_user_question', {
+      questions: [{ id: 'guard-missing', question: 'which route?', options: [{ label: 'a' }] }],
+    })
+    harness.toolResult(
+      callId,
+      JSON.stringify({ answers: [{ id: 'guard-missing', selected: ['a'] }] }),
+    )
+    const amended = {
+      outcome: 'continue',
+      lanes: [{ id: 'edit', owner: 'lead', scope: ['src/a.ts'], state: 'running' }],
+      bottleneck: {
+        id: 'guard-missing',
+        owner: 'lane-docs',
+        action: 'user_decision',
+        blockingLanes: ['edit'],
+      },
+      decisions: [{ id: 'guard-missing', askCallId: callId, kind: 'answered', option: 'a' }],
+      next: 'execute the remedy',
+    }
+    await harness.blockSessionDirectory()
+    await expect(harness.checkpoint(amended)).rejects.toThrow(/could not write/u)
+    expect(await harness.tryReadRecord()).toBeUndefined()
+    await rm(dirname(harness.recordPath(1)), { recursive: true, force: true })
+    const retried = await harness.checkpoint(amended)
+    expect(retried.text).toContain('recorded at')
+    expect(await harness.tryReadRecord()).toBeDefined()
   })
 })
 
@@ -724,11 +800,11 @@ describe('close gate', () => {
     expect(harness.steers).toHaveLength(1)
   })
 
-  it('does not trigger when the last tool call asks the user', async () => {
+  it('does not trigger when the last tool call is a pending question', async () => {
     const harness = await create()
     workingTurn(harness)
     const question = harness.toolCall('ask_user_question', { question: 'which lane?' })
-    harness.toolResult(question, 'answered')
+    harness.toolResult(question, JSON.stringify({ pending: true, callId: question }))
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
   })
@@ -795,12 +871,21 @@ describe('bottleneck owner rule', () => {
     expect(harness.steers).toHaveLength(0)
   })
 
-  it('accepts a user_decision question for a worker-owned bottleneck', async () => {
+  it('accepts an authenticated user_decision for a worker-owned bottleneck', async () => {
     const harness = await create({ availableTools: ['subagent'] })
     harness.turnStart()
     await harness.checkpoint(plan({ owner: 'lane-docs', action: 'user_decision' }))
-    const callId = harness.toolCall('ask_user_question', { question: 'which route?' })
-    harness.toolResult(callId, 'answered')
+    const callId = harness.toolCall('ask_user_question', {
+      questions: [{ id: 'guard-missing', question: 'which route?', options: [{ label: 'a' }] }],
+    })
+    harness.toolResult(
+      callId,
+      JSON.stringify({ answers: [{ id: 'guard-missing', selected: ['a'] }] }),
+    )
+    await harness.checkpoint({
+      ...plan({ owner: 'lane-docs', action: 'user_decision' }),
+      decisions: [{ id: 'guard-missing', askCallId: callId, kind: 'answered', option: 'a' }],
+    })
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
   })
@@ -813,7 +898,7 @@ describe('bottleneck owner rule', () => {
     worker(harness, { prompt: `take the lane for ${id} on guard-missing` })
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
-    expect(noticeText(harness.steers[0] as never)).toContain('ask_user_question')
+    expect(noticeText(harness.steers[0] as never)).toContain('amended work_checkpoint')
   })
 
   it('matches a worker start carrying an id with JSON-escaped characters', async () => {
@@ -836,292 +921,6 @@ describe('bottleneck owner rule', () => {
     await harness.checkpoint(
       plan({ owner: 'lane-docs', action: 'lead_action', targets: ['src/a.ts'] }),
     )
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(0)
-  })
-})
-
-describe('parallel-action gate', () => {
-  async function parallelCheckpoint(
-    harness: CheckpointHarness,
-    plan: unknown = PARALLEL_WORKER,
-  ): Promise<string> {
-    harness.turnStart()
-    await harness.checkpoint(plan)
-    return String((await harness.readRecord()).checkpoint)
-  }
-
-  it('computes parallel work and refuses the close without a tagged worker', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    const id = await parallelCheckpoint(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(1)
-    const text = noticeText(harness.steers[0] as never)
-    expect(text).toContain(id)
-    expect(text).toContain('computes parallel lanes')
-  })
-
-  it('passes after a successful worker start that contains both ids', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    const id = await parallelCheckpoint(harness)
-    const call = harness.toolCall('subagent', {
-      prompt: `take lane one for ${id} and ${PARALLEL_WORKER.bottleneck.id}`,
-    })
-    harness.toolResult(call, 'started')
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(0)
-  })
-
-  for (const tool of ['subagent', 'subagent_fork', 'spawn_teammate', 'workflow', 'delegate']) {
-    it(`passes the parallel gate after a tagged ${tool} start`, async () => {
-      const harness = await create({ availableTools: [tool] })
-      const id = await parallelCheckpoint(harness)
-      const call = harness.toolCall(tool, {
-        prompt: `take lane one for ${id} and ${PARALLEL_WORKER.bottleneck.id}`,
-      })
-      harness.toolResult(call, 'started')
-      await harness.turnStopping()
-      expect(harness.steers).toHaveLength(0)
-    })
-  }
-
-  it('passes after an amendment that leaves one runnable lane', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    await parallelCheckpoint(harness)
-    await harness.checkpoint(SERIAL)
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(0)
-  })
-
-  it('treats a shared scope as serial', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    harness.turnStart()
-    await harness.checkpoint({
-      outcome: 'continue',
-      lanes: [
-        { id: 'one', owner: 'lead', scope: ['src/shared.ts'], state: 'running' },
-        { id: 'two', owner: 'lane-two', scope: ['src/shared.ts'], state: 'running' },
-      ],
-      bottleneck: {
-        id: 'shared',
-        owner: 'lead',
-        action: 'lead_action',
-        targets: ['src/a.ts'],
-      },
-      next: 'edit the shared file',
-    })
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(0)
-  })
-
-  it('treats one owner as serial', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    harness.turnStart()
-    await harness.checkpoint({
-      outcome: 'continue',
-      lanes: [
-        { id: 'one', owner: 'lead', scope: ['src/one.ts'], state: 'running' },
-        { id: 'two', owner: 'lead', scope: ['src/two.ts'], state: 'running' },
-      ],
-      bottleneck: { id: 'same-owner', owner: 'lead', action: 'lead_action', targets: ['src/a.ts'] },
-      next: 'edit one file',
-    })
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(0)
-  })
-
-  it('treats a textual sibling scope as disjoint', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    harness.turnStart()
-    await harness.checkpoint({
-      outcome: 'continue',
-      lanes: [
-        { id: 'one', owner: 'lead', scope: ['src'], state: 'running' },
-        { id: 'two', owner: 'lane-two', scope: ['src2'], state: 'running' },
-      ],
-      bottleneck: { id: 'sibling', owner: 'lead', action: 'lead_action', targets: ['src/a.ts'] },
-      next: 'fan out',
-    })
-    expect((await harness.readRecord()).parallelComputed).toBe(true)
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(1)
-    expect(noticeText(harness.steers[0] as never)).toContain('computes parallel lanes')
-  })
-
-  it('does not count a blocked lane as runnable', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    harness.turnStart()
-    await harness.checkpoint({
-      outcome: 'continue',
-      lanes: [
-        { id: 'one', owner: 'lead', scope: ['src/one.ts'], state: 'blocked' },
-        { id: 'two', owner: 'lane-two', scope: ['docs'], state: 'running' },
-      ],
-      bottleneck: { id: 'blocked', owner: 'lead', action: 'lead_action', targets: ['src/a.ts'] },
-      next: 'unblock the lane',
-    })
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(0)
-  })
-
-  it('counts a lane whose blocking dependency is done as runnable', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    harness.turnStart()
-    await harness.checkpoint({
-      outcome: 'continue',
-      lanes: [
-        { id: 'first', owner: 'lead', scope: ['src/first.ts'], state: 'done' },
-        {
-          id: 'second',
-          owner: 'lead',
-          scope: ['src/second.ts'],
-          state: 'running',
-          blockedBy: ['first'],
-        },
-        { id: 'third', owner: 'lane-three', scope: ['docs'], state: 'running' },
-      ],
-      bottleneck: { id: 'pair', owner: 'lead', action: 'lead_action', targets: ['src/a.ts'] },
-      next: 'dispatch',
-    })
-    expect((await harness.readRecord()).parallelComputed).toBe(true)
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(1)
-    expect(noticeText(harness.steers[0] as never)).toContain('computes parallel lanes')
-  })
-
-  it('does not count a lane whose blocking dependency is unfinished', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    harness.turnStart()
-    await harness.checkpoint({
-      outcome: 'continue',
-      lanes: [
-        {
-          id: 'blocked',
-          owner: 'lead',
-          scope: ['src/blocked.ts'],
-          state: 'running',
-          blockedBy: ['dep'],
-        },
-        { id: 'dep', owner: 'lane-dep', scope: ['src/dep.ts'], state: 'running' },
-      ],
-      bottleneck: { id: 'dep', owner: 'lead', action: 'lead_action', targets: ['src/a.ts'] },
-      next: 'wait for the dependency',
-    })
-    expect((await harness.readRecord()).parallelComputed).toBe(false)
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(0)
-  })
-
-  it('does not accept a failed worker start', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    const id = await parallelCheckpoint(harness)
-    const call = harness.toolCall('subagent', { prompt: `take lane one for ${id}` })
-    harness.toolResult(call, 'the worker failed', true)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(1)
-    expect(noticeText(harness.steers[0] as never)).toContain(id)
-  })
-
-  it('does not accept an untagged worker start', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    const id = await parallelCheckpoint(harness)
-    const call = harness.toolCall('subagent', { prompt: 'take a lane' })
-    harness.toolResult(call, 'started')
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(1)
-    expect(noticeText(harness.steers[0] as never)).toContain(id)
-  })
-
-  it('does not accept a worker start before the checkpoint, even when it is tagged', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    harness.turnStart()
-    const id = `checkpoint-1-${createHash('sha256')
-      .update(`${harness.sessionId}:1`)
-      .digest('hex')
-      .slice(0, 8)}`
-    const early = harness.toolCall('subagent', { prompt: `take lane one for ${id}` })
-    harness.toolResult(early, 'started')
-    await harness.checkpoint(PARALLEL_WORKER)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(1)
-    expect(noticeText(harness.steers[0] as never)).toContain(id)
-  })
-
-  it('steers with the id on each unsatisfied close below the cap', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    const id = await parallelCheckpoint(harness)
-    await harness.turnStopping()
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(2)
-    for (const message of harness.steers) expect(noticeText(message)).toContain(id)
-  })
-
-  it('allows the close UNCHECKED at the shared cap', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    const id = await parallelCheckpoint(harness)
-    for (let attempt = 0; attempt < 4; attempt += 1) await harness.turnStopping()
-    expect(harness.steers).toHaveLength(3)
-    expect(harness.injected).toHaveLength(1)
-    const notice = noticeText(harness.injected[0] as never)
-    expect(notice).toContain('UNCHECKED')
-    expect(notice).toContain(id)
-  })
-
-  it('shares one refusal budget across the checkpoint and parallel gates', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    harness.turnStart()
-    addWorkingCalls(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(1)
-    expect(noticeText(harness.steers[0] as never)).toContain('work_checkpoint:')
-    // The model records a parallel checkpoint; the parallel gate now refuses
-    // from the same per-turn budget.
-    const id = String(
-      (await harness.checkpoint(PARALLEL_WORKER)).text.match(/checkpoint-\d+-[0-9a-f]{8}/u)?.[0],
-    )
-    await harness.turnStopping()
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(3)
-    expect(noticeText(harness.steers[1] as never)).toContain(id)
-    expect(noticeText(harness.steers[2] as never)).toContain(id)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(3)
-    expect(harness.injected).toHaveLength(1)
-    expect(noticeText(harness.injected[0] as never)).toContain('UNCHECKED')
-  })
-
-  it('reports nothing when no worker-start tool is registered', async () => {
-    const harness = await create()
-    await parallelCheckpoint(harness, PARALLEL)
-    // The parallel gate reports nothing; the declared lead remedy is executed.
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(0)
-    expect(harness.injected).toHaveLength(0)
-  })
-
-  it('reports nothing for a done outcome', async () => {
-    const harness = await create({ availableTools: ['subagent'] })
-    harness.turnStart()
-    await harness.checkpoint({ outcome: 'done', next: 'report' })
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(0)
-  })
-
-  it('does not compute parallel work when enforceParallel is false', async () => {
-    const harness = await create({
-      availableTools: ['subagent'],
-      config: { checkpoint: { enforceParallel: false } },
-    })
-    await parallelCheckpoint(harness, PARALLEL)
     remedy(harness)
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(0)
@@ -1161,99 +960,5 @@ describe('turn signal', () => {
     const text = noticeText(harness.steers[0] as never)
     expect(text).not.toContain('Steps since last worker')
     expect(text).not.toContain('Written groups')
-  })
-})
-
-describe('scope comparison', () => {
-  /** One continue plan over two lanes that resolve to the given scopes. */
-  function twoLanes(left: string, right: string): Record<string, unknown> {
-    return {
-      outcome: 'continue',
-      lanes: [
-        { id: 'one', owner: 'lead', scope: [left], state: 'running' },
-        { id: 'two', owner: 'lane-two', scope: [right], state: 'running' },
-      ],
-      bottleneck: { id: 'pair', owner: 'lead', action: 'lead_action', targets: ['src/a.ts'] },
-      next: 'compare the scopes',
-    }
-  }
-
-  it('compares resource scopes exactly, so case and separators are distinct', async () => {
-    const harness = await create()
-    harness.turnStart()
-    await harness.checkpoint(twoLanes('resource:Stand', 'resource:stand'))
-    expect((await harness.readRecord()).parallelComputed).toBe(true)
-  })
-
-  it('treats two lanes on the same resource as serial', async () => {
-    const harness = await create()
-    harness.turnStart()
-    await harness.checkpoint(twoLanes('resource:live-stand', 'resource:live-stand'))
-    expect((await harness.readRecord()).parallelComputed).toBe(false)
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(0)
-  })
-
-  it('treats the repository root as containing a descendant scope', async () => {
-    const harness = await create()
-    harness.turnStart()
-    await harness.checkpoint(twoLanes('.', 'src'))
-    expect((await harness.readRecord()).parallelComputed).toBe(false)
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(0)
-  })
-
-  it('resolves dot segments before comparing scopes', async () => {
-    const harness = await create()
-    harness.turnStart()
-    await harness.checkpoint(twoLanes('src/../docs', 'docs'))
-    expect((await harness.readRecord()).parallelComputed).toBe(false)
-    harness.turnStart(2)
-    await harness.checkpoint(twoLanes('./src', 'src'))
-    expect((await harness.readRecord(2)).parallelComputed).toBe(false)
-  })
-
-  it('keeps an unmatched leading parent distinct from its target', async () => {
-    const harness = await create()
-    harness.turnStart()
-    await harness.checkpoint(twoLanes('../a', 'a'))
-    expect((await harness.readRecord()).parallelComputed).toBe(true)
-  })
-
-  it('treats the absolute root as containing an absolute descendant', async () => {
-    const harness = await create()
-    harness.turnStart()
-    await harness.checkpoint(twoLanes('/', '/src'))
-    expect((await harness.readRecord()).parallelComputed).toBe(false)
-  })
-
-  it('keeps the working-directory root distinct from a parent-relative scope', async () => {
-    const harness = await create()
-    harness.turnStart()
-    await harness.checkpoint(twoLanes('.', '../sibling'))
-    expect((await harness.readRecord()).parallelComputed).toBe(true)
-  })
-
-  it('treats a parent-relative scope as containing the working directory', async () => {
-    const harness = await create()
-    harness.turnStart()
-    await harness.checkpoint(twoLanes('..', 'src'))
-    expect((await harness.readRecord()).parallelComputed).toBe(false)
-  })
-
-  it('keeps containment at two parent levels', async () => {
-    const harness = await create()
-    harness.turnStart()
-    await harness.checkpoint(twoLanes('../..', 'src'))
-    expect((await harness.readRecord()).parallelComputed).toBe(false)
-  })
-
-  it('matches a relative scope against an absolute one beneath the workspace', async () => {
-    const harness = await create()
-    harness.turnStart()
-    await harness.checkpoint(twoLanes('src', join(harness.workspace, 'src')))
-    expect((await harness.readRecord()).parallelComputed).toBe(false)
   })
 })
