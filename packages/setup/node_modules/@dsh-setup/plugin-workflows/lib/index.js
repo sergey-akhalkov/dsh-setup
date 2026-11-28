@@ -1651,7 +1651,10 @@ export function apply(ctx, config = {}) {
                 const scope = Array.isArray(lane.scope)
                     ? lane.scope.filter((item) => typeof item === 'string')
                     : [];
-                const fingerprint = fingerprints.get(createHash('sha256').update(tag.laneId ?? '').digest('hex').slice(0, 16));
+                const fingerprint = fingerprints.get(createHash('sha256')
+                    .update(tag.laneId ?? '')
+                    .digest('hex')
+                    .slice(0, 16));
                 if (fingerprint === undefined)
                     return undefined;
                 return {

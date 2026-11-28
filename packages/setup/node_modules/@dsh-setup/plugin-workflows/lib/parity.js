@@ -1169,7 +1169,8 @@ export function checkpointCloseIssue(input) {
                     if (isResourceScope(scope))
                         return false;
                     const parts = scopeParts(scope, workspace);
-                    if (parts.length === 0 || parts.length > targetParts.length + (parts.at(-1) === '**' ? 1 : 0)) {
+                    if (parts.length === 0 ||
+                        parts.length > targetParts.length + (parts.at(-1) === '**' ? 1 : 0)) {
                         return false;
                     }
                     return parts.every((part, index) => part === '**' || part === targetParts[index]);

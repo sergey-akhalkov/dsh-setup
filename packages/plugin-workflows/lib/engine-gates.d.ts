@@ -97,7 +97,7 @@ export interface ProgressGateInput extends GateEvidence {
 export declare function evaluateOwnedProgressGate(input: ProgressGateInput): Promise<GateDecision>;
 /** One worker-start tag: a plan lane key or an ad-hoc checkpoint lane key. */
 import { type LaneAssignment } from './lanes.js';
-export { adHocLaneFingerprint, checkpointLaneTag, isCheckpointId, LANE_ID, PLAN_LANE_ID, type LaneAssignment, type LaneStartTag, laneFingerprint, laneIdentityOf, planHeadingFingerprint, planLaneTag, startTagsOf, tagNamesLane, workerStartTag, } from './lanes.js';
+export { adHocLaneFingerprint, checkpointLaneTag, isCheckpointId, LANE_ID, type LaneAssignment, type LaneStartTag, laneFingerprint, laneIdentityOf, PLAN_LANE_ID, planHeadingFingerprint, planLaneTag, startTagsOf, tagNamesLane, workerStartTag, } from './lanes.js';
 /** The canonical absolute root of one `cwd` value, or undefined when absent. */
 export declare function canonicalLaneRoot(workspace: string, cwd: unknown): string | undefined;
 /**

@@ -472,7 +472,7 @@ export async function evaluateOwnedProgressGate(input) {
 }
 /** One worker-start tag: a plan lane key or an ad-hoc checkpoint lane key. */
 import { laneFingerprint, PLAN_LANE_ID, planLaneTag } from './lanes.js';
-export { adHocLaneFingerprint, checkpointLaneTag, isCheckpointId, LANE_ID, PLAN_LANE_ID, laneFingerprint, laneIdentityOf, planHeadingFingerprint, planLaneTag, startTagsOf, tagNamesLane, workerStartTag, } from './lanes.js';
+export { adHocLaneFingerprint, checkpointLaneTag, isCheckpointId, LANE_ID, laneFingerprint, laneIdentityOf, PLAN_LANE_ID, planHeadingFingerprint, planLaneTag, startTagsOf, tagNamesLane, workerStartTag, } from './lanes.js';
 /** The canonical absolute root of one `cwd` value, or undefined when absent. */
 export function canonicalLaneRoot(workspace, cwd) {
     if (typeof cwd !== 'string' || cwd.trim() === '')
