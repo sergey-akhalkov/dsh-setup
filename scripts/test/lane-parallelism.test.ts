@@ -1,7 +1,13 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import {
+  releaseLaneRoot as goalReleaseLaneRoot,
+  reserveLaneRoot as goalReserveLaneRoot,
+} from '../../packages/plugin-goal-continuity/lib/lane-roots.js'
 import { CheckpointHarness } from '../../packages/plugin-goal-continuity/test/checkpoint-harness.ts'
 import { noticeText } from '../../packages/plugin-goal-continuity/test/harness.ts'
 import {
@@ -9,6 +15,10 @@ import {
   laneFingerprint,
   workerStartTag,
 } from '../../packages/plugin-workflows/src/host/engine-gates.ts'
+import {
+  releaseLaneRoot as wfReleaseLaneRoot,
+  reserveLaneRoot as wfReserveLaneRoot,
+} from '../../packages/plugin-workflows/src/host/lane-roots.ts'
 import { taskLanes } from '../../packages/plugin-workflows/src/host/tasks.ts'
 
 /**
@@ -113,9 +123,7 @@ describe('session-1950ab52 replay', () => {
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
     expect(text(harness)).toContain('runnable lead-owned lanes')
-    for (const id of ['one', 'two', 'three', 'four', 'five']) {
-      expect(text(harness)).toContain(id)
-    }
+    expect(text(harness)).toContain('positions 1, 2, 3, 4, 5')
   })
 
   it('assigns only the lane a single plan tag names', async () => {
@@ -242,6 +250,7 @@ describe('session-1950ab52 replay', () => {
     expect(text(harness)).toContain('worker_start')
     await harness.workerStart('subagent', {
       description: 'lane-tag: demo#1. Take lane one.',
+      cwd: '../wt-demo-remedy',
       prompt: `checkpoint ${String((await harness.readRecord()).checkpoint)} dispatch`,
     })
     await harness.turnStopping()
@@ -305,6 +314,10 @@ describe('session-1950ab52 replay', () => {
     })
     expect(decision.decision).toBe('refuse')
     expect(decision.lanes?.map((entry) => entry.n)).toEqual([1])
+    const steer = decision.steer ?? ''
+    expect(steer).toContain('lane-tag: replay#1')
+    expect(steer).not.toContain('lane-tag: replay#2')
+    expect(steer.match(/subagent\(/gu)).toHaveLength(1)
   })
 
   it('refuses a src/** overlap and a dependency cycle', async () => {
@@ -341,18 +354,112 @@ describe('session-1950ab52 replay', () => {
     remedy(harness)
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
-    expect(text(harness)).toContain('positions 1, 2, 3, 4, 5, 6, 7, 8')
+    const message = text(harness)
+    expect(message).toContain('positions 1, 2, 3, 4, 5, 6, 7, 8')
+    expect(message).toContain(String((await harness.readRecord()).checkpoint))
+    expect(message.length).toBeLessThanOrEqual(200)
+  })
+
+  it('arbitrates a concurrent reservation across both guards', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'lane-atomic-'))
+    cleanups.push(async () => {
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+    })
+    const input = { root: '/tmp/atomic-root', laneKey: 'a', session: 's' }
+    const [one, two] = await Promise.all([
+      goalReserveLaneRoot(root, { ...input, callId: 'goal-call' }),
+      wfReserveLaneRoot(root, { ...input, callId: 'workflow-call' }),
+    ])
+    expect([one.ok, two.ok].filter((ok) => ok)).toHaveLength(1)
+    await goalReleaseLaneRoot(root, 'goal-call')
+    await wfReleaseLaneRoot(root, 'workflow-call')
+  })
+
+  it('retains an aged live reservation until its exit', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'lane-aged-'))
+    cleanups.push(async () => {
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+    })
+    await mkdir(join(root, '.dsh'), { recursive: true })
+    await writeFile(
+      join(root, '.dsh', 'lane-roots.json'),
+      JSON.stringify({
+        version: 1,
+        reservations: [
+          {
+            root: '/tmp/aged-root',
+            callId: 'old-call',
+            laneKey: 'a',
+            session: 's',
+            status: 'live',
+            child: 'child-a',
+            at: 1,
+            updatedAt: 1,
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const denied = await wfReserveLaneRoot(root, {
+      root: '/tmp/aged-root',
+      callId: 'new-call',
+      laneKey: 'b',
+      session: 's',
+    })
+    expect(denied.ok).toBe(false)
+  })
+
+  it('prints a checkpoint commit that succeeds in a clean repository', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'lane-clean-'))
+    cleanups.push(async () => {
+      await rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+    })
+    const root = join(parent, 'repo')
+    await mkdir(join(root, 'openspec', 'changes', 'replay'), { recursive: true })
+    await writeFile(
+      join(root, 'openspec', 'changes', 'replay', 'tasks.md'),
+      '# Tasks\n\n## 1. Engine (owns `src/**`)\n\n- [ ] 1.1 Engine task\n',
+      'utf8',
+    )
+    const git = (...args: string[]): void => {
+      execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+    }
+    git('init')
+    git('config', 'user.name', 'lane-clean')
+    git('config', 'user.email', 'lane-clean@example.test')
+    git('add', '-A')
+    git('commit', '-m', 'init')
+    const decision = await evaluateOwnedLaneGate({
+      workspace: root,
+      change: 'replay',
+      calls: [],
+      turn: 1,
+      codeChanged: true,
+      session: 'session-1',
+    })
+    expect(decision.steer).toContain('git commit --allow-empty')
+    // Run the printed sequence: the clean adds leave nothing staged, the
+    // --allow-empty commit succeeds, and the checkout then exists.
+    git('add', '-A', ':/')
+    git('add', '-f', ':(top)openspec/changes/replay')
+    git('commit', '--allow-empty', '-m', 'lane checkpoint before fan-out')
+    git('worktree', 'add', '../wt-replay-1', '-b', 'lane-replay-1')
+    expect(existsSync(join(root, '..', 'wt-replay-1'))).toBe(true)
+    expect(decision.steer).toContain('cwd: "../wt-replay-1"')
   })
 
   it('expires a legacy prompt-only start', async () => {
     const { harness } = await goal()
     harness.turnStart()
+    // The stored history carries a successful prompt-only start; it is never a
+    // lane assignment because the tag parser reads only name and description.
+    await harness.workerStart('subagent', {
+      prompt: 'checkpoint-lane: checkpoint-1-legacy/docs. Take it.',
+    })
     await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
-    const id = String((await harness.readRecord()).checkpoint)
-    await harness.workerStart('subagent', { prompt: `checkpoint-lane: ${id}/docs. Take it.` })
     remedy(harness)
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)
-    expect(text(harness)).toContain('Unassigned: docs')
+    expect(text(harness)).toContain('Unassigned lane positions: 1')
   })
 })

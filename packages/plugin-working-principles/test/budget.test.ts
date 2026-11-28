@@ -135,7 +135,7 @@ describe('always-on contract budget', () => {
     )
     expect(section).toContain('Execute the remedy before the close; the workflow checks it')
     expect(section).toContain(
-      'Every runnable non-lead lane starts its tagged worker before the close',
+      'Every independent runnable non-lead lane starts its tagged worker before the close',
     )
     expect(section).toContain('integration in the main agent')
     expect(contract).not.toContain('serialReason')
@@ -162,6 +162,7 @@ describe('always-on contract budget', () => {
     expect(delegation).toContain('in the plan before the first edit')
     expect(delegation).toContain('refreshes them at each checkpoint')
     expect(delegation).toContain('one tagged worker per other independent lane')
+    expect(delegation).toContain('verify in a fresh context')
   })
 
   it('expresses serial work as a shared resource tail, never a single owner or prose reason', () => {
@@ -189,7 +190,9 @@ describe('always-on contract budget', () => {
       /\s+/g,
       ' ',
     )
-    expect(section).toContain('A substantial pause ends with the workflow checkpoint')
+    expect(section).toContain(
+      'A substantial pause and each configured step interval end with the workflow checkpoint',
+    )
     expect(section).toContain('`bottleneck`')
     expect(section).toContain('blocking lanes, remedy')
   })

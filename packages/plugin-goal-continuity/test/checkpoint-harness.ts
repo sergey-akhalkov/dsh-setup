@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -58,6 +59,7 @@ export class CheckpointHarness {
   readonly workspace: string
   private readonly snapshotError: boolean
   private readonly goal: Record<string, unknown> | undefined
+  private readonly agentRegistry: Map<string, Agent>
 
   private constructor(workspace: string, options: CheckpointHarnessOptions) {
     this.workspace = workspace
@@ -104,6 +106,7 @@ export class CheckpointHarness {
       inbox: this.inbox,
     } as unknown as Agent
     const agents = new Map<string, Agent>([[this.sessionId, this.agent]])
+    this.agentRegistry = agents
     this.ctx.provide('agents', {
       list: () => [this.agent],
       get: (id: string) => agents.get(id),
@@ -159,15 +162,66 @@ export class CheckpointHarness {
     harness: CheckpointHarness
     cleanup: () => Promise<void>
   }> {
-    const workspace = options.workspace ?? (await mkdtemp(join(tmpdir(), 'dsh-goal-checkpoint-')))
+    const scratch =
+      options.workspace === undefined
+        ? await mkdtemp(join(tmpdir(), 'dsh-goal-checkpoint-'))
+        : undefined
+    const workspace = options.workspace ?? join(scratch as string, 'repo')
+    if (options.workspace === undefined) await mkdir(workspace, { recursive: true })
+    if (options.workspace === undefined) {
+      // The lane guards verify real linked worktrees, so a scratch workspace is
+      // a repository with an initial commit and the two directories the guard
+      // tests probe as subdirectories.
+      await mkdir(join(workspace, 'src'), { recursive: true })
+      await mkdir(join(workspace, 'notes'), { recursive: true })
+      await writeFile(join(workspace, '.gitignore'), '.dsh/\n', 'utf8')
+      const git = (...args: string[]): void => {
+        execFileSync('git', args, { cwd: workspace, stdio: 'ignore' })
+      }
+      git('init')
+      git('config', 'user.name', 'lane-harness')
+      git('config', 'user.email', 'lane-harness@example.test')
+      git('add', '-A')
+      git('commit', '-m', 'init')
+    }
     const harness = new CheckpointHarness(workspace, options)
     return {
       harness,
       cleanup: async () => {
-        // A shared workspace belongs to the caller; only a scratch one is removed.
-        if (options.workspace === undefined) await rm(workspace, { recursive: true, force: true })
+        // A shared workspace belongs to the caller; only a scratch tree (with
+        // its sibling worktrees) is removed.
+        if (options.workspace === undefined) {
+          await rm(scratch as string, {
+            recursive: true,
+            force: true,
+            maxRetries: 20,
+            retryDelay: 100,
+          })
+        }
       },
     }
+  }
+
+  /** Register the child agent a scoped `subagent/start` names. */
+  addChild(id: string, cwd: string): void {
+    this.agentRegistry.set(id, {
+      id,
+      session: { id, header: { version: 1, id, createdAt: Date.now(), isSeeded: false, cwd } },
+    } as unknown as Agent)
+  }
+
+  /** Create a real sibling linked worktree and return its cwd argument. */
+  createWorktree(name: string): string {
+    if (!/^\.\.\//u.test(name)) throw new Error('a test worktree must be a sibling path')
+    try {
+      execFileSync('git', ['worktree', 'add', name, '-b', name.replace(/^\.\.\//u, '')], {
+        cwd: this.workspace,
+        stdio: 'ignore',
+      })
+    } catch {
+      // An existing worktree (the shared-root case) is reused.
+    }
+    return name
   }
 
   /** The hashed session directory the record must live under. */
@@ -319,8 +373,21 @@ export class CheckpointHarness {
     options: { readonly child?: string; readonly resultText?: string } = {},
   ): Promise<{ callId: string; child: string; decision: unknown }> {
     const callId = this.toolCall(tool, args)
+    const cwdArg = typeof args.cwd === 'string' ? args.cwd : undefined
+    if (cwdArg !== undefined && /^\.\.\/wt-/u.test(cwdArg)) this.createWorktree(cwdArg)
     const decision = await this.preExecute(tool, args, callId)
     const child = options.child ?? `child-${callId}`
+    if ((decision as { kind?: string } | undefined)?.kind === 'deny') {
+      this.toolResult(callId, 'lane root denied', true)
+      return { callId, child, decision }
+    }
+    const cwd =
+      cwdArg === undefined
+        ? this.workspace
+        : cwdArg.startsWith('/') || /^[A-Za-z]:[\\/]/u.test(cwdArg)
+          ? cwdArg
+          : join(this.workspace, cwdArg)
+    this.addChild(child, cwd)
     this.emitAgent('subagent/start', {
       runId: `run-${callId}`,
       provider: 'spawn',

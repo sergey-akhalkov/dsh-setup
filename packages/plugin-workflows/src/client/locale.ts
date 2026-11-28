@@ -238,11 +238,11 @@ export const EN: Record<string, string> = {
   'gates.laneAssignment.trigger':
     'An implementation turn leaves any unassigned non-serial lane with owned paths and an unchecked task (even exactly one), outside the current lead lane and any checkpoint-blocked lane.',
   'gates.laneAssignment.evidence':
-    'One live tagged worker start per lane, in the call name or description: lane-tag: <change>#<n> for a plan lane or checkpoint-lane: <checkpointId>/<laneId> for an ad-hoc lane, with a distinct worktree cwd for mode: write; or a serial note naming a shared resource: entry. A prompt mention, two tags, or an exited worker assigns nothing.',
+    'One live tagged worker start per lane, in the call name or description: lane-tag: <change>#<n> for a plan lane or checkpoint-lane: <checkpointId>/<laneId> for an ad-hoc lane; a mode: write lane needs a distinct linked worktree whose root the first pending write start reserves, so a competing write start is denied until the child exits or the start fails; a mode: read lane may share the lead root. A serial note naming a resource: entry another runnable lane also names decides that middle lane. A prompt mention, two tags, or an exited worker assigns nothing.',
   'gates.laneAssignment.record':
-    '.dsh/workflows/events/<session>.jsonl for the tagged start and its live child, and .dsh/workflows/notes/{change}.json for a shared-resource serial note',
+    '.dsh/workflows/events/<session>.jsonl for the tagged start and its live child, .dsh/lane-roots.json for the write root reservation, and .dsh/workflows/notes/{change}.json for a shared-resource serial note',
   'gates.laneAssignment.steer':
-    "A root-anchored checkpoint commit, each write lane's sibling checkout, then one subagent call per lane carrying its tag and a cwd that exists (its own worktree for mode: write, the lead root for mode: read); the last serial heading with a shared resource: is the plan tail.",
+    "A root-anchored checkpoint commit, each write lane's sibling checkout, then one subagent call per lane carrying its tag and a cwd that exists (its own worktree for mode: write, the lead root for mode: read); the final serial heading with a shared resource: is the plan tail.",
   'gates.goalComplete.title': 'Goal completion',
   'gates.goalComplete.trigger':
     'The session tries to complete its goal while a checked task has no current portable PASS.',

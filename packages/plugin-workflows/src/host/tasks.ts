@@ -121,9 +121,13 @@ function headingToken(token: string): { path?: string; mode?: TaskLaneMode; reso
   if (resource !== null) return { resource: `resource:${resource[1] ?? ''}` }
   const mode = /^mode:\s*(read|write)\s*$/iu.exec(trimmed)
   if (mode !== null) return { mode: mode[1]?.toLowerCase() as TaskLaneMode }
-  // A root-level filename (`CHANGELOG.md`) is an owned path even without a
-  // separator; another bare word is prose, not a path.
-  if (/[\\/]|\*/u.test(trimmed) || /^[A-Za-z0-9_.-]+\.[A-Za-z0-9]+$/u.test(trimmed)) {
+  // A root-level filename (`CHANGELOG.md`, `.gitignore`) is an owned path even
+  // without a separator; another bare word is prose, not a path.
+  if (
+    /[\\/]|\*/u.test(trimmed) ||
+    /^\.?[A-Za-z0-9_.-]+\.[A-Za-z0-9]+$/u.test(trimmed) ||
+    /^\.[A-Za-z0-9_.-]+$/u.test(trimmed)
+  ) {
     return { path: trimmed }
   }
   return {}
@@ -192,22 +196,24 @@ export function taskLanes(markdown: string): TaskLaneView[] {
     if (task[1]?.toLowerCase() === 'x') current.checked.push(task[2] ?? '')
     else current.unchecked.push(task[2] ?? '')
   }
-  const tail = lanes.findLast((lane) => lane.serial && lane.resources.length > 0)
-  if (tail !== undefined) {
-    lanes[tail.n - 1] = { ...tail, tail: true }
+  // Only the actual final level-2 heading can be the plan tail; a serial
+  // heading in the middle stays ordinary gated work.
+  const last = lanes.at(-1)
+  if (last !== undefined && last.serial && last.resources.length > 0) {
+    lanes[last.n - 1] = { ...last, tail: true }
   }
   return lanes
 }
 
 /**
- * The plan tail while an earlier non-serial lane still has unchecked tasks: its
- * exclusion is positional, so a peer that drops its own resource but stays
- * unfinished still holds the tail.
+ * The plan tail while an earlier unfinished lane still holds it: its exclusion
+ * is positional, so a middle serial lane and a peer that drops its own resource
+ * but stays unfinished both hold the tail.
  */
 export function heldSerialTail(lanes: readonly TaskLaneView[]): TaskLaneView | undefined {
   const tail = lanes.findLast((lane) => lane.tail)
   if (tail === undefined) return undefined
-  const held = lanes.some((lane) => lane.n < tail.n && !lane.serial && lane.unchecked.length > 0)
+  const held = lanes.some((lane) => lane.n < tail.n && lane.unchecked.length > 0)
   return held ? tail : undefined
 }
 

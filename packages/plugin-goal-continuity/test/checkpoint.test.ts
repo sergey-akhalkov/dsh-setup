@@ -533,6 +533,36 @@ describe('work checkpoint record', () => {
           mode: 'write',
         },
       ],
+      laneFingerprints: [
+        {
+          id: 'guard',
+          fingerprint: createHash('sha256')
+            .update(
+              JSON.stringify({
+                id: 'guard',
+                owner: 'lead',
+                scope: ['src/parser.ts'],
+                mode: 'write',
+              }),
+            )
+            .digest('hex')
+            .slice(0, 16),
+        },
+        {
+          id: 'test',
+          fingerprint: createHash('sha256')
+            .update(
+              JSON.stringify({
+                id: 'test',
+                owner: 'lead',
+                scope: ['test/parser.test.ts'],
+                mode: 'write',
+              }),
+            )
+            .digest('hex')
+            .slice(0, 16),
+        },
+      ],
       laneAges: [
         { id: 'guard', checkpoints: 1 },
         { id: 'test', checkpoints: 1 },

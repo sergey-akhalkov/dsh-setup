@@ -19,6 +19,7 @@ import {
   reviewUnits,
   reviewUnitText,
   taskReviewEvidence,
+  workerStartTag,
 } from '../src/host/engine-gates.ts'
 import type { GitRunner } from '../src/host/git.ts'
 import { notePathFor, readProgressNote, writeProgressNote } from '../src/host/notes.ts'
@@ -550,7 +551,7 @@ describe('the owned lane-assignment gate', () => {
     ])
     const steer = decision.steer ?? ''
     expect(steer).toContain('git add -A :/; git add -f ":(top)openspec/changes/change-a"')
-    expect(steer).toContain('git commit -m "lane checkpoint before fan-out"')
+    expect(steer).toContain('git commit --allow-empty -m "lane checkpoint before fan-out"')
     // Execution order: commit, the sibling checkout, then the exact worker call.
     expect(steer.indexOf('lane checkpoint before fan-out')).toBeLessThan(
       steer.indexOf('git worktree add ../wt-change-a-1 -b lane-change-a-1'),
@@ -1583,5 +1584,311 @@ describe('the review unit steer', () => {
     expect(completion?.text).toContain(
       'workflows(action: "start", definitionId: "task-review", change: "change-a", section: "1")',
     )
+  })
+})
+
+describe('review-round plan-gate regressions', () => {
+  const implementation = [
+    {
+      callId: 'write-1',
+      name: 'write',
+      arguments: { file_path: 'packages/engine/src/engine.ts' },
+      ok: true,
+      turn: 1,
+    },
+  ]
+
+  const gate = (root: string, extra: Record<string, unknown> = {}) =>
+    evaluateOwnedLaneGate({
+      workspace: root,
+      change: 'change-a',
+      calls: implementation,
+      turn: 1,
+      codeChanged: true,
+      session: 'session-1',
+      ...extra,
+    })
+
+  it('refuses an overlapping pair in either heading order', async () => {
+    for (const plan of [
+      `# Tasks
+
+## 1. Engine (owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Runtime (owns \`src/file.ts\`)
+
+- [ ] 2.1 Runtime task
+`,
+      `# Tasks
+
+## 1. Runtime (owns \`src/file.ts\`)
+
+- [ ] 1.1 Runtime task
+
+## 2. Engine (owns \`src/**\`)
+
+- [ ] 2.1 Engine task
+`,
+    ]) {
+      const decision = await gate(await workspace(plan))
+      expect(decision.steer).toContain('overlap in change "change-a"')
+      expect(decision.steer).not.toContain('blockedBy')
+    }
+  })
+
+  it('does not let a resource note hide overlapping writers', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Engine (owns \`src/**\`, \`resource:stand\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Runtime (owns \`src/file.ts\`, \`resource:stand\`)
+
+- [ ] 2.1 Runtime task
+`,
+    )
+    await writeProgressNote(
+      root,
+      {
+        change: 'change-a',
+        task: '1.1 Engine task',
+        status: 'in-progress',
+        reason: 'serial on resource:stand',
+      },
+      { runGit: fakeGit(() => IMPLEMENTATION_STATUS, root), session: 'session-1' },
+    )
+    const decision = await gate(root)
+    expect(decision.steer).toContain('overlap in change "change-a"')
+  })
+
+  it('does not refuse an overlap on a turn with no tick or implementation change', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Engine (owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Runtime (owns \`src/file.ts\`)
+
+- [ ] 2.1 Runtime task
+`,
+    )
+    const decision = await gate(root, { calls: [], codeChanged: false })
+    expect(decision.decision).toBe('allow')
+  })
+
+  it('selects the current lane from the latest tick, not plan order', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Engine (owns \`packages/engine/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Docs (owns \`docs/**\`)
+
+- [ ] 2.1 Doc task
+`,
+    )
+    const decision = await gate(root, {
+      retainedTicks: [taskIdOf('Doc task'), taskIdOf('Engine task')],
+    })
+    expect(decision.lanes?.map((lane) => lane.n)).toEqual([2])
+  })
+
+  it('does not treat a checkpoint lane with a different scope as current', async () => {
+    const root = await workspace()
+    const directory = join(
+      root,
+      '.dsh',
+      'work-checkpoints',
+      createHash('sha256').update('session-1').digest('hex').slice(0, 16),
+    )
+    await mkdir(directory, { recursive: true })
+    await writeFile(
+      join(directory, '1.json'),
+      JSON.stringify({
+        checkpoint: 'checkpoint-1-aaaaaaaa',
+        lanes: [
+          {
+            id: 'change-a#1',
+            owner: 'lead',
+            scope: ['docs/**'],
+            state: 'running',
+            blockedBy: [],
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const decision = await gate(root, {
+      retainedTicks: [taskIdOf('Doc task')],
+    })
+    // The mismatched lane is not current; the tick makes lane 2 current.
+    expect(decision.lanes?.map((lane) => lane.n)).toEqual([1])
+  })
+
+  it('returns a blocked heading after its checkpoint lane turns running', async () => {
+    const root = await workspace()
+    const directory = join(
+      root,
+      '.dsh',
+      'work-checkpoints',
+      createHash('sha256').update('session-1').digest('hex').slice(0, 16),
+    )
+    await mkdir(directory, { recursive: true })
+    const record = (state: string) =>
+      JSON.stringify({
+        checkpoint: 'checkpoint-1-aaaaaaaa',
+        lanes: [
+          {
+            id: 'change-a#1',
+            owner: 'lead',
+            scope: ['packages/engine/**'],
+            state: 'running',
+            blockedBy: [],
+          },
+          {
+            id: 'change-a#2',
+            owner: 'lane-two',
+            scope: ['docs/**'],
+            state,
+            blockedBy: [],
+          },
+        ],
+      })
+    await writeFile(join(directory, '1.json'), record('blocked'), 'utf8')
+    const assigned = [
+      {
+        laneKey: '1. Engine (lane 1, owns `packages/engine/**`)',
+        fingerprint: laneFingerprint(
+          'change-a',
+          taskLanes(
+            await readFile(join(root, 'openspec', 'changes', 'change-a', 'tasks.md'), 'utf8'),
+          )[0] as ReturnType<typeof taskLanes>[number],
+        ),
+        handle: 'child-1',
+        callId: 'call-1',
+        mode: 'write' as const,
+        root: '/tmp/wt-engine',
+      },
+    ]
+    const suppressed = await gate(root, { assignments: assigned })
+    expect(suppressed.decision).toBe('allow')
+    await writeFile(join(directory, '1.json'), record('running'), 'utf8')
+    const restored = await gate(root, { assignments: assigned })
+    expect(restored.lanes?.map((lane) => lane.n)).toEqual([2])
+  })
+
+  it('keeps the final serial heading as the tail and a middle serial heading gated', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Engine (owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Stand (serial, \`resource:stand\`, owns \`stand/**\`)
+
+- [ ] 2.1 Stand task
+
+## 3. Docs (owns \`docs/**\`)
+
+- [ ] 3.1 Doc task
+
+## 4. Merge (serial, \`resource:merge-gate\`, owns \`merge/**\`)
+
+- [ ] 4.1 Merge task
+`,
+    )
+    const decision = await gate(root)
+    // The middle serial heading (2) stays gated; the final serial heading (4)
+    // is the tail and is held by the unfinished lanes.
+    expect(decision.lanes?.map((lane) => lane.n)).toEqual([1, 2, 3])
+  })
+
+  it('accepts a serial note only when a runnable peer owns the resource', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Engine (owns \`src/**\`, \`resource:stand\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Docs (owns \`docs/**\`, \`resource:stand\`)
+
+- [ ] 2.1 Doc task
+`,
+    )
+    // The peer is blocked at the checkpoint, so the note does not serialize.
+    const directory = join(
+      root,
+      '.dsh',
+      'work-checkpoints',
+      createHash('sha256').update('session-1').digest('hex').slice(0, 16),
+    )
+    await mkdir(directory, { recursive: true })
+    await writeFile(
+      join(directory, '1.json'),
+      JSON.stringify({
+        checkpoint: 'checkpoint-1-aaaaaaaa',
+        lanes: [
+          {
+            id: 'change-a#2',
+            owner: 'lane-docs',
+            scope: ['docs/**'],
+            state: 'blocked',
+            blockedBy: [],
+          },
+        ],
+      }),
+      'utf8',
+    )
+    await writeProgressNote(
+      root,
+      {
+        change: 'change-a',
+        task: '1.1 Engine task',
+        status: 'in-progress',
+        reason: 'serial on resource:stand',
+      },
+      { runGit: fakeGit(() => IMPLEMENTATION_STATUS, root), session: 'session-1' },
+    )
+    const decision = await gate(root)
+    expect(decision.lanes?.map((lane) => lane.n)).toEqual([1])
+  })
+
+  it('treats a root-level dotfile as an owned write path', async () => {
+    const root = await workspace(
+      '# Tasks\n\n## 1. Notes (owns `.gitignore`)\n\n- [ ] 1.1 Update it\n',
+    )
+    const decision = await gate(root)
+    expect(decision.lanes?.map((lane) => lane.title)).toEqual(['1. Notes (owns `.gitignore`)'])
+    expect(decision.steer).toContain('git worktree add ../wt-change-a-1')
+  })
+
+  it('renders nested-session paths relative to the session directory', async () => {
+    const root = await workspace(
+      '# Tasks\n\n## 1. Engine (owns `src/**`)\n\n- [ ] 1.1 Engine task\n',
+    )
+    const decision = await gate(root, {
+      leadRoot: root,
+      sessionCwd: join(root, 'packages', 'api'),
+    })
+    expect(decision.steer).toContain('git worktree add ../../../wt-change-a-1')
+    expect(decision.steer).toContain('cwd: "../../../wt-change-a-1"')
+  })
+
+  it('counts repeated tag occurrences as two tags', () => {
+    expect(
+      workerStartTag('subagent', true, {
+        description: 'lane-tag: change-a#1. lane-tag: change-a#1.',
+      }),
+    ).toBeUndefined()
   })
 })

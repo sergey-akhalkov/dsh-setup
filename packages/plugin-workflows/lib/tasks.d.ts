@@ -54,9 +54,9 @@ export interface TaskLaneView {
  */
 export declare function taskLanes(markdown: string): TaskLaneView[];
 /**
- * The plan tail while an earlier non-serial lane still has unchecked tasks: its
- * exclusion is positional, so a peer that drops its own resource but stays
- * unfinished still holds the tail.
+ * The plan tail while an earlier unfinished lane still holds it: its exclusion
+ * is positional, so a middle serial lane and a peer that drops its own resource
+ * but stays unfinished both hold the tail.
  */
 export declare function heldSerialTail(lanes: readonly TaskLaneView[]): TaskLaneView | undefined;
 /** One `tasks.md` level-2 section with its numbered tasks and checked coverage. */

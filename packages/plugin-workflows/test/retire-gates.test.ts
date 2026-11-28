@@ -10,6 +10,7 @@ import {
 } from '../src/host/definitions.ts'
 import { commandMatches, verifyEvidence } from '../src/host/evidence.ts'
 import { evaluateArchiveGate, evaluateTurnClose } from '../src/host/gates.ts'
+import { adHocLaneFingerprint } from '../src/host/lanes.ts'
 import {
   checkpointCloseIssue,
   parityLoadIssues,
@@ -457,7 +458,7 @@ describe('owned checkpoint decisions', () => {
         enforceParallel: true,
         workspace: '/workspace',
       }),
-    ).toContain('parallel runnable lanes')
+    ).toContain('runnable non-lead lanes without a live tagged worker')
     expect(
       checkpointCloseIssue({
         record: {
@@ -476,7 +477,7 @@ describe('owned checkpoint decisions', () => {
         enforceParallel: true,
         workspace: '/workspace',
       }),
-    ).toContain('parallel runnable lanes')
+    ).toContain('runnable non-lead lanes without a live tagged worker')
 
     // Disjoint external scopes are parallel; a parent scope contains src.
     expect(
@@ -497,7 +498,7 @@ describe('owned checkpoint decisions', () => {
         enforceParallel: true,
         workspace: '/repo/app',
       }),
-    ).toContain('parallel runnable lanes')
+    ).toContain('runnable non-lead lanes without a live tagged worker')
     expect(
       checkpointCloseIssue({
         record: {
@@ -516,7 +517,7 @@ describe('owned checkpoint decisions', () => {
         enforceParallel: true,
         workspace: '/repo/app',
       }),
-    ).toContain('parallel runnable lanes')
+    ).toContain('overlap in their path scopes')
 
     // Padded identifiers are normalized like the producer's validator.
     expect(
@@ -587,6 +588,21 @@ describe('owned checkpoint decisions', () => {
         workerVisible: true,
         enforceParallel: true,
         workspace: '/workspace',
+        assignments: [
+          {
+            laneKey: 'a',
+            fingerprint: adHocLaneFingerprint({
+              id: 'a',
+              owner: 'lane-a',
+              scope: ['src'],
+              mode: 'write',
+            }),
+            handle: 'child-a',
+            callId: 'call-a',
+            mode: 'write',
+            root: '/tmp/wt-a',
+          },
+        ],
       }),
     ).toBeUndefined()
   })
@@ -748,6 +764,14 @@ describe('owned checkpoint decisions', () => {
       { id: 'a', owner: 'lane-a', scope: ['src'], state: 'running' },
       { id: 'b', owner: 'lane-b', scope: ['src2'], state: 'running' },
     ]
+    const assigned = (lane: (typeof lanes)[number]) => ({
+      laneKey: lane.id,
+      fingerprint: adHocLaneFingerprint({ ...lane, mode: 'write' as const }),
+      handle: `child-${lane.id}`,
+      callId: `call-${lane.id}`,
+      mode: 'write' as const,
+      root: `/tmp/wt-${lane.id}`,
+    })
     const parallel = checkpointCloseIssue({
       record: { outcome: 'continue', lanes, bottleneck: undefined },
       checkpointId: 'checkpoint-1-aaaaaaaa',
@@ -757,7 +781,7 @@ describe('owned checkpoint decisions', () => {
       workerVisible: true,
       enforceParallel: true,
     })
-    expect(parallel).toContain('parallel runnable lanes')
+    expect(parallel).toContain('runnable non-lead lanes without a live tagged worker')
     const decisions = [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }]
     const digest = createHash('sha256')
       .update(JSON.stringify({ checkpointId: 'checkpoint-1-aaaaaaaa', revision: 1, decisions }))
@@ -801,6 +825,7 @@ describe('owned checkpoint decisions', () => {
             ok: true,
           },
         ],
+        assignments: lanes.map(assigned),
         bottleneckAge: 2,
         fresh: true,
         workerVisible: true,
@@ -820,7 +845,7 @@ describe('owned checkpoint decisions', () => {
         workerVisible: true,
         enforceParallel: true,
       }),
-    ).toContain('without a bottleneck')
+    ).toContain('runnable lead-owned lanes')
     expect(
       checkpointCloseIssue({
         record: {
@@ -838,7 +863,7 @@ describe('owned checkpoint decisions', () => {
         workerVisible: true,
         enforceParallel: true,
       }),
-    ).toContain('parallel runnable lanes')
+    ).toContain('overlap in their path scopes')
     // Two independent ad-hoc lanes with one live tagged worker: the covered
     // lane passes, the other is named in the refusal.
     const oneWorker = checkpointCloseIssue({
@@ -848,23 +873,53 @@ describe('owned checkpoint decisions', () => {
         bottleneck: { id: 'guard', owner: 'lead', action: 'user_decision', blockingLanes: [] },
       },
       checkpointId: 'checkpoint-1-aaaaaaaa',
-      observations: [
+      observations: [{ toolName: 'ask_user_question', arguments: {}, ok: true }],
+      assignments: [assigned(lanes[0] as (typeof lanes)[number])],
+      bottleneckAge: 2,
+      fresh: true,
+      workerVisible: true,
+      enforceParallel: true,
+    })
+    expect(oneWorker).toContain('positions 2')
+    expect(oneWorker).not.toContain('positions 1, 2')
+  })
+
+  it('does not let a longer lane id cover a shorter sibling', () => {
+    const lanes = [
+      { id: 'a', owner: 'lane-a', scope: ['src/a.ts'], state: 'running' },
+      { id: 'ab', owner: 'lane-b', scope: ['src/b.ts'], state: 'running' },
+    ]
+    const issue = checkpointCloseIssue({
+      record: {
+        outcome: 'continue',
+        lanes,
+        bottleneck: { id: 'next', owner: 'lead', action: 'user_decision', blockingLanes: [] },
+      },
+      checkpointId: 'checkpoint-1-aaaaaaaa',
+      observations: [{ toolName: 'ask_user_question', arguments: {}, ok: true }],
+      assignments: [
         {
-          toolName: 'subagent',
-          arguments: { description: 'checkpoint-lane: checkpoint-1-aaaaaaaa/a. Take lane a.' },
-          ok: true,
+          laneKey: 'ab',
+          fingerprint: adHocLaneFingerprint({
+            id: 'ab',
+            owner: 'lane-b',
+            scope: ['src/b.ts'],
+            mode: 'write',
+          }),
+          handle: 'child-ab',
+          callId: 'call-ab',
+          mode: 'write',
+          root: '/tmp/wt-ab',
         },
-        { toolName: 'ask_user_question', arguments: {}, ok: true },
       ],
       bottleneckAge: 2,
       fresh: true,
       workerVisible: true,
       enforceParallel: true,
     })
-    expect(oneWorker).toContain('without a live tagged worker: b')
-    expect(oneWorker).not.toContain('without a live tagged worker: a, b')
+    expect(issue).toContain('positions 1')
+    expect(issue).not.toContain('positions 1, 2')
   })
-
   it('applies freshness and the user-decision age escape', () => {
     const record = {
       outcome: 'continue' as const,

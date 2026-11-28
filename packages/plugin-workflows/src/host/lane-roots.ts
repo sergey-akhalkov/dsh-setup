@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 
 /**
  * The worktree-root reservation both installed lane guards share. It is a
@@ -8,12 +9,17 @@ import { dirname, join } from 'node:path'
  * `plugin-workflows` on purpose, because the two plugins never import each
  * other at runtime.
  *
- * shortcut: the read-modify-write is serialized per process only; a second
- * process racing the same root is not fenced, upgrade to a lockfile when two
- * hosts share one workspace.
+ * Every transaction holds a filesystem lock directory shared by both copies.
+ * A failed read, a malformed document, or a failed write is an error the guard
+ * must refuse on: an unverified reservation never authorizes a writer.
  */
 
 export const LANE_ROOTS_PATH = '.dsh/lane-roots.json'
+const LOCK_PATH = '.dsh/lane-roots.lock'
+const LOCK_RETRY_MS = 20
+const LOCK_ATTEMPTS = 100
+const LOCK_STALE_MS = 10_000
+const PENDING_STALE_MS = 10 * 60 * 1000
 
 /** One reserved root: pending until its child starts, released on failure or exit. */
 export interface LaneRootReservation {
@@ -24,6 +30,7 @@ export interface LaneRootReservation {
   readonly status: 'pending' | 'live'
   readonly child?: string
   readonly at: number
+  readonly updatedAt: number
 }
 
 interface LaneRootFile {
@@ -31,7 +38,10 @@ interface LaneRootFile {
   readonly reservations: readonly LaneRootReservation[]
 }
 
-const STALE_MS = 24 * 60 * 60 * 1000
+/** The reservation store could not be read, locked, or written. */
+export class LaneRootStoreError extends Error {
+  override readonly name = 'LaneRootStoreError'
+}
 
 const queues = new Map<string, Promise<unknown>>()
 
@@ -45,27 +55,84 @@ function serialize<T>(workspace: string, action: () => Promise<T>): Promise<T> {
   return next
 }
 
-async function readFileReservations(workspace: string): Promise<LaneRootReservation[]> {
+const sleep = (milliseconds: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, milliseconds))
+
+/** Take the cross-process lock for one workspace, or fail after the retry bound. */
+async function acquireLock(workspace: string): Promise<() => Promise<void>> {
+  const lock = join(workspace, LOCK_PATH)
+  await mkdir(dirname(lock), { recursive: true })
+  for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
+    try {
+      await mkdir(lock)
+      return async () => {
+        await rm(lock, { recursive: true, force: true })
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw new LaneRootStoreError(`the lane root lock could not be taken: ${String(error)}`)
+      }
+      try {
+        const info = await stat(lock)
+        if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
+          await rm(lock, { recursive: true, force: true })
+          continue
+        }
+      } catch {
+        // A lock that vanished between the mkdir failure and the stat is free.
+        continue
+      }
+      await sleep(LOCK_RETRY_MS)
+    }
+  }
+  throw new LaneRootStoreError('the lane root lock is held by another reservation')
+}
+
+async function readReservations(workspace: string): Promise<LaneRootReservation[]> {
+  let text: string
+  try {
+    text = await readFile(join(workspace, LANE_ROOTS_PATH), 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw new LaneRootStoreError(`the lane root store could not be read: ${String(error)}`)
+  }
   let raw: unknown
   try {
-    raw = JSON.parse(await readFile(join(workspace, LANE_ROOTS_PATH), 'utf8'))
+    raw = JSON.parse(text)
   } catch {
-    return []
+    throw new LaneRootStoreError('the lane root store is not valid JSON')
   }
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return []
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new LaneRootStoreError('the lane root store is not an object')
+  }
   const reservations = (raw as { reservations?: unknown }).reservations
-  if (!Array.isArray(reservations)) return []
+  if (!Array.isArray(reservations)) {
+    throw new LaneRootStoreError('the lane root store has no reservations list')
+  }
   const now = Date.now()
   const valid: LaneRootReservation[] = []
   for (const entry of reservations) {
-    if (typeof entry !== 'object' || entry === null) continue
+    if (typeof entry !== 'object' || entry === null) {
+      throw new LaneRootStoreError('the lane root store has a malformed reservation')
+    }
     const record = entry as Record<string, unknown>
-    if (typeof record.root !== 'string' || record.root === '') continue
-    if (typeof record.callId !== 'string' || record.callId === '') continue
-    if (typeof record.laneKey !== 'string' || typeof record.session !== 'string') continue
-    if (record.status !== 'pending' && record.status !== 'live') continue
+    if (typeof record.root !== 'string' || record.root === '') {
+      throw new LaneRootStoreError('a lane root reservation has no root')
+    }
+    if (typeof record.callId !== 'string' || record.callId === '') {
+      throw new LaneRootStoreError('a lane root reservation has no call id')
+    }
+    if (typeof record.laneKey !== 'string' || typeof record.session !== 'string') {
+      throw new LaneRootStoreError('a lane root reservation has no lane identity')
+    }
+    if (record.status !== 'pending' && record.status !== 'live') {
+      throw new LaneRootStoreError('a lane root reservation has an unknown status')
+    }
     const at = typeof record.at === 'number' ? record.at : 0
-    if (now - at > STALE_MS) continue
+    const updatedAt = typeof record.updatedAt === 'number' ? record.updatedAt : at
+    // A pending reservation is expired when its start never arrived; a live
+    // one is retained until its exit or a verified termination.
+    if (record.status === 'pending' && now - updatedAt > PENDING_STALE_MS) continue
     valid.push({
       root: record.root,
       callId: record.callId,
@@ -74,6 +141,7 @@ async function readFileReservations(workspace: string): Promise<LaneRootReservat
       status: record.status,
       ...(typeof record.child === 'string' ? { child: record.child } : {}),
       at,
+      updatedAt,
     })
   }
   return valid
@@ -91,13 +159,29 @@ async function writeReservations(
   await rename(temporary, path)
 }
 
+async function transaction<T>(
+  workspace: string,
+  action: (reservations: LaneRootReservation[]) => Promise<T>,
+): Promise<T> {
+  return serialize(workspace, async () => {
+    const release = await acquireLock(workspace)
+    try {
+      const reservations = await readReservations(workspace)
+      return await action(reservations)
+    } finally {
+      await release()
+    }
+  })
+}
+
 export type LaneRootReservationResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: string }
 
 /**
  * Reserve one canonical root for one start call. The same call may reserve
- * again; a different pending or live call on that root is denied.
+ * again; a different pending or live call on that root is denied. A storage
+ * failure is thrown as `LaneRootStoreError`, so the caller refuses the launch.
  */
 export async function reserveLaneRoot(
   workspace: string,
@@ -108,8 +192,7 @@ export async function reserveLaneRoot(
     readonly session: string
   },
 ): Promise<LaneRootReservationResult> {
-  return serialize(workspace, async () => {
-    const reservations = await readFileReservations(workspace)
+  return transaction(workspace, async (reservations) => {
     const existing = reservations.find(
       (entry) => entry.root === input.root && entry.callId !== input.callId,
     )
@@ -119,11 +202,16 @@ export async function reserveLaneRoot(
         reason: `the worktree root is already reserved by lane "${existing.laneKey}" (${existing.status}); the first valid write start keeps the root`,
       }
     }
-    const next: LaneRootReservation[] = [
+    const now = Date.now()
+    await writeReservations(workspace, [
       ...reservations.filter((entry) => entry.callId !== input.callId),
-      { ...input, status: 'pending', at: Date.now() },
-    ]
-    await writeReservations(workspace, next)
+      {
+        ...input,
+        status: 'pending',
+        at: now,
+        updatedAt: now,
+      },
+    ])
     return { ok: true }
   })
 }
@@ -134,14 +222,15 @@ export async function markLaneRootLive(
   callId: string,
   child: string,
 ): Promise<void> {
-  await serialize(workspace, async () => {
-    const reservations = await readFileReservations(workspace)
+  await transaction(workspace, async (reservations) => {
     const found = reservations.find((entry) => entry.callId === callId)
     if (found === undefined) return
     await writeReservations(
       workspace,
       reservations.map((entry) =>
-        entry.callId === callId ? { ...entry, status: 'live', child } : entry,
+        entry.callId === callId
+          ? { ...entry, status: 'live', child, updatedAt: Date.now() }
+          : entry,
       ),
     )
   })
@@ -149,8 +238,7 @@ export async function markLaneRootLive(
 
 /** Release one call's reservation on failure or exit. */
 export async function releaseLaneRoot(workspace: string, callId: string): Promise<void> {
-  await serialize(workspace, async () => {
-    const reservations = await readFileReservations(workspace)
+  await transaction(workspace, async (reservations) => {
     const next = reservations.filter((entry) => entry.callId !== callId)
     if (next.length !== reservations.length) await writeReservations(workspace, next)
   })
@@ -158,9 +246,76 @@ export async function releaseLaneRoot(workspace: string, callId: string): Promis
 
 /** Release the reservation a live child held when it exits. */
 export async function releaseLaneRootByChild(workspace: string, child: string): Promise<void> {
-  await serialize(workspace, async () => {
-    const reservations = await readFileReservations(workspace)
+  await transaction(workspace, async (reservations) => {
     const next = reservations.filter((entry) => entry.child !== child)
     if (next.length !== reservations.length) await writeReservations(workspace, next)
   })
+}
+
+function git(cwd: string, args: readonly string[]): Promise<string | undefined> {
+  return new Promise((resolvePromise) => {
+    execFile(
+      'git',
+      ['-C', cwd, ...args],
+      { windowsHide: true, timeout: 15_000 },
+      (error, stdout) => {
+        resolvePromise(error === null ? stdout.trim() : undefined)
+      },
+    )
+  })
+}
+
+const fold = (value: string): string => {
+  const unified = resolve(value).replaceAll('\\', '/').replace(/\/+$/u, '')
+  return process.platform === 'win32' ? unified.toLowerCase() : unified
+}
+
+export type WorktreeCheck = { readonly root: string } | { readonly reason: string }
+
+/**
+ * The canonical root of one worker `cwd`, or why it is not a distinct linked
+ * worktree of the lead's repository. `cwd` resolves against the session's own
+ * directory, exactly as a subagent start does. A sibling subdirectory, an
+ * ordinary directory outside the project, and a path in another repository are
+ * all rejected before a writer can start there.
+ */
+export async function linkedWorktreeRoot(sessionCwd: string, cwd: string): Promise<WorktreeCheck> {
+  const target = resolve(sessionCwd, cwd)
+  let real: string
+  try {
+    real = await realpath(target)
+  } catch {
+    return { reason: 'the path does not exist' }
+  }
+  const top = await git(real, ['rev-parse', '--show-toplevel'])
+  if (top === undefined) return { reason: 'the path is not inside a git worktree' }
+  let topReal: string
+  try {
+    topReal = await realpath(top)
+  } catch {
+    return { reason: 'the worktree root cannot be resolved' }
+  }
+  if (fold(topReal) !== fold(real)) {
+    return { reason: 'it is a subdirectory of a worktree, not the worktree root' }
+  }
+  const leadTop = await git(sessionCwd, ['rev-parse', '--show-toplevel'])
+  if (leadTop === undefined) return { reason: 'the lead session is not inside a git worktree' }
+  let leadReal: string
+  try {
+    leadReal = await realpath(leadTop)
+  } catch {
+    return { reason: 'the lead worktree root cannot be resolved' }
+  }
+  if (fold(topReal) === fold(leadReal)) {
+    return { reason: 'it is the lead root; a write lane needs its own sibling checkout' }
+  }
+  const common = await git(real, ['rev-parse', '--git-common-dir'])
+  const leadCommon = await git(leadReal, ['rev-parse', '--git-common-dir'])
+  if (common === undefined || leadCommon === undefined) {
+    return { reason: 'the repository relationship cannot be verified' }
+  }
+  if (fold(resolve(real, common)) !== fold(resolve(leadReal, leadCommon))) {
+    return { reason: 'it belongs to a different repository than the lead worktree' }
+  }
+  return { root: fold(topReal) }
 }
