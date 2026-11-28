@@ -3,7 +3,7 @@ import { readFile, unlink } from 'node:fs/promises';
 import { reviewDigest } from './evidence.js';
 import { beginReviewAttempt, containedRecordTarget, publishReviewOutcome, readReviewRecordFingerprint, recordReviewFailure, sectionReviewDigest, } from './review.js';
 import { ReviewQueue, retryDelayMs, } from './review-queue.js';
-import { readReviewThreadEntry } from './review-snapshot.js';
+import { readReviewThreadEntry, readReviewThreadSequence, } from './review-snapshot.js';
 import { settleStep } from './runs.js';
 function liveIdentity(input) {
     return `${input.workspace}\u0000${input.rule}\u0000${input.change}\u0000${input.taskId ?? ''}\u0000${input.phase ?? ''}\u0000${input.digest ?? ''}\u0000${input.reviewer ?? ''}`;
@@ -519,6 +519,20 @@ export class ReviewScheduler {
         catch {
             // A failed or synchronously throwing preservation never blocks the
             // verdict settlement; the map is best effort.
+        }
+        // The settlement may have advanced the durable sequence; a retry of this
+        // admission must prepare from the committed baseline, not the original 0.
+        try {
+            const committed = await readReviewThreadSequence(entry.workspace, entry.snapshotKey);
+            if (committed > sequence) {
+                entry.request = {
+                    ...entry.request,
+                    prepared: { ...entry.request.prepared, threadSequence: committed },
+                };
+            }
+        }
+        catch {
+            // A transient map read leaves the prepared sequence as it was.
         }
     }
     /** Publish the settled attempt, then release or quarantine the key. */
