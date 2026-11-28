@@ -819,6 +819,130 @@ describe('retro fresh checkpoint', () => {
     })
     expect(host.steers).toHaveLength(0)
   })
+  it('refuses an owned close when the host log has a contrary late answer', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await tempWorkspace()
+    const host = fakeHost(workspace)
+    apply(host.ctx as never)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const events: Array<Record<string, unknown>> = []
+    ;(host.agent.session as { snapshotEvents?: () => unknown }).snapshotEvents = () => events
+    await host.emit(
+      'agent/pre-step',
+      {
+        agent: host.agent,
+        turn: 2,
+        step: 1,
+        messages: [],
+        signal: new AbortController().signal,
+        modelSelection: { provider: 'p', model: 'm' },
+      },
+      async () => ({ kind: 'continue' }),
+    )
+    for (const [index, name] of ['read', 'read', 'read', 'read', 'write'].entries()) {
+      await host.emit(
+        'tools/result',
+        {
+          agent: host.agent,
+          callId: `call-${String(index)}`,
+          name,
+          arguments: name === 'write' ? { file_path: 'src/app.ts' } : {},
+        },
+        { isError: false, content: [{ type: 'text', text: 'ok' }] },
+      )
+    }
+    await host.emit(
+      'tools/result',
+      {
+        agent: host.agent,
+        callId: 'checkpoint-call',
+        name: 'work_checkpoint',
+        arguments: {},
+      },
+      { isError: false, content: [{ type: 'text', text: 'checkpoint recorded' }] },
+    )
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+    const runs = await import('../src/host/runs.ts')
+    const { HostAuth } = await import('../src/host/host-auth.ts')
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    let retro: { id: string; context: Record<string, unknown> } | undefined
+    await waitFor(async () => {
+      retro = (await runs.listAuthenticatedRuns(workspace, auth)).find(
+        (entry) => entry.definition.id === 'retro',
+      ) as typeof retro
+      return retro !== undefined
+    })
+    // The applicable turn created its retro run; write its checkpoint record.
+    const checkpointPath = String(retro?.context.checkpoint ?? '')
+    await mkdir(dirname(join(workspace, checkpointPath)), { recursive: true })
+    await writeFile(
+      join(workspace, checkpointPath),
+      `${JSON.stringify({ checkpoint: 'checkpoint-2-aaaaaaaa', outcome: 'done', turn: 2, lanes: [], next: 'done' })}\n`,
+      'utf8',
+    )
+    // Real host shapes: one answered result, one pending result, then the
+    // human's contrary late reply to the answered ask.
+    events.push(
+      {
+        type: 'tool/call',
+        data: { name: 'work_checkpoint', callId: 'checkpoint-call', arguments: '{}' },
+      },
+      {
+        type: 'tool/result',
+        data: {
+          message: {
+            toolCallId: 'checkpoint-call',
+            isError: false,
+            content: [{ type: 'text', text: 'checkpoint recorded' }],
+          },
+        },
+      },
+      {
+        type: 'tool/call',
+        data: { name: 'ask_user_question', callId: 'ask-1', arguments: '{}' },
+      },
+      {
+        type: 'tool/result',
+        data: {
+          message: {
+            toolCallId: 'ask-1',
+            isError: false,
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ answers: [{ id: 'q', selected: ['a'] }] }),
+              },
+            ],
+          },
+        },
+      },
+      {
+        type: 'tool/call',
+        data: { name: 'ask_user_question', callId: 'ask-2', arguments: '{}' },
+      },
+      {
+        type: 'tool/result',
+        data: {
+          message: {
+            toolCallId: 'ask-2',
+            isError: false,
+            content: [{ type: 'text', text: JSON.stringify({ pending: true, callId: 'ask-2' }) }],
+          },
+        },
+      },
+      {
+        type: 'user/message',
+        data: { source: { kind: 'user-question-reply', callId: 'ask-1' }, text: 'change it' },
+      },
+    )
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+    expect(host.steers.length).toBeGreaterThan(0)
+    const steerText = JSON.stringify(host.steers)
+    expect(steerText).toContain('authenticated amendment')
+    const settled = await runs.readAuthenticatedRun(workspace, retro?.id ?? '', auth)
+    expect(settled?.status).toBe('running')
+  })
+
   it('keeps the run open while the checkpoint remedy is unexecuted', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await tempWorkspace()
