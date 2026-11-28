@@ -113,7 +113,10 @@ describe('compaction recovery', () => {
         },
       },
     ]) {
-      const harness = createHarness(compaction === undefined ? {} : { compaction })
+      const harness = createHarness({
+        ...(compaction === undefined ? {} : { compaction }),
+        config: { recovery: { maxContinuityStops: 0 } },
+      })
       setGoal(harness, { roundsStarted: 2 })
       await terminalAbort(harness, FINAL)
       expect(countCalls(harness, 'resume')).toBe(0)
@@ -124,7 +127,10 @@ describe('compaction recovery', () => {
   })
 
   it('blocks when the resume fails after compaction', async () => {
-    const harness = createHarness({ compaction: compactionFake() })
+    const harness = createHarness({
+      compaction: compactionFake(),
+      config: { recovery: { maxContinuityStops: 0 } },
+    })
     setGoal(harness, { roundsStarted: 2 })
     harness.goals.failResumeAttempts = 2
     await terminalAbort(harness, MAX_TOKENS)
@@ -210,6 +216,7 @@ describe('compaction recovery', () => {
   it('blocks visibly when compaction rejects with a non-error value', async () => {
     const harness = createHarness({
       compaction: { compactNow: vi.fn(async () => Promise.reject(null)) },
+      config: { recovery: { maxContinuityStops: 0 } },
     })
     setGoal(harness, { roundsStarted: 2 })
     await terminalAbort(harness, FINAL)

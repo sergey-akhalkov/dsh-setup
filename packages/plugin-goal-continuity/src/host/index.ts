@@ -84,6 +84,8 @@ export interface BlockReviewConfig {
 export interface RecoveryConfig {
   /** Recover a terminal agent stop with one compaction and resume (default true). */
   enabled?: boolean
+  /** Changed-route retries before a block (0-10, default 3; 0 blocks as before). */
+  maxContinuityStops?: number
 }
 
 /** Work-checkpoint policy nested under `checkpoint`. */
@@ -133,6 +135,12 @@ export interface Config {
   watchdogGraceSeconds?: number
   /** Allow an authenticated assumed default on a timed `pending` result (default true). */
   defaultOnPending?: boolean
+  /**
+   * Which declared defaults an assumption may take (default `operational`):
+   * `operational` admits a workspace means only, `reversible` also admits a
+   * reversible restore-after change to a resource a covering grant names.
+   */
+  assumptionPolicy?: 'operational' | 'reversible'
   /** Compaction recovery of terminal agent stops (default enabled). */
   recovery?: RecoveryConfig
   /** Automatic resumes allowed per session (default 20). */
@@ -187,6 +195,7 @@ export interface ResolvedCheckpointConfig {
 /** Fully resolved compaction-recovery policy. */
 export interface ResolvedRecoveryConfig {
   readonly enabled: boolean
+  readonly maxContinuityStops: number
 }
 
 /** Fully resolved configuration; the plugin never runs on partial values. */
@@ -199,6 +208,7 @@ export interface ResolvedConfig {
   readonly watchdogSeconds: number
   readonly watchdogGraceSeconds: number
   readonly defaultOnPending: boolean
+  readonly assumptionPolicy: 'operational' | 'reversible'
   readonly recovery: ResolvedRecoveryConfig
   readonly maxSessionResumes: number
   readonly roundExtension: number
@@ -252,7 +262,8 @@ export const DEFAULT_CONFIG: ResolvedConfig = Object.freeze({
   watchdogSeconds: 30,
   watchdogGraceSeconds: 60,
   defaultOnPending: true,
-  recovery: Object.freeze({ enabled: true }),
+  assumptionPolicy: 'operational',
+  recovery: Object.freeze({ enabled: true, maxContinuityStops: 3 }),
   maxSessionResumes: 20,
   roundExtension: 1000,
   maxRoundExtensions: 2,
@@ -430,14 +441,24 @@ function resolveRecovery(raw: unknown): ResolvedRecoveryConfig {
   }
   const record = input as Record<string, unknown>
   for (const key of Object.keys(record)) {
-    if (key !== 'enabled')
+    if (key !== 'enabled' && key !== 'maxContinuityStops') {
       throw new Error(`goal-continuity: unknown config field "recovery.${key}"`)
+    }
   }
   const enabled = record.enabled
   if (enabled !== undefined && typeof enabled !== 'boolean') {
     throw fieldError('recovery.enabled', 'must be a boolean')
   }
-  return Object.freeze({ enabled: enabled ?? true })
+  const stops = record.maxContinuityStops
+  if (stops !== undefined) {
+    if (typeof stops !== 'number' || !Number.isSafeInteger(stops) || stops < 0 || stops > 10) {
+      throw fieldError('recovery.maxContinuityStops', 'must be an integer between 0 and 10')
+    }
+  }
+  return Object.freeze({
+    enabled: enabled ?? true,
+    maxContinuityStops: (stops as number | undefined) ?? 3,
+  })
 }
 
 /**
@@ -507,6 +528,13 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     throw fieldError('resumeAfterUserStop', 'must be "non-goal" or "never"')
   }
 
+  const rawAssumptionPolicy = record.assumptionPolicy
+  const assumptionPolicy =
+    rawAssumptionPolicy === undefined ? DEFAULT_CONFIG.assumptionPolicy : rawAssumptionPolicy
+  if (assumptionPolicy !== 'operational' && assumptionPolicy !== 'reversible') {
+    throw fieldError('assumptionPolicy', 'must be "operational" or "reversible"')
+  }
+
   return Object.freeze({
     enabled: boolean('enabled'),
     resumeAfterRestart,
@@ -516,6 +544,7 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     watchdogSeconds: integer('watchdogSeconds'),
     watchdogGraceSeconds: integer('watchdogGraceSeconds'),
     defaultOnPending: boolean('defaultOnPending'),
+    assumptionPolicy,
     recovery: resolveRecovery(record.recovery),
     maxSessionResumes: integer('maxSessionResumes'),
     roundExtension: integer('roundExtension'),
@@ -627,6 +656,10 @@ interface AgentState {
   pendingLaneStarts: Map<string, PendingLaneStart>
   /** Live lane assignments, keyed by lane key; an exit removes its entry. */
   laneAssignments: Map<string, LaneAssignment>
+  /** Restored pending asks this process already re-reviewed. */
+  restartReviewed: Set<string>
+  /** A restored-ask review is running; reconciliation holds until it settles. */
+  restartReviewPending: boolean
 }
 
 /** What a shell tool's structured result proves about the command's exit. */
@@ -829,13 +862,17 @@ interface ReviewTarget {
   readonly preset: string
 }
 
-/** The reviewer's classification of an allowed goal-round question. */
+/** Where a reversible operational default acts. */
+type QuestionResource = 'workspace' | 'granted'
+
+/** The reviewer's classification of an allowed agent-initiated question. */
 type QuestionClassification =
   | { readonly kind: 'user-only' }
   | {
       readonly kind: 'operational'
       readonly default: string
       readonly reversible: boolean
+      readonly resource: QuestionResource
     }
 
 /** The strict verdict the reviewer must return. */
@@ -1330,7 +1367,7 @@ const reviewTrust = new WeakMap<Context, ReviewTrust>()
 
 function classificationFingerprint(classification: QuestionClassification | undefined): string {
   return classification?.kind === 'operational'
-    ? `${classification.kind}\u0000${classification.default}\u0000${String(classification.reversible)}`
+    ? `${classification.kind}\u0000${classification.default}\u0000${String(classification.reversible)}\u0000${classification.resource}`
     : (classification?.kind ?? '')
 }
 
@@ -1358,6 +1395,7 @@ function questionReviewKey(
     classification?.kind ?? '',
     classification?.kind === 'operational' ? classification.default : '',
     classification?.kind === 'operational' ? String(classification.reversible ?? '') : '',
+    classification?.kind === 'operational' ? classification.resource : '',
   ].join('\u0000')
 }
 
@@ -1371,6 +1409,10 @@ interface QuestionReviewRecord {
   readonly decisionDigest: string
   readonly reviewed: boolean
   readonly classification?: QuestionClassification
+  /** The goal epoch the review was produced under; a later material change re-reviews. */
+  readonly epoch?: GoalEpoch
+  /** The standing-grant ledger the reviewer saw, re-read before confirming a `granted` default. */
+  readonly grantsDigest?: string
   readonly at: string
 }
 
@@ -1391,6 +1433,7 @@ function writeQuestionReview(
   decisionDigest: string,
   reviewed: boolean,
   classification?: QuestionClassification,
+  context?: { readonly epoch?: GoalEpoch; readonly grantsDigest?: string },
 ): void {
   writeStateRecord(questionReviewPathFor(workspace, goal.id, askCallId), {
     version: 1,
@@ -1401,6 +1444,8 @@ function writeQuestionReview(
     decisionDigest,
     reviewed,
     ...(classification === undefined ? {} : { classification }),
+    ...(context?.epoch === undefined ? {} : { epoch: context.epoch }),
+    ...(context?.grantsDigest === undefined ? {} : { grantsDigest: context.grantsDigest }),
     at: new Date().toISOString(),
   } satisfies QuestionReviewRecord)
 }
@@ -1684,9 +1729,15 @@ function storedQuestionClassification(raw: unknown): QuestionClassification | un
     raw.kind === 'operational' &&
     typeof raw.default === 'string' &&
     raw.default.trim() !== '' &&
-    typeof raw.reversible === 'boolean'
+    typeof raw.reversible === 'boolean' &&
+    (raw.resource === 'workspace' || raw.resource === 'granted')
   ) {
-    return { kind: 'operational', default: raw.default, reversible: raw.reversible }
+    return {
+      kind: 'operational',
+      default: raw.default,
+      reversible: raw.reversible,
+      resource: raw.resource,
+    }
   }
   return undefined
 }
@@ -1831,8 +1882,8 @@ function parseVerdict(text: string, workspace: string, subjectKind: ReviewSubjec
     if (!isRecord(raw)) throw new Error('the verdict "classification" must be an object')
     const kind = raw.kind
     if (kind === 'user-only') {
-      if (raw.default !== undefined || raw.reversible !== undefined) {
-        throw new Error('a user-only classification carries no default or reversibility')
+      if (raw.default !== undefined || raw.reversible !== undefined || raw.resource !== undefined) {
+        throw new Error('a user-only classification carries no default, reversibility, or resource')
       }
       return { kind: 'user-only' }
     }
@@ -1844,10 +1895,16 @@ function parseVerdict(text: string, workspace: string, subjectKind: ReviewSubjec
       if (typeof raw.reversible !== 'boolean') {
         throw new Error('an operational classification needs a boolean "reversible"')
       }
+      if (raw.resource !== 'workspace' && raw.resource !== 'granted') {
+        throw new Error(
+          'an operational classification needs a "resource" of "workspace" or "granted"',
+        )
+      }
       return {
         kind: 'operational',
         default: bound(redact(declared.trim(), workspace), MAX_REVIEW_ACTION_CHARS),
         reversible: raw.reversible,
+        resource: raw.resource,
       }
     }
     throw new Error('the verdict "classification.kind" must be "operational" or "user-only"')
@@ -2396,8 +2453,8 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
     let subjectComplete = true
     let guarded = false
     if (subjectKind === 'question') {
-      // Only a goal round is supervised; a direct-human turn is not a pause.
-      if (!turn.goalRound) return next()
+      // Any agent-initiated turn of an active goal is supervised; a direct-human turn is not a pause.
+      if (turn.directMessages.length > 0) return next()
       subject = questionSubject(exec.arguments, workspace)
       subjectComplete = questionSubjectComplete(exec.arguments, workspace)
       decisionDigest = decisionDigestOf(exec.arguments)
@@ -2452,6 +2509,11 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
     const digest = evidenceDigest(goal.objective, subjectKind, subject, evidence, decisionDigest)
     const record = displayRecordPath(workspace, goal.id, digest)
     const callId = String(exec.callId)
+    /** The epoch and grant ledger the review runs under; an edit during the wait stales it. */
+    const reviewContext = {
+      epoch: currentEpoch(ctx, goal),
+      grantsDigest: grantLedgerDigest(reviewWorkspace),
+    }
     /** Release a provisional decision when the review or dispatch refuses it. */
     const releaseGuard = (): void => {
       if (guarded) releaseDecisionGuard(reviewWorkspace, goal.id, callId)
@@ -2467,6 +2529,7 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
           decisionDigest,
           true,
           subjectComplete ? cached.classification : undefined,
+          reviewContext,
         )
         // A cache entry is trusted only if this process obtained the same review
         // and the reviewer saw every decision-bearing field.
@@ -2511,7 +2574,16 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
       )
       if (config.onExhausted === 'allow') {
         if (subjectKind === 'question' && decisionDigest !== undefined) {
-          writeQuestionReview(reviewWorkspace, goal, callId, digest, decisionDigest, false)
+          writeQuestionReview(
+            reviewWorkspace,
+            goal,
+            callId,
+            digest,
+            decisionDigest,
+            false,
+            undefined,
+            reviewContext,
+          )
         }
         notifyUnverified(agent, subjectKind, written, 'onExhausted', detail)
         return next()
@@ -2545,7 +2617,16 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
       )
       if (config.onReviewError === 'allow') {
         if (subjectKind === 'question' && decisionDigest !== undefined) {
-          writeQuestionReview(reviewWorkspace, goal, callId, digest, decisionDigest, false)
+          writeQuestionReview(
+            reviewWorkspace,
+            goal,
+            callId,
+            digest,
+            decisionDigest,
+            false,
+            undefined,
+            reviewContext,
+          )
         }
         notifyUnverified(agent, subjectKind, written, 'onReviewError', detail)
         return next()
@@ -2581,7 +2662,16 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
       )
       if (config.onUnavailable === 'allow') {
         if (subjectKind === 'question' && decisionDigest !== undefined) {
-          writeQuestionReview(reviewWorkspace, goal, callId, digest, decisionDigest, false)
+          writeQuestionReview(
+            reviewWorkspace,
+            goal,
+            callId,
+            digest,
+            decisionDigest,
+            false,
+            undefined,
+            reviewContext,
+          )
         }
         notifyUnverified(agent, subjectKind, written, 'onUnavailable', detail)
         return next()
@@ -2611,7 +2701,16 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
       )
       if (config.onReviewError === 'allow') {
         if (subjectKind === 'question' && decisionDigest !== undefined) {
-          writeQuestionReview(reviewWorkspace, goal, callId, digest, decisionDigest, false)
+          writeQuestionReview(
+            reviewWorkspace,
+            goal,
+            callId,
+            digest,
+            decisionDigest,
+            false,
+            undefined,
+            reviewContext,
+          )
         }
         notifyUnverified(agent, subjectKind, written, 'onReviewError', detail)
         return next()
@@ -2668,6 +2767,7 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
         decisionDigest,
         true,
         subjectComplete ? outcome.verdict.classification : undefined,
+        reviewContext,
       )
       if (subjectComplete && outcome.verdict.classification !== undefined) {
         const trust = reviewTrustFor(ctx)
@@ -3794,13 +3894,21 @@ interface ContinuationPlan {
  * `pending` ask result is a user signal too: it settles the ask without deciding
  * it, so it is neither an answer nor permission.
  */
-function latestCheckpointPlan(agent: Agent, settledTurn: number): ContinuationPlan | undefined {
+function latestCheckpointPlan(
+  agent: Agent,
+  settledTurn: number,
+  workspace?: string,
+  epoch?: GoalEpoch | (() => GoalEpoch | undefined),
+): ContinuationPlan | undefined {
   const events = sessionEvents(agent)
   let lastUserSignal = -1
   let turn = 0
-  const pending = new Map<string, { turn: number; index: number; arguments: string }>()
+  const pending = new Map<
+    string,
+    { turn: number; index: number; arguments: string; callId: string }
+  >()
   const questions = new Set<string>()
-  let last: { turn: number; index: number; arguments: string } | undefined
+  let last: { turn: number; index: number; arguments: string; callId: string } | undefined
   for (const [index, event] of events.entries()) {
     if (event.type === 'turn/start') {
       turn = event.data.turn
@@ -3820,6 +3928,7 @@ function latestCheckpointPlan(agent: Agent, settledTurn: number): ContinuationPl
         turn,
         index,
         arguments: event.data.arguments,
+        callId: String(event.data.callId),
       })
       continue
     }
@@ -3842,17 +3951,67 @@ function latestCheckpointPlan(agent: Agent, settledTurn: number): ContinuationPl
   if (last.turn < settledTurn - 1 || last.turn > settledTurn) return undefined
   try {
     const input = parseCheckpointInput(JSON.parse(last.arguments))
+    // The persisted record is the authority: the host merge and a late answer are
+    // invisible to a reader that parses the model's original call arguments.
+    const decisions =
+      workspace === undefined
+        ? input.decisions
+        : persistedPlanDecisions(agent, last, workspace, epoch)
     return {
       outcome: input.outcome,
       next: bound(input.next, MAX_CHECKPOINT_NEXT_CHARS),
       ...(input.bottleneck === undefined
         ? {}
         : { bottleneckAction: input.bottleneck.action, bottleneckId: input.bottleneck.id }),
-      ...(input.decisions.length === 0 ? {} : { decisions: input.decisions }),
+      ...(decisions.length === 0 ? {} : { decisions }),
     }
   } catch {
     return undefined
   }
+}
+
+/** The decisions one persisted checkpoint record stores, with a stale assumption dropped. */
+function persistedPlanDecisions(
+  agent: Agent,
+  last: { readonly turn: number; readonly callId: string },
+  workspace: string,
+  epoch: GoalEpoch | (() => GoalEpoch | undefined) | undefined,
+): readonly CheckpointDecision[] {
+  const record = checkpointRecords(workspace, agent.session.id, last.turn, 1)[0]
+  if (record === undefined || record.callId !== last.callId || !Array.isArray(record.decisions)) {
+    return []
+  }
+  const recordEpoch = isRecord(record.epoch) ? record.epoch : undefined
+  const assumedDeclared = record.decisions.some((raw) => isRecord(raw) && raw.kind === 'assumed')
+  // The goal is read only when a record actually carries an assumption.
+  const current = assumedDeclared ? (typeof epoch === 'function' ? epoch() : epoch) : undefined
+  const assumedFresh =
+    current !== undefined &&
+    recordEpoch !== undefined &&
+    recordEpoch.goalId === current.goalId &&
+    recordEpoch.objectiveDigest === current.objectiveDigest &&
+    recordEpoch.materialCounter === current.materialCounter
+  const decisions: CheckpointDecision[] = []
+  for (const raw of record.decisions) {
+    if (!isRecord(raw)) continue
+    if (typeof raw.id !== 'string' || typeof raw.askCallId !== 'string') continue
+    if (raw.kind !== 'answered' && raw.kind !== 'assumed') continue
+    // An assumption is authoritative only when its record epoch still matches.
+    if (raw.kind === 'assumed' && !assumedFresh) continue
+    decisions.push({
+      id: raw.id,
+      askCallId: raw.askCallId,
+      kind: raw.kind,
+      ...(typeof raw.option === 'string' ? { option: raw.option } : {}),
+      ...(typeof raw.answer === 'string' ? { answer: raw.answer } : {}),
+      ...(Array.isArray(raw.selected)
+        ? { selected: raw.selected.filter((item): item is string => typeof item === 'string') }
+        : {}),
+      ...(typeof raw.reversible === 'boolean' ? { reversible: raw.reversible } : {}),
+      at: typeof raw.at === 'string' ? raw.at : new Date().toISOString(),
+    })
+  }
+  return decisions
 }
 
 /** The stop one fresh plan supports, or undefined when it permits continuation. */
@@ -3904,6 +4063,31 @@ function askResultIsPending(resultText: string, expectedCallId?: string): boolea
   }
 }
 
+/** Every ask call whose latest outcome is the timed `pending` shape. */
+function pendingAskCalls(agent: Agent): string[] {
+  const asks = new Set<string>()
+  const pending = new Set<string>()
+  for (const event of sessionEvents(agent)) {
+    if (event.type === 'tool/call' && event.data.name === ASK_USER_QUESTION_TOOL) {
+      asks.add(String(event.data.callId))
+      continue
+    }
+    if (event.type === 'tool/result') {
+      const callId = String(event.data.message.toolCallId)
+      if (!asks.has(callId) || event.data.message.isError === true) continue
+      if (askResultIsPending(toolResultText(event), callId)) pending.add(callId)
+      else pending.delete(callId)
+      continue
+    }
+    if (event.type !== 'user/message') continue
+    const source = event.data.source as unknown as { kind?: string; callId?: string }
+    if (source.kind === 'user-question-reply' && source.callId !== undefined) {
+      pending.delete(source.callId)
+    }
+  }
+  return [...pending]
+}
+
 /** The bottleneck id of the latest successful checkpoint plan in this session. */
 function currentBottleneckId(agent: Agent): string | undefined {
   const events = sessionEvents(agent)
@@ -3952,9 +4136,12 @@ function checkpointDecisionAskIds(
 /** Release the withholdings a fresh resumable plan answers. */
 function releaseForPlan(ctx: Context, agent: Agent, state: AgentState): void {
   if (state.turn === null) return
-  const plan = latestCheckpointPlan(agent, state.turn)
-  if (plan === undefined || plan.outcome !== 'continue') return
   const workspace = stateWorkspaceFor(ctx, agent)
+  const plan = latestCheckpointPlan(agent, state.turn, workspace, () => {
+    const goal = readCurrentGoal(ctx, agent)
+    return goal === undefined ? undefined : currentEpoch(ctx, goal)
+  })
+  if (plan === undefined || plan.outcome !== 'continue') return
   const sessionId = agent.session.id
   if (planStop(plan) === undefined) {
     state.noEffect = 0
@@ -4642,6 +4829,496 @@ function appendStatus(workspace: string, sessionId: string, kind: string, text: 
     version: 1,
     entries: entries.slice(-MAX_STATUS_ENTRIES),
   })
+}
+
+/* ------------------------------------------------------------------ */
+/* Recommended-default assumptions                                    */
+/* ------------------------------------------------------------------ */
+
+/** The material goal epoch an assumption and its checkpoint are bound to. */
+interface GoalEpoch {
+  readonly goalId: string
+  readonly objectiveDigest: string
+  readonly materialCounter: number
+}
+
+/** In-process objective history for the material-change counter. */
+interface EpochState {
+  readonly counters: Map<string, number>
+  readonly objectives: Map<string, string>
+}
+
+const epochStates = new WeakMap<Context, EpochState>()
+
+function epochStateFor(ctx: Context): EpochState {
+  let state = epochStates.get(ctx)
+  if (state === undefined) {
+    state = { counters: new Map(), objectives: new Map() }
+    epochStates.set(ctx, state)
+  }
+  return state
+}
+
+function objectiveDigestOf(objective: string): string {
+  return createHash('sha256').update(objective).digest('hex').slice(0, 32)
+}
+
+/**
+ * Track one goal mutation for the epoch: only an edit that changes the objective
+ * advances the material counter, so a resume, round increment, or cap extension
+ * (which edits only the cap) preserves it.
+ */
+function noteGoalChange(ctx: Context, goal: GoalView, operation: string): void {
+  const state = epochStateFor(ctx)
+  const before = state.objectives.get(goal.id)
+  if (operation === 'create' || before === undefined) {
+    state.objectives.set(goal.id, goal.objective)
+    if (!state.counters.has(goal.id)) state.counters.set(goal.id, 0)
+    return
+  }
+  if (operation === 'edit' && before !== goal.objective) {
+    state.counters.set(goal.id, (state.counters.get(goal.id) ?? 0) + 1)
+  }
+  state.objectives.set(goal.id, goal.objective)
+}
+
+function currentEpoch(ctx: Context, goal: GoalView): GoalEpoch {
+  const state = epochStateFor(ctx)
+  if (!state.objectives.has(goal.id)) {
+    state.objectives.set(goal.id, goal.objective)
+    state.counters.set(goal.id, 0)
+  }
+  return {
+    goalId: goal.id,
+    objectiveDigest: objectiveDigestOf(goal.objective),
+    materialCounter: state.counters.get(goal.id) ?? 0,
+  }
+}
+
+function epochMatches(left: GoalEpoch | undefined, right: GoalEpoch | undefined): boolean {
+  return (
+    left !== undefined &&
+    right !== undefined &&
+    left.goalId === right.goalId &&
+    left.objectiveDigest === right.objectiveDigest &&
+    left.materialCounter === right.materialCounter
+  )
+}
+
+/** The standing-grant ledger digest captured by a review and re-read before confirming. */
+function grantLedgerDigest(workspace: string): string {
+  try {
+    const content = readFileSync(join(workspace, GRANTS_PATH), 'utf8')
+    return `sha256:${createHash('sha256').update(content).digest('hex')}`
+  } catch {
+    return 'missing'
+  }
+}
+
+/** Whether the grant ledger still holds at least one grant entry. */
+function grantLedgerCovers(workspace: string): boolean {
+  try {
+    const value: unknown = JSON.parse(readFileSync(join(workspace, GRANTS_PATH), 'utf8'))
+    if (Array.isArray(value)) {
+      return value.some(
+        (entry) =>
+          isRecord(entry) &&
+          Object.values(entry).some((field) => typeof field === 'string' && field.trim() !== ''),
+      )
+    }
+    return isRecord(value) && Object.keys(value).length > 0
+  } catch {
+    return false
+  }
+}
+
+/** One host-owned assumption record; audit and merge input, never authority alone. */
+interface AssumptionRecord {
+  readonly version: 1
+  readonly askCallId: string
+  readonly decisionId: string
+  readonly questionDigest: string
+  readonly options: readonly string[]
+  readonly assumedOption: string
+  readonly policyBasis: string
+  readonly classification: QuestionClassification
+  readonly reviewDigest: string
+  readonly goalId: string
+  readonly revision: number
+  readonly epoch: GoalEpoch
+  readonly at: string
+  readonly supersededBy?: {
+    readonly kind: 'answered'
+    readonly option?: string
+    readonly answer?: string
+    readonly selected?: readonly string[]
+    readonly at: string
+  }
+}
+
+function assumptionsDirectory(workspace: string, sessionId: string): string {
+  return join(goalContinuityStateDirectory(workspace, sessionId), 'assumptions')
+}
+
+function assumptionPathFor(workspace: string, sessionId: string, askCallId: string): string {
+  return join(assumptionsDirectory(workspace, sessionId), `${goalDirectoryName(askCallId)}.json`)
+}
+
+function readAssumptionRecord(
+  workspace: string,
+  sessionId: string,
+  askCallId: string,
+): AssumptionRecord | undefined {
+  const value = readStateRecord<AssumptionRecord>(
+    assumptionPathFor(workspace, sessionId, askCallId),
+  )
+  if (
+    value === undefined ||
+    value.askCallId !== askCallId ||
+    typeof value.decisionId !== 'string' ||
+    typeof value.questionDigest !== 'string' ||
+    typeof value.assumedOption !== 'string' ||
+    typeof value.policyBasis !== 'string' ||
+    typeof value.goalId !== 'string' ||
+    !isRecord(value.epoch) ||
+    typeof value.epoch.goalId !== 'string' ||
+    typeof value.epoch.objectiveDigest !== 'string' ||
+    typeof value.epoch.materialCounter !== 'number'
+  ) {
+    return undefined
+  }
+  const classification = storedQuestionClassification(value.classification)
+  if (classification?.kind !== 'operational') return undefined
+  return { ...value, classification }
+}
+
+/** One in-process authenticated assumption; only this releases dependent work. */
+interface TrustedAssumption {
+  readonly goalId: string
+  readonly askCallId: string
+  readonly decisionId: string
+  readonly option: string
+  readonly questionDigest: string
+  readonly reviewDigest: string
+  readonly classification: QuestionClassification
+  readonly epoch: GoalEpoch
+  readonly path: string
+  readonly at: string
+}
+
+const assumptionTrust = new WeakMap<Context, Map<string, TrustedAssumption>>()
+
+function assumptionTrustFor(ctx: Context): Map<string, TrustedAssumption> {
+  let trust = assumptionTrust.get(ctx)
+  if (trust === undefined) {
+    trust = new Map()
+    assumptionTrust.set(ctx, trust)
+  }
+  return trust
+}
+
+function assumptionTrustKey(goalId: string, askCallId: string): string {
+  return `${goalId}\u0000${askCallId}`
+}
+
+/** The trust entry for one ask, valid only while its goal epoch still matches. */
+function trustedAssumptionFor(
+  ctx: Context,
+  goal: GoalView,
+  askCallId: string,
+  option?: string,
+): TrustedAssumption | undefined {
+  const key = assumptionTrustKey(goal.id, askCallId)
+  const entry = assumptionTrustFor(ctx).get(key)
+  if (entry === undefined || entry.goalId !== goal.id) return undefined
+  if (!epochMatches(entry.epoch, currentEpoch(ctx, goal))) {
+    assumptionTrustFor(ctx).delete(key)
+    return undefined
+  }
+  if (option !== undefined && entry.option !== option) return undefined
+  return entry
+}
+
+/** Drop every trust entry for one goal after a material or lifecycle change. */
+function invalidateGoalAssumptions(ctx: Context, goalId: string): void {
+  const trust = assumptionTrustFor(ctx)
+  for (const [key, entry] of trust) {
+    if (entry.goalId === goalId) trust.delete(key)
+  }
+}
+
+/** Whether the turn that carries one event was opened by a direct user message. */
+function turnWasDirectUser(agent: Agent, index: number): boolean {
+  const events = sessionEvents(agent)
+  let start = 0
+  for (let cursor = index; cursor >= 0; cursor -= 1) {
+    if (events[cursor]?.type === 'turn/start') {
+      start = cursor
+      break
+    }
+  }
+  for (let cursor = start; cursor <= index; cursor += 1) {
+    const event = events[cursor]
+    if (event?.type === 'user/message' && event.data.source.kind === 'user') return true
+  }
+  return false
+}
+
+/** The one rule every consumer uses: which resource the effective policy admits. */
+function assumptionResourceAdmissible(
+  classification: QuestionClassification | undefined,
+  policy: ResolvedConfig['assumptionPolicy'],
+): classification is Extract<QuestionClassification, { kind: 'operational' }> {
+  if (classification?.kind !== 'operational' || classification.reversible !== true) return false
+  if (classification.resource === 'workspace') return true
+  return policy === 'reversible'
+}
+
+/** The basis string a record and its notice show. */
+function assumptionBasisText(
+  classification: Extract<QuestionClassification, { kind: 'operational' }>,
+  policy: ResolvedConfig['assumptionPolicy'],
+): string {
+  if (classification.resource === 'granted') {
+    return `${policy} (resource: granted; the covering grant is unchanged)`
+  }
+  return `${policy} (resource: workspace)`
+}
+
+/**
+ * The one eligibility check shared by the writer, the checkpoint merge, and
+ * continuation: a trusted in-process classification, an admissible resource for
+ * the effective policy, a matching epoch, and a still-covering grant.
+ */
+function reviewAssumptionEligibility(
+  ctx: Context,
+  goal: GoalView,
+  reviewWorkspace: string,
+  review: QuestionReviewRecord,
+  policy: ResolvedConfig['assumptionPolicy'],
+):
+  | {
+      readonly classification: Extract<QuestionClassification, { kind: 'operational' }>
+      readonly basis: string
+    }
+  | undefined {
+  const classification = review.classification
+  if (!assumptionResourceAdmissible(classification, policy)) return undefined
+  if (!classification.reversible) return undefined
+  if (review.epoch === undefined || !epochMatches(review.epoch, currentEpoch(ctx, goal))) {
+    return undefined
+  }
+  if (
+    !reviewTrustFor(ctx).keys.has(
+      questionReviewKey(
+        goal.id,
+        review.askCallId,
+        review.digest,
+        review.decisionDigest,
+        classification,
+      ),
+    )
+  ) {
+    return undefined
+  }
+  if (classification.resource === 'granted') {
+    if (
+      review.grantsDigest === undefined ||
+      review.grantsDigest === 'missing' ||
+      grantLedgerDigest(reviewWorkspace) !== review.grantsDigest ||
+      !grantLedgerCovers(reviewWorkspace)
+    ) {
+      return undefined
+    }
+  }
+  return { classification, basis: assumptionBasisText(classification, policy) }
+}
+
+/**
+ * Record one host-owned assumption for a qualifying timed `pending` result.
+ * Only a single-question, goal-scoped, agent-initiated ask is eligible, and the
+ * trust is written together with the record: the file alone never releases work.
+ */
+function recordPendingAssumption(
+  ctx: Context,
+  agent: Agent,
+  config: ResolvedConfig,
+  goal: GoalView,
+  askCallId: string,
+  reviewWorkspace: string,
+): TrustedAssumption | undefined {
+  if (!config.defaultOnPending) return undefined
+  if (!config.blockReview.enabled || !config.blockReview.reviewQuestions) return undefined
+  if (trustedAssumptionFor(ctx, goal, askCallId) !== undefined) {
+    return trustedAssumptionFor(ctx, goal, askCallId)
+  }
+  const events = sessionEvents(agent)
+  let callIndex = -1
+  let argumentsText: string | undefined
+  for (const [index, event] of events.entries()) {
+    if (
+      event.type === 'tool/call' &&
+      event.data.name === ASK_USER_QUESTION_TOOL &&
+      String(event.data.callId) === askCallId
+    ) {
+      callIndex = index
+      argumentsText = event.data.arguments
+      break
+    }
+  }
+  if (argumentsText === undefined || callIndex < 0) return undefined
+  if (turnWasDirectUser(agent, callIndex)) return undefined
+  const questions = askedQuestions(argumentsText)
+  // A batch mixes a reversible and a user-only question; it must not be partially assumed.
+  if (questions === undefined || questions.size !== 1) return undefined
+  const question = [...questions.values()][0]
+  const declared = question === undefined ? undefined : declaredDefaultOf(question)
+  if (question === undefined || declared === undefined) return undefined
+  const review = readQuestionReview(reviewWorkspace, goal.id, askCallId)
+  if (review === undefined || review.reviewed !== true) return undefined
+  if (review.classification?.kind === 'operational' && review.classification.default !== declared) {
+    return undefined
+  }
+  const eligible = reviewAssumptionEligibility(
+    ctx,
+    goal,
+    reviewWorkspace,
+    review,
+    config.assumptionPolicy,
+  )
+  if (eligible === undefined || eligible.classification.default !== declared) return undefined
+  const options = (question.options ?? []).map((option) => bound(option.label, 120)).slice(0, 10)
+  const epoch = currentEpoch(ctx, goal)
+  const path = assumptionPathFor(reviewWorkspace, agent.session.id, askCallId)
+  const record: AssumptionRecord = {
+    version: 1,
+    askCallId,
+    decisionId: question.id,
+    questionDigest: review.decisionDigest,
+    options,
+    assumedOption: declared,
+    policyBasis: eligible.basis,
+    classification: eligible.classification,
+    reviewDigest: review.digest,
+    goalId: goal.id,
+    revision: goal.revision,
+    epoch,
+    at: new Date().toISOString(),
+  }
+  // The trust is written with the record: a failed write must leave the pending
+  // withholding, so no in-process evidence is created without the durable record.
+  if (!writeStateRecord(path, record)) return undefined
+  const entry: TrustedAssumption = {
+    goalId: goal.id,
+    askCallId,
+    decisionId: question.id,
+    option: declared,
+    questionDigest: review.decisionDigest,
+    reviewDigest: review.digest,
+    classification: eligible.classification,
+    epoch,
+    path,
+    at: record.at,
+  }
+  assumptionTrustFor(ctx).set(assumptionTrustKey(goal.id, askCallId), entry)
+  const display = path.slice(reviewWorkspace.length).replaceAll('\\', '/').replace(/^\//u, '')
+  appendStatus(
+    reviewWorkspace,
+    agent.session.id,
+    'assumption',
+    `assumed "${bound(declared, 80)}" for ${bound(question.id, 60)} (ask ${bound(askCallId, 60)}; ${eligible.basis})`,
+  )
+  deliverNotice(
+    agent,
+    `Goal continuity assumed the recommended default "${bound(declared, 120)}" for question ${bound(question.id, 60)} because the question outlived its timed wait and the ${eligible.basis} policy admits it. The question stays answerable: a late answer overrides this assumption at the next checkpoint. Record: ${display}.`,
+    'goal-continuity: assumed recommended default',
+  )
+  return entry
+}
+
+/** Mark one assumption record superseded by a late human answer. */
+function supersedeAssumption(
+  ctx: Context,
+  workspace: string,
+  sessionId: string,
+  askCallId: string,
+  answer: {
+    readonly option?: string
+    readonly answer?: string
+    readonly selected?: readonly string[]
+  },
+): void {
+  const record = readAssumptionRecord(workspace, sessionId, askCallId)
+  removeAssumptionTrust(ctx, askCallId)
+  if (record === undefined) return
+  writeStateRecord(assumptionPathFor(workspace, sessionId, askCallId), {
+    ...record,
+    supersededBy: {
+      kind: 'answered',
+      ...(answer.option === undefined ? {} : { option: answer.option }),
+      ...(answer.answer === undefined ? {} : { answer: answer.answer }),
+      ...(answer.selected === undefined ? {} : { selected: answer.selected }),
+      at: new Date().toISOString(),
+    },
+  } satisfies AssumptionRecord)
+}
+
+function removeAssumptionTrust(ctx: Context, askCallId: string): void {
+  const trust = assumptionTrustFor(ctx)
+  for (const [key, entry] of trust) {
+    if (entry.askCallId === askCallId) trust.delete(key)
+  }
+}
+
+/** Every authenticated, still-pending assumption for the active goal. */
+function trustedAssumptionsForGoal(
+  ctx: Context,
+  goal: GoalView,
+  agent: Agent,
+): TrustedAssumption[] {
+  const entries: TrustedAssumption[] = []
+  for (const entry of assumptionTrustFor(ctx).values()) {
+    if (entry.goalId !== goal.id) continue
+    if (trustedAssumptionFor(ctx, goal, entry.askCallId) === undefined) continue
+    const outcome = askOutcomeFor(agent, entry.askCallId)
+    // Only a still-pending ask is assumption-eligible; a late answer supersedes it.
+    if (outcome?.kind !== 'pending') continue
+    entries.push(entry)
+  }
+  return entries
+}
+
+/* ------------------------------------------------------------------ */
+/* Bounded no-block recovery ladder                                   */
+/* ------------------------------------------------------------------ */
+
+/** The bounded wall-question steer at the retry bound. */
+interface WallSteer {
+  phase: 'steered' | 'dispatched'
+  readonly turn: number
+  readonly options: readonly string[]
+  readonly at: number
+}
+
+const recoveryRetryStates = new WeakMap<Context, Map<string, number>>()
+const wallSteerStates = new WeakMap<Context, Map<string, WallSteer>>()
+
+function recoveryRetriesFor(ctx: Context): Map<string, number> {
+  let state = recoveryRetryStates.get(ctx)
+  if (state === undefined) {
+    state = new Map()
+    recoveryRetryStates.set(ctx, state)
+  }
+  return state
+}
+
+function wallSteersFor(ctx: Context): Map<string, WallSteer> {
+  let state = wallSteerStates.get(ctx)
+  if (state === undefined) {
+    state = new Map()
+    wallSteerStates.set(ctx, state)
+  }
+  return state
 }
 
 /** Every decoded string value in one tool call's serialized arguments. */
@@ -5475,6 +6152,7 @@ function answerFor(outcome: AskOutcome | undefined, id: string): AskAnswerItem |
  * pending result before the record is written.
  */
 function authenticateDecisions(
+  ctx: Context,
   agent: Agent,
   workspace: string,
   goal: GoalView | undefined,
@@ -5614,6 +6292,12 @@ function authenticateDecisions(
         `work_checkpoint.${field} is assumed but the question review did not authenticate this reversible operational default`,
       )
     }
+    const resource = classification.resource
+    if (!assumptionResourceAdmissible(classification, config.assumptionPolicy)) {
+      throw new Error(
+        `work_checkpoint.${field} is assumed but resource "${resource}" is not admissible under assumptionPolicy "${config.assumptionPolicy}"`,
+      )
+    }
     if (
       review === undefined ||
       !trustedReviews.has(
@@ -5628,6 +6312,17 @@ function authenticateDecisions(
     ) {
       throw new Error(
         `work_checkpoint.${field} is assumed but its persisted question review is not host-authenticated in this process`,
+      )
+    }
+    const trusted = trustedAssumptionFor(ctx, goal, decision.askCallId, declared)
+    if (
+      trusted === undefined ||
+      trusted.decisionId !== decision.id ||
+      classificationFingerprint(trusted.classification) !==
+        classificationFingerprint(classification)
+    ) {
+      throw new Error(
+        `work_checkpoint.${field} is assumed but no matching trusted host assumption exists for ask call "${decision.askCallId}"; only the host confirmation releases the default`,
       )
     }
     return { ...decision, option: declared }
@@ -5662,12 +6357,66 @@ function storedDecisions(
   }))
 }
 
+/** The actual answer form of one late reply, or undefined when it carries none. */
+function decisionForAnswer(askCallId: string, answer: AskAnswerItem): CheckpointDecision {
+  const selected = [...answer.selected]
+  return {
+    id: answer.id,
+    askCallId,
+    kind: 'answered',
+    ...(selected.length === 0 ? {} : { selected }),
+    ...(answer.custom === undefined || answer.custom.trim() === ''
+      ? {}
+      : { answer: answer.custom }),
+    at: new Date().toISOString(),
+  }
+}
+
+/**
+ * The host merges the authenticated assumptions and late answers the model left
+ * out, so the persisted checkpoint is the authority for the supervisor and the
+ * close gate. A model-supplied entry for the same ask wins.
+ */
+function hostDecisionMerges(
+  ctx: Context,
+  agent: Agent,
+  goal: GoalView,
+  supplied: readonly CheckpointDecision[],
+): CheckpointDecision[] {
+  const merged: CheckpointDecision[] = []
+  const covered = new Set(supplied.map((decision) => decision.askCallId))
+  for (const entry of trustedAssumptionsForGoal(ctx, goal, agent)) {
+    if (covered.has(entry.askCallId)) continue
+    merged.push({
+      id: entry.decisionId,
+      askCallId: entry.askCallId,
+      kind: 'assumed',
+      option: entry.option,
+      reversible: true,
+      at: new Date().toISOString(),
+    })
+    covered.add(entry.askCallId)
+  }
+  // A late answer after an assumption is read from the session, not from a repeated model step.
+  for (const entry of assumptionTrustFor(ctx).values()) {
+    if (entry.goalId !== goal.id || covered.has(entry.askCallId)) continue
+    const outcome = askOutcomeFor(agent, entry.askCallId)
+    if (outcome?.kind !== 'answers') continue
+    const answer = outcome.answers.find((item) => item.id === entry.decisionId)
+    if (answer === undefined) continue
+    merged.push(decisionForAnswer(entry.askCallId, answer))
+    covered.add(entry.askCallId)
+  }
+  return merged
+}
+
 /** The write-time digest the verifier binds to the persisted record. */
 function checkpointDigestOf(
   checkpointId: string,
   revision: number,
   decisions: readonly CheckpointDecision[],
   age?: { readonly bottleneckAge: number; readonly bottleneckChanged?: boolean },
+  epoch?: GoalEpoch,
 ): string {
   return createHash('sha256')
     .update(
@@ -5683,6 +6432,7 @@ function checkpointDigestOf(
                 ? {}
                 : { bottleneckChanged: age.bottleneckChanged }),
             }),
+        ...(epoch === undefined ? {} : { epoch }),
       }),
     )
     .digest('hex')
@@ -5828,7 +6578,15 @@ function installCheckpointTool(
       const workspace = stateWorkspaceFor(ctx, agent)
       const input = parseCheckpointInput(args)
       const goal = readCurrentGoal(ctx, agent)
-      const authenticated = authenticateDecisions(
+      // A pending ask whose trust was not written by the result hook (a restored
+      // or replayed turn) is confirmed here, before the merge and the digest.
+      if (goal !== undefined && goal.phase === 'active') {
+        for (const askCallId of pendingAskCalls(agent)) {
+          recordPendingAssumption(ctx, agent, config, goal, askCallId, workspace)
+        }
+      }
+      const supplied = authenticateDecisions(
+        ctx,
         agent,
         workspace,
         goal,
@@ -5836,6 +6594,16 @@ function installCheckpointTool(
         config,
         reviewTrustFor(ctx).keys,
       )
+      const merged = goal === undefined ? [] : hostDecisionMerges(ctx, agent, goal, supplied)
+      const authenticated = [...supplied, ...merged]
+      const assumedDecisions = authenticated.filter((item) => item.kind === 'assumed')
+      if (assumedDecisions.length > 0 && goal === undefined) {
+        throw new Error(
+          'work_checkpoint carries an assumed decision without a goal epoch; only an active goal authorizes an assumption',
+        )
+      }
+      const epoch =
+        assumedDecisions.length > 0 && goal !== undefined ? currentEpoch(ctx, goal) : undefined
       const declared = input.bottleneck
       // The close gate re-checks this on every close; refusing the call here
       // gives the field diagnostic before a record exists.
@@ -5881,6 +6649,7 @@ function installCheckpointTool(
               bottleneckAge: bottleneckAge.age,
               bottleneckChanged: bottleneckAge.changed,
             },
+        epoch,
       )
       const callId = String(exec.callId)
       const previousStates = previous === undefined ? undefined : recordLaneStates(previous)
@@ -5913,6 +6682,7 @@ function installCheckpointTool(
         })),
         laneAges,
         decisions: decisionRecord,
+        ...(epoch === undefined ? {} : { epoch }),
         decisionKeys: decisionRecord.map((decision) => ({
           id: decisionIdentity(decision.id),
           askCallId: decisionIdentity(decision.askCallId),
@@ -5968,7 +6738,7 @@ function installCheckpointTool(
           settleDecisionGuardOutcome(workspace, goal.id, askCallId, [...ids], asked, answerable)
         }
       }
-      const assumed = authenticated.filter((item) => item.kind === 'assumed')
+      const assumed = assumedDecisions
       if (written && assumed.length > 0) {
         const names = assumed
           .map(
@@ -5989,6 +6759,37 @@ function installCheckpointTool(
           `Goal continuity assumed ${names}. The checkpoint authenticated the declared reversible operational default.`,
           'goal-continuity: assumed decision',
         )
+      }
+      // A late answer supersedes the assumption it answers; a contradictory one
+      // changes the next round's route instead of repeating the restored action.
+      if (written) {
+        for (const item of authenticated) {
+          if (item.kind !== 'answered') continue
+          const prior = readAssumptionRecord(workspace, agent.session.id, item.askCallId)
+          supersedeAssumption(ctx, workspace, agent.session.id, item.askCallId, {
+            ...(item.option === undefined ? {} : { option: item.option }),
+            ...(item.answer === undefined ? {} : { answer: item.answer }),
+            ...(item.selected === undefined ? {} : { selected: item.selected }),
+          })
+          if (prior === undefined) continue
+          const chosen = item.option ?? item.answer ?? (item.selected ?? []).join(', ')
+          const contradiction =
+            chosen.trim() !== '' &&
+            normalizedOption(chosen) !== normalizedOption(prior.assumedOption)
+          appendStatus(
+            workspace,
+            agent.session.id,
+            'assumption',
+            `superseded by the late answer${contradiction ? ` "${bound(chosen, 80)}"` : ''} (ask ${bound(item.askCallId, 60)})`,
+          )
+          if (contradiction) {
+            deliverNotice(
+              agent,
+              `Goal continuity: the late answer "${bound(chosen, 120)}" supersedes the assumption "${bound(prior.assumedOption, 120)}" for question ${bound(item.id, 60)}. Apply the selected choice as a new action next; do not repeat the already-restored step.`,
+              'goal-continuity: late answer changed the route',
+            )
+          }
+        }
       }
       const output: CheckpointOutput = { text: bound(text, MAX_CHECKPOINT_SUMMARY_CHARS) }
       return output
@@ -6652,6 +7453,19 @@ export function apply(ctx: Context, config?: Config): void {
     get defaultOnPending(): boolean {
       return effectiveDefaultOnPending()
     },
+    get assumptionPolicy(): 'operational' | 'reversible' {
+      return resolved.assumptionPolicy
+    },
+    /** The current material goal epoch, read by the workflows close verifier. */
+    epochFor: (agent: unknown): GoalEpoch | undefined => {
+      if (!resolved.enabled) return undefined
+      try {
+        const goal = ctx.goals.get(agent as Agent)
+        return goal === undefined ? undefined : currentEpoch(ctx, goal)
+      } catch {
+        return undefined
+      }
+    },
   })
   if (!resolved.enabled) return
   if (resolved.blockReview.enabled) {
@@ -6715,6 +7529,8 @@ export function apply(ctx: Context, config?: Config): void {
         recoveryCause: undefined,
         pendingLaneStarts: new Map(),
         laneAssignments: new Map(),
+        restartReviewed: new Set(),
+        restartReviewPending: false,
       }
       states.set(agent, state)
     }
@@ -6836,7 +7652,7 @@ export function apply(ctx: Context, config?: Config): void {
     const sessionId = agent.session.id
     // A later recorded decision is the release for a decision wait.
     if (state.turn !== null) {
-      const plan = latestCheckpointPlan(agent, state.turn)
+      const plan = latestCheckpointPlan(agent, state.turn, workspace)
       if (plan?.outcome === 'continue') {
         for (const decision of plan.decisions ?? []) {
           const released =
@@ -7009,7 +7825,212 @@ export function apply(ctx: Context, config?: Config): void {
     clearPendingOperation(workspace, sessionId)
   }
 
-  /** Apply the restart table once per process start; false means no resume follows. */
+  /**
+   * After a restart the in-process trust is empty. Re-review one restored pending
+   * ask, charge the per-goal bound, and restore trust only when the fresh review
+   * admits the declared default; the cached file alone restores nothing.
+   */
+  async function reviewRestoredAsk(
+    agent: Agent,
+    goal: GoalView,
+    askCallId: string,
+    reviewWorkspace: string,
+  ): Promise<void> {
+    const events = sessionEvents(agent)
+    let argumentsValue: unknown
+    for (const event of events) {
+      if (
+        event.type === 'tool/call' &&
+        event.data.name === ASK_USER_QUESTION_TOOL &&
+        String(event.data.callId) === askCallId
+      ) {
+        argumentsValue = event.data.arguments
+        break
+      }
+    }
+    if (argumentsValue === undefined) return
+    const workspace = workspaceFor(ctx, agent)
+    const subject = questionSubject(argumentsValue, workspace)
+    const subjectComplete = questionSubjectComplete(argumentsValue, workspace)
+    const decisionDigest = decisionDigestOf(argumentsValue)
+    const evidence = buildEvidence(agent, goal, subject, workspace)
+    const digest = evidenceDigest(goal.objective, 'question', subject, evidence, decisionDigest)
+    const reviewed = await countReviewAttempts(reviewWorkspace, goal.id)
+    if (reviewed >= resolved.blockReview.maxReviewsPerGoal) {
+      appendStatus(
+        reviewWorkspace,
+        agent.session.id,
+        'restart',
+        'the restored ask stays withheld because the review bound is spent',
+      )
+      return
+    }
+    let prompt: string
+    try {
+      prompt = composeReviewPrompt(evidence, workspace, goal, 'question')
+    } catch {
+      appendStatus(
+        reviewWorkspace,
+        agent.session.id,
+        'restart',
+        'the restored ask review could not run',
+      )
+      return
+    }
+    const outcome = await runReview(
+      ctx,
+      agent,
+      workspace,
+      prompt,
+      'question',
+      resolved.blockReview,
+      new AbortController().signal,
+    )
+    if (outcome.kind === 'reviewed' || (outcome.kind === 'error' && outcome.started)) {
+      await recordReviewAttempt(reviewWorkspace, goal.id)
+    }
+    if (outcome.kind !== 'reviewed') {
+      appendStatus(
+        reviewWorkspace,
+        agent.session.id,
+        'restart',
+        'the restored ask review was unavailable; the withholding stays',
+      )
+      return
+    }
+    if (
+      outcome.verdict.verdict !== 'blocker' ||
+      outcome.verdict.classification?.kind !== 'operational'
+    ) {
+      appendStatus(
+        reviewWorkspace,
+        agent.session.id,
+        'restart',
+        'the restored ask review did not admit a default; the withholding stays',
+      )
+      return
+    }
+    const classification = outcome.verdict.classification
+    writeQuestionReview(
+      reviewWorkspace,
+      goal,
+      askCallId,
+      digest,
+      decisionDigest,
+      true,
+      subjectComplete ? classification : undefined,
+      { epoch: currentEpoch(ctx, goal), grantsDigest: grantLedgerDigest(reviewWorkspace) },
+    )
+    if (subjectComplete) {
+      const trust = reviewTrustFor(ctx)
+      trust.digests.add(digest)
+      trust.classifications.set(digest, classificationFingerprint(classification))
+      trust.keys.add(questionReviewKey(goal.id, askCallId, digest, decisionDigest, classification))
+    }
+    const current = readGoal(agent)
+    if (current === undefined || current.phase !== 'active') return
+    const assumption = recordPendingAssumption(
+      ctx,
+      agent,
+      resolved,
+      current,
+      askCallId,
+      reviewWorkspace,
+    )
+    if (assumption !== undefined) {
+      clearWithholding(reviewWorkspace, agent.session.id, ['pending-decision'], askCallId)
+      appendStatus(
+        reviewWorkspace,
+        agent.session.id,
+        'restart',
+        're-reviewed the restored ask and confirmed the declared default',
+      )
+    } else {
+      appendStatus(
+        reviewWorkspace,
+        agent.session.id,
+        'restart',
+        'the restored ask stays withheld: no admissible default was confirmed',
+      )
+    }
+  }
+
+  /**
+   * Hold an armed or disarmed goal whose restart found an unresolved pending ask.
+   * An armed goal is disarmed before the withholding is written, and stays
+   * disarmed until the fresh review succeeds. Returns true when reconciliation
+   * must stop for now.
+   */
+  function startRestartAssumptionReview(agent: Agent, state: AgentState, goal: GoalView): boolean {
+    const workspace = stateWorkspaceFor(ctx, agent)
+    const unresolved = pendingAskCalls(agent).filter(
+      (callId) => trustedAssumptionFor(ctx, goal, callId) === undefined,
+    )
+    if (unresolved.length === 0) return false
+    if (state.restartReviewPending) return true
+    if (goal.activation === 'armed') {
+      try {
+        ctx.goals.disarm(agent)
+      } catch {
+        // Fail open: the withholding still stops the next autonomous round.
+      }
+    }
+    const reviewable: string[] = []
+    let direct = false
+    for (const callId of unresolved) {
+      const events = sessionEvents(agent)
+      let index = -1
+      for (const [cursor, event] of events.entries()) {
+        if (event.type === 'tool/call' && event.data.name === ASK_USER_QUESTION_TOOL) {
+          if (String(event.data.callId) === callId) {
+            index = cursor
+            break
+          }
+        }
+      }
+      if (index >= 0 && turnWasDirectUser(agent, index)) direct = true
+      if (state.restartReviewed.has(callId)) continue
+      if (readWithholding(workspace, agent.session.id) === undefined) {
+        writeWithholding(
+          workspace,
+          agent.session.id,
+          'pending-decision',
+          `a timed question (${bound(callId, 80)}) is pending after a restart with no recorded outcome`,
+          { goalId: goal.id, revision: goal.revision, subject: callId },
+        )
+      }
+      reviewable.push(callId)
+    }
+    if (direct) {
+      appendStatus(
+        workspace,
+        agent.session.id,
+        'restart',
+        'a direct-user ask stays withheld without a review charge',
+      )
+      return true
+    }
+    if (reviewable.length === 0) return false
+    state.restartReviewPending = true
+    void (async () => {
+      try {
+        for (const callId of reviewable) {
+          const current = readGoal(agent)
+          if (current === undefined || current.phase !== 'active') break
+          await reviewRestoredAsk(agent, current, callId, workspace)
+          state.restartReviewed.add(callId)
+        }
+      } finally {
+        state.restartReviewPending = false
+        schedule(agent, state)
+      }
+    })().catch(() => {
+      state.restartReviewPending = false
+      schedule(agent, state)
+    })
+    return true
+  }
+
   /** Restart vetoes that hold for active and blocked goals alike. */
   function restartVetoes(agent: Agent, state: AgentState): boolean {
     const workspace = stateWorkspaceFor(ctx, agent)
@@ -7067,7 +8088,7 @@ export function apply(ctx: Context, config?: Config): void {
     const durablePlan =
       settledTurn === undefined || !checkpointCallAfter(agent, lifetime)
         ? undefined
-        : latestCheckpointPlan(agent, settledTurn)
+        : latestCheckpointPlan(agent, settledTurn, workspace, currentEpoch(ctx, goal))
     if (durablePlan !== undefined) {
       const stop = planStop(durablePlan)
       if (stop !== undefined) {
@@ -7311,6 +8332,196 @@ export function apply(ctx: Context, config?: Config): void {
     terminate(agent, state, goal, cause, detail, 'review the goal and resume with /goal resume')
   }
 
+  /** Wake the driver for one diagnostic turn; a disposed agent fails open. */
+  function wake(agent: Agent, text: string, summary: string): void {
+    try {
+      agent.followup(createNotice(text, summary))
+    } catch {
+      // A disposed agent cannot be woken; the visible block is the fallback.
+    }
+  }
+
+  /** The wall-question options: 2-4, one recommended reversible default. */
+  function wallOptions(): string[] {
+    return [
+      'Continue on the narrowed route (Recommended, reversible)',
+      'Switch to a fresh worker route',
+      'Stop and report the remaining work',
+    ]
+  }
+
+  /**
+   * At the retry bound, steer one wall-question requirement instead of blocking.
+   * The model asks 2-4 options with one recommended reversible default; the
+   * ordinary 300-second assumption then applies.
+   */
+  function steerWallQuestion(
+    agent: Agent,
+    state: AgentState,
+    goal: GoalView,
+    cause: StopCause,
+    detail: string,
+  ): void {
+    const workspace = stateWorkspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    removeStateRecord(recoveryClaimPath(workspace, sessionId))
+    clearPendingOperation(workspace, sessionId)
+    const options = wallOptions()
+    wallSteersFor(ctx).set(goal.id, {
+      phase: 'steered',
+      // The followup starts the next turn, which must ask the wall question.
+      turn: (state.turn ?? 0) + 1,
+      options,
+      at: Date.now(),
+    })
+    // Disarm before the wake so no unchanged automatic round races the ask.
+    if (goal.phase === 'active' && goal.activation === 'armed') {
+      try {
+        ctx.goals.disarm(agent)
+      } catch {
+        // Fail open: the steer still names the only allowed route.
+      }
+    }
+    appendStatus(
+      workspace,
+      sessionId,
+      'wall',
+      `the changed-route retry bound was reached after ${causeLabel(cause)}; one wall question is required`,
+    )
+    wake(
+      agent,
+      `Goal continuity reached the changed-route retry bound after ${causeLabel(cause)}. Ask one wall question with 2-4 options and one Recommended reversible default: ${options.join('; ')}. ${detail} A pending recommended default continues the work.`,
+      'goal-continuity: wall question required',
+    )
+  }
+
+  /**
+   * A failed compaction or resume retries with a changed-route directive up to
+   * `recovery.maxContinuityStops`; 0 keeps the immediate block. The count is
+   * keyed by goal id and persists across resumes and revisions.
+   */
+  function retryOrBlock(
+    agent: Agent,
+    state: AgentState,
+    goal: GoalView,
+    cause: StopCause,
+    detail: string,
+  ): void {
+    const workspace = stateWorkspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    removeStateRecord(recoveryClaimPath(workspace, sessionId))
+    clearPendingOperation(workspace, sessionId)
+    // A user Stop owns the settlement and must not be retried.
+    if (readStopMarker(workspace, sessionId) !== undefined) return
+    const bound = resolved.recovery.maxContinuityStops
+    const attempts = recoveryRetriesFor(ctx).get(goal.id) ?? 0
+    if (bound <= 0) {
+      recoveryFailure(agent, state, goal, cause, detail)
+      return
+    }
+    if (attempts >= bound) {
+      const wall = wallSteersFor(ctx).get(goal.id)
+      if (wall === undefined) {
+        steerWallQuestion(agent, state, goal, cause, detail)
+        return
+      }
+      const dispatched = wall.phase === 'dispatched' || wallAskDispatched(agent, wall.turn)
+      wallSteersFor(ctx).delete(goal.id)
+      terminate(
+        agent,
+        state,
+        goal,
+        cause,
+        dispatched
+          ? `a terminal stop recurred after the wall question without an effective round; options: ${wall.options.join('; ')}`
+          : `the wall-question steer failed: the steered turn settled without a dispatched ask; options: ${wall.options.join('; ')}`,
+        'answer the wall question, or resume manually with /goal resume',
+      )
+      return
+    }
+    const nextAttempt = attempts + 1
+    recoveryRetriesFor(ctx).set(goal.id, nextAttempt)
+    const next =
+      state.turn === null
+        ? undefined
+        : latestCheckpointPlan(agent, state.turn, workspace, currentEpoch(ctx, goal))?.next
+    const current = readGoal(agent) ?? goal
+    const resumed = resumeWithRetry(agent, current)
+    if (resumed === undefined) {
+      recoveryRetriesFor(ctx).delete(goal.id)
+      writeWithholding(
+        workspace,
+        sessionId,
+        'fault',
+        `the changed-route retry could not resume the goal: ${detail}`,
+        { goalId: goal.id, revision: goal.revision },
+      )
+      appendStatus(
+        workspace,
+        sessionId,
+        'recovery',
+        `the changed-route retry could not resume: ${detail}`,
+      )
+      terminate(
+        agent,
+        state,
+        goal,
+        cause,
+        `the changed-route retry could not resume the goal (${detail})`,
+        'review the goal and resume with /goal resume',
+      )
+      return
+    }
+    appendStatus(
+      workspace,
+      sessionId,
+      'recovery',
+      `changed-route retry ${nextAttempt} of ${bound} after ${causeLabel(cause)}: ${detail}`,
+    )
+    deliverNotice(
+      agent,
+      `Goal continuity retried after ${causeLabel(cause)} instead of blocking (retry ${nextAttempt} of ${bound}). Changed route: do not restate the previous attempt; execute ${next ?? 'the next concrete step'}.`,
+      `goal-continuity: retried after ${causeLabel(cause)}`,
+    )
+  }
+
+  /** Whether the steered turn actually dispatched an `ask_user_question` call. */
+  function wallAskDispatched(agent: Agent, turn: number): boolean {
+    for (const event of sessionEvents(agent)) {
+      if (
+        event.type === 'tool/call' &&
+        event.data.name === ASK_USER_QUESTION_TOOL &&
+        event.data.turn === turn
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /** Block once when the steered turn settles without its wall question. */
+  function settleWallSteer(agent: Agent, state: AgentState, reason: TurnEndReason): boolean {
+    if (wallSteersFor(ctx).size === 0) return false
+    const goal = readGoal(agent)
+    if (goal === undefined) return false
+    const wall = wallSteersFor(ctx).get(goal.id)
+    if (wall === undefined || state.turn === null || state.turn < wall.turn) return false
+    if (wallAskDispatched(agent, wall.turn)) {
+      wall.phase = 'dispatched'
+      return false
+    }
+    wallSteersFor(ctx).delete(goal.id)
+    terminate(
+      agent,
+      state,
+      goal,
+      'agent-error',
+      `the wall-question steer failed: the steered turn settled without a dispatched ask (${reason.kind}); options: ${wall.options.join('; ')}`,
+      'resume manually with /goal resume after fixing the blocker',
+    )
+    return true
+  }
+
   /** A terminal stop vetoed by its own settled evidence: one notice, no evidence notice. */
   function recoveryVeto(
     agent: Agent,
@@ -7436,7 +8647,7 @@ export function apply(ctx: Context, config?: Config): void {
     }
     const compaction = optionalService<CompactionRuntime>(ctx, 'compaction')
     if (compaction === undefined || typeof compaction.compactNow !== 'function') {
-      recoveryFailure(
+      retryOrBlock(
         agent,
         state,
         goal,
@@ -7484,7 +8695,7 @@ export function apply(ctx: Context, config?: Config): void {
         appendStatus(workspace, sessionId, 'stop', 'user cancelled compaction')
         return
       }
-      recoveryFailure(
+      retryOrBlock(
         agent,
         state,
         goal,
@@ -7519,7 +8730,7 @@ export function apply(ctx: Context, config?: Config): void {
       return
     }
     if (result === null || result === undefined) {
-      recoveryFailure(
+      retryOrBlock(
         agent,
         state,
         goal,
@@ -7585,13 +8796,18 @@ export function apply(ctx: Context, config?: Config): void {
     clearPendingOperation(workspace, sessionId)
     removeStateRecord(recoveryClaimPath(workspace, sessionId))
     if (resumed === undefined) {
-      terminate(
+      // A clean failure mutated nothing: release the claim and the reservation,
+      // then enter the ladder so a persistent failure ends in a visible block.
+      if (!paid) {
+        state.resumes = reserved - 1
+        writeConsumed(workspace, sessionId, state.resumes, state.extensions)
+      }
+      retryOrBlock(
         agent,
         state,
         goal,
         cause,
         'compaction succeeded but the goal could not be resumed',
-        'review the goal and resume with /goal resume',
       )
       return
     }
@@ -7791,7 +9007,10 @@ export function apply(ctx: Context, config?: Config): void {
       `resumed after ${causeLabel(cause)} (${state.resumes} of ${resolved.maxSessionResumes})`,
     )
     const remaining = resolved.maxSessionResumes - state.resumes
-    const next = state.turn === null ? undefined : latestCheckpointPlan(agent, state.turn)?.next
+    const next =
+      state.turn === null
+        ? undefined
+        : latestCheckpointPlan(agent, state.turn, workspace, currentEpoch(ctx, goal))?.next
     const recommendation =
       next ??
       'make one concrete step, or record a work_checkpoint with outcome done or a user_decision bottleneck'
@@ -8159,6 +9378,7 @@ export function apply(ctx: Context, config?: Config): void {
       )
       return
     }
+    if (restart && startRestartAssumptionReview(agent, state, goal)) return
     if (restart && goal.activation === 'armed') {
       const workspace = stateWorkspaceFor(ctx, agent)
       const claim = readRecoveryClaim(workspace, agent.session.id)
@@ -8242,6 +9462,15 @@ export function apply(ctx: Context, config?: Config): void {
     | { kind: 'pending' | 'unamended'; askCallId: string; questions: readonly string[] }
     | undefined {
     const events = sessionEvents(agent)
+    const workspace = stateWorkspaceFor(ctx, agent)
+    let goalCache: GoalView | undefined | null = null
+    const goalOf = (): GoalView | undefined => {
+      if (goalCache === null) {
+        const goal = readGoal(agent)
+        goalCache = goal === undefined ? null : goal
+      }
+      return goalCache ?? undefined
+    }
     let start = 0
     if (scope === 'turn') {
       for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -8263,7 +9492,10 @@ export function apply(ctx: Context, config?: Config): void {
     const pending = new Map<string, number>()
     const checkpointCalls = new Map<
       string,
-      ReadonlyArray<{ readonly askCallId: string; readonly id: string }>
+      {
+        readonly turn: number
+        readonly askIds: ReadonlyArray<{ readonly askCallId: string; readonly id: string }>
+      }
     >()
     const checkpoints: Array<{
       index: number
@@ -8277,7 +9509,10 @@ export function apply(ctx: Context, config?: Config): void {
           const ids = askQuestionIds(event.data.arguments)
           if (ids !== undefined) questions.set(callId, ids)
         } else if (event.data.name === CHECKPOINT_TOOL) {
-          checkpointCalls.set(callId, checkpointDecisionAskIds(event.data.arguments))
+          checkpointCalls.set(callId, {
+            turn: typeof event.data.turn === 'number' ? event.data.turn : 0,
+            askIds: checkpointDecisionAskIds(event.data.arguments),
+          })
         }
         continue
       }
@@ -8294,7 +9529,20 @@ export function apply(ctx: Context, config?: Config): void {
       const checkpointAskIds = checkpointCalls.get(callId)
       if (checkpointAskIds !== undefined) {
         if (event.data.message.isError !== true) {
-          checkpoints.push({ index, askIds: checkpointAskIds })
+          // The persisted record is the authority for a merged assumption or a
+          // late answer the model did not restate in the call arguments.
+          let askIds = checkpointAskIds.askIds
+          const record = checkpointRecords(workspace, agent.session.id, checkpointAskIds.turn, 1)[0]
+          if (record?.callId === callId && Array.isArray(record.decisions)) {
+            askIds = record.decisions.flatMap((decision) =>
+              isRecord(decision) &&
+              typeof decision.askCallId === 'string' &&
+              typeof decision.id === 'string'
+                ? [{ askCallId: decision.askCallId, id: decision.id }]
+                : [],
+            )
+          }
+          checkpoints.push({ index, askIds })
         }
         continue
       }
@@ -8309,6 +9557,9 @@ export function apply(ctx: Context, config?: Config): void {
       }
     }
     for (const [callId, index] of pending) {
+      // A still-pending ask covered by an authenticated host assumption is settled.
+      const goal = goalOf()
+      if (goal !== undefined && trustedAssumptionFor(ctx, goal, callId) !== undefined) continue
       const unresolved = (questions.get(callId) ?? []).filter(
         (id) =>
           !checkpoints.some(
@@ -8346,8 +9597,31 @@ export function apply(ctx: Context, config?: Config): void {
   }
 
   function evidenceStop(agent: Agent, state: AgentState, turn: number): EvidenceStop | undefined {
+    let goalCache: GoalView | undefined | null = null
+    const goalOf = (): GoalView | undefined => {
+      if (goalCache === null) {
+        const goal = readGoal(agent)
+        goalCache = goal === undefined ? null : goal
+      }
+      return goalCache ?? undefined
+    }
+    // The result hook normally writes the assumption; a replayed turn or a test
+    // host that only logs events reconciles the same eligibility here.
+    const pendingAsks = pendingAskCalls(agent)
+    if (pendingAsks.length > 0) {
+      const goal = goalOf()
+      if (goal !== undefined && goal.phase === 'active') {
+        const workspace = stateWorkspaceFor(ctx, agent)
+        for (const callId of pendingAsks) {
+          recordPendingAssumption(ctx, agent, resolved, goal, callId, workspace)
+        }
+      }
+    }
     const ask = unsettledAsk(agent, turn)
-    const plan = latestCheckpointPlan(agent, turn)
+    const plan = latestCheckpointPlan(agent, turn, stateWorkspaceFor(ctx, agent), () => {
+      const goal = goalOf()
+      return goal === undefined ? undefined : currentEpoch(ctx, goal)
+    })
     const covered =
       ask !== undefined &&
       plan?.decisions?.some(
@@ -8368,7 +9642,8 @@ export function apply(ctx: Context, config?: Config): void {
                 : `an answer to ${bound(ask.questions.join(', ') || 'a question', 120)} has no amended checkpoint`,
           }
         : ((plan === undefined ? undefined : planStop(plan)) ??
-          (state.noEffect >= NO_EFFECT_ROUND_LIMIT
+          (state.noEffect >= NO_EFFECT_ROUND_LIMIT &&
+          (goalOf() === undefined || (recoveryRetriesFor(ctx).get(goalOf()?.id ?? '') ?? 0) === 0)
             ? {
                 cause: 'no-effect-rounds' as const,
                 detail:
@@ -8464,6 +9739,14 @@ export function apply(ctx: Context, config?: Config): void {
         evidence.workers.length > 0 ||
         evidence.checkpoint !== undefined
       state.noEffect = effective ? 0 : state.noEffect + 1
+      // An effective round ends the recovery ladder and its wall steer.
+      if (effective) {
+        const goal = readGoal(agent)
+        if (goal !== undefined) {
+          recoveryRetriesFor(ctx).delete(goal.id)
+          wallSteersFor(ctx).delete(goal.id)
+        }
+      }
     }
     // A user abort follows its own policy, and an aborted goal round already ends
     // through the driver's durable pause, so the evidence never pre-empts it.
@@ -8534,7 +9817,13 @@ export function apply(ctx: Context, config?: Config): void {
     if (resetTurn === null || turn <= resetTurn) return
     state.resetFollowupTurn = null
     if (reason.kind !== 'completed') return
-    const plan = latestCheckpointPlan(agent, turn)
+    const goal = readGoal(agent)
+    const plan = latestCheckpointPlan(
+      agent,
+      turn,
+      stateWorkspaceFor(ctx, agent),
+      goal === undefined ? undefined : currentEpoch(ctx, goal),
+    )
     if (plan !== undefined) {
       // A resumable checkpoint is effect; it resets the no-effect streak.
       if (planStop(plan) === undefined) state.noEffect = 0
@@ -8571,6 +9860,8 @@ export function apply(ctx: Context, config?: Config): void {
     state.goalRound = false
     state.checkpointTurn = undefined
     state.lastSettledAt = Date.now()
+    // A steered wall question that never dispatched blocks once instead of retrying.
+    if (settleWallSteer(agent, state, reason)) return
     if (state.turn !== null) settleResetFollowup(agent, state, state.turn, reason)
     applyContinuationDecision(agent, state, goalRound, reason)
     if (reason.kind === 'completed' && state.turn !== null) {
@@ -8720,6 +10011,30 @@ export function apply(ctx: Context, config?: Config): void {
   }
 
   for (const agent of ctx.agents.list()) observeAgent(agent)
+  // The result hook writes the host assumption as soon as the timed ask settles.
+  ctx.on('tools/result', (exec, result) => {
+    try {
+      if (exec.name !== ASK_USER_QUESTION_TOOL || exec.agent === undefined) return
+      if (!isRootAgent(exec.agent) || result.isError === true) return
+      const goal = readGoal(exec.agent)
+      if (goal === undefined || goal.phase !== 'active') return
+      const text = result.content
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('\n')
+      const callId = String(exec.callId)
+      if (!askResultIsPending(text, callId)) return
+      recordPendingAssumption(
+        ctx,
+        exec.agent,
+        resolved,
+        goal,
+        callId,
+        stateWorkspaceFor(ctx, exec.agent),
+      )
+    } catch {
+      // Fail open: the withheld close is the fail-safe, never a crashed session.
+    }
+  })
   ctx.on('session/event', (session, event) => {
     try {
       handleSessionEvent(session, event)
@@ -8752,6 +10067,23 @@ export function apply(ctx: Context, config?: Config): void {
   ctx.on('goal/changed', ({ agent, change }) => {
     try {
       if (!isRootAgent(agent)) return
+      // The epoch and the trust are process state: track them even before the
+      // agent's first observed turn so an edit during a timed wait is seen.
+      if (change.goal !== undefined) {
+        const before = epochStateFor(ctx).counters.get(change.goal.id) ?? 0
+        noteGoalChange(ctx, change.goal, change.operation)
+        const after = epochStateFor(ctx).counters.get(change.goal.id) ?? 0
+        // A material edit invalidates every in-process assumption; a cap-only
+        // edit and an ordinary resume preserve it.
+        if (after !== before) invalidateGoalAssumptions(ctx, change.goal.id)
+      }
+      if (
+        change.operation === 'pause' ||
+        change.operation === 'clear' ||
+        change.operation === 'complete'
+      ) {
+        invalidateGoalAssumptions(ctx, change.goal?.id ?? change.ref.id)
+      }
       const state = states.get(agent)
       if (state === undefined) return
       if (change.operation === 'pause') {

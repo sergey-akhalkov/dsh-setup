@@ -1042,6 +1042,11 @@ export interface CheckpointCloseRecord {
   readonly decisionKeys?: unknown
   readonly bottleneckAge?: unknown
   readonly bottleneckChanged?: unknown
+  readonly epoch?: {
+    readonly goalId?: unknown
+    readonly objectiveDigest?: unknown
+    readonly materialCounter?: unknown
+  }
   readonly bottleneck?: {
     readonly id?: unknown
     readonly owner?: unknown
@@ -1076,6 +1081,13 @@ function persistedDecisions(record: CheckpointCloseRecord): CheckpointDecisionRe
   })
 }
 
+/** The current material goal epoch the close compares against. */
+export interface CheckpointGoalEpoch {
+  readonly goalId: string
+  readonly objectiveDigest: string
+  readonly materialCounter: number
+}
+
 /** Recompute the write-time digest over the persisted record the close reads. */
 function checkpointRecordDigest(record: CheckpointCloseRecord): string | undefined {
   if (
@@ -1085,6 +1097,17 @@ function checkpointRecordDigest(record: CheckpointCloseRecord): string | undefin
   ) {
     return undefined
   }
+  const epoch =
+    isRecord(record.epoch) &&
+    typeof record.epoch.goalId === 'string' &&
+    typeof record.epoch.objectiveDigest === 'string' &&
+    typeof record.epoch.materialCounter === 'number'
+      ? {
+          goalId: record.epoch.goalId,
+          objectiveDigest: record.epoch.objectiveDigest,
+          materialCounter: record.epoch.materialCounter,
+        }
+      : undefined
   return createHash('sha256')
     .update(
       JSON.stringify({
@@ -1099,6 +1122,7 @@ function checkpointRecordDigest(record: CheckpointCloseRecord): string | undefin
                 : {}),
             }
           : {}),
+        ...(epoch === undefined ? {} : { epoch }),
       }),
     )
     .digest('hex')
@@ -1452,6 +1476,8 @@ export function checkpointCloseIssue(input: {
   readonly checkpointOrder?: number
   /** The effective assumption policy; absent means unknown, so an assumption is not eligible. */
   readonly defaultOnPending?: boolean
+  /** The current goal epoch; an assumed decision with a stale epoch does not pass. */
+  readonly epoch?: CheckpointGoalEpoch
 }): string | undefined {
   const workspace = input.workspace ?? process.cwd()
   const record = input.record
@@ -1576,6 +1602,18 @@ export function checkpointCloseIssue(input: {
       }
       if (input.defaultOnPending !== true) {
         return `bottleneck "${id}" records an assumed decision while the effective defaultOnPending policy is not enabled; record the authenticated answer instead`
+      }
+      // The decision is bound to the goal epoch it was authenticated under; a
+      // material goal change (including an edit and revert) makes it stale.
+      const recordedEpoch = record.epoch
+      if (
+        input.epoch === undefined ||
+        recordedEpoch === undefined ||
+        recordedEpoch.goalId !== input.epoch.goalId ||
+        recordedEpoch.objectiveDigest !== input.epoch.objectiveDigest ||
+        recordedEpoch.materialCounter !== input.epoch.materialCounter
+      ) {
+        return `bottleneck "${id}" records an assumed decision whose goal epoch no longer matches; write an amended work_checkpoint before the close`
       }
     }
     // The record must be the latest host-observed write, not an older file a failed overwrite left behind.
@@ -1726,6 +1764,7 @@ export function checkpointGateIssue(
     readonly questionReplies?: readonly { readonly askCallId: string; readonly order: number }[]
     readonly checkpointOrder?: number
     readonly defaultOnPending?: boolean
+    readonly epoch?: CheckpointGoalEpoch
   } = {},
 ): { readonly text: string } | undefined {
   const record = readCheckpointRecord(workspace, checkpointPath)

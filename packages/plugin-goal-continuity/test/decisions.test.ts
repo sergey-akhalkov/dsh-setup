@@ -47,7 +47,12 @@ function verdict(value: Record<string, unknown>): string {
 function operational(defaultLabel = DEFAULT_LABEL): string {
   return verdict({
     verdict: 'blocker',
-    classification: { kind: 'operational', default: defaultLabel, reversible: true },
+    classification: {
+      kind: 'operational',
+      default: defaultLabel,
+      reversible: true,
+      resource: 'workspace',
+    },
     evidence: [],
     confidence: 'high',
   })
@@ -307,7 +312,12 @@ describe('checkpoint decision authentication', () => {
         join(directory, name),
         `${JSON.stringify({
           ...record,
-          classification: { kind: 'operational', default: DEFAULT_LABEL, reversible: true },
+          classification: {
+            kind: 'operational',
+            default: DEFAULT_LABEL,
+            reversible: true,
+            resource: 'workspace',
+          },
         })}\n`,
         'utf8',
       )
@@ -371,7 +381,12 @@ describe('checkpoint decision authentication', () => {
         `${JSON.stringify({
           ...record,
           reviewed: true,
-          classification: { kind: 'operational', default: DEFAULT_LABEL, reversible: true },
+          classification: {
+            kind: 'operational',
+            default: DEFAULT_LABEL,
+            reversible: true,
+            resource: 'workspace',
+          },
         })}\n`,
         'utf8',
       )

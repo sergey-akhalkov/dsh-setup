@@ -6345,9 +6345,33 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             replies,
           }
         })()
-        const effectiveDefaultOnPending =
-          optionalService<{ defaultOnPending?: boolean }>('goalContinuityStatus')
-            ?.defaultOnPending === true
+        const goalContinuity = optionalService<{
+          defaultOnPending?: boolean
+          epochFor?: (agent: unknown) => unknown
+        }>('goalContinuityStatus')
+        const effectiveDefaultOnPending = goalContinuity?.defaultOnPending === true
+        const isGoalEpoch = (
+          value: unknown,
+        ): value is { goalId: string; objectiveDigest: string; materialCounter: number } => {
+          if (typeof value !== 'object' || value === null) return false
+          const epoch = value as {
+            goalId?: unknown
+            objectiveDigest?: unknown
+            materialCounter?: unknown
+          }
+          return (
+            typeof epoch.goalId === 'string' &&
+            typeof epoch.objectiveDigest === 'string' &&
+            typeof epoch.materialCounter === 'number'
+          )
+        }
+        const goalEpoch = ((): unknown => {
+          try {
+            return goalContinuity?.epochFor?.(payload.agent)
+          } catch {
+            return undefined
+          }
+        })()
         const checkpointOptions = (turn: number) => ({
           ...checkpointFreshness(sessionId, turn),
           workerVisible: workerToolVisible(payload.agent),
@@ -6362,6 +6386,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             ? {}
             : { checkpointOrder: replyEvidence.checkpointOrder }),
           defaultOnPending: effectiveDefaultOnPending,
+          ...(isGoalEpoch(goalEpoch) ? { epoch: goalEpoch } : {}),
         })
         const checkpointTurnOf = (path: string): number | undefined => {
           const name = path.replaceAll('\\', '/').split('/').at(-1) ?? ''

@@ -101,7 +101,7 @@ function rowConfig(row: string): Record<string, unknown> {
   return config as Record<string, unknown>
 }
 
-/** The nested recovery switch, which a row line check cannot prove. */
+/** The nested recovery policy, which a row line check cannot prove. */
 function assertRecoveryEnabled(row: string, label: string): void {
   const recovery = rowConfig(row).recovery
   if (
@@ -111,6 +111,12 @@ function assertRecoveryEnabled(row: string, label: string): void {
     (recovery as { readonly enabled?: unknown }).enabled !== true
   ) {
     throw new Error(`${label}: config.recovery.enabled must be true`)
+  }
+  if ((recovery as { readonly maxContinuityStops?: unknown }).maxContinuityStops !== 3) {
+    throw new Error(`${label}: config.recovery.maxContinuityStops must be 3`)
+  }
+  if (rowConfig(row).assumptionPolicy !== 'reversible') {
+    throw new Error(`${label}: config.assumptionPolicy must be reversible`)
   }
 }
 
@@ -294,7 +300,9 @@ function main(): number {
         'watchdogSeconds: 30',
         'watchdogGraceSeconds: 60',
         'defaultOnPending: true',
+        'assumptionPolicy: reversible',
         'recovery:',
+        'maxContinuityStops: 3',
         'maxSessionResumes: 20',
         'roundExtension: 1000',
         'maxRoundExtensions: 2',

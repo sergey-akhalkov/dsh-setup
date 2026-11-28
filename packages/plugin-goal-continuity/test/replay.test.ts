@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { goalContinuityStateDirectory } from '../lib/index.js'
+import { BlockReviewHarness } from './block-review-harness.js'
 import {
   checkpointCall,
   countCalls,
@@ -37,9 +39,29 @@ const OPERATIONAL_VERDICT = [
   '```json',
   JSON.stringify({
     verdict: 'blocker',
-    classification: { kind: 'operational', default: DEFAULT_LABEL, reversible: true },
+    classification: {
+      kind: 'operational',
+      default: DEFAULT_LABEL,
+      reversible: true,
+      resource: 'workspace',
+    },
     evidence: [],
     confidence: 'high',
+  }),
+  '```',
+].join('\n')
+
+const GRANTED_VERDICT = [
+  '```json',
+  JSON.stringify({
+    verdict: 'blocker',
+    classification: {
+      kind: 'operational',
+      default: DEFAULT_LABEL,
+      reversible: true,
+      resource: 'granted',
+    },
+    evidence: [],
   }),
   '```',
 ].join('\n')
@@ -139,6 +161,7 @@ describe('session 1950ab52 replay', () => {
       kind: 'operational',
       default: DEFAULT_LABEL,
       reversible: true,
+      resource: 'workspace',
     })
 
     const second = await harness.questionGate(ASK, { pending: true })
@@ -227,5 +250,279 @@ describe('session 1950ab52 replay', () => {
     turnEnd(harness, COMPLETED, 1)
     await harness.flush()
     expect(countCalls(harness, 'create')).toBe(0)
+  })
+
+  it('replays the pre-goal boundary, seven asks with five pending, and the confirmed assumption', async () => {
+    // 1. A pre-goal ask is not reviewed and records no reservation.
+    const goalLess = createHarness({ reviewVerdict: OPERATIONAL_VERDICT })
+    turnStart(goalLess, 1)
+    directMessage(goalLess)
+    const preGoal = await goalLess.questionGate(ASK, { pending: true })
+    expect(preGoal.allowed).toBe(true)
+    let reviewed = true
+    try {
+      readdirSync(join(goalLess.workspace, '.dsh', 'goal-continuity', 'block-review'))
+    } catch {
+      reviewed = false
+    }
+    expect(reviewed).toBe(false)
+
+    // 2. Seven asks: five distinct pending, four repeats of one decision denied.
+    const harness = createHarness({
+      reviewVerdict: OPERATIONAL_VERDICT,
+      config: { blockReview: { maxReviewsPerGoal: 10 } },
+      initialGoal: { activation: 'disarmed' },
+    })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    const first = await harness.questionGate(ASK, { pending: true })
+    expect(first.allowed).toBe(true)
+    for (let repeat = 0; repeat < 4; repeat += 1) {
+      const denied = await harness.questionGate(ASK, { pending: true })
+      expect(denied.allowed).toBe(false)
+      expect(JSON.stringify(denied.decision)).toContain('GOAL_DECISION_ALREADY_ASKED')
+    }
+    const distinct: string[] = []
+    for (const id of ['one', 'two', 'three', 'four']) {
+      const ask = {
+        questions: [
+          {
+            id,
+            question: `Which ${id}?`,
+            options: [{ label: DEFAULT_LABEL }, { label: `other-${id}` }],
+          },
+        ],
+      }
+      const gate = await harness.questionGate(ask, { pending: true })
+      expect(gate.allowed).toBe(true)
+      distinct.push(id)
+    }
+    expect(distinct).toHaveLength(4)
+
+    // 3. A multi-question call takes no partial default (isolated replay harness).
+    const batchHarness = createHarness({
+      reviewVerdict: OPERATIONAL_VERDICT,
+      initialGoal: {},
+    })
+    const batchGoal = batchHarness.goals.goal
+    if (batchGoal === undefined) throw new Error('test goal missing')
+    turnStart(batchHarness, 1)
+    goalMessage(batchHarness, batchGoal, 1)
+    const batch = await batchHarness.questionGate(
+      {
+        questions: [
+          ASK.questions[0],
+          {
+            id: 'log-decision',
+            question: 'Which log?',
+            options: [{ label: 'Keep the log' }, { label: 'Drop the log' }],
+          },
+        ],
+      },
+      { pending: true },
+    )
+    expect(batch.allowed).toBe(true)
+    await expect(
+      batchHarness.executeCheckpoint({
+        ...continuePlan('continue after the batch'),
+        decisions: [
+          {
+            id: DECISION_ID,
+            askCallId: batch.callId,
+            kind: 'assumed',
+            option: DEFAULT_LABEL,
+            reversible: true,
+          },
+        ],
+      }),
+    ).rejects.toThrow(/no matching trusted host assumption/u)
+
+    // 4. The host assumption is recorded on the disarmed goal and the normal
+    // resume follows the merged checkpoint; no pending stop survives.
+    const checkpoint = await harness.executeCheckpoint(
+      continuePlan('continue after the assumption'),
+    )
+    expect(checkpoint.text).toMatch(/decisions: [1-9]/u)
+    turnEnd(harness, COMPLETED, 1)
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(1)
+    expect(harness.goals.goal?.activation).toBe('armed')
+    let withheld = true
+    try {
+      readFileSync(
+        join(goalContinuityStateDirectory(harness.workspace, harness.session.id), 'withholding.json'),
+      )
+    } catch {
+      withheld = false
+    }
+    expect(withheld).toBe(false)
+    const session = createHash('sha256').update(harness.session.id).digest('hex').slice(0, 16)
+    const record = JSON.parse(
+      readFileSync(join(harness.workspace, '.dsh', 'work-checkpoints', session, '1.json'), 'utf8'),
+    ) as { decisions?: Array<{ kind?: string }>; epoch?: { goalId?: string } }
+    expect(record.decisions?.some((decision) => decision.kind === 'assumed')).toBe(true)
+    expect(record.epoch?.goalId).toBe(goal.id)
+
+    // 5. A late contradictory answer applies the selected route next.
+    turnStart(harness, 2)
+    harness.emitSession({
+      type: 'user/message',
+      seq: 1,
+      time: Date.now(),
+      data: {
+        id: 'late-1',
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              answers: [{ id: DECISION_ID, selected: ['Use the session context'] }],
+            }),
+          },
+        ],
+        source: { kind: 'user-question-reply', callId: first.callId, outcome: 'answered' },
+      },
+    })
+    await harness.executeCheckpoint({
+      ...continuePlan('apply the selected session context'),
+      decisions: [],
+    })
+    expect(noticeText(harness.injected.at(-1) as never)).toContain('new action')
+  })
+
+  it('replays the grant-backed fixture under both policies and the withdrawn grant', async () => {
+    const operationalHarness = createHarness({
+      reviewVerdict: GRANTED_VERDICT,
+      initialGoal: {},
+    })
+    const operationalGoal = operationalHarness.goals.goal
+    if (operationalGoal === undefined) throw new Error('test goal missing')
+    mkdirSync(join(operationalHarness.workspace, '.dsh', 'goal-continuity'), { recursive: true })
+    writeFileSync(
+      join(operationalHarness.workspace, '.dsh', 'goal-continuity', 'grants.json'),
+      `${JSON.stringify([{ date: '2026-01-01', scope: 'the stand fixture', action: 'restore the stand mode' }])}\n`,
+      'utf8',
+    )
+    turnStart(operationalHarness, 1)
+    goalMessage(operationalHarness, operationalGoal, 1)
+    const operationalAsk = await operationalHarness.questionGate(ASK, { pending: true })
+    await expect(
+      operationalHarness.executeCheckpoint({
+        ...continuePlan('continue after the fixture'),
+        decisions: [
+          {
+            id: DECISION_ID,
+            askCallId: operationalAsk.callId,
+            kind: 'assumed',
+            option: DEFAULT_LABEL,
+            reversible: true,
+          },
+        ],
+      }),
+    ).rejects.toThrow(/not admissible under assumptionPolicy "operational"/u)
+
+    const reversible = await BlockReviewHarness.create(
+      { respond: () => GRANTED_VERDICT },
+      { assumptionPolicy: 'reversible' },
+    )
+    try {
+      const workspace = reversible.harness.workspace
+      mkdirSync(join(workspace, '.dsh', 'goal-continuity'), { recursive: true })
+      writeFileSync(
+        join(workspace, '.dsh', 'goal-continuity', 'grants.json'),
+        `${JSON.stringify([{ date: '2026-01-01', scope: 'the stand fixture', action: 'restore the stand mode' }])}\n`,
+        'utf8',
+      )
+      reversible.harness.turnStart(1)
+      const goal = reversible.harness.goal
+      if (goal === undefined) throw new Error('test goal missing')
+      reversible.harness.goalRound(goal, 1)
+      const gate = await reversible.harness.question(ASK)
+      reversible.harness.dispatchQuestion(gate.callId, { pending: true, callId: gate.callId })
+      const merged = await reversible.harness.checkpoint({
+        outcome: 'continue',
+        verified: [],
+        lanes: [{ id: 'main', owner: 'lead', scope: ['src'], state: 'running' }],
+        bottleneck: {
+          id: DECISION_ID,
+          owner: 'lead',
+          action: 'user_decision',
+          blockingLanes: [],
+        },
+        next: 'continue after the fixture',
+      })
+      expect(merged.text).toContain('decisions: 1')
+      const assumptionDirectory = join(
+        goalContinuityStateDirectory(workspace, reversible.harness.session.id),
+        'assumptions',
+      )
+      expect(readdirSync(assumptionDirectory)).toHaveLength(1)
+
+      // The owner withdraws the grant before a second pending ask is confirmed.
+      writeFileSync(join(workspace, '.dsh', 'goal-continuity', 'grants.json'), '[]\n', 'utf8')
+      const withdrawn = await reversible.harness.question({
+        questions: [
+          {
+            id: 'stand-mode-context-2',
+            question: 'Which second context?',
+            options: [
+              { label: DEFAULT_LABEL, description: 'keeps the fast path' },
+              { label: 'Use the session context', description: 'slower but broader' },
+            ],
+          },
+        ],
+      })
+      expect(withdrawn.decision).toEqual({ kind: 'allow' })
+      reversible.harness.dispatchQuestion(withdrawn.callId, {
+        pending: true,
+        callId: withdrawn.callId,
+      })
+      await expect(
+        reversible.harness.checkpoint({
+          outcome: 'continue',
+          verified: [],
+          lanes: [{ id: 'main', owner: 'lead', scope: ['src'], state: 'running' }],
+          bottleneck: {
+            id: 'stand-mode-context-2',
+            owner: 'lead',
+            action: 'user_decision',
+            blockingLanes: [],
+          },
+          decisions: [
+            {
+              id: 'stand-mode-context-2',
+              askCallId: withdrawn.callId,
+              kind: 'assumed',
+              option: DEFAULT_LABEL,
+              reversible: true,
+            },
+          ],
+          next: 'continue',
+        }),
+      ).rejects.toThrow(/no matching trusted host assumption|not admissible/u)
+      expect(readdirSync(assumptionDirectory)).toHaveLength(1)
+    } finally {
+      await reversible.cleanup()
+    }
+  })
+
+  it('retries one terminal stop without a manual resume', async () => {
+    const harness = createHarness({
+      config: { recovery: { maxContinuityStops: 1 } },
+      initialGoal: {},
+    })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    turnEnd(harness, FINAL, 1)
+    await harness.flush()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(1)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(harness.goals.goal?.activation).toBe('armed')
   })
 })

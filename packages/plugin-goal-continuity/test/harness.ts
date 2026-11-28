@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -526,13 +526,23 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     )
     const allowed = (decision as { kind?: string }).kind !== 'deny'
     if (allowed) {
+      // The real executor stamps the open turn; the harness has no driver, so it
+      // reads the latest seeded turn/start.
+      let turn = 1
+      for (let index = events.length - 1; index >= 0; index -= 1) {
+        const event = events[index] as { type?: string; data?: { turn?: unknown } }
+        if (event.type === 'turn/start' && typeof event.data?.turn === 'number') {
+          turn = event.data.turn
+          break
+        }
+      }
       const payload =
         result.pending === true && result.callId === undefined ? { ...result, callId } : result
       emitSession({
         type: 'tool/call',
         time: Date.now(),
         data: {
-          turn: 1,
+          turn,
           step: 1,
           callId,
           name: 'ask_user_question',
@@ -543,7 +553,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         type: 'tool/result',
         time: Date.now(),
         data: {
-          turn: 1,
+          turn,
           step: 1,
           message: {
             role: 'tool',
@@ -789,4 +799,49 @@ export function checkpointCall(
       },
     },
   })
+  // A successful tool call persists a record; the supervisor reads that record as
+  // the authority for merged assumptions and late answers.
+  if (options.isError !== true && typeof args === 'object' && args !== null) {
+    try {
+      const decisions = Array.isArray(args.decisions) ? args.decisions : []
+      const assumed = decisions.some(
+        (decision) =>
+          typeof decision === 'object' &&
+          decision !== null &&
+          (decision as { kind?: unknown }).kind === 'assumed',
+      )
+      const goal = harness.goals.goal
+      const epoch =
+        assumed && goal !== undefined
+          ? {
+              goalId: goal.id,
+              objectiveDigest: createHash('sha256')
+                .update(goal.objective)
+                .digest('hex')
+                .slice(0, 32),
+              materialCounter: 0,
+            }
+          : undefined
+      const session = createHash('sha256').update(String(harness.session.id)).digest('hex')
+      const directory = join(harness.workspace, '.dsh', 'work-checkpoints', session.slice(0, 16))
+      mkdirSync(directory, { recursive: true })
+      writeFileSync(
+        join(directory, `${turn}.json`),
+        `${JSON.stringify({
+          version: 2,
+          checkpoint: `checkpoint-${turn}-${callId}`,
+          callId,
+          revision: 1,
+          turn,
+          outcome: typeof args.outcome === 'string' ? args.outcome : 'continue',
+          lanes: Array.isArray(args.lanes) ? args.lanes : [],
+          decisions,
+          ...(epoch === undefined ? {} : { epoch }),
+        })}\n`,
+        'utf8',
+      )
+    } catch {
+      // A fixture write is best-effort; the emitted events stay authoritative for parse tests.
+    }
+  }
 }
