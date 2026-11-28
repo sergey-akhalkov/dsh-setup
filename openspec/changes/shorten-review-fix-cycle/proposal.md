@@ -32,6 +32,9 @@ every commit. This change closes the verification-cost gap and bounds the suites
   contract agree.
 - The suites that dominate a round SHALL be bounded and measured, so the narrow check stays cheap and a
   regression in per-file runtime is visible instead of being absorbed by a 10-minute timeout.
+- **Correction**: the accepted `Goal-round wait handling` covers a background job observed through
+  `job_output(wait: true)`; it sets no bound on `wait_agent`, so the measured waits are evidence for a
+  deferred worker-wait policy, not a violated rule.
 - **Not in this change**: no new contract text for the wait bound. The accepted `Goal-round wait handling`
   requirement already prescribes `job_output(wait: true)` or independent work, and the session deviated
   from it — 133 waits and 12 full timeouts are an enforcement question, not a missing sentence, and the
