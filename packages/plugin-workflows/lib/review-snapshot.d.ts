@@ -20,6 +20,13 @@ export declare function readReviewThreadEntry(cwd: string, key: string): Promise
  * Best effort: a missing provider map is a no-op and a write fault never throws.
  */
 export declare function mergeReviewThread(workspace: string, key: string, reviewCwd: string, sequence: number): Promise<void>;
+/**
+ * Move one unit's snapshot lease baseline to the durable settlement sequence a
+ * merge just established, keeping its key, owner, and renewing expiry. Only the
+ * merge from the checkout the lease owns advances it: a live-fallback settlement
+ * must not make a stale leftover checkout look current.
+ */
+export declare function syncSnapshotLeaseSequence(cwd: string, key: string, sequence: number, reviewCwd?: string): Promise<void>;
 /** One immutable review checkout; the digest binds to `tree`. */
 export interface ReviewSnapshot {
     /** Content tree the task digest binds to. */

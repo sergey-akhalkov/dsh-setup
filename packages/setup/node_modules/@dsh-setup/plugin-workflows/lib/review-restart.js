@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { reviewIdentityOf, reviewStoreOf } from './definitions.js';
+import { localRecordError } from './projection.js';
 import { pendingStep } from './resume.js';
 import { localReviewRecordPath, reviewPhase, reviewUnitKey } from './review.js';
 import { setRunStatus, settleStep } from './runs.js';
@@ -72,9 +73,24 @@ export async function readUnitReviewRecord(workspace, definition, step, change, 
     }
     try {
         const raw = JSON.parse(await readFile(join(workspace, path), 'utf8'));
-        return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
-            ? raw
-            : undefined;
+        if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
+            return undefined;
+        const record = raw;
+        // A malformed or wrong-unit file is not publication proof: the shared
+        // record validator and the step's own identity must both accept it.
+        if (localRecordError(record) !== undefined)
+            return undefined;
+        if (record.rule !== reviewIdentityOf(definition, step))
+            return undefined;
+        if (record.change !== change)
+            return undefined;
+        if (record.scope !== spec.scope)
+            return undefined;
+        if (record.phase !== reviewPhase(spec.scope, spec.phase))
+            return undefined;
+        if (spec.scope === 'task' && record.taskId !== recordId)
+            return undefined;
+        return record;
     }
     catch {
         return undefined;
@@ -86,30 +102,45 @@ export async function publishedReviewRunId(workspace, definition, step, change, 
     return typeof record?.runId === 'string' ? record.runId : undefined;
 }
 /**
- * The newest interrupted run of one review unit a start may resume in place. A
- * candidate matches only when its pending step is the requested review step,
- * that step carries no verdict evidence, and the unit's authoritative record
- * does not name the run as publisher (a published round is never resumed as
- * verdict-less). Rechecked under the run lock by the caller.
+ * The one resume predicate used by discovery and by the authenticated read
+ * under the run lock. A legacy run without a captured key is checked only when
+ * its recorded definition version matches the loaded one.
+ */
+export function resumeCandidateMatches(input) {
+    const run = input.run;
+    if (run.status !== 'interrupted')
+        return false;
+    if (run.session !== input.session)
+        return false;
+    if (run.definition.id !== input.definition.id)
+        return false;
+    if (run.id === input.publishedRunId)
+        return false;
+    const stored = run.steps.find((step) => step.id === input.step.id);
+    if (stored === undefined || stored.evidence !== undefined)
+        return false;
+    if (pendingStep(run) !== input.step.id)
+        return false;
+    return reviewKeyOfRun(run, input.step, input.definitionVersion) === input.reviewKey;
+}
+/**
+ * The newest interrupted run of one review unit a start may resume in place,
+ * optionally pinned to one explicit retry's id. The same predicate is used for
+ * a pinned target as for discovery, so the signed key and the definition
+ * version guard are never bypassed.
  */
 export function resumeCandidateFor(input) {
     const newestFirst = [...input.runs].sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id));
-    return newestFirst.find((run) => {
-        if (run.status !== 'interrupted')
-            return false;
-        if (run.session !== input.session)
-            return false;
-        if (run.definition.id !== input.definition.id)
-            return false;
-        if (run.id === input.publishedRunId)
-            return false;
-        const stored = run.steps.find((step) => step.id === input.step.id);
-        if (stored === undefined || stored.evidence !== undefined)
-            return false;
-        if (pendingStep(run) !== input.step.id)
-            return false;
-        return reviewKeyOfRun(run, input.step, input.definitionVersion) === input.reviewKey;
-    });
+    return newestFirst.find((run) => (input.targetId === undefined || run.id === input.targetId) &&
+        resumeCandidateMatches({
+            run,
+            definition: input.definition,
+            definitionVersion: input.definitionVersion,
+            session: input.session,
+            step: input.step,
+            reviewKey: input.reviewKey,
+            ...(input.publishedRunId === undefined ? {} : { publishedRunId: input.publishedRunId }),
+        }));
 }
 /** The stable review key a non-resumable predecessor stored, if it is known. */
 function storedReviewKeyOf(run, step) {

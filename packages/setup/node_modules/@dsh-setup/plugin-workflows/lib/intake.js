@@ -16,6 +16,27 @@ function firstPending(run, definition) {
     }
     return undefined;
 }
+/** The persisted branch successor when it is still pending, else definition order. */
+function selectedPending(run, definition) {
+    const pendingState = (stepId) => {
+        const state = run.steps.find((entry) => entry.id === stepId)?.state;
+        return state === 'open' || state === 'blocked' ? state : undefined;
+    };
+    const branch = Array.isArray(run.branchPath)
+        ? run.branchPath.find((stepId) => pendingState(stepId) !== undefined)
+        : undefined;
+    const successor = branch ??
+        (run.nextStep !== undefined && pendingState(run.nextStep) !== undefined
+            ? run.nextStep
+            : undefined);
+    if (successor !== undefined) {
+        const step = definition.steps.find((entry) => entry.id === successor);
+        const state = pendingState(successor);
+        if (step !== undefined && state !== undefined)
+            return { step, state };
+    }
+    return firstPending(run, definition);
+}
 function waitingFor(step, context) {
     return {
         stepId: step.id,
@@ -43,7 +64,7 @@ export async function advanceIntake(input) {
     // advance retries the review once, never twice in the same close.
     let reviewRetried = false;
     for (let guard = 0; guard < input.definition.steps.length + 1; guard += 1) {
-        const pending = firstPending(run, input.definition);
+        const pending = selectedPending(run, input.definition);
         // Only a fully done definition completes; a failed or cancelled step stops
         // the walk instead of being skipped.
         if (pending === undefined) {
@@ -349,6 +370,11 @@ export async function advanceIntake(input) {
                 previous?.kind === 'record' &&
                 previous.path === existingError.evidence.path &&
                 previous.digest === existingError.evidence.digest) {
+                // Recovery classified this terminal ERROR blocked; the ordinary close
+                // must preserve that evidence instead of re-settling it failed.
+                if (run.steps.find((entry) => entry.id === step.id)?.state === 'blocked') {
+                    return { run, completed: false, waiting: waitingFor(step, stepContext) };
+                }
                 run = settleStep(run, step.id, 'failed', {
                     at,
                     reason: 'the current review record is an ERROR; the step stays incomplete without approval or completion, the close is allowed with the failure visible, and the next close retries the review',

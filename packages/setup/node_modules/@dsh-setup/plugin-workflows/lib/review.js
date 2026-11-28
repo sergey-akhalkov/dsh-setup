@@ -1516,6 +1516,9 @@ function resultFailure(error, fallback) {
 }
 async function executeAttempt(input, record, prompt, priorIds, controller, stopped) {
     let child;
+    // A frozen snapshot runs in its checkout; a live fallback runs where the
+    // session works, not implicitly in the parent's directory.
+    const attemptCwd = input.prepared.reviewCwd ?? input.prepared.liveCwd;
     try {
         child = await Promise.race([
             input.runner.run({
@@ -1524,7 +1527,7 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
                 reviewer: input.reviewer.id,
                 label: `delegation:${record.rule}`,
                 delivery: 'parent',
-                ...(input.prepared.reviewCwd === undefined ? {} : { cwd: input.prepared.reviewCwd }),
+                ...(attemptCwd === undefined ? {} : { cwd: attemptCwd }),
                 ...(input.reviewer.model === undefined ? {} : { model: input.reviewer.model }),
                 ...(input.reviewer.reasoningEffort === undefined
                     ? {}
@@ -1749,23 +1752,19 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
             error,
         };
     }
+    // Trusted attempt evidence belongs to the local record in every publication
+    // path; a failed portable approval must not drop it.
+    const recordWithThread = outcome.thread === undefined
+        ? record
+        : { ...record, threadId: outcome.thread.id, threadReuse: outcome.thread.reuse };
     if (result.kind === 'failure') {
-        return writeErrorRecord(input, outcome.thread === undefined
-            ? record
-            : {
-                ...record,
-                threadId: outcome.thread.id,
-                threadReuse: outcome.thread.reuse,
-            }, result.error, result.failureClass, now);
+        return writeErrorRecord(input, recordWithThread, result.error, result.failureClass, now);
     }
     const published = {
-        ...record,
+        ...recordWithThread,
         verdict: result.verdict,
         findings: result.findings,
         ...(result.previous === undefined ? {} : { previous: result.previous }),
-        ...(outcome.thread === undefined
-            ? {}
-            : { threadId: outcome.thread.id, threadReuse: outcome.thread.reuse }),
     };
     if (published.scope === 'task' && published.verdict === 'PASS') {
         // The committed approval is written first; a failed publish publishes no PASS.
@@ -1775,7 +1774,7 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
         // each, then the single section verdict record below.
         const approved = published.section === undefined ? [published.taskId] : (published.taskIds ?? []);
         if (approved.length === 0 || approved.some((taskId) => taskId === undefined)) {
-            return await writeErrorRecord(input, record, 'a PASS review has no covered task to approve', 'unknown', now);
+            return await writeErrorRecord(input, recordWithThread, 'a PASS review has no covered task to approve', 'unknown', now);
         }
         for (const taskId of approved) {
             // An already valid approval for a covered task stays byte-identical.
@@ -1785,7 +1784,7 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
             }
             const approval = await writePortable(input.context.workspace, { ...published, taskId });
             if (!approval.ok) {
-                return await writeErrorRecord(input, record, `the committed approval at ${portableApprovalPath(published.change, taskId)} could not be written: ${approval.error}`, 'unknown', now);
+                return await writeErrorRecord(input, recordWithThread, `the committed approval at ${portableApprovalPath(published.change, taskId)} could not be written: ${approval.error}`, 'unknown', now);
             }
         }
     }
