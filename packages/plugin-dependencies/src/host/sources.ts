@@ -6,6 +6,7 @@
  */
 
 import type { InventoryRow } from './inventory.js'
+import { compareVersions, parseVersion } from './version.js'
 
 /** One request function; tests inject a fake. */
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>
@@ -262,11 +263,11 @@ export async function newestTagCommit(
   const newest = releases.reduce<Release | undefined>((best, release) => {
     if (release.tag === undefined) return best
     if (best === undefined) return release
-    const bestVersion = best.version
-    const releaseVersion = release.version
-    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(releaseVersion)) return best
-    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(bestVersion)) return release
-    return compareReleaseText(bestVersion, releaseVersion) < 0 ? release : best
+    const bestVersion = parseVersion(best.version)
+    const releaseVersion = parseVersion(release.version)
+    if (releaseVersion === undefined) return best
+    if (bestVersion === undefined) return release
+    return compareVersions(releaseVersion, bestVersion) > 0 ? release : best
   }, undefined)
   if (newest?.tag === undefined) throw new SourceError('the repository publishes no release tag')
   const refBody = await row.json(
@@ -287,22 +288,6 @@ export async function newestTagCommit(
     sha = nextSha
   }
   return { tag: newest.tag, commit: sha }
-}
-
-/** Compare two version strings without importing the evaluator's full surface. */
-function compareReleaseText(left: string, right: string): number {
-  const leftMatch = /^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/u.exec(left)
-  const rightMatch = /^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/u.exec(right)
-  if (leftMatch === null || rightMatch === null) return 0
-  for (let index = 1; index <= 3; index += 1) {
-    const difference = Number(leftMatch[index]) - Number(rightMatch[index])
-    if (difference !== 0) return difference
-  }
-  const leftPre = leftMatch[4]
-  const rightPre = rightMatch[4]
-  if (leftPre === undefined) return rightPre === undefined ? 0 : 1
-  if (rightPre === undefined) return -1
-  return leftPre < rightPre ? -1 : leftPre > rightPre ? 1 : 0
 }
 
 /** The compare status of pinned...tagCommit. */

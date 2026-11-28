@@ -4,6 +4,7 @@
  * the target. Caps: one request per release/fork/range row, four per commit
  * row, four in flight, ten seconds each, twenty seconds in total.
  */
+import { compareVersions, parseVersion } from './version.js';
 /** A failed source request with a stable, display-safe message. */
 export class SourceError extends Error {
     name = 'SourceError';
@@ -226,13 +227,13 @@ export async function newestTagCommit(row, repository, releases) {
             return best;
         if (best === undefined)
             return release;
-        const bestVersion = best.version;
-        const releaseVersion = release.version;
-        if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(releaseVersion))
+        const bestVersion = parseVersion(best.version);
+        const releaseVersion = parseVersion(release.version);
+        if (releaseVersion === undefined)
             return best;
-        if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(bestVersion))
+        if (bestVersion === undefined)
             return release;
-        return compareReleaseText(bestVersion, releaseVersion) < 0 ? release : best;
+        return compareVersions(releaseVersion, bestVersion) > 0 ? release : best;
     }, undefined);
     if (newest?.tag === undefined)
         throw new SourceError('the repository publishes no release tag');
@@ -255,25 +256,6 @@ export async function newestTagCommit(row, repository, releases) {
         sha = nextSha;
     }
     return { tag: newest.tag, commit: sha };
-}
-/** Compare two version strings without importing the evaluator's full surface. */
-function compareReleaseText(left, right) {
-    const leftMatch = /^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/u.exec(left);
-    const rightMatch = /^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/u.exec(right);
-    if (leftMatch === null || rightMatch === null)
-        return 0;
-    for (let index = 1; index <= 3; index += 1) {
-        const difference = Number(leftMatch[index]) - Number(rightMatch[index]);
-        if (difference !== 0)
-            return difference;
-    }
-    const leftPre = leftMatch[4];
-    const rightPre = rightMatch[4];
-    if (leftPre === undefined)
-        return rightPre === undefined ? 0 : 1;
-    if (rightPre === undefined)
-        return -1;
-    return leftPre < rightPre ? -1 : leftPre > rightPre ? 1 : 0;
 }
 /** Compare two commits by ancestry. */
 export async function compareCommits(row, repository, pinned, tagCommit) {
