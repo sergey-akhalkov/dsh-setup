@@ -1780,7 +1780,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         cancelled === undefined ? {} : { cancelled },
       )
       storeRevision += 1
-      lifecycleEpoch += 1
+      _lifecycleEpoch += 1
       void refreshPromptRuns(workspace)
       return { ok: true, runId: run.id }
     } catch (error) {
@@ -2576,19 +2576,19 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   const knownRunsById = new Map<string, string>()
   const disposalFenced = new Set<string>()
   /** Global lifecycle epoch, bumped by every generation bump. */
-  let lifecycleEpoch = 0
+  let _lifecycleEpoch = 0
   /** The run-store revision: every committed write bumps it. */
   let storeRevision = 0
   /** Per-session lifecycle generations; a disposal invalidates in-flight advances. */
   const sessionGenerations = new Map<string, number>()
   const sessionGeneration = (session: string): number => sessionGenerations.get(session) ?? 0
   const bumpSessionGeneration = (session: string): void => {
-    lifecycleEpoch += 1
+    _lifecycleEpoch += 1
     sessionGenerations.set(session, sessionGeneration(session) + 1)
   }
   const runGeneration = (runId: string): number => runGenerations.get(runId) ?? 0
   const bumpRunGeneration = (runId: string): void => {
-    lifecycleEpoch += 1
+    _lifecycleEpoch += 1
     runGenerations.set(runId, runGeneration(runId) + 1)
   }
   /**
@@ -3064,8 +3064,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                         : reviewKeyOfContext(reviewStep, run.context)
                     return (
                       key !== undefined &&
-                      resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) ===
-                        run.id
+                      resumedReviewUnits.get(
+                        `${workspace}\u0000${run.definition.id}\u0000${key}`,
+                      ) === run.id
                     )
                   })
                   const attempted = new Set<string>()
@@ -3599,7 +3600,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                         auth,
                       )
                       storeRevision += 1
-                      lifecycleEpoch += 1
+                      _lifecycleEpoch += 1
                       intentStarted += 1
                       return { ok: true, runId: run.id }
                     } catch (error) {
@@ -3765,7 +3766,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   listen(() =>
     ctx.on('tools/result', (exec: Readonly<ToolExecution>, result) => {
       let workspace: string | undefined
-        console.log('TOOLRES', exec.name, (pendingLaneStarts.get(String(exec.agent?.session.id)) ?? []).length)
+      console.log(
+        'TOOLRES',
+        exec.name,
+        (pendingLaneStarts.get(String(exec.agent?.session.id)) ?? []).length,
+      )
       try {
         const agent = exec.agent
         if (agent === undefined) return
@@ -3837,8 +3842,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               laneStartReceipts.delete(key)
               if (pending.root !== undefined) {
                 void releaseLaneRoot(workspace, callId, sessionId, pending.store).catch(
-              () => undefined,
-            )
+                  () => undefined,
+                )
               }
               return
             }
@@ -3857,13 +3862,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               let resolved: string | undefined
               console.log('SUBAGENTS', subagents !== undefined)
               if (subagents !== undefined) {
-                const valueName = (
+                const valueName =
                   typeof result.value === 'object' && result.value !== null
                     ? (result.value as { name?: unknown }).name
                     : undefined
-                )
                 const receipt =
-                  (typeof valueName === 'string' && /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*$/u.test(valueName)
+                  (typeof valueName === 'string' &&
+                  /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*$/u.test(valueName)
                     ? valueName
                     : undefined) ??
                   /started\s+(?:subagent\s+)?([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(
@@ -3899,8 +3904,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 laneStartReceipts.delete(key)
                 if (current.root !== undefined) {
                   void releaseLaneRoot(workspace, callId, sessionId, current.store).catch(
-              () => undefined,
-            )
+                    () => undefined,
+                  )
                 }
                 return
               }
@@ -4212,9 +4217,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               if (workspace !== undefined) {
                 // Release the reservation this child held even when a
                 // replacement worker has since overwritten the lane.
-                void releaseLaneRoot(workspace, reserved.callId, reserved.session, reserved.store).catch(
-                  () => undefined,
-                )
+                void releaseLaneRoot(
+                  workspace,
+                  reserved.callId,
+                  reserved.session,
+                  reserved.store,
+                ).catch(() => undefined)
                 void releaseLaneRootByChild(workspace, handle, reserved.session).catch(
                   () => undefined,
                 )
@@ -4657,7 +4665,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       cancelled === undefined ? {} : { cancelled },
     )
     storeRevision += 1
-    lifecycleEpoch += 1
+    _lifecycleEpoch += 1
     return published
   }
   /** Persist an advance unless the run's snapshot, session or state moved. */
@@ -7848,8 +7856,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   const reviewStep = definition?.steps.find((step) => step.executor === 'review')
                   if (definition === undefined || reviewStep === undefined) continue
                   const key = reviewKeyOfContext(reviewStep, explicit.context)
-                  const handledKey =
-                    key === undefined ? undefined : `${definition.id}:${key}`
+                  const handledKey = key === undefined ? undefined : `${definition.id}:${key}`
                   if (handledKey === undefined || handledExplicitKeys.has(handledKey)) continue
                   handledExplicitKeys.add(handledKey)
                   const started = await startOrResumeReview({

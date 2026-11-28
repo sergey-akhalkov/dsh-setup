@@ -52,7 +52,7 @@ export interface ReviewSchedulerHost {
      * settlement identity (run id + attempt) used to make a replay idempotent.
      * Best effort.
      */
-    preserveThreads?: (workspace: string, key: string, reviewCwd: string, sequence: number, settlement?: string) => Promise<number | void>;
+    preserveThreads?: (workspace: string, key: string, reviewCwd: string, sequence: number, settlement?: string) => Promise<number | undefined | void>;
     /** Persist the bounded attempt facts on the stored review step of a run. */
     persistReviewAttempts?: (workspace: string, runId: string, stepId: string, attempts: number, failureClass?: FailureClass) => Promise<void>;
     onSettled?: (status: {

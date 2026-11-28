@@ -515,7 +515,8 @@ export class ReviewScheduler {
         const settlement = entry.settlementId ?? randomUUID();
         let committed;
         try {
-            committed = await this.host.preserveThreads(entry.workspace, entry.snapshotKey, reviewCwdOf(entry), sequence, settlement);
+            const preserved = await this.host.preserveThreads(entry.workspace, entry.snapshotKey, reviewCwdOf(entry), sequence, settlement);
+            committed = typeof preserved === 'number' ? preserved : undefined;
         }
         catch {
             // A failed or synchronously throwing preservation never blocks the

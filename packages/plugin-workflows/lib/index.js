@@ -1310,7 +1310,7 @@ export function apply(ctx, config = {}) {
                 ? setRunStatus(run, 'interrupted', journal.time(), 'the session ended before the run started')
                 : run, auth, cancelled === undefined ? {} : { cancelled });
             storeRevision += 1;
-            lifecycleEpoch += 1;
+            _lifecycleEpoch += 1;
             void refreshPromptRuns(workspace);
             return { ok: true, runId: run.id };
         }
@@ -2001,19 +2001,19 @@ export function apply(ctx, config = {}) {
     const knownRunsById = new Map();
     const disposalFenced = new Set();
     /** Global lifecycle epoch, bumped by every generation bump. */
-    let lifecycleEpoch = 0;
+    let _lifecycleEpoch = 0;
     /** The run-store revision: every committed write bumps it. */
     let storeRevision = 0;
     /** Per-session lifecycle generations; a disposal invalidates in-flight advances. */
     const sessionGenerations = new Map();
     const sessionGeneration = (session) => sessionGenerations.get(session) ?? 0;
     const bumpSessionGeneration = (session) => {
-        lifecycleEpoch += 1;
+        _lifecycleEpoch += 1;
         sessionGenerations.set(session, sessionGeneration(session) + 1);
     };
     const runGeneration = (runId) => runGenerations.get(runId) ?? 0;
     const bumpRunGeneration = (runId) => {
-        lifecycleEpoch += 1;
+        _lifecycleEpoch += 1;
         runGenerations.set(runId, runGeneration(runId) + 1);
     };
     /**
@@ -2394,8 +2394,7 @@ export function apply(ctx, config = {}) {
                                         ? undefined
                                         : reviewKeyOfContext(reviewStep, run.context);
                                     return (key !== undefined &&
-                                        resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) ===
-                                            run.id);
+                                        resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) === run.id);
                                 });
                                 const attempted = new Set();
                                 // Task ids a review started by this event already covers: two
@@ -2884,7 +2883,7 @@ export function apply(ctx, config = {}) {
                                             ? setRunStatus(run, 'interrupted', journal.time(), 'the session ended before the run started')
                                             : run, auth);
                                         storeRevision += 1;
-                                        lifecycleEpoch += 1;
+                                        _lifecycleEpoch += 1;
                                         intentStarted += 1;
                                         return { ok: true, runId: run.id };
                                     }
@@ -3116,10 +3115,11 @@ export function apply(ctx, config = {}) {
                         let resolved;
                         console.log('SUBAGENTS', subagents !== undefined);
                         if (subagents !== undefined) {
-                            const valueName = (typeof result.value === 'object' && result.value !== null
+                            const valueName = typeof result.value === 'object' && result.value !== null
                                 ? result.value.name
-                                : undefined);
-                            const receipt = (typeof valueName === 'string' && /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*$/u.test(valueName)
+                                : undefined;
+                            const receipt = (typeof valueName === 'string' &&
+                                /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*$/u.test(valueName)
                                 ? valueName
                                 : undefined) ??
                                 /started\s+(?:subagent\s+)?([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(resultText)?.[1] ??
@@ -3838,7 +3838,7 @@ export function apply(ctx, config = {}) {
     const writeCommit = async (workspace, run, auth, cancelled) => {
         const published = await writeRun(workspace, run, auth, cancelled === undefined ? {} : { cancelled });
         storeRevision += 1;
-        lifecycleEpoch += 1;
+        _lifecycleEpoch += 1;
         return published;
     };
     /** Persist an advance unless the run's snapshot, session or state moved. */
