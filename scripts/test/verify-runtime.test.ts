@@ -111,6 +111,7 @@ describe('cli decisions through an injected spawn', () => {
   it('decides from the spawned run', () => {
     expect(run([], fake({ status: 1 }))).toBe(1)
     expect(run([], fake({ empty: true }))).toBe(1)
-    expect(run(['--budget', '0.001'], fake())).toBe(1)
+    expect(run(['--budget', '0'], fake())).toBe(1)
+    expect(run(['--budget', '600'], fake())).toBe(0)
   })
 })
