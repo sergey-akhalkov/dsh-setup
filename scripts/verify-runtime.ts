@@ -40,6 +40,9 @@ import { fileURLToPath } from 'node:url'
 import { rootDir } from './lib/workspace.ts'
 
 /** The documented configured per-file budget; see the tolerance above. */
+// shortcut: the pre-optimization baseline (310 s / 257 s / 41 s) has one run per suite; the paired
+// runs cover the optimized revision only. Re-measure the baseline at the fork commit when the budget
+// is next revised, not before.
 export const DEFAULT_BUDGET_SECONDS = 360
 
 const USAGE = 'usage: node scripts/verify-runtime.ts <test-file>... [--budget <seconds>]'
