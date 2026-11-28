@@ -352,7 +352,10 @@ describe('session 1950ab52 replay', () => {
     let withheld = true
     try {
       readFileSync(
-        join(goalContinuityStateDirectory(harness.workspace, harness.session.id), 'withholding.json'),
+        join(
+          goalContinuityStateDirectory(harness.workspace, harness.session.id),
+          'withholding.json',
+        ),
       )
     } catch {
       withheld = false
