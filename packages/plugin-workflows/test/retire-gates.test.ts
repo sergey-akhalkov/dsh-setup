@@ -1027,6 +1027,62 @@ describe('owned checkpoint decisions', () => {
     ).toContain('arrived after the checkpoint')
   })
 
+  it('rejects a done plan or decision when a newer answer arrived after it', () => {
+    expect(
+      checkpointCloseIssue({
+        record: { outcome: 'done', lanes: [], bottleneck: undefined },
+        checkpointId: 'checkpoint-1-aaaaaaaa',
+        observations: [],
+        bottleneckAge: 0,
+        fresh: true,
+        checkpointOrder: 1,
+        questionReplies: [{ askCallId: 'ask-2', order: 2 }],
+      }),
+    ).toContain('newer answer')
+    const decisions = [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }]
+    const digest = createHash('sha256')
+      .update(JSON.stringify({ checkpointId: 'checkpoint-1-aaaaaaaa', revision: 1, decisions }))
+      .digest('hex')
+    expect(
+      checkpointCloseIssue({
+        record: {
+          version: 2,
+          checkpoint: 'checkpoint-1-aaaaaaaa',
+          revision: 1,
+          outcome: 'continue',
+          callId: 'call-cp',
+          digest,
+          lanes: [],
+          decisions,
+          bottleneck: {
+            id: 'guard',
+            owner: 'lead',
+            action: 'user_decision',
+            blockingLanes: [],
+          },
+        },
+        checkpointId: 'checkpoint-1-aaaaaaaa',
+        observations: [
+          {
+            toolName: 'work_checkpoint',
+            arguments: {},
+            ok: true,
+            seq: 1,
+            callId: 'call-cp',
+            detail: `Decision digest ${digest}; call call-cp.`,
+          },
+        ],
+        bottleneckAge: 2,
+        checkpointOrder: 1,
+        questionReplies: [
+          { askCallId: 'ask-1', order: 0 },
+          { askCallId: 'ask-2', order: 2 },
+        ],
+        defaultOnPending: true,
+      }),
+    ).toContain('newer answer')
+  })
+
   it('rejects decisions edited after the write-time digest', () => {
     const written = [{ id: 'guard', askCallId: 'ask-1', kind: 'answered' }]
     const digest = createHash('sha256')

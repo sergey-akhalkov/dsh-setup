@@ -74,6 +74,8 @@ describe('always-on contract budget', () => {
     expect(section).toContain('`askCallId`')
     expect(section).toContain('never re-ask')
     expect(section).toContain('late answer supersedes it')
+    expect(section).toContain('only after it succeeds')
+    expect(section).toContain('if unverified or the write fails, withhold')
     expect(section).toContain(
       'Scope, product, new-feature, publication, credential, physical, and destructive choices have no default',
     )

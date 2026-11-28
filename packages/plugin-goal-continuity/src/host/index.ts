@@ -1281,6 +1281,12 @@ function questionSubject(argumentsValue: unknown, workspace: string): string {
   return bound(redact(JSON.stringify(argumentsValue) ?? '', workspace), MAX_SUBJECT_CHARS)
 }
 
+/** Whether every decision-bearing question field survived the display bound. */
+function questionSubjectComplete(argumentsValue: unknown, workspace: string): boolean {
+  const raw = redact(JSON.stringify(argumentsValue) ?? '', workspace)
+  return raw === bound(raw, MAX_SUBJECT_CHARS)
+}
+
 /** Canonical, trimmed, key-sorted JSON for the complete decision-bearing fields. */
 function canonicalDecisionValue(value: unknown): unknown {
   if (typeof value === 'string') return value.trim()
@@ -1308,6 +1314,32 @@ function decisionDigestOf(argumentsValue: unknown): string {
   return createHash('sha256')
     .update(JSON.stringify(decisionFieldsOf(argumentsValue)))
     .digest('hex')
+}
+
+/** Question classifications this process obtained from a host-run review. */
+interface ReviewTrust {
+  readonly keys: Set<string>
+  readonly digests: Set<string>
+}
+
+const reviewTrust = new WeakMap<Context, ReviewTrust>()
+
+function reviewTrustFor(ctx: Context): ReviewTrust {
+  let trust = reviewTrust.get(ctx)
+  if (trust === undefined) {
+    trust = { keys: new Set(), digests: new Set() }
+    reviewTrust.set(ctx, trust)
+  }
+  return trust
+}
+
+function questionReviewKey(
+  goalId: string,
+  askCallId: string,
+  digest: string,
+  decisionDigest: string,
+): string {
+  return [goalId, askCallId, digest, decisionDigest].join('\u0000')
 }
 
 /** One persisted question-review classification, keyed by its ask call id. */
@@ -1420,7 +1452,14 @@ function writeDecisionGuard(
   goalId: string,
   record: DecisionGuardRecord,
 ): boolean {
-  const entries = record.entries.slice(-MAX_DECISION_GUARD_ENTRIES)
+  const open = record.entries.filter((entry) => entry.phase !== 'outcome')
+  if (open.length > MAX_DECISION_GUARD_ENTRIES) return false
+  // Evict settled outcomes only; a live reservation is never silently dropped.
+  const keep = MAX_DECISION_GUARD_ENTRIES - open.length
+  const settled = record.entries.filter((entry) => entry.phase === 'outcome').slice(-keep)
+  const entries = record.entries.filter(
+    (entry) => entry.phase !== 'outcome' || settled.includes(entry),
+  )
   return writeStateRecord(decisionGuardPath(workspace, goalId), { version: 1, entries })
 }
 
@@ -1496,19 +1535,18 @@ function reconcileDecisionGuard(
 ): void {
   const record = readDecisionGuard(workspace, goalId)
   if (record.entries.length === 0) return
-  const calls = new Map<string, { dispatched: boolean; successful: boolean }>()
+  const calls = new Map<string, { dispatched: boolean; result?: boolean }>()
   for (const event of events) {
     if (event.type === 'tool/call') {
       const state = calls.get(String(event.data.callId)) ?? {
         dispatched: true,
-        successful: false,
       }
       state.dispatched = true
       calls.set(String(event.data.callId), state)
     } else if (event.type === 'tool/result') {
       const callId = String(event.data.message.toolCallId)
-      const state = calls.get(callId) ?? { dispatched: true, successful: false }
-      state.successful = event.data.message.isError !== true
+      const state = calls.get(callId) ?? { dispatched: true }
+      state.result = event.data.message.isError !== true
       calls.set(callId, state)
     }
   }
@@ -1525,7 +1563,10 @@ function reconcileDecisionGuard(
       changed = true
       return false
     }
-    if (!state.successful) {
+    // A dispatch whose result is still absent may be answerable after the
+    // interrupted tool call; keep its reservation instead of asking again.
+    if (state.result === undefined) return true
+    if (state.result === false) {
       changed = true
       return false
     }
@@ -1908,6 +1949,23 @@ async function awaitReview(
   return settled
 }
 
+/** Whether the configured reviewer could actually start a fresh read-only child. */
+function reviewRuntimeAvailable(ctx: Context, config: ResolvedBlockReviewConfig): boolean {
+  const subagents = optionalService<SubagentRuntime>(ctx, 'subagents')
+  if (subagents === undefined) return false
+  let provider: SubagentProvider | undefined
+  try {
+    provider = subagents.getProvider(config.provider)
+  } catch {
+    return false
+  }
+  return (
+    provider !== undefined &&
+    provider.capabilities?.agentPreset === true &&
+    provider.inheritsParentContext !== true
+  )
+}
+
 /** One reviewer execution policy: target, timeout, and the activation label. */
 interface ReviewRunPolicy {
   readonly provider: string
@@ -2129,7 +2187,7 @@ function verdictDecision(
   if (verdict.verdict === 'not-blocker') {
     if (subjectKind === 'question') {
       return denyWith(
-        `The independent question review rejected this question: ${verdict.nextStep} The goal stays active. Do that next step now and record the assumption in your next work_checkpoint; do not ask the user for this decision. Record: ${recordPath}.`,
+        `The independent question review rejected this question: ${verdict.nextStep} The goal stays active. Do that next step now; do not ask the user for this decision and do not record an assumed decision for it (no ask was dispatched). Record: ${recordPath}.`,
         QUESTION_REJECTED_CODE,
         'goal-question-review',
       )
@@ -2264,16 +2322,29 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
 
     let subject: string
     let decisionDigest: string | undefined
+    let subjectComplete = true
     let guarded = false
     if (subjectKind === 'question') {
       // Only a goal round is supervised; a direct-human turn is not a pause.
-      if (!config.reviewQuestions || !turn.goalRound) return next()
+      if (!turn.goalRound) return next()
       subject = questionSubject(exec.arguments, workspace)
+      subjectComplete = questionSubjectComplete(exec.arguments, workspace)
       decisionDigest = decisionDigestOf(exec.arguments)
       const bottleneckId = currentBottleneckId(agent)
       reconcileDecisionGuard(workspace, goal.id, sessionEvents(agent))
+      const key = decisionGuardKey(decisionDigest, bottleneckId)
+      const open = readDecisionGuard(workspace, goal.id).entries.filter(
+        (entry) => entry.phase !== 'outcome',
+      )
+      if (!open.some((entry) => entry.key === key) && open.length >= MAX_DECISION_GUARD_ENTRIES) {
+        return denyWith(
+          'The decision ledger is full of outstanding decisions; no reservation was evicted. Resolve or abandon an outstanding decision before asking another.',
+          'GOAL_DECISION_LEDGER_FULL',
+          'goal-question-review',
+        )
+      }
       const reserved = reserveDecisionGuard(workspace, goal.id, {
-        key: decisionGuardKey(decisionDigest, bottleneckId),
+        key,
         decisionDigest,
         askCallId: String(exec.callId),
         ...(bottleneckId === undefined ? {} : { bottleneckId }),
@@ -2289,6 +2360,8 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
         )
       }
       guarded = true
+      // Duplicate protection stays active even when the independent reviewer is off.
+      if (!config.reviewQuestions) return next()
     } else {
       const args = exec.arguments
       if (!isRecord(args) || args.action !== 'blocked') return next()
@@ -2320,8 +2393,14 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
           digest,
           decisionDigest,
           true,
-          cached.classification,
+          subjectComplete ? cached.classification : undefined,
         )
+        // A cache entry is trusted only if this process obtained the same review
+        // and the reviewer saw every decision-bearing field.
+        const trust = reviewTrustFor(ctx)
+        if (subjectComplete && trust.digests.has(digest)) {
+          trust.keys.add(questionReviewKey(goal.id, callId, digest, decisionDigest))
+        }
       }
       const decision = verdictDecision(agent, cached, true, record, subjectKind)
       if (decision !== undefined) releaseGuard()
@@ -2509,8 +2588,13 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
         digest,
         decisionDigest,
         true,
-        outcome.verdict.classification,
+        subjectComplete ? outcome.verdict.classification : undefined,
       )
+      if (subjectComplete && outcome.verdict.classification !== undefined) {
+        const trust = reviewTrustFor(ctx)
+        trust.digests.add(digest)
+        trust.keys.add(questionReviewKey(goal.id, callId, digest, decisionDigest))
+      }
     }
     return decision ?? next()
   }
@@ -3664,9 +3748,17 @@ function askResultIsPending(resultText: string): boolean {
 
 /** The bottleneck id of the latest successful checkpoint plan in this session. */
 function currentBottleneckId(agent: Agent): string | undefined {
+  const events = sessionEvents(agent)
+  const successful = new Set<string>()
+  for (const event of events) {
+    if (event.type === 'tool/result' && event.data.message.isError !== true) {
+      successful.add(String(event.data.message.toolCallId))
+    }
+  }
   let latest: string | undefined
-  for (const event of sessionEvents(agent)) {
+  for (const event of events) {
     if (event.type !== 'tool/call' || event.data.name !== CHECKPOINT_TOOL) continue
+    if (!successful.has(String(event.data.callId))) continue
     try {
       const input = parseCheckpointInput(JSON.parse(event.data.arguments))
       if (input.bottleneck !== undefined) latest = input.bottleneck.id
@@ -3677,15 +3769,23 @@ function currentBottleneckId(agent: Agent): string | undefined {
   return latest
 }
 
-/** The ask call ids a checkpoint argument string records as decisions. */
-function checkpointDecisionAskIds(argumentsText: string): string[] {
+/** The (ask call, question) pairs a checkpoint argument string records. */
+function checkpointDecisionAskIds(
+  argumentsText: string,
+): Array<{ readonly askCallId: string; readonly id: string }> {
   try {
     const value: unknown = JSON.parse(argumentsText)
     if (!isRecord(value) || !Array.isArray(value.decisions)) return []
     return value.decisions
       .filter(isRecord)
-      .map((decision) => decision.askCallId)
-      .filter((id): id is string => typeof id === 'string' && id !== '')
+      .flatMap((decision) =>
+        typeof decision.askCallId === 'string' &&
+        decision.askCallId !== '' &&
+        typeof decision.id === 'string' &&
+        decision.id !== ''
+          ? [{ askCallId: decision.askCallId, id: decision.id }]
+          : [],
+      )
   } catch {
     return []
   }
@@ -4010,6 +4110,23 @@ function clearStopMarkerLaterThan(workspace: string, sessionId: string, seq: num
   const marker = readStopMarker(workspace, sessionId)
   if (marker === undefined || seq < marker.seq) return
   removeStateRecord(stopMarkerPath(workspace, sessionId))
+}
+
+/** A direct answer or withdrawal releases its own user decision; a status query does not. */
+function releaseUserDecisionOnDirectInput(
+  workspace: string,
+  sessionId: string,
+  text: string,
+): void {
+  const withholding = readWithholding(workspace, sessionId)
+  if (withholding?.reason !== 'user_decision') return
+  const normalized = text.trim().toLowerCase()
+  const inquiry =
+    normalized.endsWith('?') ||
+    /\bstatus\b/u.test(normalized) ||
+    /^(what|why|how|which|who|when|where|is|are|can|could|does|did|show|tell)\b/u.test(normalized)
+  if (inquiry) return
+  clearWithholding(workspace, sessionId, ['user_decision'], withholding.subject)
 }
 
 /** Read the durable withholding. */
@@ -4713,8 +4830,7 @@ function checkpointDecisions(raw: unknown): CheckpointDecision[] {
   if (raw.length > MAX_CHECKPOINT_ITEMS) {
     throw new Error(`work_checkpoint.decisions must list at most ${MAX_CHECKPOINT_ITEMS} items`)
   }
-  const ids = new Set<string>()
-  const calls = new Set<string>()
+  const keys = new Set<string>()
   return raw.map((item, index) => {
     const field = `decisions[${index}]`
     if (!isRecord(item)) throw new Error(`work_checkpoint.${field} must be an object`)
@@ -4732,12 +4848,11 @@ function checkpointDecisions(raw: unknown): CheckpointDecision[] {
     }
     const id = checkpointRequiredText(item.id, `${field}.id`)
     const askCallId = checkpointRequiredText(item.askCallId, `${field}.askCallId`)
-    if (ids.has(id)) throw new Error(`work_checkpoint.decisions has a duplicate id "${id}"`)
-    if (calls.has(askCallId)) {
-      throw new Error(`work_checkpoint.decisions repeats askCallId "${askCallId}"`)
+    const key = `${askCallId}\u0000${id}`
+    if (keys.has(key)) {
+      throw new Error(`work_checkpoint.decisions repeats id "${id}" for ask call "${askCallId}"`)
     }
-    ids.add(id)
-    calls.add(askCallId)
+    keys.add(key)
     if (item.kind !== 'answered' && item.kind !== 'assumed') {
       throw new Error(`work_checkpoint.${field}.kind must be "answered" or "assumed"`)
     }
@@ -4934,6 +5049,7 @@ interface AskAnswerItem {
 /** One answer batch: a successful result, a late reply, or the timed pending shape. */
 type AskOutcome =
   | { readonly kind: 'pending'; readonly index: number }
+  | { readonly kind: 'unknown'; readonly index: number }
   | { readonly kind: 'answers'; readonly index: number; readonly answers: readonly AskAnswerItem[] }
 
 /** Parse one recorded answer batch; undefined when it is not an answer shape. */
@@ -4970,7 +5086,11 @@ function askOutcomeFor(agent: Agent, callId: string): AskOutcome | undefined {
       const text = toolResultText(event)
       const answers = answerItems(text)
       result =
-        answers === undefined ? { kind: 'pending', index } : { kind: 'answers', index, answers }
+        answers !== undefined
+          ? { kind: 'answers', index, answers }
+          : askResultIsPending(text)
+            ? { kind: 'pending', index }
+            : { kind: 'unknown', index }
       continue
     }
     if (event?.type !== 'user/message') continue
@@ -5004,6 +5124,7 @@ function authenticateDecisions(
   goal: GoalView | undefined,
   decisions: readonly CheckpointDecision[],
   config: ResolvedConfig,
+  trustedReviews: ReadonlySet<string>,
 ): CheckpointDecision[] {
   return decisions.map((decision, index) => {
     const field = `decisions[${index}]`
@@ -5052,17 +5173,28 @@ function authenticateDecisions(
           throw new Error(`work_checkpoint.${field}.option contradicts the actual answer`)
         }
       }
+      const actualSelected = answer.selected.map(normalizedOption).sort()
       if (decision.selected !== undefined) {
-        const actual = answer.selected.map(normalizedOption).sort()
         const recorded = [...decision.selected].map(normalizedOption).sort()
-        if (JSON.stringify(actual) !== JSON.stringify(recorded)) {
+        if (JSON.stringify(actualSelected) !== JSON.stringify(recorded)) {
           throw new Error(`work_checkpoint.${field}.selected contradicts the actual answer`)
         }
+      } else if (actualSelected.length > 1) {
+        throw new Error(
+          `work_checkpoint.${field} omits part of the actual multi-selection; record every selected option`,
+        )
+      } else if (actualSelected.length === 1 && decision.option === undefined) {
+        throw new Error(`work_checkpoint.${field} omits the actual selected option`)
       }
-      if (decision.answer !== undefined) {
-        if ((answer.custom ?? '').trim() !== decision.answer) {
-          throw new Error(`work_checkpoint.${field}.answer contradicts the actual custom answer`)
+      const actualCustom = (answer.custom ?? '').trim()
+      if (actualCustom !== '') {
+        if ((decision.answer ?? '').trim() !== actualCustom) {
+          throw new Error(
+            `work_checkpoint.${field}.answer omits or contradicts the actual custom answer`,
+          )
         }
+      } else if (decision.answer !== undefined) {
+        throw new Error(`work_checkpoint.${field}.answer contradicts the actual custom answer`)
       }
       return decision
     }
@@ -5108,6 +5240,16 @@ function authenticateDecisions(
     ) {
       throw new Error(
         `work_checkpoint.${field} is assumed but the question review did not authenticate this reversible operational default`,
+      )
+    }
+    if (
+      review === undefined ||
+      !trustedReviews.has(
+        questionReviewKey(goal.id, decision.askCallId, review.digest, review.decisionDigest),
+      )
+    ) {
+      throw new Error(
+        `work_checkpoint.${field} is assumed but its persisted question review is not host-authenticated in this process`,
       )
     }
     return { ...decision, option: declared }
@@ -5274,7 +5416,14 @@ function installCheckpointTool(
       const workspace = workspaceFor(ctx, agent)
       const input = parseCheckpointInput(args)
       const goal = readCurrentGoal(ctx, agent)
-      const authenticated = authenticateDecisions(agent, workspace, goal, input.decisions, config)
+      const authenticated = authenticateDecisions(
+        agent,
+        workspace,
+        goal,
+        input.decisions,
+        config,
+        reviewTrustFor(ctx).keys,
+      )
       const declared = input.bottleneck
       // The close gate re-checks this on every close; refusing the call here
       // gives the field diagnostic before a record exists.
@@ -5374,6 +5523,28 @@ function installCheckpointTool(
         for (const decisionItem of authenticated) {
           promoteDecisionGuard(workspace, goal.id, decisionItem.askCallId, 'outcome')
         }
+      }
+      const assumed = authenticated.filter((item) => item.kind === 'assumed')
+      if (written && assumed.length > 0) {
+        const names = assumed
+          .map(
+            (item) =>
+              `"${bound(item.option ?? 'the declared default', 80)}" for ${bound(item.id, 80)} (ask ${bound(item.askCallId, 80)})`,
+          )
+          .join('; ')
+        for (const item of assumed) {
+          appendStatus(
+            workspace,
+            agent.session.id,
+            'assumption',
+            `assumed ${bound(item.option ?? 'the declared default', 80)} for ${bound(item.id, 80)} (ask ${bound(item.askCallId, 80)})`,
+          )
+        }
+        deliverNotice(
+          agent,
+          `Goal continuity assumed ${names}. The checkpoint authenticated the declared reversible operational default.`,
+          'goal-continuity: assumed decision',
+        )
       }
       const output: CheckpointOutput = { text: bound(text, MAX_CHECKPOINT_SUMMARY_CHARS) }
       return output
@@ -5957,12 +6128,12 @@ export function apply(ctx: Context, config?: Config): void {
   const resolved = resolveConfig(config)
   const states = new WeakMap<Agent, AgentState>()
   let checkpointToolInstalled = false
-  /** The assumption policy is effective only when both authenticating tools exist. */
+  /** The assumption policy is effective only when a usable reviewer runtime exists. */
   function effectiveDefaultOnPending(): boolean {
     if (!resolved.enabled || !resolved.defaultOnPending) return false
     if (!checkpointToolInstalled) return false
     if (!resolved.blockReview.enabled || !resolved.blockReview.reviewQuestions) return false
-    return optionalService<SubagentRuntime>(ctx, 'subagents') !== undefined
+    return reviewRuntimeAvailable(ctx, resolved.blockReview)
   }
   // The workflow engine resolves per-signal legacy ownership from this status:
   // `automation: false` means the checkpoint gates will not steer.
@@ -7269,8 +7440,14 @@ export function apply(ctx: Context, config?: Config): void {
     const questions = new Map<string, readonly string[]>()
     const answers = new Map<string, number>()
     const pending = new Map<string, number>()
-    const checkpointCalls = new Map<string, readonly string[]>()
-    const checkpoints: Array<{ index: number; askIds: readonly string[] }> = []
+    const checkpointCalls = new Map<
+      string,
+      ReadonlyArray<{ readonly askCallId: string; readonly id: string }>
+    >()
+    const checkpoints: Array<{
+      index: number
+      askIds: ReadonlyArray<{ readonly askCallId: string; readonly id: string }>
+    }> = []
     for (let index = 0; index < events.length; index += 1) {
       const event = events[index]
       if (event?.type === 'tool/call') {
@@ -7311,19 +7488,29 @@ export function apply(ctx: Context, config?: Config): void {
       }
     }
     for (const [callId, index] of pending) {
-      const settled = checkpoints.some(
-        (checkpoint) => checkpoint.index > index && checkpoint.askIds.includes(callId),
+      const unresolved = (questions.get(callId) ?? []).filter(
+        (id) =>
+          !checkpoints.some(
+            (checkpoint) =>
+              checkpoint.index > index &&
+              checkpoint.askIds.some((entry) => entry.askCallId === callId && entry.id === id),
+          ),
       )
-      if (!settled) {
-        return { kind: 'pending', askCallId: callId, questions: questions.get(callId) ?? [] }
+      if (unresolved.length > 0) {
+        return { kind: 'pending', askCallId: callId, questions: unresolved }
       }
     }
     for (const [callId, index] of answers) {
-      const settled = checkpoints.some(
-        (checkpoint) => checkpoint.index > index && checkpoint.askIds.includes(callId),
+      const unresolved = (questions.get(callId) ?? []).filter(
+        (id) =>
+          !checkpoints.some(
+            (checkpoint) =>
+              checkpoint.index > index &&
+              checkpoint.askIds.some((entry) => entry.askCallId === callId && entry.id === id),
+          ),
       )
-      if (!settled) {
-        return { kind: 'unamended', askCallId: callId, questions: questions.get(callId) ?? [] }
+      if (unresolved.length > 0) {
+        return { kind: 'unamended', askCallId: callId, questions: unresolved }
       }
     }
     return undefined
@@ -7679,12 +7866,14 @@ export function apply(ctx: Context, config?: Config): void {
           state.resetFollowupTurn = null
           if (kind === 'user') {
             state.lastDirect = bound(messageText(event.data), MAX_USER_MESSAGE_CHARS)
+            const workspace = stateWorkspaceFor(ctx, agent)
             // Only a later direct user message clears the durable Stop marker.
             clearStopMarkerLaterThan(
-              stateWorkspaceFor(ctx, agent),
+              workspace,
               agent.session.id,
               typeof event.seq === 'number' ? event.seq : Number.MAX_SAFE_INTEGER,
             )
+            releaseUserDecisionOnDirectInput(workspace, agent.session.id, messageText(event.data))
           }
         }
         return

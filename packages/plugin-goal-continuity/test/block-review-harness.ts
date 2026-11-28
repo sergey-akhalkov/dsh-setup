@@ -446,6 +446,21 @@ export class BlockReviewHarness {
     return { decision, next, callId }
   }
 
+  /** Append the dispatched ask call without its result, as an in-flight ask. */
+  dispatchOnly(callId: string): void {
+    const args = this.questionArgs.get(callId) ?? {}
+    this.append({
+      type: 'tool/call',
+      data: {
+        turn: 1,
+        step: 1,
+        callId,
+        name: 'ask_user_question',
+        arguments: JSON.stringify(args),
+      },
+    })
+  }
+
   /** Append the dispatched ask call and its result after the gate allowed it. */
   dispatchQuestion(callId: string, result: Record<string, unknown> | string): void {
     const args = this.questionArgs.get(callId) ?? {}

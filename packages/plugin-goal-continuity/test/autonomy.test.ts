@@ -412,7 +412,7 @@ describe('local autonomy state', () => {
     expect(readRecord(harness, 'stop-marker.json')).toMatchObject({ goalId: goal.id })
   })
 
-  it('requires every pending decision to be settled before resuming', async () => {
+  it('keeps each question of one ask batch outstanding until its own decision', async () => {
     const harness = createHarness()
     setGoal(harness, { activation: 'disarmed' })
     const goal = harness.goals.goal
@@ -433,6 +433,58 @@ describe('local autonomy state', () => {
           options: [
             { label: 'c', description: 'c' },
             { label: 'd', description: 'd' },
+          ],
+        },
+      ],
+    }
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    const callId = askCall(harness, ask, { pending: true }, { turn: 1 })
+    checkpointCall(
+      harness,
+      {
+        ...CONTINUE_CHECKPOINT,
+        decisions: [{ id: 'first', askCallId: callId, kind: 'answered', option: 'a' }],
+      },
+      { turn: 1 },
+    )
+    turnEnd(harness, COMPLETED, 1)
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({
+      reason: 'pending-decision',
+    })
+
+    turnStart(harness, 2)
+    checkpointCall(
+      harness,
+      {
+        ...CONTINUE_CHECKPOINT,
+        decisions: [
+          { id: 'first', askCallId: callId, kind: 'answered', option: 'a' },
+          { id: 'second', askCallId: callId, kind: 'assumed', option: 'c', reversible: true },
+        ],
+      },
+      { turn: 2 },
+    )
+    turnEnd(harness, COMPLETED, 2)
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
+  it('requires every pending decision to be settled before resuming', async () => {
+    const harness = createHarness()
+    setGoal(harness, { activation: 'disarmed' })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    const ask = {
+      questions: [
+        {
+          id: 'first',
+          question: 'First?',
+          options: [
+            { label: 'a', description: 'a' },
+            { label: 'b', description: 'b' },
           ],
         },
       ],
@@ -463,7 +515,7 @@ describe('local autonomy state', () => {
         ...CONTINUE_CHECKPOINT,
         decisions: [
           { id: 'first', askCallId: first, kind: 'answered', option: 'a' },
-          { id: 'second', askCallId: second, kind: 'answered', option: 'c' },
+          { id: 'first', askCallId: second, kind: 'answered', option: 'a' },
         ],
       },
       { turn: 2 },
@@ -482,14 +534,23 @@ describe('effective default policy', () => {
   }
 
   it('is enabled only while every authenticating prerequisite is present', () => {
-    expect(status({ subagents: true })).toBe(true)
-    expect(status({ subagents: true, config: { defaultOnPending: false } })).toBe(false)
+    expect(status({ subagents: true })).toBe(false)
+    expect(status({ reviewVerdict: 'verdict' })).toBe(true)
+    expect(status({ reviewVerdict: 'verdict', config: { defaultOnPending: false } })).toBe(false)
     expect(status({ subagents: false })).toBe(false)
-    expect(status({ subagents: true, config: { checkpoint: { enabled: false } } })).toBe(false)
-    expect(status({ subagents: true, config: { blockReview: { enabled: false } } })).toBe(false)
-    expect(status({ subagents: true, config: { blockReview: { reviewQuestions: false } } })).toBe(
+    expect(status({ reviewVerdict: 'verdict', config: { checkpoint: { enabled: false } } })).toBe(
       false,
     )
+    expect(status({ reviewVerdict: 'verdict', config: { blockReview: { enabled: false } } })).toBe(
+      false,
+    )
+    expect(
+      status({ reviewVerdict: 'verdict', config: { blockReview: { reviewQuestions: false } } }),
+    ).toBe(false)
+    expect(status({ reviewVerdict: 'verdict', reviewProvider: { agentPreset: false } })).toBe(false)
+    expect(
+      status({ reviewVerdict: 'verdict', reviewProvider: { inheritsParentContext: true } }),
+    ).toBe(false)
   })
 })
 
@@ -540,6 +601,35 @@ describe('goal adoption', () => {
       checkpointCall(harness, CONTINUE_CHECKPOINT)
     })
     expect(countCalls(harness, 'create')).toBe(0)
+  })
+
+  it('requires two path groups exactly at the configured call threshold', async () => {
+    const below = createHarness({ config: { autoGoalMinToolCalls: 20 } })
+    await completedTurn(below, (turn) => {
+      readCalls(below, 17, turn)
+      writeCall(below, 'src/a.ts', turn)
+      writeCall(below, 'test/b.ts', turn)
+      todoWrite(below, [{ content: 'finish', status: 'in_progress' }], turn)
+    })
+    expect(countCalls(below, 'create')).toBe(0)
+
+    const oneGroup = createHarness({ config: { autoGoalMinToolCalls: 20 } })
+    await completedTurn(oneGroup, (turn) => {
+      readCalls(oneGroup, 18, turn)
+      writeCall(oneGroup, 'src/a.ts', turn)
+      writeCall(oneGroup, 'src/b.ts', turn)
+      todoWrite(oneGroup, [{ content: 'finish', status: 'in_progress' }], turn)
+    })
+    expect(countCalls(oneGroup, 'create')).toBe(0)
+
+    const atThreshold = createHarness({ config: { autoGoalMinToolCalls: 20 } })
+    await completedTurn(atThreshold, (turn) => {
+      readCalls(atThreshold, 18, turn)
+      writeCall(atThreshold, 'src/a.ts', turn)
+      writeCall(atThreshold, 'test/b.ts', turn)
+      todoWrite(atThreshold, [{ content: 'finish', status: 'in_progress' }], turn)
+    })
+    expect(countCalls(atThreshold, 'create')).toBe(1)
   })
 
   it('adopts a substantial two-group turn with an open todo, not without one', async () => {
@@ -657,6 +747,27 @@ describe('idle watchdog', () => {
     await harness.flush()
     setGoal(harness, { activation: 'disarmed' })
     expect(countCalls(harness, 'resume')).toBe(0)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
+  it('waits through a positive grace period before a single resume', async () => {
+    vi.useFakeTimers()
+    const harness = createHarness({
+      config: { watchdogSeconds: 5, watchdogGraceSeconds: 15 },
+    })
+    await harness.flush()
+    setGoal(harness, { activation: 'disarmed' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(0)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(0)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await harness.flush()
+    expect(countCalls(harness, 'resume')).toBe(1)
     await vi.advanceTimersByTimeAsync(5_000)
     await harness.flush()
     expect(countCalls(harness, 'resume')).toBe(1)
@@ -887,6 +998,60 @@ describe('decision outcomes in continuation', () => {
     harness.emitStatus('idle')
     await harness.flush()
     expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
+  it('releases a named user decision on a direct answer but not on a status query', async () => {
+    const answered = createHarness()
+    setGoal(answered, { activation: 'disarmed' })
+    const answerGoal = answered.goals.goal
+    if (answerGoal === undefined) throw new Error('test goal missing')
+    turnStart(answered, 1)
+    goalMessage(answered, answerGoal, 1)
+    checkpointCall(answered, decisionPlan([]), { turn: 1 })
+    turnEnd(answered, COMPLETED, 1)
+    answered.emitStatus('idle')
+    await answered.flush()
+    expect(readRecord(answered, 'withholding.json')).toMatchObject({ reason: 'user_decision' })
+    turnStart(answered, 2)
+    directMessage(answered)
+    checkpointCall(answered, CONTINUE_CHECKPOINT, { turn: 2 })
+    turnEnd(answered, COMPLETED, 2)
+    answered.emitStatus('idle')
+    await answered.flush()
+    expect(countCalls(answered, 'resume')).toBe(1)
+    let answeredPresent = true
+    try {
+      readRecord(answered, 'withholding.json')
+    } catch {
+      answeredPresent = false
+    }
+    expect(answeredPresent).toBe(false)
+
+    const asked = createHarness()
+    setGoal(asked, { activation: 'disarmed' })
+    const askedGoal = asked.goals.goal
+    if (askedGoal === undefined) throw new Error('test goal missing')
+    turnStart(asked, 1)
+    goalMessage(asked, askedGoal, 1)
+    checkpointCall(asked, decisionPlan([]), { turn: 1 })
+    turnEnd(asked, COMPLETED, 1)
+    asked.emitStatus('idle')
+    await asked.flush()
+    turnStart(asked, 2)
+    asked.emitSession({
+      type: 'user/message',
+      data: {
+        id: 'status-inquiry',
+        role: 'user',
+        content: [{ type: 'text', text: 'What is blocked right now?' }],
+        source: { kind: 'user' },
+      },
+    })
+    turnEnd(asked, COMPLETED, 2)
+    asked.emitStatus('idle')
+    await asked.flush()
+    expect(countCalls(asked, 'resume')).toBe(0)
+    expect(readRecord(asked, 'withholding.json')).toMatchObject({ reason: 'user_decision' })
   })
 
   it('withholds an unresolved decision and closes only after the amended checkpoint', async () => {

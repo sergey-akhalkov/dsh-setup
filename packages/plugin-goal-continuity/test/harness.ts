@@ -320,6 +320,11 @@ export interface HarnessOptions {
   readonly workingDirectory?: { get(session: unknown): string }
   /** A fake question reviewer that returns this verdict text. */
   readonly reviewVerdict?: string
+  /** Shape the fake reviewer provider's capabilities. */
+  readonly reviewProvider?: {
+    readonly agentPreset?: boolean
+    readonly inheritsParentContext?: boolean
+  }
 }
 
 export async function flush(): Promise<void> {
@@ -412,8 +417,11 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         provider === 'spawn'
           ? {
               name: 'spawn',
-              capabilities: { agentPreset: true, agentOptions: false },
-              inheritsParentContext: false,
+              capabilities: {
+                agentPreset: options.reviewProvider?.agentPreset ?? true,
+                agentOptions: false,
+              },
+              inheritsParentContext: options.reviewProvider?.inheritsParentContext ?? false,
             }
           : undefined,
       startActivation: async () => ({

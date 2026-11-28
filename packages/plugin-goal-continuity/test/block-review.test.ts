@@ -335,6 +335,7 @@ describe('question review gate', () => {
     expect(next).not.toHaveBeenCalled()
     expect(decisionCode(decision)).toBe('GOAL_QUESTION_REVIEW_REJECTED')
     expect(JSON.stringify(decision)).toContain('add the test-only activation hook yourself')
+    expect(JSON.stringify(decision)).not.toContain('record the assumption')
     expect(harness.goal?.phase).toBe('active')
     expect(harness.injected).toHaveLength(0)
     expect(harness.startCalls).toHaveLength(1)

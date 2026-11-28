@@ -1340,6 +1340,15 @@ export function checkpointCloseIssue(input: {
         ? record.outcome
         : ''
   if (outcome !== 'continue') {
+    // A done plan is stale once a newer human answer is in the log; the owned
+    // close cannot prove that answer was considered without an amendment.
+    const latest = input.checkpointOrder
+    const newer = (input.questionReplies ?? []).find(
+      (reply) => latest === undefined || reply.order > latest,
+    )
+    if (!stale && newer !== undefined) {
+      return `a newer answer to ask ${newer.askCallId} arrived after this checkpoint; record an amended work_checkpoint naming it before the close`
+    }
     return stale
       ? 'the checkpoint is older than the configured step interval; call work_checkpoint again before the close'
       : undefined
@@ -1431,6 +1440,15 @@ export function checkpointCloseIssue(input: {
       return `bottleneck "${id}" records decisions that do not match its write-time digest; call work_checkpoint again before the close`
     }
     const order = input.checkpointOrder ?? lastCheckpointCall.seq
+    // Any answer after the checkpoint, even for a different question, needs an
+    // amendment before the close can prove the decision set is current.
+    const newerAnswer = (input.questionReplies ?? []).find(
+      (reply) =>
+        reply.askCallId !== decision.askCallId && order !== undefined && reply.order > order,
+    )
+    if (newerAnswer !== undefined) {
+      return `a newer answer to ask ${newerAnswer.askCallId} arrived after the checkpoint; record an amended work_checkpoint naming it before the close`
+    }
     if (decision.kind === 'assumed') {
       const superseded = (input.questionReplies ?? []).some(
         (reply) =>
