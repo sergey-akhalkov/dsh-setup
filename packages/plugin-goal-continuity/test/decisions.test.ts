@@ -323,7 +323,7 @@ describe('checkpoint decision authentication', () => {
             },
           ]),
         ),
-      ).rejects.toThrow(/not host-authenticated/u)
+      ).rejects.toThrow(/did not authenticate|not host-authenticated/u)
     } finally {
       await userOnlyReview.cleanup()
     }
@@ -387,7 +387,7 @@ describe('checkpoint decision authentication', () => {
             },
           ]),
         ),
-      ).rejects.toThrow(/not host-authenticated/u)
+      ).rejects.toThrow(/did not authenticate|not host-authenticated/u)
     } finally {
       await unverified.cleanup()
     }
@@ -799,6 +799,42 @@ it('protects still-answerable assumptions from ledger eviction', async () => {
     expect(stored.entries).toHaveLength(50)
   } finally {
     await cleanup()
+  }
+})
+
+it('restores a signed review in a fresh host context', async () => {
+  const first = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(first.harness)
+    const call = await first.harness.question(ASK)
+    first.harness.dispatchQuestion(call.callId, { pending: true, callId: call.callId })
+    const second = await BlockReviewHarness.create(
+      { respond: () => operational() },
+      {},
+      { id: first.harness.goal?.id },
+      first.harness.workspace,
+    )
+    try {
+      roundTurn(second.harness)
+      const retry = await second.harness.question(ASK)
+      second.harness.dispatchQuestion(retry.callId, { pending: true, callId: retry.callId })
+      const result = await second.harness.checkpoint(
+        planWith([
+          {
+            id: 'stand-mode-context',
+            askCallId: retry.callId,
+            kind: 'assumed',
+            option: DEFAULT_LABEL,
+            reversible: true,
+          },
+        ]),
+      )
+      expect(result.text).toContain('decisions: 1')
+    } finally {
+      await second.cleanup()
+    }
+  } finally {
+    await first.cleanup()
   }
 })
 
