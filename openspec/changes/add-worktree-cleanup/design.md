@@ -373,6 +373,24 @@ Intentional deviations, each backed by a requirement in this change:
 - The mockups are the visual target and can drift from the implementation. → A mockup-parity task in
   the serial lane compares the rendered panel and the overview at 718px and narrow width.
 
+## Risk posture
+
+- **Supported Host and filesystem assumptions:** local checkout-backed Git repositories whose
+  worktree registrations live under the canonical common directory's `worktrees` directory; paths,
+  file IDs, and identities are compared canonically. A filesystem that cannot prove identity or
+  containment is treated as incomplete, never clean.
+- **Intended destructive outcome:** only an owner-acknowledged, fingerprint-bound force delete may
+  remove uncommitted, untracked, or ignored files. The named loss, the ignored-files warning, and the
+  detached-branch warning are the intended consequence of that confirmation; permanent protections
+  (primary, DSH-owned, locked, snapshots, containment, live turn) are never overridden.
+- **Unintended loss or disclosure:** a review never writes the index, runs a configured textconv or
+  external diff helper, or reads through an escaping link. A stale or unverifiable loss set is
+  refused with refreshed details rather than deleted.
+- **P1 defect budget:** residual P1 races (for example a change landing between the last status check
+  and the remove call) are accepted only for bounded, reviewable read paths and are recorded as
+  follow-ups; any P0 in a focused re-review blocks archive. The task record remains the authority for
+  the current defect count.
+
 ## Migration Plan
 
 1. Keep the existing Host safety, report store, and route registration. Add the size/overview/diff

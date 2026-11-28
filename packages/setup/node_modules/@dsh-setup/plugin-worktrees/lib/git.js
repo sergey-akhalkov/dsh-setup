@@ -254,22 +254,46 @@ export function isCanonicalInside(parent, child) {
  * (an intermediate symlink or junction), or the parent does not exist.
  */
 export async function containedLeaf(root, relative) {
-    const clean = relative.replace(/[\\/]+$/u, '');
+    // Git paths use `/`; a backslash is a legal POSIX filename character and
+    // must not be treated as a separator or stripped as one.
+    const clean = relative.replace(/\/+$/u, '');
     if (clean === '')
         return undefined;
     let rootReal;
-    let parentReal;
     try {
         rootReal = await realpath(root);
-        const parentRelative = dirname(clean);
-        parentReal = await realpath(parentRelative === '.' ? rootReal : join(rootReal, parentRelative));
+    }
+    catch {
+        return undefined;
+    }
+    const parentRelative = dirname(clean);
+    if (parentRelative === '.')
+        return { path: join(rootReal, basename(clean)) };
+    const segments = parentRelative.split('/');
+    let existing = rootReal;
+    let missing = -1;
+    for (let index = 0; index < segments.length; index += 1) {
+        existing = join(existing, segments[index]);
+        try {
+            await lstat(existing);
+        }
+        catch {
+            missing = index;
+            break;
+        }
+    }
+    let parentReal;
+    try {
+        // The nearest existing ancestor proves containment even when the owner
+        // deleted the whole tracked directory; the missing tail cannot be a link.
+        parentReal = await realpath(missing === -1 ? existing : dirname(existing));
     }
     catch {
         return undefined;
     }
     if (parentReal !== rootReal && !isCanonicalInside(rootReal, parentReal))
         return undefined;
-    return { path: join(parentReal, basename(clean)) };
+    return { path: join(rootReal, clean) };
 }
 /** Decode UTF-8 losslessly; undefined when the bytes are not valid UTF-8. */
 function decodeUtf8(bytes) {
@@ -577,6 +601,10 @@ function parseStatus(text, truncated) {
         };
     }
     return { changed, complete: true };
+}
+/** One bounded status-only inventory for the route's post-hash recheck. */
+export async function readStatusSnapshot(cwd, options = {}) {
+    return readStatus(optionsWithDefaults(options), cwd);
 }
 /** Read `git ls-files -v` and verify every flagged path's content against the index. */
 async function readFlagged(options, cwd) {
@@ -1088,7 +1116,7 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
         flaggedComplete = false;
         flaggedIssue = `the flagged-file state could not be read: ${errorText(error)}`;
     }
-    const [submodule, initialNested] = await Promise.all([
+    let [submodule, initialNested] = await Promise.all([
         readSubmodule(resolved, cwd),
         readNestedCheckouts(cwd, undefined, undefined, undefined, signal),
     ]);
@@ -1112,7 +1140,12 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
     // The revalidation hashes flagged content after the walk, so a nested marker
     // can appear during that pass. Re-scan containment after the final hash.
     if (flagged.length > 0) {
-        const after = await readNestedCheckouts(cwd, undefined, undefined, undefined, signal);
+        const [after, submoduleAfter] = await Promise.all([
+            readNestedCheckouts(cwd, undefined, undefined, undefined, signal),
+            readSubmodule(resolved, cwd),
+        ]);
+        if (submoduleAfter.populated)
+            submodule = submoduleAfter;
         nested = {
             checkouts: [...new Set([...nested.checkouts, ...after.checkouts])],
             complete: nested.complete && after.complete,
@@ -1122,17 +1155,51 @@ export async function readWorktree(checkout, identity, options = {}, signal) {
         };
     }
     const status = await readStatus(resolved, cwd, signal);
-    const activityMs = await activityMsFor(cwd, [
+    // A flagged edit made during the status read is invisible to status. Verify
+    // it again after that read; the containment and submodule scans that follow
+    // the final hash close the same window for a new child checkout.
+    if (flagged.length > 0) {
+        try {
+            const finalFlagged = await readFlagged(resolved, cwd);
+            flagged = finalFlagged.flagged;
+            if (!finalFlagged.complete)
+                flaggedComplete = false;
+            if (flaggedIssue === undefined && finalFlagged.issue !== undefined) {
+                flaggedIssue = finalFlagged.issue;
+            }
+        }
+        catch (error) {
+            flaggedComplete = false;
+            flaggedIssue ??= `the flagged-file state could not be revalidated after status: ${errorText(error)}`;
+        }
+        const [submoduleFinal, nestedFinal] = await Promise.all([
+            readSubmodule(resolved, cwd),
+            readNestedCheckouts(cwd, undefined, undefined, undefined, signal),
+        ]);
+        if (submoduleFinal.populated)
+            submodule = submoduleFinal;
+        nested = {
+            checkouts: [...new Set([...nested.checkouts, ...nestedFinal.checkouts])],
+            complete: nested.complete && nestedFinal.complete,
+            ...((nested.issue ?? nestedFinal.issue) === undefined
+                ? {}
+                : { issue: nested.issue ?? nestedFinal.issue }),
+        };
+    }
+    const activity = await activityMsFor(cwd, [
         ...status.changed.map((file) => file.path),
         // Only a verified differing flagged file is activity; touching an
         // unchanged flagged file must not postpone cleanup.
         ...flagged.filter((file) => file.differs).map((file) => file.path),
     ]);
-    // A stalled row needs a complete inactivity proof: a timed-out status read can
-    // omit a recently edited path, so an incomplete status can never establish it.
-    const activityComplete = commit.complete && status.complete;
+    const activityMs = activity.ms;
+    // A stalled row needs a complete inactivity proof: a timed-out status or
+    // flagged read, or a failed mtime lookup, can omit a recently edited path.
+    const activityComplete = commit.complete && status.complete && flaggedComplete && activity.complete;
     const activityIssue = commit.issue ??
-        (status.complete ? undefined : (status.issue ?? 'the status read is incomplete'));
+        (status.complete ? undefined : (status.issue ?? 'the status read is incomplete')) ??
+        (flaggedComplete ? undefined : (flaggedIssue ?? 'the flagged-file read is incomplete')) ??
+        (activity.complete ? undefined : 'a changed path modification time could not be read');
     // A tracked gitlink's checkout is a submodule, not another repository's
     // checkout; the policy keeps the two reasons apart.
     const gitlinks = new Set(submodule.gitlinks);
@@ -1368,17 +1435,20 @@ async function readCommitTime(options, cwd, head) {
 }
 async function activityMsFor(root, paths) {
     let newest = 0;
+    let complete = true;
     for (const path of paths) {
         try {
             // The changed directory entry's own mtime: a symlink target is not the edit.
             const stats = await lstat(join(root, path));
             newest = Math.max(newest, stats.mtimeMs);
         }
-        catch {
+        catch (error) {
             // A deleted path has no mtime; the commit time still bounds activity.
+            if (error.code !== 'ENOENT')
+                complete = false;
         }
     }
-    return newest;
+    return { ms: newest, complete };
 }
 function errorText(error) {
     return error instanceof Error ? error.message : String(error);
@@ -1696,7 +1766,7 @@ function sameSafetySnapshot(left, right) {
  * a registered worktree; a registration that changed during the read is
  * returned with `changedReason` and unproven ancestry.
  */
-export async function readCandidateWorktree(workspace, wantedPath, options = {}, signal) {
+export async function readCandidateWorktree(workspace, wantedPath, options = {}, signal, expectedCommonDir) {
     const resolved = optionsWithDefaults(options);
     const identity = await resolveRepositoryIdentity(workspace, options);
     const before = await listCheckouts(workspace, options);
@@ -1754,6 +1824,42 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
             identity: finalIdentity,
             facts: verified,
             changedReason: 'the checkout changed during the final verification',
+        };
+    }
+    // The full verification is expensive. Re-read the registration and base
+    // after it so a detach, head move, or base-ref loss during that scan cannot
+    // reuse the saved values; also bind the result to the expected repository.
+    const last = await listCheckouts(workspace, options);
+    const lastPaths = await Promise.all(last.map(async (checkout) => canonical(checkout.path)));
+    const lastIndex = lastPaths.findIndex((path) => path !== undefined && samePath(path, wantedPath));
+    if (lastIndex === -1)
+        return undefined;
+    const lastEntry = last[lastIndex];
+    const lastPrimaryIndex = lastPaths.findIndex((path) => path !== undefined && samePath(path, identity.primary));
+    const lastPrimary = lastPrimaryIndex === -1 ? undefined : last[lastPrimaryIndex];
+    const lastBase = lastPrimary === undefined
+        ? {}
+        : await selectBase(resolved, identity.primary, lastPrimary.branch);
+    const lastRepository = await resolveRepositoryIdentity(workspace, options);
+    const lastIdentity = {
+        primary: lastRepository.primary,
+        commonDir: lastRepository.commonDir,
+        bare: lastRepository.bare,
+        ...(lastBase.base === undefined ? {} : { base: lastBase.base }),
+        ...(lastBase.baseCommit === undefined ? {} : { baseCommit: lastBase.baseCommit }),
+    };
+    const registrationMoved = registrationChange(afterEntry, lastEntry) !== undefined ||
+        lastBase.base !== finalBase.base ||
+        lastBase.baseCommit !== finalBase.baseCommit ||
+        lastRepository.commonDir !== identity.commonDir;
+    if (registrationMoved ||
+        (expectedCommonDir !== undefined && lastRepository.commonDir !== expectedCommonDir)) {
+        return {
+            identity: lastIdentity,
+            facts: withoutAncestry(verified),
+            changedReason: expectedCommonDir !== undefined && lastRepository.commonDir !== expectedCommonDir
+                ? 'the repository identity changed during the final verification'
+                : 'the checkout changed during the final verification',
         };
     }
     return { identity: finalIdentity, facts: baseChanged ? withoutAncestry(verified) : verified };

@@ -208,7 +208,7 @@ describe('sweep execution', () => {
     expect(calls.removed).toEqual([])
     if (outcome.status !== 'ran') return
     expect(outcome.report.kept[0]?.status).toBe('in use')
-    expect(outcome.report.kept[0]?.reason).toContain('agents are running')
+    expect(outcome.report.kept[0]?.reason).toContain('could not be verified')
   })
 
   it('keeps a worktree made dirty between plan and removal', async () => {

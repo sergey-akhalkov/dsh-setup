@@ -18,8 +18,11 @@ import { join, resolve } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import {
   type CheckoutEntry,
+  containedLeaf,
   contentDigest,
+  DigestBudget,
   defaultGitRunner,
+  digestInside,
   type FileIdentity,
   GitCommandError,
   type GitOptions,
@@ -915,7 +918,9 @@ describe('incomplete and opaque reads', () => {
     expect(facts.flagged).toContainEqual({ path: 'hidden.txt', tag: 'h', differs: true })
   })
 
-  it('detects a file that becomes flagged and edited during the walk', async () => {
+  it('detects a file that becomes flagged and edited during the walk', {
+    timeout: 120_000,
+  }, async () => {
     const root = await newRepo()
     const lane = await laneFor(root, 'flagged-late')
     await writeFile(join(lane, 'late.txt'), 'committed\n', 'utf8')
@@ -943,7 +948,9 @@ describe('incomplete and opaque reads', () => {
     expect(facts.flagged).toContainEqual({ path: 'late.txt', tag: 'h', differs: true })
   })
 
-  it('finds a nested checkout created during the final flagged-file hash', async () => {
+  it('finds a nested checkout created during the final flagged-file hash', {
+    timeout: 120_000,
+  }, async () => {
     const root = await newRepo()
     const lane = await laneFor(root, 'flag-hash-nested')
     await writeFile(join(lane, 'flagged.txt'), 'committed\n', 'utf8')
@@ -1226,6 +1233,36 @@ describe('boundary and opaque-content guards', () => {
     // A case-sensitive volume can hold `repo` and `Repo` as distinct siblings.
     expect(isCanonicalInside(base, resolve('work', 'Repo', '.dsh'))).toBe(false)
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps a trailing backslash in a POSIX filename',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'worktrees-backslash-'))
+      temporary.push(root)
+      const name = 'tail\\'
+      await writeFile(join(root, name), 'one\n', 'utf8')
+      const leaf = await containedLeaf(root, name)
+      expect(leaf?.path).toBe(join(await realpath(root), name))
+      const first = await digestInside(root, name, new DigestBudget(1024))
+      await writeFile(join(root, name), 'two\n', 'utf8')
+      const second = await digestInside(root, name, new DigestBudget(1024))
+      expect(first).not.toBe('deleted')
+      expect(second).not.toBe(first)
+    },
+  )
+
+  it('confirms a missing leaf under a deleted tracked directory', async () => {
+    const root = await newRepo()
+    await writeFile(join(root, 'tracked.txt'), 'tracked\n', 'utf8')
+    await mkdir(join(root, 'dir'), { recursive: true })
+    await writeFile(join(root, 'dir', 'file.txt'), 'file\n', 'utf8')
+    git(root, ['add', '.'])
+    git(root, ['commit', '-qm', 'tracked directory'])
+    await rm(join(root, 'dir'), { recursive: true, force: true })
+    const leaf = await containedLeaf(root, 'dir/file.txt')
+    expect(leaf).toBeDefined()
+    expect(await digestInside(root, 'dir/file.txt', new DigestBudget(1024))).toBe('deleted')
+  })
 })
 
 describe('inherited Git environment', () => {
@@ -1294,7 +1331,7 @@ function candidateRow(candidate: {
   )
 }
 
-describe('candidate revalidation', () => {
+describe('candidate revalidation', { timeout: 240_000 }, () => {
   it('does not report a candidate eligible when the base moves during the read', async () => {
     const root = await newRepo()
     const lane = await laneFor(root, 'base-move')

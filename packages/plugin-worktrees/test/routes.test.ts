@@ -1431,6 +1431,56 @@ describe('live turn is a permanent removal refusal', { timeout: 240_000 }, () =>
 })
 
 describe('review and removal binding', { timeout: 240_000 }, () => {
+  it('refuses a file that appears during the final hash', async () => {
+    const { root, lane } = await confirmableLane('worktrees-post-hash-')
+    const removals: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') removals.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const host = hostFor({ root }, CONFIG, { runGit: recording })
+    try {
+      const baseRoutes = createWorktreeRoutes(host.routes)
+      const detail = await get(baseRoutes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const shown = (await detail.json()) as DetailPayload
+      expect(shown.confirmation).toBeDefined()
+      let injected = false
+      const routes = createWorktreeRoutes({
+        ...host.routes,
+        readStatus: async (path) => {
+          if (!injected && path === shown.worktree.path) {
+            injected = true
+            await writeFile(join(shown.worktree.path, 'late.txt'), 'late\n', 'utf8')
+            return {
+              changed: [
+                ...shown.files.map((file) => ({ ...file })),
+                { path: 'late.txt', code: '??', untracked: true },
+              ],
+              complete: true,
+            }
+          }
+          return { changed: [...shown.files], complete: true }
+        },
+      })
+      const refused = await post(routes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: shown.confirmation?.fingerprint,
+      })
+      expect(refused.status).toBe(409)
+      expect(injected).toBe(true)
+      const body = (await refused.json()) as {
+        detail?: { files?: Array<{ path: string }> }
+      }
+      expect(body.detail?.files?.some((file) => file.path === 'late.txt')).toBe(true)
+      expect(removals).toHaveLength(0)
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      host.dispose()
+    }
+  })
+
   it('refuses a direct removal when no synchronous agent count exists', async () => {
     const { root, lane } = await confirmableLane('worktrees-no-sync-')
     const removals: Array<readonly string[]> = []

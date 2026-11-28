@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -315,6 +316,36 @@ describe('bounded change review', { timeout: 240_000 }, () => {
         true,
       )
     } finally {
+      host.dispose()
+    }
+  })
+  it('never runs a configured textconv driver while reviewing', { timeout: 120_000 }, async () => {
+    const { container, root } = await fixture()
+    const marker = join(container, 'textconv-invoked')
+    const converter = join(container, 'textconv.cjs')
+    await writeFile(
+      converter,
+      `require('node:fs').writeFileSync(process.env.WORKTREES_TEXTCONV_MARKER, 'invoked')\n`,
+      'utf8',
+    )
+    git(root, ['config', 'diff.marker.textconv', `node ${converter}`])
+    await writeFile(join(root, '.gitattributes'), '*.dat diff=marker\n', 'utf8')
+    await writeFile(join(root, 'data.dat'), 'one\n', 'utf8')
+    git(root, ['add', '.gitattributes', 'data.dat'])
+    git(root, ['commit', '-qm', 'textconv fixture'])
+    const lane = join(container, 'lane-textconv')
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-textconv', lane])
+    await writeFile(join(lane, 'data.dat'), 'two\n', 'utf8')
+    const host = hostFor(root)
+    const previous = process.env.WORKTREES_TEXTCONV_MARKER
+    process.env.WORKTREES_TEXTCONV_MARKER = marker
+    try {
+      const reviewed = await diff(createWorktreeRoutes(host.routes), lane)
+      expect(reviewed.status).toBe(200)
+      expect(existsSync(marker)).toBe(false)
+    } finally {
+      if (previous === undefined) delete process.env.WORKTREES_TEXTCONV_MARKER
+      else process.env.WORKTREES_TEXTCONV_MARKER = previous
       host.dispose()
     }
   })

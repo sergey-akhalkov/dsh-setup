@@ -175,6 +175,16 @@ describe('derived status', () => {
     }
   })
 
+  it('names the disabled scope alongside a live turn', () => {
+    const row = plan(facts('/repo/main/../wt-idle'), {
+      liveAgents: 1,
+      config: { ...CONFIG, autoRemove: 'off' },
+    })
+    expect(row.permanent).toBe(true)
+    expect(row.reason).toContain('running a turn')
+    expect(row.reason).toContain('autoRemove: off')
+  })
+
   it('keeps the zero-agent idle-window row confirmable', () => {
     const idle = facts('/repo/main/../wt-idle', { lastActivityMs: NOW - 60_000 })
     const row = plan(idle)

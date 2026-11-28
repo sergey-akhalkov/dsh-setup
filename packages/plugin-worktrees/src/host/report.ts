@@ -208,6 +208,11 @@ export class ReportStore {
       // The directory may have been replaced after validation: re-prove the
       // repository and the canonical path immediately before publishing.
       if (!(await this.identityHolds())) {
+        // The directory can still be the verified one; remove only the
+        // store-owned temporary there, never through a replacement.
+        if (created && (await this.unchanged(directory, identity))) {
+          await unlink(temporary).catch(() => undefined)
+        }
         created = false
         this.fail(at, 'the repository identity changed while the report was written')
         return false

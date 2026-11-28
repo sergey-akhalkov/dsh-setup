@@ -274,7 +274,16 @@ async function numstat(
 ): Promise<Map<string, FileStats>> {
   try {
     const { text } = await readGitText(
-      ['--literal-pathspecs', 'diff', '--numstat', '-z', '--no-renames', ...args],
+      [
+        '--literal-pathspecs',
+        'diff',
+        '--numstat',
+        '-z',
+        '--no-renames',
+        '--no-ext-diff',
+        '--no-textconv',
+        ...args,
+      ],
       cwd,
       git,
       1024 * 1024,
@@ -298,6 +307,7 @@ async function trackedDiffRaw(
         '--literal-pathspecs',
         'diff',
         '--no-ext-diff',
+        '--no-textconv',
         '--unified=3',
         '--no-renames',
         ...args,
@@ -376,7 +386,16 @@ async function reviewCommits(
   let statuses = new Map<string, string>()
   try {
     const { text } = await readGitText(
-      ['--literal-pathspecs', 'diff', '--name-status', '-z', '--no-renames', diffRange],
+      [
+        '--literal-pathspecs',
+        'diff',
+        '--name-status',
+        '-z',
+        '--no-renames',
+        '--no-ext-diff',
+        '--no-textconv',
+        diffRange,
+      ],
       cwd,
       git,
       256 * 1024,
