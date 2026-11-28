@@ -92,14 +92,19 @@ describe('cli pre-flight', () => {
 describe('cli decisions through an injected spawn', () => {
   const target = fileURLToPath(new URL('./verify-runtime.test.ts', import.meta.url))
   const fake =
-    (options: { status?: number; empty?: boolean } = {}) =>
+    (options: { status?: number; empty?: boolean; emptyResults?: boolean } = {}) =>
     (_command: string, args: readonly string[]): { status: number } => {
+      // Take measurable time so a small positive budget is genuinely exceeded.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
       const flag = args.find((value) => value.startsWith('--outputFile='))
       const output = flag?.slice('--outputFile='.length)
       if (output !== undefined && options.empty !== true) {
         writeFileSync(
           output,
-          JSON.stringify({ testResults: [{ name: target, startTime: 0, endTime: 1 }] }),
+          JSON.stringify({
+            testResults:
+              options.emptyResults === true ? [] : [{ name: target, startTime: 0, endTime: 1 }],
+          }),
         )
       }
       return { status: options.status ?? 0 }
@@ -111,7 +116,8 @@ describe('cli decisions through an injected spawn', () => {
   it('decides from the spawned run', () => {
     expect(run([], fake({ status: 1 }))).toBe(1)
     expect(run([], fake({ empty: true }))).toBe(1)
-    expect(run(['--budget', '0'], fake())).toBe(1)
+    expect(run([], fake({ emptyResults: true }))).toBe(1)
+    expect(run(['--budget', '0.001'], fake())).toBe(1)
     expect(run(['--budget', '600'], fake())).toBe(0)
   })
 })
