@@ -38,6 +38,13 @@
 - [x] 5.2 Document the bundle in `docs/plugins.md`, `README.md`, and `docs/DETAIL.md`, including the four config defaults, the permanent-versus-advisory protection split, and the report path; verify `pnpm lint` passes on the edited Markdown and the documented config keys match the schema.
 - [x] 5.3 Verify the market and installer path: the setup bundle declares the new package dependency, the installer bundle lists are unchanged, `pnpm validate:repo`, `pnpm validate:composition`, and `pnpm validate:installer` pass, and the installer validator has run the installer against a throwaway Windows profile for this revision.
 
+  Remediation (2026-11-28, merged tree `95791fbc`): after merging main's lane-roots publish-list
+  fix, the vendored `@dsh-setup/plugin-goal-continuity/lib/index.js` imported successfully (9 exports)
+  with `lane-roots.js` present. `pnpm validate:installer` passed on DSH 0.2.2-rc.2 against a throwaway
+  `ci` profile (install.ps1 run, every declared bundle selected, setup last, second run a no-op, all
+  24 checks green); `packages/setup` tree under test:
+  `fe7a0793546de11033da4666b53bc774ecdbd540`.
+
 ## Historical: first panel acceptance (superseded)
 
 > Superseded by the C redesign. Kept as evidence only; the current acceptance and gate obligations are tasks 9.3 and 9.5.
@@ -132,15 +139,32 @@
   `pnpm lint` passes on the edited Markdown.
 - [x] 9.2 Run `pnpm build` and `pnpm gen`; verify `pnpm gen:check` reports no drift and the vendored
   `@dsh-setup/plugin-worktrees` serves the new Host routes and Client bundle.
-- [x] 9.3 Run the live acceptance in a throwaway `DSH_HOME` with a seeded repository: measured sizes
+- [ ] 9.3 Run the live acceptance in a throwaway `DSH_HOME` with a seeded repository: measured sizes
   (including a partial scan), the overview with per-workspace totals, a diff for an unmerged commit
   and a dirty file, a confirmed force delete that keeps the branch, an in-use refusal, a bulk partial
   outcome, History after a sweep, a retained workspace after its last session ends, a direct in-use remove refusal, a dirty checkout whose turn starts after confirmation, a staged-only edit, a nested checkout counted once, a rescan before cache expiry, a same-path edit between diff and confirmation, an unknown-base review with force unavailable, an intermediate symlink that reads no external file, a fingerprint input budget exceeded by small-diff binaries with force unavailable, the ignored-files warning for a manual worktree, and History with `Sweep now` on the selected retained workspace. Record the before/after `git worktree list`, report files, and
   the key screenshots in `acceptance.json`.
+
+  Remediation status (2026-11-28, merged tree `95791fbc`): the code and regression suite now cover the
+  review findings (review-bound bulk fingerprints, junction containment, workspace-scoped History,
+  overview rescan, per-row bulk outcomes, pre-turn confirmation, and the preserved recorder fields).
+  The live rerun could not run in this environment. The installed DSH app is `0.2.2-rc.2`; its
+  packaged `app.asar` profile boot exits before the acceptance script can drive a session. A
+  throwaway CLI Web host (`dsh --profile accept` on a copied temp home, port 3992) started
+  successfully and served the built plugin, but every existing session was rejected with
+  `{"error":"The session is not live in this host"}`, and the Web UI's new-session flow needs an
+  interactive workspace directory chooser that headless Chrome cannot operate. The earlier rc.5 live
+  record is preserved, not relabeled as this revision. The task stays unchecked until the live
+  walkthrough is rerun with a working DSH host.
 - [x] 9.4 Check mockup parity: render the panel and overview at 718px and at a narrow width and compare
   the hierarchy, labels, states, and spacing with `mockups/worktrees-c-cleanup.png`,
   `worktrees-c-workspaces.png`, `worktrees-d-diff.png`, and `worktrees-review-sheet.png`; record any
   intentional deviation in `design.md` before closing.
+
+  Remediation (2026-11-28): the six parity renders were regenerated from the current built Client
+  (`cleanup` at 718 and 360 px, `workspaces` at 718 and 360 px, the diff sheet, and the cleanup sheet)
+  and stored with the change under `acceptance-evidence/parity/`; `acceptance.json` now references the
+  committed files rather than the absent `.tmp` paths.
 - [ ] 9.5 Run the full gate (`pnpm build`, `git diff --exit-code`, `pnpm gen:check`, `pnpm
   typecheck`, `pnpm lint`, `pnpm test`, `pnpm validate:repo`, `pnpm validate:composition`, `pnpm
   validate:installer`) and record the result.
@@ -156,6 +180,15 @@
   skips), including the built-pane, acceptance, sizes, overview, and diff suites. The failing
   workflow tests reproduce outside this change, so 9.5 stays unchecked pending a green full test
   run.
+
+  Merged-tree gate attempt (2026-11-28, merge `95791fbc`, task evidence commit `27cba118`): `pnpm
+  build`, `git diff --exit-code`, `pnpm gen:check` (748 files), `pnpm typecheck`, `pnpm lint` (0
+  errors; 24 warnings / 23 infos), `pnpm validate:repo` (1548 files), `pnpm validate:composition`,
+  and `pnpm validate:installer` all passed. `pnpm test` exited 1 under concurrent review load, not a
+  clean gate: real-timer tests hit their 40-100 s timeouts across `plugin-worktrees` (routes, host
+  index, host schedule, git submodule), `plugin-workflows`, `plugin-hindsight`, `reviews-check`, and
+  the documented `review-host` flake; the lead stopped the concurrent runs. This is not evidence for
+  a tick, so 9.5 stays unchecked.
 
 ## Workflow follow-up
 

@@ -24,7 +24,8 @@ export interface RequestTarget {
 
 /** One measured size as the Host returns it. */
 export interface SizeMeasurement {
-  readonly bytes: number
+  /** null when no complete measurement exists and the latest scan failed. */
+  readonly bytes: number | null
   readonly measuredAt: string
   readonly partial: boolean
   readonly reason?: string
@@ -56,6 +57,8 @@ export interface WorktreeRow {
   readonly merged: boolean | null
   readonly changedFiles: number
   readonly unmergedCommits: number
+  /** The Host can issue a review-bound force confirmation for this row. */
+  readonly confirmable: boolean
   /** The last measured disk usage; null until a scan ran. */
   readonly size: SizeMeasurement | null
 }
@@ -256,14 +259,20 @@ function count(value: unknown): number | undefined {
 function decodeSize(value: unknown): SizeMeasurement | undefined {
   if (value === null) return undefined
   if (!isRecord(value)) return undefined
-  const bytes = count(value.bytes)
+  const bytes = value.bytes === null ? null : count(value.bytes)
   const measuredAt = text(value.measuredAt)
   const partial = flag(value.partial)
   const reason = value.reason === undefined ? undefined : text(value.reason)
-  if (bytes === undefined || measuredAt === undefined || partial === undefined) return undefined
+  if (
+    (value.bytes !== null && bytes === undefined) ||
+    measuredAt === undefined ||
+    partial === undefined
+  ) {
+    return undefined
+  }
   if (value.reason !== undefined && reason === undefined) return undefined
   return {
-    bytes,
+    bytes: bytes ?? null,
     measuredAt,
     partial,
     ...(reason === undefined ? {} : { reason }),
@@ -286,6 +295,7 @@ function decodeRow(value: unknown): WorktreeRow | undefined {
   const primary = flag(value.primary) ?? status === 'primary'
   const changedFiles = countOf(value.changedFiles)
   const unmergedCommits = countOf(value.unmergedCommits)
+  const confirmable = flag(value.confirmable) ?? false
   const merged = value.merged === undefined || value.merged === null ? null : flag(value.merged)
   const size = value.size === undefined ? null : value.size === null ? null : decodeSize(value.size)
   if (
@@ -323,6 +333,7 @@ function decodeRow(value: unknown): WorktreeRow | undefined {
     merged: merged ?? null,
     changedFiles,
     unmergedCommits,
+    confirmable,
     size: size ?? null,
   }
 }

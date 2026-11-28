@@ -50,6 +50,8 @@ export interface GitOptions {
     readonly maxUnmergedCommits?: number;
     /** Concurrency of per-worktree reads. */
     readonly worktreeConcurrency?: number;
+    /** Deadline for one worktree's initial inventory read; expiry keeps the row. */
+    readonly worktreeTimeoutMs?: number;
 }
 /**
  * One read-only Git command for the panel's review and fingerprint paths.
@@ -137,6 +139,21 @@ export interface RepositoryFacts {
 export declare function samePath(left: string, right: string): boolean;
 /** Whether `child` is strictly inside `parent` (never equal). */
 export declare function isInside(parent: string, child: string): boolean;
+/**
+ * Exact containment for paths that were already canonicalized with `realpath`.
+ * On Windows the host path comparison folds case; two siblings that differ only
+ * by case on a case-sensitive volume are still distinct, so containment checks
+ * must compare the canonical names case-sensitively.
+ */
+export declare function isCanonicalInside(parent: string, child: string): boolean;
+/**
+ * Resolve one checkout-relative path's parent with `realpath`, keeping the leaf
+ * itself unfollowed. undefined means the parent resolves outside the checkout
+ * (an intermediate symlink or junction), or the parent does not exist.
+ */
+export declare function containedLeaf(root: string, relative: string): Promise<{
+    readonly path: string;
+} | undefined>;
 /** Parse one `git worktree list --porcelain` document. */
 export declare function parseWorktreeList(text: string): CheckoutEntry[];
 /** Parse one `git worktree list --porcelain -z` document; NUL fields, empty field ends a block. */
@@ -171,7 +188,7 @@ export interface NestedDirectoryEntry {
  * included. Bounded: a scan that hits a cap or cannot read a directory proves
  * nothing about the rest, so it reports incomplete instead of clear.
  */
-export declare function readNestedCheckouts(root: string, openDirectory?: (path: string) => Promise<AsyncIterable<NestedDirectoryEntry>>, markerExists?: (path: string) => Promise<boolean>): Promise<{
+export declare function readNestedCheckouts(root: string, openDirectory?: (path: string) => Promise<AsyncIterable<NestedDirectoryEntry>>, markerExists?: (path: string) => Promise<boolean>, sameEntry?: (left: string, right: string) => Promise<boolean | undefined>): Promise<{
     checkouts: string[];
     complete: boolean;
     issue?: string;
@@ -188,6 +205,25 @@ export declare function mapLimit<T, R>(items: readonly T[], limit: number, mappe
 export declare class ContentBudgetError extends Error {
     constructor(message: string);
 }
+/** The loss set changed while it was being fingerprinted. */
+export declare class ContentBoundaryError extends Error {
+    constructor(message: string);
+}
+/** One shared byte budget across every file in one fingerprint calculation. */
+export declare class DigestBudget {
+    readonly limit: number;
+    private used;
+    constructor(limit: number);
+    get remaining(): number;
+    charge(bytes: number): void;
+}
+/**
+ * Hash one checkout-relative path under a shared budget. Intermediate symlinks
+ * and junctions are resolved before the leaf is inspected, so a parent that
+ * points outside the checkout is refused without opening the external file. A
+ * leaf symlink keeps its raw-target-byte digest and is never followed.
+ */
+export declare function digestInside(root: string, relative: string, budget: DigestBudget): Promise<string>;
 /**
  * The sha256 of one file's content, its symlink target bytes, or a fixed marker.
  * `maxBytes` bounds one regular file's read so an oversized loss set cannot

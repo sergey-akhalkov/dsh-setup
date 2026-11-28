@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -21,7 +21,9 @@ import {
   type ListPayload,
   type OverviewPayload,
   WORKTREE_OVERVIEW_ROUTE,
+  WORKTREE_REPORTS_ROUTE,
   WORKTREE_SIZES_ROUTE,
+  WORKTREE_SWEEP_ROUTE,
   WORKTREES_ROUTE,
 } from '../src/host/routes.ts'
 import { measureCheckout } from '../src/host/sizes.ts'
@@ -254,6 +256,42 @@ describe('workspaces overview', { timeout: 120_000 }, () => {
     }
   })
 
+  it('refuses a retained identifier after its primary path is reused', async () => {
+    const paths = await fixture()
+    const host = hostFor(paths)
+    try {
+      await host.identify(paths.root)
+      const routes = createWorktreeRoutes(host.routes)
+      const overview = (await (
+        await get(routes, WORKTREE_OVERVIEW_ROUTE, { session: 's1' })
+      ).json()) as OverviewPayload
+      const id = overview.workspaces[0]?.id
+      expect(id).toBeDefined()
+
+      // Reuse the enrolled primary path as a linked checkout of another
+      // repository: its common directory differs from the enrolled one.
+      await rename(paths.root, `${paths.root}-old`)
+      const other = join(paths.container, 'repo-b')
+      await initRepo(other)
+      git(other, ['worktree', 'add', '-q', '-b', 'lane-replacement', paths.root])
+      await writeFile(join(paths.root, 'replacement.txt'), 'replacement\n', 'utf8')
+      git(paths.root, ['add', '.'])
+      git(paths.root, ['commit', '-qm', 'replacement work'])
+
+      for (const route of [WORKTREES_ROUTE, WORKTREE_REPORTS_ROUTE]) {
+        const response = await get(routes, route, { workspace: id ?? '' })
+        expect(response.status).toBe(400)
+      }
+      const swept = await post(routes, WORKTREE_SWEEP_ROUTE, { workspace: id ?? '' })
+      expect(swept.status).toBe(400)
+      // The replacement repository is untouched and still has its lane.
+      expect(git(other, ['worktree', 'list', '--porcelain']).replaceAll('\\', '/')).toContain(
+        paths.root.replaceAll('\\', '/'),
+      )
+    } finally {
+      host.dispose()
+    }
+  })
   it('keeps a retained workspace addressable by its Host-issued id after its session ends', async () => {
     const paths = await fixture()
     let live = true

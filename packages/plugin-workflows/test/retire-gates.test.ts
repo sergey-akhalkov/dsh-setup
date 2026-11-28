@@ -10,7 +10,7 @@ import {
 } from '../src/host/definitions.ts'
 import { commandMatches, verifyEvidence } from '../src/host/evidence.ts'
 import { evaluateArchiveGate, evaluateTurnClose } from '../src/host/gates.ts'
-import { adHocLaneFingerprint } from '../src/host/lanes.ts'
+import { adHocLaneFingerprint, planHeadingFingerprint } from '../src/host/lanes.ts'
 import {
   checkpointCloseIssue,
   parityLoadIssues,
@@ -539,7 +539,7 @@ describe('owned checkpoint decisions', () => {
             owner: ' lead ',
             action: 'lead_action',
             blockingLanes: ['edit'],
-            targets: [' src '],
+            targets: [' notes '],
           },
         },
         checkpointId: 'checkpoint-1-aaaaaaaa',
@@ -556,7 +556,7 @@ describe('owned checkpoint decisions', () => {
             ok: true,
             at: 300,
           },
-          { toolName: 'write', arguments: { file_path: 'src/app.ts' }, ok: true, at: 300 },
+          { toolName: 'write', arguments: { file_path: 'notes/app.md' }, ok: true, at: 300 },
           {
             toolName: 'work_checkpoint',
             arguments: {
@@ -740,6 +740,21 @@ describe('owned checkpoint decisions', () => {
         record,
         checkpointId: 'checkpoint-1-aaaaaaaa',
         observations: [{ toolName: 'write', arguments: { file_path: 'src/app.ts' }, ok: true }],
+        assignments: [
+          {
+            laneKey: 'a',
+            fingerprint: adHocLaneFingerprint({
+              id: 'a',
+              owner: 'lane-a',
+              scope: ['src'],
+              mode: 'write',
+            }),
+            handle: 'child-a',
+            callId: 'call-a',
+            mode: 'write',
+            root: '/tmp/wt-a',
+          },
+        ],
         bottleneckAge: 2,
         fresh: true,
         workerVisible: false,
@@ -881,6 +896,7 @@ describe('owned checkpoint decisions', () => {
       enforceParallel: true,
     })
     expect(oneWorker).toContain('positions 2')
+    expect(oneWorker).toContain('"b"')
     expect(oneWorker).not.toContain('positions 1, 2')
   })
 
@@ -938,6 +954,21 @@ describe('owned checkpoint decisions', () => {
         record: { ...record, bottleneckAge: undefined },
         checkpointId: 'checkpoint-1-aaaaaaaa',
         observations: [{ toolName: 'write', arguments: { file_path: 'src/app.ts' }, ok: true }],
+        assignments: [
+          {
+            laneKey: 'a',
+            fingerprint: adHocLaneFingerprint({
+              id: 'a',
+              owner: 'lane-a',
+              scope: ['src'],
+              mode: 'write',
+            }),
+            handle: 'child-a',
+            callId: 'call-a',
+            mode: 'write',
+            root: '/tmp/wt-a',
+          },
+        ],
         bottleneckAge: 2,
         fresh: false,
         workerVisible: true,
@@ -2311,4 +2342,194 @@ describe('owned task-review definition', () => {
     expect(taskReviewCompletion(workspace, 'missing-change')).toBeUndefined()
     await rm(workspace, { recursive: true, force: true })
   })
+})
+
+describe('review-round checkpoint close regressions', () => {
+  it('refuses recursive overlap in either lane order', () => {
+    const lanes = [
+      { id: 'a', owner: 'lane-a', scope: ['src/**', 'resource:stand'], state: 'running' },
+      { id: 'b', owner: 'lane-b', scope: ['src/file.ts', 'resource:stand'], state: 'running' },
+    ]
+    for (const order of [lanes, [lanes[1], lanes[0]]]) {
+      expect(
+        checkpointCloseIssue({
+          record: { outcome: 'continue', lanes: order, bottleneck: undefined },
+          checkpointId: 'checkpoint-1-aaaaaaaa',
+          observations: [],
+          bottleneckAge: 2,
+          fresh: true,
+          workerVisible: true,
+          enforceParallel: true,
+          workspace: '/workspace',
+        }),
+      ).toContain('overlap in their path scopes')
+    }
+  })
+
+  it('inherits the stored read mode when the raw lane omits it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'retire-mode-'))
+    const change = join(root, 'openspec', 'changes', 'demo')
+    await mkdir(change, { recursive: true })
+    const title = '1. Read (`mode: read`, owns `docs/x`)'
+    await writeFile(join(change, 'tasks.md'), `# Tasks\n\n## ${title}\n\n- [ ] 1.1 Work\n`, 'utf8')
+    const issue = checkpointCloseIssue({
+      record: {
+        outcome: 'continue',
+        lanes: [
+          { id: 'demo#1', owner: 'lane-a', scope: ['docs/x'], state: 'running', mode: 'read' },
+        ],
+        bottleneck: { id: 'next', owner: 'lead', action: 'worker_start', blockingLanes: [] },
+      },
+      checkpointArguments: {
+        lanes: [{ id: 'demo#1', owner: 'lane-a', scope: ['docs/x'], state: 'running' }],
+      },
+      checkpointId: 'checkpoint-1-aaaaaaaa',
+      observations: [],
+      bottleneckAge: 2,
+      fresh: true,
+      workerVisible: true,
+      enforceParallel: true,
+      workspace: root,
+      assignments: [
+        {
+          laneKey: title,
+          planTag: 'demo#1',
+          change: 'demo',
+          fingerprint: planHeadingFingerprint('demo', { title, owned: ['docs/x'] }),
+          handle: 'child-a',
+          callId: 'call-a',
+          mode: 'read',
+        },
+      ],
+    })
+    expect(issue).not.toContain('changed mode')
+  })
+
+  it('does not let a plan tag from one position cover an identical sibling', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'retire-tag-'))
+    const change = join(root, 'openspec', 'changes', 'demo')
+    await mkdir(change, { recursive: true })
+    await writeFile(
+      join(change, 'tasks.md'),
+      '# Tasks\n\n## 1. Same\n\n- [ ] 1.1 A\n\n## 2. Same\n\n- [ ] 2.1 B\n',
+      'utf8',
+    )
+    const issue = checkpointCloseIssue({
+      record: {
+        checkpoint: 'checkpoint-1-aaaaaaaa',
+        outcome: 'continue',
+        lanes: [
+          { id: 'demo#1', owner: 'lane-a', scope: ['src/a.ts'], state: 'running' },
+          { id: 'demo#2', owner: 'lane-b', scope: ['src/b.ts'], state: 'running' },
+        ],
+        bottleneck: undefined,
+      },
+      checkpointId: 'checkpoint-1-aaaaaaaa',
+      observations: [],
+      bottleneckAge: 2,
+      fresh: true,
+      workerVisible: true,
+      enforceParallel: true,
+      workspace: root,
+      assignments: [
+        {
+          laneKey: '1. Same',
+          planTag: 'demo#1',
+          change: 'demo',
+          fingerprint: planHeadingFingerprint('demo', { title: '1. Same', owned: [] }),
+          handle: 'child-a',
+          callId: 'call-a',
+          mode: 'write',
+        },
+      ],
+    })
+    expect(issue).toContain('positions 2')
+    expect(issue).not.toContain('positions 1, 2')
+  })
+
+  it('refuses a lead write inside a declared worker lane', () => {
+    expect(
+      checkpointCloseIssue({
+        record: {
+          outcome: 'continue',
+          lanes: [{ id: 'a', owner: 'lane-a', scope: ['src'], state: 'running' }],
+          bottleneck: {
+            id: 'guard',
+            owner: 'lead',
+            action: 'lead_action',
+            blockingLanes: [],
+            targets: ['src/app.ts'],
+          },
+        },
+        checkpointId: 'checkpoint-1-aaaaaaaa',
+        observations: [{ toolName: 'write', arguments: { file_path: 'src/app.ts' }, ok: true }],
+        assignments: [
+          {
+            laneKey: 'a',
+            fingerprint: adHocLaneFingerprint({
+              id: 'a',
+              owner: 'lane-a',
+              scope: ['src'],
+              mode: 'write',
+            }),
+            handle: 'child-a',
+            callId: 'call-a',
+            mode: 'write',
+            root: '/tmp/wt-a',
+          },
+        ],
+        bottleneckAge: 2,
+        fresh: true,
+        workerVisible: true,
+        enforceParallel: true,
+        workspace: '/workspace',
+      }),
+    ).toContain('lead_action whose target is inside a live worker lane')
+  })
+})
+
+it('reconciles a live plan assignment with an omitted or lead-relabelled lane', () => {
+  const assignment = {
+    laneKey: '1. Engine',
+    planTag: 'demo#1',
+    change: 'demo',
+    fingerprint: planHeadingFingerprint('demo', { title: '1. Engine', owned: [] }),
+    handle: 'child-a',
+    callId: 'call-a',
+    mode: 'write' as const,
+  }
+  const omitted = checkpointCloseIssue({
+    record: {
+      checkpoint: 'checkpoint-1-aaaaaaaa',
+      outcome: 'continue',
+      lanes: [{ id: 'demo#2', owner: 'lane-b', scope: ['src/b.ts'], state: 'running' }],
+      bottleneck: undefined,
+    },
+    checkpointId: 'checkpoint-1-aaaaaaaa',
+    observations: [],
+    bottleneckAge: 2,
+    fresh: true,
+    workerVisible: true,
+    enforceParallel: true,
+    workspace: '/workspace',
+    assignments: [assignment],
+  })
+  expect(omitted).toContain('omits the live worker lane "demo#1"')
+  const relabelled = checkpointCloseIssue({
+    record: {
+      checkpoint: 'checkpoint-1-aaaaaaaa',
+      outcome: 'continue',
+      lanes: [{ id: 'demo#1', owner: 'lead', scope: ['src/a.ts'], state: 'running' }],
+      bottleneck: undefined,
+    },
+    checkpointId: 'checkpoint-1-aaaaaaaa',
+    observations: [],
+    bottleneckAge: 2,
+    fresh: true,
+    workerVisible: true,
+    enforceParallel: true,
+    workspace: '/workspace',
+    assignments: [assignment],
+  })
+  expect(relabelled).toContain('relabels the live worker lane "demo#1" as lead-owned')
 })

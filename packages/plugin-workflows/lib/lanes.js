@@ -11,8 +11,8 @@ export const PLAN_LANE_ID = /^([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)$/u;
 export const LANE_ID = /^[a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?$/u;
 /** A non-empty checkpoint record id: the generated `checkpoint-<turn>-<hash>`. */
 const CHECKPOINT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u;
-const PLAN_TAG = /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_-])/gu;
-const CHECKPOINT_TAG = /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?)(?![0-9A-Za-z_-])/gu;
+const PLAN_TAG = /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_#-])/gu;
+const CHECKPOINT_TAG = /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?)(?![0-9A-Za-z_#-])/gu;
 /** The worker start fields one tag may appear in; never the prompt. */
 const TAG_FIELDS = ['name', 'description'];
 function tagsIn(text) {

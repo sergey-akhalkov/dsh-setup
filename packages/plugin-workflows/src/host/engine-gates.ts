@@ -688,7 +688,7 @@ function laneWorkerCall(
     ...(lane.mode === 'write'
       ? { checkout: `git worktree add ${relativeCheckout} -b ${branch}` }
       : {}),
-    call: `subagent(description: "${quotedArg(`${planLaneTag(change, lane)}. Lane: ${lane.title}`.slice(0, 160))}", cwd: "${cwd}", prompt: "${quotedArg(prompt)}")`,
+    call: `subagent(description: "${quotedArg(`${planLaneTag(change, lane)}. Take lane ${String(lane.n)}.`.slice(0, 160))}", cwd: "${cwd}", prompt: "${quotedArg(prompt)}")`,
     ...(sharedResources.length === 0 ? {} : { note: `resource:${sharedResources[0] ?? ''}` }),
   }
 }
@@ -738,6 +738,8 @@ export interface LaneGateInput extends GateEvidence {
    * root; a renamed heading or an exited worker leaves the lane unassigned.
    */
   readonly assignments?: readonly LaneAssignment[]
+  /** The effective session directory holding the goal checkpoint records. */
+  readonly checkpointRoot?: string
   /** The lead worktree root and the session directory the printed paths resolve from. */
   readonly leadRoot?: string
   readonly sessionCwd?: string
@@ -772,6 +774,22 @@ function isResourceEntry(entry: string): boolean {
   return entry.trim().startsWith('resource:')
 }
 
+function scopeCovers(outer: string, inner: string): boolean {
+  const fold = (value: string): string =>
+    (process.platform === 'win32' ? value.toLowerCase() : value).replaceAll('\\', '/')
+  const parts = (value: string): string[] =>
+    fold(value)
+      .split('/')
+      .filter((part) => part !== '' && part !== '.')
+  const one = parts(outer)
+  const other = parts(inner)
+  for (let index = 0; index < one.length; index += 1) {
+    if (one[index] === '**') return true
+    if (index >= other.length || one[index] !== other[index]) return false
+  }
+  return true
+}
+
 /** The plan heading one checkpoint lane covers: its plan id, or its scope. */
 function headingForLane(
   lane: CheckpointLaneView,
@@ -787,16 +805,18 @@ function headingForLane(
     if (heading === undefined) return undefined
     const scopes = lane.scope.filter((entry) => !isResourceEntry(entry))
     if (scopes.length === 0 || heading.owned.length === 0) return undefined
-    const sameScope =
-      scopes.every((scope) =>
-        heading.owned.some(
-          (owned) => laneScopeContains(scope, owned) || laneScopeContains(owned, scope),
-        ),
-      ) &&
-      heading.owned.every((owned) =>
-        scopes.some((scope) => laneScopeContains(scope, owned) || laneScopeContains(owned, scope)),
-      )
-    return sameScope ? heading : undefined
+    const normalize = (scope: string): string => scope.replace(/\/\*\*$/u, '').replace(/\/+$/u, '')
+    const equivalent = (scope: string, owned: string): boolean =>
+      normalize(scope) === normalize(owned)
+    // Coverage, not mere overlap: a one-file checkpoint lane must not make a
+    // broader heading current, while a directory and its recursive form match.
+    const headingCovered = heading.owned.every((owned) =>
+      scopes.some((scope) => scopeCovers(scope, owned) || equivalent(scope, owned)),
+    )
+    const scopesCovered = scopes.every((scope) =>
+      heading.owned.some((owned) => scopeCovers(owned, scope) || equivalent(scope, owned)),
+    )
+    return headingCovered && scopesCovered ? heading : undefined
   }
   // An ad-hoc checkpoint lane has no plan position; its scope names the heading.
   const scopes = lane.scope.filter((entry) => !isResourceEntry(entry))
@@ -822,9 +842,10 @@ async function readCheckpointLaneViews(
   workspace: string,
   session: string,
   turn: number | undefined,
+  checkpointRoot: string = workspace,
 ): Promise<{ readonly id: string; readonly lanes: readonly CheckpointLaneView[] } | undefined> {
   const directory = join(
-    workspace,
+    checkpointRoot,
     '.dsh',
     'work-checkpoints',
     createHash('sha256').update(session).digest('hex').slice(0, 16),
@@ -889,11 +910,12 @@ export async function lanePlanEvidence(
   session: string,
   turn: number | undefined,
   note: ProgressNote | undefined,
+  checkpointRoot: string = workspace,
 ): Promise<LanePlanEvidence> {
   const plan = await readPlan(workspace, change)
   if (plan === undefined) return { current: [], blocked: [], serial: [] }
   const headings = taskLanes(plan)
-  const record = await readCheckpointLaneViews(workspace, session, turn)
+  const record = await readCheckpointLaneViews(workspace, session, turn, checkpointRoot)
   const blocked = new Set<string>()
   const current = new Set<string>()
   if (record !== undefined) {
@@ -1064,6 +1086,7 @@ export async function evaluateOwnedLaneGate(input: LaneGateInput): Promise<LaneG
     input.session,
     input.turn,
     note,
+    input.checkpointRoot ?? input.workspace,
   )
   const decision = evaluateLaneParity({
     plan,

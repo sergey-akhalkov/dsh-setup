@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "fix-loop-guard-progress-budget",
+  "scope": "task",
+  "taskId": "593900f6eeeeff51",
+  "digest": "3b95114ab805a94005115cd2470eff1709bf3bfd53665901235f598eac951080",
+  "worktreeDigest": "f0afa546d4a96fbdbbec03734367e837b644c1b94c5f63a754a1eab34311ce53",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-11-28T10:53:11.420Z"
+}

@@ -2120,8 +2120,8 @@ const BOTTLENECK_ACTIONS = Object.freeze(['worker_start', 'lead_action', 'user_d
 const PLAN_LANE_ID = /^([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)$/u;
 /** The lane id grammar the one-tag parser accepts: a short name or a plan id. */
 const LANE_ID = /^[a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?$/u;
-const PLAN_TAG = /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_-])/gu;
-const CHECKPOINT_TAG = /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?)(?![0-9A-Za-z_-])/gu;
+const PLAN_TAG = /(?<![A-Za-z0-9_-])lane-tag:\s*([a-z0-9][a-z0-9-]*)#([1-9][0-9]*)(?![0-9A-Za-z_#-])/gu;
+const CHECKPOINT_TAG = /(?<![A-Za-z0-9_-])checkpoint-lane:\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\/([a-z0-9][a-z0-9-]*(?:#[1-9][0-9]*)?)(?![0-9A-Za-z_#-])/gu;
 /**
  * Every tag occurrence in a worker start's name or description, in field order.
  * Occurrences are never collapsed: two identical tags are two tags.
@@ -2155,6 +2155,9 @@ function startTagsOf(argumentsValue) {
     return tags;
 }
 /** A stable fingerprint of one lane as it stands now. */
+function laneIdDigest(id) {
+    return createHash('sha256').update(id).digest('hex').slice(0, 16);
+}
 function laneFingerprint(lane) {
     return createHash('sha256')
         .update(JSON.stringify({
@@ -2324,11 +2327,27 @@ function headingToken(token) {
     }
     return {};
 }
+/** The OpenSpec root enclosing a session directory; the plan lives there. */
+function planRoot(workspace) {
+    let current = resolve(workspace);
+    for (;;) {
+        try {
+            readdirSync(join(current, 'openspec', 'changes'));
+            return current;
+        }
+        catch {
+            const parent = resolve(current, '..');
+            if (parent === current)
+                return workspace;
+            current = parent;
+        }
+    }
+}
 /** The level-2 headings of one change, or undefined when its plan is unreadable. */
 function planHeadings(workspace, change) {
     let markdown;
     try {
-        markdown = readFileSync(join(workspace, 'openspec', 'changes', change, 'tasks.md'), 'utf8');
+        markdown = readFileSync(join(planRoot(workspace), 'openspec', 'changes', change, 'tasks.md'), 'utf8');
     }
     catch {
         return undefined;
@@ -3774,6 +3793,11 @@ function composeParallelRequest(id, missing, max, lanes) {
     // Positions only: a lane id is user-authored text and is never copied into a
     // close steer, where the checkpoint record would have redacted it.
     const positions = missing.map((lane) => String(lanes.indexOf(lane) + 1)).join(', ');
+    const safe = missing.every((lane) => LANE_ID.test(lane.id) && lane.id.length <= 24);
+    const ids = missing.map((lane) => `"${lane.id}"`).join(', ');
+    const fullWithIds = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned ${missing.length === 1 ? 'lane' : 'lanes'}: ${ids}. Start each in its own call and keep the lead lane for integration (goal-continuity).`;
+    if (safe && fullWithIds.length <= max)
+        return fullWithIds;
     const full = `Work checkpoint ${id}: every runnable non-lead lane needs one tagged worker start (lane-tag: <change>#<n> for a plan lane, checkpoint-lane: ${id}/<laneId> for an ad-hoc lane). Unassigned lane positions: ${positions}. Start each in its own call and keep the lead lane for integration (goal-continuity).`;
     if (full.length <= max)
         return full;
@@ -4579,7 +4603,7 @@ function installCheckpointTool(ctx, stateFor, config) {
                 // record redacts or bounds them, so a dispatch guard sees the same
                 // identity at start and close time.
                 laneFingerprints: lanes.map((lane) => ({
-                    id: lane.id,
+                    idDigest: laneIdDigest(lane.id),
                     fingerprint: laneFingerprint(lane),
                 })),
                 laneAges,
@@ -4691,11 +4715,15 @@ function laneStartOf(ctx, agent, args) {
     const fingerprints = new Map();
     if (Array.isArray(record.laneFingerprints)) {
         for (const entry of record.laneFingerprints) {
-            if (!isRecord(entry))
+            if (!isRecord(entry) || typeof entry.fingerprint !== 'string')
                 continue;
-            if (typeof entry.id === 'string' && typeof entry.fingerprint === 'string') {
-                fingerprints.set(entry.id, entry.fingerprint);
-            }
+            const digestId = typeof entry.idDigest === 'string'
+                ? entry.idDigest
+                : typeof entry.id === 'string'
+                    ? laneIdDigest(entry.id)
+                    : undefined;
+            if (digestId !== undefined)
+                fingerprints.set(digestId, entry.fingerprint);
         }
     }
     for (const raw of lanes) {
@@ -4718,7 +4746,7 @@ function laneStartOf(ctx, agent, args) {
             blockedBy,
             mode,
         };
-        const fingerprint = fingerprints.get(lane.id);
+        const fingerprint = fingerprints.get(laneIdDigest(lane.id));
         if (fingerprint === undefined)
             return undefined;
         return {
@@ -4761,28 +4789,17 @@ function installLaneLifecycle(ctx, stateFor) {
             try {
                 const state = stateFor(agent);
                 const workspace = workspaceFor(ctx, agent);
-                const childCwd = ctx.agents.get(String(info.id))?.session.header.cwd;
-                if (childCwd === undefined)
-                    return;
-                const sessionCwd = agent.session.header.cwd ?? workspace;
-                const expected = canonicalRoot(sessionCwd, childCwd);
-                // Correlate the scoped child with the pending tagged call by the child's
-                // own working directory: a reversed start order or an unrelated child
-                // never steals another call's lane or reservation.
-                let match;
-                for (const entry of state.pendingLaneStarts) {
-                    const [, pending] = entry;
-                    const candidate = pending.mode === 'write' ? pending.root : canonicalRoot(sessionCwd, pending.cwd ?? '.');
-                    if (candidate === expected) {
-                        match = entry;
-                        break;
-                    }
-                }
+                // Correlate the child with the call's returned run handle. A reversed
+                // start order, an untagged child, or two readers on one root never
+                // steals another call's lane or reservation.
+                const runId = String(info.runId ?? '');
+                const match = [...state.pendingLaneStarts].find(([callId]) => callId === runId || `run-${callId}` === runId);
                 if (match === undefined)
                     return;
                 const [callId, pending] = match;
                 state.pendingLaneStarts.delete(callId);
                 const handle = String(info.id);
+                state.laneRootChildren.set(handle, callId);
                 state.laneAssignments.set(pending.laneKey, {
                     laneKey: pending.laneKey,
                     fingerprint: pending.fingerprint,
@@ -4803,16 +4820,18 @@ function installLaneLifecycle(ctx, stateFor) {
             try {
                 const state = stateFor(agent);
                 const handle = String(info.id);
-                let released = false;
+                const reservedCall = state.laneRootChildren.get(handle);
+                if (reservedCall !== undefined) {
+                    state.laneRootChildren.delete(handle);
+                    // Release the reservation this child held even when a replacement
+                    // worker has since overwritten the lane assignment.
+                    void releaseLaneRoot(workspace(), reservedCall).catch(() => undefined);
+                    void releaseLaneRootByChild(workspace(), handle).catch(() => undefined);
+                }
                 for (const [key, assignment] of [...state.laneAssignments]) {
                     if (assignment.handle !== handle)
                         continue;
                     state.laneAssignments.delete(key);
-                    released = true;
-                    void releaseLaneRoot(workspace(), assignment.callId).catch(() => undefined);
-                }
-                if (released) {
-                    void releaseLaneRootByChild(workspace(), handle).catch(() => undefined);
                 }
             }
             catch {
@@ -4855,7 +4874,7 @@ function installLaneRootGuard(ctx, stateFor) {
                 return next();
             }
             const workspace = workspaceFor(ctx, agent);
-            const sessionCwd = agent.session.header.cwd ?? workspace;
+            const sessionCwd = workspace;
             if (target.cwd === undefined) {
                 return {
                     kind: 'deny',
@@ -5248,6 +5267,7 @@ export function apply(ctx, config) {
                 recoveryCause: undefined,
                 pendingLaneStarts: new Map(),
                 laneAssignments: new Map(),
+                laneRootChildren: new Map(),
             };
             states.set(agent, state);
         }

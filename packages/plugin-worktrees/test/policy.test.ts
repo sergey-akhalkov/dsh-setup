@@ -145,8 +145,44 @@ describe('derived status', () => {
     expect(row.status).toBe('in use')
     expect(row.reason).toContain('running a turn')
     expect(row.eligible).toBe(false)
-    // An advisory protection leaves only the confirmed manual path.
+    // A live turn is a permanent protection even for an otherwise safe row.
+    expect(row.permanent).toBe(true)
     expect(row.safe).toBe(false)
+    expect(
+      'refusal' in confirmedDeleteRefusal(facts('/repo/main/../wt-1'), REPOSITORY, CONFIG, NOW, 1),
+    ).toBe(true)
+  })
+
+  it('makes a live turn permanent for every unfinished row class', () => {
+    const rows = [
+      facts('/repo/main/../wt-dirty', {
+        changed: [{ path: 'a.txt', code: ' M', untracked: false }],
+      }),
+      facts('/repo/main/../wt-unmerged', {
+        merged: false,
+        unmerged: ['abc one'],
+        unmergedComplete: true,
+      }),
+      facts('/repo/main/../wt-detached', { detached: true, branch: undefined }),
+      facts('/repo/main/../wt-manual', { branch: 'feature/manual' }),
+    ]
+    for (const entry of rows) {
+      const row = plan(entry, { liveAgents: 1 })
+      expect(row.status).toBe('in use')
+      expect(row.permanent).toBe(true)
+      const decision = confirmedDeleteRefusal(entry, REPOSITORY, CONFIG, NOW, 1)
+      expect('refusal' in decision && decision.refusal).toContain('running a turn')
+    }
+  })
+
+  it('keeps the zero-agent idle-window row confirmable', () => {
+    const idle = facts('/repo/main/../wt-idle', { lastActivityMs: NOW - 60_000 })
+    const row = plan(idle)
+    expect(row.status).toBe('in use')
+    expect(row.permanent).toBe(false)
+    expect(row.safe).toBe(false)
+    const decision = confirmedDeleteRefusal(idle, REPOSITORY, CONFIG, NOW, 0)
+    expect('row' in decision).toBe(true)
   })
 
   it('keeps a checkout inside the minIdleMinutes window', () => {
