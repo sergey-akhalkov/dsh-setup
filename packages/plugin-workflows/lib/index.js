@@ -2095,6 +2095,7 @@ export function apply(ctx, config = {}) {
         // A stopped turn starts no review: every asynchronous step below re-checks
         // the caller's signal before a trigger may create or persist a run.
         const stopped = () => cancelled?.() === true;
+        const explicitTargets = new Map();
         const health = healthFor(workspace);
         activeSession.set(workspace, input.session);
         const entrySessionGeneration = sessionGeneration(input.session);
@@ -2370,7 +2371,7 @@ export function apply(ctx, config = {}) {
                                         ? undefined
                                         : reviewKeyOfContext(reviewStep, run.context);
                                     return (key !== undefined &&
-                                        resumedReviewUnits.get(`${workspace}\u0000${key}`) === run.id);
+                                        resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) === run.id);
                                 });
                                 const attempted = new Set();
                                 // Task ids a review started by this event already covers: two
@@ -2533,6 +2534,10 @@ export function apply(ctx, config = {}) {
                                 step: reviewStepOf(definition),
                                 context,
                                 explicit: false,
+                                ...(() => {
+                                    const target = explicitTargets.get(`${definition.id}\0${String(context.name ?? '')}`);
+                                    return target === undefined ? {} : { targetId: target };
+                                })(),
                                 cancelled,
                                 dedupeKey: effectiveTriggerKey(obligationDedupeKey(definition.id, definition.trigger, matched, contextName)),
                                 create: createRunFor,
@@ -5072,9 +5077,13 @@ export function apply(ctx, config = {}) {
             return { complete };
         // A cross-shape live run (a per-task reviewer) is a winner only when it
         // covers every refreshed id; any intersection is a partial overlap.
-        const cross = reviewScheduler.liveCovering(input.workspace, input.change, wanted);
+        const cross = wanted.length === 0
+            ? undefined
+            : reviewScheduler.liveCovering(input.workspace, input.change, wanted);
         if (cross !== undefined) {
             const covered = coveredIdsOf(cross.context);
+            if (cross.definition.id !== input.definition.id)
+                return {};
             if (wanted.length > 0 && wanted.every((id) => covered.includes(id))) {
                 return { complete: cross };
             }
@@ -5170,8 +5179,25 @@ export function apply(ctx, config = {}) {
             }
             return createFresh(context);
         };
-        if (candidate === undefined)
-            return createReviewed(input.context, coveredIdsOf(input.context));
+        if (candidate === undefined) {
+            // No resume candidate: refresh the selection under this admission before
+            // the live-coverage decision and any creation, so a concurrent resume or
+            // a checked-set change cannot create a second run for the same unit.
+            const refreshed = await refreshReviewSelection({
+                workspace: input.workspace,
+                change,
+                step,
+                selection: input.context,
+                explicit: input.explicit,
+            });
+            if (refreshed.kind === 'refused')
+                return { kind: 'refused', reason: refreshed.reason };
+            if (refreshed.kind === 'skipped')
+                return { kind: 'skipped' };
+            if (refreshed.kind === 'overflow')
+                return { kind: 'overflow', ids: refreshed.ids };
+            return createReviewed(refreshed.context, refreshed.ids);
+        }
         let decision;
         await withRunLock(candidate.id, async () => {
             if (stoppedNow()) {
@@ -6456,7 +6482,7 @@ export function apply(ctx, config = {}) {
                                 return true;
                             const key = reviewKeyOfContext(taskReviewStep, run.context);
                             return (key !== undefined &&
-                                resumedReviewUnits.get(`${workspace}\u0000${key}`) === run.id);
+                                resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) === run.id);
                         });
                         const dispatched = [];
                         const event = {
@@ -6532,9 +6558,10 @@ export function apply(ctx, config = {}) {
                                 if (definition === undefined || reviewStep === undefined)
                                     continue;
                                 const key = reviewKeyOfContext(reviewStep, explicit.context);
-                                if (key === undefined || handledExplicitKeys.has(key))
+                                const handledKey = key === undefined ? undefined : `${definition.id}:${key}`;
+                                if (handledKey === undefined || handledExplicitKeys.has(handledKey))
                                     continue;
-                                handledExplicitKeys.add(key);
+                                handledExplicitKeys.add(handledKey);
                                 const started = await startOrResumeReview({
                                     workspace,
                                     sessionId,
@@ -7274,7 +7301,7 @@ export function apply(ctx, config = {}) {
                                 return true;
                             const candidateKey = reviewKeyOfContext(reviewStep, candidate.context);
                             return (candidateKey !== undefined &&
-                                resumedReviewUnits.get(`${workspace}\u0000${candidateKey}`) === candidate.id);
+                                resumedReviewUnits.get(`${workspace}\u0000${candidate.definition.id}\u0000${candidateKey}`) === candidate.id);
                         });
                         const covered = (candidate) => idsOf(candidate.context);
                         const complete = live.find((candidate) => {

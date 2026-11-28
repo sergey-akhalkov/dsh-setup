@@ -2694,6 +2694,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     // A stopped turn starts no review: every asynchronous step below re-checks
     // the caller's signal before a trigger may create or persist a run.
     const stopped = (): boolean => cancelled?.() === true
+    const explicitTargets = new Map<string, string>()
     const health = healthFor(workspace)
     activeSession.set(workspace, input.session)
     const entrySessionGeneration = sessionGeneration(input.session)
@@ -3032,7 +3033,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                         : reviewKeyOfContext(reviewStep, run.context)
                     return (
                       key !== undefined &&
-                      resumedReviewUnits.get(`${workspace}\u0000${key}`) === run.id
+                      resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) === run.id
                     )
                   })
                   const attempted = new Set<string>()
@@ -3201,6 +3202,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   step: reviewStepOf(definition),
                   context,
                   explicit: false,
+                  ...(() => {
+                    const target = explicitTargets.get(
+                      `${definition.id}\0${String((context as { name?: unknown }).name ?? '')}`,
+                    )
+                    return target === undefined ? {} : { targetId: target }
+                  })(),
                   cancelled,
                   dedupeKey: effectiveTriggerKey(
                     obligationDedupeKey(definition.id, definition.trigger, matched, contextName),
@@ -6100,9 +6107,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     if (complete !== undefined) return { complete }
     // A cross-shape live run (a per-task reviewer) is a winner only when it
     // covers every refreshed id; any intersection is a partial overlap.
-    const cross = reviewScheduler.liveCovering(input.workspace, input.change, wanted)
+    const cross =
+      wanted.length === 0
+        ? undefined
+        : reviewScheduler.liveCovering(input.workspace, input.change, wanted)
     if (cross !== undefined) {
       const covered = coveredIdsOf(cross.context)
+      if (cross.definition.id !== input.definition.id) return {}
       if (wanted.length > 0 && wanted.every((id) => covered.includes(id))) {
         return { complete: cross }
       }
@@ -6224,7 +6235,22 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       }
       return createFresh(context)
     }
-    if (candidate === undefined) return createReviewed(input.context, coveredIdsOf(input.context))
+    if (candidate === undefined) {
+      // No resume candidate: refresh the selection under this admission before
+      // the live-coverage decision and any creation, so a concurrent resume or
+      // a checked-set change cannot create a second run for the same unit.
+      const refreshed = await refreshReviewSelection({
+        workspace: input.workspace,
+        change,
+        step,
+        selection: input.context,
+        explicit: input.explicit,
+      })
+      if (refreshed.kind === 'refused') return { kind: 'refused', reason: refreshed.reason }
+      if (refreshed.kind === 'skipped') return { kind: 'skipped' }
+      if (refreshed.kind === 'overflow') return { kind: 'overflow', ids: refreshed.ids }
+      return createReviewed(refreshed.context, refreshed.ids)
+    }
 
     let decision: ReviewStartResult | undefined
     await withRunLock(candidate.id, async () => {
@@ -7656,7 +7682,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   const key = reviewKeyOfContext(taskReviewStep, run.context)
                   return (
                     key !== undefined &&
-                    resumedReviewUnits.get(`${workspace}\u0000${key}`) === run.id
+                    resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) === run.id
                   )
                 })
               const dispatched: WorkflowRun[] = []
@@ -7753,8 +7779,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   const reviewStep = definition?.steps.find((step) => step.executor === 'review')
                   if (definition === undefined || reviewStep === undefined) continue
                   const key = reviewKeyOfContext(reviewStep, explicit.context)
-                  if (key === undefined || handledExplicitKeys.has(key)) continue
-                  handledExplicitKeys.add(key)
+                  const handledKey =
+                    key === undefined ? undefined : `${definition.id}:${key}`
+                  if (handledKey === undefined || handledExplicitKeys.has(handledKey)) continue
+                  handledExplicitKeys.add(handledKey)
                   const started = await startOrResumeReview({
                     workspace,
                     sessionId,
@@ -8672,7 +8700,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               const candidateKey = reviewKeyOfContext(reviewStep, candidate.context)
               return (
                 candidateKey !== undefined &&
-                resumedReviewUnits.get(`${workspace}\u0000${candidateKey}`) === candidate.id
+                resumedReviewUnits.get(`${workspace}\u0000${candidate.definition.id}\u0000${candidateKey}`) === candidate.id
               )
             })
             const covered = (candidate: WorkflowRun): string[] => idsOf(candidate.context)
