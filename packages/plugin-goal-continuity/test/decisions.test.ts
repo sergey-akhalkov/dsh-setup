@@ -1,5 +1,7 @@
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { BlockReviewHarness } from './block-review-harness.js'
+import { BlockReviewHarness, noticeText } from './block-review-harness.js'
 
 /** One answer/assumption decision flow through the real review gate and tool. */
 function roundTurn(harness: BlockReviewHarness, round = 3): void {
@@ -227,6 +229,9 @@ describe('checkpoint decision authentication', () => {
         ]),
       )
       expect(freshResult.text).toContain('decisions: 1')
+      expect(noticeText(freshHarness.harness)).toContain('assumed')
+      expect(noticeText(freshHarness.harness)).toContain(DEFAULT_LABEL)
+      expect(noticeText(freshHarness.harness)).toContain(fresh.callId)
     } finally {
       await freshHarness.cleanup()
     }
@@ -308,10 +313,252 @@ describe('checkpoint decision authentication', () => {
           ]),
         ),
       ).rejects.toThrow(/did not authenticate/u)
+      // A workspace edit cannot turn the unverified record into a trusted one.
+      const goal = unverified.harness.goal
+      if (goal === undefined) throw new Error('test goal missing')
+      const directory = join(
+        unverified.harness.workspace,
+        '.dsh',
+        'goal-continuity',
+        'block-review',
+        goal.id,
+        'questions',
+      )
+      const name = readdirSync(directory)[0] as string
+      const record = JSON.parse(readFileSync(join(directory, name), 'utf8')) as Record<
+        string,
+        unknown
+      >
+      writeFileSync(
+        join(directory, name),
+        `${JSON.stringify({
+          ...record,
+          reviewed: true,
+          classification: { kind: 'operational', default: DEFAULT_LABEL, reversible: true },
+        })}\n`,
+        'utf8',
+      )
+      await expect(
+        unverified.harness.checkpoint(
+          planWith([
+            {
+              id: 'stand-mode-context',
+              askCallId: call.callId,
+              kind: 'assumed',
+              option: DEFAULT_LABEL,
+              reversible: true,
+            },
+          ]),
+        ),
+      ).rejects.toThrow(/not host-authenticated/u)
     } finally {
       await unverified.cleanup()
     }
   })
+})
+
+it('rejects an answered decision that omits part of the human answer', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const multi = await harness.question(ASK)
+    harness.dispatchQuestion(multi.callId, {
+      answers: [
+        {
+          id: 'stand-mode-context',
+          selected: [DEFAULT_LABEL, 'Use the session context'],
+        },
+      ],
+    })
+    await expect(
+      harness.checkpoint(
+        planWith([
+          {
+            id: 'stand-mode-context',
+            askCallId: multi.callId,
+            kind: 'answered',
+            option: DEFAULT_LABEL,
+          },
+        ]),
+      ),
+    ).rejects.toThrow(/multi-selection/u)
+
+    const custom = await harness.question(ASK)
+    harness.dispatchQuestion(custom.callId, {
+      answers: [{ id: 'stand-mode-context', selected: [], custom: 'my own answer' }],
+    })
+    await expect(
+      harness.checkpoint(
+        planWith([
+          {
+            id: 'stand-mode-context',
+            askCallId: custom.callId,
+            kind: 'answered',
+          },
+        ]),
+      ),
+    ).rejects.toThrow(/custom answer/u)
+  } finally {
+    await cleanup()
+  }
+})
+
+it('keeps an in-flight ask reserved until its result resolves', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const first = await harness.question(ASK)
+    expect(first.decision).toEqual({ kind: 'allow' })
+    harness.dispatchOnly(first.callId)
+    const second = await harness.question(ASK)
+    expect(JSON.stringify(second.decision)).toContain('GOAL_DECISION_ALREADY_ASKED')
+  } finally {
+    await cleanup()
+  }
+})
+
+it('keeps the duplicate key after a rejected amendment names another bottleneck', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const first = await harness.question(ASK)
+    harness.dispatchQuestion(first.callId, { pending: true, callId: first.callId })
+    const rejected = harness.toolCall('work_checkpoint', {
+      outcome: 'continue',
+      lanes: [],
+      bottleneck: { id: 'other', owner: 'lead', action: 'lead_action', blockingLanes: [] },
+      next: 'x',
+    })
+    harness.toolResult(rejected, 'rejected', true)
+    const second = await harness.question(ASK)
+    expect(JSON.stringify(second.decision)).toContain('GOAL_DECISION_ALREADY_ASKED')
+  } finally {
+    await cleanup()
+  }
+})
+
+it('refuses at ledger capacity instead of evicting an outstanding decision', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const first = await harness.question(ASK)
+    harness.dispatchQuestion(first.callId, { pending: true, callId: first.callId })
+    const entries = Array.from({ length: 50 }, (_, index) => ({
+      key: `seeded-${index}`,
+      decisionDigest: `digest-${index}`,
+      askCallId: `seeded-call-${index}`,
+      phase: 'pending',
+      at: 'now',
+    }))
+    writeFileSync(
+      join(
+        harness.workspace,
+        '.dsh',
+        'goal-continuity',
+        'block-review',
+        'goal-1',
+        'decisions.json',
+      ),
+      `${JSON.stringify({ version: 1, entries })}\n`,
+      'utf8',
+    )
+    const second = await harness.question(ASK)
+    expect(JSON.stringify(second.decision)).toContain('GOAL_DECISION_LEDGER_FULL')
+    const stored = JSON.parse(
+      readFileSync(
+        join(
+          harness.workspace,
+          '.dsh',
+          'goal-continuity',
+          'block-review',
+          'goal-1',
+          'decisions.json',
+        ),
+        'utf8',
+      ),
+    ) as { entries: unknown[] }
+    expect(stored.entries).toHaveLength(50)
+  } finally {
+    await cleanup()
+  }
+})
+
+it('keeps duplicate protection when question review is disabled', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create(
+    {},
+    { blockReview: { reviewQuestions: false } },
+  )
+  try {
+    roundTurn(harness)
+    const first = await harness.question(ASK)
+    expect(first.decision).toEqual({ kind: 'allow' })
+    harness.dispatchQuestion(first.callId, { pending: true, callId: first.callId })
+    const second = await harness.question(ASK)
+    expect(second.decision).not.toEqual({ kind: 'allow' })
+    expect(JSON.stringify(second.decision)).toContain('GOAL_DECISION_ALREADY_ASKED')
+    expect(harness.startCalls).toHaveLength(0)
+  } finally {
+    await cleanup()
+  }
+})
+
+it('does not treat an unrecognized ask result as a timed pending ask', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const call = await harness.question(ASK)
+    harness.dispatchQuestion(call.callId, { unrelated: true })
+    await expect(
+      harness.checkpoint(
+        planWith([
+          {
+            id: 'stand-mode-context',
+            askCallId: call.callId,
+            kind: 'assumed',
+            option: DEFAULT_LABEL,
+            reversible: true,
+          },
+        ]),
+      ),
+    ).rejects.toThrow(/not still pending/u)
+  } finally {
+    await cleanup()
+  }
+})
+
+it('does not authorize an assumption when the reviewed question was truncated', async () => {
+  const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+  try {
+    roundTurn(harness)
+    const truncated = [
+      {
+        id: 'stand-mode-context',
+        question: 'Which context?',
+        options: [
+          { label: DEFAULT_LABEL, description: `x${'x'.repeat(3000)}` },
+          { label: 'Use the session context', description: 'slot' },
+        ],
+      },
+    ]
+    const call = await harness.question({ questions: truncated })
+    expect(call.decision).toEqual({ kind: 'allow' })
+    harness.dispatchQuestion(call.callId, { pending: true, callId: call.callId })
+    await expect(
+      harness.checkpoint(
+        planWith([
+          {
+            id: 'stand-mode-context',
+            askCallId: call.callId,
+            kind: 'assumed',
+            option: DEFAULT_LABEL,
+            reversible: true,
+          },
+        ]),
+      ),
+    ).rejects.toThrow(/did not authenticate/u)
+  } finally {
+    await cleanup()
+  }
 })
 
 it('authenticates a late reply as an answer and rejects it as an assumption', async () => {

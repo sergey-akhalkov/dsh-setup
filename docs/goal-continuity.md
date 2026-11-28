@@ -56,14 +56,17 @@ The subject is the call's JSON-normalized arguments, bounded and redacted like a
 reviewer judges the proposed question and its options without a typed question schema. A
 `not-blocker` verdict denies the call with the reviewer's concrete next action and the
 `GOAL_QUESTION_REVIEW_REJECTED` code; the goal stays active and the turn continues in place, so the
-model can take that next step and record the assumption in its next `work_checkpoint`. A `blocker`
-verdict lets the question proceed to the user. An allowed operational question carries the reviewer's
-`classification` (`kind: operational`, the declared default, `reversible: true`); the review record
-and its cache key include the complete decision digest, and the classification is persisted by ask
-call id under `.dsh/goal-continuity/block-review/<goal-id>/questions/` for the checkpoint tool's
-write-time authentication. A user-only classification carries no default, so its pending result can
-never become an assumption. The gate never starts, continues, or cancels a turn and never blocks,
-pauses, resumes, or completes the goal.
+model takes that next step directly and records no assumed decision: the call was never dispatched,
+so there is no pending ask for the checkpoint to authenticate. An assumption is recorded only after a
+dispatched ask returns `pending` and the review classified its declared reversible default as
+operational. A `blocker` verdict lets the question proceed to the user. An allowed operational
+question carries the reviewer's `classification` (`kind: operational`, the declared default,
+`reversible: true`); the review record and its cache key include the complete decision digest, and the
+classification is persisted by ask call id under
+`.dsh/goal-continuity/block-review/<goal-id>/questions/` for the checkpoint tool's write-time
+authentication. A user-only classification carries no default, so its pending result can never become
+an assumption. The gate never starts, continues, or cancels a turn and never blocks, pauses, resumes,
+or completes the goal.
 
 The same gate keeps the duplicate-ask guard: a goal-round question reserves a provisional decision at
 pre-execute, keyed by the complete canonical decision fields plus the current bottleneck id. A

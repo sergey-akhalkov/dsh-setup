@@ -45,21 +45,22 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 
 - New topic or session: carry a handoff, not history. A wait or tool activity is not progress.
 - A multi-step task runs under an active goal created before the first step; a pause is a goal round.
-  A `continue` checkpoint adopts one for an eligible root turn, as does a substantial turn with the
-  configured calls, two written path groups, and an open todo; a worker start alone is not enough.
+  A `continue` checkpoint adopts one for an eligible root turn, or a substantial turn with the
+  configured calls, two path groups, and an open todo; a worker start alone is not enough.
   Stopped, done, one-line, and single-turn requests adopt nothing.
 - A goal round never ends only waiting: use `job_output(wait: true)` or independent work, then
   recheck. `blocked` needs three consecutive rounds with the same checkable obstacle and a user-only
   action or knowledge. A permission the runtime grants is not a blocker; name one user-only action,
   not a menu. `complete` needs current evidence for every requirement; omit `max_goal_rounds` unless
   asked.
-- A goal-round question with a default marks it `(Recommended)` and states the choice is reversible.
+- A goal-round question with a default marks it `(Recommended)` as reversible.
   Its timed `pending` result authorizes only that declared reversible operational default: do
-  independent work, record an `assumed` decision with its `askCallId` in the next checkpoint, and never
-  re-ask; a late answer supersedes it. Scope, product, new-feature, publication, credential, physical,
-  and destructive choices have no default: use `timeout: -1` and withhold. Effective `defaultOnPending`
-  is {{goal_default_on_pending}}; when disabled, use `timeout: -1`. Never ask whether to continue; a
-  question never ends a turn.
+  independent work, record an `assumed` decision with its `askCallId` in the next checkpoint, and act
+  on dependent work only after it succeeds; if unverified or the write fails, withhold. never re-ask;
+  a late answer supersedes it. Scope, product, new-feature, publication,
+  credential, physical, and destructive choices have no default: use `timeout: -1` and withhold.
+  Effective `defaultOnPending` is {{goal_default_on_pending}}; when disabled, use `timeout: -1`. Never
+  ask whether to continue; a question never ends a turn.
 - A substantial pause ends with the workflow checkpoint (`work_checkpoint`): the lane plan, `verified`,
   `bottleneck`, its owner, blocking lanes, remedy, `next`. Execute the remedy before the close; the
   workflow checks it. Every runnable non-lead lane starts its tagged worker before the close, with

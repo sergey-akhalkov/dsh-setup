@@ -617,6 +617,10 @@ interface AgentState {
   resetFollowupTurn: number | null
   /** One compaction recovery owns the next turn; every other path waits. */
   recovering: boolean
+  /** A recovery waiting for the driver to report idle. */
+  recoveryPending: boolean
+  /** The terminal cause that recovery will run once the agent is idle. */
+  recoveryCause: StopCause | undefined
   /** Tagged starts captured before dispatch, keyed by call id. */
   pendingLaneStarts: Map<string, PendingLaneStart>
   /** Live lane assignments, keyed by lane key; an exit removes its entry. */
@@ -937,6 +941,12 @@ function workspaceFor(ctx: Context, agent: Agent): string {
     }
   }
   return agent.session.header.cwd ?? process.cwd()
+}
+
+/** Continuity records stay at the session's creation directory, not the mutable cwd. */
+function stateWorkspaceFor(ctx: Context, agent: Agent): string {
+  const cwd = agent.session.header.cwd
+  return typeof cwd === 'string' && cwd !== '' ? cwd : workspaceFor(ctx, agent)
 }
 
 /** True when a quoted value looks like an absolute machine path. */
@@ -1271,6 +1281,12 @@ function questionSubject(argumentsValue: unknown, workspace: string): string {
   return bound(redact(JSON.stringify(argumentsValue) ?? '', workspace), MAX_SUBJECT_CHARS)
 }
 
+/** Whether every decision-bearing question field survived the display bound. */
+function questionSubjectComplete(argumentsValue: unknown, workspace: string): boolean {
+  const raw = redact(JSON.stringify(argumentsValue) ?? '', workspace)
+  return raw === bound(raw, MAX_SUBJECT_CHARS)
+}
+
 /** Canonical, trimmed, key-sorted JSON for the complete decision-bearing fields. */
 function canonicalDecisionValue(value: unknown): unknown {
   if (typeof value === 'string') return value.trim()
@@ -1298,6 +1314,32 @@ function decisionDigestOf(argumentsValue: unknown): string {
   return createHash('sha256')
     .update(JSON.stringify(decisionFieldsOf(argumentsValue)))
     .digest('hex')
+}
+
+/** Question classifications this process obtained from a host-run review. */
+interface ReviewTrust {
+  readonly keys: Set<string>
+  readonly digests: Set<string>
+}
+
+const reviewTrust = new WeakMap<Context, ReviewTrust>()
+
+function reviewTrustFor(ctx: Context): ReviewTrust {
+  let trust = reviewTrust.get(ctx)
+  if (trust === undefined) {
+    trust = { keys: new Set(), digests: new Set() }
+    reviewTrust.set(ctx, trust)
+  }
+  return trust
+}
+
+function questionReviewKey(
+  goalId: string,
+  askCallId: string,
+  digest: string,
+  decisionDigest: string,
+): string {
+  return [goalId, askCallId, digest, decisionDigest].join('\u0000')
 }
 
 /** One persisted question-review classification, keyed by its ask call id. */
@@ -1410,7 +1452,14 @@ function writeDecisionGuard(
   goalId: string,
   record: DecisionGuardRecord,
 ): boolean {
-  const entries = record.entries.slice(-MAX_DECISION_GUARD_ENTRIES)
+  const open = record.entries.filter((entry) => entry.phase !== 'outcome')
+  if (open.length > MAX_DECISION_GUARD_ENTRIES) return false
+  // Evict settled outcomes only; a live reservation is never silently dropped.
+  const keep = MAX_DECISION_GUARD_ENTRIES - open.length
+  const settled = record.entries.filter((entry) => entry.phase === 'outcome').slice(-keep)
+  const entries = record.entries.filter(
+    (entry) => entry.phase !== 'outcome' || settled.includes(entry),
+  )
   return writeStateRecord(decisionGuardPath(workspace, goalId), { version: 1, entries })
 }
 
@@ -1486,19 +1535,18 @@ function reconcileDecisionGuard(
 ): void {
   const record = readDecisionGuard(workspace, goalId)
   if (record.entries.length === 0) return
-  const calls = new Map<string, { dispatched: boolean; successful: boolean }>()
+  const calls = new Map<string, { dispatched: boolean; result?: boolean }>()
   for (const event of events) {
     if (event.type === 'tool/call') {
       const state = calls.get(String(event.data.callId)) ?? {
         dispatched: true,
-        successful: false,
       }
       state.dispatched = true
       calls.set(String(event.data.callId), state)
     } else if (event.type === 'tool/result') {
       const callId = String(event.data.message.toolCallId)
-      const state = calls.get(callId) ?? { dispatched: true, successful: false }
-      state.successful = event.data.message.isError !== true
+      const state = calls.get(callId) ?? { dispatched: true }
+      state.result = event.data.message.isError !== true
       calls.set(callId, state)
     }
   }
@@ -1515,7 +1563,10 @@ function reconcileDecisionGuard(
       changed = true
       return false
     }
-    if (!state.successful) {
+    // A dispatch whose result is still absent may be answerable after the
+    // interrupted tool call; keep its reservation instead of asking again.
+    if (state.result === undefined) return true
+    if (state.result === false) {
       changed = true
       return false
     }
@@ -1898,6 +1949,23 @@ async function awaitReview(
   return settled
 }
 
+/** Whether the configured reviewer could actually start a fresh read-only child. */
+function reviewRuntimeAvailable(ctx: Context, config: ResolvedBlockReviewConfig): boolean {
+  const subagents = optionalService<SubagentRuntime>(ctx, 'subagents')
+  if (subagents === undefined) return false
+  let provider: SubagentProvider | undefined
+  try {
+    provider = subagents.getProvider(config.provider)
+  } catch {
+    return false
+  }
+  return (
+    provider !== undefined &&
+    provider.capabilities?.agentPreset === true &&
+    provider.inheritsParentContext !== true
+  )
+}
+
 /** One reviewer execution policy: target, timeout, and the activation label. */
 interface ReviewRunPolicy {
   readonly provider: string
@@ -2119,7 +2187,7 @@ function verdictDecision(
   if (verdict.verdict === 'not-blocker') {
     if (subjectKind === 'question') {
       return denyWith(
-        `The independent question review rejected this question: ${verdict.nextStep} The goal stays active. Do that next step now and record the assumption in your next work_checkpoint; do not ask the user for this decision. Record: ${recordPath}.`,
+        `The independent question review rejected this question: ${verdict.nextStep} The goal stays active. Do that next step now; do not ask the user for this decision and do not record an assumed decision for it (no ask was dispatched). Record: ${recordPath}.`,
         QUESTION_REJECTED_CODE,
         'goal-question-review',
       )
@@ -2254,16 +2322,29 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
 
     let subject: string
     let decisionDigest: string | undefined
+    let subjectComplete = true
     let guarded = false
     if (subjectKind === 'question') {
       // Only a goal round is supervised; a direct-human turn is not a pause.
-      if (!config.reviewQuestions || !turn.goalRound) return next()
+      if (!turn.goalRound) return next()
       subject = questionSubject(exec.arguments, workspace)
+      subjectComplete = questionSubjectComplete(exec.arguments, workspace)
       decisionDigest = decisionDigestOf(exec.arguments)
       const bottleneckId = currentBottleneckId(agent)
       reconcileDecisionGuard(workspace, goal.id, sessionEvents(agent))
+      const key = decisionGuardKey(decisionDigest, bottleneckId)
+      const open = readDecisionGuard(workspace, goal.id).entries.filter(
+        (entry) => entry.phase !== 'outcome',
+      )
+      if (!open.some((entry) => entry.key === key) && open.length >= MAX_DECISION_GUARD_ENTRIES) {
+        return denyWith(
+          'The decision ledger is full of outstanding decisions; no reservation was evicted. Resolve or abandon an outstanding decision before asking another.',
+          'GOAL_DECISION_LEDGER_FULL',
+          'goal-question-review',
+        )
+      }
       const reserved = reserveDecisionGuard(workspace, goal.id, {
-        key: decisionGuardKey(decisionDigest, bottleneckId),
+        key,
         decisionDigest,
         askCallId: String(exec.callId),
         ...(bottleneckId === undefined ? {} : { bottleneckId }),
@@ -2279,6 +2360,8 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
         )
       }
       guarded = true
+      // Duplicate protection stays active even when the independent reviewer is off.
+      if (!config.reviewQuestions) return next()
     } else {
       const args = exec.arguments
       if (!isRecord(args) || args.action !== 'blocked') return next()
@@ -2310,8 +2393,14 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
           digest,
           decisionDigest,
           true,
-          cached.classification,
+          subjectComplete ? cached.classification : undefined,
         )
+        // A cache entry is trusted only if this process obtained the same review
+        // and the reviewer saw every decision-bearing field.
+        const trust = reviewTrustFor(ctx)
+        if (subjectComplete && trust.digests.has(digest)) {
+          trust.keys.add(questionReviewKey(goal.id, callId, digest, decisionDigest))
+        }
       }
       const decision = verdictDecision(agent, cached, true, record, subjectKind)
       if (decision !== undefined) releaseGuard()
@@ -2499,8 +2588,13 @@ function installBlockReview(ctx: Context, config: ResolvedBlockReviewConfig): vo
         digest,
         decisionDigest,
         true,
-        outcome.verdict.classification,
+        subjectComplete ? outcome.verdict.classification : undefined,
       )
+      if (subjectComplete && outcome.verdict.classification !== undefined) {
+        const trust = reviewTrustFor(ctx)
+        trust.digests.add(digest)
+        trust.keys.add(questionReviewKey(goal.id, callId, digest, decisionDigest))
+      }
     }
     return decision ?? next()
   }
@@ -3496,6 +3590,7 @@ interface CheckpointPlan {
   readonly bottleneck: BottleneckPlan | undefined
   readonly decisions: readonly CheckpointDecision[]
   readonly parallelComputed: boolean
+  readonly next: string | undefined
 }
 
 /**
@@ -3518,6 +3613,7 @@ function checkpointPlan(
       bottleneck: input.bottleneck,
       decisions: input.decisions,
       parallelComputed: computesParallel(lanes, workspace),
+      next: input.next,
     }
   } catch {
     return undefined
@@ -3652,9 +3748,17 @@ function askResultIsPending(resultText: string): boolean {
 
 /** The bottleneck id of the latest successful checkpoint plan in this session. */
 function currentBottleneckId(agent: Agent): string | undefined {
+  const events = sessionEvents(agent)
+  const successful = new Set<string>()
+  for (const event of events) {
+    if (event.type === 'tool/result' && event.data.message.isError !== true) {
+      successful.add(String(event.data.message.toolCallId))
+    }
+  }
   let latest: string | undefined
-  for (const event of sessionEvents(agent)) {
+  for (const event of events) {
     if (event.type !== 'tool/call' || event.data.name !== CHECKPOINT_TOOL) continue
+    if (!successful.has(String(event.data.callId))) continue
     try {
       const input = parseCheckpointInput(JSON.parse(event.data.arguments))
       if (input.bottleneck !== undefined) latest = input.bottleneck.id
@@ -3665,15 +3769,23 @@ function currentBottleneckId(agent: Agent): string | undefined {
   return latest
 }
 
-/** The ask call ids a checkpoint argument string records as decisions. */
-function checkpointDecisionAskIds(argumentsText: string): string[] {
+/** The (ask call, question) pairs a checkpoint argument string records. */
+function checkpointDecisionAskIds(
+  argumentsText: string,
+): Array<{ readonly askCallId: string; readonly id: string }> {
   try {
     const value: unknown = JSON.parse(argumentsText)
     if (!isRecord(value) || !Array.isArray(value.decisions)) return []
     return value.decisions
       .filter(isRecord)
-      .map((decision) => decision.askCallId)
-      .filter((id): id is string => typeof id === 'string' && id !== '')
+      .flatMap((decision) =>
+        typeof decision.askCallId === 'string' &&
+        decision.askCallId !== '' &&
+        typeof decision.id === 'string' &&
+        decision.id !== ''
+          ? [{ askCallId: decision.askCallId, id: decision.id }]
+          : [],
+      )
   } catch {
     return []
   }
@@ -3756,8 +3868,10 @@ interface Withholding {
   readonly detail: string
   readonly goalId?: string
   readonly revision?: number
-  /** An ask call id or bottleneck id, so a release names only its own decision. */
+  /** An ask call id or bottleneck id, bounded for display. */
   readonly subject?: string
+  /** The fixed-length identity hash, so exact release matching stays bounded. */
+  readonly subjectKey?: string
   readonly at: string
 }
 
@@ -3771,6 +3885,15 @@ interface ConsumedRecord {
 /** The versioned healthy record; its absence on a restored agent withholds. */
 interface KnownClearRecord {
   readonly version: 1
+  readonly at: string
+}
+
+/** One charged resume or extension whose goal mutation may not have happened. */
+interface PendingOperation {
+  readonly version: 1
+  readonly kind: 'resume' | 'extension'
+  readonly goalId: string
+  readonly revision: number
   readonly at: string
 }
 
@@ -3796,6 +3919,12 @@ const AUTONOMY_STATE_DIR = join('.dsh', 'goal-continuity', 'state')
 const MAX_STATUS_ENTRIES = 40
 const MAX_STATUS_TEXT_CHARS = 300
 const MAX_STATE_TEXT_CHARS = 400
+const MAX_STATE_SUBJECT_CHARS = 80
+
+/** Fixed-length identity for exact withholding release matching. */
+function stateSubjectKey(subject: string): string {
+  return createHash('sha256').update(subject).digest('hex').slice(0, 32)
+}
 
 /** The one state directory for a session under the workspace. */
 export function goalContinuityStateDirectory(workspace: string, sessionId: string): string {
@@ -3826,6 +3955,10 @@ function recoveryClaimPath(workspace: string, sessionId: string): string {
   return join(goalContinuityStateDirectory(workspace, sessionId), 'recovery.json')
 }
 
+function pendingOperationPath(workspace: string, sessionId: string): string {
+  return join(goalContinuityStateDirectory(workspace, sessionId), 'operation.json')
+}
+
 function statusPath(workspace: string, sessionId: string): string {
   return join(goalContinuityStateDirectory(workspace, sessionId), 'status.json')
 }
@@ -3841,15 +3974,49 @@ function readStateRecord<T extends { readonly version: number }>(path: string): 
   }
 }
 
+/** Distinguish a missing safety record from an unreadable or malformed one. */
+type StateRecordStatus = 'ok' | 'missing' | 'invalid'
+
+function stateRecordStatus(path: string): StateRecordStatus {
+  let raw: string
+  try {
+    raw = readFileSync(path, 'utf8')
+  } catch (error) {
+    return (error as { readonly code?: string }).code === 'ENOENT' ? 'missing' : 'invalid'
+  }
+  try {
+    const value: unknown = JSON.parse(raw)
+    return isRecord(value) && value.version === 1 ? 'ok' : 'invalid'
+  } catch {
+    return 'invalid'
+  }
+}
+
+/** The first safety record that exists but cannot be read, if any. */
+function invalidStateRecord(workspace: string, sessionId: string): string | undefined {
+  const records: ReadonlyArray<readonly [string, string]> = [
+    ['known-clear', knownClearPath(workspace, sessionId)],
+    ['stop marker', stopMarkerPath(workspace, sessionId)],
+    ['withholding', withholdingPath(workspace, sessionId)],
+    ['consumed resume', consumedPath(workspace, sessionId)],
+    ['recovery claim', recoveryClaimPath(workspace, sessionId)],
+    ['pending operation', pendingOperationPath(workspace, sessionId)],
+  ]
+  return records.find(([, path]) => stateRecordStatus(path) === 'invalid')?.[0]
+}
+
 /** Write one state record atomically; false means the record did not land. */
 function writeStateRecord(path: string, record: object): boolean {
+  let temporary: string | undefined
   try {
     mkdirSync(dirname(path), { recursive: true })
-    const temporary = `${path}.${randomUUID()}.tmp`
+    temporary = `${path}.${randomUUID()}.tmp`
     writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
     renameSync(temporary, path)
     return true
   } catch {
+    // A failed replacement must not accumulate complete temporary copies.
+    if (temporary !== undefined) removeStateRecord(temporary)
     return false
   }
 }
@@ -3871,6 +4038,42 @@ function sessionSequence(agent: Agent): number {
     if (typeof seq === 'number' && Number.isSafeInteger(seq)) return seq
   }
   return 0
+}
+
+/** The turn of the latest settled turn/end, if the session recorded one. */
+function settledTurnOf(agent: Agent): number | undefined {
+  const events = sessionEvents(agent)
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type !== 'turn/end') continue
+    const turn = event.data.turn
+    return typeof turn === 'number' ? turn : undefined
+  }
+  return undefined
+}
+
+/** A Stop, pause, or clear still later than every direct user message. */
+function unreleasedStopInLog(agent: Agent): boolean {
+  let lastDirect = -1
+  let lastStop = -1
+  const events = sessionEvents(agent)
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]
+    if (event?.type === 'user/message') {
+      if (event.data.source.kind === 'user') lastDirect = index
+      continue
+    }
+    if (event?.type === 'turn/end') {
+      const reason = event.data.reason
+      if (reason.kind === 'aborted' && reason.reason.kind === 'user') lastStop = index
+      continue
+    }
+    if (event?.type === 'goal/change') {
+      const operation = event.data.operation
+      if (operation === 'pause' || operation === 'clear') lastStop = index
+    }
+  }
+  return lastStop > lastDirect
 }
 
 /** Read the durable user-stop marker. */
@@ -3909,6 +4112,23 @@ function clearStopMarkerLaterThan(workspace: string, sessionId: string, seq: num
   removeStateRecord(stopMarkerPath(workspace, sessionId))
 }
 
+/** A direct answer or withdrawal releases its own user decision; a status query does not. */
+function releaseUserDecisionOnDirectInput(
+  workspace: string,
+  sessionId: string,
+  text: string,
+): void {
+  const withholding = readWithholding(workspace, sessionId)
+  if (withholding?.reason !== 'user_decision') return
+  const normalized = text.trim().toLowerCase()
+  const inquiry =
+    normalized.endsWith('?') ||
+    /\bstatus\b/u.test(normalized) ||
+    /^(what|why|how|which|who|when|where|is|are|can|could|does|did|show|tell)\b/u.test(normalized)
+  if (inquiry) return
+  clearWithholding(workspace, sessionId, ['user_decision'], withholding.subject)
+}
+
 /** Read the durable withholding. */
 function readWithholding(workspace: string, sessionId: string): Withholding | undefined {
   const value = readStateRecord<Withholding>(withholdingPath(workspace, sessionId))
@@ -3917,7 +4137,7 @@ function readWithholding(workspace: string, sessionId: string): Withholding | un
     : undefined
 }
 
-/** Write the durable withholding; false fails open and is visible in the status line. */
+/** Write the durable withholding; a failed write invalidates known-clear as the fail-safe. */
 function writeWithholding(
   workspace: string,
   sessionId: string,
@@ -3925,15 +4145,22 @@ function writeWithholding(
   detail: string,
   subject?: { readonly goalId?: string; readonly revision?: number; readonly subject?: string },
 ): boolean {
-  return writeStateRecord(withholdingPath(workspace, sessionId), {
+  const subjectText =
+    subject?.subject === undefined ? undefined : bound(subject.subject, MAX_STATE_SUBJECT_CHARS)
+  const written = writeStateRecord(withholdingPath(workspace, sessionId), {
     version: 1,
     reason,
     detail: bound(detail, MAX_STATE_TEXT_CHARS),
     ...(subject?.goalId === undefined ? {} : { goalId: subject.goalId }),
     ...(subject?.revision === undefined ? {} : { revision: subject.revision }),
-    ...(subject?.subject === undefined ? {} : { subject: subject.subject }),
+    ...(subjectText === undefined ? {} : { subject: subjectText }),
+    ...(subject?.subject === undefined ? {} : { subjectKey: stateSubjectKey(subject.subject) }),
     at: new Date().toISOString(),
   } satisfies Withholding)
+  // The in-memory suppression cannot survive a restart; a failed write must leave
+  // the session without a known-clear record so the restart table withholds.
+  if (!written) invalidateKnownClear(workspace, sessionId)
+  return written
 }
 
 /** Release a withholding by reason and, when named, by its own subject. */
@@ -3945,8 +4172,13 @@ function clearWithholding(
 ): boolean {
   const current = readWithholding(workspace, sessionId)
   if (current === undefined || !reasons.includes(current.reason)) return false
-  if (subject !== undefined && current.subject !== undefined && current.subject !== subject) {
-    return false
+  if (subject !== undefined) {
+    const matches =
+      current.subjectKey !== undefined
+        ? current.subjectKey === stateSubjectKey(subject)
+        : current.subject === undefined ||
+          current.subject === bound(subject, MAX_STATE_SUBJECT_CHARS)
+    if (!matches) return false
   }
   removeStateRecord(withholdingPath(workspace, sessionId))
   return true
@@ -4011,6 +4243,37 @@ function readRecoveryClaim(workspace: string, sessionId: string): RecoveryClaimR
     typeof value.turn === 'number'
     ? value
     : undefined
+}
+
+/** Read the charged operation whose mutation may not have completed. */
+function readPendingOperation(workspace: string, sessionId: string): PendingOperation | undefined {
+  const value = readStateRecord<PendingOperation>(pendingOperationPath(workspace, sessionId))
+  return value !== undefined &&
+    (value.kind === 'resume' || value.kind === 'extension') &&
+    typeof value.goalId === 'string' &&
+    typeof value.revision === 'number'
+    ? value
+    : undefined
+}
+
+function writePendingOperation(
+  workspace: string,
+  sessionId: string,
+  kind: PendingOperation['kind'],
+  goalId: string,
+  revision: number,
+): boolean {
+  return writeStateRecord(pendingOperationPath(workspace, sessionId), {
+    version: 1,
+    kind,
+    goalId,
+    revision,
+    at: new Date().toISOString(),
+  } satisfies PendingOperation)
+}
+
+function clearPendingOperation(workspace: string, sessionId: string): void {
+  removeStateRecord(pendingOperationPath(workspace, sessionId))
 }
 
 /** Append one bounded status line; local status is best-effort and never fails a turn. */
@@ -4567,8 +4830,7 @@ function checkpointDecisions(raw: unknown): CheckpointDecision[] {
   if (raw.length > MAX_CHECKPOINT_ITEMS) {
     throw new Error(`work_checkpoint.decisions must list at most ${MAX_CHECKPOINT_ITEMS} items`)
   }
-  const ids = new Set<string>()
-  const calls = new Set<string>()
+  const keys = new Set<string>()
   return raw.map((item, index) => {
     const field = `decisions[${index}]`
     if (!isRecord(item)) throw new Error(`work_checkpoint.${field} must be an object`)
@@ -4586,12 +4848,11 @@ function checkpointDecisions(raw: unknown): CheckpointDecision[] {
     }
     const id = checkpointRequiredText(item.id, `${field}.id`)
     const askCallId = checkpointRequiredText(item.askCallId, `${field}.askCallId`)
-    if (ids.has(id)) throw new Error(`work_checkpoint.decisions has a duplicate id "${id}"`)
-    if (calls.has(askCallId)) {
-      throw new Error(`work_checkpoint.decisions repeats askCallId "${askCallId}"`)
+    const key = `${askCallId}\u0000${id}`
+    if (keys.has(key)) {
+      throw new Error(`work_checkpoint.decisions repeats id "${id}" for ask call "${askCallId}"`)
     }
-    ids.add(id)
-    calls.add(askCallId)
+    keys.add(key)
     if (item.kind !== 'answered' && item.kind !== 'assumed') {
       throw new Error(`work_checkpoint.${field}.kind must be "answered" or "assumed"`)
     }
@@ -4788,6 +5049,7 @@ interface AskAnswerItem {
 /** One answer batch: a successful result, a late reply, or the timed pending shape. */
 type AskOutcome =
   | { readonly kind: 'pending'; readonly index: number }
+  | { readonly kind: 'unknown'; readonly index: number }
   | { readonly kind: 'answers'; readonly index: number; readonly answers: readonly AskAnswerItem[] }
 
 /** Parse one recorded answer batch; undefined when it is not an answer shape. */
@@ -4824,7 +5086,11 @@ function askOutcomeFor(agent: Agent, callId: string): AskOutcome | undefined {
       const text = toolResultText(event)
       const answers = answerItems(text)
       result =
-        answers === undefined ? { kind: 'pending', index } : { kind: 'answers', index, answers }
+        answers !== undefined
+          ? { kind: 'answers', index, answers }
+          : askResultIsPending(text)
+            ? { kind: 'pending', index }
+            : { kind: 'unknown', index }
       continue
     }
     if (event?.type !== 'user/message') continue
@@ -4858,6 +5124,7 @@ function authenticateDecisions(
   goal: GoalView | undefined,
   decisions: readonly CheckpointDecision[],
   config: ResolvedConfig,
+  trustedReviews: ReadonlySet<string>,
 ): CheckpointDecision[] {
   return decisions.map((decision, index) => {
     const field = `decisions[${index}]`
@@ -4906,17 +5173,28 @@ function authenticateDecisions(
           throw new Error(`work_checkpoint.${field}.option contradicts the actual answer`)
         }
       }
+      const actualSelected = answer.selected.map(normalizedOption).sort()
       if (decision.selected !== undefined) {
-        const actual = answer.selected.map(normalizedOption).sort()
         const recorded = [...decision.selected].map(normalizedOption).sort()
-        if (JSON.stringify(actual) !== JSON.stringify(recorded)) {
+        if (JSON.stringify(actualSelected) !== JSON.stringify(recorded)) {
           throw new Error(`work_checkpoint.${field}.selected contradicts the actual answer`)
         }
+      } else if (actualSelected.length > 1) {
+        throw new Error(
+          `work_checkpoint.${field} omits part of the actual multi-selection; record every selected option`,
+        )
+      } else if (actualSelected.length === 1 && decision.option === undefined) {
+        throw new Error(`work_checkpoint.${field} omits the actual selected option`)
       }
-      if (decision.answer !== undefined) {
-        if ((answer.custom ?? '').trim() !== decision.answer) {
-          throw new Error(`work_checkpoint.${field}.answer contradicts the actual custom answer`)
+      const actualCustom = (answer.custom ?? '').trim()
+      if (actualCustom !== '') {
+        if ((decision.answer ?? '').trim() !== actualCustom) {
+          throw new Error(
+            `work_checkpoint.${field}.answer omits or contradicts the actual custom answer`,
+          )
         }
+      } else if (decision.answer !== undefined) {
+        throw new Error(`work_checkpoint.${field}.answer contradicts the actual custom answer`)
       }
       return decision
     }
@@ -4962,6 +5240,16 @@ function authenticateDecisions(
     ) {
       throw new Error(
         `work_checkpoint.${field} is assumed but the question review did not authenticate this reversible operational default`,
+      )
+    }
+    if (
+      review === undefined ||
+      !trustedReviews.has(
+        questionReviewKey(goal.id, decision.askCallId, review.digest, review.decisionDigest),
+      )
+    ) {
+      throw new Error(
+        `work_checkpoint.${field} is assumed but its persisted question review is not host-authenticated in this process`,
       )
     }
     return { ...decision, option: declared }
@@ -5128,7 +5416,14 @@ function installCheckpointTool(
       const workspace = workspaceFor(ctx, agent)
       const input = parseCheckpointInput(args)
       const goal = readCurrentGoal(ctx, agent)
-      const authenticated = authenticateDecisions(agent, workspace, goal, input.decisions, config)
+      const authenticated = authenticateDecisions(
+        agent,
+        workspace,
+        goal,
+        input.decisions,
+        config,
+        reviewTrustFor(ctx).keys,
+      )
       const declared = input.bottleneck
       // The close gate re-checks this on every close; refusing the call here
       // gives the field diagnostic before a record exists.
@@ -5206,6 +5501,13 @@ function installCheckpointTool(
         // the record path already hashed the original id.
         session: storedText(agent.session.id, workspace),
       })
+      if (!written && authenticated.length > 0) {
+        // A decision is authenticated only by a persisted receipt; an unwritten
+        // amendment must fail the tool call so the close gate cannot count it.
+        throw new Error(
+          `work_checkpoint ${id} could not write its local record at ${display}; no decision was recorded, retry the checkpoint`,
+        )
+      }
       const bottleneck =
         input.bottleneck === undefined
           ? 'none'
@@ -5217,10 +5519,32 @@ function installCheckpointTool(
       const text = written
         ? `${identity} Work checkpoint ${id} recorded at ${display}. ${decision}`
         : `Work checkpoint ${id} could not write its local record at ${display}; the close gate still counts this checkpoint. ${decision} ${identity}`
-      if (goal !== undefined) {
+      if (written && goal !== undefined) {
         for (const decisionItem of authenticated) {
           promoteDecisionGuard(workspace, goal.id, decisionItem.askCallId, 'outcome')
         }
+      }
+      const assumed = authenticated.filter((item) => item.kind === 'assumed')
+      if (written && assumed.length > 0) {
+        const names = assumed
+          .map(
+            (item) =>
+              `"${bound(item.option ?? 'the declared default', 80)}" for ${bound(item.id, 80)} (ask ${bound(item.askCallId, 80)})`,
+          )
+          .join('; ')
+        for (const item of assumed) {
+          appendStatus(
+            workspace,
+            agent.session.id,
+            'assumption',
+            `assumed ${bound(item.option ?? 'the declared default', 80)} for ${bound(item.id, 80)} (ask ${bound(item.askCallId, 80)})`,
+          )
+        }
+        deliverNotice(
+          agent,
+          `Goal continuity assumed ${names}. The checkpoint authenticated the declared reversible operational default.`,
+          'goal-continuity: assumed decision',
+        )
       }
       const output: CheckpointOutput = { text: bound(text, MAX_CHECKPOINT_SUMMARY_CHARS) }
       return output
@@ -5804,12 +6128,12 @@ export function apply(ctx: Context, config?: Config): void {
   const resolved = resolveConfig(config)
   const states = new WeakMap<Agent, AgentState>()
   let checkpointToolInstalled = false
-  /** The assumption policy is effective only when both authenticating tools exist. */
+  /** The assumption policy is effective only when a usable reviewer runtime exists. */
   function effectiveDefaultOnPending(): boolean {
     if (!resolved.enabled || !resolved.defaultOnPending) return false
     if (!checkpointToolInstalled) return false
     if (!resolved.blockReview.enabled || !resolved.blockReview.reviewQuestions) return false
-    return optionalService<SubagentRuntime>(ctx, 'subagents') !== undefined
+    return reviewRuntimeAvailable(ctx, resolved.blockReview)
   }
   // The workflow engine resolves per-signal legacy ownership from this status:
   // `automation: false` means the checkpoint gates will not steer.
@@ -5865,6 +6189,8 @@ export function apply(ctx: Context, config?: Config): void {
         lastDirect: undefined,
         resetFollowupTurn: null,
         recovering: false,
+        recoveryPending: false,
+        recoveryCause: undefined,
         pendingLaneStarts: new Map(),
         laneAssignments: new Map(),
       }
@@ -5884,7 +6210,7 @@ export function apply(ctx: Context, config?: Config): void {
 
   /** Restore the durable counters a restart must keep: no refill, no double charge. */
   function restoreConsumed(agent: Agent, state: AgentState): void {
-    const consumed = readConsumed(workspaceFor(ctx, agent), agent.session.id)
+    const consumed = readConsumed(stateWorkspaceFor(ctx, agent), agent.session.id)
     state.resumes = consumed?.resumes ?? 0
     state.extensions = new Map(Object.entries(consumed?.extensions ?? {}))
   }
@@ -5937,18 +6263,6 @@ export function apply(ctx: Context, config?: Config): void {
   }
 
   /** Whether the settled turn recorded a successful `done` checkpoint. */
-  function hasDoneCheckpoint(evidence: CheckpointEvidence): boolean {
-    for (const call of evidence.calls.values()) {
-      if (call.name !== CHECKPOINT_TOOL || call.result !== 'success') continue
-      try {
-        if (parseCheckpointInput(JSON.parse(call.arguments)).outcome === 'done') return true
-      } catch {
-        // An unreadable checkpoint proves no done outcome.
-      }
-    }
-    return false
-  }
-
   /**
    * Adopt a goal for an eligible goal-less turn: the continue checkpoint stands
    * on its own, and the substantial route needs the threshold, two written path
@@ -5962,15 +6276,63 @@ export function apply(ctx: Context, config?: Config): void {
   ): void {
     if (resolved.autoGoal === 'off' || readGoal(agent) !== undefined) return
     if (reason.kind !== 'completed') return
-    const workspace = workspaceFor(ctx, agent)
+    const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
+    // A later recorded decision is the release for a decision wait.
+    if (state.turn !== null) {
+      const plan = latestCheckpointPlan(agent, state.turn)
+      if (plan?.outcome === 'continue') {
+        for (const decision of plan.decisions ?? []) {
+          const released =
+            clearWithholding(
+              workspace,
+              sessionId,
+              ['pending-decision', 'user_decision'],
+              decision.askCallId,
+            ) ||
+            clearWithholding(
+              workspace,
+              sessionId,
+              ['pending-decision', 'user_decision'],
+              decision.id,
+            )
+          if (
+            released &&
+            state.suppression !== null &&
+            (state.suppression.cause === 'pending-decision' ||
+              state.suppression.cause === 'checkpoint-user-decision') &&
+            (state.suppression.subject === undefined ||
+              state.suppression.subject === decision.askCallId ||
+              state.suppression.subject === decision.id)
+          ) {
+            state.suppression = null
+          }
+        }
+      }
+    }
+    if (invalidStateRecord(workspace, sessionId) !== undefined) return
     if (readStopMarker(workspace, sessionId) !== undefined) return
     if (readWithholding(workspace, sessionId) !== undefined) return
     if (readRecoveryClaim(workspace, sessionId) !== undefined) return
     if (readKnownClear(workspace, sessionId) === undefined) return
+    // A goal-less turn must not adopt past an unresolved dispatched decision.
+    const ask = unsettledAsk(agent, turn)
+    if (ask !== undefined) {
+      writeWithholding(
+        workspace,
+        sessionId,
+        ask.kind === 'pending' ? 'pending-decision' : 'user_decision',
+        ask.kind === 'pending'
+          ? `a timed question (${bound(ask.questions.join(', ') || 'unnamed', 120)}) is pending with no recorded outcome`
+          : `an answer to ${bound(ask.questions.join(', ') || 'a question', 120)} has no amended checkpoint`,
+        { subject: ask.askCallId },
+      )
+      return
+    }
     const evidence = checkpointEvidence(agent, turn, workspace, state.shellOutcomes)
-    if (hasDoneCheckpoint(evidence)) return
-    const plan = latestCheckpointPlan(agent, turn)
+    const plan = checkpointPlan(evidence, workspace)
+    // A done plan declares nothing to adopt.
+    if (plan?.outcome === 'done') return
     const continueTrigger = plan?.outcome === 'continue'
     const thresholdTrigger =
       evidence.toolCalls >= resolved.autoGoalMinToolCalls &&
@@ -5979,6 +6341,34 @@ export function apply(ctx: Context, config?: Config): void {
     if (!continueTrigger && !(resolved.autoGoal === 'substantial' && thresholdTrigger)) return
     const objective = adoptionObjective(agent, plan?.next)
     if (objective === undefined) return
+    const trigger = continueTrigger ? 'a continue checkpoint' : 'a substantial turn'
+    // The session forbids appending goal/change during turn/end publication, so
+    // create after the publication and recheck the identity the eligibility saw.
+    queueMicrotask(() => {
+      try {
+        finishAdoption(agent, state, turn, objective, trigger)
+      } catch {
+        // A goal-service refusal leaves the turn a normal answer.
+      }
+    })
+  }
+
+  function finishAdoption(
+    agent: Agent,
+    state: AgentState,
+    turn: number,
+    objective: string,
+    trigger: string,
+  ): void {
+    if (state.turn !== turn || settledTurnOf(agent) !== turn) return
+    if (readGoal(agent) !== undefined) return
+    const workspace = stateWorkspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    if (invalidStateRecord(workspace, sessionId) !== undefined) return
+    if (readStopMarker(workspace, sessionId) !== undefined) return
+    if (readWithholding(workspace, sessionId) !== undefined) return
+    if (readRecoveryClaim(workspace, sessionId) !== undefined) return
+    if (readKnownClear(workspace, sessionId) === undefined) return
     try {
       ctx.goals.create(agent, { objective })
     } catch {
@@ -5986,7 +6376,6 @@ export function apply(ctx: Context, config?: Config): void {
       return
     }
     writeKnownClear(workspace, sessionId)
-    const trigger = continueTrigger ? 'a continue checkpoint' : 'a substantial turn'
     appendStatus(workspace, sessionId, 'adopted', `${trigger}: ${objective}`)
     deliverNotice(
       agent,
@@ -5996,11 +6385,20 @@ export function apply(ctx: Context, config?: Config): void {
   }
 
   /** Count an extension as consumed before its mutation and refund a clean failure. */
-  function reserveExtension(agent: Agent, state: AgentState, goalId: string): boolean {
+  function reserveExtension(
+    agent: Agent,
+    state: AgentState,
+    goalId: string,
+    revision: number,
+  ): boolean {
+    const workspace = stateWorkspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    if (!writePendingOperation(workspace, sessionId, 'extension', goalId, revision)) return false
     const used = (state.extensions.get(goalId) ?? 0) + 1
     const next = new Map(state.extensions)
     next.set(goalId, used)
-    if (!writeConsumed(workspaceFor(ctx, agent), agent.session.id, state.resumes, next)) {
+    if (!writeConsumed(workspace, sessionId, state.resumes, next)) {
+      clearPendingOperation(workspace, sessionId)
       return false
     }
     state.extensions = next
@@ -6009,26 +6407,132 @@ export function apply(ctx: Context, config?: Config): void {
 
   /** Refund an extension reservation that mutated nothing. */
   function refundExtension(agent: Agent, state: AgentState, goalId: string): void {
+    const workspace = stateWorkspaceFor(ctx, agent)
+    const sessionId = agent.session.id
     const used = state.extensions.get(goalId) ?? 0
     if (used <= 0) return
     const next = new Map(state.extensions)
     next.set(goalId, used - 1)
-    if (writeConsumed(workspaceFor(ctx, agent), agent.session.id, state.resumes, next)) {
+    if (writeConsumed(workspace, sessionId, state.resumes, next)) {
       state.extensions = next
     }
+    clearPendingOperation(workspace, sessionId)
   }
 
   /** Apply the restart table once per process start; false means no resume follows. */
-  function restartAllowsResume(agent: Agent, state: AgentState, goal: GoalView): boolean {
-    const workspace = workspaceFor(ctx, agent)
+  /** Restart vetoes that hold for active and blocked goals alike. */
+  function restartVetoes(agent: Agent, state: AgentState): boolean {
+    const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
+    if (invalidStateRecord(workspace, sessionId) !== undefined) return true
+    if (readStopMarker(workspace, sessionId) !== undefined) return true
+    if (unreleasedStopInLog(agent)) return true
+    const withholding = readWithholding(workspace, sessionId)
+    if (withholding !== undefined) {
+      if (withholding.reason === 'budget' && state.resumes < resolved.maxSessionResumes) {
+        clearWithholding(workspace, sessionId, ['budget'])
+      } else {
+        return true
+      }
+    }
+    return readKnownClear(workspace, sessionId) === undefined
+  }
+
+  function restartAllowsResume(agent: Agent, state: AgentState, goal: GoalView): boolean {
+    const workspace = stateWorkspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    // An unreadable safety record is not evidence of safety: withhold and repair
+    // the most dangerous boot state instead of treating the file as absent.
+    const invalid = invalidStateRecord(workspace, sessionId)
+    if (invalid !== undefined) {
+      writeWithholding(workspace, sessionId, 'fault', `the ${invalid} record is unreadable`, {
+        goalId: goal.id,
+        revision: goal.revision,
+      })
+      invalidateKnownClear(workspace, sessionId)
+      appendStatus(workspace, sessionId, 'withholding', `unreadable ${invalid} record`)
+      return false
+    }
     const claim = readRecoveryClaim(workspace, sessionId)
+    const settledTurn = settledTurnOf(agent)
     // A user Stop during the crash window wins over any claim.
-    if (readStopMarker(workspace, sessionId) !== undefined) {
+    if (readStopMarker(workspace, sessionId) !== undefined || unreleasedStopInLog(agent)) {
       if (claim !== undefined) removeStateRecord(recoveryClaimPath(workspace, sessionId))
       return false
     }
-    if (claim !== undefined && claim.goalId === goal.id && claim.revision === goal.revision) {
+    const withholding = readWithholding(workspace, sessionId)
+    if (withholding !== undefined) {
+      if (withholding.reason === 'budget' && state.resumes < resolved.maxSessionResumes) {
+        clearWithholding(workspace, sessionId, ['budget'])
+        appendStatus(
+          workspace,
+          sessionId,
+          'withholding',
+          'released the budget withholding after a raise',
+        )
+      } else {
+        if (claim !== undefined) removeStateRecord(recoveryClaimPath(workspace, sessionId))
+        return false
+      }
+    }
+    if (readKnownClear(workspace, sessionId) === undefined) {
+      writeWithholding(
+        workspace,
+        sessionId,
+        'fault',
+        'a restored session had no known-clear state',
+        {
+          goalId: goal.id,
+          revision: goal.revision,
+        },
+      )
+      appendStatus(workspace, sessionId, 'withholding', 'missing state on restart')
+      if (claim !== undefined) removeStateRecord(recoveryClaimPath(workspace, sessionId))
+      return false
+    }
+    if (claim !== undefined) {
+      // A claim is replayable only for the exact goal revision and settled turn
+      // that produced it; an unverifiable claim blocks instead of rearming.
+      if (
+        claim.goalId !== goal.id ||
+        claim.revision !== goal.revision ||
+        settledTurn === undefined ||
+        claim.turn !== settledTurn
+      ) {
+        removeStateRecord(recoveryClaimPath(workspace, sessionId))
+        writeWithholding(
+          workspace,
+          sessionId,
+          'fault',
+          'an interrupted compaction recovery does not match the restored goal',
+          { goalId: goal.id, revision: goal.revision },
+        )
+        terminate(
+          agent,
+          state,
+          goal,
+          'restart',
+          'an interrupted compaction recovery could not be verified after the restart',
+          'review the goal and resume with /goal resume',
+        )
+        return false
+      }
+      if (!resolved.recovery.enabled) {
+        removeStateRecord(recoveryClaimPath(workspace, sessionId))
+        writeWithholding(workspace, sessionId, 'fault', 'compaction recovery is disabled', {
+          goalId: goal.id,
+          revision: goal.revision,
+        })
+        terminate(
+          agent,
+          state,
+          goal,
+          'restart',
+          'compaction recovery is disabled for the restored claim',
+          'enable recovery or resume the goal manually',
+        )
+        return false
+      }
       if (claim.phase === 'compacted' && resolved.resumeAfterRestart !== false) {
         const resumed = resumeWithRetry(agent, goal)
         if (resumed !== undefined) {
@@ -6072,35 +6576,6 @@ export function apply(ctx: Context, config?: Config): void {
       removeStateRecord(recoveryClaimPath(workspace, sessionId))
       return false
     }
-    if (claim !== undefined) removeStateRecord(recoveryClaimPath(workspace, sessionId))
-    const withholding = readWithholding(workspace, sessionId)
-    if (withholding !== undefined) {
-      if (withholding.reason === 'budget' && state.resumes < resolved.maxSessionResumes) {
-        clearWithholding(workspace, sessionId, ['budget'])
-        appendStatus(
-          workspace,
-          sessionId,
-          'withholding',
-          'released the budget withholding after a raise',
-        )
-      } else {
-        return false
-      }
-    }
-    if (readKnownClear(workspace, sessionId) === undefined) {
-      writeWithholding(
-        workspace,
-        sessionId,
-        'fault',
-        'a restored session had no known-clear state',
-        {
-          goalId: goal.id,
-          revision: goal.revision,
-        },
-      )
-      appendStatus(workspace, sessionId, 'withholding', 'missing state on restart')
-      return false
-    }
     if (resolved.resumeAfterRestart === false) {
       state.restartHold = true
       appendStatus(
@@ -6114,10 +6589,12 @@ export function apply(ctx: Context, config?: Config): void {
     return true
   }
 
-  /** Schedule the one claimed compaction recovery for a terminal agent stop. */
-  function scheduleRecovery(agent: Agent, state: AgentState, cause: StopCause): void {
-    if (!isRootAgent(agent) || state.recovering) return
-    state.recovering = true
+  /** Start the claimed compaction once the driver has returned the agent to idle. */
+  function startRecovery(agent: Agent, state: AgentState): void {
+    const cause = state.recoveryCause
+    if (cause === undefined || !state.recoveryPending) return
+    state.recoveryPending = false
+    state.recoveryCause = undefined
     queueMicrotask(() => {
       void runRecovery(agent, state, cause)
         .catch(() => undefined)
@@ -6125,6 +6602,17 @@ export function apply(ctx: Context, config?: Config): void {
           state.recovering = false
         })
     })
+  }
+
+  /** Schedule the one claimed compaction recovery for a terminal agent stop. */
+  function scheduleRecovery(agent: Agent, state: AgentState, cause: StopCause): void {
+    if (!isRootAgent(agent) || state.recovering) return
+    state.recovering = true
+    state.recoveryPending = true
+    state.recoveryCause = cause
+    // The driver still owns a running agent at turn/end; maintenance would be
+    // rejected, so wait for the idle status event and compact there.
+    if ((agent as { status?: string }).status !== 'running') startRecovery(agent, state)
   }
 
   /** One failed recovery: release the claim, write the fault, and block visibly. */
@@ -6135,7 +6623,7 @@ export function apply(ctx: Context, config?: Config): void {
     cause: StopCause,
     detail: string,
   ): void {
-    const workspace = workspaceFor(ctx, agent)
+    const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
     removeStateRecord(recoveryClaimPath(workspace, sessionId))
     writeWithholding(workspace, sessionId, 'fault', detail, {
@@ -6154,7 +6642,7 @@ export function apply(ctx: Context, config?: Config): void {
     cause: StopCause,
     veto: EvidenceStop,
   ): void {
-    const workspace = workspaceFor(ctx, agent)
+    const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
     removeStateRecord(recoveryClaimPath(workspace, sessionId))
     writeWithholding(workspace, sessionId, veto.reason, veto.detail, {
@@ -6173,10 +6661,21 @@ export function apply(ctx: Context, config?: Config): void {
     )
   }
 
+  /** Whether maintenance cancellation was a user Stop rather than a compaction fault. */
+  function compactionWasCancelled(error: unknown): boolean {
+    const name = (error as { readonly name?: unknown }).name
+    const code = (error as { readonly code?: unknown }).code
+    return (
+      code === 'cancelled' &&
+      (name === 'ManualCompactionError' ||
+        /manual|compaction/iu.test(typeof name === 'string' ? name : ''))
+    )
+  }
+
   async function runRecovery(agent: Agent, state: AgentState, cause: StopCause): Promise<void> {
     const goal = readGoal(agent)
     if (goal === undefined || goal.phase !== 'active') return
-    const workspace = workspaceFor(ctx, agent)
+    const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
     // A user Stop owns this turn; it also releases any crash-window claim.
     if (readStopMarker(workspace, sessionId) !== undefined) {
@@ -6191,14 +6690,29 @@ export function apply(ctx: Context, config?: Config): void {
       stopForBudget(agent, state, goal, cause)
       return
     }
-    if (goal.roundsStarted >= goal.maxGoalRounds) {
+    if (
+      goal.roundsStarted >= goal.maxGoalRounds ||
+      goal.roundsStarted >= resolved.hardMaxGoalRounds
+    ) {
       recoveryFailure(
         agent,
         state,
         goal,
         cause,
-        `the round cap (${goal.maxGoalRounds}) is exhausted and recovery does not bypass it`,
+        `the round cap (${Math.min(goal.maxGoalRounds, resolved.hardMaxGoalRounds)}) is exhausted and recovery does not bypass it`,
       )
+      return
+    }
+    // A decision or done stop already persisted from an earlier turn vetoes this
+    // terminal recovery even when the terminal policy owns the notice.
+    const persisted = readWithholding(workspace, sessionId)
+    if (persisted !== undefined) {
+      recoveryVeto(agent, state, goal, cause, {
+        cause,
+        reason: persisted.reason,
+        detail: persisted.detail,
+        ...(persisted.subject === undefined ? {} : { subject: persisted.subject }),
+      })
       return
     }
     preventPause(agent)
@@ -6237,6 +6751,26 @@ export function apply(ctx: Context, config?: Config): void {
     try {
       result = await compaction.compactNow(agent, new AbortController().signal)
     } catch (error) {
+      if (compactionWasCancelled(error)) {
+        // Manual maintenance cancellation is a user Stop, not a compaction fault.
+        if (!writeStopMarker(agent, workspace, goal.id, goal.revision)) {
+          writeWithholding(
+            workspace,
+            sessionId,
+            'fault',
+            'the Stop marker could not be written after a cancelled compaction',
+            { goalId: goal.id, revision: goal.revision },
+          )
+        }
+        removeStateRecord(recoveryClaimPath(workspace, sessionId))
+        state.suppression = {
+          cause: 'user-stop-never',
+          terminal: false,
+          detail: 'the user cancelled compaction during the recovery',
+        }
+        appendStatus(workspace, sessionId, 'stop', 'user cancelled compaction')
+        return
+      }
       recoveryFailure(
         agent,
         state,
@@ -6254,6 +6788,21 @@ export function apply(ctx: Context, config?: Config): void {
     const current = readGoal(agent)
     if (current === undefined || current.phase !== 'active') {
       removeStateRecord(recoveryClaimPath(workspace, sessionId))
+      return
+    }
+    if (
+      current.id !== claim.goalId ||
+      current.revision !== claim.revision ||
+      state.turn !== claim.turn
+    ) {
+      removeStateRecord(recoveryClaimPath(workspace, sessionId))
+      recoveryFailure(
+        agent,
+        state,
+        current,
+        cause,
+        'the goal or turn changed during compaction, so the recovery cannot be verified',
+      )
       return
     }
     if (result === null || result === undefined) {
@@ -6347,8 +6896,9 @@ export function apply(ctx: Context, config?: Config): void {
     const goal = readGoal(agent)
     if (goal === undefined || goal.phase !== 'active' || goal.activation !== 'disarmed') return
     if (state.suppression !== null || state.restartHold) return
-    const workspace = workspaceFor(ctx, agent)
+    const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
+    if (invalidStateRecord(workspace, sessionId) !== undefined) return
     if (readStopMarker(workspace, sessionId) !== undefined) return
     if (readWithholding(workspace, sessionId) !== undefined) return
     if (readRecoveryClaim(workspace, sessionId) !== undefined) return
@@ -6441,17 +6991,32 @@ export function apply(ctx: Context, config?: Config): void {
     extension?: { readonly from: number; readonly to: number; readonly used: number },
   ): ResumeResult {
     if (state.resumes >= resolved.maxSessionResumes) return 'exhausted'
-    const workspace = workspaceFor(ctx, agent)
+    const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
-    // Reserve before the mutation: a crash between the two stores must not refund.
-    if (!writeConsumed(workspace, sessionId, state.resumes + 1, state.extensions)) return 'failed'
+    const pending = readPendingOperation(workspace, sessionId)
+    // A restart over a charged, unapplied resume reuses the reservation instead
+    // of charging the same interrupted attempt a second time.
+    const reuse =
+      pending?.kind === 'resume' && pending.goalId === goal.id && pending.revision === goal.revision
+    if (!reuse) {
+      if (!writePendingOperation(workspace, sessionId, 'resume', goal.id, goal.revision)) {
+        return 'failed'
+      }
+      // Reserve before the mutation: a crash between the two stores must not refund.
+      if (!writeConsumed(workspace, sessionId, state.resumes + 1, state.extensions)) {
+        clearPendingOperation(workspace, sessionId)
+        return 'failed'
+      }
+    }
     const resumed = resumeWithRetry(agent, goal)
     if (resumed === undefined) {
       // A clean failure mutated nothing, so the reservation is released.
-      writeConsumed(workspace, sessionId, state.resumes, state.extensions)
+      if (!reuse) writeConsumed(workspace, sessionId, state.resumes, state.extensions)
+      clearPendingOperation(workspace, sessionId)
       return 'failed'
     }
-    state.resumes += 1
+    if (!reuse) state.resumes += 1
+    clearPendingOperation(workspace, sessionId)
     appendStatus(
       workspace,
       sessionId,
@@ -6563,7 +7128,7 @@ export function apply(ctx: Context, config?: Config): void {
 
   /** Refuse an automatic resume whose session budget is spent. */
   function stopForBudget(agent: Agent, state: AgentState, goal: GoalView, cause: StopCause): void {
-    const workspace = workspaceFor(ctx, agent)
+    const workspace = stateWorkspaceFor(ctx, agent)
     writeWithholding(
       workspace,
       agent.session.id,
@@ -6607,7 +7172,14 @@ export function apply(ctx: Context, config?: Config): void {
         return undefined
       }
       // The reservation precedes the edit, so a crash cannot charge it twice.
-      if (!reserveExtension(agent, state, goal.id)) {
+      const workspace = stateWorkspaceFor(ctx, agent)
+      const sessionId = agent.session.id
+      const pending = readPendingOperation(workspace, sessionId)
+      const reuse =
+        pending?.kind === 'extension' &&
+        pending.goalId === goal.id &&
+        pending.revision === current.revision
+      if (!reuse && !reserveExtension(agent, state, goal.id, current.revision)) {
         terminate(
           agent,
           state,
@@ -6623,6 +7195,8 @@ export function apply(ctx: Context, config?: Config): void {
       if (cap.kind !== 'edited') {
         refundExtension(agent, state, goal.id)
         used = state.extensions.get(goal.id) ?? used
+      } else {
+        clearPendingOperation(workspace, sessionId)
       }
       if (cap.kind === 'failed') {
         if (extended > 0) {
@@ -6759,10 +7333,28 @@ export function apply(ctx: Context, config?: Config): void {
     if (!isRootAgent(agent) || state.recovering) return
     const restart = state.restartPending
     state.restartPending = false
+    const workspace = stateWorkspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    if (restart) {
+      // A raised budget releases only the budget withholding, even for a blocked goal.
+      const budget = readWithholding(workspace, sessionId)
+      if (budget?.reason === 'budget' && state.resumes < resolved.maxSessionResumes) {
+        clearWithholding(workspace, sessionId, ['budget'])
+        appendStatus(
+          workspace,
+          sessionId,
+          'withholding',
+          'released the budget withholding after a raise',
+        )
+      }
+    }
     const goal = readGoal(agent)
     if (goal === undefined) return
     if (goal.phase === 'blocked') {
-      if (goal.blockedReason?.code === 'round-limit') extendBlocked(agent, state, goal)
+      if (goal.blockedReason?.code === 'round-limit') {
+        if (restart && restartVetoes(agent, state)) return
+        extendBlocked(agent, state, goal)
+      }
       return
     }
     if (goal.phase !== 'active') return
@@ -6781,9 +7373,8 @@ export function apply(ctx: Context, config?: Config): void {
     if (restart && !restartAllowsResume(agent, state, goal)) return
     releaseForPlan(ctx, agent, state)
     if (state.suppression !== null) return
-    const workspace = workspaceFor(ctx, agent)
-    const sessionId = agent.session.id
     if (
+      invalidStateRecord(workspace, sessionId) !== undefined ||
       readStopMarker(workspace, sessionId) !== undefined ||
       readWithholding(workspace, sessionId) !== undefined ||
       readRecoveryClaim(workspace, sessionId) !== undefined
@@ -6813,7 +7404,7 @@ export function apply(ctx: Context, config?: Config): void {
     state.lastSettledAt = Date.now()
     state.observed = true
     restoreConsumed(agent, state)
-    const workspace = workspaceFor(ctx, agent)
+    const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
     if (!restored) {
       // A fresh in-process agent initializes known-clear so its first adoption is eligible.
@@ -6841,25 +7432,23 @@ export function apply(ctx: Context, config?: Config): void {
    */
   function unsettledAsk(
     agent: Agent,
-    turn: number,
+    _turn: number,
   ):
     | { kind: 'pending' | 'unamended'; askCallId: string; questions: readonly string[] }
     | undefined {
     const events = sessionEvents(agent)
-    let start = 0
-    for (let index = events.length - 1; index >= 0; index -= 1) {
-      const event = events[index]
-      if (event?.type === 'turn/start' && event.data.turn === turn) {
-        start = index
-        break
-      }
-    }
     const questions = new Map<string, readonly string[]>()
     const answers = new Map<string, number>()
     const pending = new Map<string, number>()
-    const checkpointCalls = new Map<string, readonly string[]>()
-    const checkpoints: Array<{ index: number; askIds: readonly string[] }> = []
-    for (let index = start; index < events.length; index += 1) {
+    const checkpointCalls = new Map<
+      string,
+      ReadonlyArray<{ readonly askCallId: string; readonly id: string }>
+    >()
+    const checkpoints: Array<{
+      index: number
+      askIds: ReadonlyArray<{ readonly askCallId: string; readonly id: string }>
+    }> = []
+    for (let index = 0; index < events.length; index += 1) {
       const event = events[index]
       if (event?.type === 'tool/call') {
         const callId = String(event.data.callId)
@@ -6899,19 +7488,29 @@ export function apply(ctx: Context, config?: Config): void {
       }
     }
     for (const [callId, index] of pending) {
-      const settled = checkpoints.some(
-        (checkpoint) => checkpoint.index > index && checkpoint.askIds.includes(callId),
+      const unresolved = (questions.get(callId) ?? []).filter(
+        (id) =>
+          !checkpoints.some(
+            (checkpoint) =>
+              checkpoint.index > index &&
+              checkpoint.askIds.some((entry) => entry.askCallId === callId && entry.id === id),
+          ),
       )
-      if (!settled) {
-        return { kind: 'pending', askCallId: callId, questions: questions.get(callId) ?? [] }
+      if (unresolved.length > 0) {
+        return { kind: 'pending', askCallId: callId, questions: unresolved }
       }
     }
     for (const [callId, index] of answers) {
-      const settled = checkpoints.some(
-        (checkpoint) => checkpoint.index > index && checkpoint.askIds.includes(callId),
+      const unresolved = (questions.get(callId) ?? []).filter(
+        (id) =>
+          !checkpoints.some(
+            (checkpoint) =>
+              checkpoint.index > index &&
+              checkpoint.askIds.some((entry) => entry.askCallId === callId && entry.id === id),
+          ),
       )
-      if (!settled) {
-        return { kind: 'unamended', askCallId: callId, questions: questions.get(callId) ?? [] }
+      if (unresolved.length > 0) {
+        return { kind: 'unamended', askCallId: callId, questions: unresolved }
       }
     }
     return undefined
@@ -6980,7 +7579,7 @@ export function apply(ctx: Context, config?: Config): void {
     if (stop === undefined) return false
     const goal = readGoal(agent)
     if (goal === undefined || goal.phase !== 'active') return false
-    const workspace = workspaceFor(ctx, agent)
+    const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
     writeWithholding(workspace, sessionId, stop.reason, stop.detail, {
       goalId: goal.id,
@@ -7058,7 +7657,18 @@ export function apply(ctx: Context, config?: Config): void {
    * A stop the continuation decision already set keeps its own cause and notice.
    */
   function stopForReset(agent: Agent, state: AgentState): void {
-    if (state.suppression !== null) return
+    if (state.suppression !== null) {
+      // The guard reset its own follow-up: transfer ownership to the next follow-up
+      // instead of stranding it behind the first suppression.
+      if (
+        state.suppression.cause === 'loop-guard-reset' &&
+        state.suppression.terminal === false &&
+        state.turn !== null
+      ) {
+        state.resetFollowupTurn = state.turn
+      }
+      return
+    }
     const cause = 'loop-guard-reset'
     const detail = 'the loop guard stopped a repeated reasoning line'
     state.suppression = { cause, terminal: false, detail }
@@ -7073,8 +7683,8 @@ export function apply(ctx: Context, config?: Config): void {
         stopNotice(
           { cause, detail },
           atCap
-            ? 'Send a message with what to do next; the supervisor raises the round cap and continues. /goal resume is refused until the cap rises.'
-            : undefined,
+            ? "The loop guard's automatic follow-up continues the next turn; the supervisor raises the round cap then. /goal resume is refused until the cap rises."
+            : "The loop guard's automatic follow-up continues the next turn; send what to do next to change it.",
         ),
         'goal-continuity: stopped after the loop guard reset',
       )
@@ -7105,7 +7715,7 @@ export function apply(ctx: Context, config?: Config): void {
       state.cause = null
       return
     }
-    const workspace = workspaceFor(ctx, agent)
+    const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
     writeWithholding(
       workspace,
@@ -7153,7 +7763,7 @@ export function apply(ctx: Context, config?: Config): void {
     if (reason.kind === 'aborted') {
       if (reason.reason.kind === 'user') {
         const goal = readGoal(agent)
-        const workspace = workspaceFor(ctx, agent)
+        const workspace = stateWorkspaceFor(ctx, agent)
         const writesMarker =
           goal !== undefined &&
           goal.phase === 'active' &&
@@ -7256,12 +7866,14 @@ export function apply(ctx: Context, config?: Config): void {
           state.resetFollowupTurn = null
           if (kind === 'user') {
             state.lastDirect = bound(messageText(event.data), MAX_USER_MESSAGE_CHARS)
+            const workspace = stateWorkspaceFor(ctx, agent)
             // Only a later direct user message clears the durable Stop marker.
             clearStopMarkerLaterThan(
-              workspaceFor(ctx, agent),
+              workspace,
               agent.session.id,
               typeof event.seq === 'number' ? event.seq : Number.MAX_SAFE_INTEGER,
             )
+            releaseUserDecisionOnDirectInput(workspace, agent.session.id, messageText(event.data))
           }
         }
         return
@@ -7280,6 +7892,15 @@ export function apply(ctx: Context, config?: Config): void {
       handleSessionEvent(session, event)
     } catch {
       // Fail open: supervision must never fail a session.
+    }
+  })
+  ctx.on('agent/status', ({ agent, status }) => {
+    try {
+      if (status !== 'idle') return
+      const state = states.get(agent)
+      if (state?.recovering === true && state.recoveryPending) startRecovery(agent, state)
+    } catch {
+      // Fail open.
     }
   })
   ctx.on('goal/activation-changed', (payload) => {
@@ -7302,7 +7923,7 @@ export function apply(ctx: Context, config?: Config): void {
       if (state === undefined) return
       if (change.operation === 'pause') {
         state.suppression = { cause: 'user-pause', terminal: false, detail: 'the goal is paused' }
-        const workspace = workspaceFor(ctx, agent)
+        const workspace = stateWorkspaceFor(ctx, agent)
         if (!writeStopMarker(agent, workspace, change.ref.id, change.ref.revision)) {
           writeWithholding(
             workspace,
@@ -7328,7 +7949,7 @@ export function apply(ctx: Context, config?: Config): void {
       if (change.operation === 'clear') {
         state.suppression = { cause: 'user-clear', terminal: false, detail: 'the goal was cleared' }
         state.extensions.clear()
-        const workspace = workspaceFor(ctx, agent)
+        const workspace = stateWorkspaceFor(ctx, agent)
         if (!writeStopMarker(agent, workspace, change.ref.id, change.ref.revision)) {
           writeWithholding(
             workspace,
@@ -7344,7 +7965,7 @@ export function apply(ctx: Context, config?: Config): void {
         return
       }
       if (change.operation === 'create') {
-        const workspace = workspaceFor(ctx, agent)
+        const workspace = stateWorkspaceFor(ctx, agent)
         writeKnownClear(workspace, agent.session.id)
         clearWithholding(workspace, agent.session.id, ['done'])
         appendStatus(workspace, agent.session.id, 'setup', 'goal created')

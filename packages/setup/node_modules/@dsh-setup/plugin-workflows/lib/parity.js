@@ -788,6 +788,21 @@ function persistedDecisions(record) {
         ];
     });
 }
+/** Recompute the write-time digest over the persisted record the close reads. */
+function checkpointRecordDigest(record) {
+    if (typeof record.checkpoint !== 'string' ||
+        typeof record.revision !== 'number' ||
+        !Array.isArray(record.decisions)) {
+        return undefined;
+    }
+    return createHash('sha256')
+        .update(JSON.stringify({
+        checkpointId: record.checkpoint,
+        revision: record.revision,
+        decisions: record.decisions,
+    }))
+        .digest('hex');
+}
 function stringList(value) {
     return Array.isArray(value)
         ? value.filter((entry) => typeof entry === 'string')
@@ -961,6 +976,13 @@ export function checkpointCloseIssue(input) {
             ? record.outcome
             : '';
     if (outcome !== 'continue') {
+        // A done plan is stale once a newer human answer is in the log; the owned
+        // close cannot prove that answer was considered without an amendment.
+        const latest = input.checkpointOrder;
+        const newer = (input.questionReplies ?? []).find((reply) => latest === undefined || reply.order > latest);
+        if (!stale && newer !== undefined) {
+            return `a newer answer to ask ${newer.askCallId} arrived after this checkpoint; record an amended work_checkpoint naming it before the close`;
+        }
         return stale
             ? 'the checkpoint is older than the configured step interval; call work_checkpoint again before the close'
             : undefined;
@@ -1033,7 +1055,20 @@ export function checkpointCloseIssue(input) {
             record.digest !== digest) {
             return `bottleneck "${id}" records a stale checkpoint decision; the latest host-observed work_checkpoint does not match the record, so call work_checkpoint again before the close`;
         }
+        // The tool result proves the call; the persisted fields prove the decision the
+        // close reads. A record edited after the write keeps the same digest only if
+        // this recomputation matches both copies.
+        const recomputed = checkpointRecordDigest(record);
+        if (recomputed === undefined || record.digest !== recomputed || digest !== recomputed) {
+            return `bottleneck "${id}" records decisions that do not match its write-time digest; call work_checkpoint again before the close`;
+        }
         const order = input.checkpointOrder ?? lastCheckpointCall.seq;
+        // Any answer after the checkpoint, even for a different question, needs an
+        // amendment before the close can prove the decision set is current.
+        const newerAnswer = (input.questionReplies ?? []).find((reply) => reply.askCallId !== decision.askCallId && order !== undefined && reply.order > order);
+        if (newerAnswer !== undefined) {
+            return `a newer answer to ask ${newerAnswer.askCallId} arrived after the checkpoint; record an amended work_checkpoint naming it before the close`;
+        }
         if (decision.kind === 'assumed') {
             const superseded = (input.questionReplies ?? []).some((reply) => reply.askCallId === decision.askCallId && (order === undefined || reply.order > order));
             if (superseded) {
