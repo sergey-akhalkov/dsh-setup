@@ -53,6 +53,10 @@ export declare class SessionObserver {
     private sendCompletion;
     /** Forward one assistant text message, at most once per message identity. */
     private forwardAssistantText;
+    /** Record a message observed while delivery is closed; true when it was refused. */
+    private refuseSuspended;
+    /** The handled-message state for one turn; a new turn starts empty. */
+    private streamedTurn;
     /**
      * Keep the latest completion and trigger the creation whose success flushes it,
      * so a mapping left `creating` by a reload or a failed retry still delivers.

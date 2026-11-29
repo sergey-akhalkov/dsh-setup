@@ -464,6 +464,7 @@ export interface Harness {
   readonly workspace: FakeWorkspace
   readonly titles: FakeTitles
   readonly sessionQuery: FakeSessionQuery
+  readonly warnings: string[]
   lateAnswer: (
     sessionId: string,
     callId: string,
@@ -529,6 +530,7 @@ export function createHarness(
   const workspace = new FakeWorkspace()
   const titles = new FakeTitles()
   const sessionQuery = new FakeSessionQuery()
+  const warnings: string[] = []
   const titleFor = (sessionId: string): string | undefined => {
     const session = sessions.get(sessionId)
     return session === undefined ? undefined : titles.titles.get(session.id)
@@ -555,6 +557,7 @@ export function createHarness(
     outbox,
     maxTextChars,
     titleFor,
+    warn: (message) => warnings.push(message),
   })
   observerRef = observer
   const harness = {
@@ -575,6 +578,7 @@ export function createHarness(
     workspace,
     titles,
     sessionQuery,
+    warnings,
   } as Omit<Harness, 'questions' | 'approvals' | 'journal' | 'bridge' | 'lateAnswer'> & {
     questions: QuestionBroker
     approvals: ApprovalBroker

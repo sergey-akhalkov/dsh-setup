@@ -58,7 +58,8 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   renamed with a state icon (`⏳` working, `💤` idle, `📦` archived). Telegram documents no
   notification for an edit, but the member-side quiet-rename observation is still unverified; see
   Live verification. Subagent sessions and fork children get no topic. The name is truncated to Telegram's 128-character limit. Archive
-  renames the topic and stops routing; history stays. A topic Telegram reports missing is recreated
+  renames the topic and stops routing; a text send still queued or waiting for a retry is cancelled
+  once its mapping is no longer active, and history stays. A topic Telegram reports missing is recreated
   once; a second failure is reported in `/sessions`. If Telegram creates a topic but its response is
   lost, the automatic retry can create a duplicate; text sent to the unlinked copy is ignored. If
   that retry succeeds, select the session in `/sessions`, keep the topic that receives the
@@ -66,13 +67,14 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   **Retry topic** in `/sessions` first, then confirm the linked topic before deleting any
   duplicates.
 - **Notifications.** Each assistant text message is forwarded as its own new message in the session's
-  topic while the turn runs, in order and once per assistant message. Only text blocks are forwarded;
-  tool calls, tool results, and command payloads stay local. A completed turn does not repeat its
-  final text when that text was already forwarded, and a turn that produced no assistant text still
-  sends the fallback message. Every forwarded message is trimmed to the configured cap and marked
-  when trimmed. An error sends one message; a paired `agent/error` and turn-end error produce one.
-  Status changes are renames; Telegram documents no notification for an edit, and the member-side
-  quiet-rename observation is still unverified (see Live verification).
+  topic while the turn runs, in order and once per assistant message. Only string text blocks are
+  forwarded; tool calls, tool results, command payloads, and reasoning stay local. A completed turn
+  does not repeat a message this turn already delivered or refused while delivery was suspended, and
+  a turn that produced no assistant text still sends the fallback message. Every forwarded message is
+  trimmed to the configured cap and marked when trimmed. An error sends one message; a paired
+  `agent/error` and turn-end error produce one. Status changes are renames; Telegram documents no
+  notification for an edit, and the member-side quiet-rename observation is still unverified (see
+  Live verification).
 - **Formatted delivery.** Streamed assistant text and turn completions are sent as Telegram HTML:
   plain `&`, `<`, and `>` are escaped, and only `**bold**`/`__bold__`, `*italic*`/`_italic_`,
   backtick code, triple-backtick fences, `~~strike~~`, and HTTP(S) `[label](url)` links become
@@ -99,9 +101,11 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   permanently invalid request is consumed once and reported; a transient detach stays retryable.
 - **Rate limits and link previews.** Assistant-message, completion, and notice sends, keyboard edits,
   and their retries share one group queue at about twenty messages per minute with `retry_after`; a
-  429 delays subsequent operations, and text over the cap is trimmed. A failed approval edit can leave
-  the previous keyboard visible until a later edit succeeds. Every send and edit carrying session text
-  disables link previews, so a URL in a session result triggers no Telegram-side fetch.
+  429 delays subsequent operations, and text over the cap is trimmed. Each forwarded assistant
+  message consumes one slot of that budget, so a busy turn can delay its own completion and error
+  notices behind the queue. A failed approval edit can leave the previous keyboard visible until a
+  later edit succeeds. Every send and edit carrying session text disables link previews, so a URL in
+  a session result triggers no Telegram-side fetch.
 
 ## Configuration
 
@@ -129,8 +133,12 @@ data, and a missing or unparsable file starts from defaults.
 - A demoted bot stops receiving membership updates even though polling may continue. The bridge
   suspends the outbox on `my_chat_member` and requires fresh checks before resume.
 - While delivery is suspended — an extra member, a changed chat id, or a failed audience check —
-  assistant messages and completions are refused rather than queued. The bridge logs a warning and
-  does not replay them after the gate reopens; only later messages are delivered.
+  assistant messages and completions are refused rather than queued, with a logged warning. A message
+  refused at arrival or at dispatch is not replayed after the gate reopens; only later messages are
+  delivered.
+- The completion's duplicate suppression is in memory for the running observer. A mid-turn host
+  reload can therefore repeat once the final assistant text that was already streamed before the
+  reload: the topic mapping and queue are durable, but the handled-message identities are not.
 - A `409 Conflict` means another process polls the same bot: stop that consumer. A `401` stops
   polling once; a `403` means the bot lost group rights. The token is never printed.
 - Telegram caps one message at 4096 characters and a topic name at 128. The bridge trims and marks

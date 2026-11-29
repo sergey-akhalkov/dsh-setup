@@ -64,16 +64,20 @@ unparsable file starts from defaults.
 One topic per root session (subagents and fork children get none), truncated to Telegram's
 128-character limit and renamed with a state icon (Telegram documents no notification for an edit;
 the member-side observation is still unverified). Each assistant text message is forwarded as its own
-new message while the turn runs, once per assistant message, and only text blocks are forwarded, so
-tool calls, tool results, and command payloads stay local. A completed turn does not repeat already
-streamed text; a turn without assistant text still sends the fallback, and an error sends one message
-(a paired `agent/error` and turn-end error produce one). Questions and approvals offer inline
+new message while the turn runs, once per assistant message, and only string text blocks are
+forwarded, so tool calls, tool results, command payloads, and reasoning stay local. A completed turn
+does not repeat a message it already delivered or refused while suspended; the identity state lives
+in memory for the running observer, so a mid-turn reload can repeat the final text once. A turn
+without assistant text still sends the fallback, and an error sends one message (a paired
+`agent/error` and turn-end error produce one). Questions and approvals offer inline
 keyboards, the first substantive answer from Telegram or the Web GUI wins, and late or superseded
 presses are inert. Topic text is admitted through `sessionController.prompt` and journaled before
 admission; `/stop` cancels only the recorded current turn; `/sessions` opens the root-session picker.
 
 Assistant-message, completion, and notice sends, keyboard edits, and their retries share one group
 queue at about twenty messages per minute, honor `retry_after`, trim beyond the configured cap, and
-disable link previews for session text. A failed approval edit can leave the previous keyboard
-visible until a later edit succeeds. The security model, profile override, limits, and the
-still-pending live transport spike are documented in the repository's `docs/telegram.md`.
+disable link previews for session text. Each streamed assistant message consumes one slot of that
+budget, so a busy turn can delay its own completion and error notices behind the queue. A failed
+approval edit can leave the previous keyboard visible until a later edit succeeds. The security
+model, profile override, limits, and the still-pending live transport spike are documented in the
+repository's `docs/telegram.md`.

@@ -2,72 +2,105 @@
 
 ## Context
 
-The `telegram-bridge` capability is still carried by the open `add-telegram-bridge` change, not by the
-main specs. This change stacks on it and can be archived only after it (its delta is ADDED-only); the
-two deltas then read together.
-
-See `proposal.md` — Why. The bridge observes `session/event` and today reacts to `turn/start`,
-`step/start`, and `turn/end`; the turn-end path reads the last assistant text from
-`session.snapshotEvents()` and sends one completion. DSH emits one `assistant/message` event per
-completed assistant message with `{ turn, step, message: { id, content } }`, and the content blocks
-include text, reasoning, and tool calls. Events are live-only: restoring a stored session does not
-replay `session/event`.
+`add-telegram-bridge` archives before this change, so its `telegram-bridge` spec is the base and this
+delta MODIFIES its "Completion and error notifications" requirement. The bridge observes
+`session/event` and reacts to `turn/start`, `step/start`, and `turn/end`; the turn-end path reads the
+last assistant text from `session.snapshotEvents()` and sends one completion. DSH emits one
+`assistant/message` event per completed assistant message with `{ turn, step, message: { id,
+content } }`, and the content blocks include text, reasoning, and tool calls. Events are live-only:
+restoring a stored session does not replay `session/event`.
 
 ## Goals / Non-Goals
 
 **Goals:** each assistant text message reaches its topic exactly once, in order; tool and command
-payloads stay out; the completion no longer duplicates what was already said; existing gates and
-limits keep applying.
+payloads stay out; a completion never repeats a message this turn already delivered or refused;
+assistant text renders as the supported Telegram HTML subset; the topic title tracks the live host
+title with an `Untitled` fallback; existing gates, topic eligibility, and limits keep applying.
 
 **Non-Goals:** token-by-token streaming, a new Telegram message for reasoning blocks, new
-configuration, and durable replay of messages dropped during suspension.
+configuration, and durable replay of messages dropped during suspension or after a reload.
 
 ## Risk posture
 
 - **Trusted:** the Host process and the private group, as in `add-telegram-bridge`.
 - **Exposure:** only assistant text blocks are forwarded. Tool-call arguments, tool results, and
-  command payloads stay local; that is the reason to parse content blocks instead of forwarding the
-  event.
-- **Data loss:** a text message dropped while delivery is suspended is not replayed, matching the
-  existing completion behavior; the observer logs a warning instead of dropping it silently.
-- **Rate budget:** one message per assistant message is more volume than one per turn. The shared
-  outbox queue already paces the group and honors `retry_after`; no extra throttle is added.
-- **Mis-delivery:** unchanged topic resolution and audience gate.
+  command payloads stay local; that is why the observer parses content blocks instead of forwarding
+  the event. A text block whose `text` is not a string is skipped.
+- **Data loss:** a text message refused while delivery is suspended is dropped with a warning and is
+  never replayed, including by the turn-end completion for that identity. No durable replay exists.
+- **Reload limit:** the handled-identity state lives in memory for the current live turn. After a
+  mid-turn reload, the turn-end completion can repeat the final assistant text that was streamed
+  before the reload; a durable cursor is the upgrade if that matters.
+- **Rate budget:** each streamed assistant message is one message against the group budget (about
+  twenty per minute), so a busy turn can delay its own completion and error notices behind the
+  outbox queue; no extra throttle is added.
+- **Mis-delivery:** topic resolution at dispatch requires an active, unarchived mapping, so a queued
+  message or retry is cancelled instead of reaching an archived thread or the group's General topic.
+  The audience gate is unchanged.
+- **Markup:** Telegram's HTML parser is the formatting trust boundary. Every plain character is
+  escaped before any supported marker becomes an entity, unsupported Markdown and literal HTML stay
+  literal, and an entity rejection falls back once to stripped plain text. Actionable messages never
+  carry `parse_mode`.
+- **Titles:** a later real host title replaces a stored fallback or an earlier real title; a missing,
+  empty, or legacy `Session ...` title never overwrites a real one, and an archived topic is never
+  renamed.
 
 ## Decisions
 
 ### 1. Parse text blocks from the assistant message event
 
 `assistant/message` carries the complete assistant message, not chunks. The observer extracts the
-joined text blocks from `event.data.message.content` and ignores every other block type. A message
-with no text blocks (a pure tool call) sends nothing. This is the only place that inspects event
-content; `surfaces.ts` owns the parse and the turn-end read reuses it.
+text blocks whose `text` is a string, joins them in block order, and ignores every other block type.
+A message with no usable text (a pure tool call, or object-valued text) sends nothing. `surfaces.ts`
+owns the parse, the turn-end read reuses it, and both identity namespaces are prefixed (`id:` for a
+message id, `seq:` for the event fallback) so an explicit `seq:7` id cannot collide with an ID-less
+event at sequence 7.
 
-### 2. Deduplicate by message identity, per session turn
+### 2. Deduplicate and refuse by identity, per session turn
 
-The event's `message.id` is the identity (the event sequence is the fallback when an identity is
-missing). The observer keeps the identities of the current turn's forwarded messages and clears them
-when that turn ends, so a repeated event cannot produce a second message and memory stays bounded by
-one turn per session. Identity is not persisted: session events are live-only, so a restart cannot
-replay an already-forwarded message.
+The observer keeps two identity sets for the current turn: delivered messages and messages refused
+while delivery was closed. Delivery eligibility is checked when the assistant event arrives, before
+the per-session queue, so a message observed while suspended is refused with a warning even when the
+session has no topic; the refusal is recorded and the message is never queued. A send that the outbox
+refuses at dispatch (suspension begins after arrival) is recorded the same way. Both sets clear when
+the turn ends, bounding memory by one turn per session; neither is persisted.
 
-### 3. The completion stays, minus the duplicate
+### 3. The completion stays, minus any handled identity
 
-On a completed turn the observer still computes the final assistant text and the existing
-"(the turn completed without assistant text)" fallback. If that text equals the last text forwarded
-for the turn, the completion is suppressed; otherwise it sends as before. This keeps the completion
-signal for a turn that produced no text and preserves the error path unchanged.
+On a completed turn the observer reads the final assistant text message (identity and text) and the
+existing fallback. If that message identity was delivered or refused this turn, the completion is
+suppressed, even when a repeated identity is not the last text forwarded (A, B, A). Otherwise the
+completion sends as before, and a turn without assistant text keeps the fallback message. The error
+path is unchanged.
 
-### 4. Same outbox and topic resolution as a completion
+### 4. Dispatch and retry require an active mapping
 
-The streamed text goes through `outbox.sendResolved` with the live topic lookup at dispatch, so a
-missing-thread replacement is honored, the audience gate and group rate budget apply, and trimming
-uses `maxTextChars`. The observer warns when the outbox refuses a send during suspension; it never
-bypasses the gate. The topic is ensured on every observed event, so an archived session yields no
-thread and no streamed send.
+`outbox.sendResolved` resolves the topic at dispatch and before each retry. The resolver returns a
+thread only for an active, unarchived mapping; an undefined resolution cancels the send and resolves
+the call to `false`, so session text never falls back to the General topic. The streamed text goes
+through the same outbox gate, group rate budget, and `maxTextChars` trimming as a completion, and a
+missing-thread replacement is still honored. The observer warns when the outbox refuses a send during
+suspension; it never bypasses the gate.
 
 ### 5. Ordering
 
-The observer's event tail and the outbox FIFO both preserve order: the turn's working rename and
-typing precede the assistant messages, and the idle rename is queued after the last assistant
-message of the turn. A test asserts the message order and that the idle rename lands after them.
+The observer's per-session event queue and the outbox FIFO both preserve order: the turn's working
+rename and typing precede the assistant messages, and the idle rename is queued after the last
+assistant message of the turn. A test asserts the message order and that the idle rename lands after
+them.
+
+### 6. Formatted delivery
+
+Assistant text and turn completions are rendered through one formatter (`format.ts`): plain text is
+escaped first and only the documented Markdown subset becomes Telegram entities, so literal HTML
+stays literal. `maxTextChars` trims the visible source before tags are added. A parse-entities
+rejection resends the stripped visible text once, under the same group gate. Approval, question, and
+notice sends pass no format and remain plain.
+
+### 7. Title adoption
+
+Every observed event resolves the current host title and calls `TopicManager.syncTitle`, which updates
+an existing active topic through the quiet rename path and keeps its working/idle marker; a missing,
+empty, or legacy `Session ...` title never overwrites a real stored title. One helper (`title.ts`)
+renders those fallbacks as `Untitled` for creation, sync, notices, and error labels, so a raw
+session-id fragment never reaches the group.

@@ -195,6 +195,8 @@ export interface AssistantTextMessage {
 }
 /** Read one `assistant/message` event's text, or undefined when it carries none. */
 export declare function assistantTextMessageOf(event: SessionEventLike): AssistantTextMessage | undefined;
+/** Read the last assistant text message of one turn, or undefined when it has none. */
+export declare function assistantTextMessageOfTurn(events: readonly SessionEventLike[], turn: number): AssistantTextMessage | undefined;
 /** Read the assistant text of one turn, last message first. */
 export declare function assistantTextOfTurn(events: readonly SessionEventLike[], turn: number): string | undefined;
 /** The last open turn recorded in a session log, or undefined when closed. */

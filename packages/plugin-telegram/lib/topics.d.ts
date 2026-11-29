@@ -76,7 +76,10 @@ export declare class TopicManager {
     archive(sessionId: string): TopicRecord | undefined;
     /** Retry every archive rename that has not reached Telegram yet. */
     retryPendingArchiveRenames(): void;
-    /** The current thread id for one session, resolved at notification send time. */
+    /**
+     * The thread id for a notification send, resolved at dispatch: only an active,
+     * unarchived mapping may receive session text.
+     */
     currentThreadId(sessionId: string): number | undefined;
     private renameArchived;
     /** Refresh the raw session title used by later names. */

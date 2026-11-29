@@ -170,8 +170,8 @@ describe('session observation and topics', () => {
     harness.titles.titles.set('session-a', 'Final text')
     session
       .push(turnStart(1))
-      .push(assistant(1, 'first draft'))
-      .push(assistant(1, 'final answer'))
+      .push(assistant(1, 'first draft', 15))
+      .push(assistant(1, 'final answer', 25))
       .push(turnEnd(1))
     for (const event of session.events) harness.observer.observe(session, event)
     await harness.observer.idle()
@@ -796,6 +796,172 @@ describe('assistant text streaming', () => {
     harness.observer.observe(session, late)
     await harness.observer.idle()
     expect(harness.telegram.sent).toEqual([])
+  })
+
+  it('refuses text at arrival while suspended, even with no topic, and never replays it', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.state.setAudience(false, 'suspended')
+    harness.observer.observe(session, turnStart(1))
+    const refused = assistant(1, 'refused while suspended', 15)
+    session.push(refused)
+    harness.observer.observe(session, refused)
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.telegram.topics).toEqual([])
+    expect(harness.warnings.some((line) => line.includes('suspended'))).toBe(true)
+    harness.state.setAudience(true)
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+  })
+
+  it('does not replay a message refused at dispatch after resume', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    const refused = assistant(1, 'refused at dispatch', 15)
+    session.push(refused)
+    // The arrival check sees the open gate; the queued send finds it closed.
+    harness.observer.observe(session, refused)
+    harness.state.setAudience(false, 'suspended')
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.warnings.some((line) => line.includes('suspended'))).toBe(true)
+    harness.state.setAudience(true)
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+  })
+
+  it('refuses a message observed while an earlier send holds the session queue', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Held queue')
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = harness.telegram.sendMessage.bind(harness.telegram)
+    let attempts = 0
+    harness.telegram.sendMessage = async (...args) => {
+      attempts += 1
+      if (attempts === 1) await gate
+      return send(...args)
+    }
+    const first = assistant(1, 'first', 15, 'first-id')
+    session.push(first)
+    harness.observer.observe(session, first)
+    await waitFor(() => attempts === 1)
+    harness.state.setAudience(false, 'suspended')
+    const second = assistant(1, 'second', 25, 'second-id')
+    session.push(second)
+    harness.observer.observe(session, second)
+    // The arrival check refuses synchronously; the first send still holds the queue.
+    expect(harness.warnings.some((line) => line.includes('suspended'))).toBe(true)
+    harness.state.setAudience(true)
+    harness.observer.observe(session, turnEnd(1))
+    release?.()
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((message) => message.text)).toEqual(['first'])
+  })
+
+  it('does not repeat a delivered identity that returns before turn end', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    session.push(
+      turnStart(1),
+      assistant(1, 'alpha', 15, 'message-a'),
+      assistant(1, 'beta', 25, 'message-b'),
+      assistant(1, 'alpha', 35, 'message-a'),
+      turnEnd(1),
+    )
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    expect(harness.telegram.sent.map((message) => message.text)).toEqual(['alpha', 'beta'])
+  })
+
+  it('keeps an explicit seq-like id distinct from an event identity', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    const idless = event(
+      'assistant/message',
+      {
+        turn: 1,
+        step: 1,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'id-less' }] },
+      },
+      7,
+    )
+    session.push(turnStart(1), idless, assistant(1, 'explicit', 15, 'seq:7'), turnEnd(1))
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    expect(harness.telegram.sent.map((message) => message.text)).toEqual(['id-less', 'explicit'])
+  })
+
+  it('joins ordered text blocks and skips tool, reasoning, and invalid blocks', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    const mixed = event(
+      'assistant/message',
+      {
+        turn: 1,
+        step: 1,
+        message: {
+          id: 'mixed',
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'first' },
+            { type: 'tool-call', id: 'call-1', name: 'pwsh', arguments: '{"command":"secret"}' },
+            { type: 'reasoning', text: 'hidden reasoning' },
+            { type: 'text', text: { nested: 'object' } },
+            { type: 'text', text: 'second' },
+          ],
+        },
+      },
+      15,
+    )
+    session.push(turnStart(1), mixed, turnEnd(1))
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    expect(harness.telegram.sent.map((message) => message.text)).toEqual(['first\nsecond'])
+  })
+
+  it('cancels a queued message when its topic is archived before dispatch', async () => {
+    const harness = createHarness()
+    const held = harness.sessions.add(new FakeSession('session-a'))
+    const archived = harness.sessions.add(new FakeSession('session-b'))
+    harness.observer.observe(held, turnStart(1))
+    harness.observer.observe(archived, turnStart(2))
+    await harness.observer.idle()
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = harness.telegram.sendMessage.bind(harness.telegram)
+    let attempts = 0
+    harness.telegram.sendMessage = async (...args) => {
+      attempts += 1
+      if (attempts === 1) await gate
+      return send(...args)
+    }
+    const first = assistant(1, 'held message', 15)
+    const second = assistant(2, 'archived while queued', 25)
+    held.push(first)
+    archived.push(second)
+    harness.observer.observe(held, first)
+    await waitFor(() => attempts === 1)
+    harness.observer.observe(archived, second)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    harness.observer.archive('session-b')
+    release?.()
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((message) => message.text)).toEqual(['held message'])
   })
 })
 /** Poll a condition with real time; the observer queues are microtask-driven. */
