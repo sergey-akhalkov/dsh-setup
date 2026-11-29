@@ -174,7 +174,7 @@ export async function runExportCycle(options) {
         }
     }
 }
-async function snapshotAndPublish(options, banks, now) {
+async function snapshotAndPublish(options, banks, now, remote) {
     const { config } = options;
     const snapshot = writeSnapshot(config.dir, banks, {
         includeHistory: config.includeHistory,
@@ -183,6 +183,9 @@ async function snapshotAndPublish(options, banks, now) {
     });
     let committed = false;
     if (snapshot.changed && config.autoCommit) {
+        if (clearStaleIndexLock(config.dir, { now: now().getTime() })) {
+            report(options, 'removed a stale Git index lock left by an interrupted commit');
+        }
         const commit = await commitSnapshot(config.dir, {
             message: `snapshot: ${banks.length} bank(s) at ${now().toISOString()}`,
             timeoutMs: options.git?.timeoutMs,
@@ -194,7 +197,10 @@ async function snapshotAndPublish(options, banks, now) {
     // exported identical content, otherwise the snapshot never reaches the remote.
     let pushed = false;
     let reason;
-    if (config.autoPush && config.remote !== undefined && (await hasUnpushedCommits(config.dir))) {
+    if (config.autoPush && remote === undefined) {
+        report(options, 'no export remote configured: snapshots stay local (set "remote" in the machine-local export configuration)');
+    }
+    if (config.autoPush && remote !== undefined && (await hasUnpushedCommits(config.dir))) {
         const push = await pushSnapshot(config.dir, {
             timeoutMs: options.git?.timeoutMs,
             env: options.git?.env,

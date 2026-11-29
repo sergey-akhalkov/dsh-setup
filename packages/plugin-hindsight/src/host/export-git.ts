@@ -338,6 +338,7 @@ export async function rememberedExportRemote(
   dir: string,
   options: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
 ): Promise<string | undefined> {
+  if (!existsSync(join(dir, '.git'))) return undefined
   const run: GitRunOptions = { cwd: dir, timeoutMs: options.timeoutMs, env: options.env }
   if (!(await hasCommits(dir))) return undefined
   const author = await runGit(['log', '-1', '--format=%an'], { ...run, allowFailure: true })

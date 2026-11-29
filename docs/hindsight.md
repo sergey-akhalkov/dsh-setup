@@ -251,8 +251,10 @@ The target directory and the remote are machine-local and never live in this rep
 
 `dir` and `remote` are the machine-specific keys; the export switches below may also be set there
 and win over the row. A tracked fragment or setup default that carries `export.dir` or
-`export.remote` is rejected by `pnpm validate:repo`. `remote` is read only from this file; `dir` may
-also come from a machine-local profile patch, and this file's `dir` wins when both are set.
+`export.remote` is rejected by `pnpm validate:repo`. `remote` is read only from this file, plus the
+target repository's own origin when this file has no remote and that repository was written by the
+exporter (see Git behavior); `dir` may also come from a machine-local profile patch, and this file's
+`dir` wins when both are set.
 
 The layout is one folder per bank plus an index:
 
@@ -316,6 +318,15 @@ The layout is one folder per bank plus an index:
   existing Git credential helper or SSH agent.
 - One writer at a time: a lock file inside the repository serializes cycles across Host processes,
   and an abandoned lock is taken over after fifteen minutes.
+- A machine-local `remote` that disappears (a wiped or reset Harness home) does not turn a
+  publishing export into a silent local one: when the target repository was written by the exporter,
+  its own `origin` is adopted as the remote and the cycle reports it. A repository whose last commit
+  is not the exporter's is never adopted, so pointing `dir` at a source checkout cannot push it.
+- A stale `.git/index.lock` left by a killed Git is removed once it is older than ten minutes, so an
+  interrupted commit cannot stop every later cycle; the cycle reports the removal. A younger lock is
+  left alone because a live Git may still hold it.
+- With `autoPush` on and no remote at all, every cycle reports `snapshots stay local`, so the log
+  always says that the backup does not leave this machine.
 
 ### Repository size
 

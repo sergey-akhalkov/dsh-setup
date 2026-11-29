@@ -11,7 +11,13 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { bankFolderName, createExportScheduler, type ResolvedExportConfig } from '../lib/index.js'
+import {
+  bankFolderName,
+  bootstrapRepository,
+  commitSnapshot,
+  createExportScheduler,
+  type ResolvedExportConfig,
+} from '../lib/index.js'
 import { type FakeHindsight, fakeArchive, startFakeHindsight } from './fake-hindsight.js'
 import { looseObjectCount, seedLooseBacklog } from './loose-backlog.js'
 
@@ -266,5 +272,52 @@ describe('export end to end', () => {
     } finally {
       await scheduler.dispose()
     }
+  })
+
+  it('keeps pushing through the repository origin when the config lost the remote', async () => {
+    const root = tempDir()
+    const server = await fake()
+    const remote = bareRemote(root)
+    const config = exportConfig({ dir: join(root, 'repo') })
+    const counter = repositoryWithPushCounter(config.dir, remote, join(root, 'pushes.log'))
+    // Export history the exporter itself wrote: this is what makes the
+    // repository's origin trustworthy after the machine-local file lost it.
+    await bootstrapRepository({ dir: config.dir })
+    writeFileSync(join(config.dir, 'index.json'), '{"banks":[]}\n')
+    await commitSnapshot(config.dir, { message: 'snapshot: seed' })
+    const logs: string[] = []
+    const scheduler = createExportScheduler({
+      config,
+      apiUrl: server.url,
+      client: FAST_CLIENT,
+      log: (line) => logs.push(line),
+    })
+    try {
+      const result = await scheduler.run('interval')
+      expect(result).toMatchObject({ outcome: 'committed', committed: true, pushed: true })
+      expect(counter.pushes()).toBe(1)
+    } finally {
+      await scheduler.dispose()
+    }
+    expect(logs.join('\n')).toContain('repository origin')
+  })
+
+  it('reports snapshots that stay local when no remote is configured', async () => {
+    const root = tempDir()
+    const server = await fake()
+    const logs: string[] = []
+    const scheduler = createExportScheduler({
+      config: exportConfig({ dir: join(root, 'repo') }),
+      apiUrl: server.url,
+      client: FAST_CLIENT,
+      log: (line) => logs.push(line),
+    })
+    try {
+      const result = await scheduler.run('interval')
+      expect(result).toMatchObject({ committed: true, pushed: false })
+    } finally {
+      await scheduler.dispose()
+    }
+    expect(logs.join('\n')).toContain('snapshots stay local')
   })
 })

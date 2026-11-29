@@ -355,7 +355,12 @@ describe('executed bottleneck remedy', () => {
     harness.turnStart()
     await harness.checkpoint({
       outcome: 'continue',
-      lanes: lanes.map((id) => ({ id, owner: 'lead', scope: [`src/${id}`], state: 'running' })),
+      lanes: lanes.map((id) => ({
+        id,
+        owner: `worker-${id}`,
+        scope: [`src/${id}`],
+        state: 'running',
+      })),
       bottleneck: {
         id: 'guard-missing',
         owner: 'lead',

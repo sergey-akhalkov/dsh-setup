@@ -845,11 +845,7 @@ describe('session 1950ab52 replay', () => {
     // An edit and revert still advances the material counter: the old checkpoint
     // epoch no longer matches, so its assumption cannot be re-authenticated.
     const status = harness.ctx.get('goalContinuityStatus') as {
-<<<<<<< HEAD
-      epochFor(agent: unknown): Parameters<typeof checkpointCloseIssue>[0]['epoch']
-=======
       epochFor(agent: unknown): CheckpointGoalEpoch | undefined
->>>>>>> fix-recommended
     }
     harness.ctx.emit('goal/changed', {
       agent: harness.agent,

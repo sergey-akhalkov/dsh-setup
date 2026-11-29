@@ -256,6 +256,8 @@ export function clearStaleIndexLock(dir, options = {}) {
  * adopted: the last commit must carry the export identity.
  */
 export async function rememberedExportRemote(dir, options = {}) {
+    if (!existsSync(join(dir, '.git')))
+        return undefined;
     const run = { cwd: dir, timeoutMs: options.timeoutMs, env: options.env };
     if (!(await hasCommits(dir)))
         return undefined;

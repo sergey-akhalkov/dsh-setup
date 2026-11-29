@@ -702,7 +702,7 @@ describe('checkpoint request', () => {
       ...SERIAL,
       lanes: ['lane-a', 'lane-b', 'lane-c', 'lane-d'].map((id) => ({
         id,
-        owner: 'lead',
+        owner: `worker-${id}`,
         scope: [`src/${id}`],
         state: 'running',
       })),
