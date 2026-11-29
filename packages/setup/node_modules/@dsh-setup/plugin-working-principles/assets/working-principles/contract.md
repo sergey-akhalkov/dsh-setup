@@ -40,9 +40,10 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 - Scope every claim to what you inspected or executed; mark inference or unknown, never proof.
 - A workflow PASS proves only its scope: a skipped check is unverified; a PASS whose trigger no longer
   runs is not a fix. The workflow owns the review close; tools and records remain.
-- Check cost: a narrow check per commit; one full gate at the first handoff, reused for a
-  verdict-only round and rerun after code or an asset changes; launch an expected overrun in the
-  background once and recheck that handle past a timeout; a configured command outranks.
+- Check cost: a narrow check per commit; one full gate at the first handoff, reused for
+  verdict-only rounds and rerun after code or an asset changes; launch an expected overrun in the
+  background once; a timeout's handle stays running: observe it, never relaunch; a configured
+  command outranks.
 
 ## Recover instead of repeating
 

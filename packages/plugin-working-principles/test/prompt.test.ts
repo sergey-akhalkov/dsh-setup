@@ -121,10 +121,19 @@ describe('effective defaultOnPending in the working contract', () => {
     expect(assembled).toContain('Check cost:')
     expect(assembled).toContain('a narrow check per commit')
     expect(assembled).toContain('one full gate at the first handoff')
-    expect(assembled).toContain('reused for a verdict-only round')
+    expect(assembled).toContain('reused for verdict-only rounds')
     expect(assembled).toContain('rerun after code or an asset changes')
     expect(assembled).toContain('launch an expected overrun in the background once')
-    expect(assembled).toContain('recheck that handle past a timeout')
     expect(assembled).toContain('a configured command outranks')
+  })
+
+  it('treats a timed-out foreground check as still running', () => {
+    const { ctx, prompt } = fakeContext(true, 'operational')
+    apply(ctx)
+    const assembled = assemble(prompt, 'enabled').replace(/\s+/gu, ' ')
+    // A blocking check that hits the tool timeout returns a background handle; the prompt must
+    // direct observing that handle, not reporting failure or relaunching the check.
+    expect(assembled).toContain("a timeout's handle stays running")
+    expect(assembled).toContain('observe it, never relaunch')
   })
 })

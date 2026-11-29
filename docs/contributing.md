@@ -71,10 +71,13 @@ Useful environment variables: `DSH_CLI` (CLI command to use instead of `pnpm dlx
 
 ### Verification cadence and measured baseline
 
-An intermediate commit runs a narrow check for its touched paths: `pnpm typecheck`, `pnpm lint:fix`,
-`pnpm exec vitest run <file>`, or `pnpm test:runtime <file>`. One full `pnpm check` runs at a lane handoff
-on the revision it covers. A code or shipped-asset change after a passing gate needs a fresh gate; a
-verdict-only round changes neither and runs nothing.
+An intermediate commit runs a narrow check on its touched paths:
+`pnpm exec biome check <touched-files>` (add `--write` to fix only those files),
+`pnpm exec vitest run <file>`, or `pnpm test:runtime <file>`. `pnpm typecheck` is read-only and
+project-wide, so it can accompany them; `pnpm lint:fix` rewrites every file and is not a narrow check.
+One full `pnpm check` runs at a lane handoff on the revision it covers. A code or shipped-asset
+change after a passing gate needs a fresh gate; a verdict-only round changes neither and runs
+nothing.
 
 `.github/workflows/validate.yml` runs only on a push to `main`, a pull request, or manual dispatch, so
 a lane branch without a pull request gets no run and the local handoff gate is its authority; a

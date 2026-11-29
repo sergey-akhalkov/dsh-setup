@@ -22,6 +22,12 @@
  * under a 120 s cap it passed with both (55.1 s / 54.8 s), so the named-case
  * outcomes otherwise match.
  *
+ * Vitest 5's discovery slashes every discovered path, so a POSIX filename carrying a
+ * literal backslash can never name the requested suite. The reporter measures a
+ * hardlink (or copy) with a safe name in the same directory and maps the result back to
+ * the requested file; a literal backslash in a directory is refused, because a safe-name
+ * probe cannot preserve that directory's relative imports.
+ *
  * The budget comes from those pairs: the slowest observed value (246 s) plus 25 %
  * gives 308 s, rounded up to 360 s for a busy host. That keeps 46 % headroom over
  * the slowest paired baseline run and sits below the 600 s tool timeout, so a
@@ -41,7 +47,9 @@
 
 import { spawnSync } from 'node:child_process'
 import {
+  copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -51,7 +59,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { convertPathToPattern } from 'tinyglobby'
 import { rootDir } from './lib/workspace.ts'
@@ -88,8 +96,13 @@ export interface RuntimeVerdict {
   lines: string[]
 }
 
+/** An absolute path with slashed separators; a POSIX filename's literal backslash stays. */
+function shownPath(file: string): string {
+  return process.platform === 'win32' ? file.replaceAll('\\', '/') : file
+}
+
 function slashed(file: string): string {
-  const absolute = resolve(file).replaceAll('\\', '/')
+  const absolute = shownPath(resolve(file))
   return process.platform === 'win32' ? absolute.toLowerCase() : absolute
 }
 
@@ -237,19 +250,44 @@ function reportCovers(report: unknown, file: string): boolean {
 export interface CliDeps {
   spawn: typeof spawnSync
   clock?: () => bigint
+  /** Test seam: whether Vitest's discovery cannot preserve this literal path. */
+  needsProbe?: (portablePath: string) => boolean
 }
 
-/** Escape each glob metacharacter independently, including a literal POSIX backslash. */
-const GLOB_METACHARACTERS = /[\\*?[\]{}()]/gu
+/** Escape each glob metacharacter independently, including a literal POSIX backslash and `|`. */
+const GLOB_METACHARACTERS = /[\\*?[\]{}()|]/gu
 
 /**
  * The Vitest include that selects exactly one file. tinyglobby converts the literal path, but on
  * POSIX it reads a backslash before a glob symbol as that symbol's escape; escaping the
- * metacharacters independently keeps `a\[b].test.ts` and `a[b].test.ts` distinct.
+ * metacharacters independently keeps `a\[b].test.ts` and `a[b].test.ts` distinct and stops a `|`
+ * from alternating in a decoy suite.
  */
 export function includePattern(portablePath: string): string {
   if (!portablePath.includes('\\')) return convertPathToPattern(portablePath)
   return portablePath.replaceAll(GLOB_METACHARACTERS, (character) => `\\${character}`)
+}
+
+/**
+ * A safe-name hardlink (or copy) of one file. It stays in the same directory so the suite's
+ * relative imports resolve; the caller maps the report back to the requested path.
+ *
+ * shortcut: a probe keeps the directory but not the filename, so a test that reads its own
+ * basename or an adjacent snapshot file is unsupported; upgrade to a filename-preserving runner
+ * if a suite does that.
+ */
+function prepareProbe(file: string, index: number, probes: string[]): string {
+  const probe = join(
+    dirname(file),
+    `runtime-probe-${String(process.pid)}-${String(Date.now())}-${String(index)}.ts`,
+  )
+  try {
+    linkSync(file, probe)
+  } catch {
+    copyFileSync(file, probe)
+  }
+  probes.push(probe)
+  return probe
 }
 
 /**
@@ -264,6 +302,8 @@ export function isTestFile(relativePath: string): boolean {
 }
 export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync }): number {
   const clock = deps.clock ?? ((): bigint => process.hrtime.bigint())
+  const needsProbe =
+    deps.needsProbe ?? ((portablePath: string): boolean => portablePath.includes('\\'))
   const parsed = parseArguments(argv)
   if (parsed.error !== undefined) {
     console.error(`verify-runtime: ${parsed.error}`)
@@ -278,7 +318,7 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
   if (unusable.length > 0) {
     for (const path of unusable) {
       console.error(
-        `verify-runtime: "${path}" is not an existing test file; pass the test files to measure`,
+        `verify-runtime: "${shownPath(path)}" is not an existing test file; pass the test files to measure`,
       )
     }
     return 2
@@ -289,6 +329,7 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
   // tracked or ignored scratch file behind.
   const scratch = mkdtempSync(join(tmpdir(), 'dsh-verify-runtime-'))
   const overlays: string[] = []
+  const probes: string[] = []
   const vitest = fileURLToPath(new URL('../node_modules/vitest/vitest.mjs', import.meta.url))
   try {
     // One Vitest process per file: its wall clock includes the module's afterAll hooks, which a
@@ -299,7 +340,7 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
     const untestable = files.filter((file) => !isTestFile(relative(rootDir, file)))
     if (untestable.length > 0) {
       for (const file of untestable) {
-        console.error(`verify-runtime: ${file.replaceAll('\\', '/')} is not a test file`)
+        console.error(`verify-runtime: ${shownPath(file)} is not a test file`)
       }
       return 2
     }
@@ -320,8 +361,29 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
       const relativePath = relative(rootDir, file)
       const portable =
         process.platform === 'win32' ? relativePath.replaceAll('\\', '/') : relativePath
+      let measuredFile = file
+      if (needsProbe(portable)) {
+        const shown = shownPath(file)
+        if (dirname(portable).includes('\\')) {
+          console.error(
+            `verify-runtime: "${shown}" has a literal backslash in a directory; Vitest's discovery cannot preserve it`,
+          )
+          return 2
+        }
+        try {
+          measuredFile = prepareProbe(file, index, probes)
+        } catch (error) {
+          console.error(
+            `verify-runtime: cannot prepare a measurable copy of "${shown}": ${error instanceof Error ? error.message : String(error)}`,
+          )
+          return 2
+        }
+      }
+      const measuredRelative = relative(rootDir, measuredFile)
+      const measuredPortable =
+        process.platform === 'win32' ? measuredRelative.replaceAll('\\', '/') : measuredRelative
       // tinyglobby is the matcher Vitest uses, so its literal-path conversion is authoritative.
-      const include = includePattern(portable)
+      const include = includePattern(measuredPortable)
       writeFileSync(
         overlay,
         [
@@ -338,10 +400,10 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
         { cwd: rootDir, stdio: 'inherit' },
       )
       const seconds = Number(clock() - began) / 1e9
-      const shown = file.replaceAll('\\', '/')
+      const shown = shownPath(file)
       const line = `${seconds.toFixed(1)} s  ${shown}`
       const exit = result.status ?? 1
-      const covered = reportCovers(readReport(reportFile), file)
+      const covered = reportCovers(readReport(reportFile), measuredFile)
       // Only a covered run can be attributed to this suite; a covered failure still reports its time.
       if (covered) measured.push({ seconds, line })
       if (exit !== 0) {
@@ -376,6 +438,8 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
     rmSync(scratch, { recursive: true, force: true })
     // A concurrent run must never reuse this invocation's selection file.
     for (const overlay of overlays) rmSync(overlay, { force: true })
+    // Unlinking a hardlink leaves the requested file in place; a copy is ours to remove.
+    for (const probe of probes) rmSync(probe, { force: true })
   }
 }
 
