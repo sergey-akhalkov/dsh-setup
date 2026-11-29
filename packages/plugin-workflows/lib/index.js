@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import z from '@deepseek-ai/schemastery';
 import { adoptChange } from './adoption.js';
@@ -2214,12 +2214,26 @@ export function apply(ctx, config = {}) {
      */
     /** The session directory and its Git worktree root for printed lane paths. */
     const lanePathsFor = async (agent, _workspace) => {
-        const effectiveCwd = sessionCwd(services, agent.session);
+        // The working directory and Git's top level can be reported in different
+        // forms (a short 8.3 name vs its long form); a relative path between them
+        // would otherwise be nonsense. Both are compared in canonical form.
+        const canonical = async (path) => {
+            try {
+                return await realpath(path);
+            }
+            catch {
+                return path;
+            }
+        };
+        const effectiveCwd = await canonical(sessionCwd(services, agent.session));
         try {
             const top = (await defaultGit(['rev-parse', '--show-toplevel'], effectiveCwd))
                 .toString()
                 .trim();
-            return { sessionCwd: effectiveCwd, leadRoot: top === '' ? effectiveCwd : top };
+            return {
+                sessionCwd: effectiveCwd,
+                leadRoot: top === '' ? effectiveCwd : await canonical(top),
+            };
         }
         catch {
             return { sessionCwd: effectiveCwd, leadRoot: effectiveCwd };

@@ -1,15 +1,11 @@
 import { execFileSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { decodeOverview, decodeSizes } from '../src/client/panel.ts'
-import {
-  readRepository,
-  removeCheckout,
-  resolveRepositoryIdentity,
-  samePath,
-} from '../src/host/git.ts'
+import { readRepository, removeCheckout, resolveRepositoryIdentity } from '../src/host/git.ts'
 import {
   createWorktreeHost,
   type WorktreeHost,
@@ -102,6 +98,30 @@ function hostFor(
   })
 }
 
+/** Compare two fixture paths through their canonical form (short 8.3 vs long). */
+function sameCanonicalPath(left: string, right: string): boolean {
+  const canonical = (value: string): string => {
+    let current = resolve(value)
+    const missing: string[] = []
+    for (;;) {
+      try {
+        const real = realpathSync(current)
+        const whole = missing.length === 0 ? real : join(real, ...missing.reverse())
+        return process.platform === 'win32' ? whole.toLowerCase() : whole
+      } catch {
+        const parent = dirname(current)
+        if (parent === current) {
+          const lexical = resolve(value)
+          return process.platform === 'win32' ? lexical.toLowerCase() : lexical
+        }
+        missing.push(basename(current))
+        current = parent
+      }
+    }
+  }
+  return canonical(left) === canonical(right)
+}
+
 function routeOf(routes: readonly FetchRoute[], path: string): FetchRoute {
   const route = routes.find((entry) => entry.path === path)
   if (route === undefined) throw new Error(`no route ${path}`)
@@ -160,7 +180,7 @@ describe('workspaces overview', { timeout: 120_000 }, () => {
       expect(payload.workspaces).toHaveLength(1)
       const row = payload.workspaces[0]
       expect(row?.name).toBe(basename(paths.root))
-      expect(samePath(row?.primary ?? '', paths.root)).toBe(true)
+      expect(sameCanonicalPath(row?.primary ?? '', paths.root)).toBe(true)
       expect(row?.base).toBe('main')
       expect(row?.current).toBe(true)
       expect(row?.linked).toBe(1)
@@ -286,7 +306,7 @@ describe('workspaces overview', { timeout: 120_000 }, () => {
         sizes: { path: string; size: { bytes: number } | null }[]
       }
       expect(decodeSizes(sizes)).toEqual(sizes)
-      const laneSize = sizes.sizes.find((entry) => samePath(entry.path, paths.lane))
+      const laneSize = sizes.sizes.find((entry) => sameCanonicalPath(entry.path, paths.lane))
       expect(laneSize?.size?.bytes).toBeGreaterThanOrEqual(300)
       expect(laneSize?.size?.bytes).toBe(wanted.bytes)
 
@@ -300,7 +320,7 @@ describe('workspaces overview', { timeout: 120_000 }, () => {
         await get(routes, WORKTREES_ROUTE, { session: 's1' })
       ).json()) as ListPayload
       const primaryRow = list.worktrees.find((entry) => entry.primary)
-      const laneRow = list.worktrees.find((entry) => samePath(entry.path, paths.lane))
+      const laneRow = list.worktrees.find((entry) => sameCanonicalPath(entry.path, paths.lane))
       expect(laneRow?.size?.bytes).toBe(wanted.bytes)
       // The primary checkout carries its own size but is not part of the linked total.
       expect(primaryRow?.size?.bytes).toBeGreaterThan(0)
@@ -339,9 +359,11 @@ describe('workspaces overview', { timeout: 120_000 }, () => {
       const swept = await post(routes, WORKTREE_SWEEP_ROUTE, { workspace: id ?? '' })
       expect(swept.status).toBe(400)
       // The replacement repository is untouched and still has its lane.
-      expect(git(other, ['worktree', 'list', '--porcelain']).replaceAll('\\', '/')).toContain(
-        paths.root.replaceAll('\\', '/'),
-      )
+      const listed = git(other, ['worktree', 'list', '--porcelain'])
+        .split('\n')
+        .filter((line) => line.startsWith('worktree '))
+        .map((line) => line.slice('worktree '.length))
+      expect(listed.some((entry) => sameCanonicalPath(entry, paths.root))).toBe(true)
     } finally {
       host.dispose()
     }
@@ -365,7 +387,7 @@ describe('workspaces overview', { timeout: 120_000 }, () => {
       const retained = await get(routes, WORKTREES_ROUTE, { workspace: id ?? '' })
       expect(retained.status).toBe(200)
       const list = (await retained.json()) as ListPayload
-      expect(samePath(list.repo.primary, paths.root)).toBe(true)
+      expect(sameCanonicalPath(list.repo.primary, paths.root)).toBe(true)
       expect((await get(routes, WORKTREES_ROUTE, { workspace: 'nope' })).status).toBe(400)
     } finally {
       host.dispose()

@@ -15,7 +15,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import {
   type CheckoutEntry,
@@ -306,7 +306,7 @@ describe('base resolution', () => {
     await mkdir(nested, { recursive: true })
     const repository = await readRepository(nested)
     expect(repository.base).toBe('main')
-    expect(repository.primary.toLowerCase()).toBe(root.toLowerCase())
+    expect(repository.primary.toLowerCase()).toBe((await canonicalFixturePath(root)).toLowerCase())
   })
 
   it('reports no base for a detached primary checkout without main', async () => {
@@ -412,8 +412,8 @@ describe('bare repository', () => {
     const identity = await resolveRepositoryIdentity(lane)
     expect(identity.bare).toBe(true)
     // The primary is the bare Git directory, so it is not a report root.
-    expect(identity.primary.toLowerCase()).toBe(resolve(bare).toLowerCase())
-    expect(identity.commonDir.toLowerCase()).toBe(resolve(bare).toLowerCase())
+    expect(identity.primary.toLowerCase()).toBe((await canonicalFixturePath(bare)).toLowerCase())
+    expect(identity.commonDir.toLowerCase()).toBe((await canonicalFixturePath(bare)).toLowerCase())
   })
 })
 
@@ -776,9 +776,7 @@ describe('creation time', () => {
       const lane = await laneFor(root, 'registration-junction')
       const identity = await resolveRepositoryIdentity(root)
       const checkouts = await listCheckouts(root)
-      const entry = checkouts.find(
-        (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
-      )
+      const entry = await checkoutAt(checkouts, lane)
       if (entry === undefined) {
         ctx.skip('the worktree registration is missing')
         return
@@ -811,9 +809,7 @@ describe('creation time', () => {
     )
     const identity = await resolveRepositoryIdentity(root)
     const checkouts = await listCheckouts(root)
-    const entry = checkouts.find(
-      (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
-    )
+    const entry = await checkoutAt(checkouts, lane)
     if (entry === undefined) throw new Error(`no checkout at ${lane}`)
     const facts = await readWorktree(entry, identity)
     expect(facts.createdComplete).toBe(false)
@@ -831,9 +827,7 @@ describe('creation time', () => {
     await writeFile(join(lane, '.git'), `gitdir: ${'x'.repeat(2 * 1024 * 1024)}`, 'utf8')
     const identity = await resolveRepositoryIdentity(root)
     const checkouts = await listCheckouts(root)
-    const entry = checkouts.find(
-      (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
-    )
+    const entry = await checkoutAt(checkouts, lane)
     if (entry === undefined) throw new Error(`no checkout at ${lane}`)
     const facts = await readWorktree(entry, identity)
     expect(facts.createdComplete).toBe(false)
@@ -887,9 +881,7 @@ describe('creation time', () => {
       git(root, ['worktree', 'add', '-q', '-b', 'lane-newline-path', lane])
       const identity = await resolveRepositoryIdentity(root)
       const checkouts = await listCheckouts(root)
-      const entry = checkouts.find(
-        (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
-      )
+      const entry = await checkoutAt(checkouts, lane)
       if (entry === undefined) throw new Error(`no checkout at ${lane}`)
       const facts = await readWorktree(entry, identity)
       // The admin path contains the root's newline; the full gitfile is parsed.
@@ -918,9 +910,7 @@ describe('creation time', () => {
     const adminPath = resolve(lane, admin)
     const identity = await resolveRepositoryIdentity(root)
     const checkouts = await listCheckouts(root)
-    const entry = checkouts.find(
-      (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
-    )
+    const entry = await checkoutAt(checkouts, lane)
     if (entry === undefined) throw new Error(`no checkout at ${lane}`)
     const facts = await readWorktree(entry, identity)
     const adminBirth = (await stat(adminPath)).birthtimeMs
@@ -938,9 +928,7 @@ describe('creation time', () => {
 async function laneFacts(lane: string, options: GitOptions = {}): Promise<WorktreeFacts> {
   const identity = await resolveRepositoryIdentity(lane)
   const checkouts = await listCheckouts(lane)
-  const entry = checkouts.find(
-    (checkout) => resolve(checkout.path).toLowerCase() === resolve(lane).toLowerCase(),
-  )
+  const entry = await checkoutAt(checkouts, lane)
   if (entry === undefined) throw new Error(`no checkout at ${lane}`)
   return readWorktree(entry, identity, options)
 }
@@ -950,6 +938,63 @@ async function laneFor(root: string, name: string): Promise<string> {
   temporary.push(lane)
   git(root, ['worktree', 'add', '-q', '-b', `lane-${name}`, lane])
   return lane
+}
+
+/**
+ * Canonical path for fixture comparisons: on Windows a temp path can be
+ * reported in its short 8.3 form while Git and realpath return the long form.
+ * A removed fixture path keeps its canonical ancestry with the missing tail.
+ */
+async function canonicalFixturePath(path: string): Promise<string> {
+  let current = resolve(path)
+  const missing: string[] = []
+  for (;;) {
+    try {
+      const real = await realpath(current)
+      return missing.length === 0 ? real : join(real, ...missing.reverse())
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return resolve(path)
+      missing.push(basename(current))
+      current = parent
+    }
+  }
+}
+
+function foldFixturePath(path: string): string {
+  return process.platform === 'win32' ? path.toLowerCase() : path
+}
+
+/** Compare two fixture paths in canonical form (short 8.3 vs long temp path). */
+async function sameFixturePath(left: string, right: string): Promise<boolean> {
+  return (
+    foldFixturePath(await canonicalFixturePath(left)) ===
+    foldFixturePath(await canonicalFixturePath(right))
+  )
+}
+
+/** The registered checkout for a fixture path, compared in canonical form. */
+async function checkoutAt(
+  checkouts: readonly CheckoutEntry[],
+  path: string,
+): Promise<CheckoutEntry | undefined> {
+  const wanted = foldFixturePath(await canonicalFixturePath(path))
+  for (const checkout of checkouts) {
+    if (foldFixturePath(await canonicalFixturePath(checkout.path)) === wanted) return checkout
+  }
+  return undefined
+}
+
+/** The repository row for a fixture path, compared in canonical form. */
+async function rowAt(
+  repository: Awaited<ReturnType<typeof readRepository>>,
+  path: string,
+): Promise<WorktreeFacts | undefined> {
+  const wanted = foldFixturePath(await canonicalFixturePath(path))
+  for (const row of repository.worktrees) {
+    if (foldFixturePath(await canonicalFixturePath(row.checkout.path)) === wanted) return row
+  }
+  return undefined
 }
 
 describe('incomplete and opaque reads', () => {
@@ -966,7 +1011,7 @@ describe('incomplete and opaque reads', () => {
       // runs after the first flagged read and before the status read.
       if (
         !edited &&
-        resolve(cwd) === resolve(lane) &&
+        (await sameFixturePath(cwd, lane)) &&
         args[0] === 'ls-files' &&
         args.includes('-s') &&
         args.includes('-z')
@@ -994,7 +1039,7 @@ describe('incomplete and opaque reads', () => {
     const runner: GitRunner = async (args, cwd, options) => {
       if (
         !changed &&
-        resolve(cwd) === resolve(lane) &&
+        (await sameFixturePath(cwd, lane)) &&
         args[0] === 'ls-files' &&
         args.includes('-s') &&
         args.includes('-z')
@@ -1028,7 +1073,7 @@ describe('incomplete and opaque reads', () => {
       // The settled flagged read is the fourth `ls-files -v`; it hashes after
       // the earlier containment and ignored scans, so a checkout created now
       // can only be found by the post-hash re-scan.
-      if (resolve(cwd) === resolve(lane) && args[0] === 'ls-files' && args.includes('-v')) {
+      if ((await sameFixturePath(cwd, lane)) && args[0] === 'ls-files' && args.includes('-v')) {
         listings += 1
         if (listings === 4 && !created) {
           created = true
@@ -1057,7 +1102,7 @@ describe('incomplete and opaque reads', () => {
     const lane = await laneFor(root, 'slow-healthy')
     let delayed = false
     const slow: GitRunner = async (args, cwd, options) => {
-      if (!delayed && resolve(cwd) === resolve(lane)) {
+      if (!delayed && (await sameFixturePath(cwd, lane))) {
         delayed = true
         await new Promise((resolve) => setTimeout(resolve, 2_400))
       }
@@ -1068,9 +1113,7 @@ describe('incomplete and opaque reads', () => {
       worktreeTimeoutMs: 60_000,
       timeoutMs: 20_000,
     })
-    const row = repository.worktrees.find(
-      (entry) => entry.checkout.path.replaceAll('\\', '/') === lane.replaceAll('\\', '/'),
-    )
+    const row = await rowAt(repository, lane)
     expect(row?.statusComplete).toBe(true)
   })
 
@@ -1084,13 +1127,15 @@ describe('incomplete and opaque reads', () => {
       await laneFor(root, 'timeout-c'),
     ]
     const calls = new Map<string, number>()
+    const laneReals = await Promise.all(lanes.map(canonicalFixturePath))
     let active = 0
     let peak = 0
     const slow: GitRunner = async (args, cwd, options) => {
-      if (!lanes.some((lane) => resolve(lane) === resolve(cwd))) {
+      const cwdReal = foldFixturePath(await canonicalFixturePath(cwd))
+      if (!laneReals.some((lane) => foldFixturePath(lane) === cwdReal)) {
         return defaultGitRunner(args, cwd, options)
       }
-      const key = resolve(cwd)
+      const key = cwdReal
       calls.set(key, (calls.get(key) ?? 0) + 1)
       active += 1
       peak = Math.max(peak, active)
@@ -1118,13 +1163,11 @@ describe('incomplete and opaque reads', () => {
     })
     // Every lane expired after its first command; the slot was retained until
     // that read stopped, so no lane issued a further Git command.
-    for (const lane of lanes) expect(calls.get(resolve(lane))).toBe(1)
+    for (const lane of laneReals) expect(calls.get(foldFixturePath(lane))).toBe(1)
     expect(peak).toBe(1)
     expect(active).toBe(0)
     for (const lane of lanes) {
-      const row = repository.worktrees.find(
-        (entry) => entry.checkout.path.replaceAll('\\', '/') === lane.replaceAll('\\', '/'),
-      )
+      const row = await rowAt(repository, lane)
       expect(row?.statusComplete).toBe(false)
     }
   })
@@ -1179,7 +1222,7 @@ describe('incomplete and opaque reads', () => {
     await writeFile(join(lane, 'dirty.txt'), 'edited\n', 'utf8')
     let cleared = false
     const runner: GitRunner = async (args, cwd, options) => {
-      if (!cleared && resolve(cwd) === resolve(lane) && args[0] === 'status') {
+      if (!cleared && (await sameFixturePath(cwd, lane)) && args[0] === 'status') {
         // Capture status while the flag still hides the edit, then clear the
         // flag: a reader that trusts the captured result misses the change.
         const captured = await defaultGitRunner(args, cwd, options)
@@ -1445,7 +1488,7 @@ describe('inherited Git environment', () => {
     })
     try {
       const identity = await resolveRepositoryIdentity(lane)
-      expect(identity.primary.toLowerCase()).toBe(resolve(root).toLowerCase())
+      expect(identity.primary.toLowerCase()).toBe((await canonicalFixturePath(root)).toLowerCase())
       const repository = await readRepository(lane)
       const facts = factsOf(repository.worktrees, 'environment')
       expect(facts.changed.map((file) => file.path)).toContain('lane-only.txt')
@@ -1642,21 +1685,19 @@ describe('malformed bounded reads', () => {
     const root = await newRepo()
     const stalled = await laneFor(root, 'stalled-worker')
     const healthy = await laneFor(root, 'healthy-worker')
-    const hangFor = resolve(stalled)
-    const hanging: GitRunner = (args, cwd, options) =>
-      resolve(cwd) === hangFor ? new Promise(() => undefined) : defaultGitRunner(args, cwd, options)
+    const hangFor = foldFixturePath(await canonicalFixturePath(stalled))
+    const hanging: GitRunner = async (args, cwd, options) =>
+      foldFixturePath(await canonicalFixturePath(cwd)) === hangFor
+        ? new Promise(() => undefined)
+        : defaultGitRunner(args, cwd, options)
     const repository = await readRepository(root, {
       run: hanging,
       worktreeConcurrency: 2,
       worktreeTimeoutMs: 5_000,
       timeoutMs: 20_000,
     })
-    const stalledRow = repository.worktrees.find(
-      (row) => resolve(row.checkout.path) === resolve(stalled),
-    )
-    const healthyRow = repository.worktrees.find(
-      (row) => resolve(row.checkout.path) === resolve(healthy),
-    )
+    const stalledRow = await rowAt(repository, stalled)
+    const healthyRow = await rowAt(repository, healthy)
     expect(stalledRow?.statusComplete).toBe(false)
     expect(healthyRow?.statusComplete).toBe(true)
   })
@@ -1673,7 +1714,7 @@ describe('malformed bounded reads', () => {
     const earlier = git(root, ['rev-parse', 'HEAD^']).trim()
     let moved = false
     const moving: GitRunner = async (args, cwd, options) => {
-      if (!moved && args[0] === 'status' && resolve(cwd) === resolve(lane)) {
+      if (!moved && args[0] === 'status' && (await sameFixturePath(cwd, lane))) {
         moved = true
         git(root, ['update-ref', 'refs/heads/main', earlier])
       }
@@ -1681,7 +1722,7 @@ describe('malformed bounded reads', () => {
     }
     const repository = await readRepository(root, { run: moving })
     expect(moved).toBe(true)
-    const row = repository.worktrees.find((entry) => resolve(entry.checkout.path) === resolve(lane))
+    const row = await rowAt(repository, lane)
     expect(row?.merged).toBeUndefined()
   })
 

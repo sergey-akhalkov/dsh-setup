@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { WorktreesConfig } from '../src/host/config.ts'
 import {
@@ -240,8 +241,28 @@ function worktreePaths(root: string): string[] {
 
 /** Git prints forward-slash paths; the fixture holds native Windows paths. */
 function samePathList(list: readonly string[], wanted: string): boolean {
-  const normalize = (value: string): string =>
-    process.platform === 'win32' ? value.replaceAll('\\', '/').toLowerCase() : value
+  // A temp path can be reported in its short (8.3) form by the OS and in its
+  // long form by Git; compare the canonical form of both. A removed fixture
+  // path resolves through its nearest existing ancestor.
+  const canonical = (value: string): string => {
+    let current = resolve(value)
+    const missing: string[] = []
+    for (;;) {
+      try {
+        const real = realpathSync(current)
+        return missing.length === 0 ? real : join(real, ...missing.reverse())
+      } catch {
+        const parent = dirname(current)
+        if (parent === current) return resolve(value)
+        missing.push(basename(current))
+        current = parent
+      }
+    }
+  }
+  const normalize = (value: string): string => {
+    const real = canonical(value).replaceAll('\\', '/')
+    return process.platform === 'win32' ? real.toLowerCase() : real
+  }
   return list.some((entry) => normalize(entry) === normalize(wanted))
 }
 

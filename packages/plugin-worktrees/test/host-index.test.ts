@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, statSync } from 'node:fs'
+import { mkdirSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { RepositoryFacts, RepositoryIdentity, WorktreeFacts } from '../src/host/git.ts'
 import {
@@ -111,6 +111,24 @@ function git(cwd: string, args: readonly string[]): string {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
   })
+}
+
+/** Git's print form of a fixture path, resolving a short 8.3 temp name first. */
+function gitPath(path: string): string {
+  let current = resolve(path)
+  const missing: string[] = []
+  for (;;) {
+    try {
+      const real = realpathSync(current)
+      const whole = missing.length === 0 ? real : join(real, ...missing.reverse())
+      return whole.replaceAll('\\', '/')
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return resolve(path).replaceAll('\\', '/')
+      missing.push(basename(current))
+      current = parent
+    }
+  }
 }
 
 /** A repository with a merged-and-clean lane worktree checkout. */
@@ -598,7 +616,7 @@ describe('live-agent revalidation', () => {
       const payload = (await response.json()) as { report: SweepReport }
       expect(payload.report.removed).toEqual([])
       expect(payload.report.kept.some((row) => row.status === 'in use')).toBe(true)
-      expect(git(root, ['worktree', 'list', '--porcelain'])).toContain(lane.replaceAll('\\', '/'))
+      expect(git(root, ['worktree', 'list', '--porcelain'])).toContain(gitPath(lane))
     } finally {
       plugin.dispose()
     }
@@ -645,7 +663,7 @@ describe('live-agent revalidation', () => {
       const payload = (await response.json()) as { report: SweepReport }
       expect(payload.report.removed).toEqual([])
       expect(payload.report.kept.some((row) => row.status === 'in use')).toBe(true)
-      expect(git(root, ['worktree', 'list', '--porcelain'])).toContain(lane.replaceAll('\\', '/'))
+      expect(git(root, ['worktree', 'list', '--porcelain'])).toContain(gitPath(lane))
     } finally {
       plugin.dispose()
     }

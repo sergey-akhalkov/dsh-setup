@@ -167,6 +167,12 @@ export declare function isCanonicalInside(parent: string, child: string): boolea
 export declare function containedLeaf(root: string, relative: string): Promise<{
     readonly path: string;
 } | undefined>;
+/**
+ * Canonical absolute form of a caller-supplied path. A short (8.3) name and its
+ * long form compare equal after this, while a path that does not resolve keeps
+ * its lexical form for the subsequent fail-closed check.
+ */
+export declare function canonicalPath(path: string): Promise<string>;
 /** Parse one `git worktree list --porcelain` document. */
 export declare function parseWorktreeList(text: string): CheckoutEntry[];
 /** Parse one `git worktree list --porcelain -z` document; NUL fields, empty field ends a block. */
