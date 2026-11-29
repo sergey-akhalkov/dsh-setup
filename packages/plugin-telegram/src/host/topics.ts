@@ -56,6 +56,8 @@ export interface TopicManagerOptions {
   readonly canAct?: () => boolean
   /** Root-session predicate: a subagent or fork child never gets a topic. */
   readonly isRoot?: (sessionId: string) => boolean | undefined
+  /** Called once a creation links a thread, including a retry or a replacement. */
+  readonly onActive?: (sessionId: string, threadId: number) => void
 }
 
 /** The topic manager. */
@@ -267,12 +269,12 @@ export class TopicManager {
     // Re-check the live gate and binding immediately before the API call.
     if (this.options.canAct?.() === false) return undefined
     if (this.options.chatId() !== chatId) return undefined
+    let updated: TopicRecord | undefined
     try {
       const created = await this.options.client.createForumTopic(
         chatId,
         topicName(record.title, 'working'),
       )
-      let updated: TopicRecord | undefined
       this.options.state.save((state) => {
         const target = state.topics[sessionId]
         if (target === undefined) return
@@ -282,7 +284,6 @@ export class TopicManager {
         target.updatedAt = this.now()
         updated = target
       })
-      return updated
     } catch (error) {
       const code = (error as TelegramError).code
       if (code === 'unknown-creation' && !explicit) {
@@ -294,6 +295,13 @@ export class TopicManager {
       await this.markFailed(sessionId, reason)
       return undefined
     }
+    // The mapping is durable and active: a completion retained while it was not
+    // active can be delivered now.
+    const threadId = updated?.threadId
+    if (threadId !== null && threadId !== undefined) {
+      this.options.onActive?.(sessionId, threadId)
+    }
+    return updated
   }
 
   private rememberCreating(sessionId: string, title: string): void {

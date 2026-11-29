@@ -26,7 +26,7 @@ export declare class SessionObserver {
     stop(): void;
     /** The last turn still open for one session, if any. */
     openTurn(sessionId: string): number | undefined;
-    /** Observe one session event; handlers stay ordered and errors stay contained. */
+    /** Observe one session event; handlers stay ordered per session and errors stay contained. */
     observe(session: SessionLike, event: SessionEventLike): void;
     /** Observe an `agent/error` outside the turn-end path. */
     observeAgentError(agent: {
@@ -36,9 +36,17 @@ export declare class SessionObserver {
     archive(sessionId: string): void;
     /** Reconcile every stored topic against the archive registry before the journal drain. */
     reconcileArchived(archivedSessionIds: readonly string[]): void;
-    /** Wait until containment-queued handlers settle (tests and shutdown). */
+    /**
+     * Send the completion retained while the session's topic was not active; the
+     * topic manager calls this once a creation links a thread.
+     */
+    flushCompletion(sessionId: string, threadId?: number): void;
+    /** Wait until every per-session queue settles (tests and shutdown). */
     idle(): Promise<void>;
+    /** Append one handler to its session's ordered chain and forget the chain when idle. */
+    private enqueue;
     private handle;
-    /** Forward one assistant text message, at most once per message identity. */
+    /** Send to the live thread now, or retain one completion until the topic activates. */
+    private sendCompletion;
     private forwardAssistantText;
 }

@@ -1,5 +1,9 @@
+<<<<<<< HEAD
 import { describe, expect, it } from 'vitest'
 import { SessionObserver } from '../src/host/session-observer.js'
+=======
+import { describe, expect, it, vi } from 'vitest'
+>>>>>>> fix/telegram-outbound
 import { TelegramError } from '../src/host/telegram-client.js'
 import { TOPIC_NAME_LIMIT, topicName } from '../src/host/topics.js'
 import {
@@ -467,8 +471,97 @@ describe('session observation and topics', () => {
     expect(harness.telegram.topicEdits.at(-1)?.threadId).toBe(repaired?.threadId)
     expect(harness.telegram.topicEdits.at(-1)?.name).toBe('💤 Quiet repair')
   })
+
+  it('retains a completion left pending by a reloaded creation and sends it on activation', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Reloaded create')
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    const firstThread = harness.state.state.topics['session-a']?.threadId ?? 0
+    // The mid-turn reload lost the in-flight creation: the stored mapping is
+    // `creating` with no thread and no promise this process can await.
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record === undefined) return
+      record.status = 'creating'
+      record.threadId = null
+      record.retryConsumed = false
+    })
+    const stopTyping = vi.spyOn(harness.outbox, 'stopTyping')
+    session.push(assistant(1, 'reload completion'), turnEnd(1))
+    harness.observer.observe(session, assistant(1, 'reload completion'))
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    // The turn end is handled without a live thread: typing stops and the text waits.
+    expect(stopTyping.mock.calls.some(([, key]) => key === 'session-a')).toBe(true)
+    expect(harness.telegram.sent).toHaveLength(0)
+    // The recorded retry links a fresh topic; the retained completion flushes once.
+    await harness.topics.runRecordedRetries()
+    await harness.outbox.idle()
+    const completions = harness.telegram.sent.filter(
+      (message) => message.text === 'reload completion',
+    )
+    const record = harness.state.state.topics['session-a']
+    expect(record?.status).toBe('active')
+    expect(record?.threadId).not.toBe(firstThread)
+    expect(completions).toHaveLength(1)
+    expect(completions[0]?.threadId).toBe(record?.threadId)
+  })
+
+  it('does not wait for an in-flight creation and flushes its completion exactly once', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'In flight')
+    let created: ((topic: { message_thread_id: number; name: string }) => void) | undefined
+    harness.telegram.createForumTopic = () =>
+      new Promise((resolve) => {
+        created = resolve
+      })
+    const creating = harness.topics.ensure('session-a', 'In flight')
+    session.push(assistant(1, 'arrived mid-creation'), turnEnd(1))
+    harness.observer.observe(session, turnEnd(1))
+    // The turn end must settle while the creation is still pending.
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toHaveLength(0)
+    created?.({ message_thread_id: 77, name: 'In flight' })
+    await creating
+    await harness.outbox.idle()
+    const completions = harness.telegram.sent.filter(
+      (message) => message.text === 'arrived mid-creation',
+    )
+    expect(completions).toHaveLength(1)
+    expect(completions[0]?.threadId).toBe(77)
+  }, 3000)
+
+  it('keeps one stalled topic lookup from blocking another session turn end', async () => {
+    const harness = createHarness()
+    const stuck = harness.sessions.add(new FakeSession('session-a'))
+    const live = harness.sessions.add(new FakeSession('session-b'))
+    harness.titles.titles.set('session-a', 'Stuck session')
+    harness.titles.titles.set('session-b', 'Live session')
+    const create = harness.telegram.createForumTopic.bind(harness.telegram)
+    harness.telegram.createForumTopic = (chatId, name) =>
+      name.includes('Stuck')
+        ? new Promise<{ message_thread_id: number; name: string }>(() => {})
+        : create(chatId, name)
+    harness.observer.observe(stuck, turnStart(1))
+    harness.observer.observe(live, turnStart(2))
+    live.push(assistant(2, 'second session completion'), turnEnd(2))
+    harness.observer.observe(live, assistant(2, 'second session completion'))
+    harness.observer.observe(live, turnEnd(2))
+    await waitFor(() =>
+      harness.telegram.sent.some((message) => message.text === 'second session completion'),
+    )
+    const completions = harness.telegram.sent.filter(
+      (message) => message.text === 'second session completion',
+    )
+    expect(completions).toHaveLength(1)
+    expect(completions[0]?.threadId).toBe(harness.state.state.topics['session-b']?.threadId)
+  }, 3000)
 })
 
+<<<<<<< HEAD
 describe('assistant text streaming', () => {
   it('forwards each assistant text message once, in order, without a duplicate completion', async () => {
     const harness = createHarness()
@@ -597,3 +690,13 @@ describe('assistant text streaming', () => {
     expect(harness.telegram.sent).toEqual([])
   })
 })
+=======
+/** Poll a condition with real time; the observer queues are microtask-driven. */
+async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
+  const start = Date.now()
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error('timed out waiting for condition')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+>>>>>>> fix/telegram-outbound

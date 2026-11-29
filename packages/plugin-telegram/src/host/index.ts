@@ -97,6 +97,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const client = new TelegramClient({ token: resolvedConfig.token })
   let bridge: Bridge | undefined
   let topicsRef: TopicManager | undefined
+  let observerRef: SessionObserver | undefined
   const outbox = new Outbox({
     client,
     chatId: resolvedConfig.chatId,
@@ -123,6 +124,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const session = sessions.get(sessionId)
       return session === undefined ? undefined : isRootSession(session)
     },
+    onActive: (sessionId) => observerRef?.flushCompletion(sessionId),
   })
   topicsRef = topics
   const observer = new SessionObserver({
@@ -132,6 +134,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     titleFor,
     warn: (message) => logger.warn(message),
   })
+  observerRef = observer
   const eligible = (): boolean =>
     state.isDeliveryEnabled() && state.state.boundChatId === resolvedConfig.chatId
   const ensureTopic = async (sessionId: string) => {

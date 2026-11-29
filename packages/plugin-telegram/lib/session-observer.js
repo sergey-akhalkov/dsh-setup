@@ -13,46 +13,43 @@ export class SessionObserver {
     /** Invalidate pending observer work on unload; no side effect may start after. */
     stop() {
         this.stopped = true;
+        this.pendingCompletions.clear();
     }
     /** The last turn still open for one session, if any. */
     openTurn(sessionId) {
         return this.openTurns.get(sessionId);
     }
-    /** Observe one session event; handlers stay ordered and errors stay contained. */
+    /** Observe one session event; handlers stay ordered per session and errors stay contained. */
     observe(session, event) {
         if (this.stopped || !isRootSession(session))
             return;
-        this.tail = this.tail
-            .then(() => this.handle(session, event))
-            .catch((error) => {
-            this.options.warn?.(`session event handling failed: ${errorMessageOf(error)}`);
-        });
+        this.enqueue(session.id, () => this.handle(session, event), `session event handling failed for ${session.id}`);
     }
     /** Observe an `agent/error` outside the turn-end path. */
     observeAgentError(agent, turn, error) {
         if (this.stopped || !isRootSession(agent.session))
             return;
-        this.tail = this.tail
-            .then(async () => {
+        const sessionId = agent.session.id;
+        this.enqueue(sessionId, async () => {
             if (this.stopped)
                 return;
-            if (this.notifiedErrorTurns.get(agent.session.id) === turn)
+            // The marker claims the turn: the notice is sent now or retained once.
+            if (this.notifiedErrorTurns.get(sessionId) === turn)
                 return;
-            this.notifiedErrorTurns.set(agent.session.id, turn);
-            const title = this.options.titleFor(agent.session.id);
-            const topic = await this.options.topics.ensure(agent.session.id, title);
-            if (this.stopped)
+            this.notifiedErrorTurns.set(sessionId, turn);
+            const title = this.options.titleFor(sessionId);
+            const text = `❌ Session error (${sessionName(sessionId, title)}): ${errorMessageOf(error)}`;
+            const threadId = this.threadFor(sessionId);
+            if (threadId === undefined) {
+                this.retainCompletion(sessionId, text, title);
                 return;
-            if (topic?.threadId === undefined || topic.threadId === null)
-                return;
-            await this.options.outbox.send(topic.threadId, `❌ Session error (${sessionName(agent.session.id, title)}): ${errorMessageOf(error)}`, { maxChars: this.options.maxTextChars });
-        })
-            .catch((error) => {
-            this.options.warn?.(`agent error handling failed: ${errorMessageOf(error)}`);
-        });
+            }
+            await this.options.outbox.send(threadId, text, { maxChars: this.options.maxTextChars });
+        }, `agent error handling failed for ${sessionId}`);
     }
     /** Archive one topic quietly; called by the workspace notification and startup reconcile. */
     archive(sessionId) {
+        this.pendingCompletions.delete(sessionId);
         this.options.topics.archive(sessionId);
     }
     /** Reconcile every stored topic against the archive registry before the journal drain. */
@@ -64,27 +61,71 @@ export class SessionObserver {
             this.archive(topic.sessionId);
         }
     }
-    /** Wait until containment-queued handlers settle (tests and shutdown). */
+    /**
+     * Send the completion retained while the session's topic was not active; the
+     * topic manager calls this once a creation links a thread.
+     */
+    flushCompletion(sessionId, threadId) {
+        if (this.stopped)
+            return;
+        const text = this.pendingCompletions.get(sessionId);
+        if (text === undefined)
+            return;
+        const target = threadId ?? this.options.topics.currentThreadId(sessionId);
+        if (target === undefined)
+            return;
+        this.pendingCompletions.delete(sessionId);
+        // The retained turn has ended, so the freshly linked topic starts idle.
+        this.options.topics.rename(sessionId, 'idle');
+        void this.options.outbox
+            .sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? target, text, {
+            maxChars: this.options.maxTextChars,
+        })
+            .catch((error) => {
+            this.options.warn?.(`completion delivery failed: ${errorMessageOf(error)}`);
+        });
+    }
+    /** Wait until every per-session queue settles (tests and shutdown). */
     async idle() {
-        await this.tail;
+        await Promise.all([...this.queues.values()]);
+    }
+    /** Append one handler to its session's ordered chain and forget the chain when idle. */
+    enqueue(sessionId, run, failure) {
+        const next = (this.queues.get(sessionId) ?? Promise.resolve())
+            .then(run)
+            .catch((error) => {
+            this.options.warn?.(`${failure}: ${errorMessageOf(error)}`);
+        });
+        this.queues.set(sessionId, next);
+        void next.finally(() => {
+            if (this.queues.get(sessionId) === next)
+                this.queues.delete(sessionId);
+        });
     }
     async handle(session, event) {
         if (this.stopped)
             return;
         const sessionId = session.id;
         const title = this.options.titleFor(sessionId);
-        // Ensure the topic on the session's first observed event, even before turn/start.
-        const topic = await this.options.topics.ensure(sessionId, title);
-        // The unload may have happened while a cold topic lookup was in flight.
-        if (this.stopped)
-            return;
-        const threadId = topic?.threadId ?? undefined;
-        if (event.type === 'turn/start') {
-            const turn = readTurn(event);
-            if (turn !== undefined)
-                this.openTurns.set(sessionId, turn);
-            if (threadId !== undefined) {
-                this.options.topics.rename(sessionId, 'working');
+        const end = turnEndOf(event);
+        if (end === undefined) {
+            // Ensure the topic on the session's first observed event, even before turn/start.
+            const topic = await this.options.topics.ensure(sessionId, title);
+            // The unload may have happened while a cold topic lookup was in flight.
+            if (this.stopped)
+                return;
+            const threadId = topic?.threadId ?? undefined;
+            if (event.type === 'turn/start') {
+                const turn = readTurn(event);
+                if (turn !== undefined)
+                    this.openTurns.set(sessionId, turn);
+                if (threadId !== undefined) {
+                    this.options.topics.rename(sessionId, 'working');
+                    this.options.outbox.startTyping(threadId, sessionId);
+                }
+                return;
+            }
+            if (event.type === 'step/start' && threadId !== undefined) {
                 this.options.outbox.startTyping(threadId, sessionId);
             }
             return;
@@ -103,7 +144,7 @@ export class SessionObserver {
         if (end === undefined)
             return;
         this.openTurns.delete(sessionId);
-        this.options.outbox.stopTyping(threadId, sessionId);
+        this.options.outbox.stopTyping(this.threadFor(sessionId), sessionId);
         this.options.topics.rename(sessionId, 'idle');
         const streamed = this.streamed.get(sessionId);
         this.streamed.delete(sessionId);
@@ -115,7 +156,6 @@ export class SessionObserver {
         if (end.kind === 'completed') {
             const text = assistantTextOfTurn(session.snapshotEvents(), end.turn) ??
                 '(the turn completed without assistant text)';
-            // The turn's last assistant text already reached its topic as its own message.
             if (streamed?.turn === end.turn && streamed.lastText === text)
                 return;
             await this.options.outbox.sendResolved(resolveThread, text, {
@@ -130,9 +170,17 @@ export class SessionObserver {
             return;
         this.notifiedErrorTurns.set(sessionId, end.turn);
         const reason = end.errorText === undefined ? '' : `: ${end.errorText}`;
-        await this.options.outbox.sendResolved(resolveThread, `❌ Session error (${sessionName(sessionId, title)})${reason}`, { maxChars: this.options.maxTextChars });
+        await this.sendCompletion(sessionId, `❌ Session error (${sessionName(sessionId, title)})${reason}`, title);
     }
-    /** Forward one assistant text message, at most once per message identity. */
+    /** Send to the live thread now, or retain one completion until the topic activates. */
+    async sendCompletion(sessionId, text, title) {
+        const threadId = this.threadFor(sessionId);
+        if (threadId === undefined) {
+            this.retainCompletion(sessionId, text, title);
+            return;
+        }
+        await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? threadId, text, { maxChars: this.options.maxTextChars });
+    }
     async forwardAssistantText(sessionId, threadId, message) {
         if (threadId === undefined)
             return;

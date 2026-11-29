@@ -37,6 +37,8 @@ export interface TopicManagerOptions {
     readonly canAct?: () => boolean;
     /** Root-session predicate: a subagent or fork child never gets a topic. */
     readonly isRoot?: (sessionId: string) => boolean | undefined;
+    /** Called once a creation links a thread, including a retry or a replacement. */
+    readonly onActive?: (sessionId: string, threadId: number) => void;
 }
 /** The topic manager. */
 export declare class TopicManager {
