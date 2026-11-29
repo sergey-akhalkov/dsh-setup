@@ -1,6 +1,19 @@
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Volatile } from '@deepseek-ai/cordis'
+import { Config, DEFAULT_CONFIG, resolveConfig } from '@dsh-setup/plugin-worktrees'
 import { describe, expect, it } from 'vitest'
-import { Config, DEFAULT_CONFIG, resolveConfig } from '../src/host/config.ts'
 import type { CheckoutEntry, RepositoryFacts, WorktreeFacts } from '../src/host/git.ts'
 import { planWorktree } from '../src/host/policy.ts'
 import { WorkspaceSweeper } from '../src/host/sweep.ts'
@@ -146,6 +159,8 @@ describe('volatile worktree policy fields', () => {
 })
 
 describe('standalone projection', () => {
+  const packageDir = fileURLToPath(new URL('..', import.meta.url))
+
   /** Whether each nearest volatile node is the design table's field. */
   function volatilePaths(envelope: { uid: number; refs: Record<string, unknown> }): string[] {
     const paths: string[] = []
@@ -164,10 +179,63 @@ describe('standalone projection', () => {
     return paths.sort()
   }
 
-  it('loads without the setup bundle and projects exactly the three live fields', () => {
+  function dependencyRoot(name: string): string {
+    const require = createRequire(join(packageDir, 'package.json'))
+    let directory = dirname(require.resolve(name))
+    for (;;) {
+      if (existsSync(join(directory, 'package.json'))) return directory
+      const parent = dirname(directory)
+      if (parent === directory) throw new Error(`no package root for ${name}`)
+      directory = parent
+    }
+  }
+
+  /** Load the built package with only its declared runtime dependencies. */
+  async function loadInstalled(): Promise<typeof import('@dsh-setup/plugin-worktrees')> {
+    const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>
+    }
+    const fixture = mkdtempSync(join(tmpdir(), 'worktrees-install-'))
+    try {
+      cpSync(join(packageDir, 'lib'), join(fixture, 'lib'), { recursive: true })
+      for (const dependency of Object.keys(manifest.dependencies ?? {})) {
+        const target = join(fixture, 'node_modules', ...dependency.split('/'))
+        mkdirSync(dirname(target), { recursive: true })
+        symlinkSync(dependencyRoot(dependency), target, 'junction')
+      }
+      return (await import(
+        pathToFileURL(join(fixture, 'lib', 'index.js')).href
+      )) as typeof import('@dsh-setup/plugin-worktrees')
+    } finally {
+      rmSync(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    }
+  }
+
+  it('loads by its package entry point and projects exactly the three live fields', () => {
     expect(
       volatilePaths(Config.toJSON() as unknown as { uid: number; refs: Record<string, unknown> }),
     ).toEqual(['autoRemove', 'minIdleMinutes', 'staleDays'])
+    expect(resolveConfig({})).toMatchObject(DEFAULT_CONFIG)
+  })
+
+  it('loads from an isolated production-dependency fixture with the same projection', async () => {
+    const installed = await loadInstalled()
+    expect(
+      volatilePaths(
+        installed.Config.toJSON() as unknown as { uid: number; refs: Record<string, unknown> },
+      ),
+    ).toEqual(['autoRemove', 'minIdleMinutes', 'staleDays'])
+    expect(installed.resolveConfig({})).toMatchObject(DEFAULT_CONFIG)
+  })
+
+  it('accepts fractional thresholds and rejects negative or explicit-null profile values', () => {
+    const config = Config({ staleDays: 0.5, minIdleMinutes: 0.5 })
+    expect(config.staleDays.get()).toBe(0.5)
+    expect(config.minIdleMinutes.get()).toBe(0.5)
+    expect(() => Config({ staleDays: -1 })).toThrow(/staleDays/u)
+    expect(() => Config({ staleDays: null })).toThrow(/staleDays must not be null/u)
+    expect(() => Config({ minIdleMinutes: null })).toThrow(/minIdleMinutes must not be null/u)
+    expect(() => Config({ autoRemove: null as never })).toThrow(/autoRemove must not be null/u)
     expect(resolveConfig({})).toMatchObject(DEFAULT_CONFIG)
   })
 })

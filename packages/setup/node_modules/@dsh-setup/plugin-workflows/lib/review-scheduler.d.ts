@@ -53,6 +53,8 @@ export interface ReviewSchedulerHost {
      * Best effort.
      */
     preserveThreads?: (workspace: string, key: string, reviewCwd: string, sequence: number, settlement?: string) => Promise<number | undefined | void>;
+    /** Read the current review timeout when an attempt actually starts. */
+    readTimeoutMs?: () => number;
     /** Persist the bounded attempt facts on the stored review step of a run. */
     persistReviewAttempts?: (workspace: string, runId: string, stepId: string, attempts: number, failureClass?: FailureClass) => Promise<void>;
     onSettled?: (status: {

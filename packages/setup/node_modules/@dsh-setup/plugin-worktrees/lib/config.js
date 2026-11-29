@@ -75,13 +75,31 @@ export function resolveConfig(raw = {}) {
     };
 }
 /**
- * Cordis's schema hook: the three policy fields are volatile, so a settings
- * write updates them in place; `sweepAt` stays ordinary because changing it
- * cannot re-arm the running timer.
+ * Reject an explicit null where a Schema default would silently replace it and
+ * hide the value from `resolveConfig`. Omitted fields still take their defaults.
  */
-export const Config = z.object({
+function nullDefaultIssue(node, raw, path = []) {
+    if (!isRecord(raw))
+        return undefined;
+    for (const [key, ref] of Object.entries(node.dict ?? {})) {
+        if (!Object.hasOwn(raw, key))
+            continue;
+        const child = ref;
+        const childPath = [...path, key];
+        const value = raw[key];
+        if (value === null && child.meta !== undefined && Object.hasOwn(child.meta, 'default')) {
+            return { message: `worktrees ${childPath.join('.')} must not be null`, path: childPath };
+        }
+        const issue = nullDefaultIssue(child, value, childPath);
+        if (issue !== undefined)
+            return issue;
+    }
+    return undefined;
+}
+const configSchema = z.object({
     staleDays: z
-        .natural()
+        .number()
+        .min(0)
         .default(DEFAULT_CONFIG.staleDays)
         .description('Days since the branch last moved before a checkout may be swept')
         .volatile(),
@@ -96,8 +114,38 @@ export const Config = z.object({
         .description('Automatic removal scope: lane worktrees, every worktree, or off')
         .volatile(),
     minIdleMinutes: z
-        .natural()
+        .number()
+        .min(0)
         .default(DEFAULT_CONFIG.minIdleMinutes)
         .description('Minutes of activity that protect a checkout from the sweep')
         .volatile(),
+});
+/**
+ * Cordis's schema hook: the three policy fields are volatile, so a settings
+ * write updates them in place; `sweepAt` stays ordinary because changing it
+ * cannot re-arm the running timer. The wrapper refuses an explicit null that a
+ * schema default would otherwise turn into the default value.
+ */
+export const Config = new Proxy(configSchema, {
+    apply(target, thisArg, args) {
+        const issue = nullDefaultIssue(configSchema, args[0]);
+        if (issue !== undefined)
+            throw new Error(issue.message);
+        return Reflect.apply(target, thisArg, args);
+    },
+    get(target, key, receiver) {
+        if (key === '~standard') {
+            return {
+                version: 1,
+                vendor: 'schemastery',
+                validate(value) {
+                    const issue = nullDefaultIssue(configSchema, value);
+                    if (issue !== undefined)
+                        return { issues: [issue] };
+                    return configSchema['~standard'].validate(value);
+                },
+            };
+        }
+        return Reflect.get(target, key, receiver);
+    },
 });

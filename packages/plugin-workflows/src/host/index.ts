@@ -142,6 +142,8 @@ import {
   InputMutationError,
   localReviewRecordPath,
   provisionalReviewSteps,
+  REVIEW_QUEUE_LIMITS,
+  REVIEW_TIMEOUT_LIMITS,
   type ReviewerMap,
   type ReviewRunInput,
   readSettledReviewRound,
@@ -1361,15 +1363,46 @@ export interface WorkflowsConfig {
   readonly timeouts?: Readonly<Record<string, unknown>>
 }
 
+/** The schema node facts the raw-null guard reads. */
+interface RawSchemaNode {
+  readonly meta?: { readonly default?: unknown }
+  readonly dict?: Readonly<Record<string, unknown>>
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /**
- * Cordis's schema hook. The review budget and timeout are volatile, so an
- * admission, retry, or attempt re-reads them through `resolveReviewQueue` /
- * `resolveReviewTimeoutSource` without a remount. The structural fields stay
- * ordinary: the mirror, verify commands, and reviewers cannot change behavior
- * of an already-running engine this way. `apply` still validates every value
- * fail-loud at load.
+ * Reject an explicit null where a Schema default would silently replace it and
+ * hide the value from `apply`. Omitted fields still take their defaults.
  */
-export const Config: ReturnType<typeof z.object> = z.object({
+function nullDefaultIssue(
+  node: RawSchemaNode,
+  raw: unknown,
+  path: readonly string[] = [],
+): { message: string; path: string[] } | undefined {
+  if (!isRecord(raw)) return undefined
+  for (const [key, ref] of Object.entries(node.dict ?? {})) {
+    if (!Object.hasOwn(raw, key)) continue
+    const child = ref as RawSchemaNode
+    const childPath = [...path, key]
+    const value = raw[key]
+    if (value === null && child.meta !== undefined && Object.hasOwn(child.meta, 'default')) {
+      return { message: `workflows ${childPath.join('.')} must not be null`, path: childPath }
+    }
+    const issue = nullDefaultIssue(child, value, childPath)
+    if (issue !== undefined) return issue
+  }
+  return undefined
+}
+
+/** A schema integer bounded by the range the consumer enforces. */
+function boundedInteger(bounds: readonly [number, number]): ReturnType<typeof z.number> {
+  return z.number().min(bounds[0]).max(bounds[1]).step(1)
+}
+
+const configSchema: ReturnType<typeof z.object> = z.object({
   allowIntent: z.boolean().default(false),
   maxRuns: z.natural().default(DEFAULT_MAX_RUNS),
   checkpointApplicability: z.any(),
@@ -1379,15 +1412,56 @@ export const Config: ReturnType<typeof z.object> = z.object({
     enabled: z.boolean().default(DEFAULT_REVIEW_QUEUE.enabled),
     concurrency: z.any(),
     maxQueued: z.any(),
-    maxAttempts: z.natural().default(DEFAULT_REVIEW_QUEUE.maxAttempts).volatile(),
-    baseDelayMs: z.natural().default(DEFAULT_REVIEW_QUEUE.baseDelayMs).volatile(),
-    maxDelayMs: z.natural().default(DEFAULT_REVIEW_QUEUE.maxDelayMs).volatile(),
+    maxAttempts: boundedInteger(REVIEW_QUEUE_LIMITS.maxAttempts)
+      .default(DEFAULT_REVIEW_QUEUE.maxAttempts)
+      .volatile(),
+    baseDelayMs: boundedInteger(REVIEW_QUEUE_LIMITS.baseDelayMs)
+      .default(DEFAULT_REVIEW_QUEUE.baseDelayMs)
+      .volatile(),
+    maxDelayMs: boundedInteger(REVIEW_QUEUE_LIMITS.maxDelayMs)
+      .default(DEFAULT_REVIEW_QUEUE.maxDelayMs)
+      .volatile(),
     waitTimeoutMs: z.any(),
   }),
   timeouts: z.object({
-    review: z.natural().default(DEFAULT_REVIEW_TIMEOUT_MS).volatile(),
+    review: boundedInteger(REVIEW_TIMEOUT_LIMITS).default(DEFAULT_REVIEW_TIMEOUT_MS).volatile(),
   }),
 })
+
+/**
+ * Cordis's schema hook. The review budget and timeout are volatile, so an
+ * admission, retry, or attempt re-reads them through `resolveReviewQueue` /
+ * `resolveReviewTimeoutSource` without a remount. The structural fields stay
+ * ordinary: the mirror, verify commands, and reviewers cannot change behavior
+ * of an already-running engine this way. `apply` still validates every value
+ * fail-loud at load. The wrapper refuses an explicit null that a schema default
+ * would otherwise turn into the default value.
+ */
+export const Config: ReturnType<typeof z.object> = new Proxy(configSchema, {
+  apply(target, thisArg, args: [unknown, unknown?]) {
+    const issue = nullDefaultIssue(configSchema as unknown as RawSchemaNode, args[0])
+    if (issue !== undefined) throw new Error(issue.message)
+    return Reflect.apply(target, thisArg, args)
+  },
+  get(target, key, receiver) {
+    if (key === '~standard') {
+      return {
+        version: 1,
+        vendor: 'schemastery',
+        validate(value: unknown) {
+          const issue = nullDefaultIssue(configSchema as unknown as RawSchemaNode, value)
+          if (issue !== undefined) return { issues: [issue] }
+          return (
+            configSchema as unknown as {
+              '~standard': { validate(value: unknown): unknown }
+            }
+          )['~standard'].validate(value)
+        },
+      }
+    }
+    return Reflect.get(target, key, receiver)
+  },
+}) as ReturnType<typeof z.object>
 
 export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   if (config.allowIntent !== undefined && typeof config.allowIntent !== 'boolean') {
@@ -4926,96 +5000,91 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       return merged
     })
   /** Advance one run through its verified evidence; a deferred step never steers. */
-  const reviewScheduler = new ReviewScheduler(
-    {
-      enabled: reviewQueue.enabled,
-      maxAttempts: reviewQueue.maxAttempts,
-      baseDelayMs: reviewQueue.baseDelayMs,
-      maxDelayMs: reviewQueue.maxDelayMs,
+  const reviewScheduler = new ReviewScheduler(reviewQueue, {
+    // The live reference object, not a snapshot: its getters must survive so a
+    // settings edit changes the next retry decision.
+    readTimeoutMs: reviewTimeoutMs,
+    persistRun: async (targetWorkspace, settledRun) => {
+      const auth = storedAuth
+      if (auth === undefined) return settledRun
+      // The settlement guard compares against the durable pre-settlement
+      // revision, not the new timestamp the settlement itself carries.
+      const stored = await readAuthenticatedRun(targetWorkspace, settledRun.id, auth).catch(
+        () => undefined,
+      )
+      // A reviewer settlement must not erase the current once-only refusal
+      // budget or its recorded violations.
+      const merged =
+        stored === undefined
+          ? settledRun
+          : {
+              ...settledRun,
+              ...(stored.turnBlocks === undefined ? {} : { turnBlocks: stored.turnBlocks }),
+              ...(stored.turnBlocksTurn === undefined
+                ? {}
+                : { turnBlocksTurn: stored.turnBlocksTurn }),
+              violations: stored.violations,
+            }
+      const persisted = await persistRun(
+        targetWorkspace,
+        merged,
+        auth,
+        runGeneration(settledRun.id),
+        undefined,
+        stored?.updatedAt,
+      )
+      // A cancelled or failed attempt must not hold the definition's turn key.
+      forgetSettledTriggerKey(seen, settledRun)
+      return persisted
     },
-    {
-      persistRun: async (targetWorkspace, settledRun) => {
-        const auth = storedAuth
-        if (auth === undefined) return settledRun
-        // The settlement guard compares against the durable pre-settlement
-        // revision, not the new timestamp the settlement itself carries.
-        const stored = await readAuthenticatedRun(targetWorkspace, settledRun.id, auth).catch(
-          () => undefined,
-        )
-        // A reviewer settlement must not erase the current once-only refusal
-        // budget or its recorded violations.
-        const merged =
-          stored === undefined
-            ? settledRun
-            : {
-                ...settledRun,
-                ...(stored.turnBlocks === undefined ? {} : { turnBlocks: stored.turnBlocks }),
-                ...(stored.turnBlocksTurn === undefined
-                  ? {}
-                  : { turnBlocksTurn: stored.turnBlocksTurn }),
-                violations: stored.violations,
-              }
-        const persisted = await persistRun(
-          targetWorkspace,
-          merged,
-          auth,
-          runGeneration(settledRun.id),
-          undefined,
-          stored?.updatedAt,
-        )
-        // A cancelled or failed attempt must not hold the definition's turn key.
-        forgetSettledTriggerKey(seen, settledRun)
-        return persisted
-      },
-      discardSnapshot: (targetWorkspace, key, owner) =>
-        // A successor that already prepared this stable path owns the checkout;
-        // the predecessor's delayed cleanup leaves it alone (lease guard).
-        discardReviewSnapshot(targetWorkspace, key, defaultGit, undefined, owner),
-      preserveThreads: (targetWorkspace, key, reviewCwd, sequence, settlement) =>
-        mergeReviewThread(targetWorkspace, key, reviewCwd, sequence, settlement),
-      persistReviewAttempts: async (targetWorkspace, runId, stepId, attempts, failureClass) => {
-        const auth = storedAuth
-        if (auth === undefined) return
-        // A retry's attempt facts belong on the stored review step: the status
-        // and the projection read them there, while the run keeps its own
-        // guarded lifecycle writes. This writer never waits on the per-run
-        // lifecycle lock (the close holds it while the review starts).
-        try {
-          const stored = await readAuthenticatedRun(targetWorkspace, runId, auth)
-          if (stored === undefined) return
-          const step = stored.steps.find((entry) => entry.id === stepId)
-          if (
-            step === undefined ||
-            (step.attempts === attempts && step.failureClass === failureClass)
-          ) {
-            return
-          }
-          const stamped = {
-            ...stored,
-            steps: stored.steps.map((entry) =>
-              entry.id === stepId
-                ? {
-                    ...entry,
-                    attempts,
-                    ...(failureClass === undefined ? {} : { failureClass }),
-                  }
-                : entry,
-            ),
-          }
-          await persistRun(
-            targetWorkspace,
-            stamped,
-            auth,
-            runGeneration(runId),
-            undefined,
-            stored.updatedAt,
-          )
-        } catch {
-          // Attempt facts are diagnostics; a failed write never fails a review.
+    discardSnapshot: (targetWorkspace, key, owner) =>
+      // A successor that already prepared this stable path owns the checkout;
+      // the predecessor's delayed cleanup leaves it alone (lease guard).
+      discardReviewSnapshot(targetWorkspace, key, defaultGit, undefined, owner),
+    preserveThreads: (targetWorkspace, key, reviewCwd, sequence, settlement) =>
+      mergeReviewThread(targetWorkspace, key, reviewCwd, sequence, settlement),
+    persistReviewAttempts: async (targetWorkspace, runId, stepId, attempts, failureClass) => {
+      const auth = storedAuth
+      if (auth === undefined) return
+      // A retry's attempt facts belong on the stored review step: the status
+      // and the projection read them there, while the run keeps its own
+      // guarded lifecycle writes. This writer never waits on the per-run
+      // lifecycle lock (the close holds it while the review starts).
+      try {
+        const stored = await readAuthenticatedRun(targetWorkspace, runId, auth)
+        if (stored === undefined) return
+        const step = stored.steps.find((entry) => entry.id === stepId)
+        if (
+          step === undefined ||
+          (step.attempts === attempts && step.failureClass === failureClass)
+        ) {
+          return
         }
-      },
+        const stamped = {
+          ...stored,
+          steps: stored.steps.map((entry) =>
+            entry.id === stepId
+              ? {
+                  ...entry,
+                  attempts,
+                  ...(failureClass === undefined ? {} : { failureClass }),
+                }
+              : entry,
+          ),
+        }
+        await persistRun(
+          targetWorkspace,
+          stamped,
+          auth,
+          runGeneration(runId),
+          undefined,
+          stored.updatedAt,
+        )
+      } catch {
+        // Attempt facts are diagnostics; a failed write never fails a review.
+      }
     },
-  )
+  })
   ctx.effect(() => () => {
     reviewScheduler.dispose()
   })

@@ -113,7 +113,7 @@ export function settingsRow(overrides: Partial<NamespaceView> = {}): SettingsRow
 
 /** One page view over the supplied rows. */
 export function settingsViewOf(rows: readonly SettingsRow[], writable = true): SettingsView {
-  return { status: 'ready', writable, error: null, rows }
+  return { status: 'ready', writable, canExport: true, error: null, rows }
 }
 
 /** One ready mirror snapshot over the supplied namespaces. */

@@ -68,9 +68,15 @@ async function write(
     const accepted = await form.mutate(ops, row.revision)
     if (accepted) return { kind: 'saved' }
   } catch (error) {
-    // The request may have persisted before it failed: read the row when the
-    // client mirror can answer, and keep the outcome unconfirmed either way.
-    const observed = form.getSnapshot().revision
+    // The request may have persisted before its response was lost. Try a fresh
+    // mirror read, but never turn the uncertainty into a confirmed outcome.
+    let observed: number | undefined
+    try {
+      await forms.describe().ensure()
+      observed = forms.get(row.id).getSnapshot().revision
+    } catch {
+      observed = form.getSnapshot().revision
+    }
     return {
       kind: 'unconfirmed',
       message: error instanceof Error ? error.message : String(error),

@@ -121,6 +121,14 @@ export interface ReviewQueueConfig {
     readonly waitTimeoutMs: number;
 }
 export declare const DEFAULT_REVIEW_QUEUE: ReviewQueueConfig;
+/** Inclusive bounds the queue consumers enforce per live numeric field. */
+export declare const REVIEW_QUEUE_LIMITS: {
+    readonly maxAttempts: readonly [1, 10];
+    readonly baseDelayMs: readonly [0, 3600000];
+    readonly maxDelayMs: readonly [0, 3600000];
+};
+/** Inclusive bounds the review timeout consumer enforces. */
+export declare const REVIEW_TIMEOUT_LIMITS: readonly [1000, 3600000];
 /**
  * Read the retry budget. `maxAttempts`, `baseDelayMs`, and `maxDelayMs` are
  * live: the scheduler and the queue read them again on every attempt and

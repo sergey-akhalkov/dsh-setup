@@ -84,7 +84,8 @@ export interface WorkflowsConfig {
  * `resolveReviewTimeoutSource` without a remount. The structural fields stay
  * ordinary: the mirror, verify commands, and reviewers cannot change behavior
  * of an already-running engine this way. `apply` still validates every value
- * fail-loud at load.
+ * fail-loud at load. The wrapper refuses an explicit null that a schema default
+ * would otherwise turn into the default value.
  */
 export declare const Config: ReturnType<typeof z.object>;
 export declare function apply(ctx: Context, config?: WorkflowsConfig): void;

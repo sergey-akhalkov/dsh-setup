@@ -18,13 +18,18 @@ apply live stay out of the forms and are named in the file-only note.
   controls, plus one nested plain-object group. A field control shows its
   inherited value and whether the profile records an explicit value.
 - Read-only entries with their reason for arrays, maps, object unions, other
-  unsupported schema shapes, secret slots, and unevaluated `!!js` expressions.
-  The page counts the expressions and unsupported values it had to leave out.
+  unsupported schema shapes, secret slots, schema-disabled fields, and
+  unevaluated `!!js` expressions. The page counts the expressions and
+  unsupported values it had to leave out. A row whose schema declares an
+  editable field stays listed when a current expression makes that field
+  read-only.
 - Saving writes only the changed leaf paths through the shared
-  `configForms.get(id).mutate` service, in one revision-fenced mutation. A
-  refusal is reported as a conflict when the revision advanced and as a generic
-  refusal otherwise; a request that raises is reported as unconfirmed. The
-  draft stays visible in every failure case.
+  `configForms.get(id).mutate` service, in one revision-fenced mutation that
+  carries the revision the edit started from. A refusal is reported as a
+  conflict when the revision advanced and as a generic refusal otherwise; a
+  request that raises is reported as unconfirmed after a fresh mirror read. The
+  draft stays visible in every failure case, and a newer edit made while a
+  write was pending is never cleared by that write.
 - When the profile is read-only the form disables save, reset, and import and
   says so; export remains available.
 
@@ -75,8 +80,10 @@ base change that an active override had masked — or becomes absent when the
 inherited layer has no value. A secret path is never named, so a configured
 secret stays configured.
 
-Reset is a value reset, not a row removal: the profile stores whole row configs,
-and the profile entry can remain. A field still recorded equal to its inherited
+Reset is a value reset, not a row removal claim: the profile stores whole row
+configs, so when the result equals the inherited config the Host may remove the
+stored config, including explicit defaults the reset did not name. Their
+effective values are unchanged. A field still recorded equal to its inherited
 value is labelled `Explicit default (same as inherited)` instead of pretending
 the record is gone.
 
@@ -98,15 +105,18 @@ version-1 document:
 
 - Only `dsh-setup-` rows are read. Entries and keys are sorted; the formatting
   is stable, so two exports without a change are byte-identical.
-- Only the mirror's explicit (`user`-layer) values travel. The file never
-  contains a secret, an unevaluated expression, an array, a map, an object
-  union, a timestamp, or a host name. Arrays, maps, object unions, and
-  expressions are counted and reported as excluded values.
-- Portable values are scalars, scalar literal choices (an enum choice such as
-  the worktree cleanup policy), and scalar leaves of nested plain-object
-  groups.
-- With no explicit portable value the document is
-  `{ "version": 1, "settings": {} }` and the page states that no value exists.
+- Only the mirror's explicit (`user`-layer) values travel; a listed row with
+  only inherited values produces no entry. The file never contains a secret,
+  an unevaluated expression, an array, a map, an object union, a timestamp, or
+  a host name. Arrays, maps, object unions, expressions, disabled fields, and
+  configured secrets are counted and reported as excluded values.
+- Portable values are scalars, scalar literal choices (including a numeric or
+  boolean menu choice, not only a string enum), and scalar leaves of nested
+  plain-object groups.
+- Export needs a successful mirror read; a loading or failed initial read
+  cannot produce an empty file. With no explicit portable value the document is
+  `{ "version": 1, "settings": {} }` and the page states that no value exists
+  along with any excluded count.
 
 The file is a personal preferences artifact, not a backup of the profile: it
 can never reproduce expressions, container values, secrets, or ordinary
@@ -119,10 +129,11 @@ configuration.
 
 - Reject the row when any supplied path is not an editable, non-secret,
   portable field of that row (Schemastery accepts extra keys, so the key check
-  is strict), when a supplied value is an unevaluated expression, or when a
-  value's shape fails before schema validation: `null` is always rejected,
-  booleans/numbers/strings are type-checked, a number must be finite, and a
-  literal choice must be one of the schema's literals.
+  is strict and segment-exact), when a field is disabled, when a supplied value
+  is an unevaluated expression, or when a value's shape fails before schema
+  validation: `null` is always rejected, booleans/numbers/strings are
+  type-checked, a number must be finite and within the schema's minimum and
+  maximum, and a literal choice must equal one of the schema's literals.
 - Compute only `set` operations for values that differ from the current
   effective value, and submit one atomic revision-fenced mutation per row.
   Import never emits `unset` and never touches a row or value the document does

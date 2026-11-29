@@ -32,6 +32,7 @@ export declare function resolveConfig(raw?: unknown): WorktreesConfig;
 /**
  * Cordis's schema hook: the three policy fields are volatile, so a settings
  * write updates them in place; `sweepAt` stays ordinary because changing it
- * cannot re-arm the running timer.
+ * cannot re-arm the running timer. The wrapper refuses an explicit null that a
+ * schema default would otherwise turn into the default value.
  */
 export declare const Config: ReturnType<typeof z.object>;

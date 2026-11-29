@@ -62,9 +62,10 @@ export const EN: Readonly<Record<string, string>> = {
   formInherited: 'Inherited: {value}',
   formInheritingNone: 'No inherited value',
   formResetNote:
-    'Reset restores the inherited values in one write and never removes the row from the profile. A secret field is never named, so a configured secret stays configured.',
+    'Reset restores the inherited values in one write. If the result equals the inherited config, the Host may remove the stored profile config of the row, including explicit defaults the reset did not name; their effective values are unchanged. A secret field is never named, so a configured secret stays configured.',
   formResetDefaultNote:
     'A field still recorded equal to its inherited value is shown as an explicit default.',
+  formDisabled: 'This field is disabled in its schema and cannot be edited.',
   formUnsupported: '{count} value(s) are read-only because their shape cannot be edited here.',
   formExpressions: '{count} unevaluated expression(s) are read-only and excluded from export.',
   formSecretConfigured: 'Configured',
@@ -98,10 +99,12 @@ export const EN: Readonly<Record<string, string>> = {
   formResetNothing: 'No explicit editable value to reset.',
   exportButton: 'Export settings',
   exportEmpty: 'No value exists: the exported document has an empty settings object.',
+  exportEmptyExcluded:
+    'No portable value exists; {count} non-portable value(s), including configured secrets, were excluded.',
   exportDone: 'Exported the setup settings; {count} non-portable value(s) were excluded.',
   importButton: 'Apply settings file',
   importHint:
-    'Import applies only the values the file names and never removes a value; a re-import of an export is a no-op. Each row is written atomically, and a rejected row does not block the others.',
+    'Import applies only the values the file names and never removes a value; a re-import of an export is a no-op. Each row is written atomically, and a rejected row does not block the others. Import preserves effective values, not stored override records: if the write makes a row equal to its inherited config, the Host may drop the stored explicit-default records, and their effective values are unchanged.',
   importInvalid: 'The file was not applied: {reason}',
   importMissingFile: 'Choose a JSON settings file first.',
   importReport: 'Import report',
