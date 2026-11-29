@@ -227,9 +227,8 @@ it('orders the printed timings slowest first and refuses a foreign report', () =
   expect(main([fast, '--budget', '600'], { spawn: spawn as never })).toBe(1)
 })
 
-it('refuses a name it cannot pin exactly in the generated include', () => {
-  // `!` cannot be escaped portably across glob implementations, so the reporter refuses it
-  // rather than risk charging another suite's runtime to this file.
+it('selects a file whose name contains a literal exclamation mark', () => {
+  // mkdtemp allocates a private directory: cleanup can never touch a real suite.
   const parent = fileURLToPath(new URL('.', import.meta.url))
   const directory = mkdtempSync(join(parent, 'zz-bang-'))
   const fixture = join(directory, 'a!x.test.ts')
@@ -238,7 +237,8 @@ it('refuses a name it cannot pin exactly in the generated include', () => {
       fixture,
       "import { expect, it } from 'vitest'\nit('bang', () => expect(1).toBe(1))\n",
     )
-    expect(main([fixture, '--budget', '600'])).toBe(2)
+    // Real Vitest: the generated include must match `!` literally, not as a negated class.
+    expect(main([fixture, '--budget', '600'])).toBe(0)
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
