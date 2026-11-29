@@ -3,9 +3,11 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -250,6 +252,15 @@ describe('volatile goal-continuity fields', () => {
     expect(omitted.checkpoint.maxMessageChars.get()).toBe(DEFAULT_CHECKPOINT_CONFIG.maxMessageChars)
   })
 
+  it('rejects a null root while an omitted root still takes defaults', () => {
+    expect(() => Config(null as never)).toThrow(/config must not be null/u)
+    const standard = Config['~standard']
+    expect(standard.validate(null).issues).toBeDefined()
+    const omitted = standard.validate({})
+    expect(omitted.issues).toBeUndefined()
+    expect(omitted.value).toBeDefined()
+  })
+
   it('resolves every converted field from its live reference', () => {
     let defaultOnPending = true
     let maxBlocks = 3
@@ -299,21 +310,52 @@ describe('standalone projection', () => {
     }
   }
 
-  /** Load the built package with only its declared runtime dependencies. */
+  /** Copy one package.json `files` entry, expanding a single `*` segment. */
+  function copyPublishable(pattern: string, targetRoot: string): void {
+    const star = pattern.indexOf('*')
+    if (star === -1) {
+      const source = join(packageDir, pattern)
+      if (!existsSync(source)) return
+      const target = join(targetRoot, pattern)
+      mkdirSync(dirname(target), { recursive: true })
+      cpSync(source, target, { recursive: true })
+      return
+    }
+    const prefix = pattern.slice(0, star)
+    const directory = /[\\/]$/u.test(prefix) ? prefix.slice(0, -1) : dirname(prefix)
+    const suffix = pattern.slice(star + 1)
+    const sourceDirectory = join(packageDir, directory)
+    if (!existsSync(sourceDirectory)) return
+    for (const name of readdirSync(sourceDirectory)) {
+      if (!name.endsWith(suffix)) continue
+      const target = join(targetRoot, directory, name)
+      mkdirSync(dirname(target), { recursive: true })
+      cpSync(join(sourceDirectory, name), target)
+    }
+  }
+
+  /** Load the publishable package by name with only declared runtime deps. */
   async function loadInstalled(): Promise<typeof import('@dsh-setup/plugin-goal-continuity')> {
     const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as {
+      name: string
       dependencies?: Record<string, string>
+      files?: readonly string[]
     }
     const fixture = mkdtempSync(join(tmpdir(), 'goal-continuity-install-'))
     try {
-      cpSync(join(packageDir, 'lib'), join(fixture, 'lib'), { recursive: true })
+      const installed = join(fixture, 'node_modules', ...manifest.name.split('/'))
+      mkdirSync(installed, { recursive: true })
+      cpSync(join(packageDir, 'package.json'), join(installed, 'package.json'))
+      for (const pattern of manifest.files ?? []) copyPublishable(pattern, installed)
       for (const dependency of Object.keys(manifest.dependencies ?? {})) {
         const target = join(fixture, 'node_modules', ...dependency.split('/'))
         mkdirSync(dirname(target), { recursive: true })
         symlinkSync(dependencyRoot(dependency), target, 'junction')
       }
+      const consumer = join(fixture, 'consumer.mjs')
+      writeFileSync(consumer, `export * from ${JSON.stringify(manifest.name)}\n`, 'utf8')
       return (await import(
-        pathToFileURL(join(fixture, 'lib', 'index.js')).href
+        pathToFileURL(consumer).href
       )) as typeof import('@dsh-setup/plugin-goal-continuity')
     } finally {
       rmSync(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })

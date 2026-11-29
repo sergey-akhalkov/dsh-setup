@@ -17,8 +17,8 @@ The Harness SHALL present a `DSH setup` section in Settings that lists every act
 
 #### Scenario: Rows without editable fields are omitted
 
-- **WHEN** a setup row declares no editable field
-- **THEN** the section does not list it
+- **WHEN** a setup row declares no editable field, or every declared field is disabled by its schema
+- **THEN** the section does not list it, while a row whose declared field currently holds an expression stays listed read-only
 
 #### Scenario: Foreign rows are omitted
 
@@ -77,10 +77,15 @@ Every interactive save or reset SHALL carry the configuration revision the page 
 - **WHEN** the write is refused and the revision did not advance
 - **THEN** the page reports the refusal without claiming a conflict and keeps the draft
 
+#### Scenario: Submitted row stays fixed while pending
+
+- **WHEN** an interactive write is in flight for a row
+- **THEN** that row's controls are disabled until the write settles, so a later edit binds to the confirmed revision
+
 #### Scenario: Lost response is reported as unconfirmed
 
 - **WHEN** an interactive write raises after the Host may have persisted it
-- **THEN** the page reports the write as unconfirmed, re-reads the row when possible, and keeps the draft
+- **THEN** the page reports the write as unconfirmed, uses a fresh mirror read when the mirror exposes one, otherwise marks the held revision as last observed, and keeps the draft
 
 #### Scenario: Read-only profile disables writes
 
@@ -108,8 +113,13 @@ The page SHALL export the explicit portable values the mirror's `user` layer car
 
 #### Scenario: Non-portable value is excluded
 
-- **WHEN** an exposed value is an unevaluated expression, an array, a container union, a schema-disabled field, or a configured secret
+- **WHEN** an exposed value is an unevaluated expression, an array, a container union, a schema-disabled field, or a configured secret at any depth
 - **THEN** the file omits that value and the page reports how many values were excluded, including when the exported `settings` object is empty
+
+#### Scenario: Failed refresh keeps the last snapshot
+
+- **WHEN** a later refresh fails after a successful read, including on a read-only profile
+- **THEN** export still uses the held successful snapshot and the page states that the snapshot is stale, while an initial read failure cannot export
 
 #### Scenario: Repeated export is identical
 
@@ -151,8 +161,13 @@ Import SHALL preserve effective values rather than stored override records: when
 
 #### Scenario: Null value rejects the row
 
-- **WHEN** a named field's supplied value is null, has a type outside the field's schema type and literals, or a number is outside the field's schema bounds
+- **WHEN** a named field's supplied value is null, has a type outside the field's schema type and literals, or a number is outside the field's schema bounds or step
 - **THEN** the whole row is rejected before validation normalizes the value and no field of it is written
+
+#### Scenario: Row-root expression rejects the row
+
+- **WHEN** a named row's value is an unevaluated expression, even when its marker key is also a declared field
+- **THEN** the whole row is rejected before any child key is treated as a field and nothing is written
 
 #### Scenario: Unsupported document is refused
 
@@ -163,6 +178,11 @@ Import SHALL preserve effective values rather than stored override records: when
 
 - **WHEN** the document names a setup row that this profile does not have
 - **THEN** that row is reported as missing and the other rows still apply
+
+#### Scenario: Unlisted setup namespace is classified
+
+- **WHEN** the document names an existing setup namespace that the page omits from the visible list, such as a root-secret or disabled-only row
+- **THEN** the row is classified against its schema (rejected for a secret or non-editable path) instead of being reported missing
 
 #### Scenario: Rejected row does not block others
 

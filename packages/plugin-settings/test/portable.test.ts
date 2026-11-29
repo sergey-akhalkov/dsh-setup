@@ -98,6 +98,28 @@ describe('deterministic export', () => {
     expect(result.excluded).toBe(1)
   })
 
+  it('counts a configured nested-group secret without any portable override', () => {
+    const schema = {
+      uid: 1_100,
+      refs: {
+        '1100': { type: 'object', meta: {}, dict: { group: 1115 } },
+        '1115': { type: 'object', meta: { default: {} }, dict: { token: 1123 } },
+        '1123': { type: 'string', meta: { role: 'secret' } },
+      },
+    }
+    const nested = row({
+      schema,
+      value: { group: {} },
+      base: { group: {} },
+      user: undefined,
+      secrets: [{ path: ['group', 'token'], set: true }],
+    })
+    const result = exportDocument(settingsViewOf([nested]))
+    expect(result.document.settings).toEqual({})
+    expect(result.empty).toBe(true)
+    expect(result.excluded).toBe(1)
+  })
+
   it('counts only configured secrets, from the presence marker', () => {
     const unconfigured = row({ secrets: [{ path: ['token'], set: false }] })
     expect(exportDocument(settingsViewOf([unconfigured])).excluded).toBe(0)
@@ -187,6 +209,7 @@ describe('apply-only import planning', () => {
       [{ unknown: 1 }, /not an editable, portable field/u],
       [{ count: null }, /null is not an accepted value/u],
       [{ count: '3' }, /must be a finite number/u],
+      [{ count: 1.5 }, /must be a multiple of 1/u],
       [{ name: { __jsExpr: 'x' } }, /unevaluated expression/u],
       [{ list: ['a'] }, /cannot be reproduced/u],
       [{ token: 'x' }, /secret field/u],
@@ -305,6 +328,30 @@ describe('apply-only import planning', () => {
     )[0]
     expect(wrong?.status).toBe('rejected')
     expect(wrong?.ops).toEqual([])
+  })
+
+  it('rejects an expression at the row root even when the marker key is declared', () => {
+    const schema = {
+      uid: 1_000,
+      refs: {
+        '1000': { type: 'object', meta: {}, dict: { __jsExpr: 1010, count: 12 } },
+        '1010': { type: 'string', meta: {} },
+        '12': SCHEMA.refs['12'],
+      },
+    }
+    const expressionRow = settingsRow({
+      schema,
+      value: { __jsExpr: 'x', count: 3 },
+      base: { __jsExpr: 'x', count: 3 },
+      secrets: [],
+    })
+    const plan = planImport(
+      [expressionRow],
+      document({ 'dsh-setup-worktrees': { __jsExpr: 'process.env.X', count: 7 } }),
+    )[0]
+    expect(plan?.status).toBe('rejected')
+    expect(plan?.reason).toMatch(/unevaluated expression/u)
+    expect(plan?.ops).toEqual([])
   })
 
   it('rejects a literal dotted key instead of aliasing a nested field', () => {

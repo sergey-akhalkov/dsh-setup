@@ -25,11 +25,12 @@ apply live stay out of the forms and are named in the file-only note.
   read-only.
 - Saving writes only the changed leaf paths through the shared
   `configForms.get(id).mutate` service, in one revision-fenced mutation that
-  carries the revision the edit started from. A refusal is reported as a
-  conflict when the revision advanced and as a generic refusal otherwise; a
-  request that raises is reported as unconfirmed after a fresh mirror read. The
-  draft stays visible in every failure case, and a newer edit made while a
-  write was pending is never cleared by that write.
+  carries the revision the edit started from. The submitted row's controls are
+  disabled until the write settles, and a later edit binds to the confirmed
+  revision. A refusal is reported as a conflict when the revision advanced and
+  as a generic refusal otherwise; a request that raises is reported as
+  unconfirmed, with a fresh read when the mirror exposes one and otherwise the
+  last observed revision. The draft stays visible in every failure case.
 - When the profile is read-only the form disables save, reset, and import and
   says so; export remains available.
 
@@ -109,14 +110,15 @@ version-1 document:
   only inherited values produces no entry. The file never contains a secret,
   an unevaluated expression, an array, a map, an object union, a timestamp, or
   a host name. Arrays, maps, object unions, expressions, disabled fields, and
-  configured secrets are counted and reported as excluded values.
+  configured secrets at any depth are counted and reported as excluded values.
 - Portable values are scalars, scalar literal choices (including a numeric or
   boolean menu choice, not only a string enum), and scalar leaves of nested
   plain-object groups.
 - Export needs a successful mirror read; a loading or failed initial read
-  cannot produce an empty file. With no explicit portable value the document is
-  `{ "version": 1, "settings": {} }` and the page states that no value exists
-  along with any excluded count.
+  cannot produce an empty file. A later refresh failure keeps the last
+  successful snapshot exportable (with a stale notice). With no explicit
+  portable value the document is `{ "version": 1, "settings": {} }` and the page
+  states that no value exists along with any excluded count.
 
 The file is a personal preferences artifact, not a backup of the profile: it
 can never reproduce expressions, container values, secrets, or ordinary
@@ -129,11 +131,13 @@ configuration.
 
 - Reject the row when any supplied path is not an editable, non-secret,
   portable field of that row (Schemastery accepts extra keys, so the key check
-  is strict and segment-exact), when a field is disabled, when a supplied value
-  is an unevaluated expression, or when a value's shape fails before schema
-  validation: `null` is always rejected, booleans/numbers/strings are
-  type-checked, a number must be finite and within the schema's minimum and
-  maximum, and a literal choice must equal one of the schema's literals.
+  is strict and segment-exact), when the whole row value is an unevaluated
+  expression, when a field is disabled, or when a value's shape fails before
+  schema validation: `null` is always rejected, booleans/numbers/strings are
+  type-checked, a number must be finite, within the schema's minimum and maximum
+  and on its step, and a literal choice must equal one of the schema's literals.
+  A setup namespace that is not listed (a root secret, or a row with no editable
+  field) is still classified and rejected rather than reported missing.
 - Compute only `set` operations for values that differ from the current
   effective value, and submit one atomic revision-fenced mutation per row.
   Import never emits `unset` and never touches a row or value the document does

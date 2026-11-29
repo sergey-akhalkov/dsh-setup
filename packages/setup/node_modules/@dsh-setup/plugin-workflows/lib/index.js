@@ -935,10 +935,15 @@ function isRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 /**
- * Reject an explicit null where a Schema default would silently replace it and
- * hide the value from `apply`. Omitted fields still take their defaults.
+ * Reject a raw value the resolved schema would silently normalize or accept
+ * while `apply` rejects it: an explicit null defaulted away, a non-finite
+ * number, or a null root configuration. Omitted values still take their
+ * defaults.
  */
-function nullDefaultIssue(node, raw, path = []) {
+function configIssue(node, raw, path = []) {
+    if (raw === null && path.length === 0) {
+        return { message: 'workflows config must not be null', path: [] };
+    }
     if (!isRecord(raw))
         return undefined;
     for (const [key, ref] of Object.entries(node.dict ?? {})) {
@@ -950,7 +955,13 @@ function nullDefaultIssue(node, raw, path = []) {
         if (value === null && child.meta !== undefined && Object.hasOwn(child.meta, 'default')) {
             return { message: `workflows ${childPath.join('.')} must not be null`, path: childPath };
         }
-        const issue = nullDefaultIssue(child, value, childPath);
+        if (typeof value === 'number' && !Number.isFinite(value) && child.type === 'number') {
+            return {
+                message: `workflows ${childPath.join('.')} must be a finite number`,
+                path: childPath,
+            };
+        }
+        const issue = configIssue(child, value, childPath);
         if (issue !== undefined)
             return issue;
     }
@@ -996,7 +1007,7 @@ const configSchema = z.object({
  */
 export const Config = new Proxy(configSchema, {
     apply(target, thisArg, args) {
-        const issue = nullDefaultIssue(configSchema, args[0]);
+        const issue = configIssue(configSchema, args[0]);
         if (issue !== undefined)
             throw new Error(issue.message);
         return Reflect.apply(target, thisArg, args);
@@ -1007,7 +1018,7 @@ export const Config = new Proxy(configSchema, {
                 version: 1,
                 vendor: 'schemastery',
                 validate(value) {
-                    const issue = nullDefaultIssue(configSchema, value);
+                    const issue = configIssue(configSchema, value);
                     if (issue !== undefined)
                         return { issues: [issue] };
                     return configSchema['~standard'].validate(value);

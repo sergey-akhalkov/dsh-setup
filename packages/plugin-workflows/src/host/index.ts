@@ -1363,8 +1363,9 @@ export interface WorkflowsConfig {
   readonly timeouts?: Readonly<Record<string, unknown>>
 }
 
-/** The schema node facts the raw-null guard reads. */
+/** The schema node facts the raw-value guard reads. */
 interface RawSchemaNode {
+  readonly type?: string
   readonly meta?: { readonly default?: unknown }
   readonly dict?: Readonly<Record<string, unknown>>
 }
@@ -1374,14 +1375,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Reject an explicit null where a Schema default would silently replace it and
- * hide the value from `apply`. Omitted fields still take their defaults.
+ * Reject a raw value the resolved schema would silently normalize or accept
+ * while `apply` rejects it: an explicit null defaulted away, a non-finite
+ * number, or a null root configuration. Omitted values still take their
+ * defaults.
  */
-function nullDefaultIssue(
+function configIssue(
   node: RawSchemaNode,
   raw: unknown,
   path: readonly string[] = [],
 ): { message: string; path: string[] } | undefined {
+  if (raw === null && path.length === 0) {
+    return { message: 'workflows config must not be null', path: [] }
+  }
   if (!isRecord(raw)) return undefined
   for (const [key, ref] of Object.entries(node.dict ?? {})) {
     if (!Object.hasOwn(raw, key)) continue
@@ -1391,7 +1397,13 @@ function nullDefaultIssue(
     if (value === null && child.meta !== undefined && Object.hasOwn(child.meta, 'default')) {
       return { message: `workflows ${childPath.join('.')} must not be null`, path: childPath }
     }
-    const issue = nullDefaultIssue(child, value, childPath)
+    if (typeof value === 'number' && !Number.isFinite(value) && child.type === 'number') {
+      return {
+        message: `workflows ${childPath.join('.')} must be a finite number`,
+        path: childPath,
+      }
+    }
+    const issue = configIssue(child, value, childPath)
     if (issue !== undefined) return issue
   }
   return undefined
@@ -1439,7 +1451,7 @@ const configSchema: ReturnType<typeof z.object> = z.object({
  */
 export const Config: ReturnType<typeof z.object> = new Proxy(configSchema, {
   apply(target, thisArg, args: [unknown, unknown?]) {
-    const issue = nullDefaultIssue(configSchema as unknown as RawSchemaNode, args[0])
+    const issue = configIssue(configSchema as unknown as RawSchemaNode, args[0])
     if (issue !== undefined) throw new Error(issue.message)
     return Reflect.apply(target, thisArg, args)
   },
@@ -1449,7 +1461,7 @@ export const Config: ReturnType<typeof z.object> = new Proxy(configSchema, {
         version: 1,
         vendor: 'schemastery',
         validate(value: unknown) {
-          const issue = nullDefaultIssue(configSchema as unknown as RawSchemaNode, value)
+          const issue = configIssue(configSchema as unknown as RawSchemaNode, value)
           if (issue !== undefined) return { issues: [issue] }
           return (
             configSchema as unknown as {

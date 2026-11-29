@@ -19,8 +19,13 @@ interface FakeCall {
 interface FakeBehaviour {
   readonly revision?: number
   readonly afterRevision?: number
-  readonly afterEnsureRevision?: number
+  /** Revision reported after a fresh read (`load` or an idle `ensure`). */
+  readonly afterFreshRevision?: number
+  readonly initialStatus?: 'idle' | 'ready'
   readonly mutate?: (call: FakeCall, index: number) => Promise<boolean> | boolean
+  /** A forced fresh read, as the installed mirror's `load` performs. */
+  readonly load?: () => Promise<void>
+  /** The installed mirror's `ensure`: a no-op once a snapshot is held. */
   readonly ensure?: () => Promise<void>
 }
 
@@ -29,13 +34,19 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
   calls: FakeCall[]
   reads: string[]
   ensured: number
+  loaded: number
 } {
   const calls: FakeCall[] = []
   const reads: string[] = []
-  const state = { ensured: 0, reloaded: false }
+  const state = {
+    ensured: 0,
+    loaded: 0,
+    reloaded: false,
+    status: behaviour.initialStatus ?? ('ready' as 'idle' | 'ready'),
+  }
   const snapshot = (): ConfigFormSnapshotLike => ({
     revision: state.reloaded
-      ? (behaviour.afterEnsureRevision ?? behaviour.afterRevision ?? behaviour.revision ?? 3)
+      ? (behaviour.afterFreshRevision ?? behaviour.afterRevision ?? behaviour.revision ?? 3)
       : (behaviour.afterRevision ?? behaviour.revision ?? 3),
     writable: true,
   })
@@ -54,19 +65,35 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
         return { ...form, mutate: (ops, revision) => form.mutate(ops, revision) }
       },
       describe: () => ({
-        getSnapshot: () => ({ status: 'ready', error: null }),
+        getSnapshot: () => ({ status: state.status, error: null }),
         subscribe: () => () => undefined,
         ensure: async () => {
           state.ensured += 1
-          state.reloaded = true
+          // The installed mirror reads only from idle; a held snapshot returns.
+          if (state.status === 'ready') return
           await behaviour.ensure?.()
+          state.status = 'ready'
+          state.reloaded = true
         },
+        ...(behaviour.load === undefined
+          ? {}
+          : {
+              load: async () => {
+                state.loaded += 1
+                await behaviour.load?.()
+                state.status = 'ready'
+                state.reloaded = true
+              },
+            }),
       }),
     },
     calls,
     reads,
     get ensured() {
       return state.ensured
+    },
+    get loaded() {
+      return state.loaded
     },
   }
 }
@@ -164,49 +191,83 @@ describe('interactive writes', () => {
       kind: 'unconfirmed',
       message: 'connection lost',
       revision: 4,
+      observed: 'cached',
     })
     await expect(
       resetRow(forms, settingsRow({ user: { count: 7 }, value: { ...VALUE, count: 7 } })),
     ).resolves.toMatchObject({ kind: 'unconfirmed', message: 'connection lost' })
   })
 
-  it('re-reads the mirror after a lost response and keeps the outcome unconfirmed', async () => {
-    let throws = true
+  it('marks a held mirror revision as last observed after a lost response', async () => {
     const fake = fakeForms({
       revision: 3,
-      afterEnsureRevision: 4,
       mutate: () => {
-        if (throws) throw new Error('connection lost')
-        return true
+        throw new Error('connection lost')
       },
     })
     const outcome = await saveRow(fake.forms, settingsRow(), { count: 7 })
-    expect(outcome).toMatchObject({ kind: 'unconfirmed', revision: 4 })
-    expect(fake.ensured).toBe(1)
-
-    throws = false
-    const { forms: clean, ensured: cleanEnsured } = fakeForms({
-      mutate: () => true,
+    expect(outcome).toEqual({
+      kind: 'unconfirmed',
+      message: 'connection lost',
+      revision: 3,
+      observed: 'cached',
     })
-    await expect(saveRow(clean, settingsRow(), { count: 7 })).resolves.toEqual({ kind: 'saved' })
-    expect(cleanEnsured).toBe(0)
+    // A held mirror makes ensure a no-op, so it is not called as a fake refresh.
+    expect(fake.ensured).toBe(0)
   })
 
-  it('keeps the last observed revision when the mirror reload fails', async () => {
-    const { forms } = fakeForms({
+  it('uses a supported fresh read after a lost response', async () => {
+    const fake = fakeForms({
+      revision: 3,
+      afterFreshRevision: 4,
+      mutate: () => {
+        throw new Error('connection lost')
+      },
+      load: async () => undefined,
+    })
+    await expect(saveRow(fake.forms, settingsRow(), { count: 7 })).resolves.toEqual({
+      kind: 'unconfirmed',
+      message: 'connection lost',
+      revision: 4,
+      observed: 'fresh',
+    })
+    expect(fake.loaded).toBe(1)
+  })
+
+  it('reads from idle through ensure when no load is exposed', async () => {
+    const fake = fakeForms({
+      revision: 3,
+      afterFreshRevision: 4,
+      initialStatus: 'idle',
+      mutate: () => {
+        throw new Error('connection lost')
+      },
+    })
+    await expect(saveRow(fake.forms, settingsRow(), { count: 7 })).resolves.toMatchObject({
+      kind: 'unconfirmed',
+      revision: 4,
+      observed: 'fresh',
+    })
+    expect(fake.ensured).toBe(1)
+  })
+
+  it('keeps the last observed revision when the fresh read fails', async () => {
+    const fake = fakeForms({
       revision: 3,
       mutate: () => {
         throw new Error('lost')
       },
-      ensure: async () => {
+      load: async () => {
         throw new Error('reload failed')
       },
     })
-    await expect(saveRow(forms, settingsRow(), { count: 7 })).resolves.toEqual({
+    await expect(saveRow(fake.forms, settingsRow(), { count: 7 })).resolves.toEqual({
       kind: 'unconfirmed',
       message: 'lost',
       revision: 3,
+      observed: 'cached',
     })
+    expect(fake.loaded).toBe(1)
   })
 
   it('never reads or writes a row outside the page scope', async () => {
@@ -325,6 +386,22 @@ describe('apply-only import', () => {
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results[0]).toMatchObject({ status: 'unconfirmed' })
     expect(outcome.results[0]?.reason).toContain('timeout')
+  })
+
+  it('rejects a non-integral step value before any mutation', async () => {
+    const { forms, calls } = fakeForms()
+    const outcome = await importSettings(
+      forms,
+      [settingsRow()],
+      doc({ 'dsh-setup-worktrees': { count: 1.5 } }),
+    )
+    if (!outcome.ok) throw new Error('unexpected refusal')
+    expect(outcome.results[0]).toMatchObject({
+      status: 'rejected',
+      classification: 'refused',
+      reason: expect.stringContaining('multiple of 1'),
+    })
+    expect(calls).toEqual([])
   })
 
   it('reports a conflict when the revision advanced during the import write', async () => {

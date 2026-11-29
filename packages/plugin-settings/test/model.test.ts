@@ -249,6 +249,10 @@ describe('read-only and literal edge cases', () => {
     expect(row.model.editable).toEqual([])
     expect(resetPaths(row)).toEqual([])
     expect(row.model.excluded).toBe(2)
+    expect(settingsView(mirrorOf([namespaceView({ schema })]))).toMatchObject({
+      rows: [],
+      knownRows: [expect.objectContaining({ id: 'dsh-setup-worktrees' })],
+    })
   })
 
   it('marks a schema-declared root secret from its role or an empty secret path', () => {
@@ -294,18 +298,21 @@ describe('read-only and literal edge cases', () => {
     expect(fieldOfRow(row, 'toggle')).toMatchObject({ kind: 'choice', choices: [true, false] })
   })
 
-  it('requires a successful mirror read before export', () => {
+  it('requires a successful mirror read before export and keeps a held one on refresh failure', () => {
     expect(settingsView({ status: 'loading', error: null }).canExport).toBe(false)
     expect(settingsView({ status: 'idle', error: 'offline' }).canExport).toBe(false)
     expect(settingsView(mirrorOf([namespaceView()])).canExport).toBe(true)
     expect(settingsView(mirrorOf([namespaceView()], false)).canExport).toBe(true)
-    expect(
-      settingsView({
-        status: 'ready',
-        error: 'refresh failed',
-        view: { writable: true, hasDocument: true, namespaces: [] },
-      }).canExport,
-    ).toBe(false)
+    const stale = settingsView({
+      status: 'ready',
+      error: 'refresh failed',
+      view: { writable: false, hasDocument: true, namespaces: [namespaceView()] },
+    })
+    expect(stale).toMatchObject({
+      canExport: true,
+      stale: true,
+      rows: [expect.objectContaining({ id: 'dsh-setup-worktrees' })],
+    })
   })
 })
 
