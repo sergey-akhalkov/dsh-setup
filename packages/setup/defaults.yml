@@ -235,6 +235,11 @@
   config:
     timed: true
     timeout: 300
+# The Telegram bridge is inert until the owner supplies a bot token, owner id,
+# and private forum group id in the profile patch. The setup mounts the row
+# disabled; the profile override sets `disabled: false` and those three values.
+- id: dsh-setup-telegram
+  disabled: true
 # The workflows engine owns the checkpoint, review, work-progress, lane and
 # verification closes in this release; the verification-gate row stays installed
 # but disabled for one release. The verify definition has no shipped commands,

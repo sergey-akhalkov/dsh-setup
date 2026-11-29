@@ -1,0 +1,194 @@
+/**
+ * Outbound-only Telegram Bot API client over `fetch`. It opens no listener and
+ * never places the token in a message, error, or log.
+ */
+/** One classified Telegram failure. Messages never carry the bot token. */
+export class TelegramError extends Error {
+    code;
+    retryAfterMs;
+    status;
+    name = 'TelegramError';
+    constructor(code, message, retryAfterMs, status) {
+        super(message);
+        this.code = code;
+        this.retryAfterMs = retryAfterMs;
+        this.status = status;
+    }
+}
+/** The update kinds polling asks for; membership events are required for the audience gate. */
+export const ALLOWED_UPDATES = [
+    'message',
+    'callback_query',
+    'chat_member',
+    'my_chat_member',
+];
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+/** Stable request-timeout classification without leaking the request URL. */
+function isTimeout(error) {
+    return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+}
+/** The disabled link-preview object required on every session-text send and edit. */
+export const LINK_PREVIEW_DISABLED = { is_disabled: true };
+/** One Bot API client. */
+export class TelegramClient {
+    token;
+    baseUrl;
+    fetchImpl;
+    requestTimeoutMs;
+    constructor(options) {
+        this.token = options.token;
+        this.baseUrl = (options.baseUrl ?? 'https://api.telegram.org').replace(/\/+$/, '');
+        this.fetchImpl = options.fetchImpl ?? fetch;
+        this.requestTimeoutMs = options.requestTimeoutMs ?? 20_000;
+    }
+    async call(method, params, signal, timeoutMs) {
+        const timeout = AbortSignal.timeout(timeoutMs ?? this.requestTimeoutMs);
+        const composed = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+        let response;
+        try {
+            response = await this.fetchImpl(`${this.baseUrl}/bot${this.token}/${method}`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(params),
+                signal: composed,
+            });
+        }
+        catch (error) {
+            if (signal?.aborted)
+                throw new TelegramError('aborted', `${method}: request aborted`);
+            if (isTimeout(error))
+                throw new TelegramError('network', `${method}: request timed out`);
+            throw new TelegramError('network', `${method}: request failed`);
+        }
+        let payload;
+        try {
+            const parsed = await response.json();
+            if (isRecord(parsed))
+                payload = parsed;
+        }
+        catch {
+            payload = undefined;
+        }
+        if (payload?.ok === true)
+            return payload.result;
+        const description = payload !== undefined && typeof payload.description === 'string'
+            ? payload.description
+            : `HTTP ${String(response.status)}`;
+        const status = payload?.error_code ?? response.status;
+        const retryAfter = payload?.parameters?.retry_after;
+        if (status === 401)
+            throw new TelegramError('unauthorized', `${method}: unauthorized`, undefined, status);
+        if (status === 403)
+            throw new TelegramError('forbidden', `${method}: ${description}`, undefined, status);
+        if (status === 409)
+            throw new TelegramError('conflict', `${method}: ${description}`, undefined, status);
+        if (status === 429) {
+            const seconds = typeof retryAfter === 'number' ? retryAfter : 1;
+            throw new TelegramError('rate-limited', `${method}: rate limited`, Math.max(1, seconds) * 1000, status);
+        }
+        if (status >= 500)
+            throw new TelegramError('server', `${method}: ${description}`, undefined, status);
+        if (/message thread not found/i.test(description)) {
+            throw new TelegramError('thread-not-found', `${method}: message thread not found`, undefined, status);
+        }
+        if (status >= 400)
+            throw new TelegramError('bad-request', `${method}: ${description}`, undefined, status);
+        throw new TelegramError('network', `${method}: unexpected response`, undefined, status);
+    }
+    /** Confirm the bot identity; the id keys the stored state. */
+    getMe() {
+        return this.call('getMe', {});
+    }
+    /** Count the humans and bots in the served group. */
+    getChatMemberCount(chatId) {
+        return this.call('getChatMemberCount', { chat_id: chatId });
+    }
+    /** Read one member, including the bot itself. */
+    getChatMember(chatId, userId) {
+        return this.call('getChatMember', { chat_id: chatId, user_id: userId });
+    }
+    /** Long-poll one update page with the stored offset. */
+    getUpdates(offset, timeoutSec, signal) {
+        return this.call('getUpdates', {
+            ...(offset === undefined ? {} : { offset }),
+            timeout: timeoutSec,
+            limit: 100,
+            allowed_updates: [...ALLOWED_UPDATES],
+        }, signal, (timeoutSec + 15) * 1000);
+    }
+    /** Send one new message; session-derived text always disables link previews. */
+    sendMessage(chatId, text, options = {}) {
+        return this.call('sendMessage', {
+            chat_id: chatId,
+            text,
+            link_preview_options: LINK_PREVIEW_DISABLED,
+            ...(options.threadId === undefined ? {} : { message_thread_id: options.threadId }),
+            ...(options.replyToMessageId === undefined
+                ? {}
+                : { reply_parameters: { message_id: options.replyToMessageId } }),
+            ...(options.replyMarkup === undefined || options.replyMarkup === null
+                ? {}
+                : { reply_markup: { inline_keyboard: options.replyMarkup } }),
+        });
+    }
+    /** Edit one message quietly; a null keyboard removes the inline keyboard. */
+    editMessageText(chatId, messageId, text, options = {}) {
+        return this.call('editMessageText', {
+            chat_id: chatId,
+            message_id: messageId,
+            text,
+            link_preview_options: LINK_PREVIEW_DISABLED,
+            ...(options.replyMarkup === undefined
+                ? {}
+                : { reply_markup: { inline_keyboard: options.replyMarkup ?? [] } }),
+        }).then((result) => result === true || isRecord(result));
+    }
+    /** Delete one message (used for deduplicated failures). */
+    deleteMessage(chatId, messageId) {
+        return this.call('deleteMessage', { chat_id: chatId, message_id: messageId });
+    }
+    /** Acknowledge a button press so the client stops its spinner. */
+    answerCallbackQuery(callbackQueryId, text) {
+        return this.call('answerCallbackQuery', {
+            callback_query_id: callbackQueryId,
+            ...(text === undefined ? {} : { text }),
+        });
+    }
+    /** Show the typing state while a turn runs. */
+    sendChatAction(chatId, threadId) {
+        return this.call('sendChatAction', {
+            chat_id: chatId,
+            action: 'typing',
+            ...(threadId === undefined ? {} : { message_thread_id: threadId }),
+        });
+    }
+    /**
+     * Create a forum topic. A network or 5xx outcome is reported as
+     * `unknown-creation`, because Telegram offers neither an idempotency key nor
+     * a listing endpoint to tell whether the topic exists.
+     */
+    async createForumTopic(chatId, name) {
+        try {
+            return await this.call('createForumTopic', { chat_id: chatId, name });
+        }
+        catch (error) {
+            if (error instanceof TelegramError) {
+                if (error.code === 'network' || error.code === 'server' || error.code === 'aborted') {
+                    throw new TelegramError('unknown-creation', 'createForumTopic: outcome unknown');
+                }
+                throw error;
+            }
+            throw new TelegramError('unknown-creation', 'createForumTopic: outcome unknown');
+        }
+    }
+    /** Rename a forum topic; Telegram never notifies on an edit. */
+    editForumTopic(chatId, threadId, name) {
+        return this.call('editForumTopic', {
+            chat_id: chatId,
+            message_thread_id: threadId,
+            name,
+        });
+    }
+}

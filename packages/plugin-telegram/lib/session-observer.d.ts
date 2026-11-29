@@ -1,0 +1,38 @@
+/**
+ * Root-session observation: topic lifecycle, completion and error
+ * notifications, turn tracking for /stop, and archive reconciliation input.
+ */
+import type { Outbox } from './outbox.js';
+import { type SessionEventLike, type SessionLike } from './surfaces.js';
+import type { TopicManager } from './topics.js';
+/** Observer seams. */
+export interface SessionObserverOptions {
+    readonly topics: TopicManager;
+    readonly outbox: Outbox;
+    readonly maxTextChars: number;
+    readonly titleFor: (sessionId: string) => string | undefined;
+    readonly warn?: (message: string) => void;
+}
+/** Observes root sessions only; subagent and fork children stay silent. */
+export declare class SessionObserver {
+    private readonly options;
+    private readonly openTurns;
+    private readonly notifiedErrorTurns;
+    private tail;
+    constructor(options: SessionObserverOptions);
+    /** The last turn still open for one session, if any. */
+    openTurn(sessionId: string): number | undefined;
+    /** Observe one session event; handlers stay ordered and errors stay contained. */
+    observe(session: SessionLike, event: SessionEventLike): void;
+    /** Observe an `agent/error` outside the turn-end path. */
+    observeAgentError(agent: {
+        readonly session: SessionLike;
+    }, turn: number, error: unknown): void;
+    /** Archive one topic quietly; called by the workspace notification and startup reconcile. */
+    archive(sessionId: string): void;
+    /** Reconcile every stored topic against the archive registry before the journal drain. */
+    reconcileArchived(archivedSessionIds: readonly string[]): void;
+    /** Wait until containment-queued handlers settle (tests and shutdown). */
+    idle(): Promise<void>;
+    private handle;
+}

@@ -1,0 +1,87 @@
+/**
+ * Actionable questions: the `prepend` answerer that races the GUI, ordinary and
+ * multi-select button forms, the numbered batch reply, durable pending metadata,
+ * late answers after a restart, and a copy identity that makes late or
+ * superseded replies inert.
+ */
+import type { Outbox } from './outbox.js';
+import type { QuestionRecord, QuestionRecordItem, StateStore } from './state.js';
+import type { AskUserQuestionAnswerLike, AskUserQuestionRequestLike, BridgeLogger, QuestionLike } from './surfaces.js';
+import type { InlineKeyboard } from './telegram-client.js';
+/** The client subset the question broker needs. */
+export interface QuestionClient {
+    sendMessage(chatId: number, text: string, options?: {
+        threadId?: number;
+        replyMarkup?: InlineKeyboard | null;
+    }): Promise<{
+        message_id: number;
+    }>;
+    editMessageText(chatId: number, messageId: number, text: string, options?: {
+        replyMarkup?: InlineKeyboard | null;
+    }): Promise<boolean>;
+    answerCallbackQuery(callbackQueryId: string, text?: string): Promise<boolean>;
+}
+/** Question broker seams. */
+export interface QuestionBrokerOptions {
+    readonly state: StateStore;
+    readonly client: QuestionClient;
+    readonly outbox: Outbox;
+    readonly chatId: () => number | undefined;
+    readonly isEligible: () => boolean;
+    readonly hasLiveClient: () => boolean;
+    readonly ensureTopic: (sessionId: string) => Promise<{
+        readonly threadId: number | null;
+    } | undefined>;
+    readonly answerLate: (sessionId: string, callId: string, answer: AskUserQuestionAnswerLike) => Promise<'answered' | 'closed' | 'error'>;
+    readonly questionTtlMs: number;
+    readonly maxTextChars: number;
+    readonly actionableRetryMs?: number;
+    readonly sleep?: (ms: number) => Promise<void>;
+    readonly now?: () => number;
+    readonly newId?: (length: number) => string;
+    readonly logger?: BridgeLogger;
+}
+/** One rendered actionable part. */
+export interface QuestionPart {
+    readonly text: string;
+    readonly keyboard?: InlineKeyboard;
+}
+/** Serialize one model question for persistence and rendering. */
+export declare function serializeQuestion(question: QuestionLike): QuestionRecordItem;
+/** Whether the form must use the numbered reply instead of inline buttons. */
+export declare function formNeedsSplit(record: QuestionRecord): boolean;
+/** Render the actionable form: buttons normally, stable numbered parts when oversized. */
+export declare function renderQuestionParts(record: QuestionRecord): QuestionPart[];
+/** Question answerer and pending-message manager. */
+export declare class QuestionBroker {
+    private readonly options;
+    private readonly pending;
+    private readonly now;
+    private readonly sleep;
+    private readonly generateId;
+    constructor(options: QuestionBrokerOptions);
+    /**
+     * Waterfall listener: start the downstream answerer independently, offer the
+     * call in the session topic, and settle with whichever substantive answer
+     * arrives first.
+     */
+    onRequest(request: AskUserQuestionRequestLike, next: () => Promise<AskUserQuestionAnswerLike>): Promise<AskUserQuestionAnswerLike>;
+    /** Mark persisted open questions expired once their TTL has passed at startup. */
+    reconcileExpiry(): void;
+    /** Handle one option press; only the current copy answers. */
+    handleCallback(callbackQueryId: string, callRef: string, copyId: string, questionIndex: number, optionIndex: number): Promise<void>;
+    /** Handle the Done press for a multi-select or multi-question batch. */
+    handleDone(callbackQueryId: string, callRef: string, copyId: string): Promise<void>;
+    /** Handle a text reply to an actionable message; never returns an ordinary prompt. */
+    handleReply(callRef: string, copyId: string, text: string): Promise<void>;
+    /** Edit the actionable message with a settlement notice and strip its keyboard. */
+    private settleMessage;
+    private editForm;
+    private resolve;
+    private offer;
+    private deliver;
+    private expire;
+    private notice;
+    private noticeById;
+    private callIdOf;
+}

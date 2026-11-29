@@ -1,0 +1,264 @@
+/**
+ * The narrow DSH surfaces the bridge uses, declared structurally so the plugin
+ * depends only on `@deepseek-ai/cordis` at type-check time. The event and
+ * service shapes mirror DSH 0.2.2 (`dsh-session`, `dsh-user-questions`,
+ * `dsh-user-approval`, `dsh-workspace`, `dsh-api-session-controller`,
+ * `dsh-typert-protocol`, `dsh-session-title`) and are faked in tests.
+ */
+
+/** One text block as the session log carries it. */
+export interface TextBlockLike {
+  readonly type: 'text'
+  readonly text: string
+}
+
+/** One session event enough for notification and routing decisions. */
+export interface SessionEventLike {
+  readonly type: string
+  readonly seq: number
+  readonly time: number
+  readonly data: unknown
+}
+
+/** One live session as this plugin reads it. */
+export interface SessionLike {
+  readonly id: string
+  readonly header: {
+    readonly origin?: 'subagent'
+    readonly isSeeded?: boolean
+    readonly parentSession?: string
+  }
+  snapshotEvents(): readonly SessionEventLike[]
+}
+
+/** One live agent. */
+export interface AgentLike {
+  readonly id: string
+  readonly session: SessionLike
+  readonly status?: string
+}
+
+/** One Session-list row. */
+export interface SessionSummaryLike {
+  readonly sessionId: string
+  readonly origin?: 'subagent'
+  readonly running?: boolean
+  readonly updatedAt?: number
+}
+
+/** The subset of the API session controller used here. */
+export interface SessionControllerLike {
+  list(request?: unknown): Promise<{ readonly items: readonly SessionSummaryLike[] }>
+  prompt(
+    request: {
+      readonly requestId: string
+      readonly sessionId: string
+      readonly mode: 'queue'
+      readonly content: readonly TextBlockLike[]
+    },
+    signal?: AbortSignal,
+  ): Promise<{ readonly accepted: true }>
+  cancel(request: { readonly sessionId: string }): { readonly accepted: true }
+  resolveAgent(
+    sessionId: string,
+  ): Promise<{ readonly agent: AgentLike } | { readonly error: unknown }>
+}
+
+/** The subset of the Session store used here. */
+export interface SessionsLike {
+  get(sessionId: string): SessionLike | undefined
+  flush(session: SessionLike): Promise<boolean>
+}
+
+/** The subset of the agent registry used here. */
+export interface AgentsLike {
+  get(sessionId: string): AgentLike | undefined
+}
+
+/** One question option. */
+export interface QuestionOptionLike {
+  readonly label: string
+  readonly description?: string
+}
+
+/** The approval presentation intent a question may declare. */
+export type QuestionIntentLike =
+  | {
+      readonly kind: 'plan-review'
+      readonly approve: string
+      readonly callId?: string
+    }
+  | {
+      readonly kind: 'approval'
+      readonly approve: string
+      readonly reject: string
+      readonly always?: string
+      readonly subject?: { readonly name: string; readonly icon?: string }
+      readonly display?: {
+        readonly question: Readonly<Record<string, string>>
+        readonly detail?: Readonly<Record<string, string>>
+        readonly approve?: Readonly<Record<string, string>>
+      }
+    }
+
+/** One question the model asks. */
+export interface QuestionLike {
+  readonly id: string
+  readonly question: string
+  readonly detail?: string
+  readonly header?: string
+  readonly options?: readonly QuestionOptionLike[]
+  readonly multiSelect?: boolean
+  readonly intent?: QuestionIntentLike
+}
+
+/** One structured answer batch. */
+export interface AskUserQuestionAnswerLike {
+  readonly answers: readonly {
+    readonly id: string
+    readonly selected: readonly string[]
+    readonly custom?: string
+  }[]
+}
+
+/** The `user-questions/request` waterfall payload. */
+export interface AskUserQuestionRequestLike {
+  readonly questions: readonly QuestionLike[]
+  readonly agent?: AgentLike
+  readonly signal?: AbortSignal
+  readonly wait?: unknown
+}
+
+/** The `approval/request` waterfall payload. */
+export interface ApprovalRequestLike {
+  readonly agent: AgentLike
+  readonly toolName: string
+  readonly callId?: string
+  readonly reason?: string
+  readonly displayReason?: Readonly<Record<string, string>>
+  readonly signal?: AbortSignal
+}
+
+/** Closed approval outcomes. */
+export type ApprovalOutcomeLike = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
+
+/** The subset of the user-questions service used for a late answer. */
+export interface UserQuestionsLike {
+  answer(agent: AgentLike, callId: string, answer: AskUserQuestionAnswerLike): boolean
+}
+
+/** The subset of the session-title service used here. */
+export interface SessionTitleLike {
+  get(session: SessionLike): { readonly title: string } | undefined
+}
+
+/** The subset of the Typert gateway used here. */
+export interface TypertGatewayLike {
+  hasLiveClient(): boolean
+}
+
+/** The subset of the workspace registry used for archive reconciliation. */
+export interface WorkspaceRegistryLike {
+  readonly archivedSessionIds: readonly string[]
+}
+
+/** The logger facade the bridge writes through. */
+export interface BridgeLogger {
+  info(message: string): void
+  warn(message: string): void
+  debug(message: string): void
+  error(message: string): void
+}
+
+/** Narrow an unknown to a plain record. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** One parsed `turn/end` event. */
+export interface TurnEndInfo {
+  readonly turn: number
+  readonly kind: string
+  readonly errorText?: string
+  readonly errorCode?: string
+}
+
+/** Read a `turn/end` event, or undefined for any other event. */
+export function turnEndOf(event: SessionEventLike): TurnEndInfo | undefined {
+  if (event.type !== 'turn/end' || !isRecord(event.data)) return undefined
+  const turn = event.data.turn
+  const reason = event.data.reason
+  if (typeof turn !== 'number' || !isRecord(reason) || typeof reason.kind !== 'string') {
+    return undefined
+  }
+  if (reason.kind !== 'error' || !isRecord(reason.error)) {
+    return { turn, kind: reason.kind }
+  }
+  const message = reason.error.message
+  const code = reason.error.code
+  return {
+    turn,
+    kind: reason.kind,
+    errorText: typeof message === 'string' ? message : undefined,
+    errorCode: typeof code === 'string' ? code : undefined,
+  }
+}
+
+/** Read the assistant text of one turn, last message first. */
+export function assistantTextOfTurn(
+  events: readonly SessionEventLike[],
+  turn: number,
+): string | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event === undefined || event.type !== 'assistant/message' || !isRecord(event.data)) continue
+    if (event.data.turn !== turn || !isRecord(event.data.message)) continue
+    const content = event.data.message.content
+    if (!Array.isArray(content)) continue
+    const text = content
+      .filter((block): block is TextBlockLike => isRecord(block) && block.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+      .trim()
+    if (text !== '') return text
+  }
+  return undefined
+}
+
+/** The last open turn recorded in a session log, or undefined when closed. */
+export function openTurnOf(events: readonly SessionEventLike[]): number | undefined {
+  let open: number | undefined
+  for (const event of events) {
+    if (!isRecord(event.data) || typeof event.data.turn !== 'number') continue
+    if (event.type === 'turn/start') open = event.data.turn
+    else if (event.type === 'turn/end') open = undefined
+  }
+  return open
+}
+
+/** Whether a session is a root session (not a subagent child or fork child). */
+export function isRootSession(session: SessionLike): boolean {
+  return session.header.origin !== 'subagent' && session.header.isSeeded !== true
+}
+
+/** The tool-call id a session event settles, for late-question checks. */
+export function settledQuestionCallOf(event: SessionEventLike): string | undefined {
+  if (event.type === 'user/message' && isRecord(event.data) && isRecord(event.data.source)) {
+    const source = event.data.source
+    return source.kind === 'user-question-reply' && typeof source.callId === 'string'
+      ? source.callId
+      : undefined
+  }
+  if (event.type === 'tool/result' && isRecord(event.data) && isRecord(event.data.message)) {
+    const callId = event.data.message.toolCallId
+    return typeof callId === 'string' ? callId : undefined
+  }
+  return undefined
+}
+
+/** Extract an error message without ever printing the request that produced it. */
+export function errorMessageOf(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (isRecord(error) && typeof error.message === 'string') return error.message
+  return 'unknown error'
+}

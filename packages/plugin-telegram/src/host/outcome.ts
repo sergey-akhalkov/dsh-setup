@@ -1,0 +1,45 @@
+/** One place for the bridge's user-facing notices; none of them carries session content. */
+export const OUTCOME = {
+  topicFailed: '⚠️ Topic creation failed.',
+  unauthorized:
+    '🔒 Telegram rejected the bot token; polling stopped. Check the token in the profile patch.',
+  lostGroupRights:
+    '🔒 The bot lost its group rights; delivery is suspended until the rights and audience checks pass.',
+  conflict: '⏳ Another process is polling this bot; backing off.',
+  bindRefused: 'This bot is already bound to another group.',
+  rebindReport: '🔁 Rebound to this group.',
+  extraMember:
+    '⛔ An extra member joined this private group. Remove every member except the owner; delivery is suspended.',
+  ownerMissing: '⛔ The configured owner is not a member of this group; delivery is suspended.',
+  demoted: '⛔ The bot is no longer a group administrator; delivery is suspended.',
+  audienceFailed: '⛔ The owner-and-bot-only audience check failed; delivery is suspended.',
+  audienceRestored: '✅ Audience verified: delivery resumed.',
+  deliverySuspended:
+    '⛔ Delivery is suspended until the audience checks pass; the message was not admitted.',
+  questionClosed: 'This question is no longer open; nothing was sent to the session.',
+  questionExpired: 'This question has expired; reply in the Web GUI instead.',
+  questionSuperseded: 'This question message was superseded; answer the current one.',
+  questionSettled: 'This question already has an answer; nothing changed.',
+  approvalExpired: 'This approval request expired; it fails closed.',
+  approvalDecided: 'This approval already has a decision; nothing changed.',
+  approvalRefused: 'Approvals accept Allow or Reject only; free text is not an answer.',
+  refusalNeedsDetail:
+    'This is an approval; review the scope detail above and press Allow or Reject.',
+  numberedForm: 'Reply in the numbered form: one line per question, for example "1. Option label".',
+  numberedFormMissing: 'The numbered reply must answer every question exactly once.',
+  batchIncomplete: 'Answer every question before submitting the batch.',
+  sessionArchived: 'This session is archived; its topic is read-only.',
+  noTopic: 'This topic is not linked to a session.',
+  generalPanel: 'Send /sessions to choose a session. Bare text in General is not admitted.',
+  sessionAbsent: 'That session no longer exists; the prompt was skipped.',
+  promptInvalid: 'That message cannot be admitted as a prompt.',
+  promptDeferred: 'The session is not ready; the prompt stays queued and will be retried.',
+  stopNoTurn: 'No turn is running for this session.',
+  stopStale: 'That turn already ended; nothing was cancelled.',
+  stopRequested: 'Cancellation requested.',
+  sessionNotFound: 'Session not found.',
+  retryUnknown: 'The message may not have arrived; retrying once.',
+  topicRetryUnavailable: 'Topic retry is unavailable without a bound group.',
+  selectionArchived: 'That session is archived; it has no live topic.',
+  selectionLinked: 'This topic now follows the selected session.',
+} as const

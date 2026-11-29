@@ -134,6 +134,9 @@
       name: "@dsh-setup/plugin-rust"
     - id: dsh-setup-serena-guidance
       name: "@dsh-setup/plugin-serena"
+    - id: dsh-setup-telegram
+      name: "@dsh-setup/plugin-telegram"
+      disabled: true
     - id: dsh-setup-verification-gate
       name: "@dsh-setup/plugin-verification-gate"
       disabled: true

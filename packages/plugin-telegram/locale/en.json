@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Telegram bridge",
+    "description": "One private Telegram forum group with a topic per root session: completion and error notices, questions and approvals with inline keyboards, remote prompts and /stop, and a durable journal. Inert and disabled by default; the owner configures a bot token, owner id, and group id in the profile patch."
+  }
+}
