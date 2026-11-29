@@ -246,7 +246,7 @@ function escapeGlob(value: string): string {
  * `packages/<pkg>/test/**` or `scripts/test/**`, ending in `.test.ts`. Windows compares case-
  * insensitively, so a differently cased but existing suite is accepted there.
  */
-function isTestFile(relativePath: string): boolean {
+export function isTestFile(relativePath: string): boolean {
   // The resolved on-disk spelling is compared case-sensitively: the configured globs are.
   const normalized = relativePath.replaceAll('\\', '/')
   return /^(packages\/[^/]+\/test|scripts\/test)\/.*\.test\.ts$/u.test(normalized)

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_BUDGET_SECONDS,
+  isTestFile,
   judgeRuntime,
   main,
   measuredFiles,
@@ -243,4 +244,15 @@ it('selects a file whose name contains a literal exclamation mark', () => {
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
+})
+
+describe('test discovery', () => {
+  it('mirrors the configured vitest patterns', () => {
+    expect(isTestFile('scripts/test/a.test.ts')).toBe(true)
+    expect(isTestFile('scripts/test/.test.ts')).toBe(true)
+    expect(isTestFile('packages/plugin-x/test/a.test.ts')).toBe(true)
+    expect(isTestFile('scripts/test/U.TEST.TS')).toBe(false)
+    expect(isTestFile('scratch/test/a.test.ts')).toBe(false)
+    expect(isTestFile('scripts/lib/a.test.ts')).toBe(false)
+  })
 })
