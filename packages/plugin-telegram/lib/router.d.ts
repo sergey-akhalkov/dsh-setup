@@ -1,7 +1,7 @@
 /**
  * Inbound routing: authorize by owner and bound group, classify actionable
- * replies before prompts, parse commands and numbered batch replies, and render
- * the General-topic session picker.
+ * replies before commands and prompts, parse commands and numbered batch
+ * replies, and render the General-topic session picker.
  */
 import type { TopicRecord } from './state.js';
 import type { InlineKeyboard, TelegramCallbackQuery, TelegramMessage } from './telegram-client.js';
@@ -14,6 +14,13 @@ export interface ActionMarker {
 export declare function actionMarker(callRef: string, copyId: string): string;
 /** Read the last marker in a message, or undefined for ordinary text. */
 export declare function parseActionMarker(text: string | undefined): ActionMarker | undefined;
+/**
+ * Trim an actionable body while reserving room for its full marker, so a text
+ * cap can never strip the call identity and turn an answer into a prompt.
+ * shortcut: a cap shorter than the marker itself keeps the intact marker; such a
+ * cap cannot carry an actionable message anyway.
+ */
+export declare function fitActionableText(text: string, marker: string, maxChars: number): string;
 /** One parsed slash command. */
 export interface ParsedCommand {
     readonly command: string;

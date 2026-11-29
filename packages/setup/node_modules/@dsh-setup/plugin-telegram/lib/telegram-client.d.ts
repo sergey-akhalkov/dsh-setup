@@ -57,6 +57,8 @@ export interface TelegramCallbackQuery {
 /** One chat member. */
 export interface TelegramChatMember {
     readonly status: string;
+    /** Telegram sets this on restricted members; false means "not in the chat". */
+    readonly is_member?: boolean;
     readonly user: TelegramUser;
 }
 /** One membership update. */

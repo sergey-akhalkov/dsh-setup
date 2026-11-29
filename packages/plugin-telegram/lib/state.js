@@ -6,6 +6,7 @@
  */
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { UPDATE_RETENTION_MS } from './poll.js';
 /** Current state schema version; any other value starts from defaults. */
 export const STATE_VERSION = 1;
 /** Archived topic mappings kept before the oldest are retired. */
@@ -14,8 +15,6 @@ export const MAX_ARCHIVED_TOPICS = 50;
 export const MAX_SETTLED_RECEIPTS = 100;
 /** Pending or settled question records kept. */
 export const MAX_QUESTIONS = 50;
-/** Staged inbox actions kept; staged actions are never evicted. */
-export const MAX_INBOX = 500;
 /** Fresh defaults for a machine with no usable state file. */
 export function defaultState() {
     return {
@@ -35,6 +34,9 @@ function isRecord(value) {
 }
 function isFiniteNumber(value) {
     return typeof value === 'number' && Number.isFinite(value);
+}
+function isSafeId(value) {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 /** Validate a topic record read from disk. */
 function readTopic(value) {
@@ -74,15 +76,18 @@ const COMMANDS = new Set([
     'reply',
 ]);
 const OUTCOMES = new Set(['delivered', 'skipped', 'invalid', 'failed']);
-/** Validate an inbox or receipt entry read from disk. */
+/**
+ * Validate an inbox or receipt entry read from disk. The next offset must be
+ * exactly `updateId + 1`; a corrupt offset could otherwise retire valid ids.
+ */
 export function readInboxEntry(value) {
     if (!isRecord(value))
         return undefined;
     const updateId = value.updateId;
     const offset = value.offset;
-    if (typeof updateId !== 'number' || !Number.isSafeInteger(updateId))
+    if (!isSafeId(updateId) || !isSafeId(offset))
         return undefined;
-    if (typeof offset !== 'number')
+    if (offset !== updateId + 1)
         return undefined;
     if (value.kind !== 'prompt' && value.kind !== 'command' && value.kind !== 'callback') {
         if (value.kind !== 'ignore')
@@ -247,6 +252,8 @@ export function parseState(raw) {
     }
     if (isFiniteNumber(raw.audienceVerifiedAt))
         state.audienceVerifiedAt = raw.audienceVerifiedAt;
+    if (isFiniteNumber(raw.audienceExpiresAt))
+        state.audienceExpiresAt = raw.audienceExpiresAt;
     state.deliverySuspended = raw.deliverySuspended !== false;
     if (typeof raw.suspensionReason === 'string')
         state.suspensionReason = raw.suspensionReason;
@@ -259,6 +266,11 @@ export class StateStore {
     path;
     now;
     current;
+    /**
+     * In-process delivery gate: a restored file is routing data, never proof that
+     * this host verified the audience. Only a fresh `setAudience(true)` opens it.
+     */
+    audienceActive = false;
     constructor(path, now = Date.now) {
         this.path = path;
         this.now = now;
@@ -277,20 +289,30 @@ export class StateStore {
             return defaultState();
         }
     }
-    /** Replace the in-memory state, apply caps, and write it atomically. */
+    /**
+     * Apply one transition, write it atomically, and roll the in-memory state back
+     * to the last durable snapshot when the write fails. An action that was never
+     * persisted therefore never becomes replay-eligible in this process.
+     */
     save(mutator) {
         if (mutator !== undefined)
             mutator(this.current);
-        this.applyCaps();
-        this.write();
+        this.applyCaps(this.current);
+        try {
+            this.writeTo(this.current);
+        }
+        catch (error) {
+            this.current = this.load();
+            throw error;
+        }
         return this.current;
     }
-    write() {
+    writeTo(state) {
         const target = this.path;
         const temporary = `${target}.tmp`;
         try {
             mkdirSync(dirname(target), { recursive: true });
-            writeFileSync(temporary, `${JSON.stringify(this.current, null, 2)}\n`);
+            writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`);
             renameSync(temporary, target);
         }
         catch (error) {
@@ -303,9 +325,8 @@ export class StateStore {
             throw error;
         }
     }
-    /** Bound archived mappings, settled receipts, questions, and staged entries. */
-    applyCaps() {
-        const state = this.current;
+    /** Bound archived mappings, settled receipts, and questions. Live records stay. */
+    applyCaps(state) {
         const archived = Object.values(state.topics)
             .filter((topic) => topic.archived)
             .sort((left, right) => left.updatedAt - right.updatedAt);
@@ -333,12 +354,7 @@ export class StateStore {
                 }
             }
         }
-        if (state.inbox.length > MAX_INBOX) {
-            state.inbox = state.inbox
-                .filter((entry) => entry.status === 'staged')
-                .sort((left, right) => left.updateId - right.updateId)
-                .slice(-MAX_INBOX);
-        }
+        // Staged actions are never evicted: dropping one would lose a retryable prompt.
     }
     /** Set the bot/owner identity, resetting routing on a change. */
     confirmIdentity(botId, ownerId) {
@@ -346,76 +362,114 @@ export class StateStore {
         const botChanged = state.botId !== undefined && state.botId !== botId;
         const ownerChanged = state.ownerId !== undefined && state.ownerId !== ownerId;
         if (!botChanged && !ownerChanged) {
-            state.botId = botId;
-            state.ownerId = ownerId;
+            this.save((state) => {
+                state.botId = botId;
+                state.ownerId = ownerId;
+            });
             return { reset: false };
         }
         // A different bot owns a different update stream: drop the offset too.
         if (botChanged) {
-            this.current = defaultState();
-            this.current.botId = botId;
-            this.current.ownerId = ownerId;
+            const next = defaultState();
+            next.botId = botId;
+            next.ownerId = ownerId;
+            this.writeTo(next);
+            this.current = next;
+            this.audienceActive = false;
         }
         else {
-            state.botId = botId;
-            state.ownerId = ownerId;
-            state.boundChatId = undefined;
-            delete state.boundAt;
-            state.topics = {};
-            state.questions = {};
-            state.inbox = [];
-            state.receipts = [];
-            state.audienceVerifiedAt = undefined;
-            state.deliverySuspended = true;
-            state.suspensionReason = 'owner changed';
+            this.save((state) => {
+                state.botId = botId;
+                state.ownerId = ownerId;
+                state.boundChatId = undefined;
+                delete state.boundAt;
+                state.topics = {};
+                state.questions = {};
+                state.inbox = [];
+                state.receipts = [];
+                state.audienceVerifiedAt = undefined;
+                state.audienceExpiresAt = undefined;
+                state.deliverySuspended = true;
+                state.suspensionReason = 'owner changed';
+            });
+            this.audienceActive = false;
         }
-        this.write();
         return { reset: true, reason: botChanged ? 'bot identity changed' : 'owner changed' };
     }
     /** Persist the binding before any session content is served. */
     bind(chatId) {
-        this.current.boundChatId = chatId;
-        this.current.boundAt = this.now();
-        this.current.deliverySuspended = true;
-        this.current.suspensionReason = 'audience not verified';
-        this.write();
+        this.audienceActive = false;
+        this.save((state) => {
+            state.boundChatId = chatId;
+            state.boundAt = this.now();
+            state.deliverySuspended = true;
+            state.suspensionReason = 'audience not verified';
+            state.audienceVerifiedAt = undefined;
+            state.audienceExpiresAt = undefined;
+        });
     }
     /** Persist the audience verification result and delivery gate. */
     setAudience(verified, reason) {
         if (verified) {
-            this.current.audienceVerifiedAt = this.now();
-            this.current.deliverySuspended = false;
-            delete this.current.suspensionReason;
+            const now = this.now();
+            this.save((state) => {
+                state.audienceVerifiedAt = now;
+                state.audienceExpiresAt = now + UPDATE_RETENTION_MS;
+                state.deliverySuspended = false;
+                delete state.suspensionReason;
+            });
+            this.audienceActive = true;
+            return;
         }
-        else {
-            this.current.audienceVerifiedAt = undefined;
-            this.current.deliverySuspended = true;
-            this.current.suspensionReason = reason ?? 'audience not verified';
-        }
-        this.write();
+        this.audienceActive = false;
+        this.save((state) => {
+            state.audienceVerifiedAt = undefined;
+            state.audienceExpiresAt = undefined;
+            state.deliverySuspended = true;
+            state.suspensionReason = reason ?? 'audience not verified';
+        });
+    }
+    /** Extend the monitoring deadline after a successful poll while delivery is open. */
+    refreshAudienceDeadline() {
+        // A successful poll never revives a verification that already expired.
+        if (!this.isDeliveryEnabled())
+            return;
+        this.save((state) => {
+            state.audienceExpiresAt = this.now() + UPDATE_RETENTION_MS;
+        });
     }
     /** Whether the stored group id differs from the configured one. */
     bindingMismatch(chatId) {
         return this.current.boundChatId !== undefined && this.current.boundChatId !== chatId;
     }
-    /** True when a page action is authorized for delivery. */
+    /** True when a page action is authorized for delivery right now. */
     isDeliveryEnabled() {
-        return (this.current.boundChatId !== undefined &&
+        return (this.audienceActive &&
+            this.current.boundChatId !== undefined &&
             !this.current.deliverySuspended &&
-            this.current.audienceVerifiedAt !== undefined);
+            this.current.audienceVerifiedAt !== undefined &&
+            this.current.audienceExpiresAt !== undefined &&
+            this.now() <= this.current.audienceExpiresAt);
     }
-    /** Append or replace the staged actions of one fetched page. */
+    /** Append the staged actions of one fetched page. */
     stage(entries) {
         if (entries.length === 0)
             return;
-        const known = new Set(this.current.inbox.map((entry) => entry.updateId));
-        for (const entry of entries) {
-            if (!known.has(entry.updateId))
-                this.current.inbox.push(entry);
-        }
-        this.current.inbox.sort((left, right) => left.updateId - right.updateId);
-        this.current.uncommittedOffset = Math.max(this.current.offset, ...this.current.inbox.map((entry) => entry.offset));
-        this.write();
+        this.save((state) => {
+            // A re-delivered update whose receipt was already retired is a stale copy.
+            const known = new Set([
+                ...state.inbox.map((entry) => entry.updateId),
+                ...state.receipts.map((entry) => entry.updateId),
+            ]);
+            for (const entry of entries) {
+                if (!known.has(entry.updateId)) {
+                    state.inbox.push(entry);
+                    known.add(entry.updateId);
+                }
+            }
+            state.inbox.sort((left, right) => left.updateId - right.updateId);
+            state.uncommittedOffset = Math.max(state.offset, ...state.inbox.map((entry) => entry.offset));
+        });
     }
     /** Find one staged action by update id. */
     entry(updateId) {
@@ -423,45 +477,47 @@ export class StateStore {
     }
     /** Mark one staged action settled with its outcome. */
     settle(updateId, outcome, notice) {
-        const entry = this.current.inbox.find((item) => item.updateId === updateId);
-        if (entry === undefined)
-            return;
-        entry.status = 'settled';
-        entry.outcome = outcome;
-        if (notice !== undefined)
-            entry.notice = notice;
-        this.write();
+        this.save((state) => {
+            const entry = state.inbox.find((item) => item.updateId === updateId);
+            if (entry === undefined)
+                return;
+            entry.status = 'settled';
+            entry.outcome = outcome;
+            if (notice !== undefined)
+                entry.notice = notice;
+        });
     }
     /**
-     * Advance the committed offset across the contiguous prefix of settled
-     * actions and retire them into the bounded receipt list.
+     * Retire the settled prefix into the bounded receipt list and advance the
+     * committed offset across absent server-pruned ids. An unsettled received
+     * action is never dropped; the drain processes it in Telegram order even when
+     * its id is above the committed offset.
      * @returns the committed offset after the advance.
      */
     advance() {
-        const state = this.current;
-        if (state.inbox.length === 0)
-            return state.offset;
-        if (state.offset === 0) {
+        if (this.current.inbox.length === 0)
+            return this.current.offset;
+        this.save((state) => {
+            state.inbox.sort((left, right) => left.updateId - right.updateId);
             const first = state.inbox[0];
             if (first === undefined)
-                return state.offset;
-            state.offset = first.updateId;
-        }
-        for (;;) {
-            const entry = state.inbox.find((item) => item.updateId === state.offset);
-            if (entry === undefined || entry.status !== 'settled')
-                break;
-            state.inbox = state.inbox.filter((item) => item !== entry);
-            state.receipts.push(entry);
-            state.offset = entry.offset;
-        }
-        // Staged actions below the committed offset can only be stale copies.
-        state.inbox = state.inbox.filter((entry) => entry.updateId >= state.offset);
-        if (state.receipts.length > MAX_SETTLED_RECEIPTS) {
-            state.receipts = state.receipts.slice(-MAX_SETTLED_RECEIPTS);
-        }
-        this.write();
-        return state.offset;
+                return;
+            if (state.offset === 0)
+                state.offset = first.updateId;
+            for (;;) {
+                const entry = state.inbox[0];
+                if (entry === undefined || entry.status !== 'settled')
+                    break;
+                state.inbox.shift();
+                state.receipts.push(entry);
+                // `readInboxEntry` guarantees this equals updateId + 1 on reload.
+                state.offset = Math.max(state.offset, entry.offset);
+            }
+            if (state.receipts.length > MAX_SETTLED_RECEIPTS) {
+                state.receipts = state.receipts.slice(-MAX_SETTLED_RECEIPTS);
+            }
+        });
+        return this.current.offset;
     }
     /** Read the durable receipt for one session, newest first. */
     receiptFor(sessionId) {
@@ -474,32 +530,38 @@ export class StateStore {
      * @returns delivered and skipped journal counts.
      */
     settleForRebind() {
-        let delivered = 0;
-        let skipped = 0;
-        for (const entry of this.current.inbox) {
-            if (entry.kind !== 'prompt')
-                continue;
-            if (entry.status === 'settled' && entry.outcome === 'delivered')
-                delivered += 1;
-            else
-                skipped += 1;
-        }
-        for (const receipt of this.current.receipts) {
-            if (receipt.kind !== 'prompt')
-                continue;
-            if (receipt.outcome === 'delivered')
-                delivered += 1;
-            else if (receipt.outcome === 'skipped')
-                skipped += 1;
-        }
-        this.current.inbox = [];
-        this.current.receipts = [];
-        this.current.topics = {};
-        this.current.questions = {};
-        this.current.audienceVerifiedAt = undefined;
-        this.current.deliverySuspended = true;
-        this.current.suspensionReason = 'audience not verified';
-        return { delivered, skipped };
+        let report = { delivered: 0, skipped: 0 };
+        this.audienceActive = false;
+        this.save((state) => {
+            let delivered = 0;
+            let skipped = 0;
+            for (const entry of state.inbox) {
+                if (entry.kind !== 'prompt')
+                    continue;
+                if (entry.status === 'settled' && entry.outcome === 'delivered')
+                    delivered += 1;
+                else
+                    skipped += 1;
+            }
+            for (const receipt of state.receipts) {
+                if (receipt.kind !== 'prompt')
+                    continue;
+                if (receipt.outcome === 'delivered')
+                    delivered += 1;
+                else if (receipt.outcome === 'skipped')
+                    skipped += 1;
+            }
+            state.inbox = [];
+            state.receipts = [];
+            state.topics = {};
+            state.questions = {};
+            state.audienceVerifiedAt = undefined;
+            state.audienceExpiresAt = undefined;
+            state.deliverySuspended = true;
+            state.suspensionReason = 'audience not verified';
+            report = { delivered, skipped };
+        });
+        return report;
     }
     /** Record the explicit archive marker for one session and return its mapping. */
     archiveTopic(sessionId) {
@@ -508,7 +570,7 @@ export class StateStore {
             return undefined;
         topic.archived = true;
         topic.updatedAt = this.now();
-        this.write();
+        this.save();
         return topic;
     }
 }

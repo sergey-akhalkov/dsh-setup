@@ -55,8 +55,9 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
 ## Behavior
 
 - **Topics.** Every root session gets one forum topic, created lazily from the session title and
-  renamed quietly with a state icon (`⏳` working, `💤` idle, `📦` archived). Subagent sessions and
-  fork children get no topic. The name is truncated to Telegram's 128-character limit. Archive
+  renamed with a state icon (`⏳` working, `💤` idle, `📦` archived). Telegram documents no
+  notification for an edit, but the member-side quiet-rename observation is still unverified; see
+  Live verification. Subagent sessions and fork children get no topic. The name is truncated to Telegram's 128-character limit. Archive
   renames the topic and stops routing; history stays. A topic Telegram reports missing is recreated
   once; a second failure is reported in `/sessions`. If Telegram creates a topic but its response is
   lost, the automatic retry can create a duplicate; text sent to the unlinked copy is ignored. If
@@ -66,7 +67,8 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   duplicates.
 - **Notifications.** A completed turn sends one new message with the final assistant text, trimmed to
   the configured cap and marked when trimmed. An error sends one message; a paired `agent/error` and
-  turn-end error produce one. Telegram never notifies on an edit, so status changes are quiet renames.
+  turn-end error produce one. Status changes are renames; Telegram documents no notification for an
+  edit, and the member-side quiet-rename observation is still unverified (see Live verification).
 - **Questions and approvals.** A single single-select question resolves on the option press; a custom
   reply resolves a single-question call; a multi-select or multi-question call resolves on a complete
   batch. An approval-intent question shows its scope detail before any action and refuses free text.

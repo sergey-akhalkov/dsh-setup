@@ -1,9 +1,10 @@
 /**
  * Inbound routing: authorize by owner and bound group, classify actionable
- * replies before prompts, parse commands and numbered batch replies, and render
- * the General-topic session picker.
+ * replies before commands and prompts, parse commands and numbered batch
+ * replies, and render the General-topic session picker.
  */
 
+import { OUTCOME } from './outcome.js'
 import type { TopicRecord } from './state.js'
 import type { InlineKeyboard, TelegramCallbackQuery, TelegramMessage } from './telegram-client.js'
 
@@ -30,6 +31,19 @@ export function parseActionMarker(text: string | undefined): ActionMarker | unde
     if (callRef !== undefined && copyId !== undefined) found = { callRef, copyId }
   }
   return found
+}
+
+/**
+ * Trim an actionable body while reserving room for its full marker, so a text
+ * cap can never strip the call identity and turn an answer into a prompt.
+ * shortcut: a cap shorter than the marker itself keeps the intact marker; such a
+ * cap cannot carry an actionable message anyway.
+ */
+export function fitActionableText(text: string, marker: string, maxChars: number): string {
+  if ([...text].length <= maxChars) return text
+  const body = text.endsWith(marker) ? text.slice(0, text.length - marker.length) : text
+  const room = Math.max(0, maxChars - [...marker].length - 1)
+  return `${[...body.trimEnd()].slice(0, room).join('')}\n${marker}`
 }
 
 /** One parsed slash command. */
@@ -111,6 +125,7 @@ export function classifyMessage(message: TelegramMessage, context: RoutingContex
   const text = message.text
   if (text === undefined) return { kind: 'ignore' }
   const command = parseCommand(text)
+  // The pre-binding exception: the owner's /start in the configured group binds it.
   if (command?.command === 'start') return { kind: 'start' }
   // A changed chat id keeps the old binding: only /start in the configured chat is served.
   if (context.boundChatId !== undefined && context.boundChatId !== context.chatId) {
@@ -122,26 +137,32 @@ export function classifyMessage(message: TelegramMessage, context: RoutingContex
     threadId === undefined
       ? undefined
       : context.topics.find((item) => item.threadId === threadId && !item.archived)
-  if (command?.command === 'sessions') return { kind: 'sessions' }
-  if (command?.command === 'stop') {
-    if (threadId === undefined)
-      return { kind: 'ignore', notice: 'This topic is not linked to a session.' }
-    const target = topic ?? findArchived(context.topics, threadId)
-    if (target === undefined)
-      return { kind: 'ignore', notice: 'This topic is not linked to a session.' }
-    return { kind: 'stop', sessionId: target.sessionId, threadId }
-  }
+  const archivedTopic =
+    threadId === undefined
+      ? undefined
+      : context.topics.find((item) => item.threadId === threadId && item.archived)
+  // An archived topic stops routing commands and actionable replies alike.
+  if (archivedTopic !== undefined) return { kind: 'ignore', notice: OUTCOME.sessionArchived }
+  // A reply to an actionable copy is classified before any command dispatch.
   const marker = parseActionMarker(message.reply_to_message?.text)
   if (marker !== undefined) {
     if (threadId === undefined) return { kind: 'ignore' }
     return { kind: 'reply', marker, text: text.trim(), threadId }
+  }
+  if (command?.command === 'sessions') return { kind: 'sessions' }
+  if (command?.command === 'stop') {
+    if (threadId === undefined || topic === undefined) {
+      return { kind: 'ignore', notice: 'This topic is not linked to a session.' }
+    }
+    return { kind: 'stop', sessionId: topic.sessionId, threadId }
   }
   if (topic === undefined) {
     if (threadId === undefined) return { kind: 'panel' }
     return { kind: 'ignore', notice: 'This topic is not linked to a session.' }
   }
   if (threadId === undefined) return { kind: 'panel' }
-  return { kind: 'prompt', sessionId: topic.sessionId, threadId, text: text.trim() }
+  // Journal the original text; trimming is only for blank-input detection.
+  return { kind: 'prompt', sessionId: topic.sessionId, threadId, text }
 }
 
 /** What one callback press means for the bridge. */
@@ -215,10 +236,6 @@ export function classifyCallbackQuery(
     return { kind: 'unknown' }
   }
   return classifyCallback(query.data)
-}
-
-function findArchived(topics: readonly TopicRecord[], threadId: number): TopicRecord | undefined {
-  return topics.find((item) => item.threadId === threadId && item.archived)
 }
 
 /** One root-session row shown by the General-topic picker. */

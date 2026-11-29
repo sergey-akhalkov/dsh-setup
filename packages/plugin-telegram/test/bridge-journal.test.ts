@@ -1,4 +1,7 @@
+import { mkdirSync, rmdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { StateStore } from '../src/host/state.js'
+import { TelegramError } from '../src/host/telegram-client.js'
 import {
   callbackUpdate,
   createHarness,
@@ -386,5 +389,491 @@ describe('inbound routing and journaled admission', () => {
       ),
     ).resolves.toEqual(answer)
     expect(harness.telegram.sent).toEqual([])
+  })
+})
+
+describe('startup delivery gate and durable page handling', () => {
+  it('sends nothing from a session event while getMe is pending or after it fails', async () => {
+    const pending = createHarness()
+    // A restored host starts closed until a fresh verification passes.
+    pending.state.setAudience(false, 'startup verification pending')
+    const session = pending.sessions.add(new FakeSession('session-a'))
+    pending.titles.titles.set('session-a', 'Pending identity')
+    pending.observer.observe(session, turnStart(1))
+    await pending.observer.idle()
+    expect(pending.telegram.topics).toEqual([])
+    expect(pending.telegram.sent).toEqual([])
+
+    let release: ((value: { readonly id: number }) => void) | undefined
+    pending.telegram.getMe = () =>
+      new Promise((resolve) => {
+        release = resolve
+      })
+    const starting = pending.bridge.start()
+    pending.observer.observe(session, turnStart(2))
+    await pending.observer.idle()
+    expect(pending.telegram.topics).toEqual([])
+    release?.({ id: pending.botId })
+    await starting
+    expect(pending.bridge.stateMode).toBe('active')
+
+    const failed = createHarness()
+    failed.state.setAudience(false, 'startup verification pending')
+    failed.telegram.getMeError = new Error('identity down')
+    await failed.bridge.start()
+    const failedSession = failed.sessions.add(new FakeSession('session-a'))
+    failed.titles.titles.set('session-a', 'Failed identity')
+    failed.observer.observe(failedSession, turnStart(1))
+    await failed.observer.idle()
+    expect(failed.telegram.topics).toEqual([])
+    expect(failed.telegram.sent).toEqual([])
+    expect(failed.state.isDeliveryEnabled()).toBe(false)
+  })
+
+  it('does not start a poll when the bridge is unloaded during identity verification', async () => {
+    const harness = createHarness({ startPolling: true })
+    let release: ((value: { readonly id: number }) => void) | undefined
+    harness.telegram.getMe = () =>
+      new Promise((resolve) => {
+        release = resolve
+      })
+    const starting = harness.bridge.start()
+    harness.bridge.stop()
+    release?.({ id: harness.botId })
+    await starting
+    expect(harness.telegram.pollAttempts).toBe(0)
+    expect(harness.bridge.stateMode).toBe('stopped')
+  })
+
+  it('keeps a staged page out of the drain when its write never commits', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const threadId = await readyTopic(harness)
+    mkdirSync(`${harness.path}.tmp`)
+    try {
+      await expect(
+        harness.bridge.handleUpdates([
+          messageUpdate(1, { text: 'lost write', threadId, chatId: harness.chatId }),
+        ]),
+      ).rejects.toBeInstanceOf(Error)
+    } finally {
+      rmdirSync(`${harness.path}.tmp`)
+    }
+    expect(harness.state.state.inbox).toEqual([])
+    expect(harness.controller.prompts).toEqual([])
+    expect(harness.state.state.offset).toBe(0)
+
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: 'retried', threadId, chatId: harness.chatId }),
+    ])
+    expect(harness.controller.prompts).toEqual([
+      { requestId: 'telegram-1', sessionId: 'session-a', text: 'retried' },
+    ])
+  })
+
+  it('drains a page whose first update id is above the committed offset', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const threadId = await readyTopic(harness)
+    harness.state.save((state) => {
+      state.offset = 11
+      state.uncommittedOffset = 11
+    })
+    await harness.bridge.handleUpdates([
+      messageUpdate(20, { text: 'first after the gap', threadId, chatId: harness.chatId }),
+      messageUpdate(21, { text: 'second after the gap', threadId, chatId: harness.chatId }),
+    ])
+    expect(harness.controller.prompts.map((prompt) => prompt.requestId)).toEqual([
+      'telegram-20',
+      'telegram-21',
+    ])
+    expect(harness.state.state.offset).toBe(22)
+  })
+
+  it('journals the exact prompt text, including indentation and a trailing newline', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const threadId = await readyTopic(harness)
+    const exact = '  indented line\nsecond line\n\n'
+    await harness.bridge.handleUpdates([
+      messageUpdate(7, { text: exact, threadId, chatId: harness.chatId }),
+    ])
+    expect(harness.controller.prompts[0]?.text).toBe(exact)
+    const reopened = new StateStore(harness.path)
+    expect(reopened.state.receipts.find((entry) => entry.updateId === 7)?.text).toBe(exact)
+  })
+
+  it('applies a demotion from the same page even when an earlier flush is false', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const threadId = await readyTopic(harness)
+    harness.sessions.flushResult = false
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: 'stays queued', threadId, chatId: harness.chatId }),
+      memberUpdate(2, {
+        kind: 'my_chat_member',
+        userId: harness.botId,
+        status: 'member',
+      }),
+    ])
+    expect(harness.state.state.deliverySuspended).toBe(true)
+    expect(harness.state.state.inbox.some((entry) => entry.updateId === 1)).toBe(true)
+    expect(harness.state.state.offset).toBe(1)
+  })
+
+  it('keeps the membership update id and offset from its fetched page', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    harness.state.save((state) => {
+      state.offset = 10
+      state.uncommittedOffset = 10
+    })
+    await harness.bridge.handleUpdates([
+      memberUpdate(10, { kind: 'my_chat_member', userId: harness.botId, status: 'member' }),
+    ])
+    expect(harness.state.state.deliverySuspended).toBe(true)
+    expect(harness.state.state.offset).toBe(11)
+    expect(harness.state.state.inbox).toEqual([])
+  })
+
+  it('retains a prompt across a temporary suspension and admits it after verification', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const threadId = await readyTopic(harness)
+    harness.state.setAudience(false, 'audience check unavailable')
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: 'resume me', threadId, chatId: harness.chatId }),
+    ])
+    expect(harness.controller.prompts).toEqual([])
+    expect(harness.state.state.inbox.some((entry) => entry.updateId === 1)).toBe(true)
+
+    await expect(harness.bridge.verifyAudience(true)).resolves.toBe(true)
+    await harness.bridge.drain()
+    expect(harness.controller.prompts).toEqual([
+      { requestId: 'telegram-1', sessionId: 'session-a', text: 'resume me' },
+    ])
+    expect(harness.state.state.offset).toBe(2)
+  })
+
+  it('refuses a staged /start journaled for another chat and binds the configured one', async () => {
+    const harness = createHarness({ bind: false })
+    harness.state.stage([
+      {
+        updateId: 1,
+        offset: 2,
+        kind: 'command',
+        command: 'start',
+        status: 'staged',
+        createdAt: 0,
+        args: { chatId: -999 },
+      },
+    ])
+    await harness.bridge.drain()
+    expect(harness.state.state.boundChatId).toBeUndefined()
+
+    harness.state.stage([
+      {
+        updateId: 2,
+        offset: 3,
+        kind: 'command',
+        command: 'start',
+        status: 'staged',
+        createdAt: 0,
+        args: { chatId: harness.chatId },
+      },
+    ])
+    await harness.bridge.drain()
+    expect(harness.state.state.boundChatId).toBe(harness.chatId)
+  })
+
+  it('uses the live agent turn for /stop, not a lagging observer value', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Live stop')
+    const threadId = await readyTopic(harness)
+    const session = harness.sessions.get('session-a') as FakeSession
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    // The observer still believes turn 3 is open; the live log has moved to turn 4.
+    harness.observer.observe(session, turnStart(3))
+    await harness.observer.idle()
+    session.push(turnStart(4))
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: '/stop', threadId, chatId: harness.chatId }),
+    ])
+    expect(harness.controller.cancelled).toEqual(['session-a'])
+  })
+
+  it('refuses archived-topic commands and actionable replies before dispatch', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.titles.titles.set('session-a', 'Archived')
+    await harness.topics.ensure('session-a', 'Archived')
+    const threadId = harness.state.state.topics['session-a']?.threadId ?? 0
+    harness.observer.archive('session-a')
+    await harness.outbox.idle()
+
+    harness.state.save((state) => {
+      state.questions['abcdef12'] = {
+        callRef: 'abcdef12',
+        callId: 'call-1',
+        sessionId: 'session-a',
+        threadId,
+        copyId: 'abcdef',
+        messageId: 5,
+        questions: [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }], multiSelect: false }],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: '/stop', threadId, chatId: harness.chatId }),
+      messageUpdate(2, {
+        text: '/stop',
+        threadId,
+        chatId: harness.chatId,
+        replyTo: { text: 'Pick [#abcdef12.abcdef]' },
+      }),
+    ])
+    expect(harness.controller.cancelled).toEqual([])
+    expect(harness.userQuestions.answers).toEqual([])
+    expect(
+      harness.telegram.sent.filter((message) => message.text.includes('archived')).length,
+    ).toBeGreaterThanOrEqual(1)
+  })
+
+  it('keeps fork and subagent children out of the picker and off topics', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    harness.controller.items = [
+      { sessionId: 'root-session' },
+      { sessionId: 'fork-session', isSeeded: true, parentSession: 'root-session' },
+      { sessionId: 'child-session', origin: 'subagent' },
+    ]
+    await harness.bridge.handleUpdates([callbackUpdate(1, 'sel:fork-session')])
+    expect(harness.state.state.topics['fork-session']).toBeUndefined()
+    expect(harness.telegram.sent.some((message) => message.text.includes('not found'))).toBe(true)
+    expect(
+      harness.telegram.sent.some(
+        (message) => message.text.includes('fork-session') && message.text.includes('Sessions:'),
+      ),
+    ).toBe(false)
+  })
+
+  it('reopens the journal at the pre- and post-admission crash boundaries', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const threadId = await readyTopic(harness)
+    harness.state.stage([
+      {
+        updateId: 500,
+        offset: 501,
+        kind: 'prompt',
+        status: 'staged',
+        createdAt: 0,
+        text: 'before admission',
+        sessionId: 'session-a',
+        threadId,
+        requestId: 'telegram-500',
+      },
+    ])
+    expect(new StateStore(harness.path).state.inbox).toHaveLength(1)
+    await harness.bridge.drain()
+    expect(harness.controller.prompts).toHaveLength(1)
+
+    const entry = {
+      updateId: 600,
+      offset: 601,
+      kind: 'prompt' as const,
+      status: 'staged' as const,
+      createdAt: 0,
+      text: 'after flush',
+      sessionId: 'session-a',
+      threadId,
+      requestId: 'telegram-600',
+    }
+    harness.state.stage([entry])
+    await expect(harness.journal.admit(entry)).resolves.toEqual({ kind: 'delivered' })
+    // Crash after the flush, before the settle: the entry is still staged on disk.
+    expect(new StateStore(harness.path).state.inbox.some((item) => item.updateId === 600)).toBe(
+      true,
+    )
+    harness.controller.dedupePrompts = true
+    await harness.bridge.drain()
+    expect(
+      harness.controller.prompts.filter((prompt) => prompt.requestId === 'telegram-600'),
+    ).toHaveLength(1)
+    expect(harness.state.state.offset).toBe(601)
+  })
+
+  it('keeps a prompt retryable when the flush rejects, then admits it once', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const threadId = await readyTopic(harness)
+    harness.sessions.flushError = new Error('flush rejected')
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: 'flush later', threadId, chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.inbox).toHaveLength(1)
+    expect(harness.controller.prompts).toHaveLength(1)
+    harness.sessions.flushError = undefined
+    await harness.bridge.drain()
+    expect(
+      harness.state.state.receipts.filter((entry) => entry.outcome === 'delivered'),
+    ).toHaveLength(1)
+    expect(harness.controller.promptSignals.at(-1)).toBeInstanceOf(AbortSignal)
+  })
+})
+
+describe('additional security regressions', () => {
+  it('does not count a restricted former owner as present', async () => {
+    const harness = createHarness()
+    harness.telegram.members.set(harness.ownerId, 'restricted')
+    harness.telegram.memberFlags.set(harness.ownerId, false)
+    await expect(harness.bridge.verifyAudience()).resolves.toBe(false)
+    expect(harness.state.state.deliverySuspended).toBe(true)
+  })
+
+  it('retries an admission whose not-found error leaves the persisted session present', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const threadId = await readyTopic(harness)
+    harness.controller.promptErrors.push({
+      code: 'session/not-found',
+      message: 'session not found while the agent was disposed',
+    })
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: 'retry the agent', threadId, chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.inbox).toHaveLength(1)
+    expect(harness.state.state.receipts).toEqual([])
+    await harness.bridge.drain()
+    expect(harness.controller.prompts).toHaveLength(1)
+  })
+
+  it('consumes a permanent request-validation error once', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const threadId = await readyTopic(harness)
+    harness.controller.promptErrors.push({
+      code: 'request/invalid',
+      message: 'invalid request content',
+    })
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: 'bad request', threadId, chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.inbox).toEqual([])
+    expect(harness.state.state.receipts[0]?.outcome).toBe('skipped')
+    expect(harness.state.state.offset).toBe(2)
+  })
+
+  it('answers a /stop reply to an open question instead of cancelling a turn', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.titles.titles.set('session-a', 'Reply wins')
+    const threadId = await readyTopic(harness)
+    harness.state.save((state) => {
+      state.questions['abcdef12'] = {
+        callRef: 'abcdef12',
+        callId: 'call-1',
+        sessionId: 'session-a',
+        threadId,
+        copyId: 'abcdef',
+        messageId: 5,
+        questions: [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }], multiSelect: false }],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, {
+        text: '/stop',
+        threadId,
+        chatId: harness.chatId,
+        replyTo: { text: 'Pick [#abcdef12.abcdef]' },
+      }),
+    ])
+    expect(harness.controller.cancelled).toEqual([])
+    expect(harness.userQuestions.answers).toHaveLength(1)
+  })
+
+  it('delivers a new-group topic with the same numeric thread id to the new chat', async () => {
+    const harness = createHarness({ chatId: -200, boundChatId: -100 })
+    await harness.bridge.start()
+    harness.state.save((state) => {
+      state.topics['old-session'] = {
+        sessionId: 'old-session',
+        threadId: 10,
+        title: 'Old',
+        status: 'active',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    await harness.bridge.handleUpdates([messageUpdate(1, { text: '/start', chatId: -200 })])
+    expect(harness.state.state.boundChatId).toBe(-200)
+    harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'New group')
+    harness.observer.observe(harness.sessions.get('session-a') as FakeSession, turnStart(1))
+    await harness.observer.idle()
+    const record = harness.state.state.topics['session-a']
+    expect(record?.threadId).toBe(10)
+    await harness.outbox.send(record?.threadId ?? undefined, 'new group message')
+    const completion = harness.telegram.lastTo(10)
+    expect(completion?.chatId).toBe(-200)
+    expect(harness.telegram.sent.every((message) => message.chatId === -200)).toBe(true)
+  })
+
+  it('reaches /start on a separate later page after a full old-group page', async () => {
+    const harness = createHarness({ chatId: -200, boundChatId: -100 })
+    await harness.bridge.start()
+    harness.state.save((state) => {
+      state.offset = 100
+      state.uncommittedOffset = 100
+    })
+    await harness.bridge.handleUpdates([
+      messageUpdate(100, { text: 'old one', chatId: -100 }),
+      messageUpdate(101, { text: 'old two', chatId: -100 }),
+    ])
+    expect(harness.state.state.offset).toBe(102)
+    await harness.bridge.handleUpdates([messageUpdate(102, { text: '/start', chatId: -200 })])
+    expect(harness.state.state.boundChatId).toBe(-200)
+    expect(harness.state.state.offset).toBe(103)
+  })
+
+  it('retries a lost topic creation after the next healthy poll without a restart', async () => {
+    const harness = createHarness({ startPolling: true })
+    let releasePoll: ((updates: never[]) => void) | undefined
+    harness.telegram.getUpdates = () =>
+      new Promise((resolve) => {
+        releasePoll = resolve as (updates: never[]) => void
+      })
+    await harness.bridge.start()
+    harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Lost response')
+    harness.telegram.createErrors.push(new TelegramError('unknown-creation', 'unknown'))
+    await harness.topics.ensure('session-a', 'Lost response')
+    expect(harness.telegram.createAttempts).toBe(1)
+    expect(harness.state.state.topics['session-a']?.status).toBe('creating')
+    releasePoll?.([])
+    const start = Date.now()
+    while (harness.telegram.createAttempts < 2 && Date.now() - start < 1000) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    expect(harness.telegram.createAttempts).toBe(2)
+    expect(harness.state.state.topics['session-a']?.status).toBe('active')
+    harness.bridge.stop()
   })
 })

@@ -65,6 +65,8 @@ export class FakeTelegram {
   botId = 900
   memberCount = 2
   readonly members = new Map<number, string>()
+  /** `is_member=false` models a restricted member who is not in the chat. */
+  readonly memberFlags = new Map<number, boolean>()
   readonly sent: SentMessage[] = []
   readonly edited: EditedMessage[] = []
   readonly actions: { chatId: number; threadId?: number }[] = []
@@ -73,8 +75,11 @@ export class FakeTelegram {
   readonly topicEdits: { chatId: number; threadId: number; name: string }[] = []
   sendErrors: Error[] = []
   editErrors: Error[] = []
+  editTopicErrors: Error[] = []
   createErrors: Error[] = []
   createAttempts = 0
+  sendAttempts = 0
+  pollAttempts = 0
   getMeError: Error | undefined
   memberCountError: Error | undefined
   updates: TelegramUpdate[] = []
@@ -98,11 +103,20 @@ export class FakeTelegram {
     return Promise.resolve(this.memberCount)
   }
 
-  getChatMember(_chatId: number, userId: number): Promise<{ readonly status: string }> {
-    return Promise.resolve({ status: this.members.get(userId) ?? 'left' })
+  getChatMember(
+    _chatId: number,
+    userId: number,
+  ): Promise<{ readonly status: string; readonly is_member?: boolean }> {
+    const status = this.members.get(userId) ?? 'left'
+    const isMember = this.memberFlags.get(userId)
+    return Promise.resolve({
+      status,
+      ...(isMember === undefined ? {} : { is_member: isMember }),
+    })
   }
 
   getUpdates(offset: number | undefined): Promise<TelegramUpdate[]> {
+    this.pollAttempts += 1
     this.lastPollOffset = offset
     const updates = this.updates
     this.updates = []
@@ -112,8 +126,9 @@ export class FakeTelegram {
   sendMessage(
     chatId: number,
     text: string,
-    options: { threadId?: number; replyMarkup?: InlineKeyboard | null } = {},
+    options: { threadId?: number; replyMarkup?: InlineKeyboard | null },
   ): Promise<TelegramMessage> {
+    this.sendAttempts += 1
     const error = this.sendErrors.shift()
     if (error !== undefined) return Promise.reject(error)
     const message: SentMessage = {
@@ -175,6 +190,8 @@ export class FakeTelegram {
   }
 
   editForumTopic(chatId: number, threadId: number, name: string): Promise<boolean> {
+    const error = this.editTopicErrors.shift()
+    if (error !== undefined) return Promise.reject(error)
     this.topicEdits.push({ chatId, threadId, name })
     return Promise.resolve(true)
   }
@@ -292,7 +309,10 @@ export class FakeSessions implements SessionsLike {
 export class FakeController implements SessionControllerLike {
   items: SessionSummaryLike[] = []
   readonly prompts: { requestId: string; sessionId: string; text: string }[] = []
+  readonly promptSignals: AbortSignal[] = []
   promptErrors: unknown[] = []
+  /** Model DSH's per-session request-id deduplication. */
+  dedupePrompts = false
   readonly cancelled: string[] = []
   readonly agents = new Map<string, AgentLike>()
 
@@ -300,13 +320,25 @@ export class FakeController implements SessionControllerLike {
     return { items: this.items }
   }
 
-  async prompt(request: {
-    requestId: string
-    sessionId: string
-    content: readonly { type: 'text'; text: string }[]
-  }): Promise<{ readonly accepted: true }> {
+  async prompt(
+    request: {
+      requestId: string
+      sessionId: string
+      content: readonly { type: 'text'; text: string }[]
+    },
+    signal: AbortSignal,
+  ): Promise<{ readonly accepted: true }> {
+    this.promptSignals.push(signal)
     const error = this.promptErrors.shift()
     if (error !== undefined) throw error
+    if (
+      this.dedupePrompts &&
+      this.prompts.some(
+        (entry) => entry.requestId === request.requestId && entry.sessionId === request.sessionId,
+      )
+    ) {
+      return { accepted: true }
+    }
     this.prompts.push({
       requestId: request.requestId,
       sessionId: request.sessionId,
@@ -411,6 +443,7 @@ export function createHarness(
     readonly questionTtlMs?: number
     readonly approvalWaitMs?: number
     readonly maxTextChars?: number
+    readonly startPolling?: boolean
   } = {},
 ): Harness {
   const ownerId = options.ownerId ?? 42
@@ -465,6 +498,12 @@ export function createHarness(
     titleFor,
     now: clock.now,
     canAct: () => state.isDeliveryEnabled(),
+    isRoot: (sessionId) => {
+      const session = sessions.get(sessionId)
+      return session === undefined
+        ? undefined
+        : session.header.origin !== 'subagent' && session.header.isSeeded !== true
+    },
   })
   topicsRef = topics
   const observer = new SessionObserver({
@@ -566,7 +605,7 @@ export function createHarness(
     workspaceRegistry: workspace,
     logger: quietLogger,
     now: clock.now,
-    startPolling: false,
+    startPolling: options.startPolling ?? false,
   })
   return harness as Harness
 }
@@ -634,6 +673,7 @@ export function memberUpdate(
     readonly userId: number
     readonly status: string
     readonly chatId?: number
+    readonly isMember?: boolean
   },
 ): TelegramUpdate {
   const chatId = options.chatId ?? -100
@@ -642,7 +682,11 @@ export function memberUpdate(
     from: { id: options.userId },
     date: 0,
     old_chat_member: { status: 'member', user: { id: options.userId } },
-    new_chat_member: { status: options.status, user: { id: options.userId } },
+    new_chat_member: {
+      status: options.status,
+      user: { id: options.userId },
+      ...(options.isMember === undefined ? {} : { is_member: options.isMember }),
+    },
   }
   return options.kind === 'my_chat_member'
     ? { update_id: updateId, my_chat_member: update }

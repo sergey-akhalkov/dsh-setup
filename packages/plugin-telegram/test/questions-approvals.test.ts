@@ -42,6 +42,21 @@ function questionRequest(harness: Harness, questions: QuestionLike[]): AskUserQu
   return { agent: { id: 'session-a', session }, questions }
 }
 
+/** Hold every outbound send until the returned release is called. */
+function gateSends(harness: Harness): { release(): void } {
+  const original = harness.telegram.sendMessage.bind(harness.telegram)
+  let release: (() => void) | undefined
+  harness.telegram.sendMessage = (chatId, text, options = {}) =>
+    new Promise((resolve, reject) => {
+      release = () => {
+        void original(chatId, text, options).then(resolve, reject)
+      }
+    })
+  return {
+    release: () => release?.(),
+  }
+}
+
 function firstMarker(harness: Harness): {
   callRef: string
   copyId: string
@@ -364,6 +379,135 @@ describe('questions from Telegram', () => {
     expect(harness.userQuestions.answers).toHaveLength(1)
     expect(harness.state.state.questions['ref12345']?.state).not.toBe('open')
   })
+
+  it('preserves the action marker on every part under a small text cap', async () => {
+    const harness = createHarness({ maxTextChars: 60 })
+    const request = questionRequest(harness, [
+      {
+        id: 'q1',
+        question: `Long question ${'q'.repeat(120)}`,
+        options: [{ label: `A ${'a'.repeat(90)}` }, { label: 'B' }],
+      },
+    ])
+    const pending = harness.questions.onRequest(request, () => new Promise(() => undefined))
+    await waitFor(() => harness.telegram.sent.length > 0)
+    for (const message of harness.telegram.sent) {
+      expect(parseActionMarker(message.text)).toBeDefined()
+      expect([...message.text].length).toBeLessThanOrEqual(60)
+    }
+    const last = harness.telegram.sent.at(-1)
+    const marker = parseActionMarker(last?.text)
+    await harness.questions.handleCallback('cb', marker?.callRef ?? '', marker?.copyId ?? '', 0, 1)
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: ['B'] }],
+    })
+  })
+
+  it('enforces the persisted question deadline at an answer entry point', async () => {
+    const harness = createHarness({ questionTtlMs: 100 })
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.state.save((state) => {
+      state.questions['ref12345'] = {
+        callRef: 'ref12345',
+        callId: 'call-1',
+        sessionId: 'session-a',
+        threadId: 3,
+        copyId: 'copy12',
+        messageId: 5,
+        questions: [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }], multiSelect: false }],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    harness.clock.time = 200
+    await harness.questions.handleCallback('cb', 'ref12345', 'copy12', 0, 0)
+    expect(harness.state.state.questions['ref12345']?.state).toBe('expired')
+    expect(harness.userQuestions.answers).toHaveLength(0)
+  })
+
+  it('accepts multiple labels in a numbered line only for a multi-select question', async () => {
+    const harness = createHarness()
+    const request = questionRequest(harness, [
+      { id: 'q1', question: 'One', options: [{ label: 'A' }, { label: 'B' }] },
+      { id: 'q2', question: 'Two', options: [{ label: 'C' }, { label: 'D' }], multiSelect: true },
+    ])
+    const pending = harness.questions.onRequest(request, () => new Promise(() => undefined))
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const marker = firstMarker(harness)
+    await harness.questions.handleReply(marker.callRef, marker.copyId, '1. A, B\n2. C, D')
+    await expect(pending).resolves.toEqual({
+      answers: [
+        { id: 'q1', selected: [], custom: 'A, B' },
+        { id: 'q2', selected: ['C', 'D'] },
+      ],
+    })
+  })
+
+  it('keeps a bare custom reply for one oversized ordinary question', async () => {
+    const harness = createHarness()
+    const options = Array.from({ length: 40 }, (_value, index) => ({
+      label: `option ${String(index)} ${'x'.repeat(70)}`,
+    }))
+    const request = questionRequest(harness, [{ id: 'q1', question: 'Huge', options }])
+    const pending = harness.questions.onRequest(request, () => new Promise(() => undefined))
+    await waitFor(() => harness.telegram.sent.length > 1)
+    const marker = firstMarker(harness)
+    await harness.questions.handleReply(marker.callRef, marker.copyId, 'my raw answer')
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: [], custom: 'my raw answer' }],
+    })
+  })
+
+  it('registers the live offer before the first send', async () => {
+    const harness = createHarness()
+    const gate = gateSends(harness)
+    const request = questionRequest(harness, [
+      { id: 'q1', question: 'Answer during the send', options: [{ label: 'A' }] },
+    ])
+    const pending = harness.questions.onRequest(request, () => new Promise(() => undefined))
+    await waitFor(() => Object.keys(harness.state.state.questions).length === 1)
+    const record = Object.values(harness.state.state.questions)[0]
+    expect(record).toBeDefined()
+    await harness.questions.handleReply(record?.callRef ?? '', record?.copyId ?? '', 'early answer')
+    gate.release()
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: [], custom: 'early answer' }],
+    })
+  })
+
+  it('passes an expired question through when the first send is still pending', async () => {
+    const harness = createHarness({ questionTtlMs: 20 })
+    const gate = gateSends(harness)
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [{ id: 'q1', question: 'Slow send', options: [{ label: 'A' }] }]),
+      () => downstream.promise,
+    )
+    await waitFor(() => Object.keys(harness.state.state.questions).length === 1)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const guiAnswer = { answers: [{ id: 'q1', selected: ['A'] }] }
+    downstream.resolve(guiAnswer)
+    gate.release()
+    await expect(pending).resolves.toEqual(guiAnswer)
+    expect(Object.values(harness.state.state.questions)[0]?.state).toBe('expired')
+  })
+
+  it('passes an expired question through to the downstream answerer', async () => {
+    const harness = createHarness({ questionTtlMs: 20 })
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const request = questionRequest(harness, [
+      { id: 'q1', question: 'Expire me', options: [{ label: 'A' }] },
+    ])
+    const pending = harness.questions.onRequest(request, () => downstream.promise)
+    await waitFor(() => Object.keys(harness.state.state.questions).length === 1)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const guiAnswer = { answers: [{ id: 'q1', selected: ['A'] }] }
+    downstream.resolve(guiAnswer)
+    await expect(pending).resolves.toEqual(guiAnswer)
+  })
 })
 
 describe('approvals from Telegram', () => {
@@ -486,6 +630,93 @@ describe('approvals from Telegram', () => {
     )
     await waitFor(() => harness.telegram.sent.length > 0)
     const marker = parseActionMarker(harness.telegram.sent.at(-1)?.text)
+    await harness.approvals.handleCallback(
+      'cb',
+      marker?.callRef ?? '',
+      marker?.copyId ?? '',
+      'allow',
+    )
+    await expect(pending).resolves.toBe('allowed-once')
+  })
+
+  it('reserves the approval marker under a small text cap', async () => {
+    const harness = createHarness({ maxTextChars: 80 })
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Approval cap')
+    void harness.approvals.onRequest(
+      {
+        agent: { id: 'session-a', session },
+        toolName: 'pwsh',
+        reason: `Run ${'r'.repeat(300)}`,
+      },
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const sent = harness.telegram.sent.at(-1)
+    expect(parseActionMarker(sent?.text)).toBeDefined()
+    expect([...(sent?.text ?? '')].length).toBeLessThanOrEqual(80)
+  })
+
+  it('starts the approval deadline at admission, before the send completes', async () => {
+    const harness = createHarness({ approvalWaitMs: 100 })
+    harness.gateway.live = false
+    const gate = gateSends(harness)
+    const pending = harness.approvals.onRequest(
+      approvalRequest(harness),
+      () => new Promise(() => undefined),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const released = Date.now()
+    gate.release()
+    await expect(pending).resolves.toBe('unavailable')
+    expect(Date.now() - released).toBeLessThan(80)
+  })
+
+  it('offers an approval-intent question and an ordinary question concurrently', async () => {
+    const harness = createHarness()
+    const approval = harness.approvals.onRequest(
+      approvalRequest(harness),
+      () => new Promise(() => undefined),
+    )
+    const ordinary = harness.questions.onRequest(
+      questionRequest(harness, [{ id: 'q1', question: 'Anything?', options: [{ label: 'No' }] }]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length >= 2)
+    const approvalMessage = harness.telegram.sent.find((message) =>
+      message.text.includes('Approval required'),
+    )
+    const questionMessage = harness.telegram.sent.find((message) =>
+      message.text.includes('Anything?'),
+    )
+    const approvalMarker = parseActionMarker(approvalMessage?.text)
+    const questionMarker = parseActionMarker(questionMessage?.text)
+    await harness.approvals.handleCallback(
+      'cb-approval',
+      approvalMarker?.callRef ?? '',
+      approvalMarker?.copyId ?? '',
+      'allow',
+    )
+    await expect(approval).resolves.toBe('allowed-once')
+    await harness.questions.handleReply(
+      questionMarker?.callRef ?? '',
+      questionMarker?.copyId ?? '',
+      'no',
+    )
+    await expect(ordinary).resolves.toEqual({
+      answers: [{ id: 'q1', selected: [], custom: 'no' }],
+    })
+  })
+
+  it('keeps the Telegram approval open when the downstream reports unavailable', async () => {
+    const harness = createHarness()
+    harness.gateway.live = true
+    const downstream = deferred<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'>()
+    const pending = harness.approvals.onRequest(approvalRequest(harness), () => downstream.promise)
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const marker = parseActionMarker(harness.telegram.sent.at(-1)?.text)
+    downstream.reject(new Error('unavailable'))
+    await new Promise((resolve) => setTimeout(resolve, 10))
     await harness.approvals.handleCallback(
       'cb',
       marker?.callRef ?? '',

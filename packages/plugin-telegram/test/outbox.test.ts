@@ -82,4 +82,99 @@ describe('outbound queue', () => {
     await outbox.idle()
     expect(telegram.actions).toHaveLength(2)
   })
+
+  it('keeps the trim marker inside a cap smaller than the marker itself', () => {
+    const trimmed = trimText('x'.repeat(10), 1)
+    expect([...trimmed].length).toBeLessThanOrEqual(1)
+    expect(trimText('x'.repeat(10), 2)).toBe('x…')
+  })
+
+  it('refuses a retry attempt once delivery is suspended', async () => {
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    let enabled = true
+    const outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 0,
+      now: clock.now,
+      sleep: clock.sleep,
+      isEnabled: () => enabled,
+    })
+    telegram.sendErrors.push(new TelegramError('rate-limited', 'limited', 7000))
+    const original = telegram.sendMessage.bind(telegram)
+    // Suspend after the first actual attempt, while the retry waits for retry_after.
+    telegram.sendMessage = (...args) => {
+      enabled = false
+      return original(...args)
+    }
+    const pending = outbox.send(1, 'late')
+    await expect(pending).rejects.toMatchObject({ code: 'suspended' })
+    expect(telegram.sendAttempts).toBe(1)
+  })
+
+  it('puts retry_after on the shared group deadline for following jobs', async () => {
+    const { outbox, telegram, clock } = makeOutbox(0)
+    telegram.sendErrors.push(new TelegramError('rate-limited', 'limited', 7000))
+    void outbox.send(1, 'first')
+    void outbox.send(2, 'second')
+    await outbox.idle()
+    expect(telegram.sent.map((message) => message.text)).toEqual(['first', 'second'])
+    expect(telegram.sent[0]?.at).toBe(7000)
+    expect(telegram.sent[1]?.at).toBeGreaterThanOrEqual(7000)
+    expect(clock.time).toBeGreaterThanOrEqual(7000)
+  })
+
+  it('routes edits through the group budget, trimming, and the suspension gate', async () => {
+    let enabled = true
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    const outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 3000,
+      now: clock.now,
+      sleep: clock.sleep,
+      isEnabled: () => enabled,
+    })
+    void outbox.send(1, 'first')
+    await outbox.editMessage(5, 'x'.repeat(5000), { maxChars: 100 })
+    await outbox.idle()
+    expect(clock.time).toBeGreaterThanOrEqual(3000)
+    expect([...(telegram.edited.at(-1)?.text ?? '')].length).toBe(100)
+    enabled = false
+    await expect(outbox.editMessage(5, 'blocked')).rejects.toMatchObject({ code: 'suspended' })
+  })
+
+  it('retains a rate-limited quiet rename until the deadline passes', async () => {
+    const { outbox, telegram, clock } = makeOutbox(0)
+    telegram.editTopicErrors.push(new TelegramError('rate-limited', 'limited', 7000))
+    outbox.editTopicName(10, '💤 renamed')
+    await outbox.idle()
+    expect(telegram.topicEdits).toHaveLength(1)
+    expect(telegram.topicEdits[0]?.name).toBe('💤 renamed')
+    expect(clock.time).toBeGreaterThanOrEqual(7000)
+  })
+
+  it('refreshes typing while a turn runs and stops on request', async () => {
+    const realNow = (): number => Date.now()
+    const telegram = new FakeTelegram()
+    telegram.now = realNow
+    const outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 0,
+      typingIntervalMs: 10,
+      now: realNow,
+    })
+    outbox.startTyping(7)
+    await new Promise((resolve) => setTimeout(resolve, 45))
+    outbox.stopTyping(7)
+    const count = telegram.actions.length
+    expect(count).toBeGreaterThan(1)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(telegram.actions.length).toBe(count)
+  })
 })

@@ -80,6 +80,8 @@ export interface TelegramCallbackQuery {
 /** One chat member. */
 export interface TelegramChatMember {
   readonly status: string
+  /** Telegram sets this on restricted members; false means "not in the chat". */
+  readonly is_member?: boolean
   readonly user: TelegramUser
 }
 
@@ -323,8 +325,9 @@ export class TelegramClient {
     chatId: number,
     name: string,
   ): Promise<{ readonly message_thread_id: number; readonly name: string }> {
+    let result: unknown
     try {
-      return await this.call('createForumTopic', { chat_id: chatId, name })
+      result = await this.call<unknown>('createForumTopic', { chat_id: chatId, name })
     } catch (error) {
       if (error instanceof TelegramError) {
         if (error.code === 'network' || error.code === 'server' || error.code === 'aborted') {
@@ -333,6 +336,15 @@ export class TelegramClient {
         throw error
       }
       throw new TelegramError('unknown-creation', 'createForumTopic: outcome unknown')
+    }
+    const threadId = isRecord(result) ? result.message_thread_id : undefined
+    // A valid envelope without a usable thread id is as ambiguous as a lost response.
+    if (typeof threadId !== 'number' || !Number.isSafeInteger(threadId) || threadId <= 0) {
+      throw new TelegramError('unknown-creation', 'createForumTopic: no valid thread id')
+    }
+    return {
+      message_thread_id: threadId,
+      name: isRecord(result) && typeof result.name === 'string' ? result.name : name,
     }
   }
 

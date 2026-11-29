@@ -42,6 +42,9 @@ export interface AgentLike {
 export interface SessionSummaryLike {
   readonly sessionId: string
   readonly origin?: 'subagent'
+  /** A fork child is seeded and names its parent; neither is a root session. */
+  readonly isSeeded?: boolean
+  readonly parentSession?: string
   readonly running?: boolean
   readonly updatedAt?: number
 }
@@ -56,7 +59,7 @@ export interface SessionControllerLike {
       readonly mode: 'queue'
       readonly content: readonly TextBlockLike[]
     },
-    signal?: AbortSignal,
+    signal: AbortSignal,
   ): Promise<{ readonly accepted: true }>
   cancel(request: { readonly sessionId: string }): { readonly accepted: true }
   resolveAgent(

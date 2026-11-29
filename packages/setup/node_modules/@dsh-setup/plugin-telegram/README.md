@@ -62,7 +62,8 @@ unparsable file starts from defaults.
 ## Behavior
 
 One topic per root session (subagents and fork children get none), truncated to Telegram's
-128-character limit and renamed quietly with a state icon. A completed turn sends one new message with
+128-character limit and renamed with a state icon (Telegram documents no notification for an edit;
+the member-side observation is still unverified). A completed turn sends one new message with
 the final assistant text; an error sends one; a paired `agent/error` and turn-end error produce one.
 Questions and approvals offer inline keyboards, the first substantive answer from Telegram or the Web
 GUI wins, and late or superseded presses are inert. Topic text is admitted through

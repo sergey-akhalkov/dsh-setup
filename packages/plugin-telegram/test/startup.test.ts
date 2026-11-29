@@ -1,0 +1,192 @@
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { apply } from '../src/host/index.js'
+import {
+  FakeController,
+  FakeGateway,
+  FakeSession,
+  FakeSessions,
+  FakeTitles,
+  FakeUserQuestions,
+  FakeWorkspace,
+  turnStart,
+} from './support/fakes.js'
+
+interface FakeHost {
+  readonly ctx: Context
+  readonly info: string[]
+  readonly warn: string[]
+  readonly listeners: Map<string, ((...args: never[]) => unknown)[]>
+  readonly disposers: (() => void)[]
+}
+
+function fakeHost(options: { readonly runEffects?: boolean } = {}): FakeHost {
+  const info: string[] = []
+  const warn: string[] = []
+  const listeners = new Map<string, ((...args: never[]) => unknown)[]>()
+  const disposers: (() => void)[] = []
+  const sessions = new FakeSessions()
+  const session = sessions.add(new FakeSession('session-a'))
+  const titles = new FakeTitles()
+  titles.titles.set('session-a', 'Wired session')
+  const controller = new FakeController()
+  controller.items = [{ sessionId: 'session-a' }]
+  const services: Record<string, unknown> = {
+    sessions,
+    agents: {
+      get: (sessionId: string) =>
+        sessionId === 'session-a' ? { id: sessionId, session } : undefined,
+    },
+    sessionController: controller,
+    userQuestions: new FakeUserQuestions(),
+    sessionTitle: titles,
+    typertGateway: new FakeGateway(),
+    workspaceRegistry: new FakeWorkspace(),
+  }
+  const ctx = {
+    logger: (name: string) => {
+      void name
+      return {
+        info: (message: string) => info.push(message),
+        warn: (message: string) => warn.push(message),
+        debug: () => undefined,
+        error: (message: string) => warn.push(message),
+      }
+    },
+    get: (name: string) => services[name],
+    on: (name: string, listener: (...args: never[]) => unknown) => {
+      const list = listeners.get(name) ?? []
+      list.push(listener)
+      listeners.set(name, list)
+    },
+    effect: (execute: () => (() => void) | void) => {
+      if (options.runEffects === false) return
+      const disposer = execute()
+      if (typeof disposer === 'function') disposers.push(disposer)
+    },
+  } as unknown as Context
+  return { ctx, info, warn, listeners, disposers }
+}
+
+function dispatch(host: FakeHost, name: string, ...args: unknown[]): void {
+  for (const listener of host.listeners.get(name) ?? []) {
+    ;(listener as unknown as (...values: unknown[]) => void)(...args)
+  }
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
+  const start = Date.now()
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error('timed out waiting for condition')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+function reply(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
+const previousHome = process.env.DSH_HOME
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  if (previousHome === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = previousHome
+})
+
+describe('telegram plugin entry point', () => {
+  it('logs exactly one informational line and makes no request when a setting is absent', () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    const configs = [
+      {},
+      { token: 'secret' },
+      { token: 'secret', ownerId: 42 },
+      { enabled: false, token: 'secret', ownerId: 42, chatId: -100 },
+    ]
+    for (const config of configs) {
+      const host = fakeHost()
+      apply(host.ctx, config)
+      expect(host.info).toHaveLength(1)
+      expect(host.info[0]).toContain('inert')
+      expect(host.warn).toEqual([])
+    }
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('drives the real Host event registrations through the plugin entry point', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-telegram-home-'))
+    process.env.DSH_HOME = home
+    writeFileSync(
+      join(home, '.dsh-setup-telegram.json'),
+      JSON.stringify({
+        version: 1,
+        botId: 900,
+        ownerId: 42,
+        boundChatId: -100,
+        boundAt: 0,
+        offset: 0,
+        uncommittedOffset: 0,
+        topics: {},
+        questions: {},
+        inbox: [],
+        receipts: [],
+        deliverySuspended: false,
+      }),
+    )
+    const calls: string[] = []
+    const inFlight = new Promise<Response>(() => undefined)
+    vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
+      const method = String(url).split('/').at(-1) ?? ''
+      calls.push(method)
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+        user_id?: number
+      }
+      if (method === 'getMe') return reply({ ok: true, result: { id: 900, is_bot: true } })
+      if (method === 'getChatMemberCount') return reply({ ok: true, result: 2 })
+      if (method === 'getChatMember') {
+        return reply({
+          ok: true,
+          result: { status: body.user_id === 42 ? 'member' : 'administrator' },
+        })
+      }
+      if (method === 'createForumTopic')
+        return reply({ ok: true, result: { message_thread_id: 10, name: 'topic' } })
+      if (method === 'editForumTopic') return reply({ ok: true, result: true })
+      if (method === 'sendMessage')
+        return reply({ ok: true, result: { message_id: 100, chat: { id: -100 } } })
+      if (method === 'getUpdates') return inFlight
+      return reply({ ok: true, result: true })
+    })
+
+    const host = fakeHost()
+    apply(host.ctx, { token: 'secret', ownerId: 42, chatId: -100 })
+    await waitFor(() => calls.includes('getChatMember'))
+    await waitFor(() => calls.includes('getUpdates'))
+    const statePath = join(home, '.dsh-setup-telegram.json')
+    const readState = (): Record<string, unknown> =>
+      JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, unknown>
+
+    const session = new FakeSession('session-a')
+    dispatch(host, 'session/event', session, turnStart(1))
+    await waitFor(() => {
+      const topics = readState().topics as Record<string, { status?: string }> | undefined
+      return topics?.['session-a']?.status === 'active'
+    })
+    expect(calls).toContain('createForumTopic')
+
+    dispatch(host, 'workspace/session-archived', { sessionId: 'session-a' })
+    await waitFor(() => {
+      const topics = readState().topics as Record<string, { archived?: boolean }> | undefined
+      return topics?.['session-a']?.archived === true
+    })
+
+    for (const disposer of host.disposers) disposer()
+  })
+})
