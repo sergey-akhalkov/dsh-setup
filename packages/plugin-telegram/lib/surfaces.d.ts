@@ -33,6 +33,12 @@ export interface AgentLike {
     readonly session: SessionLike;
     readonly status?: string;
 }
+/** Durable session projections carried by the real list contract. */
+export interface SessionProjectionsLike {
+    readonly values?: {
+        readonly userQuestions?: unknown;
+    };
+}
 /** One Session-list row (the real list contract names the fork parent). */
 export interface SessionSummaryLike {
     readonly sessionId: string;
@@ -41,6 +47,7 @@ export interface SessionSummaryLike {
     readonly parentSessionId?: string;
     readonly running?: boolean;
     readonly updatedAt?: number;
+    readonly projections?: SessionProjectionsLike;
 }
 /** The subset of the API session controller used here. */
 export interface SessionControllerLike {
@@ -192,5 +199,22 @@ export declare function settledQuestionCallOf(event: SessionEventLike): string |
 export declare function errorMessageOf(error: unknown): string;
 /** Whether a session log holds durable admission evidence for one request id. */
 export declare function requestInEvents(events: readonly SessionEventLike[], requestId: string): boolean;
-/** Positive evidence that one question call was recorded in the persisted log. */
-export declare function questionCallInLog(events: readonly SessionEventLike[], callId: string): boolean;
+/**
+ * Read the durable user-questions projection for one exact call. Accepts the
+ * list projection `{active, settled}` and the single-call `{pending}` shape;
+ * unrelated tool calls with the same id are never evidence.
+ */
+export declare function questionProjectionState(projection: unknown, callId: string): 'open' | 'closed' | undefined;
+/** A recorded question answer for the exact call (not an unrelated same-id tool). */
+export declare function questionSettledInLog(events: readonly SessionEventLike[], callId: string): boolean;
+/**
+ * Resolve one question's durable state: an exact answer closes, the projection
+ * is authoritative, and no positive record means unknown (never open).
+ */
+export declare function questionStateFrom(projection: unknown, events: readonly SessionEventLike[], callId: string): 'open' | 'closed' | 'unknown';
+/** DSH's terminal no-answerer sentinel for the question waterfall. */
+export declare const NO_PROVIDER: Error & {
+    readonly code: 'NO_PROVIDER';
+};
+/** Whether a waterfall abort reason is the foreground timeout, not a cancel. */
+export declare function isAskTimedOut(reason: unknown): boolean;

@@ -15,13 +15,21 @@ export declare function actionMarker(callRef: string, copyId: string): string;
 /** Read the last marker in a message, or undefined for ordinary text. */
 export declare function parseActionMarker(text: string | undefined): ActionMarker | undefined;
 /**
- * Trim an actionable body while reserving room for both the trim marker and the
- * full call marker, so a text cap can neither strip the call identity nor hide
- * that the body was cut.
- * shortcut: a cap shorter than the two markers keeps them intact; such a cap
- * cannot carry an actionable message anyway.
+ * Whether a cap can carry a usable actionable message plus its full marker and
+ * a visible settlement outcome later. Smaller caps decline the offer entirely.
  */
-export declare function fitActionableText(text: string, marker: string, maxChars: number): string;
+export declare function actionableBudgetFits(marker: string, maxChars: number): boolean;
+/**
+ * Trim an actionable body while reserving room for the trim notice and the full
+ * call marker. Returns undefined when the cap cannot carry a usable message; the
+ * caller must then decline the Telegram offer instead of sending a markerless one.
+ */
+export declare function fitActionableText(text: string, marker: string, maxChars: number): string | undefined;
+/**
+ * Compose a settlement edit that reserves room for the outcome and the marker
+ * first, so a near-cap original request can never trim away the decision.
+ */
+export declare function fitSettlementText(original: string, outcome: string, marker: string, maxChars: number): string | undefined;
 /** One parsed slash command. */
 export interface ParsedCommand {
     readonly command: string;

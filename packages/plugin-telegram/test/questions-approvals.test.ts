@@ -8,9 +8,10 @@ import type {
   AskUserQuestionRequestLike,
   QuestionLike,
 } from '../src/host/surfaces.js'
-import { settledQuestionCallOf } from '../src/host/surfaces.js'
+import { NO_PROVIDER } from '../src/host/surfaces.js'
 import {
   createHarness,
+  event,
   FakeSession,
   type Harness,
   networkError,
@@ -45,16 +46,20 @@ function questionRequest(harness: Harness, questions: QuestionLike[]): AskUserQu
   return { agent: { id: 'session-a', session }, questions }
 }
 
-/** Hold every outbound send until the returned release is called. */
+/** Hold the first outbound send until the returned release is called. */
 function gateSends(harness: Harness): { release(): void } {
   const original = harness.telegram.sendMessage.bind(harness.telegram)
   let release: (() => void) | undefined
-  harness.telegram.sendMessage = (chatId, text, options = {}) =>
-    new Promise((resolve, reject) => {
+  let gated = false
+  harness.telegram.sendMessage = (chatId, text, options = {}) => {
+    if (gated) return original(chatId, text, options)
+    gated = true
+    return new Promise((resolve, reject) => {
       release = () => {
         void original(chatId, text, options).then(resolve, reject)
       }
     })
+  }
   return {
     release: () => release?.(),
   }
@@ -328,7 +333,9 @@ describe('questions from Telegram', () => {
     const request = questionRequest(harness, [
       { id: 'q1', question: 'Quick', options: [{ label: 'A' }] },
     ])
-    void harness.questions.onRequest(request, () => new Promise(() => undefined))
+    void harness.questions
+      .onRequest(request, () => new Promise(() => undefined))
+      .catch(() => undefined)
     await waitFor(() => harness.telegram.sent.length > 0)
     const marker = firstMarker(harness)
     await new Promise((resolve) => setTimeout(resolve, 50))
@@ -343,19 +350,20 @@ describe('questions from Telegram', () => {
   it('answers a continued question after a restart and leaves a closed call asleep', async () => {
     const harness = createHarness()
     const session = harness.sessions.add(new FakeSession('session-a'))
-    const agent = { id: 'session-a', session }
-    harness.controller.agents.set('session-a', agent)
-    harness.lateAnswer = async (sessionId, callId, answer) => {
-      const live = harness.sessions.get(sessionId)
-      if (
-        live !== undefined &&
-        live.events.some((event) => settledQuestionCallOf(event) === callId)
-      ) {
-        return 'closed'
-      }
-      if (harness.controller.agents.get(sessionId) === undefined) return 'closed'
-      return harness.userQuestions.answer(agent, callId, answer) ? 'answered' : 'closed'
-    }
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.controller.items = [
+      {
+        sessionId: 'session-a',
+        projections: {
+          values: {
+            userQuestions: {
+              active: [{ callId: 'call-open', state: 'open' }],
+              settled: [],
+            },
+          },
+        },
+      },
+    ]
     harness.state.save((state) => {
       state.questions['ref12345'] = {
         callRef: 'ref12345',
@@ -484,6 +492,7 @@ describe('questions from Telegram', () => {
 
   it('passes an expired question through when the first send is still pending', async () => {
     const harness = createHarness({ questionTtlMs: 20 })
+    harness.gateway.live = true
     const gate = gateSends(harness)
     const downstream = deferred<AskUserQuestionAnswerLike>()
     const pending = harness.questions.onRequest(
@@ -496,7 +505,7 @@ describe('questions from Telegram', () => {
     downstream.resolve(guiAnswer)
     gate.release()
     await expect(pending).resolves.toEqual(guiAnswer)
-    expect(Object.values(harness.state.state.questions)[0]?.state).toBe('expired')
+    expect(Object.values(harness.state.state.questions)[0]?.state).toBe('settled')
   })
 
   it('writes the retried copy id into the persisted record after a reload', async () => {
@@ -545,6 +554,7 @@ describe('questions from Telegram', () => {
 
   it('passes an expired question through to the downstream answerer', async () => {
     const harness = createHarness({ questionTtlMs: 20 })
+    harness.gateway.live = true
     const downstream = deferred<AskUserQuestionAnswerLike>()
     const request = questionRequest(harness, [
       { id: 'q1', question: 'Expire me', options: [{ label: 'A' }] },
@@ -653,7 +663,8 @@ describe('approvals from Telegram', () => {
       approvalRequest(harness),
       () => new Promise(() => undefined),
     )
-    await waitFor(() => harness.telegram.sent.length === 0)
+    // Observe the permanent delivery failure while the last GUI is still live.
+    await waitFor(() => harness.telegram.sendAttempts >= 2)
     harness.gateway.live = false
     await expect(pending).resolves.toBe('unavailable')
   })
@@ -691,14 +702,16 @@ describe('approvals from Telegram', () => {
     const harness = createHarness({ maxTextChars: 80 })
     const session = harness.sessions.add(new FakeSession('session-a'))
     harness.titles.titles.set('session-a', 'Approval cap')
-    void harness.approvals.onRequest(
-      {
-        agent: { id: 'session-a', session },
-        toolName: 'pwsh',
-        reason: `Run ${'r'.repeat(300)}`,
-      },
-      () => new Promise(() => undefined),
-    )
+    void harness.approvals
+      .onRequest(
+        {
+          agent: { id: 'session-a', session },
+          toolName: 'pwsh',
+          reason: `Run ${'r'.repeat(300)}`,
+        },
+        () => new Promise(() => undefined),
+      )
+      .catch(() => undefined)
     await waitFor(() => harness.telegram.sent.length > 0)
     const sent = harness.telegram.sent.at(-1)
     expect(parseActionMarker(sent?.text)).toBeDefined()
@@ -715,10 +728,9 @@ describe('approvals from Telegram', () => {
       () => new Promise(() => undefined),
     )
     await new Promise((resolve) => setTimeout(resolve, 150))
-    const released = Date.now()
-    gate.release()
+    // The deadline settles the caller while the send is still blocked.
     await expect(pending).resolves.toBe('unavailable')
-    expect(Date.now() - released).toBeLessThan(80)
+    gate.release()
   })
 
   it('offers an approval-intent question and an ordinary question concurrently', async () => {
@@ -757,6 +769,116 @@ describe('approvals from Telegram', () => {
     })
   })
 
+  it('keeps a delivered approval open when the GUI reports unavailable', async () => {
+    const harness = createHarness()
+    harness.gateway.live = true
+    const downstream = deferred<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'>()
+    const pending = harness.approvals.onRequest(approvalRequest(harness), () => downstream.promise)
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const marker = parseActionMarker(harness.telegram.sent.at(-1)?.text)
+    downstream.resolve('unavailable')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await harness.approvals.handleCallback(
+      'cb',
+      marker?.callRef ?? '',
+      marker?.copyId ?? '',
+      'allow',
+    )
+    await expect(pending).resolves.toBe('allowed-once')
+  })
+
+  it('returns a recorded decision when Allow lands before the send response', async () => {
+    const harness = createHarness()
+    const sends: { text: string; release(): void }[] = []
+    harness.telegram.sendMessage = (chatId, text) =>
+      new Promise((resolve) => {
+        sends.push({
+          text,
+          release: () => resolve({ message_id: 90, chat: { id: chatId } }),
+        })
+      })
+    const pending = harness.approvals.onRequest(
+      approvalRequest(harness),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => sends.length > 0)
+    const marker = parseActionMarker(sends[0]?.text)
+    await harness.approvals.handleCallback(
+      'cb',
+      marker?.callRef ?? '',
+      marker?.copyId ?? '',
+      'allow',
+    )
+    await expect(pending).resolves.toBe('allowed-once')
+    sends[0]?.release()
+    await waitFor(() => harness.telegram.edited.some((edit) => edit.text.includes('Allowed once')))
+  })
+
+  it('claims a press before a held callback acknowledgement', async () => {
+    const harness = createHarness()
+    let releaseAck: ((value: boolean) => void) | undefined
+    harness.telegram.answerCallbackQuery = () =>
+      new Promise((resolve) => {
+        releaseAck = resolve
+      })
+    const downstream = deferred<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'>()
+    const pending = harness.approvals.onRequest(approvalRequest(harness), () => downstream.promise)
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const marker = parseActionMarker(harness.telegram.sent.at(-1)?.text)
+    const press = harness.approvals.handleCallback(
+      'cb',
+      marker?.callRef ?? '',
+      marker?.copyId ?? '',
+      'allow',
+    )
+    downstream.resolve('rejected')
+    releaseAck?.(true)
+    await press
+    await expect(pending).resolves.toBe('allowed-once')
+  })
+
+  it('keeps the decision visible when a settlement edit is near the cap', async () => {
+    const harness = createHarness({ maxTextChars: 4000 })
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Long reason')
+    const pending = harness.approvals.onRequest(
+      {
+        agent: { id: 'session-a', session },
+        toolName: 'pwsh',
+        reason: `Scope ${'r'.repeat(3900)}`,
+      },
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const marker = parseActionMarker(harness.telegram.sent.at(-1)?.text)
+    await harness.approvals.handleCallback(
+      'cb',
+      marker?.callRef ?? '',
+      marker?.copyId ?? '',
+      'allow',
+    )
+    await expect(pending).resolves.toBe('allowed-once')
+    await waitFor(() => harness.telegram.edited.some((edit) => edit.text.includes('Allowed once')))
+    const edit = harness.telegram.edited.at(-1)
+    expect(edit?.text).toContain('Allowed once')
+    expect([...(edit?.text ?? '')].length).toBeLessThanOrEqual(4000)
+    expect(parseActionMarker(edit?.text)).toBeDefined()
+  })
+
+  it('declines approval caps that cannot carry the full marker', async () => {
+    for (const cap of [18, 19, 25, 30]) {
+      const harness = createHarness({ maxTextChars: cap })
+      const session = harness.sessions.add(new FakeSession('session-a'))
+      harness.titles.titles.set('session-a', 'Tiny cap')
+      await expect(
+        harness.approvals.onRequest({ agent: { id: 'session-a', session }, toolName: 'pwsh' }, () =>
+          Promise.resolve<'rejected'>('rejected'),
+        ),
+      ).resolves.toBe('rejected')
+      expect(harness.telegram.sent).toEqual([])
+    }
+  })
+
   it('keeps the Telegram approval open when the downstream reports unavailable', async () => {
     const harness = createHarness()
     harness.gateway.live = true
@@ -773,6 +895,425 @@ describe('approvals from Telegram', () => {
       'allow',
     )
     await expect(pending).resolves.toBe('allowed-once')
+  })
+})
+
+describe('section 4 question contracts', () => {
+  it('returns NO_PROVIDER when a permanent send failure leaves no answerer', async () => {
+    const harness = createHarness()
+    harness.telegram.sendErrors.push(networkError(), networkError())
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [{ id: 'q1', question: 'Nobody?', options: [{ label: 'A' }] }]),
+      () => new Promise(() => undefined),
+    )
+    await expect(pending).rejects.toBe(NO_PROVIDER)
+    expect(Object.values(harness.state.state.questions)[0]?.state).toBe('expired')
+  })
+
+  it('produces NO_PROVIDER when the last GUI disconnects after a permanent failure', async () => {
+    const harness = createHarness()
+    harness.gateway.live = true
+    harness.telegram.sendErrors.push(networkError(), networkError())
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [{ id: 'q1', question: 'Outage?', options: [{ label: 'A' }] }]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sendAttempts >= 2)
+    harness.gateway.live = false
+    await expect(pending).rejects.toBe(NO_PROVIDER)
+  })
+
+  it('lets an earlier GUI answer win while a Telegram send is held open', async () => {
+    const harness = createHarness()
+    const gate = gateSends(harness)
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [{ id: 'q1', question: 'Race', options: [{ label: 'A' }] }]),
+      () => downstream.promise,
+    )
+    await waitFor(() => Object.keys(harness.state.state.questions).length === 1)
+    const record = Object.values(harness.state.state.questions)[0]
+    const guiAnswer = { answers: [{ id: 'q1', selected: [], custom: 'GUI wins' }] }
+    downstream.resolve(guiAnswer)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    // The late Telegram answer waits behind the held send; release it after the
+    // GUI result has already claimed the call.
+    const lateReply = harness.questions.handleReply(
+      record?.callRef ?? '',
+      record?.copyId ?? '',
+      'Telegram loses',
+    )
+    gate.release()
+    await expect(pending).resolves.toEqual(guiAnswer)
+    await lateReply
+    expect(harness.userQuestions.answers).toHaveLength(0)
+    expect(harness.state.state.questions[record?.callRef ?? '']?.state).toBe('settled')
+  })
+
+  it('keeps the record open on a foreground ASK_TIMED_OUT and answers a later reply', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.controller.items = [
+      {
+        sessionId: 'session-a',
+        projections: {
+          values: { userQuestions: { active: [{ callId: 'call-1', state: 'open' }] } },
+        },
+      },
+    ]
+    const signal = new AbortController()
+    const pending = harness.questions.onRequest(
+      {
+        agent: { id: 'session-a', session },
+        questions: [{ id: 'q1', question: 'Continue later?', options: [{ label: 'A' }] }],
+        wait: { callId: 'call-1' },
+        signal: signal.signal,
+      },
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => Object.keys(harness.state.state.questions).length === 1)
+    const record = Object.values(harness.state.state.questions)[0]
+    signal.abort({ code: 'ASK_TIMED_OUT' })
+    await expect(pending).rejects.toMatchObject({ code: 'ASK_TIMED_OUT' })
+    expect(harness.state.state.questions[record?.callRef ?? '']?.state).toBe('open')
+    await harness.questions.handleReply(record?.callRef ?? '', record?.copyId ?? '', 'later reply')
+    expect(harness.userQuestions.answers).toHaveLength(1)
+    expect(harness.state.state.questions[record?.callRef ?? '']?.state).toBe('settled')
+  })
+
+  it('declines question caps that cannot carry the full marker', async () => {
+    for (const cap of [18, 19, 25, 30]) {
+      const harness = createHarness({ maxTextChars: cap })
+      const answer = { answers: [{ id: 'q1', selected: [], custom: 'fallback' }] }
+      await expect(
+        harness.questions.onRequest(
+          questionRequest(harness, [{ id: 'q1', question: 'Tiny', options: [{ label: 'A' }] }]),
+          () => Promise.resolve(answer),
+        ),
+      ).resolves.toEqual(answer)
+      expect(harness.telegram.sent).toEqual([])
+    }
+  })
+
+  it('splits an oversized approval scope without dropping its final condition', async () => {
+    const harness = createHarness()
+    const detail = `${'scope line '.repeat(700)}FINAL CONDITION`
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [
+        {
+          id: 'q1',
+          question: 'Approve the long scope?',
+          detail,
+          options: [{ label: 'Approve' }, { label: 'Reject' }],
+          intent: { kind: 'approval', approve: 'Approve', reject: 'Reject' },
+        },
+      ]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 1)
+    const parts = harness.telegram.sent.filter((message) => message.text.includes('[#'))
+    expect(parts.length).toBeGreaterThan(1)
+    expect(parts.map((part) => part.text).join('\n')).toContain('FINAL CONDITION')
+    const withKeyboard = parts.filter((part) => part.keyboard !== undefined)
+    expect(withKeyboard).toHaveLength(1)
+    expect(withKeyboard[0]).toBe(parts.at(-1))
+    const marker = parseActionMarker(parts.at(-1)?.text)
+    await harness.questions.handleCallback('cb', marker?.callRef ?? '', marker?.copyId ?? '', 0, 0)
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: ['Approve'] }],
+    })
+    await waitFor(() => harness.telegram.edited.length > 0)
+    expect(harness.telegram.edited.at(-1)?.messageId).toBe(withKeyboard[0]?.messageId)
+  })
+
+  it('preserves a literal numbered prefix on an ordinary single question', async () => {
+    const harness = createHarness()
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [{ id: 'q1', question: 'Anything?', options: [{ label: 'A' }] }]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const marker = firstMarker(harness)
+    await harness.questions.handleReply(marker.callRef, marker.copyId, '1. Prepare slides')
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: [], custom: '1. Prepare slides' }],
+    })
+  })
+
+  it('claims a press before a held callback acknowledgement', async () => {
+    const harness = createHarness()
+    let releaseAck: ((value: boolean) => void) | undefined
+    harness.telegram.answerCallbackQuery = () =>
+      new Promise((resolve) => {
+        releaseAck = resolve
+      })
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [{ id: 'q1', question: 'Claim first', options: [{ label: 'A' }] }]),
+      () => downstream.promise,
+    )
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const marker = firstMarker(harness)
+    const press = harness.questions.handleCallback('cb', marker.callRef, marker.copyId, 0, 0)
+    downstream.resolve({ answers: [{ id: 'q1', selected: [], custom: 'GUI later' }] })
+    releaseAck?.(true)
+    await press
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: ['A'] }],
+    })
+  })
+
+  it('keeps the question answer visible when a settlement edit is near the cap', async () => {
+    const harness = createHarness({ maxTextChars: 4000 })
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [
+        { id: 'q1', question: `Huge question ${'q'.repeat(3800)}`, options: [{ label: 'A' }] },
+      ]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const marker = firstMarker(harness)
+    await harness.questions.handleReply(marker.callRef, marker.copyId, 'the answer')
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: [], custom: 'the answer' }],
+    })
+    await waitFor(() => harness.telegram.edited.some((edit) => edit.text.includes('Answered:')))
+    const edit = harness.telegram.edited.at(-1)
+    expect(edit?.text).toContain('the answer')
+    expect([...(edit?.text ?? '')].length).toBeLessThanOrEqual(4000)
+    expect(parseActionMarker(edit?.text)).toBeDefined()
+  })
+
+  it('produces or preserves NO_PROVIDER at expiry', async () => {
+    const unanswered = createHarness({ questionTtlMs: 20 })
+    const pending = unanswered.questions.onRequest(
+      questionRequest(unanswered, [{ id: 'q1', question: 'Expire?', options: [{ label: 'A' }] }]),
+      () => new Promise(() => undefined),
+    )
+    await expect(pending).rejects.toBe(NO_PROVIDER)
+
+    const preserved = createHarness({ questionTtlMs: 20 })
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const second = preserved.questions.onRequest(
+      questionRequest(preserved, [{ id: 'q1', question: 'Preserve?', options: [{ label: 'A' }] }]),
+      () => downstream.promise,
+    )
+    downstream.reject(NO_PROVIDER)
+    await expect(second).rejects.toBe(NO_PROVIDER)
+  })
+
+  it('runs an approval-intent and an ordinary question concurrently', async () => {
+    const harness = createHarness()
+    const approvalPending = harness.questions.onRequest(
+      questionRequest(harness, [
+        {
+          id: 'approval-q',
+          question: 'Approve the plan?',
+          options: [{ label: 'Approve' }, { label: 'Reject' }],
+          intent: { kind: 'approval', approve: 'Approve', reject: 'Reject' },
+        },
+      ]),
+      () => new Promise(() => undefined),
+    )
+    const ordinaryPending = harness.questions.onRequest(
+      questionRequest(harness, [
+        { id: 'ordinary-q', question: 'Anything else?', options: [{ label: 'No' }] },
+      ]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length >= 2)
+    const approvalMessage = harness.telegram.sent.find((message) =>
+      message.text.includes('Approve the plan?'),
+    )
+    const ordinaryMessage = harness.telegram.sent.find((message) =>
+      message.text.includes('Anything else?'),
+    )
+    const approvalMarker = parseActionMarker(approvalMessage?.text)
+    const ordinaryMarker = parseActionMarker(ordinaryMessage?.text)
+    await harness.questions.handleReply(
+      ordinaryMarker?.callRef ?? '',
+      ordinaryMarker?.copyId ?? '',
+      'just a note',
+    )
+    await expect(ordinaryPending).resolves.toEqual({
+      answers: [{ id: 'ordinary-q', selected: [], custom: 'just a note' }],
+    })
+    await harness.questions.handleReply(
+      approvalMarker?.callRef ?? '',
+      approvalMarker?.copyId ?? '',
+      'free text is not an approval',
+    )
+    expect(
+      harness.telegram.sent.some((message) => message.text.includes('free text is refused')),
+    ).toBe(true)
+    await harness.questions.handleCallback(
+      'cb',
+      approvalMarker?.callRef ?? '',
+      approvalMarker?.copyId ?? '',
+      0,
+      0,
+    )
+    await expect(approvalPending).resolves.toEqual({
+      answers: [{ id: 'approval-q', selected: ['Approve'] }],
+    })
+  })
+
+  it('answers a late reply only when the durable projection is open', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.controller.items = [
+      {
+        sessionId: 'session-a',
+        projections: { values: { userQuestions: { pending: true } } },
+      },
+    ]
+    harness.state.save((state) => {
+      state.questions['ref12345'] = {
+        callRef: 'ref12345',
+        callId: 'call-open',
+        sessionId: 'session-a',
+        threadId: 3,
+        copyId: 'copy12',
+        messageId: 77,
+        questions: [
+          { id: 'q1', question: 'Continue?', options: [{ label: 'Yes' }], multiSelect: false },
+        ],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    await harness.questions.handleCallback('cb', 'ref12345', 'copy12', 0, 0)
+    expect(harness.userQuestions.answers).toHaveLength(1)
+    expect(harness.state.state.questions['ref12345']?.state).toBe('settled')
+  })
+
+  it('answers a cold session from its durable list projection', async () => {
+    const harness = createHarness()
+    const session = new FakeSession('session-a')
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.controller.items = [
+      {
+        sessionId: 'session-a',
+        projections: {
+          values: { userQuestions: { active: [{ callId: 'call-open', state: 'open' }] } },
+        },
+      },
+    ]
+    // The session is not loaded; only the cached list projection is available.
+    harness.sessions.map.delete('session-a')
+    harness.state.save((state) => {
+      state.questions['ref12345'] = {
+        callRef: 'ref12345',
+        callId: 'call-open',
+        sessionId: 'session-a',
+        threadId: 3,
+        copyId: 'copy12',
+        messageId: 77,
+        questions: [
+          { id: 'q1', question: 'Continue?', options: [{ label: 'Yes' }], multiSelect: false },
+        ],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    await harness.questions.handleCallback('cb', 'ref12345', 'copy12', 0, 0)
+    expect(harness.userQuestions.answers).toHaveLength(1)
+    expect(harness.state.state.questions['ref12345']?.state).toBe('settled')
+  })
+
+  it('does not wake a session for a missing call or an unrelated same-id tool', async () => {
+    const missing = createHarness()
+    const missingSession = missing.sessions.add(new FakeSession('session-a'))
+    missing.controller.agents.set('session-a', { id: 'session-a', session: missingSession })
+    missing.controller.items = [
+      {
+        sessionId: 'session-a',
+        projections: { values: { userQuestions: { active: [], settled: [] } } },
+      },
+    ]
+    missing.state.save((state) => {
+      state.questions['ref12345'] = {
+        callRef: 'ref12345',
+        callId: 'call-missing',
+        sessionId: 'session-a',
+        threadId: 3,
+        copyId: 'copy12',
+        messageId: 77,
+        questions: [
+          { id: 'q1', question: 'Continue?', options: [{ label: 'Yes' }], multiSelect: false },
+        ],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    await missing.questions.handleCallback('cb', 'ref12345', 'copy12', 0, 0)
+    expect(missing.userQuestions.answers).toHaveLength(0)
+    expect(missing.state.state.questions['ref12345']?.state).toBe('expired')
+
+    const unrelated = createHarness()
+    const unrelatedSession = unrelated.sessions.add(
+      new FakeSession('session-a', {
+        events: [event('tool/call', { callId: 'call-open', name: 'Bash' })],
+      }),
+    )
+    unrelated.controller.agents.set('session-a', {
+      id: 'session-a',
+      session: unrelatedSession,
+    })
+    unrelated.state.save((state) => {
+      state.questions['ref12345'] = {
+        callRef: 'ref12345',
+        callId: 'call-open',
+        sessionId: 'session-a',
+        threadId: 3,
+        copyId: 'copy12',
+        messageId: 77,
+        questions: [
+          { id: 'q1', question: 'Continue?', options: [{ label: 'Yes' }], multiSelect: false },
+        ],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    await unrelated.questions.handleCallback('cb', 'ref12345', 'copy12', 0, 0)
+    expect(unrelated.userQuestions.answers).toHaveLength(0)
+  })
+
+  it('updates the durable record by callRef after rollback and a failed send', async () => {
+    const harness = createHarness()
+    harness.gateway.live = true
+    const gate = gateSends(harness)
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [{ id: 'q1', question: 'Rollback', options: [{ label: 'A' }] }]),
+      () => downstream.promise,
+    )
+    await waitFor(() => Object.keys(harness.state.state.questions).length === 1)
+    const record = Object.values(harness.state.state.questions)[0]
+    mkdirSync(`${harness.path}.tmp`)
+    try {
+      expect(() => harness.state.save()).toThrow()
+    } finally {
+      rmdirSync(`${harness.path}.tmp`)
+    }
+    harness.telegram.sendErrors.push(networkError(), networkError())
+    gate.release()
+    await waitFor(() => harness.telegram.sendAttempts >= 2)
+    const guiAnswer = { answers: [{ id: 'q1', selected: [], custom: 'GUI answer' }] }
+    downstream.resolve(guiAnswer)
+    await expect(pending).resolves.toEqual(guiAnswer)
+    const persisted = new StateStore(harness.path).state.questions[record?.callRef ?? '']
+    expect(persisted?.state).toBe('settled')
   })
 })
 

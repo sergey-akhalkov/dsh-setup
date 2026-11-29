@@ -32,7 +32,10 @@ export interface QuestionBrokerOptions {
     readonly answerLate: (sessionId: string, callId: string, answer: AskUserQuestionAnswerLike) => Promise<'answered' | 'closed' | 'error'>;
     readonly questionTtlMs: number;
     readonly maxTextChars: number;
+    /** The service's NO_PROVIDER sentinel; defaults to the shared structural one. */
+    readonly noProvider?: () => unknown;
     readonly actionableRetryMs?: number;
+    readonly livenessPollMs?: number;
     readonly sleep?: (ms: number) => Promise<void>;
     readonly now?: () => number;
     readonly newId?: (length: number) => string;
@@ -53,6 +56,9 @@ export declare function renderQuestionParts(record: QuestionRecord, maxChars?: n
 export declare class QuestionBroker {
     private readonly options;
     private readonly pending;
+    /** Settlement text waiting for the part that carries the keyboard to land. */
+    private readonly deferredSettlements;
+    private claimSeq;
     private readonly now;
     private readonly sleep;
     private readonly generateId;
@@ -71,12 +77,28 @@ export declare class QuestionBroker {
     handleDone(callbackQueryId: string, callRef: string, copyId: string): Promise<void>;
     /** Handle a text reply to an actionable message; never returns an ordinary prompt. */
     handleReply(callRef: string, copyId: string, text: string): Promise<void>;
-    /** Edit the actionable message with a settlement notice and strip its keyboard. */
+    /** Record the terminal state and edit the part that carries the keyboard. */
     private settleMessage;
+    /** Edit one already-sent part with a settlement outcome, outcome space reserved. */
+    private editSettlement;
+    /** Reconcile a settlement that arrived before the keyboard part's id was known. */
+    private flushDeferredSettlement;
     private editForm;
     private resolve;
     private offer;
+    private settleGui;
+    /** Expiry: preserve a settled GUI result or produce NO_PROVIDER; never hang. */
+    private expireOutcome;
+    /** No Telegram copy reached the topic: wait for a live GUI or produce NO_PROVIDER. */
+    private settleAfterDeliveryFailure;
+    /** Race the GUI result against the last-client disconnect signal. */
+    private waitForGui;
+    /** Retire the current persisted record, respecting its copy identity. */
+    private retireRecord;
+    private noProvider;
     private deliver;
+    /** Save the accepted part ids and retrieve any settlement that waited for them. */
+    private reconcileDelivery;
     private isExpired;
     private expire;
     private notice;

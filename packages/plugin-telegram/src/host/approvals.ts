@@ -6,7 +6,12 @@
 
 import type { Outbox } from './outbox.js'
 import { OUTCOME } from './outcome.js'
-import { actionMarker, fitActionableText } from './router.js'
+import {
+  actionableBudgetFits,
+  actionMarker,
+  fitActionableText,
+  fitSettlementText,
+} from './router.js'
 import type { ApprovalOutcomeLike, ApprovalRequestLike, BridgeLogger } from './surfaces.js'
 import type { InlineKeyboard } from './telegram-client.js'
 import { TelegramError } from './telegram-client.js'
@@ -96,114 +101,140 @@ export class ApprovalBroker {
     next: () => Promise<ApprovalOutcomeLike>,
   ): Promise<ApprovalOutcomeLike> {
     const downstream = next()
-    if (!this.options.isEligible() || this.options.chatId() === undefined) return downstream
-    const topic = await this.options.ensureTopic(request.agent.session.id)
-    if (topic === undefined || topic.threadId === null) return downstream
-    const callRef = this.generateId(8)
-    let resolvePromise: ((outcome: ApprovalOutcomeLike) => void) | undefined
-    let rejectPromise: ((error: unknown) => void) | undefined
-    const offered = new Promise<ApprovalOutcomeLike>((resolve, reject) => {
-      resolvePromise = resolve
-      rejectPromise = reject
-    })
-    const offer: ApprovalOffer = {
-      callRef,
-      copyId: this.generateId(6),
-      messageId: null,
-      sessionId: request.agent.session.id,
-      threadId: topic.threadId,
-      toolName: request.toolName,
-      reason: request.reason ?? request.displayReason?.en,
-      state: 'open',
-      delivery: 'offered',
-      createdAt: this.options.now?.() ?? Date.now(),
-      resolve: (outcome) => resolvePromise?.(outcome),
-      reject: (error) => rejectPromise?.(error),
-    }
-    this.pending.set(callRef, offer)
+    // Observe the GUI immediately; a substantive result can claim the call while
+    // topic lookup or a held Telegram send is still pending.
     let downstreamSettled:
       | { readonly kind: 'value'; readonly outcome: ApprovalOutcomeLike }
       | { readonly kind: 'error'; readonly error: unknown }
       | undefined
-    const downstreamTracked = downstream.then(
+    const gui = downstream.then(
       (outcome) => {
-        downstreamSettled = { kind: 'value', outcome }
-        return outcome
+        const result = { kind: 'value' as const, outcome }
+        downstreamSettled ??= result
+        return result
       },
       (error: unknown) => {
-        downstreamSettled = { kind: 'error', error }
-        throw error
+        const result = { kind: 'error' as const, error }
+        downstreamSettled ??= result
+        return result
       },
     )
-    // Avoid an unhandled rejection while the Telegram offer is still open.
-    void downstreamTracked.catch(() => undefined)
-    // The bounded wait starts at admission, not after the first successful send.
+    if (request.signal?.aborted) return Promise.reject(request.signal.reason)
+    let offer: ApprovalOffer | undefined
+    let expired = false
+    let aborted = false
+    // The bounded wait starts at admission, before topic lookup and delivery.
     const timer = setTimeout(() => {
-      if (offer.state !== 'open') return
-      if (this.options.hasLiveClient()) {
-        // A live GUI may still answer; Telegram stops answering this copy.
-        offer.state = 'expired'
-        void this.editNotice(offer, OUTCOME.approvalExpired)
-        return
-      }
-      this.finish(offer, 'unavailable')
+      expired = true
+      if (offer !== undefined) this.finish(offer, 'unavailable')
     }, this.options.approvalWaitMs)
-    const cleanup = (): void => {
-      clearTimeout(timer)
+    const cleanup = (): void => clearTimeout(timer)
+    const onAbort = (): void => {
+      aborted = true
+      if (offer !== undefined) this.finish(offer, 'cancelled')
     }
-    const delivered = await this.deliver(offer)
-    if (offer.state === 'settled') {
-      // A cancel/expiry already settled the call while the copy was sending.
-      cleanup()
-      return await this.settleWithoutMessage(downstreamTracked, downstreamSettled, 'unavailable')
-    }
-    if (!delivered) {
-      cleanup()
-      offer.delivery = 'failed'
-      offer.state = 'expired'
-      this.pending.delete(callRef)
-      return await this.settleWithoutMessage(downstreamTracked, downstreamSettled, 'unavailable')
-    }
-    const gui = downstream.then(
-      (outcome) => ({ kind: 'value' as const, outcome }),
-      (error: unknown) => ({ kind: 'error' as const, error }),
-    )
-    if (request.signal !== undefined) {
-      request.signal.addEventListener('abort', () => this.finish(offer, 'cancelled'), {
-        once: true,
-      })
-    }
+    request.signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      const first = await Promise.race([
-        offered.then((outcome) => ({ kind: 'outcome' as const, outcome })),
-        gui,
-      ])
-      if (first.kind === 'outcome') {
-        this.settled.set(callRef, first.outcome)
-        return first.outcome
+      if (!this.options.isEligible() || this.options.chatId() === undefined) return downstream
+      const topic = await this.options.ensureTopic(request.agent.session.id)
+      if (aborted) return Promise.reject(request.signal?.reason)
+      if (downstreamSettled?.kind === 'value' && downstreamSettled.outcome !== 'unavailable') {
+        return downstreamSettled.outcome
       }
-      if (first.kind === 'error') {
-        // A downstream provider failure never closes the Telegram offer; the
-        // owner can still Allow or Reject until cancellation or expiry.
-        if (request.signal?.aborted) {
-          this.finish(offer, 'cancelled')
-          return Promise.reject(first.error)
-        }
-        if (!this.options.hasLiveClient() && offer.state === 'open') {
-          this.finish(offer, 'unavailable')
-        }
-        return await offered
+      if (expired) return 'unavailable'
+      if (topic === undefined || topic.threadId === null) return downstream
+      const callRef = this.generateId(8)
+      const copyId = this.generateId(6)
+      if (!actionableBudgetFits(actionMarker(callRef, copyId), this.options.maxTextChars)) {
+        return downstream
       }
-      // The Web GUI decided first: record it, strip the keyboard, keep the outcome.
-      this.pending.delete(callRef)
-      cleanup()
-      offer.state = 'settled'
-      offer.decision = first.outcome
-      this.settled.set(callRef, first.outcome)
-      await this.editNotice(offer, DECISION_TEXT[first.outcome])
-      return first.outcome
+      let resolvePromise: ((outcome: ApprovalOutcomeLike) => void) | undefined
+      let rejectPromise: ((error: unknown) => void) | undefined
+      const offered = new Promise<ApprovalOutcomeLike>((resolve, reject) => {
+        resolvePromise = resolve
+        rejectPromise = reject
+      })
+      offer = {
+        callRef,
+        copyId,
+        messageId: null,
+        sessionId: request.agent.session.id,
+        threadId: topic.threadId,
+        toolName: request.toolName,
+        reason: request.reason ?? request.displayReason?.en,
+        state: 'open',
+        delivery: 'offered',
+        createdAt: this.options.now?.() ?? Date.now(),
+        resolve: (outcome) => resolvePromise?.(outcome),
+        reject: (error) => rejectPromise?.(error),
+      }
+      this.pending.set(callRef, offer)
+      if (expired) {
+        this.pending.delete(callRef)
+        return 'unavailable'
+      }
+      const delivery = this.deliver(offer)
+      void delivery.catch(() => undefined)
+      let deliveryDone = false
+      for (;;) {
+        if (offer.state === 'settled' && offer.decision !== undefined) {
+          this.settled.set(callRef, offer.decision)
+          return offer.decision
+        }
+        // The GUI may have decided during topic lookup, before delivery started.
+        if (downstreamSettled?.kind === 'value' && downstreamSettled.outcome !== 'unavailable') {
+          this.pending.delete(callRef)
+          offer.state = 'settled'
+          offer.decision = downstreamSettled.outcome
+          this.settled.set(callRef, downstreamSettled.outcome)
+          await this.editNotice(offer, DECISION_TEXT[downstreamSettled.outcome])
+          return downstreamSettled.outcome
+        }
+        const racers: Promise<
+          | { kind: 'outcome'; outcome: ApprovalOutcomeLike }
+          | {
+              kind: 'gui'
+              result:
+                | { kind: 'value'; outcome: ApprovalOutcomeLike }
+                | { kind: 'error'; error: unknown }
+            }
+          | { kind: 'delivery'; delivered: boolean }
+        >[] = [offered.then((outcome) => ({ kind: 'outcome' as const, outcome }))]
+        if (downstreamSettled === undefined) {
+          racers.push(gui.then((result) => ({ kind: 'gui' as const, result })))
+        }
+        if (!deliveryDone) {
+          racers.push(delivery.then((delivered) => ({ kind: 'delivery' as const, delivered })))
+        }
+        const first = await Promise.race(racers)
+        if (first.kind === 'outcome') {
+          this.settled.set(callRef, first.outcome)
+          return first.outcome
+        }
+        if (first.kind === 'gui') {
+          if (first.result.kind === 'error') continue
+          // A fulfilled `unavailable` is not an answer: Telegram stays open.
+          if (first.result.outcome === 'unavailable') continue
+          if (offer.state === 'settled' && offer.decision !== undefined) {
+            return offer.decision
+          }
+          this.pending.delete(callRef)
+          offer.state = 'settled'
+          offer.decision = first.result.outcome
+          this.settled.set(callRef, first.result.outcome)
+          await this.editNotice(offer, DECISION_TEXT[first.result.outcome])
+          return first.result.outcome
+        }
+        deliveryDone = true
+        if (first.delivered) continue
+        offer.delivery = 'failed'
+        offer.state = 'expired'
+        this.pending.delete(callRef)
+        return await this.settleWithoutMessage(downstream, downstreamSettled, 'unavailable')
+      }
     } finally {
       cleanup()
+      request.signal?.removeEventListener('abort', onAbort)
     }
   }
 
@@ -214,9 +245,14 @@ export class ApprovalBroker {
     copyId: string,
     decision: 'allow' | 'reject',
   ): Promise<void> {
-    await this.options.client.answerCallbackQuery(callbackQueryId).catch(() => false)
+    const acknowledge = (): Promise<void> =>
+      this.options.client
+        .answerCallbackQuery(callbackQueryId)
+        .then(() => undefined)
+        .catch(() => undefined)
     const offer = this.pending.get(callRef)
     if (offer === undefined) {
+      await acknowledge()
       const known = this.settled.has(callRef)
       const chatId = this.options.chatId()
       if (chatId !== undefined) {
@@ -229,18 +265,22 @@ export class ApprovalBroker {
       return
     }
     if (offer.copyId !== copyId) {
+      await acknowledge()
       await this.options.outbox
         .send(offer.threadId, OUTCOME.approvalDecided, { maxChars: this.options.maxTextChars })
         .catch(() => undefined)
       return
     }
     if (offer.state !== 'open') {
+      await acknowledge()
       await this.options.outbox
         .send(offer.threadId, OUTCOME.approvalExpired, { maxChars: this.options.maxTextChars })
         .catch(() => undefined)
       return
     }
+    // Claim the decision before the acknowledgement can be held open.
     this.finish(offer, decision === 'allow' ? 'allowed-once' : 'rejected')
+    await acknowledge()
   }
 
   private finish(offer: ApprovalOffer, outcome: ApprovalOutcomeLike): void {
@@ -295,16 +335,14 @@ export class ApprovalBroker {
       if (offer.state !== 'open') return true
       const marker = actionMarker(offer.callRef, offer.copyId)
       const text = fitActionableText(renderApprovalText(offer), marker, this.options.maxTextChars)
+      if (text === undefined) return false
       try {
         const message = await this.options.outbox.sendMessage(offer.threadId, text, {
           replyMarkup: approvalKeyboard(offer),
           maxChars: this.options.maxTextChars,
         })
         offer.messageId = message.message_id
-        if (offer.state !== 'open') {
-          // A copy that lands after expiry/cancellation is disabled immediately.
-          await this.editNotice(offer, OUTCOME.approvalExpired)
-        }
+        await this.reconcileLateCopy(offer)
         return true
       } catch (error) {
         if (
@@ -327,16 +365,25 @@ export class ApprovalBroker {
     return false
   }
 
+  /** A copy that lands after a decision/expiry shows the recorded outcome. */
+  private async reconcileLateCopy(offer: ApprovalOffer): Promise<void> {
+    if (offer.state === 'settled' && offer.decision !== undefined) {
+      await this.editNotice(offer, DECISION_TEXT[offer.decision])
+    } else if (offer.state === 'expired') {
+      await this.editNotice(offer, OUTCOME.approvalExpired)
+    }
+  }
+
   private async editNotice(offer: ApprovalOffer, notice: string): Promise<void> {
     if (offer.messageId === null) return
     const marker = actionMarker(offer.callRef, offer.copyId)
-    const base = renderApprovalText(offer)
-    const body = base.endsWith(marker) ? base.slice(0, -marker.length) : base
-    const edited = fitActionableText(
-      `${body.trimEnd()}\n\n${notice}\n${marker}`,
+    const edited = fitSettlementText(
+      renderApprovalText(offer),
+      notice,
       marker,
       this.options.maxTextChars,
     )
+    if (edited === undefined) return
     try {
       await this.options.outbox.editMessage(offer.messageId, edited, {
         maxChars: this.options.maxTextChars,

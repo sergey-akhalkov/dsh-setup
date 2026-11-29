@@ -2,7 +2,7 @@ import { mkdirSync, rmdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { Journal } from '../src/host/journal.js'
 import { StateStore } from '../src/host/state.js'
-import { questionCallInLog, requestInEvents } from '../src/host/surfaces.js'
+import { questionStateFrom, requestInEvents } from '../src/host/surfaces.js'
 import { TelegramError } from '../src/host/telegram-client.js'
 import {
   callbackUpdate,
@@ -782,6 +782,14 @@ describe('additional security regressions', () => {
     await harness.bridge.start()
     const session = harness.sessions.add(new FakeSession('session-a'))
     harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.controller.items = [
+      {
+        sessionId: 'session-a',
+        projections: {
+          values: { userQuestions: { active: [{ callId: 'call-1', state: 'open' }] } },
+        },
+      },
+    ]
     harness.titles.titles.set('session-a', 'Reply wins')
     const threadId = await readyTopic(harness)
     harness.state.save((state) => {
@@ -1227,8 +1235,19 @@ describe('additional security regressions', () => {
         'rpc-2',
       ),
     ).toBe(true)
-    expect(questionCallInLog([], 'call-1')).toBe(false)
-    expect(questionCallInLog([event('tool/call', { callId: 'call-1' })], 'call-1')).toBe(true)
+    expect(questionStateFrom(undefined, [], 'call-1')).toBe('unknown')
+    expect(questionStateFrom(undefined, [event('tool/call', { callId: 'call-1' })], 'call-1')).toBe(
+      'unknown',
+    )
+    expect(
+      questionStateFrom(
+        { active: [{ callId: 'call-1', state: 'open' }], settled: [] },
+        [],
+        'call-1',
+      ),
+    ).toBe('open')
+    expect(questionStateFrom({ pending: true }, [], 'call-1')).toBe('open')
+    expect(questionStateFrom({ settled: [{ callId: 'call-1' }] }, [], 'call-1')).toBe('closed')
   })
 
   it('keeps a cold seeded fork out of the picker via its stored header', async () => {

@@ -38,6 +38,13 @@ export interface AgentLike {
   readonly status?: string
 }
 
+/** Durable session projections carried by the real list contract. */
+export interface SessionProjectionsLike {
+  readonly values?: {
+    readonly userQuestions?: unknown
+  }
+}
+
 /** One Session-list row (the real list contract names the fork parent). */
 export interface SessionSummaryLike {
   readonly sessionId: string
@@ -46,6 +53,7 @@ export interface SessionSummaryLike {
   readonly parentSessionId?: string
   readonly running?: boolean
   readonly updatedAt?: number
+  readonly projections?: SessionProjectionsLike
 }
 
 /** The subset of the API session controller used here. */
@@ -302,17 +310,80 @@ export function requestInEvents(events: readonly SessionEventLike[], requestId: 
   return false
 }
 
-/** Positive evidence that one question call was recorded in the persisted log. */
-export function questionCallInLog(events: readonly SessionEventLike[], callId: string): boolean {
-  return events.some((event) => {
-    const data = event.data
-    if (!isRecord(data)) return false
-    if (data.callId === callId) return true
-    if (isRecord(data.source) && data.source.callId === callId) return true
-    if (isRecord(data.message)) {
-      const message = data.message
-      if (message.toolCallId === callId || message.id === callId) return true
+/**
+ * Read the durable user-questions projection for one exact call. Accepts the
+ * list projection `{active, settled}` and the single-call `{pending}` shape;
+ * unrelated tool calls with the same id are never evidence.
+ */
+export function questionProjectionState(
+  projection: unknown,
+  callId: string,
+): 'open' | 'closed' | undefined {
+  if (!isRecord(projection)) return undefined
+  if (Array.isArray(projection.active)) {
+    const active = projection.active.some(
+      (entry) => isRecord(entry) && entry.callId === callId && entry.state !== 'settled',
+    )
+    if (active) return 'open'
+    if (
+      Array.isArray(projection.settled) &&
+      projection.settled.some((entry) => isRecord(entry) && entry.callId === callId)
+    ) {
+      return 'closed'
     }
-    return false
+    return undefined
+  }
+  if (
+    Array.isArray(projection.settled) &&
+    projection.settled.some((entry) => isRecord(entry) && entry.callId === callId)
+  ) {
+    return 'closed'
+  }
+  if (typeof projection.pending === 'boolean') {
+    if (projection.callId !== undefined && projection.callId !== callId) return undefined
+    return projection.pending ? 'open' : 'closed'
+  }
+  if (projection.callId === callId) {
+    if (projection.state === 'open' || projection.state === 'continued') return 'open'
+    if (projection.state === 'settled' || projection.state === 'closed') return 'closed'
+  }
+  return undefined
+}
+
+/** A recorded question answer for the exact call (not an unrelated same-id tool). */
+export function questionSettledInLog(events: readonly SessionEventLike[], callId: string): boolean {
+  return events.some((event) => {
+    if (event.type !== 'user/message' || !isRecord(event.data)) return false
+    const source = event.data.source
+    return isRecord(source) && source.kind === 'user-question-reply' && source.callId === callId
   })
+}
+
+/**
+ * Resolve one question's durable state: an exact answer closes, the projection
+ * is authoritative, and no positive record means unknown (never open).
+ */
+export function questionStateFrom(
+  projection: unknown,
+  events: readonly SessionEventLike[],
+  callId: string,
+): 'open' | 'closed' | 'unknown' {
+  if (questionSettledInLog(events, callId)) return 'closed'
+  const state = questionProjectionState(projection, callId)
+  if (state !== undefined) return state
+  return 'unknown'
+}
+
+/** DSH's terminal no-answerer sentinel for the question waterfall. */
+export const NO_PROVIDER: Error & { readonly code: 'NO_PROVIDER' } = Object.assign(
+  new Error('no question answerer remains'),
+  { code: 'NO_PROVIDER' as const },
+)
+
+/** Whether a waterfall abort reason is the foreground timeout, not a cancel. */
+export function isAskTimedOut(reason: unknown): boolean {
+  if (reason === 'ASK_TIMED_OUT') return true
+  if (!isRecord(reason)) return false
+  if (reason.code === 'ASK_TIMED_OUT' || reason.name === 'ASK_TIMED_OUT') return true
+  return typeof reason.message === 'string' && reason.message.includes('ASK_TIMED_OUT')
 }

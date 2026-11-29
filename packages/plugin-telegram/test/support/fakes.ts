@@ -24,6 +24,7 @@ import type {
   UserQuestionsLike,
   WorkspaceRegistryLike,
 } from '../../src/host/surfaces.js'
+import { questionStateFrom } from '../../src/host/surfaces.js'
 import type {
   InlineKeyboard,
   TelegramCallbackQuery,
@@ -570,9 +571,20 @@ export function createHarness(
     bridge: Bridge
     lateAnswer: Harness['lateAnswer']
   }
+  const questionState = (sessionId: string, callId: string): string => {
+    const row = controller.items.find((item) => item.sessionId === sessionId)
+    const live = sessions.get(sessionId)
+    return questionStateFrom(
+      row?.projections?.values?.userQuestions,
+      live?.snapshotEvents() ?? [],
+      callId,
+    )
+  }
   harness.lateAnswer = async (sessionId, callId, answer) => {
+    if (questionState(sessionId, callId) !== 'open') return 'closed'
     const agent = controller.agents.get(sessionId)
     if (agent === undefined) return 'closed'
+    if (questionState(sessionId, callId) !== 'open') return 'closed'
     return userQuestions.answer(agent, callId, answer) ? 'answered' : 'closed'
   }
   const eligible = (): boolean => state.isDeliveryEnabled() && state.state.boundChatId === chatId
@@ -589,6 +601,7 @@ export function createHarness(
     questionTtlMs: options.questionTtlMs ?? 60_000,
     maxTextChars,
     actionableRetryMs: 0,
+    livenessPollMs: 5,
     sleep: clock.sleep,
     now: clock.now,
     logger: quietLogger,
