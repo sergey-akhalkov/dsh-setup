@@ -286,9 +286,13 @@ describe('packaged-host acceptance', () => {
           typeof call.body.text === 'string' &&
           call.body.text.includes('packaged completion'),
       )
+      expect(sent?.body.chat_id).toBe(-100)
+      expect(sent?.body.message_thread_id).toBe(10)
       expect(sent?.body.link_preview_options).toEqual({ is_disabled: true })
       expect(host.warn).toEqual([])
-      expect(server.calls.some((call) => call.method === 'createForumTopic')).toBe(true)
+      const topics = server.calls.filter((call) => call.method === 'createForumTopic')
+      expect(topics).toHaveLength(1)
+      expect(topics[0]?.body.chat_id).toBe(-100)
     } finally {
       for (const disposer of host.disposers) disposer()
       await server.close()
