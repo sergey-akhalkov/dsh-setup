@@ -39,9 +39,10 @@ different question, installation dependencies, and shares no data with it.
   command or edit, the follow-up steps, and a one-line risk note.
 - Derive the inventory's completeness instead of claiming it. Validation requires a row for every
   provenance-lock upstream, every `installBundles.git` specification, every setup pin, every engines
-  entry, every NOTICE fork, every installer-owned tool pin, and every production dependency of a shipped
-  package, and it fails when a documented OpenSpec CLI command drifts, when an installer-owned or
-  package-owned pin disagrees, or when a fork's NOTICE and its row disagree. Documented prerequisites are
+  entry, every NOTICE fork, every installer-owned tool and daemon API pin, and every production
+  dependency of a shipped package, and it fails when a documented OpenSpec CLI command drifts, when an
+  installer-owned or package-owned pin disagrees (including a lone `$ApiVersion` change), or when a
+  fork's NOTICE and its row disagree. Documented prerequisites are
   covered by an inventory-owned list: every entry needs a row, and every such row must name a document
   that still contains its command. Build-time dependencies and host shell requirements are excluded on
   purpose and named beside the inventory with their reason.
@@ -49,18 +50,20 @@ different question, installation dependencies, and shares no data with it.
   registry, PyPI, GitHub releases and release-tag commits, nodejs.org), inside a fixed request budget,
   once per application run and on request, keeping the last successful snapshot in memory. A source that
   fails makes its row `could not check`, never current.
-- Render the page as grouped rows with per-row state — `current`, `update`, `needs a decision`,
+- Render the page as decision-grouped rows with per-row state — `current`, `update`, `needs a decision`,
   `unpinned`, `not installed`, `could not check` — where the state describes the pinned value against
-  upstream, machine presence is a separate fact for the versioned rows, and a presence row reports its
-  own lookup result. Precedence is fixed: an admissible update outranks a
+  upstream, the row states the installed or running value, the checked latest upstream value, and the
+  plan target separately, machine presence is a separate fact for the versioned rows, and a presence row
+  reports its own lookup result. Precedence is fixed: an admissible update outranks a
   decision notice, and any newer release outside the declared range is stated in the row's detail. A row
   expands to its owning document, refresh command, follow-up steps, release link, and risk. Selection is
   by checkbox and defaults to every selectable row reporting an update: release, commit, and fork rows
   qualify, while range and presence rows and every decision, unknown, unpinned, or not-installed row are
   never selected.
 - Make the page's one primary action build an ordered update plan from the selected rows, grouped into
-  repository work and machine work, show it in a confirmation dialog that states what will and will not
-  happen, and write it as a single composer draft into the live session — adding to text the composer
+  repository work and machine work, carrying each row's documented follow-ups including the matching
+  inventory pin edit before regeneration, show it in a confirmation dialog that states what will and
+  will not happen, and write it as a single composer draft into the live session — adding to text the composer
   already holds instead of replacing it, and disabled with a stated reason when no session is live. The
   page itself never installs a package, never writes a pin, and never marks a row current: the change
   and the updates happen in the agent turn the user sends, under the existing change, review, and

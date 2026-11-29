@@ -83,8 +83,10 @@ classes:
 7. every prerequisite the inventory declares in its `prerequisiteCoverage` list: each entry must be a
    row, and each such row must name a document that still contains its command, so removing a row
    fails even when the documentation mentions the command only in prose,
-8. every tool version the installer pins: a `$ToolVersion = '<x.y.z>'` assignment paired with a
-   `tool install <name>==` invocation in `install.ps1`, which derives the `hindsight-embed` row.
+8. every tool version the installer pins: `$ToolVersion = '<x.y.z>'` and the daemon
+   `$ApiVersion = '<x.y.z>'` assignments, paired with a `tool install <name>==` invocation in
+   `install.ps1`. Both constants must be present, be versions, and agree with each other and with the
+   `hindsight-embed` row; the profile records the second as `HINDSIGHT_EMBED_API_VERSION`.
 
 A package is excluded only when its role is build-time alone: it appears in the root `devDependencies`
 and in no package's production dependencies. A package that appears in both keeps its production row.
@@ -102,6 +104,15 @@ available under its own timestamp. The page states that an update becomes effect
 release is installed, never that installing makes a row current. That message is scoped to bundled pins:
 a `range` row is evaluated from the running runtime on the next check, so a runtime moved back inside its
 window turns current with the bundle version unchanged.
+
+Each result carries three values, not two: `current` (the installed pin, the running runtime, or the
+fork version), `target` (what the plan may install, or null), and `latest` (the newest upstream value
+the source reported even when it is outside the admissible range or older than the pin). `latest` is a
+version for release, fork, and range rows and the newest release tag for a commit row; a presence row
+has none. It is null when the source did not answer, and the page says `Latest unavailable` rather
+than repeating `current`. This separates "what upstream has" from "what this plan would install": a
+release row can show the compatible patch as its target and a newer major as the checked latest, and
+a fork ahead of upstream shows the older upstream value while staying current.
 
 ### D4: Rows have one of five shapes, and each shape defines its comparison and eligibility
 
@@ -215,10 +226,13 @@ The page has no other write route: no install, no pin write, no restart, no stat
 ### D10: The plan text is deterministic
 
 Generated from the sorted selected rows: repository work first, then machine work, each line carrying
-the current value, the target, and the exact command or edit, followed by the two effects the plan will
-not cause (nothing installed yet; a global install needs an application restart). Every version string
-is validated against its row's shape and every link against an `https` allowlist before it can reach the
-text, and the text never carries a command an upstream supplied.
+the current value, the target, the exact command or edit, and the row's documented follow-up steps,
+followed by the two effects the plan will not cause (nothing installed yet; a global install needs an
+application restart). The follow-ups include the matching `dependencies.yml` pin edit before any
+`gen`/`build`/`validate` step, and the vendored OpenSpec assets row also names the `openspec-cli`
+inventory row and documented install command even when that machine-install row is not selected.
+Every version string is validated against its row's shape and every link against an `https` allowlist
+before it can reach the text, and the text never carries a command an upstream supplied.
 
 ## Risks / Trade-offs
 
