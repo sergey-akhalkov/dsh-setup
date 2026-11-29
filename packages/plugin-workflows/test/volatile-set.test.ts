@@ -37,7 +37,6 @@ const DESIGN = {
   'dsh-setup-worktrees': ['autoRemove', 'minIdleMinutes', 'staleDays'],
   'dsh-setup-goal-continuity': [
     'checkpoint.laneStaleCheckpoints',
-    'checkpoint.maxBlocks',
     'checkpoint.maxMessageChars',
     'defaultOnPending',
   ],
