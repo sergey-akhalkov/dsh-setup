@@ -113,8 +113,8 @@ export function assertGoalContinuityDefaults(row: string, label: string): void {
   ) {
     throw new Error(`${label}: config.recovery.enabled must be true`)
   }
-  if ((recovery as { readonly maxContinuityStops?: unknown }).maxContinuityStops !== 0) {
-    throw new Error(`${label}: config.recovery.maxContinuityStops must be 0`)
+  if ((recovery as { readonly maxContinuityStops?: unknown }).maxContinuityStops !== 3) {
+    throw new Error(`${label}: config.recovery.maxContinuityStops must be 3`)
   }
   if (rowConfig(row).assumptionPolicy !== 'reversible') {
     throw new Error(`${label}: config.assumptionPolicy must be reversible`)
@@ -303,7 +303,7 @@ function main(): number {
         'defaultOnPending: true',
         'assumptionPolicy: reversible',
         'recovery:',
-        'maxContinuityStops: 0',
+        'maxContinuityStops: 3',
         'maxSessionResumes: 20',
         'roundExtension: 1000',
         'maxRoundExtensions: 2',

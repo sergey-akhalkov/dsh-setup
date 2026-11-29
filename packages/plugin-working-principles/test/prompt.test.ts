@@ -128,6 +128,12 @@ describe('effective defaultOnPending in the working contract', () => {
     expect(normalized).toContain('updates that plan at each checkpoint')
     expect(normalized).toContain('lifecycle behavior, or acceptance scenario')
     expect(normalized).toContain('tests needed for the agreed result')
+    expect(normalized).toContain('Do not edit in plan mode')
+    expect(normalized).toContain("A grant's named, scoped action needs no new approval")
+    expect(normalized).toContain("executes the reviewer's next action")
+    expect(normalized).toContain('while an authorized route remains')
+    expect(normalized).toContain('Verify tools, commands, and inputs first')
+    expect(normalized).toContain('tracked files or output')
   })
 
   it('carries the verification-cost rule into the assembled prompt', () => {
