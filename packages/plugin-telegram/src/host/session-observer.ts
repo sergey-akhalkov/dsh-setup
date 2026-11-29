@@ -26,13 +26,21 @@ export interface SessionObserverOptions {
   readonly warn?: (message: string) => void
 }
 
-/** The current turn's handled assistant messages, keyed by session. */
+/** The handled assistant messages of one turn, keyed by session and turn. */
 interface StreamedTurn {
   readonly turn: number
   /** Identities that reached Telegram. */
   readonly delivered: Set<string>
-  /** Identities refused while delivery was suspended; they are never replayed. */
+  /** Identities refused while delivery was closed; they are never replayed. */
   readonly refused: Set<string>
+  /** Identities whose send outcome is unknown; they are never resent automatically. */
+  readonly uncertain: Set<string>
+}
+
+/** One completion retained while the topic is not active, with its formatting. */
+interface RetainedCompletion {
+  readonly text: string
+  readonly format: boolean
 }
 
 /** Observes root sessions only; subagent and fork children stay silent. */
@@ -45,7 +53,7 @@ export class SessionObserver {
   /** One ordered chain per session: a stalled session never blocks another. */
   private readonly queues = new Map<string, Promise<void>>()
   /** The latest completion retained while the session's topic is not active. */
-  private readonly pendingCompletions = new Map<string, string>()
+  private readonly pendingCompletions = new Map<string, RetainedCompletion>()
   private stopped = false
 
   constructor(private readonly options: SessionObserverOptions) {}
@@ -125,17 +133,17 @@ export class SessionObserver {
    */
   flushCompletion(sessionId: string, threadId?: number): void {
     if (this.stopped) return
-    const text = this.pendingCompletions.get(sessionId)
-    if (text === undefined) return
+    const retained = this.pendingCompletions.get(sessionId)
+    if (retained === undefined) return
     const target = threadId ?? this.options.topics.currentThreadId(sessionId)
     if (target === undefined) return
     this.pendingCompletions.delete(sessionId)
     // The retained turn has ended, so the freshly linked topic starts idle.
     this.options.topics.rename(sessionId, 'idle')
     void this.options.outbox
-      .sendResolved(() => this.options.topics.currentThreadId(sessionId), text, {
+      .sendResolved(() => this.options.topics.currentThreadId(sessionId), retained.text, {
         maxChars: this.options.maxTextChars,
-        format: 'html',
+        ...(retained.format ? { format: 'html' as const } : {}),
       })
       .catch((error: unknown) => {
         this.options.warn?.(`completion delivery failed: ${errorMessageOf(error)}`)
@@ -203,16 +211,17 @@ export class SessionObserver {
     // A title change observed at turn end keeps the idle marker.
     this.options.topics.syncTitle(sessionId, title, 'idle')
     this.options.topics.rename(sessionId, 'idle')
-    const streamed = this.streamed.get(sessionId)
-    this.streamed.delete(sessionId)
+    const streamed = this.streamed.get(this.streamedKey(sessionId, end.turn))
+    this.streamed.delete(this.streamedKey(sessionId, end.turn))
     if (end.kind === 'completed') {
       const final = assistantTextMessageOfTurn(session.snapshotEvents(), end.turn)
       const text = final?.text ?? '(the turn completed without assistant text)'
-      // A message this turn already delivered or refused is never repeated here.
+      // A message this turn already delivered, refused, or left uncertain is
+      // never repeated by the completion.
       if (
         final !== undefined &&
         streamed?.turn === end.turn &&
-        (streamed.delivered.has(final.messageId) || streamed.refused.has(final.messageId))
+        handled(streamed, final.messageId)
       ) {
         return
       }
@@ -236,7 +245,7 @@ export class SessionObserver {
   ): Promise<void> {
     const threadId = this.threadFor(sessionId)
     if (threadId === undefined) {
-      this.retainCompletion(sessionId, text, title)
+      this.retainCompletion(sessionId, text, title, format)
       return
     }
     await this.options.outbox.sendResolved(
@@ -253,8 +262,15 @@ export class SessionObserver {
     message: AssistantTextMessage,
   ): Promise<void> {
     const streamed = this.streamedTurn(sessionId, message.turn)
-    if (streamed.delivered.has(message.messageId) || streamed.refused.has(message.messageId)) return
-    if (threadId === undefined) return
+    if (handled(streamed, message.messageId)) return
+    if (threadId === undefined) {
+      // The gate can close between arrival and this first topic lookup; the text
+      // must not be recovered later by the turn-end completion.
+      if (!this.options.outbox.deliveryEnabled) {
+        this.recordRefusal(sessionId, streamed, message.messageId, 'delivery is suspended')
+      }
+      return
+    }
     try {
       const sent = await this.options.outbox.sendResolved(
         () => this.options.topics.currentThreadId(sessionId),
@@ -264,9 +280,19 @@ export class SessionObserver {
       if (sent) streamed.delivered.add(message.messageId)
     } catch (error) {
       // The gate can close after arrival but before this queued send dispatches.
-      if (error instanceof TelegramError && error.code === 'suspended') {
-        streamed.refused.add(message.messageId)
-        this.options.warn?.(`assistant message refused for ${sessionId}: ${errorMessageOf(error)}`)
+      if (
+        error instanceof TelegramError &&
+        (error.code === 'suspended' || error.code === 'forbidden')
+      ) {
+        this.recordRefusal(sessionId, streamed, message.messageId, errorMessageOf(error))
+        return
+      }
+      // A transport timeout may hide an accepted send; never resend it blindly.
+      if (error instanceof TelegramError && error.code === 'network') {
+        streamed.uncertain.add(message.messageId)
+        this.options.warn?.(
+          `assistant message outcome uncertain for ${sessionId}: ${errorMessageOf(error)}`,
+        )
         return
       }
       throw error
@@ -276,23 +302,44 @@ export class SessionObserver {
   /** Record a message observed while delivery is closed; true when it was refused. */
   private refuseSuspended(sessionId: string, message: AssistantTextMessage): boolean {
     if (this.options.outbox.deliveryEnabled) return false
-    const streamed = this.streamedTurn(sessionId, message.turn)
-    const known =
-      streamed.delivered.has(message.messageId) || streamed.refused.has(message.messageId)
-    if (!known) {
-      streamed.refused.add(message.messageId)
-      this.options.warn?.(`assistant message refused for ${sessionId}: delivery is suspended`)
-    }
+    this.recordRefusal(
+      sessionId,
+      this.streamedTurn(sessionId, message.turn),
+      message.messageId,
+      'delivery is suspended',
+    )
     return true
   }
 
-  /** The handled-message state for one turn; a new turn starts empty. */
+  /** Record one refused identity for a turn, warning once per identity. */
+  private recordRefusal(
+    sessionId: string,
+    streamed: StreamedTurn,
+    messageId: string,
+    reason: string,
+  ): void {
+    if (handled(streamed, messageId)) return
+    streamed.refused.add(messageId)
+    this.options.warn?.(`assistant message refused for ${sessionId}: ${reason}`)
+  }
+
+  /** The keyed handled-message state for one turn; another turn keeps its own. */
   private streamedTurn(sessionId: string, turn: number): StreamedTurn {
-    const current = this.streamed.get(sessionId)
-    if (current !== undefined && current.turn === turn) return current
-    const next: StreamedTurn = { turn, delivered: new Set(), refused: new Set() }
-    this.streamed.set(sessionId, next)
+    const key = this.streamedKey(sessionId, turn)
+    const current = this.streamed.get(key)
+    if (current !== undefined) return current
+    const next: StreamedTurn = {
+      turn,
+      delivered: new Set(),
+      refused: new Set(),
+      uncertain: new Set(),
+    }
+    this.streamed.set(key, next)
     return next
+  }
+
+  private streamedKey(sessionId: string, turn: number): string {
+    return `${sessionId}\u0000${String(turn)}`
   }
 
   /**
@@ -300,9 +347,14 @@ export class SessionObserver {
    * so a mapping left `creating` by a reload or a failed retry still delivers.
    * shortcut: only the latest turn is retained while a topic is inactive.
    */
-  private retainCompletion(sessionId: string, text: string, title: string | undefined): void {
+  private retainCompletion(
+    sessionId: string,
+    text: string,
+    title: string | undefined,
+    format = false,
+  ): void {
     if (this.options.topics.record(sessionId)?.archived === true) return
-    this.pendingCompletions.set(sessionId, text)
+    this.pendingCompletions.set(sessionId, { text, format })
     void this.options.topics
       .ensure(sessionId, title)
       .then((topic) => {
@@ -330,6 +382,15 @@ function readTurn(event: SessionEventLike): number | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Whether one message identity has no safe automatic resend left. */
+function handled(streamed: StreamedTurn, messageId: string): boolean {
+  return (
+    streamed.delivered.has(messageId) ||
+    streamed.refused.has(messageId) ||
+    streamed.uncertain.has(messageId)
+  )
 }
 
 /** Name a session in an error notice by its title or short id. */

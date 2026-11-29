@@ -26,8 +26,10 @@ configuration, and durable replay of messages dropped during suspension or after
 - **Exposure:** only assistant text blocks are forwarded. Tool-call arguments, tool results, and
   command payloads stay local; that is why the observer parses content blocks instead of forwarding
   the event. A text block whose `text` is not a string is skipped.
-- **Data loss:** a text message refused while delivery is suspended is dropped with a warning and is
-  never replayed, including by the turn-end completion for that identity. No durable replay exists.
+- **Data loss:** a text message refused while delivery is suspended, refused with a 403, or left with
+  an uncertain transport outcome is dropped with a warning and is never replayed, including by the
+  turn-end completion for that identity. No durable replay exists; an uncertain outcome prefers a lost
+  message over a duplicate.
 - **Reload limit:** the handled-identity state lives in memory for the current live turn. After a
   mid-turn reload, the turn-end completion can repeat the final assistant text that was streamed
   before the reload; a durable cursor is the upgrade if that matters.
@@ -58,20 +60,23 @@ event at sequence 7.
 
 ### 2. Deduplicate and refuse by identity, per session turn
 
-The observer keeps two identity sets for the current turn: delivered messages and messages refused
-while delivery was closed. Delivery eligibility is checked when the assistant event arrives, before
-the per-session queue, so a message observed while suspended is refused with a warning even when the
-session has no topic; the refusal is recorded and the message is never queued. A send that the outbox
-refuses at dispatch (suspension begins after arrival) is recorded the same way. Both sets clear when
-the turn ends, bounding memory by one turn per session; neither is persisted.
+The observer keys each turn's identity state by session and turn, so a second turn cannot overwrite a
+first turn whose send is still pending. Each entry keeps three sets: delivered messages, messages
+refused while delivery was closed (including a 403 and a first topic lookup that runs gated), and
+messages whose send outcome is unknown after a network timeout. Delivery eligibility is checked when
+the assistant event arrives, before the per-session queue, so a message observed while suspended is
+refused with a warning even when the session has no topic; the refusal is recorded and the message is
+never queued. A send that the outbox refuses at dispatch (suspension begins after arrival) is recorded
+the same way, and a network failure records the identity as uncertain with a warning instead of
+throwing. The completed turn's entry is deleted only at that turn's end; nothing is persisted.
 
 ### 3. The completion stays, minus any handled identity
 
 On a completed turn the observer reads the final assistant text message (identity and text) and the
-existing fallback. If that message identity was delivered or refused this turn, the completion is
-suppressed, even when a repeated identity is not the last text forwarded (A, B, A). Otherwise the
-completion sends as before, and a turn without assistant text keeps the fallback message. The error
-path is unchanged.
+existing fallback. If that message identity was delivered, refused, or left uncertain this turn, the
+completion is suppressed, even when a repeated identity is not the last text forwarded (A, B, A).
+Otherwise the completion sends as before, and a turn without assistant text keeps the fallback
+message. The error path is unchanged.
 
 ### 4. Dispatch and retry require an active mapping
 
@@ -95,7 +100,9 @@ Assistant text and turn completions are rendered through one formatter (`format.
 escaped first and only the documented Markdown subset becomes Telegram entities, so literal HTML
 stays literal. `maxTextChars` trims the visible source before tags are added. A parse-entities
 rejection resends the stripped visible text once, under the same group gate. Approval, question, and
-notice sends pass no format and remain plain.
+notice sends pass no format and remain plain: a completion retained while its topic activates keeps
+its formatting choice with its text, so an error notice is flushed plain while a completed-turn text
+is flushed as HTML.
 
 ### 7. Title adoption
 

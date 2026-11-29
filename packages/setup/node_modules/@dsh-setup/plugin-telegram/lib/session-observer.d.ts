@@ -55,8 +55,11 @@ export declare class SessionObserver {
     private forwardAssistantText;
     /** Record a message observed while delivery is closed; true when it was refused. */
     private refuseSuspended;
-    /** The handled-message state for one turn; a new turn starts empty. */
+    /** Record one refused identity for a turn, warning once per identity. */
+    private recordRefusal;
+    /** The keyed handled-message state for one turn; another turn keeps its own. */
     private streamedTurn;
+    private streamedKey;
     /**
      * Keep the latest completion and trigger the creation whose success flushes it,
      * so a mapping left `creating` by a reload or a failed retry still delivers.

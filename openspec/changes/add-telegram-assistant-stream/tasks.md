@@ -27,3 +27,11 @@ state field, so no shared contract is serialized before the lane starts.
 - [x] 4.1 Document the streamed, once-per-message behavior, the suspension refusal and no-replay rule, the archived-topic dispatch cancellation, the one-message rate-budget cost, and the mid-turn reload suppression limit.
 - [x] 4.2 Run `pnpm build`, `pnpm gen`, `pnpm exec vitest run packages/plugin-telegram/test`, `pnpm typecheck`, and `pnpm lint`; commit the generated output with its sources.
 - [ ] 4.3 Run the final `pnpm check` handoff gate and `pnpm gen:check` on a quiet machine and record the outcome; the touched-scope commands above passed, while unrelated workflow and worktree suites timed out in the implementation environment.
+
+## 5. Integration-review fixes — `packages/plugin-telegram/src/host/session-observer.ts`, `packages/plugin-telegram/test/topics-observer.test.ts`, `packages/plugin-telegram/test/support/fakes.ts`, `openspec/changes/add-telegram-assistant-stream/specs/telegram-bridge/spec.md`, `docs/telegram.md`
+
+- [x] 5.1 Key every turn's delivered/refused/uncertain identities by session and turn, delete only the completed turn's entry, and test two consecutive turns while the first send is held.
+- [x] 5.2 Record a refusal with a warning when the gate closes between arrival and the first topic lookup, and test that no completion replays the text after resume.
+- [x] 5.3 Record an uncertain identity on a network send failure, warn, and suppress duplicate-event and completion resends; test a transport that may have accepted the message before timing out.
+- [x] 5.4 Record a forbidden send as refused so the completion does not replay it after rights return, and test 403 → rights restored → turn end.
+- [x] 5.5 Retain the formatting choice with a retained completion and flush error notices as plain text; test a Markdown-shaped error retained before topic activation.

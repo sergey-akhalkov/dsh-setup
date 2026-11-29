@@ -508,6 +508,7 @@ export function createHarness(
   }
   let topicsRef: TopicManager | undefined
   let observerRef: SessionObserver | undefined
+  let bridgeRef: Bridge | undefined
   const outbox = new Outbox({
     client: telegram,
     chatId,
@@ -516,6 +517,7 @@ export function createHarness(
     now: clock.now,
     sleep: clock.sleep,
     isEnabled: () => state.isDeliveryEnabled(),
+    onForbidden: () => bridgeRef?.onForbidden(),
     onThreadMissing: async (threadId) => {
       const record = topicsRef?.records().find((item) => item.threadId === threadId)
       if (record === undefined || topicsRef === undefined) return undefined
@@ -680,6 +682,7 @@ export function createHarness(
     ...(options.sleep === undefined ? { sleep: clock.sleep } : { sleep: options.sleep }),
     startPolling: options.startPolling ?? false,
   })
+  bridgeRef = harness.bridge
   return harness as Harness
 }
 

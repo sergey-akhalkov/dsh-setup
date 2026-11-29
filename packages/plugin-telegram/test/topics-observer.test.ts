@@ -9,6 +9,7 @@ import {
   createHarness,
   event,
   FakeSession,
+  networkError,
   questionReply,
   threadMissingError,
   turnEnd,
@@ -962,6 +963,116 @@ describe('assistant text streaming', () => {
     await harness.observer.idle()
     await harness.outbox.idle()
     expect(harness.telegram.sent.map((message) => message.text)).toEqual(['held message'])
+  })
+
+  it('keeps each turn’s handled identities separate while an earlier send is held', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Two turns')
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = harness.telegram.sendMessage.bind(harness.telegram)
+    let attempts = 0
+    harness.telegram.sendMessage = async (...args) => {
+      attempts += 1
+      if (attempts === 1) await gate
+      return send(...args)
+    }
+    const first = assistant(1, 'turn one text', 15, 'turn-one-message')
+    session.push(first)
+    harness.observer.observe(session, first)
+    await waitFor(() => attempts === 1)
+    harness.state.setAudience(false, 'suspended')
+    const second = assistant(2, 'turn two text', 25, 'turn-two-message')
+    session.push(turnStart(2), second)
+    harness.observer.observe(session, turnStart(2))
+    harness.observer.observe(session, second)
+    harness.observer.observe(session, turnEnd(1))
+    harness.observer.observe(session, turnEnd(2))
+    harness.state.setAudience(true)
+    release?.()
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    // Turn one contributes its streamed text; the refused turn two text and both
+    // completions stay suppressed.
+    expect(harness.telegram.sent.map((message) => message.text)).toEqual(['turn one text'])
+    expect(harness.warnings.some((line) => line.includes('suspended'))).toBe(true)
+  })
+
+  it('records a refusal when the gate closes before the first topic lookup', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    const refused = assistant(1, 'arrived before the gate closed', 15)
+    session.push(refused)
+    // The arrival check sees an open gate; the handler's first lookup runs gated.
+    harness.observer.observe(session, refused)
+    harness.state.setAudience(false, 'suspended')
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.telegram.topics).toEqual([])
+    expect(harness.warnings.some((line) => line.includes('suspended'))).toBe(true)
+    harness.state.setAudience(true)
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+  })
+
+  it('does not resend text whose transport outcome is uncertain', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    harness.telegram.sendErrors.push(networkError())
+    const message = assistant(1, 'maybe accepted', 15, 'uncertain-message')
+    session.push(message)
+    harness.observer.observe(session, message)
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.warnings.some((line) => line.includes('uncertain'))).toBe(true)
+    // Neither a duplicate event nor the turn-end completion resends it.
+    harness.observer.observe(session, message)
+    await harness.observer.idle()
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+  })
+
+  it('records a forbidden send as refused and does not replay it after rights return', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    harness.telegram.sendErrors.push(
+      new TelegramError('forbidden', 'forbidden: bot is not a member'),
+    )
+    const message = assistant(1, 'forbidden text', 15, 'forbidden-message')
+    session.push(message)
+    harness.observer.observe(session, message)
+    await harness.observer.idle()
+    // The 403 suspends the bridge; rights restored reopens the gate.
+    expect(harness.state.isDeliveryEnabled()).toBe(false)
+    harness.state.setAudience(true)
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.filter((sent) => sent.text.includes('forbidden text'))).toEqual([])
+  })
+
+  it('flushes a retained error notice as plain text, not HTML', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Markdown error')
+    harness.observer.observeAgentError({ session }, 1, new Error('failed **literal**'))
+    await waitFor(() => harness.telegram.sent.some((message) => message.text.includes('failed')))
+    await harness.outbox.idle()
+    const notice = harness.telegram.sent.find((message) => message.text.includes('failed'))
+    expect(notice?.text).toContain('failed **literal**')
+    expect(notice?.text).not.toContain('<b>')
+    expect(notice?.parseMode).toBeUndefined()
   })
 })
 /** Poll a condition with real time; the observer queues are microtask-driven. */

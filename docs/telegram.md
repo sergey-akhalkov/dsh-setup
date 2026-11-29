@@ -69,19 +69,19 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
 - **Notifications.** Each assistant text message is forwarded as its own new message in the session's
   topic while the turn runs, in order and once per assistant message. Only string text blocks are
   forwarded; tool calls, tool results, command payloads, and reasoning stay local. A completed turn
-  does not repeat a message this turn already delivered or refused while delivery was suspended, and
-  a turn that produced no assistant text still sends the fallback message. Every forwarded message is
-  trimmed to the configured cap and marked when trimmed. An error sends one message; a paired
-  `agent/error` and turn-end error produce one. Status changes are renames; Telegram documents no
-  notification for an edit, and the member-side quiet-rename observation is still unverified (see
-  Live verification).
+  does not repeat a message this turn already delivered, refused, or left with an uncertain transport
+  outcome, and a turn that produced no assistant text still sends the fallback message. Every
+  forwarded message is trimmed to the configured cap and marked when trimmed. An error sends one
+  message; a paired `agent/error` and turn-end error produce one. Status changes are renames; Telegram
+  documents no notification for an edit, and the member-side quiet-rename observation is still
+  unverified (see Live verification).
 - **Formatted delivery.** Streamed assistant text and turn completions are sent as Telegram HTML:
   plain `&`, `<`, and `>` are escaped, and only `**bold**`/`__bold__`, `*italic*`/`_italic_`,
   backtick code, triple-backtick fences, `~~strike~~`, and HTTP(S) `[label](url)` links become
   entities. Everything else, including unsupported Markdown and literal HTML, stays literal.
   `maxTextChars` limits the visible text, not the tags. If Telegram rejects the entities, the
   message is retried once as plain text with the tags stripped. Approval, question, and notice
-  messages are never formatted.
+  messages are never formatted, including an error notice retained until its topic activates.
 - **Questions and approvals.** A single single-select question resolves on the option press; a custom
   reply resolves a single-question call; a multi-select or multi-question call resolves on a complete
   batch. An approval-intent question shows its scope detail before any action and refuses free text.
@@ -134,8 +134,11 @@ data, and a missing or unparsable file starts from defaults.
   suspends the outbox on `my_chat_member` and requires fresh checks before resume.
 - While delivery is suspended — an extra member, a changed chat id, or a failed audience check —
   assistant messages and completions are refused rather than queued, with a logged warning. A message
-  refused at arrival or at dispatch is not replayed after the gate reopens; only later messages are
-  delivered.
+  refused at arrival, at the first topic lookup, or at dispatch is not replayed after the gate
+  reopens; only later messages are delivered.
+- A 403 or a transport timeout with an unknown outcome counts as handled: the bridge warns, and that
+  message is not resent by a later duplicate event or by the turn-end completion. This trades a
+  possible lost message for never posting it twice.
 - The completion's duplicate suppression is in memory for the running observer. A mid-turn host
   reload can therefore repeat once the final assistant text that was already streamed before the
   reload: the topic mapping and queue are durable, but the handled-message identities are not.
