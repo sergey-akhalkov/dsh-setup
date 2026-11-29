@@ -51,7 +51,7 @@ rebuild (`git diff --exit-code` after `pnpm build`, plus `pnpm gen:check`).
 | `pnpm lint` / `pnpm lint:fix` / `pnpm format` | Biome check / autofix / format                                                                                                        | before commit                                                                   |
 | `pnpm test`                                   | Vitest (all `packages/*/test/**` and `scripts/test/**`)                                                                               | lane handoff, inside `pnpm check`                                               |
 | `pnpm exec vitest run <file>`                 | One test file                                                                                                                         | focused work                                                                    |
-| `pnpm exec vitest run -t "<name>"`            | One test by name                                                                                                                      | focused work                                                                    |
+| `pnpm exec vitest run <file> -t "<name>"`     | One test by name in one file                                                                                                          | focused work                                                                    |
 | `pnpm check`                                  | The full local gate: `typecheck` -> `lint` -> `build` -> `test`                                                                       | one per lane handoff                                                            |
 | `pnpm test:runtime <file>`                    | Per-file Vitest runtime, slowest first, against the configured budget (the package script lands with this change)                     | a change touching a dominant suite                                              |
 | `pnpm validate:repo`                          | Static manifests, fragments, defaults, installer metadata copy, machine-path/secret scan, `AGENTS.md` budget                          | before commit                                                                   |
@@ -467,7 +467,7 @@ CI additionally writes JUnit to `.tmp/junit.xml`.
 ```sh
 pnpm test                                            # all
 pnpm exec vitest run scripts/test/market.test.ts      # one file
-pnpm exec vitest run -t "keeps previously listed versions"  # one test
+pnpm exec vitest run packages/plugin-dependencies/test/host/check.test.ts -t "keeps previously listed versions"  # one test in one file
 pnpm test:watch                                      # watch
 ```
 
@@ -569,7 +569,7 @@ full `pnpm check` per handoff on the revision it covers: see
 - **LF everywhere.** `.gitattributes` forces `eol=lf` because `gen:check` compares bytes; a CRLF
   checkout makes a clean tree fail. `.editorconfig`: UTF-8, LF, 2 spaces.
 - **Markdown is checked and formatted by Biome** (the config does not exclude `*.md`), so docs and
-  `AGENTS.md` fail `pnpm lint` when unformatted. Run `pnpm lint:fix` after editing them; tables get
+  `AGENTS.md` fail `pnpm lint` when unformatted. Run `pnpm exec biome check --write <touched-files>` after editing them; tables get
   padded.
 - **NodeNext + strict TypeScript.** `verbatimModuleSyntax`, `noUnusedLocals/Parameters`,
   `noUncheckedIndexedAccess`. Scripts import with `.ts` extensions; emitted packages do not get
