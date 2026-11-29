@@ -11354,14 +11354,14 @@ function steered(host: ReturnType<typeof fakeHost>): string {
     .join('\n')
 }
 
-let gateTemplateRoot: string | undefined
+const gateTemplateRoots: string[] = []
 let gateTemplate: Promise<string> | undefined
 
 /** Build the gate repository once; every case copies it instead of reinitializing git. */
 function gateTemplateRepo(): Promise<string> {
   gateTemplate ??= (async () => {
     const parent = await mkdtemp(join(tmpdir(), 'workflows-wiring-template-'))
-    gateTemplateRoot = parent
+    gateTemplateRoots.push(parent)
     const directory = join(parent, 'repo')
     await mkdir(join(directory, 'src'), { recursive: true })
     const change = join(directory, 'openspec', 'changes', 'auth')
@@ -11387,8 +11387,10 @@ function gateTemplateRepo(): Promise<string> {
 }
 
 afterAll(async () => {
-  if (gateTemplateRoot === undefined) return
-  await rm(gateTemplateRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  // Retire every attempt's root, including one whose setup failed before the retry.
+  for (const root of gateTemplateRoots.splice(0)) {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }
 })
 
 async function gitGateWorkspace(plan = GATE_PLAN): Promise<string> {
