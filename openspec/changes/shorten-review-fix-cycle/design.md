@@ -98,3 +98,10 @@ repeated full gates without weakening the evidence.
   current pass/fail set.
 - All measurements come from one Windows session → the script makes them repeatable, and the budget is a
   configured default rather than a constant baked into a test.
+## Probe identity limit (second spec review)
+
+A suite whose filename contains a literal POSIX backslash is measured through a safe-name hardlink or
+copy, because Vitest's discovery rewrites that filename. The measured module content is unchanged; a suite
+that asserts on its own basename or an adjacent snapshot file is outside this tool's contract, as the
+`shortcut:` comment beside `prepareProbe` records. The overlay config lives in the run's private
+scratch directory and is created exclusively, so cleanup can never remove a file the run did not create.

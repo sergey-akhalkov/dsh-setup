@@ -361,13 +361,12 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
       const reportFile = join(scratch, `vitest-${String(index)}.json`)
       // Pin test.include to this exact file: a positional filter matches by substring, so asking
       // for a.test.ts can also run a.test.ts.extra.test.ts and charge its time to the first file.
-      mkdirSync(join(rootDir, '.tmp'), { recursive: true })
+      // The overlay lives in this run's private scratch directory, so it can never collide with
+      // or remove a file that existed before the run.
       const overlay = join(
-        rootDir,
-        '.tmp',
+        scratch,
         `vitest-${String(process.pid)}-${String(Date.now())}-${String(index)}.config.mjs`,
       )
-      overlays.push(overlay)
       const baseConfig = new URL('../vitest.config.ts', import.meta.url).href
       const relativePath = relative(rootDir, file)
       const portable =
@@ -402,8 +401,9 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
           `export default { ...base, root: ${JSON.stringify(rootDir.replaceAll('\\', '/'))}, test: { ...base.test, include: [${JSON.stringify(include)}] } }`,
           '',
         ].join('\n'),
-        'utf8',
+        { encoding: 'utf8', flag: 'wx' },
       )
+      overlays.push(overlay)
       const began = clock()
       const result = deps.spawn(
         process.execPath,

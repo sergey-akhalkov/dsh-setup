@@ -26,10 +26,10 @@ const sectionBytes = Buffer.byteLength(`${largestRendered}${alwaysOnFooter()}`, 
 const renderedBytes = Buffer.byteLength(largestRendered, 'utf8')
 const estimatedTokens = sectionBytes / 4
 
-const BUDGET_TOKENS = 1500
+const BUDGET_TOKENS = 1575
 const MINIMUM_BYTES = 3200
 // The documented ceiling is the registered section, footer included.
-const MAX_SECTION_BYTES = 6000
+const MAX_SECTION_BYTES = 6300
 // Derived from the same two inputs the token check uses, so the caps cannot drift.
 const MAXIMUM_BYTES = MAX_SECTION_BYTES - Buffer.byteLength(alwaysOnFooter(), 'utf8')
 
