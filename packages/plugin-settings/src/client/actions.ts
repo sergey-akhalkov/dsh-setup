@@ -172,15 +172,13 @@ export async function resetRow(forms: ConfigFormsLike, row: SettingsRow): Promis
 /**
  * Whether every named value still matches the row's current mirror entry. An
  * unchanged plan comes from a read that can age while another row's write is
- * in flight, so the check reads the current mirror, not a cached controller
- * value, and a row that left the mirror is a conflict rather than unchanged.
+ * in flight, so the check uses the same settled snapshot as the writability and
+ * presence checks, and a row that left the mirror is a conflict rather than
+ * unchanged.
  */
-function namedValuesMatch(forms: ConfigFormsLike, plan: ImportPlan): boolean {
+function namedValuesMatch(snapshot: MirrorSnapshot, plan: ImportPlan): boolean {
   if (plan.row === undefined) return false
-  const current = forms
-    .describe()
-    .getSnapshot()
-    .view?.namespaces.find((namespace) => namespace.ns === plan.row?.id)
+  const current = snapshot.view?.namespaces.find((namespace) => namespace.ns === plan.row?.id)
   if (current === undefined) return false
   // The same scalar equality as planning: -0 equals 0, so a numerically
   // unchanged value is not reported as a conflict.
@@ -208,20 +206,21 @@ export async function importSettings(
   // response was lost can leave the mirror stale when its own refresh failed,
   // so an unchanged report needs a successful fresh read before it is trusted.
   let fresh = true
-  const ensureFresh = async (): Promise<boolean> => {
-    if (fresh) return true
-    const describe = forms.describe()
-    const load = describe.load
-    if (typeof load !== 'function') return false
-    try {
-      await load.call(describe)
-    } catch {
-      return false
+  const freshSnapshot = async (): Promise<MirrorSnapshot | undefined> => {
+    if (!fresh) {
+      const describe = forms.describe()
+      const load = describe.load
+      if (typeof load !== 'function') return undefined
+      try {
+        await load.call(describe)
+      } catch {
+        return undefined
+      }
+      const settled = describe.getSnapshot()
+      if (settled.error !== null || settled.view === undefined) return undefined
+      fresh = true
     }
-    const settled = describe.getSnapshot()
-    if (settled.error !== null || settled.view === undefined) return false
-    fresh = true
-    return true
+    return forms.describe().getSnapshot()
   }
   for (const plan of planImport(rows, parsed.document)) {
     // The profile can turn read-only while earlier rows were still writing.
@@ -256,8 +255,10 @@ export async function importSettings(
     if (plan.status === 'unchanged' || plan.row === undefined) {
       // The plan was computed before earlier rows wrote. A lost response with a
       // failed refresh leaves the mirror stale, so require a successful fresh
-      // read before an unchanged report; then re-read this row's named values.
-      if (!(await ensureFresh())) {
+      // read; then use that same snapshot for writability, row presence, and
+      // named values before claiming the row is unchanged.
+      const settled = await freshSnapshot()
+      if (settled === undefined || settled.view === undefined) {
         results.push({
           id: plan.id,
           status: 'rejected',
@@ -266,9 +267,18 @@ export async function importSettings(
         })
         continue
       }
+      if (!settled.view.writable) {
+        results.push({
+          id: plan.id,
+          status: 'rejected',
+          classification: 'refused',
+          reason: 'the profile is read-only',
+        })
+        continue
+      }
       // Re-read this row's named values before claiming it is unchanged; a
-      // diverged value is a conflict, not a stale "no change".
-      if (!namedValuesMatch(forms, plan)) {
+      // diverged value or a row that left the mirror is a conflict.
+      if (!namedValuesMatch(settled, plan)) {
         results.push({
           id: plan.id,
           status: 'rejected',

@@ -346,7 +346,7 @@ The section SHALL state which configuration stays in the profile layer and SHALL
 #### Scenario: File-only categories are named
 
 - **WHEN** the user opens the section
-- **THEN** the `Managed in the profile file` group names the question timeout and its preset switch, the Hindsight server address and export timers, the goal-continuity checkpoint enable, automation, and periodic switches, the mirrored checkpoint thresholds, and the watchdog timers, the workflow checkpoint mirror, verify commands and reviewers, the worktree sweep time, the MCP server fleet, and observability rows
+- **THEN** the `Managed in the profile file` group names the question timeout and its preset switch, the Hindsight server address and export timers, the goal-continuity checkpoint enable, automation, and periodic switches, the goal-continuity `checkpoint.maxBlocks` refusal cap (the workflows `retro` definition owns the shipped refusal budget because `checkpoint.automation` is false), the mirrored checkpoint thresholds, and the watchdog timers, the workflow checkpoint mirror, verify commands and reviewers, the worktree sweep time, the MCP server fleet, and observability rows
 
 #### Scenario: A profile-file row states why it is not editable
 

@@ -782,9 +782,9 @@ window.__ModuleLoader__.load({
         paths.map((path) => ({ op: "unset", path: [...path] }))
       );
     }
-    function namedValuesMatch(forms, plan) {
+    function namedValuesMatch(snapshot, plan) {
       if (plan.row === void 0) return false;
-      const current = forms.describe().getSnapshot().view?.namespaces.find((namespace) => namespace.ns === plan.row?.id);
+      const current = snapshot.view?.namespaces.find((namespace) => namespace.ns === plan.row?.id);
       if (current === void 0) return false;
       return (plan.named ?? []).every(({ path, value }) => getPath(current.value, path) === value);
     }
@@ -793,20 +793,21 @@ window.__ModuleLoader__.load({
       if (!parsed.ok) return parsed;
       const results = [];
       let fresh = true;
-      const ensureFresh = async () => {
-        if (fresh) return true;
-        const describe = forms.describe();
-        const load = describe.load;
-        if (typeof load !== "function") return false;
-        try {
-          await load.call(describe);
-        } catch {
-          return false;
+      const freshSnapshot = async () => {
+        if (!fresh) {
+          const describe = forms.describe();
+          const load = describe.load;
+          if (typeof load !== "function") return void 0;
+          try {
+            await load.call(describe);
+          } catch {
+            return void 0;
+          }
+          const settled = describe.getSnapshot();
+          if (settled.error !== null || settled.view === void 0) return void 0;
+          fresh = true;
         }
-        const settled = describe.getSnapshot();
-        if (settled.error !== null || settled.view === void 0) return false;
-        fresh = true;
-        return true;
+        return forms.describe().getSnapshot();
       };
       for (const plan of planImport(rows, parsed.document)) {
         const writable = plan.row === void 0 ? forms.describe().getSnapshot().view?.writable === true : forms.get(plan.row.id).getSnapshot().writable;
@@ -833,7 +834,8 @@ window.__ModuleLoader__.load({
           continue;
         }
         if (plan.status === "unchanged" || plan.row === void 0) {
-          if (!await ensureFresh()) {
+          const settled = await freshSnapshot();
+          if (settled === void 0 || settled.view === void 0) {
             results.push({
               id: plan.id,
               status: "rejected",
@@ -842,7 +844,16 @@ window.__ModuleLoader__.load({
             });
             continue;
           }
-          if (!namedValuesMatch(forms, plan)) {
+          if (!settled.view.writable) {
+            results.push({
+              id: plan.id,
+              status: "rejected",
+              classification: "refused",
+              reason: "the profile is read-only"
+            });
+            continue;
+          }
+          if (!namedValuesMatch(settled, plan)) {
             results.push({
               id: plan.id,
               status: "rejected",

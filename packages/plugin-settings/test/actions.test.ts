@@ -783,6 +783,64 @@ describe('apply-only import', () => {
     })
   })
 
+  it('refuses an unchanged row when the recovery refresh reports read-only', async () => {
+    let loads = 0
+    let refreshed = false
+    let failedOnce = false
+    const calls: string[] = []
+    const forms: ConfigFormsLike = {
+      get: (id) => ({
+        getSnapshot: () => ({ revision: 3, writable: true }),
+        async mutate() {
+          calls.push(id)
+          if (id === 'dsh-setup-a') throw new Error('timeout')
+          return true
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error: refreshed ? null : failedOnce ? 'refresh failed' : null,
+          view: {
+            writable: !refreshed,
+            hasDocument: true,
+            namespaces: [
+              { ns: 'dsh-setup-a', schema: {}, value: { ...VALUE }, revision: 3 },
+              { ns: 'dsh-setup-b', schema: {}, value: { ...VALUE }, revision: 3 },
+            ],
+          },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+        load: async () => {
+          loads += 1
+          if (loads === 1) {
+            failedOnce = true
+            throw new Error('offline')
+          }
+          refreshed = true
+        },
+      }),
+    }
+    const outcome = await importSettings(
+      forms,
+      [settingsRow({ ns: 'dsh-setup-a' }), settingsRow({ ns: 'dsh-setup-b' })],
+      doc({ 'dsh-setup-a': { count: 7 }, 'dsh-setup-b': { count: 3 } }),
+    )
+    if (!outcome.ok) throw new Error('unexpected refusal')
+    expect(loads).toBe(2)
+    expect(calls).toEqual(['dsh-setup-a'])
+    expect(outcome.results[0]).toMatchObject({ id: 'dsh-setup-a', status: 'unconfirmed' })
+    // The recovered snapshot reports a read-only profile: the matching values
+    // must not turn into an unchanged report.
+    expect(outcome.results[1]).toEqual({
+      id: 'dsh-setup-b',
+      status: 'rejected',
+      classification: 'refused',
+      reason: 'the profile is read-only',
+    })
+  })
+
   it('rejects a non-integral step value before any mutation', async () => {
     const { forms, calls } = fakeForms()
     const outcome = await importSettings(
