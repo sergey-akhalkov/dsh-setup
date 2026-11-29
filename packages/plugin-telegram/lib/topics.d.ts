@@ -43,12 +43,16 @@ export interface TopicManagerOptions {
     readonly onForbidden?: () => void;
     /** The configured notice cap for failure messages. */
     readonly maxChars?: number;
+    /** Whether the workspace registry says the session was archived. */
+    readonly isArchived?: (sessionId: string) => boolean;
 }
 /** The topic manager. */
 export declare class TopicManager {
     private readonly options;
     private readonly now;
     private readonly creating;
+    /** Title updates not yet confirmed by Telegram, so a gated edit retries. */
+    private readonly pendingTitles;
     constructor(options: TopicManagerOptions);
     /** The stored mapping for one session. */
     record(sessionId: string): TopicRecord | undefined;
@@ -67,9 +71,12 @@ export declare class TopicManager {
     /**
      * Adopt a later host title on an existing active topic. A real host title may
      * replace a stored fallback or an earlier real title; a missing/fallback title
-     * never overwrites a stored one.
+     * never overwrites a stored one. The stored title is updated only after Telegram
+     * accepts the edit, so a gated or failed edit retries on the next eligible event.
      */
     syncTitle(sessionId: string, title: string | undefined, state: 'working' | 'idle'): void;
+    /** Queue one quiet title edit and persist the title only when Telegram accepts it. */
+    private queueTitleEdit;
     /** Rename an active topic with the state icon on a quiet edit. */
     rename(sessionId: string, state: 'working' | 'idle'): void;
     /** Mark one session archived: persist the marker even while delivery is gated. */

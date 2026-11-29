@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatTelegramHtml, stripTelegramHtml } from '../src/host/format.js'
+import { formatTelegramHtml, stripTelegramHtml, trimFormattedHtml } from '../src/host/format.js'
 import { TRIM_MARKER, trimText } from '../src/host/outbox.js'
 
 describe('Telegram assistant formatting', () => {
@@ -26,5 +26,36 @@ describe('Telegram assistant formatting', () => {
     const html = formatTelegramHtml(source)
     expect(source).toContain(TRIM_MARKER)
     expect(stripTelegramHtml(html).length).toBeLessThanOrEqual(60)
+  })
+
+  it('requires matched, word-bounded emphasis delimiters', () => {
+    expect(formatTelegramHtml('MAX_TEXT_CHARS')).toBe('MAX_TEXT_CHARS')
+    expect(formatTelegramHtml('snake_case_name')).toBe('snake_case_name')
+    expect(formatTelegramHtml('**alpha__')).toBe('**alpha__')
+    expect(formatTelegramHtml('__alpha**')).toBe('__alpha**')
+    expect(formatTelegramHtml('**bold** and __also__ and *soft* and _also_')).toBe(
+      '<b>bold</b> and <b>also</b> and <i>soft</i> and <i>also</i>',
+    )
+  })
+
+  it('keeps image syntax literal and renders a code-labeled link', () => {
+    expect(formatTelegramHtml('![alt](https://example.com/i.png)')).toBe(
+      '![alt](https://example.com/i.png)',
+    )
+    expect(formatTelegramHtml('[`code`](https://example.com)')).toBe(
+      '<a href="https://example.com"><code>code</code></a>',
+    )
+  })
+
+  it('supports balanced parentheses in link URLs', () => {
+    expect(formatTelegramHtml('[wiki](https://en.wikipedia.org/wiki/Foo_(bar))')).toBe(
+      '<a href="https://en.wikipedia.org/wiki/Foo_(bar)">wiki</a>',
+    )
+  })
+
+  it('trims rendered text without splitting tags or entities', () => {
+    expect(trimFormattedHtml('<b>alpha</b> &amp; beta', 8, '…')).toBe('<b>alpha</b> &amp;…')
+    expect(trimFormattedHtml('<i>abcdefgh</i>', 5, '…')).toBe('<i>abcd</i>…')
+    expect(trimFormattedHtml('<b>alpha</b>', 10, '…')).toBe('<b>alpha</b>')
   })
 })

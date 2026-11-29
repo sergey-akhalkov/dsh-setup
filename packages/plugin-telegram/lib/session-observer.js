@@ -9,6 +9,8 @@ export class SessionObserver {
     // shortcut: handled identities live for one live turn; a mid-turn reload can
     // repeat the final text at turn end, upgrade to a durable cursor if that matters.
     streamed = new Map();
+    /** Highest turn whose end was handled per session; stale events never reopen it. */
+    closedTurns = new Map();
     /** One ordered chain per session: a stalled session never blocks another. */
     queues = new Map();
     /** The latest completion retained while the session's topic is not active. */
@@ -30,12 +32,21 @@ export class SessionObserver {
     observe(session, event) {
         if (this.stopped || !isRootSession(session))
             return;
-        // Arrival-time gate: refusing before the per-session queue keeps a message
-        // observed while delivery was closed from sending after the gate reopens.
         const message = assistantTextMessageOf(event);
-        if (message !== undefined && this.refuseSuspended(session.id, message))
+        if (message !== undefined) {
+            if (this.isClosedTurn(session.id, message.turn))
+                return;
+            // Arrival-time gate: refusing before the per-session queue keeps a message
+            // observed while delivery was closed from sending after the gate reopens.
+            if (this.refuseSuspended(session.id, message))
+                return;
+        }
+        const end = turnEndOf(event);
+        if (end !== undefined && this.isClosedTurn(session.id, end.turn))
             return;
-        this.enqueue(session.id, () => this.handle(session, event), `session event handling failed for ${session.id}`);
+        // Delivery state at turn-end arrival decides whether the completion may send.
+        const closedAtArrival = end !== undefined && !this.options.outbox.deliveryEnabled;
+        this.enqueue(session.id, () => this.handle(session, event, closedAtArrival), `session event handling failed for ${session.id}`);
     }
     /** Observe an `agent/error` outside the turn-end path. */
     observeAgentError(agent, turn, error) {
@@ -57,7 +68,7 @@ export class SessionObserver {
                 this.retainCompletion(sessionId, text, title);
                 return;
             }
-            await this.options.outbox.send(threadId, text, { maxChars: this.options.maxTextChars });
+            await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), text, { maxChars: this.options.maxTextChars });
         }, `agent error handling failed for ${sessionId}`);
     }
     /** Archive one topic quietly; called by the workspace notification and startup reconcile. */
@@ -116,13 +127,23 @@ export class SessionObserver {
                 this.queues.delete(sessionId);
         });
     }
-    async handle(session, event) {
+    async handle(session, event, closedAtArrival = false) {
         if (this.stopped)
             return;
         const sessionId = session.id;
         const title = this.options.titleFor(sessionId);
+        const eventTurn = readTurn(event);
+        if (eventTurn !== undefined && this.isClosedTurn(sessionId, eventTurn))
+            return;
         const end = turnEndOf(event);
         if (end === undefined) {
+            const message = assistantTextMessageOf(event);
+            // Read the gate before the possibly cold topic lookup: a gate closed at that
+            // lookup must refuse even if it reopens before the await resumes.
+            if (message !== undefined && !this.options.outbox.deliveryEnabled) {
+                this.recordRefusal(sessionId, this.streamedTurn(sessionId, message.turn), message.messageId, 'delivery is suspended');
+                return;
+            }
             // Ensure the topic on the session's first observed event, even before turn/start.
             const topic = await this.options.topics.ensure(sessionId, title);
             // The unload may have happened while a cold topic lookup was in flight.
@@ -130,7 +151,7 @@ export class SessionObserver {
                 return;
             const marker = event.type === 'turn/start' ||
                 event.type === 'step/start' ||
-                assistantTextMessageOf(event) !== undefined ||
+                message !== undefined ||
                 this.openTurns.has(sessionId)
                 ? 'working'
                 : 'idle';
@@ -150,9 +171,13 @@ export class SessionObserver {
                 this.options.outbox.startTyping(threadId, sessionId);
                 return;
             }
-            const message = assistantTextMessageOf(event);
             if (message !== undefined)
-                await this.forwardAssistantText(sessionId, threadId, message);
+                await this.forwardAssistantText(sessionId, message);
+            return;
+        }
+        // A repeated end for a closed turn never re-runs the completion or cleanup.
+        if (this.isClosedTurn(sessionId, end.turn)) {
+            this.streamed.delete(this.streamedKey(sessionId, end.turn));
             return;
         }
         // A turn end never waits for a creation: the thread is read synchronously, and
@@ -164,6 +189,8 @@ export class SessionObserver {
         this.options.topics.rename(sessionId, 'idle');
         const streamed = this.streamed.get(this.streamedKey(sessionId, end.turn));
         this.streamed.delete(this.streamedKey(sessionId, end.turn));
+        // Close the turn before any send so a duplicate end cannot run it twice.
+        this.closedTurns.set(sessionId, end.turn);
         if (end.kind === 'completed') {
             const final = assistantTextMessageOfTurn(session.snapshotEvents(), end.turn);
             const text = final?.text ?? '(the turn completed without assistant text)';
@@ -172,6 +199,10 @@ export class SessionObserver {
             if (final !== undefined &&
                 streamed?.turn === end.turn &&
                 handled(streamed, final.messageId)) {
+                return;
+            }
+            if (closedAtArrival) {
+                this.options.warn?.(`completion refused for ${sessionId}: delivery is suspended`);
                 return;
             }
             await this.sendCompletion(sessionId, text, title, true);
@@ -183,6 +214,10 @@ export class SessionObserver {
         if (this.notifiedErrorTurns.get(sessionId) === end.turn)
             return;
         this.notifiedErrorTurns.set(sessionId, end.turn);
+        if (closedAtArrival) {
+            this.options.warn?.(`completion refused for ${sessionId}: delivery is suspended`);
+            return;
+        }
         const reason = end.errorText === undefined ? '' : `: ${end.errorText}`;
         await this.sendCompletion(sessionId, `❌ Session error (${sessionName(title)})${reason}`, title);
     }
@@ -196,19 +231,17 @@ export class SessionObserver {
         await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), text, { maxChars: this.options.maxTextChars, ...(format ? { format: 'html' } : {}) });
     }
     /** Forward one assistant text message, at most once per message identity. */
-    async forwardAssistantText(sessionId, threadId, message) {
+    async forwardAssistantText(sessionId, message) {
         const streamed = this.streamedTurn(sessionId, message.turn);
         if (handled(streamed, message.messageId))
             return;
-        if (threadId === undefined) {
-            // The gate can close between arrival and this first topic lookup; the text
-            // must not be recovered later by the turn-end completion.
-            if (!this.options.outbox.deliveryEnabled) {
-                this.recordRefusal(sessionId, streamed, message.messageId, 'delivery is suspended');
-            }
+        if (!this.options.outbox.deliveryEnabled) {
+            this.recordRefusal(sessionId, streamed, message.messageId, 'delivery is suspended');
             return;
         }
         try {
+            // Queue through the live resolver so a topic that activates before the FIFO
+            // slot is not lost; an undefined resolution cancels instead of misrouting.
             const sent = await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), message.text, { maxChars: this.options.maxTextChars, format: 'html' });
             if (sent)
                 streamed.delivered.add(message.messageId);
@@ -220,8 +253,8 @@ export class SessionObserver {
                 this.recordRefusal(sessionId, streamed, message.messageId, errorMessageOf(error));
                 return;
             }
-            // A transport timeout may hide an accepted send; never resend it blindly.
-            if (error instanceof TelegramError && error.code === 'network') {
+            // A timeout or ambiguous 5xx may hide an accepted send; never resend blindly.
+            if (error instanceof TelegramError && (error.code === 'network' || error.code === 'server')) {
                 streamed.uncertain.add(message.messageId);
                 this.options.warn?.(`assistant message outcome uncertain for ${sessionId}: ${errorMessageOf(error)}`);
                 return;
@@ -260,6 +293,11 @@ export class SessionObserver {
     }
     streamedKey(sessionId, turn) {
         return `${sessionId}\u0000${String(turn)}`;
+    }
+    /** Whether a turn's end was already handled for this session. */
+    isClosedTurn(sessionId, turn) {
+        const closed = this.closedTurns.get(sessionId);
+        return closed !== undefined && turn <= closed;
     }
     /**
      * Keep the latest completion and trigger the creation whose success flushes it,

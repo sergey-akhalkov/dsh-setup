@@ -30,7 +30,8 @@ const STATE_ICONS: Readonly<Record<TopicState, string>> = {
 /** One formatter owns every topic name: room for the state icon, then the title. */
 export function topicName(title: string, state: TopicState): string {
   const icon = STATE_ICONS[state]
-  const characters = [...(title.trim() === '' ? 'Session' : title.trim())]
+  // A legacy stored title (old Session fragment) renders as Untitled everywhere.
+  const characters = [...displayTitle(title)]
   const room = TOPIC_NAME_LIMIT - [...icon].length - 1
   return `${icon} ${characters.slice(0, room).join('')}`
 }
@@ -63,12 +64,16 @@ export interface TopicManagerOptions {
   readonly onForbidden?: () => void
   /** The configured notice cap for failure messages. */
   readonly maxChars?: number
+  /** Whether the workspace registry says the session was archived. */
+  readonly isArchived?: (sessionId: string) => boolean
 }
 
 /** The topic manager. */
 export class TopicManager {
   private readonly now: () => number
   private readonly creating = new Map<string, Promise<TopicRecord | undefined>>()
+  /** Title updates not yet confirmed by Telegram, so a gated edit retries. */
+  private readonly pendingTitles = new Map<string, { title: string; state: 'working' | 'idle' }>()
 
   constructor(private readonly options: TopicManagerOptions) {
     this.now = options.now ?? Date.now
@@ -87,6 +92,8 @@ export class TopicManager {
   /** Read or create the topic for one session; an archived or failed one is not recreated. */
   async ensure(sessionId: string, title?: string): Promise<TopicRecord | undefined> {
     if (this.options.isRoot?.(sessionId) === false) return undefined
+    // An evicted mapping must not recreate a topic for a workspace-archived session.
+    if (this.options.isArchived?.(sessionId) === true) return undefined
     const existing = this.record(sessionId)
     if (existing !== undefined) {
       if (existing.status === 'active' && !existing.archived) return existing
@@ -117,6 +124,7 @@ export class TopicManager {
     if (chatId === undefined) return
     for (const topic of this.records()) {
       if (topic.status !== 'creating' || topic.archived) continue
+      if (this.options.isArchived?.(topic.sessionId) === true) continue
       // A creation already in flight must not consume the recorded retry.
       if (this.creating.has(topic.sessionId)) continue
       // A gated run neither creates nor consumes the retry.
@@ -143,6 +151,7 @@ export class TopicManager {
   async explicitRetry(sessionId: string): Promise<TopicRecord | undefined> {
     if (this.options.canAct?.() === false) return undefined
     if (this.options.isRoot?.(sessionId) === false) return undefined
+    if (this.options.isArchived?.(sessionId) === true) return undefined
     const chatId = this.options.chatId()
     if (chatId === undefined) return undefined
     const topic = this.record(sessionId)
@@ -163,21 +172,43 @@ export class TopicManager {
   /**
    * Adopt a later host title on an existing active topic. A real host title may
    * replace a stored fallback or an earlier real title; a missing/fallback title
-   * never overwrites a stored one.
+   * never overwrites a stored one. The stored title is updated only after Telegram
+   * accepts the edit, so a gated or failed edit retries on the next eligible event.
    */
   syncTitle(sessionId: string, title: string | undefined, state: 'working' | 'idle'): void {
     if (isFallbackTitle(title)) return
     const next = displayTitle(title)
     const topic = this.record(sessionId)
     if (topic === undefined || topic.archived || topic.threadId === null) return
-    if (topic.status !== 'active' || topic.title === next) return
-    this.options.state.save((current) => {
-      const record = current.topics[sessionId]
-      if (record === undefined || record.archived) return
-      record.title = next
-      record.updatedAt = this.now()
+    if (topic.status !== 'active') return
+    const pending = this.pendingTitles.get(sessionId)
+    if (pending === undefined && topic.title === next) return
+    if (pending !== undefined && pending.title === next && pending.state === state) {
+      // A retry of the same pending edit after a gated skip.
+      this.queueTitleEdit(sessionId, next, state)
+      return
+    }
+    this.pendingTitles.set(sessionId, { title: next, state })
+    this.queueTitleEdit(sessionId, next, state)
+  }
+
+  /** Queue one quiet title edit and persist the title only when Telegram accepts it. */
+  private queueTitleEdit(sessionId: string, title: string, state: 'working' | 'idle'): void {
+    const threadId = this.record(sessionId)?.threadId
+    if (threadId === null || threadId === undefined) return
+    this.options.outbox.editTopicName(threadId, topicName(title, state), {
+      onSuccess: () => {
+        const pending = this.pendingTitles.get(sessionId)
+        if (pending !== undefined && pending.title !== title) return
+        this.pendingTitles.delete(sessionId)
+        this.options.state.save((current) => {
+          const record = current.topics[sessionId]
+          if (record === undefined || record.archived) return
+          record.title = title
+          record.updatedAt = this.now()
+        })
+      },
     })
-    this.options.outbox.editTopicName(topic.threadId, topicName(next, state))
   }
 
   /** Rename an active topic with the state icon on a quiet edit. */
@@ -185,11 +216,16 @@ export class TopicManager {
     if (this.options.canAct?.() === false) return
     const topic = this.record(sessionId)
     if (topic === undefined || topic.archived || topic.threadId === null) return
-    this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, state))
+    // An adopted title not yet confirmed still owns the next quiet rename.
+    const pending = this.pendingTitles.get(sessionId)
+    if (pending !== undefined) pending.state = state
+    const title = pending?.title ?? topic.title
+    this.options.outbox.editTopicName(topic.threadId, topicName(title, state))
   }
 
   /** Mark one session archived: persist the marker even while delivery is gated. */
   archive(sessionId: string): TopicRecord | undefined {
+    this.pendingTitles.delete(sessionId)
     const topic = this.options.state.archiveTopic(sessionId)
     if (topic === undefined) return undefined
     this.options.outbox.stopTypingSession(sessionId)
@@ -249,6 +285,8 @@ export class TopicManager {
   async replaceMissingThread(sessionId: string): Promise<TopicRecord | undefined> {
     if (this.options.canAct?.() === false) return undefined
     if (this.options.isRoot?.(sessionId) === false) return undefined
+    if (this.options.isArchived?.(sessionId) === true) return undefined
+    this.pendingTitles.delete(sessionId)
     const topic = this.record(sessionId)
     if (topic === undefined || topic.archived) return undefined
     if (topic.replacements >= 1) {
@@ -297,7 +335,8 @@ export class TopicManager {
   ): Promise<TopicRecord | undefined> {
     const record = this.record(sessionId)
     if (record === undefined) return undefined
-    // Re-check the live gate and binding immediately before the API call.
+    // Re-check the live gate, archive registry, and binding right before the API call.
+    if (this.options.isArchived?.(sessionId) === true) return undefined
     if (this.options.canAct?.() === false) return undefined
     if (this.options.chatId() !== chatId) return undefined
     let updated: TopicRecord | undefined

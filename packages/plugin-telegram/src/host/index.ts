@@ -124,6 +124,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const session = sessions.get(sessionId)
       return session === undefined ? undefined : isRootSession(session)
     },
+    isArchived: (sessionId) => workspaceRegistry?.archivedSessionIds.includes(sessionId) === true,
     onActive: (sessionId) => observerRef?.flushCompletion(sessionId),
     onForbidden: () => bridge?.onForbidden(),
     maxChars: resolvedConfig.maxTextChars,

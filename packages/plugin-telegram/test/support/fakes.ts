@@ -63,6 +63,15 @@ export interface EditedMessage {
   readonly keyboard?: InlineKeyboard | null
 }
 
+/** One ordered observable Telegram operation for shared ordering assertions. */
+export interface TraceEntry {
+  readonly kind: 'send' | 'edit' | 'topic-edit' | 'action' | 'create'
+  readonly text?: string
+  readonly name?: string
+  readonly threadId?: number
+  readonly at: number
+}
+
 /** In-memory Telegram API with injectable failures. */
 export class FakeTelegram {
   botId = 900
@@ -76,6 +85,8 @@ export class FakeTelegram {
   readonly answered: string[] = []
   readonly topics: { chatId: number; threadId: number; name: string }[] = []
   readonly topicEdits: { chatId: number; threadId: number; name: string }[] = []
+  /** Every send/edit/create in call order, for ordering assertions. */
+  readonly trace: TraceEntry[] = []
   sendErrors: Error[] = []
   editErrors: Error[] = []
   editTopicErrors: Error[] = []
@@ -146,6 +157,12 @@ export class FakeTelegram {
       at: this.now(),
     }
     this.sent.push(message)
+    this.trace.push({
+      kind: 'send',
+      text,
+      at: this.now(),
+      ...(options.threadId === undefined ? {} : { threadId: options.threadId }),
+    })
     return Promise.resolve({
       message_id: message.messageId,
       chat: { id: chatId },
@@ -168,6 +185,7 @@ export class FakeTelegram {
       text,
       ...(options.replyMarkup === undefined ? {} : { keyboard: options.replyMarkup }),
     })
+    this.trace.push({ kind: 'edit', text, at: this.now() })
     return Promise.resolve(true)
   }
 
@@ -182,6 +200,11 @@ export class FakeTelegram {
     const error = this.actionErrors.shift()
     if (error !== undefined) return Promise.reject(error)
     this.actions.push({ chatId, ...(threadId === undefined ? {} : { threadId }) })
+    this.trace.push({
+      kind: 'action',
+      at: this.now(),
+      ...(threadId === undefined ? {} : { threadId }),
+    })
     return Promise.resolve(true)
   }
 
@@ -194,6 +217,7 @@ export class FakeTelegram {
     if (error !== undefined) return Promise.reject(error)
     const threadId = this.nextThreadId++
     this.topics.push({ chatId, threadId, name })
+    this.trace.push({ kind: 'create', name, threadId, at: this.now() })
     return Promise.resolve({ message_thread_id: threadId, name })
   }
 
@@ -201,6 +225,7 @@ export class FakeTelegram {
     const error = this.editTopicErrors.shift()
     if (error !== undefined) return Promise.reject(error)
     this.topicEdits.push({ chatId, threadId, name })
+    this.trace.push({ kind: 'topic-edit', name, threadId, at: this.now() })
     return Promise.resolve(true)
   }
 
@@ -483,6 +508,7 @@ export function createHarness(
     readonly questionTtlMs?: number
     readonly approvalWaitMs?: number
     readonly maxTextChars?: number
+    readonly minIntervalMs?: number
     readonly startPolling?: boolean
     readonly sleep?: (ms: number) => Promise<void>
     readonly sessionExists?: (sessionId: string) => Promise<boolean>
@@ -512,7 +538,7 @@ export function createHarness(
   const outbox = new Outbox({
     client: telegram,
     chatId,
-    minIntervalMs: 0,
+    minIntervalMs: options.minIntervalMs ?? 0,
     typingIntervalMs: 0,
     now: clock.now,
     sleep: clock.sleep,
@@ -551,6 +577,7 @@ export function createHarness(
         ? undefined
         : session.header.origin !== 'subagent' && session.header.isSeeded !== true
     },
+    isArchived: (sessionId) => workspace.archivedSessionIds.includes(sessionId),
     onActive: (sessionId) => observerRef?.flushCompletion(sessionId),
   })
   topicsRef = topics
