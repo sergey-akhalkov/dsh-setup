@@ -59,9 +59,11 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   fork children get no topic. The name is truncated to Telegram's 128-character limit. Archive
   renames the topic and stops routing; history stays. A topic Telegram reports missing is recreated
   once; a second failure is reported in `/sessions`. If Telegram creates a topic but its response is
-  lost, the automatic retry can create a duplicate; text sent to the unlinked copy is ignored, so
-  confirm the linked topic in the picker before deleting the duplicate, then retry explicitly from
-  `/sessions`.
+  lost, the automatic retry can create a duplicate; text sent to the unlinked copy is ignored. If
+  that retry succeeds, select the session in `/sessions`, keep the topic that receives the
+  confirmation, and delete the unlinked duplicate. If the retry outcome is unknown again, use
+  **Retry topic** in `/sessions` first, then confirm the linked topic before deleting any
+  duplicates.
 - **Notifications.** A completed turn sends one new message with the final assistant text, trimmed to
   the configured cap and marked when trimmed. An error sends one message; a paired `agent/error` and
   turn-end error produce one. Telegram never notifies on an edit, so status changes are quiet renames.
