@@ -1524,11 +1524,24 @@ export function apply(ctx, config = {}) {
             const record = recordPath === undefined
                 ? undefined
                 : await readUnitReviewRecord(workspace, definition, reviewStep, change, recordId);
-            if (record !== undefined && record.runId === run.id && recordPath !== undefined) {
+            if (record !== undefined &&
+                (record.runId === run.id || record.runId === undefined) &&
+                recordPath !== undefined) {
                 const stored = run.steps.find((entry) => entry.id === reviewStep.id);
                 const verdict = record.verdict;
                 const digest = typeof record.digest === 'string' ? record.digest : undefined;
-                if (stored?.state === 'blocked' &&
+                // A record published by an older build omits `runId`; it proves the
+                // unit's round only through the step contract (an accepted PASS). A
+                // record naming a different run never settles this one.
+                const namesRun = record.runId === run.id;
+                if (verdict === 'ERROR' && record.failureClass !== 'invalid-output') {
+                    // A start, transport, or discarded-input ERROR proves no attempt
+                    // outcome: it keeps the retry eligibility instead of reusing a stored
+                    // blocked settlement (a stale blocked step must not mask a retry).
+                    return undefined;
+                }
+                if (namesRun &&
+                    stored?.state === 'blocked' &&
                     stored.evidence?.kind === 'record' &&
                     stored.evidence.path === recordPath &&
                     stored.evidence.digest === digest) {
@@ -1565,12 +1578,20 @@ export function apply(ctx, config = {}) {
                     return setRunStatus(settled, 'blocked', journal.time(), stored.reason);
                 }
                 const evidence = { kind: 'record', path: recordPath, digest: digest ?? '' };
+                // The fresh-round remedy names the recovered unit, so following it
+                // retries this section or task instead of the first unapproved unit.
+                const selector = typeof run.context.section === 'string' && run.context.section !== ''
+                    ? `, section: ${JSON.stringify(run.context.section)}`
+                    : recordId === undefined
+                        ? ''
+                        : `, task: ${JSON.stringify(recordId)}`;
                 if (verdict === 'PASS' && digest !== undefined) {
                     const declared = reviewStep.evidence ?? { kind: 'declaration' };
                     const check = await verifyEvidence(declared, {
                         workspace,
                         values: run.context,
                         runGit: defaultGit,
+                        records: new Map([[recordPath, record]]),
                     });
                     if (check.ok && check.evidence.path === recordPath && check.evidence.digest === digest) {
                         const reviewedRun = setRunStatus(settleStep(run, reviewStep.id, 'done', {
@@ -1596,22 +1617,33 @@ export function apply(ctx, config = {}) {
                         return stillPending ? reviewed : setRunStatus(reviewed, 'completed', journal.time());
                     }
                     const reason = `the stored PASS at ${recordPath} does not satisfy the step: ${check.ok ? 'the verified evidence is not this record' : check.failure.detail}`;
+                    if (!namesRun)
+                        return undefined;
                     return setRunStatus(settleStep(run, reviewStep.id, 'blocked', {
                         at: journal.time(),
                         reason: reason.slice(0, 400),
                         evidence,
                     }), 'blocked', journal.time(), reason.slice(0, 400));
                 }
+                if (!namesRun)
+                    return undefined;
                 if (verdict === 'FINDINGS') {
                     const recordFindings = Array.isArray(record.findings)
                         ? record.findings
                         : [];
                     const findings = recordFindings.length;
-                    const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`;
+                    const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}"${selector})`;
                     return setRunStatus(settleStep(run, reviewStep.id, 'blocked', {
                         at: journal.time(),
                         reason,
                         evidence,
+                        // Persist the structured settlement now: the first unchanged
+                        // close compares it instead of demoting the record to failed.
+                        settlement: {
+                            verdict: 'FINDINGS',
+                            findings,
+                            classes: concentratedClassText(concentratedFindingClasses(recordFindings)) ?? '',
+                        },
                     }), 'blocked', journal.time(), reason);
                 }
                 if (verdict === 'ERROR' && record.failureClass === 'invalid-output') {
@@ -1619,12 +1651,17 @@ export function apply(ctx, config = {}) {
                         ? record.findings
                         : [];
                     const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : '';
-                    const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`;
+                    const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}"${selector})`;
                     return setRunStatus(settleStep(run, reviewStep.id, 'blocked', {
                         at: journal.time(),
                         reason,
                         evidence,
                         failureClass: 'invalid-output',
+                        settlement: {
+                            verdict: 'ERROR',
+                            findings: recordFindings.length,
+                            classes: concentratedClassText(concentratedFindingClasses(recordFindings)) ?? '',
+                        },
                     }), 'blocked', journal.time(), reason);
                 }
                 // A start/transport/discarded-input ERROR proves no attempt outcome: it
@@ -2339,21 +2376,32 @@ export function apply(ctx, config = {}) {
                         const settled = await settledWholeScopeOf(workspace, definition, suppressedStep, suppressedChange, reviewTimeoutMs());
                         if (settled !== undefined) {
                             // A matching PASS or older verdict suppresses the event start,
-                            // but an unconsumed explicit retry for this definition/change
-                            // still owns its resume: leave it for the start callback.
+                            // but an unconsumed explicit retry of this session still owns its
+                            // resume. The full matcher decides: a foreign or ineligible run
+                            // must not lift the suppression and start a fresh local round.
                             const auth = storedAuth;
-                            const published = auth === undefined
+                            const runs = auth === undefined ? [] : await listAuthenticatedRuns(workspace, auth);
+                            const published = await publishedReviewRunId(workspace, definition, suppressedStep, suppressedChange);
+                            const reviewKey = reviewKeyOfContext(suppressedStep, { name: suppressedChange });
+                            const retry = runs.filter((run) => run.context.explicitReview === true &&
+                                run.context.explicitReviewConsumed !== true);
+                            const explicitRetry = reviewKey === undefined
                                 ? undefined
-                                : await publishedReviewRunId(workspace, definition, suppressedStep, suppressedChange);
-                            const explicitRetry = auth !== undefined &&
-                                (await listAuthenticatedRuns(workspace, auth)).some((run) => run.status === 'interrupted' &&
-                                    run.definition.id === definition.id &&
-                                    run.context.name === suppressedChange &&
-                                    run.context.explicitReview === true &&
-                                    run.context.explicitReviewConsumed !== true &&
-                                    run.id !== published);
-                            if (!explicitRetry)
+                                : resumeCandidateFor({
+                                    runs: retry,
+                                    definition,
+                                    definitionVersion: definition.version,
+                                    session: input.session,
+                                    step: suppressedStep,
+                                    reviewKey,
+                                    ...(published === undefined ? {} : { publishedRunId: published }),
+                                });
+                            if (explicitRetry !== undefined) {
+                                explicitTargets.set(`${definition.id}\0${suppressedChange}`, explicitRetry.id);
+                            }
+                            else {
                                 suppressed.set(definition.id, { change: suppressedChange, settled });
+                            }
                         }
                     }
                     const rows = await evaluateDefinitions(suppressed.size === 0
@@ -2454,6 +2502,19 @@ export function apply(ctx, config = {}) {
                                 // sections can share a task (identical text hashes alike), and
                                 // the pre-event live list does not see either start.
                                 const startedCovered = new Set();
+                                const taskIdsOf = (values) => Array.isArray(values.taskIds)
+                                    ? values.taskIds.filter((id) => typeof id === 'string')
+                                    : typeof values.taskId === 'string'
+                                        ? [values.taskId]
+                                        : [];
+                                // A section that grew over the context limit while the start
+                                // waited falls back to the refreshed section's missing tasks,
+                                // including a task checked during the wait.
+                                const refreshedMissingOf = async (sectionKey, fallback) => {
+                                    const refreshed = await reviewUnits(workspace, capture);
+                                    return (refreshed?.find((entry) => entry.section?.key === sectionKey)?.missing ??
+                                        fallback);
+                                };
                                 const start = async (context) => {
                                     if (stopped())
                                         return { ok: false, reason: 'the turn was stopped' };
@@ -2479,6 +2540,13 @@ export function apply(ctx, config = {}) {
                                     const outcome = mapOutcome(started);
                                     if (started.kind === 'started' && !started.resumed)
                                         startedThisEvent += 1;
+                                    // Coverage is the returned run's persisted selection, not the
+                                    // section's original ids: a refreshed start can drop a task
+                                    // the next section still needs.
+                                    if (started.kind === 'started' || started.kind === 'live') {
+                                        for (const id of taskIdsOf(started.run.context))
+                                            startedCovered.add(id);
+                                    }
                                     if (outcome.ok) {
                                         first ??= outcome;
                                     }
@@ -2564,20 +2632,18 @@ export function apply(ctx, config = {}) {
                                         // The section identity is a required run key, not prompt
                                         // payload: over the limit the unit falls back per task.
                                         if (Buffer.byteLength(JSON.stringify(context), 'utf8') > MAX_CONTEXT_BYTES) {
-                                            for (const task of unit.missing)
+                                            for (const task of await refreshedMissingOf(section.key, unit.missing)) {
                                                 await startTask(task.id);
+                                            }
                                             continue;
                                         }
                                         const outcome = await start(context);
-                                        if (outcome.ok) {
-                                            for (const id of coveredIds)
-                                                startedCovered.add(id);
-                                        }
-                                        else if (outcome.reason === SECTION_OVERFLOW_REASON) {
+                                        if (outcome.reason === SECTION_OVERFLOW_REASON) {
                                             // The section grew over the limit while the start waited:
-                                            // review the missing tasks individually.
-                                            for (const task of unit.missing)
+                                            // review the refreshed missing tasks individually.
+                                            for (const task of await refreshedMissingOf(section.key, unit.missing)) {
                                                 await startTask(task.id);
+                                            }
                                         }
                                     }
                                 }
@@ -5165,15 +5231,15 @@ export function apply(ctx, config = {}) {
         });
         if (complete !== undefined)
             return { complete };
-        // A cross-shape live run (a per-task reviewer) is a winner only when it
-        // covers every refreshed id; any intersection is a partial overlap.
+        // A cross-shape live run of this definition is a winner only when it covers
+        // every refreshed id; any intersection is a partial overlap. A foreign
+        // definition's admission is not this unit's coverage: keep scanning the
+        // same-definition persisted runs below instead of suppressing the overlap.
         const cross = wanted.length === 0
             ? undefined
-            : reviewScheduler.liveCovering(input.workspace, input.change, wanted);
-        if (cross !== undefined) {
+            : reviewScheduler.liveCovering(input.workspace, input.change, wanted, input.definition.id);
+        if (cross !== undefined && cross.definition.id === input.definition.id) {
             const covered = coveredIdsOf(cross.context);
-            if (cross.definition.id !== input.definition.id)
-                return {};
             if (wanted.length > 0 && wanted.every((id) => covered.includes(id))) {
                 return { complete: cross };
             }
@@ -5303,6 +5369,12 @@ export function apply(ctx, config = {}) {
             }
             if (current === undefined)
                 return;
+            // A pinned explicit retry must still be unconsumed under the lock: another
+            // start may have resumed and consumed it between discovery and this read.
+            if (input.targetId !== undefined &&
+                (current.context.explicitReview !== true || current.context.explicitReviewConsumed === true)) {
+                return;
+            }
             const currentRecordId = typeof current.context.taskId === 'string' ? current.context.taskId : undefined;
             const stillPublished = await publishedReviewRunId(input.workspace, input.definition, step, change, currentRecordId);
             // The authenticated read goes through the same predicate as discovery:
@@ -5641,6 +5713,11 @@ export function apply(ctx, config = {}) {
             }
             const command = shellCommandOf(exec);
             const definitions = await definitionsFor(workspace);
+            // Startup recovery must finish before the dedupe seed and admission: a
+            // crashed predecessor still reads `running` until recovery interrupts it,
+            // and a matching command with a new trigger identity would create a
+            // second run that the restart cleanup then supersedes.
+            await recoverIfNeeded(workspace);
             await seedTriggerIdentities(workspace, sessionId).catch(() => undefined);
             const releaseAdmission = await acquireAdmission(workspace);
             try {
@@ -6660,8 +6737,29 @@ export function apply(ctx, config = {}) {
                                 if (definition === undefined || reviewStep === undefined)
                                     continue;
                                 const key = reviewKeyOfContext(reviewStep, explicit.context);
-                                const handledKey = key === undefined ? undefined : `${definition.id}:${key}`;
-                                if (handledKey === undefined || handledExplicitKeys.has(handledKey))
+                                if (key === undefined)
+                                    continue;
+                                const handledKey = `${definition.id}:${key}`;
+                                if (handledExplicitKeys.has(handledKey))
+                                    continue;
+                                // The full matcher runs before the unit is marked handled: a
+                                // newest interrupted run with a stale key or definition version
+                                // must not displace an older eligible explicit retry.
+                                const recordId = typeof explicit.context.taskId === 'string'
+                                    ? explicit.context.taskId
+                                    : undefined;
+                                const publishedRunId = await publishedReviewRunId(workspace, definition, reviewStep, change, recordId);
+                                const matched = resumeCandidateFor({
+                                    runs: explicitRuns,
+                                    definition,
+                                    definitionVersion: definition.version,
+                                    session: sessionId,
+                                    step: reviewStep,
+                                    reviewKey: key,
+                                    ...(publishedRunId === undefined ? {} : { publishedRunId }),
+                                    targetId: explicit.id,
+                                });
+                                if (matched === undefined)
                                     continue;
                                 handledExplicitKeys.add(handledKey);
                                 const started = await startOrResumeReview({
@@ -6715,7 +6813,22 @@ export function apply(ctx, config = {}) {
                                 const contexts = identity === undefined
                                     ? unit.missing.map((task) => ({ name: change, taskId: task.id }))
                                     : [identity];
-                                let started = false;
+                                // A section that grew over the context limit while the start
+                                // waited falls back to the refreshed section's missing tasks,
+                                // including one checked during the wait.
+                                const refreshedMissingOf = async (sectionKey, fallback) => {
+                                    if (sectionKey === undefined)
+                                        return fallback;
+                                    const refreshed = await reviewUnits(workspace, change, settledUnitOf);
+                                    return (refreshed?.find((entry) => entry.section?.key === sectionKey)?.missing ??
+                                        fallback);
+                                };
+                                const recordStartedCoverage = (result) => {
+                                    if (result.kind !== 'started' && result.kind !== 'live')
+                                        return;
+                                    for (const id of taskIdsOf(result.run.context))
+                                        startedCovered.add(id);
+                                };
                                 for (const context of contexts) {
                                     if (stopped())
                                         return;
@@ -6733,16 +6846,11 @@ export function apply(ctx, config = {}) {
                                     const handled = await dispatchOutcome(outcome);
                                     if (handled === 'stopped')
                                         return;
-                                    if (handled === 'started')
-                                        started = true;
+                                    recordStartedCoverage(outcome);
                                     if (handled === 'overflow') {
-                                        // The refreshed section crossed the context limit while the
-                                        // lock waited: review the still-covered missing tasks
-                                        // individually, never a task the refreshed plan dropped.
-                                        const refreshedIds = new Set(outcome.kind === 'overflow' ? (outcome.ids ?? []) : []);
-                                        for (const task of unit.missing) {
-                                            if (!refreshedIds.has(task.id))
-                                                continue;
+                                        // Review the refreshed missing tasks individually, never a
+                                        // task the refreshed plan dropped.
+                                        for (const task of await refreshedMissingOf(unit.section?.key, unit.missing)) {
                                             const sub = await startOrResumeReview({
                                                 workspace,
                                                 sessionId,
@@ -6757,15 +6865,11 @@ export function apply(ctx, config = {}) {
                                             const subHandled = await dispatchOutcome(sub);
                                             if (subHandled === 'stopped')
                                                 return;
-                                            if (subHandled === 'started')
-                                                started = true;
+                                            recordStartedCoverage(sub);
                                         }
                                         break;
                                     }
                                 }
-                                if (started)
-                                    for (const task of unit.covered)
-                                        startedCovered.add(task.id);
                             }
                         }
                         if (dispatched.length === 0 || stopped())
@@ -6786,16 +6890,19 @@ export function apply(ctx, config = {}) {
                         releaseAdmission();
                     }
                 }
-                finally {
-                    // Every admission hint is scoped to this dispatch: an early return
-                    // must not leave a marker that outlives the start it guarded.
+                catch (error) {
+                    // A failed dispatch must not leave an admission hint behind.
                     for (const id of dispatchStarting)
                         reviewStarting.delete(id);
                     dispatchStarting.clear();
+                    throw error;
                 }
             };
             await dispatchDueUnits();
             if (stopped()) {
+                for (const id of dispatchStarting)
+                    reviewStarting.delete(id);
+                dispatchStarting.clear();
                 await refreshPromptRuns(workspace);
                 return;
             }
@@ -6814,79 +6921,101 @@ export function apply(ctx, config = {}) {
                 typeof run.context.name === 'string' &&
                 !activeChanges.has(run.context.name) &&
                 archivedChanges.has(run.context.name);
-            for (const run of ordered) {
-                // A stop after the dispatch must not start or persist another advance.
-                if (stopped())
-                    break;
-                const definition = definitions.find((entry) => entry.id === run.definition.id);
-                if (definition === undefined)
-                    continue;
-                const generation = resumeGenerationOverrides.get(run.id) ??
-                    runGenerationsAtRead.get(run.id) ??
-                    runGeneration(run.id);
-                if (archivedReviewRun(run, definition)) {
-                    // The review can never run for an archived change: settle an
-                    // unresolved run cancelled once so it stops holding the close (and a
-                    // maxRuns slot), and leave a terminal run's history untouched.
-                    const unresolved = run.status === 'running' || run.status === 'blocked';
-                    const settled = unresolved
-                        ? {
-                            ...run,
-                            status: 'cancelled',
-                            updatedAt: journal.time(),
-                            reason: 'the change was archived; the review no longer runs',
-                        }
-                        : run;
-                    if (settled !== run) {
-                        await persistRun(workspace, settled, auth, generation, sessionGenerationAtRead, run.updatedAt, stopped);
+            // A fresh run's admission hint lives until its advance hands off to the
+            // scheduler (or the run is skipped): clearing it earlier lets a
+            // concurrent start see a persisted run with neither marker nor executor.
+            const dispatchMarkerDone = (runId) => {
+                if (!dispatchStarting.delete(runId))
+                    return;
+                reviewStarting.delete(runId);
+            };
+            try {
+                for (const run of ordered) {
+                    // A stop after the dispatch must not start or persist another advance.
+                    if (stopped())
+                        break;
+                    const definition = definitions.find((entry) => entry.id === run.definition.id);
+                    if (definition === undefined) {
+                        dispatchMarkerDone(run.id);
+                        continue;
                     }
-                    advanced.set(run.id, settled);
-                    advancedGenerations.set(run.id, generation);
-                    definitionOf.set(run.id, definition);
-                    continue;
-                }
-                // A retro run must not complete on the record alone: while the host
-                // checkpoint remedy/age rule fails, keep the run open and steer.
-                if (workflowOwnsCheckpoint &&
-                    definition.id === 'retro' &&
-                    typeof run.context.checkpoint === 'string' &&
-                    checkpointTurnOf(run.context.checkpoint) === payload.turn) {
-                    const DEBUG_ISSUE = checkpointGateIssue(workspace, run.context.checkpoint, checkpointObservations(sessionId), checkpointApplicability.bottleneckAge, checkpointOptions(payload.turn));
-                    if (DEBUG_ISSUE !== undefined) {
+                    const generation = resumeGenerationOverrides.get(run.id) ??
+                        runGenerationsAtRead.get(run.id) ??
+                        runGeneration(run.id);
+                    if (archivedReviewRun(run, definition)) {
+                        // The review can never run for an archived change: settle an
+                        // unresolved run cancelled once so it stops holding the close (and a
+                        // maxRuns slot), and leave a terminal run's history untouched.
+                        const unresolved = run.status === 'running' || run.status === 'blocked';
+                        const settled = unresolved
+                            ? {
+                                ...run,
+                                status: 'cancelled',
+                                updatedAt: journal.time(),
+                                reason: 'the change was archived; the review no longer runs',
+                            }
+                            : run;
+                        if (settled !== run) {
+                            await persistRun(workspace, settled, auth, generation, sessionGenerationAtRead, run.updatedAt, stopped);
+                        }
+                        advanced.set(run.id, settled);
+                        advancedGenerations.set(run.id, generation);
+                        definitionOf.set(run.id, definition);
+                        dispatchMarkerDone(run.id);
+                        continue;
+                    }
+                    // A retro run must not complete on the record alone: while the host
+                    // checkpoint remedy/age rule fails, keep the run open and steer.
+                    if (workflowOwnsCheckpoint &&
+                        definition.id === 'retro' &&
+                        typeof run.context.checkpoint === 'string' &&
+                        checkpointTurnOf(run.context.checkpoint) === payload.turn) {
+                        const DEBUG_ISSUE = checkpointGateIssue(workspace, run.context.checkpoint, checkpointObservations(sessionId), checkpointApplicability.bottleneckAge, checkpointOptions(payload.turn));
+                        if (DEBUG_ISSUE !== undefined) {
+                            advanced.set(run.id, run);
+                            advancedGenerations.set(run.id, generation);
+                            definitionOf.set(run.id, definition);
+                            dispatchMarkerDone(run.id);
+                            continue;
+                        }
+                    }
+                    // A terminal task-review run is not advanced again; the gate below
+                    // still evaluates its change's completion coverage.
+                    if (run.definition.id === 'task-review' && run.status === 'failed') {
                         advanced.set(run.id, run);
                         advancedGenerations.set(run.id, generation);
                         definitionOf.set(run.id, definition);
+                        dispatchMarkerDone(run.id);
                         continue;
                     }
-                }
-                // A terminal task-review run is not advanced again; the gate below
-                // still evaluates its change's completion coverage.
-                if (run.definition.id === 'task-review' && run.status === 'failed') {
-                    advanced.set(run.id, run);
+                    const current = await advanceRun(workspace, run, definition, payload.agent, auth, legacy.installed, legacy.enabled, payload.turn, generation, sessionGenerationAtRead, stopSignal);
+                    advanced.set(run.id, current);
                     advancedGenerations.set(run.id, generation);
                     definitionOf.set(run.id, definition);
-                    continue;
-                }
-                const current = await advanceRun(workspace, run, definition, payload.agent, auth, legacy.installed, legacy.enabled, payload.turn, generation, sessionGenerationAtRead, stopSignal);
-                advanced.set(run.id, current);
-                advancedGenerations.set(run.id, generation);
-                definitionOf.set(run.id, definition);
-                // A superseded run no longer suppresses a restored identical event;
-                // this pass always visits every run, unlike the gate loop that breaks
-                // at the first refusal.
-                if (current.status === 'cancelled' && (current.reason ?? '').includes('superseded')) {
-                    const sessionSeen = seen.get(current.session);
-                    const released = new Set(current.triggerKeys ?? []);
-                    if (current.dedupeKey !== undefined)
-                        released.add(current.dedupeKey);
-                    for (const key of released)
-                        sessionSeen?.delete(key);
-                    // Invalidate the cached checked-task baseline for this change too:
-                    // a restore may land before the deletion event flushes.
-                    if (typeof current.context.name === 'string') {
-                        checkedTasksSeen.set(`${current.session}\u0000${current.context.name}`, new Set());
+                    dispatchMarkerDone(run.id);
+                    // A superseded run no longer suppresses a restored identical event;
+                    // this pass always visits every run, unlike the gate loop that breaks
+                    // at the first refusal.
+                    if (current.status === 'cancelled' && (current.reason ?? '').includes('superseded')) {
+                        const sessionSeen = seen.get(current.session);
+                        const released = new Set(current.triggerKeys ?? []);
+                        if (current.dedupeKey !== undefined)
+                            released.add(current.dedupeKey);
+                        for (const key of released)
+                            sessionSeen?.delete(key);
+                        // Invalidate the cached checked-task baseline for this change too:
+                        // a restore may land before the deletion event flushes.
+                        if (typeof current.context.name === 'string') {
+                            checkedTasksSeen.set(`${current.session}\u0000${current.context.name}`, new Set());
+                        }
                     }
                 }
+            }
+            finally {
+                // A stop, an exception, or a skipped advance leaves no hint behind.
+                for (const id of dispatchStarting)
+                    reviewStarting.delete(id);
+                dispatchStarting.clear();
             }
             // A review run is owed only by a session that created or modified its
             // change. The change watcher can only name the session active at
@@ -7312,7 +7441,7 @@ export function apply(ctx, config = {}) {
         }
         return identity;
     };
-    const toolHostFor = (agent, workspace, auth, definitions, sessionGenerationAtEntry) => {
+    const toolHostFor = (agent, workspace, auth, definitions, sessionGenerationAtEntry, entryTurn) => {
         const questions = questionsFor(agent);
         return {
             workspace,
@@ -7354,9 +7483,8 @@ export function apply(ctx, config = {}) {
             },
             startRun: async (definition, _at, selection) => {
                 const sessionId = String(agent.session.id);
-                // Bind the start to the turn that entered it before any await: a queued
-                // start must not observe a later turn's cancellation state.
-                const entryTurn = turnMetrics.get(sessionId)?.turn ?? turns.get(sessionId);
+                // The turn was captured at tool entry before authentication: a later
+                // turn must not decide this call's cancellation state.
                 const cancelled = () => turnCancelled(sessionId, entryTurn);
                 await recoverIfNeeded(workspace);
                 const reviewStep = definition.steps.find((step) => step.executor === 'review');
@@ -7496,7 +7624,7 @@ export function apply(ctx, config = {}) {
                     // the reviewer before the tool returns, so the gate waits on a live
                     // review instead of a run that only starts when the turn closes.
                     const legacyState = legacySignalState();
-                    const current = await advanceRun(workspace, run, definition, agent, auth, legacyState.installed, legacyState.enabled, turnMetrics.get(sessionId)?.turn ?? 1, undefined, undefined, undefined, () => turnCancelled(sessionId, turnMetrics.get(sessionId)?.turn ?? turns.get(sessionId)));
+                    const current = await advanceRun(workspace, run, definition, agent, auth, legacyState.installed, legacyState.enabled, entryTurn ?? 1, undefined, undefined, undefined, () => turnCancelled(sessionId, entryTurn));
                     return { run: current, firstStep: definition.steps[0]?.id ?? 'end' };
                 }
                 finally {
@@ -7641,9 +7769,12 @@ export function apply(ctx, config = {}) {
                 const agent = exec.agent;
                 if (agent === undefined)
                     throw new Error('workflows: the tool needs a live session');
-                // Capture the session lifecycle before any await: a disposal while
-                // the pre-run reads are pending must invalidate a resume.
-                const sessionGenerationAtEntry = sessionGeneration(String(agent.session.id));
+                // Capture the session lifecycle and turn before any await: a
+                // disposal or a later turn must invalidate this call, and a stop
+                // followed by a new turn must never activate a reviewer.
+                const sessionIdAtEntry = String(agent.session.id);
+                const sessionGenerationAtEntry = sessionGeneration(sessionIdAtEntry);
+                const entryTurn = turnMetrics.get(sessionIdAtEntry)?.turn ?? turns.get(sessionIdAtEntry);
                 const workspace = workspaceFor(services, agent.session);
                 if (workspace === undefined)
                     throw new Error('workflows: the session workspace is unavailable');
@@ -7653,7 +7784,7 @@ export function apply(ctx, config = {}) {
                     throw new Error('workflows: the host key is unavailable');
                 const definitions = await definitionsFor(workspace);
                 return {
-                    text: await executeWorkflowsTool(args, toolHostFor(agent, workspace, auth, definitions, sessionGenerationAtEntry)),
+                    text: await executeWorkflowsTool(args, toolHostFor(agent, workspace, auth, definitions, sessionGenerationAtEntry, entryTurn)),
                 };
             },
         }));

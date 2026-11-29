@@ -29,6 +29,14 @@ export declare function mergeReviewThread(workspace: string, key: string, review
  * must not make a stale leftover checkout look current.
  */
 export declare function syncSnapshotLeaseSequence(cwd: string, key: string, sequence: number, reviewCwd?: string): Promise<void>;
+/**
+ * Harness state exists at the workspace root and under a nested session's own
+ * directory. Every harness/scratch segment is excluded from reviewed inputs and
+ * from the frozen change copy: a provider thread map must never be review input
+ * or travel into another unit's checkout. The comparison is case-insensitive
+ * because Windows treats `.DSH` and `.dsh` as the same directory.
+ */
+export declare const containsHarnessState: (path: string) => boolean;
 /** One immutable review checkout; the digest binds to `tree`. */
 export interface ReviewSnapshot {
     /** Content tree the task digest binds to. */

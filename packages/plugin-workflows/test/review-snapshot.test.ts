@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { specDigest } from '../src/host/evidence.ts'
-import { defaultGit, type GitRunner } from '../src/host/git.ts'
+import { defaultGit, type GitRunner, ignoredForDigest } from '../src/host/git.ts'
 import {
   changedInputPaths,
   createReviewSnapshot,
@@ -199,6 +199,32 @@ describe('review snapshot', () => {
 
     await discardReviewSnapshot(dir, 'run-a', defaultGit)
     await expect(readFile(join(snapshot.worktree, 'src', 'kept.txt'))).rejects.toThrow()
+  })
+
+  it('excludes case-variant harness and scratch paths from reviewed inputs and digests', async () => {
+    // The comparison is path-string based here: CI runs on a case-insensitive
+    // filesystem, where `.DSH` and `.dsh` are one directory, so the strings are
+    // the only way to pin the Windows behavior on every platform.
+    expect(ignoredForDigest('.DSH/workflows/review-threads.json')).toBe(true)
+    expect(ignoredForDigest('.TMP/scratch')).toBe(true)
+    expect(ignoredForDigest('.tmp-workspace/checkout/a.ts')).toBe(true)
+    expect(ignoredForDigest('src/kept.txt')).toBe(false)
+
+    const dir = await repository()
+    await writeFile(join(dir, '.gitignore'), '.dsh/\n')
+    const changeDir = join(dir, 'openspec', 'changes', 'change-a')
+    await mkdir(changeDir, { recursive: true })
+    await writeFile(join(changeDir, 'tasks.md'), '- [x] 1.1 Task\n')
+    const before = await specDigest(changeDir)
+    // Nested harness/scratch state under the change directory is not change
+    // input, exactly as the frozen copy excludes it.
+    await mkdir(join(changeDir, '.dsh'), { recursive: true })
+    await writeFile(join(changeDir, '.dsh', 'threads.json'), '{"threads":[]}\n')
+    await mkdir(join(changeDir, '.tmp'), { recursive: true })
+    await writeFile(join(changeDir, '.tmp', 'scratch.txt'), 'scratch\n')
+    await mkdir(join(changeDir, '.tmp-workspace'), { recursive: true })
+    await writeFile(join(changeDir, '.tmp-workspace', 'copy.txt'), 'copy\n')
+    expect(await specDigest(changeDir)).toBe(before)
   })
 
   it('snapshots an unborn repository without an index', async () => {
@@ -923,6 +949,30 @@ describe('snapshot lifecycle', () => {
       threadId: 'thread-Y',
       sequence: 2,
     })
+  })
+
+  it('defers a rebuild when the leftover lease cannot be read', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-rebuild-deferred')
+    const leasePath = `${snapshot.worktree}.lease`
+    await rm(leasePath, { force: true })
+    // A lease path that is itself a directory cannot be parsed; its checkout
+    // may carry an unmerged thread, so the rebuild must wait like cleanup does.
+    await mkdir(leasePath, { recursive: true })
+    const reasons: string[] = []
+    const rebuilt = await createReviewSnapshot(
+      dir,
+      change('change-a', join(dir, 'openspec', 'changes', 'change-a')),
+      'run-rebuild-deferred',
+      defaultGit,
+      new AbortController().signal,
+      undefined,
+      (reason) => {
+        reasons.push(reason)
+      },
+    )
+    expect(rebuilt).toBeUndefined()
+    expect(reasons.join(' ')).toContain('rebuild was deferred')
+    expect(await readdir(snapshot.worktree).catch(() => undefined)).toBeDefined()
   })
 
   it('a pre-upgrade lease cannot overwrite a newer live settlement', async () => {

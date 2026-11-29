@@ -288,12 +288,16 @@ async function restoreReviewThreads(cwd: string, worktree: string, key: string):
 
 /**
  * Harness state exists at the workspace root and under a nested session's own
- * directory. Every `.dsh`/`.tmp` segment is excluded from reviewed inputs and
+ * directory. Every harness/scratch segment is excluded from reviewed inputs and
  * from the frozen change copy: a provider thread map must never be review input
- * or travel into another unit's checkout.
+ * or travel into another unit's checkout. The comparison is case-insensitive
+ * because Windows treats `.DSH` and `.dsh` as the same directory.
  */
-const containsHarnessState = (path: string): boolean =>
-  path.split(/[\\/]/u).some((segment) => segment === '.dsh' || segment === '.tmp')
+export const containsHarnessState = (path: string): boolean =>
+  path.split(/[\\/]/u).some((segment) => {
+    const lowered = segment.toLowerCase()
+    return lowered === '.dsh' || lowered === '.tmp' || lowered === '.tmp-workspace'
+  })
 
 const ignoredForDigest = (path: string): boolean => containsHarnessState(path)
 
@@ -814,6 +818,15 @@ export async function createReviewSnapshot(
   // rebuild takes the path unconditionally; a cleanup's owner guard runs under
   // the same lock and therefore sees the lease this rebuild writes.
   return withPathLock(snapshotChains, snapshotKey(cwd, name), async () => {
+    // A leftover whose lease cannot be read may carry a newer unmerged thread:
+    // cleanup defers it, and the rebuild must defer with it instead of
+    // overwriting a checkout whose evidence is still recoverable.
+    if ((await readSnapshotLeaseSequence(snapshotLeasePath(cwd, name))) === 'unreadable') {
+      onUnavailable?.(
+        'the previous review snapshot lease could not be read; the rebuild was deferred',
+      )
+      return undefined
+    }
     await discardSnapshotUnlocked(cwd, name, key, runGit)
     try {
       await runGit(['worktree', 'prune'], cwd)

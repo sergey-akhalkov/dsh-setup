@@ -1073,7 +1073,9 @@ async function settleFromRecord(input, record, recordPath, now) {
         check.evidence.path === recordPath &&
         check.evidence.digest === record.digest &&
         samePublication;
-    if (bound) {
+    // Only a PASS completes the step. The task-review contract also accepts an
+    // ERROR, so a bound ERROR must not be stored as a PASS settlement.
+    if (bound && record.verdict === 'PASS') {
         return settleStep(input.run, input.step.id, 'done', {
             at: now,
             evidence: check.evidence,
@@ -1085,9 +1087,7 @@ async function settleFromRecord(input, record, recordPath, now) {
     // allowed with the failure visible, approval and completion stay unavailable,
     // and the next advance retries the review. FINDINGS and a stale or foreign
     // record stay blocked.
-    const errorContract = !check.ok && samePublication && record.verdict === 'ERROR'
-        ? errorContractOf(declared)
-        : undefined;
+    const errorContract = samePublication && record.verdict === 'ERROR' ? errorContractOf(declared) : undefined;
     const provisional = errorContract === undefined ? undefined : await verifyEvidence(errorContract, input.context);
     if (provisional?.ok === true) {
         const detail = record.error ?? (check.ok ? '' : check.failure.detail);
@@ -1105,11 +1105,11 @@ async function settleFromRecord(input, record, recordPath, now) {
             ...(typeof record.failureClass === 'string' ? { failureClass: record.failureClass } : {}),
         });
     }
-    const reason = !check.ok
-        ? record.verdict === 'FINDINGS'
-            ? `the review returned FINDINGS (${String(record.findings.length)} P0/P1)${concentratedClassSuffix(record.findings)}; fix them and re-run the review`
-            : `the review record at ${recordPath} does not satisfy the step: ${check.failure.detail}`
-        : `the verified evidence is not the record this review wrote at ${recordPath}; the step stays open`;
+    const reason = record.verdict === 'FINDINGS'
+        ? `the review returned FINDINGS (${String(record.findings.length)} P0/P1)${concentratedClassSuffix(record.findings)}; fix them and re-run the review`
+        : !check.ok
+            ? `the review record at ${recordPath} does not satisfy the step: ${check.failure.detail}`
+            : `the verified evidence is not the record this review wrote at ${recordPath}; the step stays open`;
     return settleStep(input.run, input.step.id, 'blocked', {
         at: now,
         reason,
@@ -1290,7 +1290,14 @@ export async function settleStoredReviewRound(input) {
             settlement: signature,
         });
     }
-    const remedy = `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${input.definition.id}", change: "${settled.record.change}")`;
+    // The remedy names the settled unit, so following it retries this section or
+    // task instead of the first unapproved unit a bare change start would pick.
+    const selector = settled.record.section !== undefined && settled.record.section !== ''
+        ? `, section: ${JSON.stringify(settled.record.section)}`
+        : settled.record.taskId === undefined
+            ? ''
+            : `, task: ${JSON.stringify(settled.record.taskId)}`;
+    const remedy = `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${input.definition.id}", change: "${settled.record.change}"${selector})`;
     if (settled.verdict === 'FINDINGS') {
         const classSummary = concentratedClassSuffix(settled.record.findings);
         // An unchanged record keeps its state, reason, and timestamp even when a

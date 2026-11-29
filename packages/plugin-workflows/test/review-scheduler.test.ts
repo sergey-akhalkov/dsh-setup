@@ -364,6 +364,86 @@ describe('review scheduler', () => {
     scheduler.dispose()
   })
 
+  it('prefers a same-definition admission over a foreign intersecting one', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const definition = focusedTaskDefinition()
+    const foreign = { ...definition, id: 'foreign-review' } as Definition
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const scheduler = new ReviewScheduler(
+      {
+        enabled: true,
+        concurrency: 2,
+        maxQueued: 2,
+        maxAttempts: 1,
+        baseDelayMs: 0,
+        maxDelayMs: 0,
+        waitTimeoutMs: 10_000,
+      },
+      {
+        persistRun: async (_workspace, run) => run,
+        discardSnapshot: async () => undefined,
+      },
+    )
+    const taskA = 'a'.repeat(16)
+    const taskB = 'b'.repeat(16)
+    const enqueueFor = async (
+      entryDefinition: Definition,
+      taskId: string,
+      order: number,
+    ): Promise<string> => {
+      const run = createRun({
+        definition: entryDefinition.id,
+        trigger: 'fs.change',
+        session: 'session-1',
+        workspace: root,
+        context: { name: 'auth', taskId },
+        steps: ['review'],
+        now: 1_000 + order,
+      })
+      const request: ReviewRunInput = {
+        run,
+        definition: entryDefinition,
+        step: entryDefinition.steps[0] as Definition['steps'][number],
+        reviewer: reviewers(),
+        runner: {
+          run: async () => {
+            await gate
+            return { childId: `child-${String(order)}`, completed: true, text: fencedPASS(digest) }
+          },
+        },
+        context: { workspace: root, values: { name: 'auth' } },
+        change: 'auth',
+        task: { id: taskId, text: 'Task' },
+        prepared: { specDigest: digest },
+        timeoutMs: 5_000,
+        session: 'session-1',
+      }
+      const admission = await scheduler.enqueue({
+        workspace: root,
+        run,
+        request,
+        rule: 'task-review',
+        change: 'auth',
+        taskId,
+        digest,
+      })
+      expect(admission.kind).toBe('accepted')
+      return run.id
+    }
+    // The foreign reviewer is admitted first; a same-definition reviewer on the
+    // other task must still be found for the refreshed section's overlap check.
+    const foreignId = await enqueueFor(foreign, taskA, 1)
+    const ownId = await enqueueFor(definition, taskB, 2)
+    expect(scheduler.liveCovering(root, 'auth', [taskA, taskB])?.id).toBe(foreignId)
+    expect(scheduler.liveCovering(root, 'auth', [taskA, taskB], definition.id)?.id).toBe(ownId)
+    release?.()
+    await waitFor(async () => scheduler.summary().active === 0)
+    scheduler.dispose()
+  })
+
   it('refuses a task review covered by an already-admitted section review', async () => {
     const { root, digest } = await reviewWorkspace()
     const def = focusedTaskDefinition()

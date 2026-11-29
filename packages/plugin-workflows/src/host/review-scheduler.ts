@@ -397,14 +397,18 @@ export class ReviewScheduler {
    * A live review of this change that already covers one of these task ids: a
    * pending section run covers its recorded `taskIds`, a per-task run its own
    * id. A run with exactly this coverage is this unit's own successor and is
-   * left to the queue's identity check, so a retry is never blocked here.
+   * left to the queue's identity check, so a retry is never blocked here. When
+   * `definitionId` is given, an admission of that definition wins over a
+   * foreign one that happens to intersect first.
    */
   liveCovering(
     workspace: string,
     change: string,
     taskIds: readonly string[],
+    definitionId?: string,
   ): WorkflowRun | undefined {
     if (taskIds.length === 0) return undefined
+    let foreign: WorkflowRun | undefined
     for (const entry of this.admitted.values()) {
       if (entry.workspace !== workspace || entry.change !== change) continue
       const covered = coverageOf(entry.request)
@@ -412,9 +416,11 @@ export class ReviewScheduler {
       if (covered.length === taskIds.length && covered.every((id) => taskIds.includes(id))) {
         continue
       }
-      if (covered.some((id) => taskIds.includes(id))) return entry.run
+      if (!covered.some((id) => taskIds.includes(id))) continue
+      if (definitionId === undefined || entry.run.definition.id === definitionId) return entry.run
+      foreign ??= entry.run
     }
-    return undefined
+    return foreign
   }
 
   /**

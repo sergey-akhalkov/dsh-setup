@@ -19,7 +19,7 @@ import { isInside } from './fs-change.js'
 import type { GitRunner } from './git.js'
 import { readPortableApproval, reviewerBinding, taskReviewCoverage } from './parity.js'
 import { checkpointRecordError, localRecordError, portableRecordError } from './projection.js'
-import { reviewInputTree } from './review-snapshot.js'
+import { containsHarnessState, reviewInputTree } from './review-snapshot.js'
 import type { RunEvidence } from './runs.js'
 
 /**
@@ -130,6 +130,8 @@ export interface EvidenceContext {
   readonly nonCriticalStep?: boolean
   /** The host git runner a worktree-bound record digest is recomputed with. */
   readonly runGit?: GitRunner
+  /** Records the caller already read and validated, keyed by workspace-relative path. */
+  readonly records?: ReadonlyMap<string, Readonly<Record<string, unknown>>>
 }
 
 /** A validated checkpoint record path a host-computed context value may carry. */
@@ -598,8 +600,12 @@ export async function specDigest(changeDir: string): Promise<string> {
     const entries = await readdir(directory, { withFileTypes: true })
     for (const entry of entries) {
       const path = join(directory, entry.name)
+      const name = relative(changeDir, path).split(sep).join('/')
+      // Harness state under a nested session directory is not change input; the
+      // frozen copy excludes it too, so hashing it would make the digests diverge.
+      if (containsHarnessState(name)) continue
       if (entry.isDirectory()) {
-        if (relative(changeDir, path).split(sep).join('/') === 'reviews') continue
+        if (name === 'reviews') continue
         await walk(path)
       } else if (entry.isFile()) {
         files.push(path)
@@ -697,20 +703,27 @@ async function recordCheck(
       item,
     )
   }
-  const read = await readWorkspaceFile(context.workspace, path.text)
-  if (read === undefined) {
-    return failure(
-      'missing-file',
-      `the record "${path.text}" is missing or escapes the workspace`,
-      path.text,
-      item,
-    )
-  }
+  // A preloaded record is the one read the caller already validated; the check
+  // must not re-read the file and see a concurrent successor instead.
+  const preloaded = context.records?.get(path.text)
   let record: unknown
-  try {
-    record = JSON.parse(read.text)
-  } catch {
-    return mismatch(`the record "${path.text}" is not valid JSON`, path.text, item)
+  if (preloaded !== undefined) {
+    record = preloaded
+  } else {
+    const read = await readWorkspaceFile(context.workspace, path.text)
+    if (read === undefined) {
+      return failure(
+        'missing-file',
+        `the record "${path.text}" is missing or escapes the workspace`,
+        path.text,
+        item,
+      )
+    }
+    try {
+      record = JSON.parse(read.text)
+    } catch {
+      return mismatch(`the record "${path.text}" is not valid JSON`, path.text, item)
+    }
   }
   if (!isRecord(record))
     return mismatch(`the record "${path.text}" is not an object`, path.text, item)

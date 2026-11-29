@@ -48,7 +48,10 @@ export function defaultGit(args, cwd, signal, env, stdin) {
 }
 /** Path entries and diff bytes, ignoring the engine's own state and scratch. */
 export function ignoredForDigest(path) {
-    return path === '.dsh' || path.startsWith('.dsh/') || path === '.tmp' || path.startsWith('.tmp/');
+    // Git reports forward-slash paths; the comparison is case-insensitive because
+    // Windows treats `.DSH` and `.dsh` as the same directory.
+    const first = path.split('/')[0]?.toLowerCase();
+    return first === '.dsh' || first === '.tmp' || first === '.tmp-workspace';
 }
 function parseStatus(raw) {
     const entries = [];
