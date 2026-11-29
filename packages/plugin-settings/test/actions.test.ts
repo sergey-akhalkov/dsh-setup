@@ -25,6 +25,8 @@ interface FakeBehaviour {
   readonly mutate?: (call: FakeCall, index: number) => Promise<boolean> | boolean
   /** Per-row current writability, as each controller reports it. */
   readonly writable?: (id: string) => boolean
+  /** Current profile writability, as the describe snapshot reports it. */
+  readonly profileWritable?: () => boolean
   /** A forced fresh read, as the installed mirror's `load` performs. */
   readonly load?: () => Promise<void>
   /** The read resolves but records this refresh failure, as the mirror does. */
@@ -75,7 +77,7 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
           error: state.error,
           view: state.viewed
             ? {
-                writable: true,
+                writable: behaviour.profileWritable?.() ?? true,
                 hasDocument: true,
                 namespaces: [
                   {
@@ -479,6 +481,43 @@ describe('apply-only import', () => {
     )
     expect(fake.reads).not.toContain('agent-default-model')
     expect(fake.reads).toContain('dsh-setup-worktrees')
+  })
+
+  it('refuses a foreign id after the profile turns read-only during the first write', async () => {
+    let readOnly = false
+    const fake = fakeForms({
+      writable: () => !readOnly,
+      profileWritable: () => !readOnly,
+      mutate: () => {
+        readOnly = true
+        return true
+      },
+    })
+    const outcome = await importSettings(
+      fake.forms,
+      [
+        settingsRow({
+          ns: 'dsh-setup-a',
+          user: { count: 3 },
+          value: { ...VALUE, count: 3 },
+        }),
+      ],
+      doc({ 'dsh-setup-a': { count: 7 }, 'zz-foreign': { model: 'foreign' } }),
+    )
+    if (!outcome.ok) throw new Error('unexpected refusal')
+    expect(outcome.results).toEqual(
+      expect.arrayContaining([
+        { id: 'dsh-setup-a', status: 'applied' },
+        {
+          id: 'zz-foreign',
+          status: 'rejected',
+          classification: 'refused',
+          reason: 'the profile is read-only',
+        },
+      ]),
+    )
+    expect(fake.reads).not.toContain('zz-foreign')
+    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-setup-a'])
   })
 
   it('refuses the next row when the profile turns read-only while a write is pending', async () => {

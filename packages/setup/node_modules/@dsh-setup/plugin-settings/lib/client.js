@@ -722,10 +722,10 @@ window.__ModuleLoader__.load({
         const key = pathKey(field.path);
         if (!Object.hasOwn(drafts, key)) continue;
         const value = drafts[key];
+        if (sameScalar(field, value)) continue;
         if (field.kind === "number" && !(typeof value === "number" && Number.isFinite(value))) {
           return { kind: "refused", message: "a number field holds no finite number" };
         }
-        if (sameScalar(field, value)) continue;
         ops.push({ op: "set", path: [...field.path], value });
       }
       if (ops.length === 0) return { kind: "noop" };
@@ -917,7 +917,7 @@ window.__ModuleLoader__.load({
       }
       const hasDraft = Object.hasOwn(draft, key);
       const current = hasDraft ? draft[key] : field.value;
-      const invalid = field.kind === "number" && hasDraft && !(typeof current === "number" && Number.isFinite(current));
+      const invalid = field.kind === "number" && hasDraft && !sameScalar(field, current) && !(typeof current === "number" && Number.isFinite(current));
       let control;
       if (field.kind === "boolean") {
         control = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -1034,12 +1034,12 @@ window.__ModuleLoader__.load({
         const key = pathKey(field.path);
         if (!Object.hasOwn(draft, key)) continue;
         const value = draft[key];
+        if (sameScalar(field, value)) continue;
         if (field.kind === "number" && !(typeof value === "number" && Number.isFinite(value))) {
-          if (value === void 0 && (field.value === void 0 || field.value === null)) continue;
           invalid = true;
           continue;
         }
-        if (!sameScalar(field, value)) dirty = true;
+        dirty = true;
       }
       const resettable = resetPaths(row).length > 0;
       const hiddenSecrets = hiddenConfiguredSecrets(row);

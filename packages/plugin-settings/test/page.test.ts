@@ -1,9 +1,30 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
+
+/** The active change's design, or its matching dated archive copy. */
+function resolveDesignPath(changesDir: string): string | undefined {
+  const active = join(changesDir, 'add-setup-settings-page', 'design.md')
+  const archiveRoot = join(changesDir, 'archive')
+  const archived = existsSync(archiveRoot)
+    ? readdirSync(archiveRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && entry.name.endsWith('-add-setup-settings-page'))
+        .map((entry) => join(archiveRoot, entry.name, 'design.md'))
+    : []
+  return [active, ...archived].find(existsSync)
+}
 
 const hooks = vi.hoisted(() => ({
   states: [] as unknown[],
@@ -888,6 +909,76 @@ describe('settings page states', () => {
     )
     expect(textOf(tree)).toContain(t('formInvalidNumber'))
     expect(button(tree, t('formSave'))?.props.disabled).toBe(true)
+  })
+
+  it('saves a sibling with the draft revision after a refresh makes a cleared number absent', async () => {
+    const schema = {
+      uid: 100,
+      refs: {
+        '100': { type: 'object', meta: {}, dict: { points: 1000, label: 1001 } },
+        '1000': { type: 'number', meta: {} },
+        '1001': { type: 'string', meta: {} },
+      },
+    }
+    const expected: number[] = []
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision: 4, writable: true }),
+        mutate: async (_ops, revision) => {
+          expected.push(revision ?? -1)
+          return false
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error: null,
+          view: { writable: true, hasDocument: true, namespaces: [] },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+      }),
+    }
+    const initial = mirrorOf([
+      namespaceView({
+        schema,
+        base: {},
+        user: { points: 3 },
+        value: { points: 3 },
+        secrets: [],
+      }),
+    ])
+    let tree = renderPage(initial, forms)
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(initial, forms)
+    const points = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-points',
+    )
+    if (points === undefined) throw new Error('points input missing')
+    ;(points.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '' },
+    })
+    tree = renderPage(initial, forms)
+    const label = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-label',
+    )
+    if (label === undefined) throw new Error('label input missing')
+    ;(label.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'fresh' },
+    })
+    // The mirror refreshes with the number absent at revision 4.
+    const refreshed = mirrorOf([
+      namespaceView({ schema, revision: 4, base: {}, user: undefined, value: {}, secrets: [] }),
+    ])
+    tree = renderPage(refreshed, forms)
+    expect(button(tree, t('formSave'))?.props.disabled).toBe(false)
+    click(tree, t('formSave'))
+    await flush()
+    tree = renderPage(refreshed, forms)
+    expect(expected).toEqual([3])
+    expect(textOf(tree)).toContain(t('formConflict'))
   })
 
   it('renders an absent optional string as empty and saves the typed value', async () => {
@@ -1805,14 +1896,7 @@ describe('file-only note', () => {
     const normalize = (text: string): string => text.toLowerCase().replace(/\s+/g, ' ')
     const note = normalize(textOf(FileOnlyNote({ t })))
     const detail = normalize(readFileSync(join(packageDir, 'docs', 'DETAIL.md'), 'utf8'))
-    const changesDir = join(packageDir, '..', '..', 'openspec', 'changes')
-    const designPaths = [
-      join(changesDir, 'add-setup-settings-page', 'design.md'),
-      ...readdirSync(changesDir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && entry.name.endsWith('-add-setup-settings-page'))
-        .map((entry) => join(changesDir, entry.name, 'design.md')),
-    ]
-    const designPath = designPaths.find(existsSync)
+    const designPath = resolveDesignPath(join(packageDir, '..', '..', 'openspec', 'changes'))
     if (designPath === undefined) throw new Error('design.md is missing for the settings change')
     const design = readFileSync(designPath, 'utf8')
     const start = design.toLowerCase().indexOf('excluded, each with the reason')
@@ -1831,6 +1915,18 @@ describe('file-only note', () => {
         ),
         setting.name,
       ).toBe(true)
+    }
+  })
+
+  it('resolves a design available only in the dated archive', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-settings-design-'))
+    try {
+      const archived = join(root, 'archive', '2026-01-01-add-setup-settings-page')
+      mkdirSync(archived, { recursive: true })
+      writeFileSync(join(archived, 'design.md'), '# archived design\n')
+      expect(resolveDesignPath(root)).toBe(join(archived, 'design.md'))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
     }
   })
 })

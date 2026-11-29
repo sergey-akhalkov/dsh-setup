@@ -73,9 +73,11 @@ The list is filtered by the `dsh-setup-` id prefix and pinned by a test.
 Controls keep absence out of editable values: an absent optional string renders empty with the absence
 in a placeholder, an absent literal choice gets an empty placeholder option, and clearing an optional
 number to an absent effective value removes the staged path, while clearing a number that still has an
-effective value stays invalid until corrected. Reverting a staged path to its effective value removes
-it from the draft (and deletes an empty row draft), so a stale revision cannot linger on a form that
-looks clean. Discovery stops at a hidden schema root: the row stays known for import
+effective value stays invalid until corrected. Save, the row form, and the field control all check the
+unchanged value before numeric validation, so a cleared number that the refreshed row also reports
+absent cannot block a sibling write. Reverting a staged path to its effective value removes it from
+the draft (and deletes an empty row draft), so a stale revision cannot linger on a form that looks
+clean. Discovery stops at a hidden schema root: the row stays known for import
 classification and its stored value counts as an exclusion, but no child control is built.
 
 ### Volatile only where a consumer reads the field per operation

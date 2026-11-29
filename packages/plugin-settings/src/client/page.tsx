@@ -224,6 +224,7 @@ export function FieldControl(props: {
   const invalid =
     field.kind === 'number' &&
     hasDraft &&
+    !sameScalar(field, current) &&
     !(typeof current === 'number' && Number.isFinite(current))
   let control: ReactNode
   if (field.kind === 'boolean') {
@@ -379,13 +380,14 @@ export function RowForm(props: {
     const key = pathKey(field.path)
     if (!Object.hasOwn(draft, key)) continue
     const value = draft[key]
+    // The same unchanged check gates validation, so a cleared optional number
+    // that is already absent cannot block a sibling write.
+    if (sameScalar(field, value)) continue
     if (field.kind === 'number' && !(typeof value === 'number' && Number.isFinite(value))) {
-      // Clearing to an already-absent effective value is not a staged change.
-      if (value === undefined && (field.value === undefined || field.value === null)) continue
       invalid = true
       continue
     }
-    if (!sameScalar(field, value)) dirty = true
+    dirty = true
   }
   const resettable = resetPaths(row).length > 0
   const hiddenSecrets = hiddenConfiguredSecrets(row)

@@ -132,10 +132,11 @@ export async function saveRow(
     const key = pathKey(field.path)
     if (!Object.hasOwn(drafts, key)) continue
     const value = drafts[key]
+    // An unchanged value is not a write, so it is not validated as one.
+    if (sameScalar(field, value)) continue
     if (field.kind === 'number' && !(typeof value === 'number' && Number.isFinite(value))) {
       return { kind: 'refused', message: 'a number field holds no finite number' }
     }
-    if (sameScalar(field, value)) continue
     ops.push({ op: 'set', path: [...field.path], value })
   }
   if (ops.length === 0) return { kind: 'noop' }

@@ -40,7 +40,10 @@ apply live stay out of the forms and are named in the file-only note.
   last observed revision. The draft stays visible in every failure case.
   Returning a path to its current effective value removes that path from the
   draft and deletes an empty row draft, so the next edit captures the revision
-  current at that edit.
+  current at that edit. Save and the form both skip an unchanged value before
+  numeric validation: a cleared number that the refreshed row also reports
+  absent cannot block a sibling write, which still carries the draft's original
+  revision and surfaces the Host conflict.
 - When the profile is read-only the form disables save, reset, and import and
   says so; export remains available.
 

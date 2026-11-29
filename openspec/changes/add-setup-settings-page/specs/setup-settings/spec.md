@@ -82,6 +82,11 @@ Every interactive save or reset SHALL carry the configuration revision the page 
 - **WHEN** a staged optional number is cleared and its effective value is also absent
 - **THEN** the staged path is removed with no stale revision, and a later sibling save carries the revision current at that edit
 
+#### Scenario: Cleared number becomes absent after refresh
+
+- **WHEN** a cleared numeric draft later equals an absent effective value on a refreshed row
+- **THEN** it is not treated as invalid, a sibling save still carries the draft's original revision, and the Host conflict is reported
+
 #### Scenario: Absent string and choice controls
 
 - **WHEN** an editable string or literal choice has no effective value
