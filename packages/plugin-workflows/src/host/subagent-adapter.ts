@@ -215,27 +215,43 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
       // published activation. Other caller deliveries (a subagent step) carry
       // no notice identity and stay silent.
       const noticeIdentity = request.delivery === 'caller' ? request.notice : undefined
+      // Forwarding is best effort and can never change the activation outcome:
+      // a delivery exception is caught here, never handed to the result caller.
+      const forward = (facts: Parameters<typeof buildReviewNotice>[2]): void => {
+        if (noticeIdentity === undefined) return
+        try {
+          const childId = String(activation.childId)
+          deliverReviewNotice(agent, buildReviewNotice(childId, noticeIdentity, facts), childId)
+        } catch {
+          // The workflow classifier owns the provider failure; a notice is not it.
+        }
+      }
       // One outer try/finally: the abort listener is removed on fulfillment,
       // rejection, and a throwing notice build alike, so a settled child is
       // never disposed by a later cancellation.
       try {
-        const result = await activation.result
+        let result: Awaited<typeof activation.result>
+        try {
+          result = await activation.result
+        } catch (error) {
+          // A rejected activation still notifies its activation, but the notice
+          // never carries the raw exception: the workflow classifier owns that.
+          // The original rejection is rethrown unchanged even if forwarding fails.
+          forward(undefined)
+          throw error
+        }
         const text = result.output
           .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
           .map((block) => block.text)
           .join('\n')
           .trim()
         if (noticeIdentity !== undefined) {
-          deliverReviewNotice(
-            agent,
-            buildReviewNotice(String(activation.childId), noticeIdentity, {
-              ...noticeIdentity,
-              stopReason: result.stopReason,
-              ...(text === '' ? {} : { text }),
-              ...(result.diagnostic === undefined ? {} : { diagnostic: result.diagnostic }),
-            }),
-            String(activation.childId),
-          )
+          forward({
+            ...noticeIdentity,
+            stopReason: result.stopReason,
+            ...(text === '' ? {} : { text }),
+            ...(result.diagnostic === undefined ? {} : { diagnostic: result.diagnostic }),
+          })
         }
         return {
           childId: String(activation.childId),
@@ -245,17 +261,6 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
           ...(result.diagnostic === undefined ? {} : { error: result.diagnostic }),
           ...threadMetadataOf(result),
         }
-      } catch (error) {
-        // A rejected activation still notifies its activation, but the notice
-        // never carries the raw exception: the workflow classifier owns that.
-        if (noticeIdentity !== undefined) {
-          deliverReviewNotice(
-            agent,
-            buildReviewNotice(String(activation.childId), noticeIdentity, undefined),
-            String(activation.childId),
-          )
-        }
-        throw error
       } finally {
         controller.removeEventListener('abort', stop)
       }

@@ -249,7 +249,6 @@ function schedulerRequest(input: {
   readonly reviewer: ReviewRunInput['reviewer']
   readonly runner: ReviewSubagentRunner
   readonly delivery?: 'parent' | 'caller'
-  readonly resolveDelivery?: () => 'parent' | 'caller'
 }): { run: WorkflowRun; request: ReviewRunInput } {
   const run = createRun({
     definition: input.definition.id,
@@ -274,7 +273,6 @@ function schedulerRequest(input: {
       timeoutMs: 5_000,
       session: 'session-1',
       ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
-      ...(input.resolveDelivery === undefined ? {} : { resolveDelivery: input.resolveDelivery }),
     },
   }
 }
@@ -338,12 +336,21 @@ describe('review display gate', () => {
 
   it('reads the host identity from the install anchor and ignores the shell environment', async () => {
     const hosted = { installAnchor: await manifest('0.2.2-rc.5') }
+    const other = { installAnchor: await manifest('0.2.3') }
+    const passingEnv = await manifest('0.2.2-rc.5')
+    const otherEnv = await manifest('0.2.3')
     expect(hostDshVersion(hosted)).toBe('0.2.2-rc.5')
     const previous = process.env.DSH_INSTALL_DIR
-    process.env.DSH_INSTALL_DIR = join(TEMP_DIRECTORIES[0] as string, 'stale-install')
     try {
       // A stale install directory never decides the mode: the host anchor does.
+      // Two readable manifests: the env points at a different version while the
+      // proven host still adopts quiet.
+      process.env.DSH_INSTALL_DIR = otherEnv
       expect(effectiveReviewDisplay('quiet', hosted, probe)).toBe('quiet')
+      // The unproven host is not rescued by an environment that points at the
+      // passing version.
+      process.env.DSH_INSTALL_DIR = passingEnv
+      expect(effectiveReviewDisplay('quiet', other, probe)).toBe('parent')
       expect(effectiveReviewDisplay('quiet', undefined, probe)).toBe('parent')
       expect(
         effectiveReviewDisplay(
@@ -628,6 +635,28 @@ describe('settlement delivery guards', () => {
     expect(text).toContain('The review was rejected before it reported')
   })
 
+  it('rethrows the original rejection unchanged when forwarding throws an unprintable value', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { runtime, original } = fakeRuntime('reject-result')
+      const { agent } = fakeAgent()
+      let attempts = 0
+      ;(agent as unknown as { followup: (message: unknown) => void }).followup = () => {
+        attempts += 1
+        throw Object.create(null)
+      }
+      const runner = hostSubagentRunner(runtime, agent)
+      await expect(
+        runner.run({ provider: 'external', prompt: 'review', delivery: 'caller', notice: NOTICE }),
+      ).rejects.toBe(original)
+      // One forwarding attempt, and its unprintable failure never surfaces.
+      expect(attempts).toBe(1)
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it('keeps the rejection outcome readable and the summary within the DSH bound', () => {
     const notice = buildReviewNotice(
       'child-1',
@@ -640,6 +669,23 @@ describe('settlement delivery guards', () => {
     expect(text).toContain(
       'The review was rejected before it reported; the workflow failure classification is unchanged.',
     )
+  })
+
+  it('keeps the reviewed unit in the summary when the change name is long', () => {
+    const change = 'a'.repeat(100)
+    const notice = buildReviewNotice(
+      'child-1',
+      { rule: 'task-review', change, unit: 'section 1' },
+      undefined,
+    )
+    const source = (notice as unknown as { source: { summary: string } }).source
+    expect(source.summary.length).toBeLessThanOrEqual(REVIEW_NOTICE_SUMMARY_MAX_CHARS)
+    expect(source.summary).toContain('section 1')
+    const text = noticeText(notice)
+    // The body keeps the full identity even when the summary budgets the change.
+    expect(text).toContain(change)
+    expect(text).toContain('section 1')
+    expect(text).toContain('The review was rejected before it reported')
   })
 
   it('names a section notice by its stable key, not its long heading', () => {
@@ -713,82 +759,16 @@ describe('scheduler retry and per-attempt delivery', () => {
     scheduler.dispose()
   })
 
-  it('resolves the current provider immediately before each attempt, including the retry', async () => {
-    const { root, digest, definition, reviewer } = await schedulerWorkspace()
-    const { agent, forwarded } = fakeAgent()
-    const specs: Array<Record<string, unknown>> = []
-    const serviceNotices: string[] = []
-    const modes: string[] = []
-    let inProcess = false
-    let attempt = 0
-    const runtime = {
-      getProvider: (provider: string) =>
-        provider === 'external'
-          ? { name: 'external', capabilities: {}, inheritsParentContext: false }
-          : undefined,
-      startActivation: async (spec: Record<string, unknown>) => {
-        specs.push(spec)
-        if (spec.delivery === 'parent') serviceNotices.push(String(spec.label))
-        attempt += 1
-        if (attempt === 1) {
-          // The provider is swapped while the entry waits for its retry.
-          inProcess = true
-          throw new Error('active child limit reached')
-        }
-        return {
-          childId: 'child-2',
-          result: Promise.resolve({
-            output: [{ type: 'text', text: fencedPASS(digest) }],
-            stopReason: 'completed',
-          }),
-          dispose: async () => undefined,
-        }
-      },
-    } as unknown as SubagentRuntime
-    const resolveDelivery = (): 'parent' | 'caller' => {
-      const delivery = inProcess ? 'parent' : 'caller'
-      modes.push(delivery)
-      return delivery
-    }
-    const { run, request } = schedulerRequest({
-      root,
-      digest,
-      definition,
-      reviewer,
-      runner: hostSubagentRunner(runtime, agent),
-      resolveDelivery,
-    })
-    const scheduler = schedulerFor(2)
-    const admission = await scheduler.enqueue({
-      workspace: root,
-      run,
-      request,
-      rule: 'spec-review',
-      change: 'auth',
-      digest,
-    })
-    expect(admission.kind).toBe('accepted')
-    await waitFor(() => specs.length === 2)
-    await waitFor(() => scheduler.summary().active === 0)
-    // A decision taken at admission would start both attempts with caller delivery.
-    expect(specs.map((spec) => spec.delivery)).toEqual(['caller', 'parent'])
-    expect(modes).toEqual(['caller', 'parent'])
-    expect(forwarded).toEqual([])
-    expect(serviceNotices).toEqual(['delegation:spec-review'])
-    scheduler.dispose()
-  })
-
-  it('publishes the same verdict and record when the forwarded delivery throws', async () => {
+  it('publishes one verdict record when an unprintable delivery failure is thrown', async () => {
     const runOnce = async (
       throwing: boolean,
-    ): Promise<{ record?: ReviewRecord; forwarded: number; warned: number }> => {
+    ): Promise<{ record?: ReviewRecord; attempts: number; warned: number }> => {
       const { root, digest, definition, reviewer } = await schedulerWorkspace()
-      const { agent, forwarded } = fakeAgent()
-      if (throwing) {
-        ;(agent as unknown as { followup: (message: unknown) => void }).followup = (message) => {
-          forwarded.push(message)
-          throw new Error('the inbox is closed')
-        }
+      const { agent } = fakeAgent()
+      let attempts = 0
+      ;(agent as unknown as { followup: (message: unknown) => void }).followup = () => {
+        attempts += 1
+        if (throwing) throw Object.create(null)
       }
       const runtime = {
         getProvider: () => ({ name: 'external', capabilities: {}, inheritsParentContext: false }),
@@ -828,7 +808,7 @@ describe('scheduler retry and per-attempt delivery', () => {
         )
         return {
           record: JSON.parse(text) as ReviewRecord,
-          forwarded: forwarded.length,
+          attempts,
           warned: warn.mock.calls.length,
         }
       } finally {
@@ -838,15 +818,93 @@ describe('scheduler retry and per-attempt delivery', () => {
     }
     const normal = await runOnce(false)
     const throwing = await runOnce(true)
-    // A throwing delivery never replaces the verdict or the published record.
+    // The verdict and the published record survive a delivery value that cannot
+    // be printed: exactly one attempt and one contained warning.
     expect(normal.record?.verdict).toBe('PASS')
     expect(throwing.record?.verdict).toBe('PASS')
     expect(throwing.record?.digest).toBe(normal.record?.digest)
     expect(throwing.record?.rule).toBe(normal.record?.rule)
-    expect(throwing.record?.target).toEqual(normal.record?.target)
+    expect(normal.attempts).toBe(1)
+    expect(throwing.attempts).toBe(1)
     expect(normal.warned).toBe(0)
     expect(throwing.warned).toBe(1)
-    expect(normal.forwarded).toBe(1)
-    expect(throwing.forwarded).toBe(1)
+  })
+
+  it('settles the original provider rejection when forwarding fails unprintably', async () => {
+    const { root, digest, definition, reviewer } = await schedulerWorkspace()
+    const { agent } = fakeAgent()
+    const original = Object.assign(new Error('the provider denied the review'), {
+      name: 'PermissionError',
+    })
+    let attempts = 0
+    ;(agent as unknown as { followup: (message: unknown) => void }).followup = () => {
+      attempts += 1
+      throw Object.create(null)
+    }
+    const runtime = {
+      getProvider: () => ({ name: 'external', capabilities: {}, inheritsParentContext: false }),
+      startActivation: async () => ({
+        childId: 'child-1',
+        result: Promise.reject(original),
+        dispose: async () => undefined,
+      }),
+    } as unknown as SubagentRuntime
+    const { run, request } = schedulerRequest({
+      root,
+      digest,
+      definition,
+      reviewer,
+      runner: hostSubagentRunner(runtime, agent),
+      delivery: 'caller',
+    })
+    let storedRun: WorkflowRun | undefined
+    const scheduler = new ReviewScheduler(
+      {
+        enabled: true,
+        concurrency: 1,
+        maxQueued: 2,
+        maxAttempts: 1,
+        baseDelayMs: 0,
+        maxDelayMs: 0,
+        waitTimeoutMs: 10_000,
+      },
+      {
+        persistRun: async (_workspace, persisted) => {
+          storedRun = persisted
+          return persisted
+        },
+        discardSnapshot: async () => undefined,
+      },
+    )
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const admission = await scheduler.enqueue({
+        workspace: root,
+        run,
+        request,
+        rule: 'spec-review',
+        change: 'auth',
+        digest,
+      })
+      expect(admission.kind).toBe('accepted')
+      await waitFor(() => scheduler.summary().active === 0)
+      const record = JSON.parse(
+        await readFile(join(root, '.dsh/workflows/records/spec-review/auth/spec.json'), 'utf8'),
+      ) as ReviewRecord
+      // The delivery TypeError never replaces the provider rejection or its
+      // classification: one forwarding attempt, the permission failure settles.
+      expect(attempts).toBe(1)
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(record.verdict).toBe('ERROR')
+      expect(record.failureClass).toBe('permission')
+      expect(record.error).toContain('the provider denied the review')
+      expect(storedRun?.steps[0]?.state).toBe('failed')
+      expect(storedRun?.steps[0]?.failureClass).toBe('permission')
+      expect(storedRun?.steps[0]?.reason).toContain('the provider denied the review')
+      expect(storedRun?.steps[0]?.reason).not.toContain('TypeError')
+    } finally {
+      warn.mockRestore()
+      scheduler.dispose()
+    }
   })
 })

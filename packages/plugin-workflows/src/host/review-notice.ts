@@ -38,6 +38,8 @@ export interface ReviewDeliveryProbe {
  * activation during a real `drainDescendants` started a turn, so the drain is
  * not safe. Quiet therefore stays disabled (parent delivery) on this build;
  * record a new version with `drainSafe: true` only after a fresh probe passes.
+ * `scripts/review-quiet-probe.ts` repeats the probe where the testkit and the
+ * matching runtime are importable and otherwise reports the missing pieces.
  */
 export const REVIEW_DELIVERY_PROBE: ReviewDeliveryProbe | undefined = Object.freeze({
   version: '0.2.2-rc.5',
@@ -140,6 +142,27 @@ function reviewSubject(identity: ReviewNoticeIdentity): string {
   return `Review ${identity.rule} for change ${identity.change} (${identity.unit})`
 }
 
+/** One summary identifier's share: enough to identify it, never the whole bound. */
+const SUMMARY_RULE_MAX_CHARS = 20
+const SUMMARY_CHANGE_MAX_CHARS = 24
+const SUMMARY_UNIT_MAX_CHARS = 28
+
+function boundedPart(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, Math.max(0, max - 1))}…`
+}
+
+/**
+ * The bounded subject: every identifier gets its own share before assembly, so
+ * a long change name can never truncate the reviewed unit out of the summary.
+ * The body carries the unbounded identity in a separate block.
+ */
+function boundedSubject(identity: ReviewNoticeIdentity): string {
+  return `Review ${boundedPart(identity.rule, SUMMARY_RULE_MAX_CHARS)} for change ${boundedPart(
+    identity.change,
+    SUMMARY_CHANGE_MAX_CHARS,
+  )} (${boundedPart(identity.unit, SUMMARY_UNIT_MAX_CHARS)})`
+}
+
 function boundedSummary(summary: string): string {
   return summary.length <= REVIEW_NOTICE_SUMMARY_MAX_CHARS
     ? summary
@@ -160,7 +183,7 @@ function endingText(stopReason: string): string {
     case 'error':
       return 'failed before it finished.'
     default:
-      return `ended abnormally (${stopReason}) before it finished.`
+      return `ended abnormally (${boundedPart(stopReason, 32)}) before it finished.`
   }
 }
 
@@ -178,10 +201,12 @@ export function buildReviewNotice(
   const subject = reviewSubject(identity)
   const summary = boundedSummary(
     facts === undefined
-      ? `${subject} failed before it reported.`
-      : `${subject} ${endingText(facts.stopReason)}`,
+      ? `${boundedSubject(identity)} failed before it reported.`
+      : `${boundedSubject(identity)} ${endingText(facts.stopReason)}`,
   )
   const blocks: Array<{ readonly type: 'text'; readonly text: string }> = [
+    // The full identity stays in the body even when the bounded summary elides it.
+    { type: 'text', text: subject },
     { type: 'text', text: summary },
   ]
   if (facts === undefined) {
@@ -221,9 +246,29 @@ export function buildReviewNotice(
   }) as unknown as ReviewNotice
 }
 
-/** The host logger or the console, always bounded to one line. */
+/**
+ * One bounded line naming an arbitrary thrown value. A provider, an inbox, or a
+ * logger can throw anything, including an object with no primitive conversion;
+ * a diagnostic must never become the failure.
+ */
+function thrownText(error: unknown): string {
+  try {
+    if (typeof error === 'string') return error
+    if (error instanceof Error) return error.message
+    return String(error)
+  } catch {
+    return 'an unprintable value'
+  }
+}
+
+/** The host logger or the console, always bounded to one line, never throwing. */
 function warnBounded(agent: Agent, message: string): void {
-  const bounded = message.slice(0, 300)
+  let bounded: string
+  try {
+    bounded = message.slice(0, 300)
+  } catch {
+    return
+  }
   try {
     const logger = (agent.ctx as unknown as { logger?: { warn?: (text: string) => void } }).logger
     if (typeof logger?.warn === 'function') {
@@ -233,7 +278,11 @@ function warnBounded(agent: Agent, message: string): void {
   } catch {
     // fall through to the console
   }
-  console.warn(bounded)
+  try {
+    console.warn(bounded)
+  } catch {
+    // A broken console is not a delivery failure.
+  }
 }
 
 /**
@@ -272,9 +321,9 @@ export function deliverReviewNotice(agent: Agent, notice: ReviewNotice, childId:
   } catch (error) {
     warnBounded(
       agent,
-      `workflows: the forwarded review notice for child "${childId}" was not delivered: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      `workflows: the forwarded review notice for child "${childId}" was not delivered: ${thrownText(
+        error,
+      )}`,
     )
     return false
   }
