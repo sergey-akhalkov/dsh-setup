@@ -1,0 +1,579 @@
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { goalContinuityStateDirectory } from '../lib/index.js'
+import {
+  askCall,
+  checkpointCall,
+  countCalls,
+  createHarness,
+  directMessageText,
+  goalMessage,
+  type Harness,
+  setGoal,
+  turnEnd,
+  turnStart,
+} from './harness.js'
+
+/**
+ * Open add-autonomy-loop review fixes: decision-release identity, committed
+ * reservation accounting, the reset follow-up ownership, restart claims, a
+ * goal-less done, superseded Stop markers, and stale-plan fault release.
+ */
+
+const RESET = {
+  kind: 'aborted',
+  reason: { kind: 'hook', reason: 'loop-guard:reset: repeated reasoning line' },
+}
+const FINAL = {
+  kind: 'aborted',
+  reason: { kind: 'hook', reason: 'loop-guard:final: repeated reasoning line' },
+}
+const CONTINUE_PLAN = {
+  outcome: 'continue',
+  verified: [],
+  lanes: [{ id: 'main', owner: 'lead', scope: ['src'], state: 'running' }],
+  bottleneck: {
+    id: 'main',
+    owner: 'lead',
+    action: 'lead_action',
+    blockingLanes: [],
+    targets: ['src'],
+  },
+  next: 'take the next step',
+}
+
+function stateDir(harness: Harness): string {
+  return goalContinuityStateDirectory(harness.workspace, harness.session.id)
+}
+
+function statePath(harness: Harness, name: string): string {
+  return join(stateDir(harness), name)
+}
+
+function exists(harness: Harness, name: string): boolean {
+  try {
+    readFileSync(statePath(harness, name))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function readState(harness: Harness, name: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(statePath(harness, name), 'utf8')) as Record<string, unknown>
+}
+
+function writeState(harness: Harness, name: string, value: unknown): void {
+  mkdirSync(stateDir(harness), { recursive: true })
+  writeFileSync(statePath(harness, name), `${JSON.stringify(value)}\n`, 'utf8')
+}
+
+async function settle(harness: Harness): Promise<void> {
+  await harness.flush()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await harness.flush()
+}
+
+/** A blocking user-decision plan on a goal round, so the supervisor writes a user_decision hold. */
+function withDecisionHold(bottleneckId: string): Harness {
+  const harness = createHarness({ initialGoal: {} })
+  const goal = harness.goals.goal
+  if (goal === undefined) throw new Error('test goal missing')
+  turnStart(harness, 1)
+  goalMessage(harness, goal, 1)
+  checkpointCall(
+    harness,
+    {
+      ...CONTINUE_PLAN,
+      bottleneck: {
+        id: bottleneckId,
+        owner: 'lead',
+        action: 'user_decision',
+        blockingLanes: [],
+      },
+    },
+    { turn: 1 },
+  )
+  turnEnd(harness, { kind: 'completed' }, 1)
+  return harness
+}
+
+/** A restored disarmed goal with one journaled resume and the given durable count. */
+function restoredHarness(options: {
+  goalId: string
+  revision: number
+  operation: Record<string, unknown>
+  consumed?: { resumes: number; extensions?: Record<string, number> }
+  events?: readonly unknown[]
+  maxSessionResumes?: number
+}): Harness {
+  const harness = createHarness({
+    restart: true,
+    knownClear: true,
+    ...(options.consumed === undefined ? {} : { consumed: options.consumed }),
+    ...(options.events === undefined ? {} : { events: options.events }),
+    config: {
+      maxSessionResumes: options.maxSessionResumes ?? 20,
+      resumeAfterRestart: 'unattended',
+    },
+    initialGoal: {
+      id: options.goalId,
+      revision: options.revision,
+      activation: 'disarmed',
+      roundsStarted: 2,
+    },
+  })
+  // Seed the interrupted journal before the deferred restart reconciliation runs.
+  writeState(harness, 'operation.json', { version: 1, at: 'seeded', ...options.operation })
+  return harness
+}
+
+function committedResumeEvent(goalId: string, revision: number): unknown {
+  return {
+    type: 'goal/change',
+    seq: 99,
+    time: Date.now(),
+    data: {
+      operation: 'resume',
+      ref: { id: goalId, revision },
+      goal: { id: goalId, revision },
+    },
+  }
+}
+
+describe('decision release identity', () => {
+  it('keeps a user-decision hold for a refusal and an unrelated word', async () => {
+    const refused = withDecisionHold('pick-colour')
+    directMessageText(refused, 'I cannot choose pick-colour yet.')
+    expect(readState(refused, 'withholding.json').reason).toBe('user_decision')
+    directMessageText(refused, 'Use the pick-colour decision.')
+    expect(exists(refused, 'withholding.json')).toBe(false)
+
+    const unrelated = withDecisionHold('region')
+    directMessageText(unrelated, 'Use two spaces in the regional settings example.')
+    expect(readState(unrelated, 'withholding.json').reason).toBe('user_decision')
+    directMessageText(unrelated, 'Use the region decision.')
+    expect(exists(unrelated, 'withholding.json')).toBe(false)
+  })
+
+  it('does not release a hold from a decision that only shares its clipped prefix', () => {
+    const prefix = 'decision-'.padEnd(90, 'a')
+    const named = `${prefix}-named`
+    const other = `${prefix}-other`
+    const harness = withDecisionHold(named)
+    // The second identity exists in the session; its display prefix is identical.
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    askCall(
+      harness,
+      {
+        questions: [
+          {
+            id: other,
+            question: 'Which decision?',
+            options: [{ label: 'Use the other decision (Recommended)' }],
+          },
+        ],
+      },
+      { pending: true },
+      { turn: 1 },
+    )
+    directMessageText(harness, `Use ${other}.`)
+    expect(readState(harness, 'withholding.json').reason).toBe('user_decision')
+  })
+
+  it('settles a long decision through the actual checkpoint writer', async () => {
+    const harness = createHarness()
+    setGoal(harness, { activation: 'disarmed' })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    const longId = 'q'.repeat(200)
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    const callId = askCall(
+      harness,
+      {
+        questions: [
+          {
+            id: longId,
+            question: 'Which option?',
+            options: [{ label: 'Option A' }, { label: 'Option B' }],
+          },
+        ],
+      },
+      { answers: [{ id: longId, selected: ['Option B'] }] },
+      { turn: 1 },
+    )
+    await harness.executeCheckpoint(
+      {
+        ...CONTINUE_PLAN,
+        decisions: [{ id: longId, askCallId: callId, kind: 'answered', option: 'Option B' }],
+      },
+      { turn: 1 },
+    )
+    turnEnd(harness, { kind: 'completed' }, 1)
+    await settle(harness)
+    expect(exists(harness, 'withholding.json')).toBe(false)
+    expect(countCalls(harness, 'resume')).toBe(1)
+  })
+})
+
+describe('reservation accounting', () => {
+  it('charges a new resume instead of replaying a committed reservation', async () => {
+    const goalId = 'goal-committed'
+    const harness = restoredHarness({
+      goalId,
+      revision: 2,
+      consumed: { resumes: 1 },
+      events: [committedResumeEvent(goalId, 2)],
+      operation: { kind: 'resume', goalId, revision: 1, resumes: 1, extensions: {} },
+      maxSessionResumes: 2,
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(1)
+    expect(harness.goals.goal?.revision).toBe(3)
+    expect(readState(harness, 'consumed.json').resumes).toBe(2)
+  })
+
+  it('settles a committed reservation before the budget check', async () => {
+    const goalId = 'goal-spent'
+    const harness = restoredHarness({
+      goalId,
+      revision: 2,
+      consumed: { resumes: 1 },
+      events: [committedResumeEvent(goalId, 2)],
+      operation: { kind: 'resume', goalId, revision: 1, resumes: 1, extensions: {} },
+      maxSessionResumes: 1,
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(readState(harness, 'withholding.json').reason).toBe('budget')
+  })
+
+  it('does not treat an uncharged legacy journal as paid', async () => {
+    const goalId = 'goal-legacy'
+    const harness = restoredHarness({
+      goalId,
+      revision: 1,
+      operation: { kind: 'resume', goalId, revision: 1 },
+      maxSessionResumes: 0,
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+
+  it('rejects a partially written journal instead of substituting its counters', async () => {
+    const goalId = 'goal-partial'
+    const harness = restoredHarness({
+      goalId,
+      revision: 1,
+      operation: { kind: 'resume', goalId, revision: 1, resumes: 1 },
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(readState(harness, 'withholding.json').reason).toBe('fault')
+  })
+
+  it('rejects every malformed consumed-counter shape on restart', async () => {
+    for (const malformed of [
+      { version: 1, resumes: -1, extensions: {} },
+      { version: 1, resumes: 1 },
+      { version: 1, resumes: 1, extensions: { 'goal-1': 'many' } },
+    ]) {
+      const harness = createHarness({
+        restart: true,
+        knownClear: true,
+        initialGoal: { activation: 'disarmed' },
+      })
+      writeState(harness, 'consumed.json', malformed)
+      await settle(harness)
+      expect(countCalls(harness, 'resume')).toBe(0)
+      expect(readState(harness, 'withholding.json').reason).toBe('fault')
+    }
+  })
+})
+
+describe('restart recovery claims', () => {
+  it('refuses a round-cap extension while a claimed recovery cannot be verified', async () => {
+    const goalId = 'goal-round-limit'
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: {
+        id: goalId,
+        revision: 3,
+        phase: 'blocked',
+        blockedReason: { code: 'round-limit', message: 'round cap' },
+        roundsStarted: 5,
+        maxGoalRounds: 5,
+        activation: 'disarmed',
+      },
+    })
+    writeState(harness, 'recovery.json', {
+      version: 1,
+      goalId,
+      revision: 2,
+      turn: 1,
+      cause: 'final-hook',
+      phase: 'claimed',
+      at: 'seeded',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'edit')).toBe(0)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(exists(harness, 'recovery.json')).toBe(false)
+    expect(readState(harness, 'withholding.json').reason).toBe('fault')
+  })
+
+  it('blocks an armed restart that still has an open recovery claim', async () => {
+    const goalId = 'goal-armed-claim'
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { id: goalId, revision: 2, activation: 'armed', roundsStarted: 2 },
+    })
+    writeState(harness, 'recovery.json', {
+      version: 1,
+      goalId,
+      revision: 1,
+      turn: 1,
+      cause: 'final-hook',
+      phase: 'claimed',
+      at: 'seeded',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(exists(harness, 'recovery.json')).toBe(false)
+  })
+
+  it('releases the recovery claim when a pause wins before idle', async () => {
+    const harness = createHarness()
+    setGoal(harness, { roundsStarted: 2 })
+    // The driver still owns a running agent, so the recovery waits for idle.
+    ;(harness.agent as { status: string }).status = 'running'
+    turnStart(harness, 1)
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    goalMessage(harness, goal, 1)
+    turnEnd(harness, FINAL, 1)
+    expect(exists(harness, 'recovery.json')).toBe(true)
+    harness.goals.pause(harness.agent, {
+      id: goal.id as never,
+      revision: goal.revision,
+    })
+    expect(exists(harness, 'recovery.json')).toBe(false)
+    harness.emitStatus('idle')
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+  })
+})
+
+describe('loop-guard follow-up ownership', () => {
+  it('requires a checkpoint from the follow-up turn before releasing the reset', async () => {
+    const harness = createHarness({ initialGoal: {} })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    checkpointCall(harness, CONTINUE_PLAN, { turn: 1 })
+    turnEnd(harness, RESET, 1)
+    await settle(harness)
+    turnStart(harness, 2)
+    turnEnd(harness, { kind: 'completed' }, 2)
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(readState(harness, 'withholding.json').reason).toBe('fault')
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+  })
+
+  it('persists a user Stop of the follow-up under the non-goal opt-in', async () => {
+    const harness = createHarness({
+      initialGoal: {},
+      config: { resumeAfterUserStop: 'non-goal' },
+    })
+    turnStart(harness, 1)
+    turnEnd(harness, RESET, 1)
+    await settle(harness)
+    turnStart(harness, 2)
+    turnEnd(harness, { kind: 'aborted', reason: { kind: 'user' } }, 2)
+    await settle(harness)
+    expect(exists(harness, 'stop-marker.json')).toBe(true)
+
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    const restarted = createHarness({
+      restart: true,
+      knownClear: true,
+      workspace: harness.workspace,
+      sessionId: harness.session.id,
+      events: [...harness.session.snapshotEvents()],
+      config: { resumeAfterUserStop: 'non-goal', resumeAfterRestart: 'unattended' },
+      initialGoal: { ...goal, phase: 'active', activation: 'disarmed' },
+    })
+    await settle(restarted)
+    expect(countCalls(restarted, 'resume')).toBe(0)
+  })
+
+  it('lets a loop-guard reset win over a missing wall question', async () => {
+    const harness = createHarness()
+    setGoal(harness, { roundsStarted: 2 })
+    for (const turn of [1, 2, 3, 4]) {
+      turnStart(harness, turn)
+      const goal = harness.goals.goal
+      if (goal === undefined) throw new Error('test goal missing')
+      goalMessage(harness, goal, turn)
+      turnEnd(harness, FINAL, turn)
+      await settle(harness)
+    }
+    expect(harness.followups).toHaveLength(1)
+    turnStart(harness, 5)
+    turnEnd(harness, RESET, 5)
+    await settle(harness)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+  })
+})
+
+describe('shipped recovery block', () => {
+  it('blocks instead of resuming when compaction is unavailable under the shipped bound', async () => {
+    vi.useFakeTimers()
+    try {
+      const harness = createHarness({
+        config: {
+          recovery: { enabled: true, maxContinuityStops: 0 },
+          watchdogSeconds: 5,
+          watchdogGraceSeconds: 0,
+        },
+      })
+      setGoal(harness, { roundsStarted: 2 })
+      turnStart(harness, 1)
+      const goal = harness.goals.goal
+      if (goal === undefined) throw new Error('test goal missing')
+      goalMessage(harness, goal, 1)
+      turnEnd(harness, FINAL, 1)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(countCalls(harness, 'resume')).toBe(0)
+      expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(countCalls(harness, 'resume')).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('blocks when the post-compaction resume fails under the shipped bound', async () => {
+    const harness = createHarness({
+      compaction: { compactNow: async () => ({ compacted: true }) },
+      config: { recovery: { enabled: true, maxContinuityStops: 0 } },
+    })
+    setGoal(harness, { roundsStarted: 2 })
+    harness.goals.failResumeAttempts = 100
+    turnStart(harness, 1)
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    goalMessage(harness, goal, 1)
+    turnEnd(harness, FINAL, 1)
+    await settle(harness)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(readState(harness, 'withholding.json').reason).toBe('fault')
+  })
+})
+
+describe('durable restart holds', () => {
+  it('keeps a goal-less done withholding until a new goal', async () => {
+    const harness = createHarness()
+    turnStart(harness, 1)
+    directMessageText(harness, 'Fix the login bug.')
+    checkpointCall(
+      harness,
+      { outcome: 'done', verified: ['fixed'], next: 'report the fix' },
+      { turn: 1 },
+    )
+    turnEnd(harness, { kind: 'completed' }, 1)
+    await settle(harness)
+    expect(readState(harness, 'withholding.json').reason).toBe('done')
+    expect(countCalls(harness, 'create')).toBe(0)
+
+    turnStart(harness, 2)
+    checkpointCall(harness, CONTINUE_PLAN, { turn: 2 })
+    turnEnd(harness, { kind: 'completed' }, 2)
+    await settle(harness)
+    expect(countCalls(harness, 'create')).toBe(0)
+    expect(readState(harness, 'withholding.json').reason).toBe('done')
+  })
+
+  it('releases a Stop marker superseded by a later direct message on restart', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'dsh-goal-continuity-'))
+    const sessionId = 'session-superseded-marker'
+    const directory = goalContinuityStateDirectory(workspace, sessionId)
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(
+      join(directory, 'stop-marker.json'),
+      `${JSON.stringify({ version: 1, goalId: 'goal-1', revision: 1, seq: 2, at: 'seeded' })}\n`,
+      'utf8',
+    )
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      workspace,
+      sessionId,
+      events: [
+        {
+          type: 'user/message',
+          seq: 3,
+          time: Date.now(),
+          data: {
+            id: 'direct-1',
+            role: 'user',
+            content: [{ type: 'text', text: 'keep going' }],
+            source: { kind: 'user' },
+          },
+        },
+      ],
+      initialGoal: { id: 'goal-1', revision: 1, activation: 'disarmed' },
+    })
+    await settle(harness)
+    expect(exists(harness, 'stop-marker.json')).toBe(false)
+    expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
+  it('does not release a fault from a checkpoint older than the fault', async () => {
+    const harness = createHarness({ initialGoal: { activation: 'disarmed' } })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    checkpointCall(harness, CONTINUE_PLAN, { turn: 1 })
+    turnEnd(harness, { kind: 'completed' }, 1)
+    writeState(harness, 'withholding.json', {
+      version: 1,
+      reason: 'fault',
+      detail: 'the idle watchdog could not resume the goal',
+      at: new Date(Date.now() + 5000).toISOString(),
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(readState(harness, 'withholding.json').reason).toBe('fault')
+  })
+
+  it('bounds the retained status entries and drops extra fields', () => {
+    const harness = createHarness({ initialGoal: {} })
+    writeState(harness, 'status.json', {
+      version: 1,
+      entries: [{ at: 'seeded', text: 'x'.repeat(1000), extra: 'kept?' }],
+    })
+    harness.ctx.emit('goal/changed', {
+      agent: harness.agent,
+      change: { operation: 'create', goal: harness.goals.goal, ref: { id: 'goal-1', revision: 1 } },
+    } as never)
+    const entries = readState(harness, 'status.json').entries as Array<Record<string, unknown>>
+    for (const entry of entries) {
+      expect(Object.keys(entry).sort()).toEqual(['at', 'text'])
+      expect(String(entry.text).length).toBeLessThanOrEqual(300)
+    }
+  })
+})

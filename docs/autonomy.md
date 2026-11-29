@@ -126,11 +126,11 @@ Stop, pause, or clear writes the durable marker and only a later direct message 
 state on a restored session withholds instead of resuming; `resumeAfterRestart` is `false`, `true`, or
 `unattended` (shipped `unattended`). A terminal stop attempts one compaction; when compaction is
 unavailable or the resume fails, the supervisor retries with a changed-route directive up to
-`recovery.maxContinuityStops` (0-10, shipped `3`; `0` restores the immediate block), with the count
-keyed by goal id and reset by an effective round. At the bound it steers one wall question with 2-4
-options and one recommended reversible default; a pending default continues the work, a failed steer
-blocks once with the options in the reason, and a terminal stop that recurs after a dispatched wall
-question without progress blocks with the options.
+`recovery.maxContinuityStops` (0-10, shipped `0`, which blocks immediately with `continuity-stopped`
+instead of resuming), with the count keyed by goal id and reset by an effective round. At the bound it
+steers one wall question with 2-4 options and one recommended reversible default; a pending default
+continues the work, a failed steer blocks once with the options in the reason, and a terminal stop
+that recurs after a dispatched wall question without progress blocks with the options.
 
 ## Acceptance check
 

@@ -25,7 +25,7 @@ describe('setup goal-continuity defaults', () => {
   })
 
   it('rejects a maxContinuityStops outside the recovery block', () => {
-    const misplaced = row.replace(/^ {6}maxContinuityStops: 3$/mu, '    maxContinuityStops: 3')
+    const misplaced = row.replace(/^ {6}maxContinuityStops: 0$/mu, '    maxContinuityStops: 0')
     expect(misplaced).not.toBe(row)
     expect(() => assertGoalContinuityDefaults(misplaced, 'defaults.yml')).toThrow(
       /maxContinuityStops/u,
