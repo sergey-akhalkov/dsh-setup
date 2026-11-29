@@ -88,6 +88,12 @@ export declare function discardReviewSnapshot(cwd: string, key: string, runGit: 
 export declare function reviewInputTree(cwd: string, change: {
     readonly dir: string;
 }, runGit: GitRunner, signal: AbortSignal): Promise<string>;
+/**
+ * The scoped review tree: only the change's owned paths, hashed from a checkout
+ * or the live worktree. The record's `scopeDigest` binds this, so a commit
+ * outside the change's surface leaves a settled unit settled.
+ */
+export declare function scopedReviewTree(cwd: string, changeDir: string, ownedPaths: readonly string[], runGit: GitRunner, signal: AbortSignal): Promise<string | undefined>;
 /** The change-artifact signature; a whole-spec fallback tracks only its reviewed scope. */
 export declare function specInputs(changeDir: string): Promise<InputSignature>; /**
  * Make the harness scratch directory ignored without touching the project's

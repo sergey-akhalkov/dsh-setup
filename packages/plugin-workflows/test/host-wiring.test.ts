@@ -14138,6 +14138,269 @@ describe('public review start through the workflows tool', () => {
     expect(host.steers.length).toBe(before)
   }, 120_000)
 
+  /**
+   * A checked-section workspace with a settled non-PASS record whose digest
+   * binds the current worktree: the automatic close must not review it again
+   * until the digest moves.
+   */
+  async function settledSectionFixture(verdict: 'FINDINGS' | 'ERROR'): Promise<{
+    dir: string
+    stub: ReturnType<typeof reviewerStub>
+    host: ReturnType<typeof fakeHost>
+  }> {
+    const tasks = '- [x] 1.1 Task\n'
+    // The section heading owns `a.txt`: the scoped digest binds only that file,
+    // so a commit elsewhere in the repository does not make the unit due.
+    const tasksPath = `# Tasks\n\n## 1. Engine \`a.txt\`\n\n${tasks}`
+    const dir = await sectionWorkspace(tasks)
+    await writeFile(join(dir, 'openspec', 'changes', 'auth', 'tasks.md'), tasksPath, 'utf8')
+    await writeFile(join(dir, 'a.txt'), 'a\n', 'utf8')
+    const { sectionReviewDigest } = await import('../src/host/review.ts')
+    const { currentSpecDigest } = await import('../src/host/evidence.ts')
+    const { reviewInputTree, scopedReviewTree } = await import('../src/host/review-snapshot.ts')
+    const { defaultGit } = await import('../src/host/git.ts')
+    const { reviewOwnedPaths, sectionRecordId, taskSections } = await import('../src/host/tasks.ts')
+    const { resolveSectionReview } = await import('../src/host/index.ts')
+    const rawSection = taskSections(tasksPath).find((entry) => entry.key === '1')
+    if (rawSection === undefined) throw new Error('the fixture section is missing')
+    const section = resolveSectionReview(
+      tasksPath,
+      {
+        key: '1',
+        taskIds: rawSection.covered.map((task) => task.id),
+        recordId: sectionRecordId('1'),
+      },
+      'auth',
+      false,
+    )
+    const specDigest = await currentSpecDigest(dir, 'auth')
+    if (specDigest === undefined) throw new Error('the fixture digest is missing')
+    const tree = await reviewInputTree(
+      dir,
+      { dir: join(dir, 'openspec', 'changes', 'auth') },
+      defaultGit,
+      AbortSignal.timeout(30_000),
+    )
+    const digest = sectionReviewDigest(section, specDigest, tree)
+    const owned = reviewOwnedPaths(tasksPath, { sectionKey: '1' })
+    const scopeTree = await scopedReviewTree(
+      dir,
+      join(dir, 'openspec', 'changes', 'auth'),
+      owned,
+      defaultGit,
+      AbortSignal.timeout(30_000),
+    )
+    if (scopeTree === undefined) throw new Error('the fixture scope tree is missing')
+    const scopeDigest = sectionReviewDigest(section, specDigest, scopeTree)
+    const recordId = sectionRecordId('1')
+    const recordPath = join(
+      dir,
+      '.dsh',
+      'workflows',
+      'records',
+      'task-review',
+      'auth',
+      'tasks',
+      `${recordId}.json`,
+    )
+    await mkdir(join(recordPath, '..'), { recursive: true })
+    await writeFile(
+      recordPath,
+      `${JSON.stringify({
+        definition: 'task-review',
+        rule: 'task-review',
+        change: 'auth',
+        phase: 'task',
+        scope: 'task',
+        taskId: recordId,
+        section: '1',
+        sectionTitle: '1. Engine',
+        taskIds: section.covered.map((task) => task.id),
+        digest,
+        scopeDigest,
+        verdict,
+        findings:
+          verdict === 'FINDINGS'
+            ? [
+                {
+                  severity: 'P1',
+                  class: 'missing-test',
+                  title: 'no regression',
+                  evidence: 'the finding stands',
+                  fix: 'repair it',
+                },
+              ]
+            : [],
+        ...(verdict === 'ERROR'
+          ? {
+              failureClass: 'invalid-output',
+              error: 'the reviewer returned no fenced JSON verdict',
+            }
+          : {}),
+        target: { provider: 'codex-subagent' },
+        reviewer: 'codex',
+        time: '2026-11-29T00:00:00.000Z',
+      })}\n`,
+      'utf8',
+    )
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    return { dir, stub, host }
+  }
+
+  async function involvedWrite(host: ReturnType<typeof fakeHost>, callId: string): Promise<void> {
+    await host.emit(
+      'tools/result',
+      {
+        agent: host.agent,
+        callId,
+        name: 'write',
+        arguments: { file_path: 'openspec/changes/auth/design.md' },
+      },
+      { isError: false, content: [{ type: 'text', text: 'ok' }] },
+    )
+  }
+
+  it('does not redispatch a settled FINDINGS unit at the same digest', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const { dir, host } = await settledSectionFixture('FINDINGS')
+    try {
+      await involvedWrite(host, 'involved-1')
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      const runs = await import('../src/host/runs.ts')
+      const auth = (await import('../src/host/host-auth.ts')).HostAuth.fromKey(
+        Buffer.from(KEY, 'hex'),
+      )
+      const taskRuns = async (): Promise<number> =>
+        (await runs.listAuthenticatedRuns(dir, auth)).filter(
+          (entry) => entry.definition.id === 'task-review',
+        ).length
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(await taskRuns()).toBe(0)
+      // A commit outside the change's owned paths changes the full worktree but
+      // not its scoped digest: the settled unit stays settled.
+      await mkdir(join(dir, 'docs'), { recursive: true })
+      await writeFile(join(dir, 'docs', 'unrelated.md'), 'x\n', 'utf8')
+      execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' })
+      execFileSync('git', ['commit', '-m', 'docs: unrelated notes'], {
+        cwd: dir,
+        stdio: 'ignore',
+      })
+      await involvedWrite(host, 'involved-2')
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(await taskRuns()).toBe(0)
+      // A commit inside the owned path moves the scoped digest: exactly one round.
+      await writeFile(join(dir, 'a.txt'), 'b\n', 'utf8')
+      execFileSync('git', ['add', 'a.txt'], { cwd: dir, stdio: 'ignore' })
+      execFileSync('git', ['commit', '-m', 'feat: change the owned file'], {
+        cwd: dir,
+        stdio: 'ignore',
+      })
+      await involvedWrite(host, 'involved-3')
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 3 })
+      await waitFor(async () => (await taskRuns()) === 1, 30_000)
+      expect(await taskRuns()).toBe(1)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('does not retry a settled terminal ERROR at the same digest', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const { dir, host } = await settledSectionFixture('ERROR')
+    try {
+      await involvedWrite(host, 'involved-error')
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      const runs = await import('../src/host/runs.ts')
+      const auth = (await import('../src/host/host-auth.ts')).HostAuth.fromKey(
+        Buffer.from(KEY, 'hex'),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(
+        (await runs.listAuthenticatedRuns(dir, auth)).filter(
+          (entry) => entry.definition.id === 'task-review',
+        ),
+      ).toHaveLength(0)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('still resumes an interrupted review at the unchanged digest', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const runs = await import('../src/host/runs.ts')
+    const { reviewUnitKey } = await import('../src/host/review.ts')
+    const { sectionRecordId, taskSections } = await import('../src/host/tasks.ts')
+    const { resolveSectionReview } = await import('../src/host/index.ts')
+    const auth = (await import('../src/host/host-auth.ts')).HostAuth.fromKey(
+      Buffer.from(KEY, 'hex'),
+    )
+    const tasksPath = '# Tasks\n\n## 1. Engine\n\n- [x] 1.1 Task\n'
+    const rawSection = taskSections(tasksPath).find((entry) => entry.key === '1')
+    if (rawSection === undefined) throw new Error('the fixture section is missing')
+    const section = resolveSectionReview(
+      tasksPath,
+      {
+        key: '1',
+        taskIds: rawSection.covered.map((task) => task.id),
+        recordId: sectionRecordId('1'),
+      },
+      'auth',
+      false,
+    )
+    const interrupted = runs.setRunStatus(
+      runs.createRun({
+        definition: { id: 'task-review', name: 'Task review', version: 1 },
+        trigger: 'turn.stopping',
+        session: 'session-1',
+        workspace: dir,
+        context: {
+          name: 'auth',
+          section: '1',
+          sectionTitle: '1. Engine',
+          taskId: sectionRecordId('1'),
+          taskIds: section.covered.map((task) => task.id),
+        },
+        reviewKey: reviewUnitKey({ change: 'auth', scope: 'task', section: { key: '1' } }),
+        steps: ['review', 'complete-review'],
+        now: 1_000,
+      }),
+      'interrupted',
+      2_000,
+      'the host restarted while this run was unfinished',
+    )
+    try {
+      await runs.writeRun(dir, interrupted, auth)
+      await involvedWrite(host, 'involved-resume')
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      const stored = await runs.listAuthenticatedRuns(dir, auth)
+      const resumed = stored.find((entry) => entry.id === interrupted.id)
+      // The interrupted run resumes in place and dispatches its reviewer; no
+      // second run is created for the unchanged unit.
+      // The close admits the reviewer and persists the waiting run blocked;
+      // either live status proves the interrupted run moved on in place.
+      expect(resumed?.status === 'running' || resumed?.status === 'blocked').toBe(true)
+      expect((resumed?.updatedAt ?? 0) > 2_000).toBe(true)
+      expect(
+        resumed?.steps.find((step) => step.id === 'review')?.state === 'open' ||
+          resumed?.steps.find((step) => step.id === 'review')?.state === 'blocked',
+      ).toBe(true)
+      expect(
+        stored.filter((entry) => entry.definition.id === 'task-review').map((entry) => entry.id),
+      ).toEqual([interrupted.id])
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
   it('keeps a retry attempt and its failure class through the lifecycle write and after settlement', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const { dir, taskId } = await reviewWorkspace()

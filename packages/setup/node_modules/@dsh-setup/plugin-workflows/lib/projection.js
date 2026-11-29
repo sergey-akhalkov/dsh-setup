@@ -358,6 +358,10 @@ export function localRecordError(record) {
         (typeof record.worktreeDigest !== 'string' || !DIGEST.test(record.worktreeDigest))) {
         return 'field "worktreeDigest" must be 64 hex characters';
     }
+    if (record.scopeDigest !== undefined &&
+        (typeof record.scopeDigest !== 'string' || !DIGEST.test(record.scopeDigest))) {
+        return 'field "scopeDigest" must be 64 hex characters';
+    }
     // A focused re-review stores the reviewed tree and its confirmations locally;
     // older records omit both and stay readable.
     if (record.reviewedTree !== undefined &&

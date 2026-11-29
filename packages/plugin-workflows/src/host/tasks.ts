@@ -436,3 +436,32 @@ export function sectionCoverage(
   }
   return { section, covered }
 }
+
+/**
+ * The code paths one review unit's plan headings own, used to scope its review
+ * digest: a section uses its own heading, a task its enclosing heading, and a
+ * whole-scope unit every heading. An unrelated file outside these paths must not
+ * make a settled unit due again.
+ */
+export function reviewOwnedPaths(
+  markdown: string,
+  unit: { readonly sectionKey?: string; readonly taskId?: string } = {},
+): readonly string[] {
+  const lanes = taskLanes(markdown)
+  const sections = taskSections(markdown)
+  // The untitled leading group exists only in sections, never in lanes.
+  const headingOffset = sections[0]?.title === '' ? 1 : 0
+  const ownedOfSection = (index: number): readonly string[] =>
+    index < headingOffset ? [] : (lanes[index - headingOffset]?.owned ?? [])
+  if (unit.sectionKey !== undefined) {
+    const index = sections.findIndex((section) => section.key === unit.sectionKey)
+    return index === -1 ? [] : ownedOfSection(index)
+  }
+  if (unit.taskId !== undefined) {
+    const index = sections.findIndex((section) =>
+      section.covered.some((task) => task.id === unit.taskId),
+    )
+    return index === -1 ? [] : ownedOfSection(index)
+  }
+  return [...new Set(lanes.flatMap((lane) => lane.owned))]
+}

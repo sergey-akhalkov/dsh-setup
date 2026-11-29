@@ -13,12 +13,18 @@ import {
   reviewStoreOf,
   type Step,
 } from './definitions.js'
-import { type EvidenceContext, reviewDigest, verifyEvidence } from './evidence.js'
+import {
+  currentSpecDigest,
+  type EvidenceContext,
+  reviewDigest,
+  verifyEvidence,
+} from './evidence.js'
 import type { SubagentRunner, SubagentRunResult } from './executors.js'
 import { isInside } from './fs-change.js'
-import { defaultGit, type GitRunner, repositoryRoot } from './git.js'
+import { defaultGit, type GitRunner, repositoryRoot, worktreeDigest } from './git.js'
 import { localRecordError } from './projection.js'
 import { classifyFailure, type FailureClass } from './review-queue.js'
+import { reviewInputTree } from './review-snapshot.js'
 import { type StepSettlement, setRunStatus, settleStep, type WorkflowRun } from './runs.js'
 
 /**
@@ -549,6 +555,8 @@ export interface ReviewRecord {
   readonly sectionTitle?: string
   readonly taskIds?: readonly string[]
   readonly digest: string
+  /** The scoped digest of the change's owned surface; digest stays the full binding. */
+  readonly scopeDigest?: string
   readonly worktreeDigest?: string
   /** The snapshot tree the verdict was rendered from; a focused re-review diffs from it. */
   readonly reviewedTree?: string
@@ -1235,6 +1243,8 @@ export interface ReviewRunInput {
     readonly tree?: string
     /** The frozen change-artifact digest for a task review. */
     readonly artifactDigest?: string
+    /** The digest of the change's owned surface, used for due-ness checks. */
+    readonly scopeDigest?: string
     /** The frozen checkout to run in; absent means the live worktree. */
     readonly reviewCwd?: string
     /**
@@ -1386,6 +1396,110 @@ function targetIdentity(reviewer: ResolvedReviewer): ReviewRecord['target'] {
   }
 }
 
+/** The digest one prepared attempt records; the single formula settlement uses. */
+export function preparedReviewDigest(prepared: ReviewRunInput['prepared'], step: Step): string {
+  const artifactDigest = prepared.artifactDigest ?? prepared.specDigest
+  return prepared.section === undefined
+    ? reviewDigest({
+        scope: step.review?.scope ?? 'whole',
+        specDigest: prepared.specDigest,
+        ...(prepared.tree === undefined ? {} : { tree: prepared.tree }),
+        ...(prepared.artifactDigest === undefined
+          ? {}
+          : { artifactDigest: prepared.artifactDigest }),
+      })
+    : sectionReviewDigest(prepared.section, artifactDigest, prepared.tree)
+}
+
+/**
+ * The digests a fresh attempt on one unit would record from the given live
+ * inputs. A snapshot attempt binds the frozen input tree; a live fallback binds
+ * the worktree digest, so both are candidates and a record from either path can
+ * prove the unit unchanged.
+ */
+export function reviewUnitDigests(input: {
+  readonly step: Step
+  readonly section?: SectionReview
+  readonly specDigest: string
+  readonly tree?: string
+  readonly live?: string
+}): readonly string[] {
+  const spec = input.step.review
+  if (spec === undefined) return []
+  if (input.section !== undefined) {
+    const digests: string[] = []
+    if (input.tree !== undefined) {
+      digests.push(sectionReviewDigest(input.section, input.specDigest, input.tree))
+    }
+    if (input.live !== undefined) {
+      digests.push(sectionReviewDigest(input.section, input.specDigest, input.live))
+    }
+    return digests
+  }
+  if (spec.scope === 'task') {
+    const digests: string[] = []
+    for (const tree of [input.tree, input.live]) {
+      if (tree !== undefined) {
+        digests.push(
+          reviewDigest({
+            scope: 'task',
+            specDigest: input.specDigest,
+            tree,
+            artifactDigest: input.specDigest,
+          }),
+        )
+      }
+    }
+    return digests
+  }
+  const bindsWorktree =
+    input.step.evidence?.kind === 'record' && input.step.evidence.digest === 'current-worktree'
+  if (!bindsWorktree) return [reviewDigest({ scope: 'whole', specDigest: input.specDigest })]
+  return input.tree === undefined
+    ? []
+    : [reviewDigest({ scope: 'whole', specDigest: input.specDigest, tree: input.tree })]
+}
+
+/**
+ * The digest a fresh attempt on one live unit would record, computed from the
+ * workspace now. Compared with a settled record so an unchanged unit starts no
+ * new round; an unreadable input yields no candidates and the caller stays due.
+ */
+export async function currentReviewUnitDigests(input: {
+  readonly workspace: string
+  readonly change: string
+  readonly step: Step
+  readonly section?: SectionReview
+  readonly runGit: GitRunner
+  readonly signal?: AbortSignal
+}): Promise<readonly string[]> {
+  const specDigest = await currentSpecDigest(input.workspace, input.change)
+  if (specDigest === undefined) return []
+  const bindsWorktree =
+    input.step.evidence?.kind === 'record' && input.step.evidence.digest === 'current-worktree'
+  const needsTree = input.step.review?.scope === 'task' || bindsWorktree
+  const signal = input.signal ?? AbortSignal.timeout(60_000)
+  const tree = needsTree
+    ? await reviewInputTree(
+        input.workspace,
+        { dir: join(input.workspace, 'openspec', 'changes', input.change) },
+        input.runGit,
+        signal,
+      ).catch(() => undefined)
+    : undefined
+  const live =
+    input.step.review?.scope === 'task'
+      ? await worktreeDigest(input.workspace, input.runGit, signal).catch(() => undefined)
+      : undefined
+  return reviewUnitDigests({
+    step: input.step,
+    ...(input.section === undefined ? {} : { section: input.section }),
+    specDigest,
+    ...(tree === undefined ? {} : { tree }),
+    ...(live === undefined ? {} : { live }),
+  })
+}
+
 function baseRecord(
   input: ReviewRunInput,
   now: number,
@@ -1394,7 +1508,6 @@ function baseRecord(
   if (spec === undefined) throw new Error(`step "${input.step.id}" declares no review`)
   const identity = reviewIdentityOf(input.definition, input.step)
   const section = input.prepared.section
-  const artifactDigest = input.prepared.artifactDigest ?? input.prepared.specDigest
   return {
     definition: reviewStoreOf(input.definition, input.step),
     rule: identity,
@@ -1411,17 +1524,10 @@ function baseRecord(
           sectionTitle: section.title,
           taskIds: section.covered.map((task) => task.id),
         }),
-    digest:
-      section === undefined
-        ? reviewDigest({
-            scope: spec.scope,
-            specDigest: input.prepared.specDigest,
-            ...(input.prepared.tree === undefined ? {} : { tree: input.prepared.tree }),
-            ...(input.prepared.artifactDigest === undefined
-              ? {}
-              : { artifactDigest: input.prepared.artifactDigest }),
-          })
-        : sectionReviewDigest(section, artifactDigest, input.prepared.tree),
+    digest: preparedReviewDigest(input.prepared, input.step),
+    ...(input.prepared.scopeDigest === undefined
+      ? {}
+      : { scopeDigest: input.prepared.scopeDigest }),
     ...(input.prepared.tree === undefined
       ? {}
       : {

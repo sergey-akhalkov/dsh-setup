@@ -606,12 +606,37 @@ async function discardSnapshotUnlocked(cwd, name, unitKey, runGit, remove = (pat
     return 'cleared';
 }
 /**
+ * Whether one repository-relative path is inside the unit's owned paths. A
+ * directory entry covers its descendants; a trailing `/…` or `*` segment is a
+ * simple glob, so a plan can name a package tree.
+ */
+function ownedPathMatches(path, owned) {
+    const escapeRegex = (text) => text.replace(/[.+^${}()|[\]\\]/gu, '\\$&');
+    return owned.some((raw) => {
+        const pattern = raw.trim().replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '');
+        if (pattern === '')
+            return false;
+        const regexText = pattern
+            .split('/')
+            .map((segment) => segment === '**'
+            ? '.*'
+            : segment
+                .split('*')
+                .map((part) => escapeRegex(part))
+                .join('[^/]*'))
+            .join('/');
+        return new RegExp(`^${regexText}(?:/.*)?$`, 'u').test(path);
+    });
+}
+/**
  * The git tree hash of the exact review input set: tracked files plus untracked
  * non-ignored files, minus the change directory (frozen separately). Shared by
  * the snapshot and the current-worktree record comparison, so a record binds the
- * content the reviewer read regardless of when the live tree was hashed.
+ * content the reviewer read regardless of when the live tree was hashed. An
+ * `ownedPaths` list scopes the tree to the change's reviewed surface, so an
+ * unrelated commit cannot make a settled unit due again.
  */
-async function writeInputTree(root, relChange, runGit, signal, scratch) {
+async function writeInputTree(root, relChange, runGit, signal, scratch, ownedPaths) {
     const env = { GIT_INDEX_FILE: scratch };
     const listed = (await runGit(['ls-files', '-z', '--cached', '--others', '--exclude-standard'], root, signal)).toString('utf8');
     const paths = [];
@@ -619,6 +644,8 @@ async function writeInputTree(root, relChange, runGit, signal, scratch) {
         if (path === '' || ignoredForDigest(path))
             continue;
         if (path === relChange || path.startsWith(`${relChange}/`))
+            continue;
+        if (ownedPaths !== undefined && !ownedPathMatches(path, ownedPaths))
             continue;
         try {
             await lstat(resolve(root, path));
@@ -651,6 +678,29 @@ export async function reviewInputTree(cwd, change, runGit, signal) {
     }
     finally {
         await unlink(scratch).catch(() => undefined);
+    }
+}
+/**
+ * The scoped review tree: only the change's owned paths, hashed from a checkout
+ * or the live worktree. The record's `scopeDigest` binds this, so a commit
+ * outside the change's surface leaves a settled unit settled.
+ */
+export async function scopedReviewTree(cwd, changeDir, ownedPaths, runGit, signal) {
+    try {
+        const root = await repositoryRoot(cwd, runGit, signal);
+        const relChange = relative(await realpath(root), await realpath(changeDir))
+            .split(sep)
+            .join('/');
+        const scratch = resolve(cwd, SCRATCH_DIR, `scope-${String(process.pid)}-${String(Date.now())}.index`);
+        try {
+            return await writeInputTree(root, relChange, runGit, signal, scratch, ownedPaths);
+        }
+        finally {
+            await unlink(scratch).catch(() => undefined);
+        }
+    }
+    catch {
+        return undefined;
     }
 }
 /** The change-artifact signature; a whole-spec fallback tracks only its reviewed scope. */

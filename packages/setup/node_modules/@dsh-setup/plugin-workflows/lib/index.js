@@ -31,15 +31,15 @@ import { registerActiveRunsContext } from './prompt.js';
 import { issueCompletionReceipt, listReceipts } from './receipts.js';
 import { definitionsRegistry } from './registry.js';
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js';
-import { concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_QUEUE, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, ProviderStartError, provisionalReviewSteps, REVIEW_QUEUE_LIMITS, REVIEW_TIMEOUT_LIMITS, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeoutSource, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
+import { concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, currentReviewUnitDigests, DEFAULT_REVIEW_QUEUE, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, ProviderStartError, preparedReviewDigest, provisionalReviewSteps, REVIEW_QUEUE_LIMITS, REVIEW_TIMEOUT_LIMITS, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeoutSource, reviewDigest, reviewPhase, reviewUnitDigests, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
 import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler } from './review-scheduler.js';
-import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, readReviewThreadSequenceStrict, reviewedInputs, reviewInputTree, signatureHash, specInputs, } from './review-snapshot.js';
+import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, readReviewThreadSequenceStrict, reviewedInputs, reviewInputTree, scopedReviewTree, signatureHash, specInputs, } from './review-snapshot.js';
 import { live as reviewStatusLive, summaries as reviewStatusSummaries, } from './review-status.js';
 import { addViolation, completeNotApplicable, createRun, DEFAULT_MAX_RUNS, incrementTurnBlocks, interruptEndedRun, isOpenRun, listAuthenticatedRuns, liveSlotCount, MAX_CONTEXT_BYTES, pruneRuns, readAuthenticatedRun, reviewContextWithinBound, runFailure, setRunStatus, settleStep, storedRuns, writeRun, writeRunSync, } from './runs.js';
 import { hostSubagentRunner as buildSubagentRunner } from './subagent-adapter.js';
-import { checkedTaskIds, findTaskOf, isTaskChecked, numberedTasks, resolveTaskSection, sectionCoverage, sectionRecordId, taskLanes, taskOf, taskSections, } from './tasks.js';
+import { checkedTaskIds, findTaskOf, isTaskChecked, numberedTasks, resolveTaskSection, reviewOwnedPaths, sectionCoverage, sectionRecordId, taskLanes, taskOf, taskSections, } from './tasks.js';
 import { executeWorkflowsTool } from './tools.js';
 import { askResultOutcome, checkpointRequired, classifyIntent, evaluateDefinitions, evaluateDefinitionTrigger, evaluateIntents, forgetSettledTriggerKey, intentDedupeKey, obligationDedupeKey, triggerCapture, triggerEventMatches, } from './triggers.js';
 import { attributedChangeNames } from './write-attribution.js';
@@ -737,12 +737,31 @@ async function settledWholeScopeOf(workspace, definition, step, change, timeoutM
     return readSettledReviewRound({ workspace, definition, step, change, digests });
 }
 /**
- * The task or section unit settlement resolver. A lane verdict is historical:
- * it settles the unit as long as the record is well-formed for its record path
- * and, for a section, covers exactly the unit's checked-task set. A later write
- * never reopens it, and an absent record costs no git work.
+ * The task or section unit settlement resolver. A lane verdict is historical
+ * only while the reviewed digest is current: the same live digest a fresh
+ * attempt would record proves the unit unchanged, so a settled FINDINGS or
+ * terminal ERROR starts no new round. A changed digest makes the unit due again.
+ * An absent or unreadable record costs no git work.
  */
 function taskUnitSettlementOf(workspace, definition, step) {
+    // One plan/spec read per change per close: every unit of a change shares them.
+    const inputsByChange = new Map();
+    const currentInputsOf = (change) => {
+        const cached = inputsByChange.get(change);
+        if (cached !== undefined)
+            return cached;
+        const pending = (async () => {
+            const specDigest = await currentSpecDigest(workspace, change).catch(() => undefined);
+            if (specDigest === undefined)
+                return undefined;
+            const plan = await readTasksPlan(workspace, change).catch(() => undefined);
+            if (plan === undefined)
+                return undefined;
+            return { plan, specDigest };
+        })();
+        inputsByChange.set(change, pending);
+        return pending;
+    };
     return async (change, unit) => {
         if (!CHANGE_NAME.test(change))
             return undefined;
@@ -759,6 +778,55 @@ function taskUnitSettlementOf(workspace, definition, step) {
         });
         if (settled === undefined || settled.verdict === 'PASS')
             return undefined;
+        const inputs = await currentInputsOf(change);
+        if (inputs === undefined)
+            return undefined;
+        let section;
+        try {
+            const sectionKey = unit.section?.key;
+            section =
+                sectionKey === undefined
+                    ? undefined
+                    : resolveSectionReview(inputs.plan, {
+                        key: sectionKey,
+                        taskIds: unit.covered.map((task) => task.id),
+                        recordId: sectionRecordId(sectionKey),
+                    }, change, false);
+        }
+        catch {
+            return undefined;
+        }
+        const recordScope = typeof settled.record.scopeDigest === 'string' ? settled.record.scopeDigest : undefined;
+        if (recordScope !== undefined) {
+            const owned = reviewOwnedPaths(inputs.plan, unit.section === undefined
+                ? { taskId: unit.missing[0]?.id }
+                : { sectionKey: unit.section.key });
+            const scopeTree = await scopedReviewTree(workspace, join(workspace, 'openspec', 'changes', change), owned, defaultGit, AbortSignal.timeout(30_000));
+            const scopeDigest = scopeTree === undefined
+                ? undefined
+                : preparedReviewDigest({
+                    specDigest: inputs.specDigest,
+                    tree: scopeTree,
+                    artifactDigest: inputs.specDigest,
+                    ...(section === undefined ? {} : { section }),
+                }, step);
+            if (scopeDigest !== recordScope)
+                return undefined;
+        }
+        else {
+            const signal = AbortSignal.timeout(30_000);
+            const tree = await reviewInputTree(workspace, { dir: join(workspace, 'openspec', 'changes', change) }, defaultGit, signal).catch(() => undefined);
+            const live = await worktreeDigest(workspace, defaultGit, signal).catch(() => undefined);
+            const digests = reviewUnitDigests({
+                step,
+                ...(section === undefined ? {} : { section }),
+                specDigest: inputs.specDigest,
+                ...(tree === undefined ? {} : { tree }),
+                ...(live === undefined ? {} : { live }),
+            });
+            if (!digests.includes(settled.digest))
+                return undefined;
+        }
         const classes = concentratedFindingClasses(settled.record.findings);
         return {
             verdict: settled.verdict,
@@ -922,9 +990,10 @@ async function readTasksPlan(workspace, change) {
 /**
  * Resolve a section run against one tasks.md copy: the submitted covered ids
  * must still be checked tasks of the same section, so a changed set needs a
- * fresh review instead of a silently widened one.
+ * fresh review instead of a silently widened one. Exported for tests that build
+ * a settled section record at the current digest.
  */
-function resolveSectionReview(markdown, run, change, frozen) {
+export function resolveSectionReview(markdown, run, change, frozen) {
     const coverage = sectionCoverage(markdown, run.key, run.taskIds);
     if ('error' in coverage) {
         throw new InputMutationError(`section "${run.key}" in change "${change}" ${frozen ? 'changed while the review snapshot was prepared' : 'changed before the review'}: ${coverage.error}; re-run the review`);
@@ -4863,6 +4932,25 @@ export function apply(ctx, config = {}) {
                         return sequence;
                     };
                     const prepareInputs = async (signature) => {
+                        // The change's plan headings declare the code paths the change owns;
+                        // the scoped digest binds only those, so an unrelated commit does not
+                        // make a settled unit due again. A plan with no owned paths keeps the
+                        // full-tree digest fallback.
+                        const scopePlan = await readTasksPlan(workspace, change).catch(() => undefined);
+                        const scopeDigestOf = async (input) => {
+                            const owned = scopePlan === undefined ? [] : reviewOwnedPaths(scopePlan, input.unit);
+                            if (owned.length === 0)
+                                return undefined;
+                            const scopeTree = await scopedReviewTree(input.reviewCwd, input.frozenChangeDir, owned, defaultGit, AbortSignal.timeout(reviewTimeoutMs())).catch(() => undefined);
+                            if (scopeTree === undefined)
+                                return undefined;
+                            return preparedReviewDigest({
+                                specDigest: input.specDigest,
+                                tree: scopeTree,
+                                artifactDigest: input.specDigest,
+                                ...(input.section === undefined ? {} : { section: input.section }),
+                            }, step);
+                        };
                         const taskScope = spec.scope === 'task' &&
                             (section !== undefined ||
                                 (typeof taskId === 'string' && TASK_ID_PATTERN.test(taskId)));
@@ -4884,12 +4972,21 @@ export function apply(ctx, config = {}) {
                                 // live hash and the snapshot cannot leave a PASS for code the
                                 // reviewer never read.
                                 const tree = bindsWorktree ? snapshot.tree : undefined;
+                                const scopeDigest = bindsWorktree
+                                    ? await scopeDigestOf({
+                                        specDigest: snapshot.specDigest,
+                                        reviewCwd: snapshot.worktree,
+                                        frozenChangeDir: snapshot.changeDir,
+                                        unit: {},
+                                    })
+                                    : undefined;
                                 return {
                                     prepared: {
                                         specDigest: snapshot.specDigest,
                                         ...(tree === undefined ? {} : { tree }),
                                         reviewCwd: snapshot.worktree,
                                         threadSequence: snapshot.threadSequence,
+                                        ...(scopeDigest === undefined ? {} : { scopeDigest }),
                                     },
                                     digest: reviewDigest({
                                         scope: spec.scope,
@@ -4922,6 +5019,14 @@ export function apply(ctx, config = {}) {
                             const fallbackTree = bindsWorktree
                                 ? await reviewInputTree(workspace, { dir: changeDir }, defaultGit, AbortSignal.timeout(reviewTimeoutMs())).catch(() => undefined)
                                 : undefined;
+                            const scopeDigest = bindsWorktree
+                                ? await scopeDigestOf({
+                                    specDigest,
+                                    reviewCwd: workspace,
+                                    frozenChangeDir: changeDir,
+                                    unit: {},
+                                })
+                                : undefined;
                             return {
                                 prepared: {
                                     specDigest,
@@ -4929,6 +5034,7 @@ export function apply(ctx, config = {}) {
                                     liveGuard,
                                     liveCwd: liveAttemptCwd,
                                     threadSequence: await reviewThreadBaseline(),
+                                    ...(scopeDigest === undefined ? {} : { scopeDigest }),
                                 },
                                 digest: reviewDigest({
                                     scope: spec.scope,
@@ -4965,6 +5071,13 @@ export function apply(ctx, config = {}) {
                                     throw new InputMutationError(`the frozen tasks.md for change "${change}" is unreadable; re-run the review`);
                                 }
                                 const frozen = resolveSectionReview(frozenPlan, section, change, true);
+                                const scopeDigest = await scopeDigestOf({
+                                    specDigest: snapshot.specDigest,
+                                    reviewCwd: snapshot.worktree,
+                                    frozenChangeDir: snapshot.changeDir,
+                                    section: frozen,
+                                    unit: { sectionKey: section.key },
+                                });
                                 return {
                                     prepared: {
                                         specDigest: snapshot.specDigest,
@@ -4973,6 +5086,7 @@ export function apply(ctx, config = {}) {
                                         reviewCwd: snapshot.worktree,
                                         threadSequence: snapshot.threadSequence,
                                         section: frozen,
+                                        ...(scopeDigest === undefined ? {} : { scopeDigest }),
                                     },
                                     digest: sectionReviewDigest(frozen, snapshot.specDigest, snapshot.tree),
                                     liveDigest: liveTree === undefined
@@ -4996,6 +5110,14 @@ export function apply(ctx, config = {}) {
                                     throw new InputMutationError(`task "${task.number === undefined ? task.id : `${task.number} ${task.text}`}" changed or became unchecked while the review snapshot was prepared in change "${change}"; re-run the review`);
                                 }
                             }
+                            const scopeDigest = task === undefined
+                                ? undefined
+                                : await scopeDigestOf({
+                                    specDigest: snapshot.specDigest,
+                                    reviewCwd: snapshot.worktree,
+                                    frozenChangeDir: snapshot.changeDir,
+                                    unit: { taskId: task.id },
+                                });
                             return {
                                 prepared: {
                                     specDigest: snapshot.specDigest,
@@ -5003,6 +5125,7 @@ export function apply(ctx, config = {}) {
                                     tree: snapshot.tree,
                                     reviewCwd: snapshot.worktree,
                                     threadSequence: snapshot.threadSequence,
+                                    ...(scopeDigest === undefined ? {} : { scopeDigest }),
                                 },
                                 digest: reviewDigest({
                                     scope: 'task',
@@ -5016,6 +5139,13 @@ export function apply(ctx, config = {}) {
                             };
                         }
                         if (section !== undefined && liveSection !== undefined) {
+                            const scopeDigest = await scopeDigestOf({
+                                specDigest,
+                                reviewCwd: workspace,
+                                frozenChangeDir: changeDir,
+                                section: liveSection,
+                                unit: { sectionKey: section.key },
+                            });
                             return {
                                 prepared: {
                                     specDigest,
@@ -5025,6 +5155,7 @@ export function apply(ctx, config = {}) {
                                     liveCwd: liveAttemptCwd,
                                     threadSequence: await reviewThreadBaseline(),
                                     section: liveSection,
+                                    ...(scopeDigest === undefined ? {} : { scopeDigest }),
                                 },
                                 digest: sectionReviewDigest(liveSection, specDigest, liveTree),
                                 liveDigest: liveTree === undefined
@@ -5035,6 +5166,14 @@ export function apply(ctx, config = {}) {
                         if (task !== undefined && !isTaskChecked(workspace, change, task.id)) {
                             throw new InputMutationError(`task "${task.number === undefined ? task.id : `${task.number} ${task.text}`}" is no longer checked in change "${change}"; a live-fallback review never starts for an unchecked task`);
                         }
+                        const scopeDigest = task === undefined
+                            ? undefined
+                            : await scopeDigestOf({
+                                specDigest,
+                                reviewCwd: workspace,
+                                frozenChangeDir: changeDir,
+                                unit: { taskId: task.id },
+                            });
                         return {
                             prepared: {
                                 specDigest,
@@ -5043,6 +5182,7 @@ export function apply(ctx, config = {}) {
                                 liveGuard: guardFor(signature, liveTree),
                                 liveCwd: liveAttemptCwd,
                                 threadSequence: await reviewThreadBaseline(),
+                                ...(scopeDigest === undefined ? {} : { scopeDigest }),
                             },
                             digest: reviewDigest({
                                 scope: 'task',
@@ -5444,9 +5584,97 @@ export function apply(ctx, config = {}) {
                 forgetSettledTriggerKey(seen, withdrawn);
             }).catch(() => undefined);
         };
+        /**
+         * Whether a settled record already covers this automatic unit at its current
+         * digest. A changed digest stays due; an explicit request stays the owner's
+         * fresh round.
+         */
+        const settledAtCurrentDigest = async (context) => {
+            const reviewStep = input.step;
+            if (input.explicit || reviewStep?.review === undefined)
+                return false;
+            const name = context.name;
+            if (typeof name !== 'string' || !CHANGE_NAME.test(name))
+                return false;
+            const recordId = typeof context.taskId === 'string' ? context.taskId : undefined;
+            const record = await readUnitReviewRecord(input.workspace, input.definition, reviewStep, name, recordId);
+            if (record === undefined)
+                return false;
+            const verdict = record.verdict;
+            const settled = verdict === 'PASS' ||
+                verdict === 'FINDINGS' ||
+                (verdict === 'ERROR' && record.failureClass === 'invalid-output');
+            if (!settled)
+                return false;
+            // The record must cover exactly this unit: stale section coverage is a
+            // different unit and stays due.
+            if (reviewStep.review.scope === 'task') {
+                const covered = coveredIdsOf(context);
+                if (Array.isArray(record.taskIds) && record.taskIds.length > 0) {
+                    const ids = record.taskIds.filter((id) => typeof id === 'string');
+                    if (ids.length !== covered.length || !covered.every((id) => ids.includes(id)))
+                        return false;
+                }
+                else if (recordId !== undefined && record.taskId !== recordId) {
+                    return false;
+                }
+            }
+            try {
+                const plan = await readTasksPlan(input.workspace, name);
+                const sectionKey = typeof context.section === 'string' && context.section !== ''
+                    ? context.section
+                    : undefined;
+                const section = sectionKey === undefined
+                    ? undefined
+                    : resolveSectionReview(plan, {
+                        key: sectionKey,
+                        taskIds: coveredIdsOf(context),
+                        recordId: typeof context.taskId === 'string'
+                            ? context.taskId
+                            : sectionRecordId(sectionKey),
+                    }, name, false);
+                const recordScope = typeof record.scopeDigest === 'string' ? record.scopeDigest : undefined;
+                if (recordScope !== undefined) {
+                    const specDigest = await currentSpecDigest(input.workspace, name);
+                    if (specDigest === undefined)
+                        return false;
+                    const owned = reviewOwnedPaths(plan, sectionKey !== undefined
+                        ? { sectionKey }
+                        : recordId !== undefined
+                            ? { taskId: recordId }
+                            : {});
+                    const scopeTree = await scopedReviewTree(input.workspace, join(input.workspace, 'openspec', 'changes', name), owned, defaultGit, input.signal ?? AbortSignal.timeout(60_000));
+                    if (scopeTree === undefined)
+                        return false;
+                    const scopeDigest = preparedReviewDigest({
+                        specDigest,
+                        tree: scopeTree,
+                        artifactDigest: specDigest,
+                        ...(section === undefined ? {} : { section }),
+                    }, reviewStep);
+                    return scopeDigest === recordScope;
+                }
+                const digests = await currentReviewUnitDigests({
+                    workspace: input.workspace,
+                    change: name,
+                    step: reviewStep,
+                    ...(section === undefined ? {} : { section }),
+                    runGit: defaultGit,
+                    ...(input.signal === undefined ? {} : { signal: input.signal }),
+                });
+                return digests.includes(String(record.digest));
+            }
+            catch {
+                return false;
+            }
+        };
         const createFresh = async (context) => {
             if (stoppedNow())
                 return { kind: 'stopped' };
+            // The owner's rule: a verdict that still binds the current reviewed digest
+            // is final for an automatic start; only a changed digest makes the unit due.
+            if (await settledAtCurrentDigest(context))
+                return { kind: 'skipped' };
             try {
                 const run = await input.create(context, stoppedNow);
                 if (stoppedNow()) {
