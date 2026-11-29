@@ -55,6 +55,13 @@ function uvToolBin(environment) {
     const configured = environment.env.UV_TOOL_BIN_DIR;
     if (configured !== undefined && configured !== '')
         return configured;
+    const xdgBin = environment.env.XDG_BIN_HOME;
+    if (xdgBin !== undefined && xdgBin !== '')
+        return xdgBin;
+    const xdgData = environment.env.XDG_DATA_HOME;
+    if (xdgData !== undefined && xdgData !== '') {
+        return joinPath(environment.platform, xdgData, '..', 'bin');
+    }
     // uv's default executable directory is the user bin on every platform.
     return joinPath(environment.platform, environment.home, '.local', 'bin');
 }
@@ -101,10 +108,12 @@ export function candidatesFor(command, location, environment) {
  * @param environment - injected platform, environment, home, and guarded stat.
  * @returns the installed path, a confirmed absence, or could not check.
  */
-export async function resolvePresence(command, locations, environment) {
+export async function resolvePresence(command, locations, environment, deadline) {
     let denied = false;
     for (const location of locations) {
         for (const candidate of candidatesFor(command, location, environment)) {
+            if (deadline !== undefined && deadline() <= 0)
+                return { state: 'could-not-check' };
             try {
                 if ((await environment.stat(candidate)).isFile())
                     return { state: 'installed', path: candidate };
@@ -117,5 +126,7 @@ export async function resolvePresence(command, locations, environment) {
             }
         }
     }
+    if (deadline !== undefined && deadline() <= 0)
+        return { state: 'could-not-check' };
     return denied ? { state: 'could-not-check' } : { state: 'not-installed' };
 }

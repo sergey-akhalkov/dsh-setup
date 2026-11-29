@@ -1,11 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import {
   checkDependencies,
   createFileRepo,
   INVENTORY_MODULE_PATH,
   INVENTORY_PATH,
   loadInventory,
+  overlayRepo,
   renderInventoryModule,
 } from './lib/dependencies.ts'
 import { type CompositionFragment, parseCompositionFragment } from './lib/fragments.ts'
@@ -27,6 +28,23 @@ import {
 } from './lib/workspace.ts'
 
 const CHECK = process.argv.includes('--check')
+
+/**
+ * A repository view whose generated paths read the proposed files instead of
+ * the previous bundle, so a pin bump validates against what generation is
+ * about to write rather than the tree it replaces.
+ */
+function proposedRepo(files: ReadonlyMap<string, Buffer>): ReturnType<typeof overlayRepo> {
+  return overlayRepo(
+    createFileRepo(rootDir),
+    new Map(
+      [...files].map(([path, content]) => [
+        relative(rootDir, path).replaceAll('\\', '/'),
+        content.toString('utf8'),
+      ]),
+    ),
+  )
+}
 
 function setupVersion(): string {
   const manifestPath = join(setupDir, 'package.json')
@@ -61,7 +79,7 @@ function main(): number {
     join(rootDir, INVENTORY_MODULE_PATH),
     Buffer.from(renderInventoryModule(inventory), 'utf8'),
   )
-  const inventoryProblems = checkDependencies(inventory, createFileRepo(rootDir))
+  const inventoryProblems = checkDependencies(inventory, proposedRepo(expected))
   if (inventoryProblems.length > 0 && !CHECK) {
     console.error('generated inventory disagrees with its owning documents:')
     for (const problem of inventoryProblems) console.error(`  ${problem}`)

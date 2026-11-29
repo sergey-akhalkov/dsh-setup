@@ -59,6 +59,33 @@ export function createFileRepo(root: string): RepoSource {
   }
 }
 
+/**
+ * Read through a repository view with proposed files shadowing the disk.
+ * Generation validates the bundle it is about to write, not the tree it replaces.
+ */
+export function overlayRepo(base: RepoSource, proposed: ReadonlyMap<string, string>): RepoSource {
+  const proposedChildren = new Map<string, Set<string>>()
+  for (const path of proposed.keys()) {
+    const parts = path.replaceAll('\\', '/').split('/')
+    for (let index = 1; index < parts.length; index += 1) {
+      const parent = parts.slice(0, index).join('/')
+      const children = proposedChildren.get(parent) ?? new Set<string>()
+      children.add(parts[index] ?? '')
+      proposedChildren.set(parent, children)
+    }
+  }
+  return {
+    read(path) {
+      const normalized = path.replaceAll('\\', '/')
+      return proposed.get(normalized) ?? base.read(path)
+    },
+    list(directory) {
+      const normalized = directory.replaceAll('\\', '/')
+      return [...new Set([...base.list(directory), ...(proposedChildren.get(normalized) ?? [])])]
+    },
+  }
+}
+
 /** Parse the committed inventory, or throw with the YAML/schema message. */
 export function loadInventory(text: string): Inventory {
   return readInventory(parseYaml(text))
@@ -305,13 +332,11 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
   // 3. Setup owner-default pins: each `name==version` or `name@version` has a row.
   const defaultsText = repo.read('packages/setup/defaults.yml')
   if (defaultsText !== undefined) {
-    const pins = new Set<string>()
-    for (const match of defaultsText.matchAll(
-      /(?<![@\w])(@?[A-Za-z0-9][A-Za-z0-9._/-]*)(?:==|@)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/gu,
-    )) {
-      const name = match[1] ?? ''
-      const version = match[2] ?? ''
-      pins.add(`${name}@${version}`)
+    let pins = new Set<string>()
+    try {
+      pins = collectDefaultsPins(parseYaml(defaultsText))
+    } catch (error) {
+      fail(`packages/setup/defaults.yml: ${error instanceof Error ? error.message : String(error)}`)
     }
     for (const pin of pins) {
       const separator = pin.lastIndexOf('@')
@@ -334,7 +359,8 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
         }
       }
     }
-    // Every row that claims a defaults-owned pin still needs its declaration.
+    // Every row that claims a defaults-owned pin still needs an active,
+    // parsed declaration; a YAML comment is not an install argument.
     for (const row of rows.filter(
       (candidate) => candidate.owner.document === 'packages/setup/defaults.yml',
     )) {
@@ -345,11 +371,7 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
       ) {
         continue
       }
-      const declaration = new RegExp(
-        `${row.source.package.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?:==|@)${row.pinned.replaceAll('.', '\\.')}`,
-        'u',
-      )
-      if (!declaration.test(defaultsText)) {
+      if (!pins.has(`${row.source.package}@${row.pinned}`)) {
         fail(
           `packages/setup/defaults.yml: row "${row.id}" claims ${row.source.package} ${row.pinned} but the document has no such pin`,
         )
@@ -567,7 +589,9 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
 
   // The Schemastery baseline comes from the shipped copy; an absent or
   // malformed manifest must fail instead of silently skipping the comparison.
-  const schemastery = rowById.get('schemastery')
+  const schemastery = rows.find(
+    (row) => row.source.kind === 'npm' && row.source.package === '@deepseek-ai/schemastery',
+  )
   if (schemastery !== undefined) {
     const path = 'packages/setup/node_modules/@deepseek-ai/schemastery/package.json'
     const text = repo.read(path)
@@ -655,17 +679,32 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
     const commandVersion = /@fission-ai\/openspec@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/u.exec(
       cliCoverage.command,
     )?.[1]
+    const document = repo.read(cliCoverage.document)
+    const documentVersion =
+      document === undefined
+        ? undefined
+        : /npm install -g @fission-ai\/openspec@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/u.exec(
+            document,
+          )?.[1]
     if (commandVersion === undefined) {
       fail('prerequisite coverage "openspec-cli": the documented command does not name a version')
+    } else if (documentVersion === undefined) {
+      fail(
+        `prerequisite coverage "openspec-cli": ${cliCoverage.document} does not name the CLI install version`,
+      )
+    } else if (documentVersion !== commandVersion) {
+      fail(
+        `documented OpenSpec CLI command names ${documentVersion}, the coverage entry names ${commandVersion}`,
+      )
     } else {
       const cliRows = rows.filter((row) => row.id === 'openspec-cli')
       if (cliRows.length !== 1) {
         fail(
           `openspec-cli: ${String(cliRows.length)} inventory rows name the CLI; exactly one row must own it`,
         )
-      } else if (cliRows[0]?.pinned !== commandVersion) {
+      } else if (cliRows[0]?.pinned !== documentVersion) {
         fail(
-          `documented OpenSpec CLI command names ${commandVersion}, row "openspec-cli" pins ${String(cliRows[0]?.pinned ?? 'none')}`,
+          `documented OpenSpec CLI command names ${documentVersion}, row "openspec-cli" pins ${String(cliRows[0]?.pinned ?? 'none')}`,
         )
       }
       const assets = rows.filter((row) => row.id === 'openspec-assets')
@@ -673,9 +712,9 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
         fail(
           `openspec-assets: ${String(assets.length)} inventory rows own the vendored assets; exactly one row must own them`,
         )
-      } else if (assets[0]?.pinned !== commandVersion) {
+      } else if (assets[0]?.pinned !== documentVersion) {
         fail(
-          `documented OpenSpec CLI command names ${commandVersion}, the vendored assets are ${String(assets[0]?.pinned ?? 'none')}`,
+          `documented OpenSpec CLI command names ${documentVersion}, the vendored assets are ${String(assets[0]?.pinned ?? 'none')}`,
         )
       }
     }
@@ -697,9 +736,11 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
       fail('install.ps1: the installer-owned tool pin could not be read')
     } else if (!validVersionText(toolVersion)) {
       fail(`install.ps1: $ToolVersion "${toolVersion}" is not a version`)
-    } else if (literalVersion !== '' && (usesVariable || literalVersion !== toolVersion)) {
+    } else if (usesVariable ? literalVersion !== '' : literalVersion !== toolVersion) {
       fail(
-        `install.ps1: the tool install argument names ${toolName} ${literalVersion}, $ToolVersion is ${toolVersion}`,
+        literalVersion === ''
+          ? `install.ps1: the tool install argument pins no version and does not use $ToolVersion`
+          : `install.ps1: the tool install argument names ${toolName} ${literalVersion}, $ToolVersion is ${toolVersion}`,
       )
     } else {
       const matching = rowForPackage(rows, toolName).filter((row) => row.shape === 'release')
@@ -764,7 +805,31 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
 
 function formatRange(range: ReturnType<typeof normalizeRange>): string {
   if (range === undefined) return ''
-  return `${range.floor.operator}${formatVersion(range.floor.version)} ${range.ceiling.operator}${formatVersion(range.ceiling.version)}`
+  // A partial ceiling excludes its own tuple's prereleases, so it is not the
+  // same agreement as the equivalent full bound.
+  const ceiling = `${range.ceiling.operator}${formatVersion(range.ceiling.version)}${range.ceiling.partial === true ? '-0' : ''}`
+  return `${range.floor.operator}${formatVersion(range.floor.version)} ${ceiling}`
+}
+
+const PIN_TEXT =
+  /(?<![@\w])(@?[A-Za-z0-9][A-Za-z0-9._/-]*)(?:==|@)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/gu
+
+/** Collect install pins from parsed YAML scalar values, never raw text/comments. */
+function collectDefaultsPins(value: unknown, pins = new Set<string>()): Set<string> {
+  if (typeof value === 'string') {
+    for (const match of value.matchAll(PIN_TEXT)) {
+      pins.add(`${match[1] ?? ''}@${match[2] ?? ''}`)
+    }
+    return pins
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) collectDefaultsPins(entry, pins)
+    return pins
+  }
+  if (isRecord(value)) {
+    for (const entry of Object.values(value)) collectDefaultsPins(entry, pins)
+  }
+  return pins
 }
 
 /** Concrete versions of the packages vendored beside the setup bundle. */

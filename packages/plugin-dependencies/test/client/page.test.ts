@@ -101,6 +101,7 @@ function data(rows: readonly WireRow[], overrides: Partial<WireSnapshot> = {}): 
     lastAttemptFailed: false,
     degraded: false,
     rows,
+    previous: null,
     ...overrides,
   }
 }
@@ -114,23 +115,34 @@ const TOKEN = { sessionId: 's1' }
 function fakeHandoff(overrides: Partial<ComposerHandoff> = {}): ComposerHandoff & {
   write: ReturnType<typeof vi.fn>
   begin: ReturnType<typeof vi.fn>
+  cancel: ReturnType<typeof vi.fn>
 } {
   const write = vi.fn(() => ({ ok: true as const, appended: false }))
   const begin = vi.fn(() => ({ ok: true as const, existingDraft: '', token: TOKEN }))
+  const cancel = vi.fn()
   return {
     availability: () => ({ available: true, reason: '' }),
     begin,
     write,
+    cancel,
     ...overrides,
     // Keep the spies even when a test passes its own implementation.
-  } as ComposerHandoff & { write: ReturnType<typeof vi.fn>; begin: ReturnType<typeof vi.fn> }
+  } as ComposerHandoff & {
+    write: ReturnType<typeof vi.fn>
+    begin: ReturnType<typeof vi.fn>
+    cancel: ReturnType<typeof vi.fn>
+  }
 }
 
 function renderView(
   snapshot: StoreState,
   options: {
     availability?: HandoffAvailability
-    handoff?: ComposerHandoff & { write: ReturnType<typeof vi.fn>; begin: ReturnType<typeof vi.fn> }
+    handoff?: ComposerHandoff & {
+      write: ReturnType<typeof vi.fn>
+      begin: ReturnType<typeof vi.fn>
+      cancel: ReturnType<typeof vi.fn>
+    }
     onCheck?: () => void
   } = {},
 ): {
@@ -175,6 +187,11 @@ function renderView(
     rerender: () => void
     setAvailability: (availability: HandoffAvailability) => void
   }
+}
+
+/** A fake DOM opener the page can focus after a confirmation closes. */
+function opener(): { focus: ReturnType<typeof vi.fn>; disabled: boolean; isConnected: boolean } {
+  return { focus: vi.fn(), disabled: false, isConnected: true }
 }
 
 function isElement(value: unknown): value is Element {
@@ -318,6 +335,18 @@ describe('page states', () => {
     expect(text).toContain('row.presence')
     expect(text).toContain('presence.installedAt')
     expect(text).toContain('row.notSelectable')
+  })
+
+  it('shows the previous successful check timestamp after a partial attempt', () => {
+    const release = wire({ id: 'a', shape: 'release', state: 'current', target: null })
+    const { tree } = renderView(
+      ready([release], {
+        lastAttemptFailed: true,
+        previous: { checkedAt: '2026-11-27T00:00:00.000Z', rows: [release] },
+      }),
+    )
+    expect(textOf(tree)).toContain('state.attemptFailed')
+    expect(textOf(tree)).toContain('meta.previous')
   })
 
   it('renders before a check has run as no timestamp and a disabled primary', () => {
@@ -525,13 +554,18 @@ describe('row interaction and accessibility', () => {
       )[0],
       'assess',
     )
-    ;(assess.props.onClick as () => void)()
+    ;(assess.props.onClick as (event: { currentTarget: unknown }) => void)({
+      currentTarget: opener(),
+    })
     expect(handoff.write).not.toHaveBeenCalled()
     expect(textOf(render.tree)).toContain('confirm.assessTitle')
     click(render.tree, 'confirm.cancel')
     expect(handoff.write).not.toHaveBeenCalled()
+    expect(handoff.cancel).toHaveBeenCalledWith(TOKEN)
 
-    ;(assess.props.onClick as () => void)()
+    ;(assess.props.onClick as (event: { currentTarget: unknown }) => void)({
+      currentTarget: opener(),
+    })
     click(render.tree, 'confirm.assessWrite')
     expect(handoff.write).toHaveBeenCalledWith(
       expect.stringContaining('Assess the newer release 2.0.0'),
@@ -539,6 +573,79 @@ describe('row interaction and accessibility', () => {
     )
     expect(textOf(render.tree)).toContain('state.decision')
     expect(textOf(render.tree)).not.toContain('handoff.done')
+  })
+
+  it('returns focus to the assessment opener when zero updates are selectable', () => {
+    const decision = wire({
+      id: 'd',
+      shape: 'release',
+      state: 'decision',
+      name: 'Decision',
+      target: '2.0.0',
+    })
+    const handoff = fakeHandoff()
+    const render = renderView(ready([decision]), { handoff })
+    const primary = findAll(
+      render.tree,
+      (element) => element.props.className === 'dsh-deps-primary',
+    )[0]
+    expect(primary?.props.disabled).toBe(true)
+    const disclosure = must(
+      findAll(render.tree, (element) => element.props['aria-expanded'] === false)[0],
+      'disclosure',
+    )
+    ;(disclosure.props.onClick as () => void)()
+    const assess = must(
+      findAll(
+        render.tree,
+        (element) => element.type === 'button' && textOf(element).includes('row.assess'),
+      )[0],
+      'assess',
+    )
+    const button = opener()
+    ;(assess.props.onClick as (event: { currentTarget: unknown }) => void)({
+      currentTarget: button,
+    })
+    click(render.tree, 'confirm.cancel')
+    expect(button.focus).toHaveBeenCalled()
+
+    ;(assess.props.onClick as (event: { currentTarget: unknown }) => void)({
+      currentTarget: button,
+    })
+    click(render.tree, 'confirm.assessWrite')
+    expect(button.focus).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows a reason instead of an unpinned command for a row without a target', () => {
+    const current = wire({
+      id: 'pnpm',
+      shape: 'release',
+      state: 'current',
+      name: 'pnpm',
+      current: '11.28.5',
+      target: null,
+      update: { class: 'machine', command: 'npm install --global pnpm@{target}', followUp: [] },
+    })
+    const failed = wire({
+      id: 'yaml',
+      shape: 'release',
+      state: 'could-not-check',
+      name: 'yaml',
+      target: null,
+      update: { class: 'edit', command: 'Edit yaml to {target}', followUp: [] },
+    })
+    const render = renderView(ready([current, failed]))
+    const disclosures = findAll(
+      render.tree,
+      (element) => element.type === 'button' && element.props['aria-expanded'] === false,
+    )
+    for (const disclosure of disclosures) {
+      ;(disclosure.props.onClick as () => void)()
+    }
+    const text = textOf(render.tree)
+    expect(text).toContain('detail.refreshUnavailable')
+    expect(text).not.toContain('pnpm@')
+    expect(text).not.toContain('Edit yaml to \n')
   })
 
   it('offers no assessment for a diverged commit row', () => {

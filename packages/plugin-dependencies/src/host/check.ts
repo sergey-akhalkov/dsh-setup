@@ -30,6 +30,7 @@ import {
   rangePosition,
   satisfiesRange,
   type Version,
+  validTagText,
 } from './version.js'
 
 /** Every state a row may report. */
@@ -69,6 +70,8 @@ export interface CheckOutcome {
   readonly rows: readonly CheckRow[]
   /** True when every source-backed row failed, so only a retry can help. */
   readonly degraded: boolean
+  /** True when every source-backed row answered, so this snapshot can stand as the last good one. */
+  readonly complete: boolean
 }
 
 /** What a check needs from its caller. */
@@ -148,10 +151,16 @@ function failureRow(
 async function presenceOf(
   row: InventoryRow,
   environment: PresenceEnvironment,
+  deadline?: () => number,
 ): Promise<PresenceFact | null> {
   if (row.presence === undefined) return null
   try {
-    return await resolvePresence(row.presence.command, row.presence.locations, environment)
+    return await resolvePresence(
+      row.presence.command,
+      row.presence.locations,
+      environment,
+      deadline,
+    )
   } catch {
     return { state: 'could-not-check' }
   }
@@ -359,6 +368,9 @@ async function evaluateCommit(
   const tags = await githubReleaseTags(rowBudget, repository)
   const newest = tags[0]
   if (newest === undefined) throw new SourceError('the repository publishes no release tag')
+  if (!validTagText(newest.tag)) {
+    throw new SourceError('the newest release tag is not a display-safe Git tag')
+  }
   const resolved = await tagCommit(rowBudget, repository, newest.tag)
   const status = await compareCommits(rowBudget, repository, row.pinned, resolved.commit)
   const base = {
@@ -399,10 +411,11 @@ async function evaluateCommit(
 async function evaluatePresence(
   row: InventoryRow,
   environment: PresenceEnvironment,
+  deadline: () => number,
 ): Promise<CheckRow> {
   const spec = row.presence
   if (spec === undefined) throw new Error('a presence row needs declared locations')
-  const result = await resolvePresence(spec.command, spec.locations, environment)
+  const result = await resolvePresence(spec.command, spec.locations, environment, deadline)
   if (result.state === 'installed') {
     return {
       id: row.id,
@@ -445,7 +458,9 @@ async function evaluateRow(
   presence: PresenceFact | null,
 ): Promise<CheckRow> {
   try {
-    if (row.shape === 'presence') return await evaluatePresence(row, options.presence)
+    if (row.shape === 'presence') {
+      return await evaluatePresence(row, options.presence, () => options.budget.remaining())
+    }
     if (row.shape === 'range')
       return await evaluateRange(row, options.budget, options.runtimes, presence)
     if (row.shape === 'fork') return await evaluateFork(row, options.budget, presence)
@@ -456,19 +471,40 @@ async function evaluateRow(
   }
 }
 
+/** The local range decision when the shared deadline stops its release read. */
+function rangeDeadlineRow(
+  row: InventoryRow,
+  runtimes: CheckOptions['runtimes'],
+  presence: PresenceFact | null,
+): CheckRow | undefined {
+  const running = row.runtime === 'node' ? runtimes.node : runtimes.dsh
+  const range = row.range
+  if (running === undefined || range === undefined || range === null) return undefined
+  const position = rangePosition(running, range, row.includePrerelease ?? false)
+  if (position === 'invalid') return undefined
+  return {
+    id: row.id,
+    state: position === 'inside' ? 'current' : 'needs-attention',
+    current: running,
+    target: null,
+    detail: `Running ${running} is ${position === 'inside' ? 'inside' : 'outside'} ${range}. The release source is unavailable.`,
+    releaseAvailable: false,
+    releaseUrl: sourceLink(row) ?? null,
+    presence,
+  }
+}
+
 /** Race one row against the shared deadline; unresolved means could not check. */
 function deadlineRow(
-  row: InventoryRow,
   promise: Promise<CheckRow>,
   remaining: number,
-  presence: () => PresenceFact | null,
+  fallback: () => CheckRow,
 ): Promise<CheckRow> {
-  if (remaining <= 0)
-    return Promise.resolve(failureRow(row, new Error('the check deadline passed'), presence()))
+  if (remaining <= 0) return Promise.resolve(fallback())
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<CheckRow>((resolve) => {
     timer = setTimeout(() => {
-      resolve(failureRow(row, new Error('the check deadline passed'), presence()))
+      resolve(fallback())
     }, remaining)
   })
   return Promise.race([promise, deadline]).finally(() => {
@@ -486,12 +522,20 @@ export async function runCheck(options: CheckOptions): Promise<CheckOutcome> {
     options.inventory.rows.map(async (row) => {
       let presence: PresenceFact | null = null
       const evaluation = (async () => {
-        if (row.shape !== 'presence') presence = await presenceOf(row, options.presence)
+        if (row.shape !== 'presence') {
+          presence = await presenceOf(row, options.presence, () => options.budget.remaining())
+        }
         return evaluateRow(row, options, presence)
       })()
       // A slow source or filesystem lookup must not hold the snapshot past the
-      // shared deadline; a presence fact confirmed before the stall survives.
-      return deadlineRow(row, evaluation, options.budget.remaining(), () => presence)
+      // shared deadline; a local decision or confirmed presence survives it.
+      return deadlineRow(evaluation, options.budget.remaining(), () => {
+        if (row.shape === 'range') {
+          const local = rangeDeadlineRow(row, options.runtimes, presence)
+          if (local !== undefined) return local
+        }
+        return failureRow(row, new Error('the check deadline passed'), presence)
+      })
     }),
   )
   const sourceRows = rows.filter((row) => {
@@ -500,5 +544,6 @@ export async function runCheck(options: CheckOptions): Promise<CheckOutcome> {
   })
   const degraded =
     sourceRows.length > 0 && sourceRows.every((row) => row.releaseAvailable === false)
-  return { checkedAt: now().toISOString(), rows, degraded }
+  const complete = sourceRows.every((row) => row.releaseAvailable)
+  return { checkedAt: now().toISOString(), rows, degraded, complete }
 }

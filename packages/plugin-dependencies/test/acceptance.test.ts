@@ -81,6 +81,7 @@ describe('dated acceptance replay', () => {
       lastAttemptFailed: false,
       degraded: outcome.degraded,
       rows,
+      previous: null,
     }
     expect(navLabel(snapshot)).toBe('Dependencies · 4 updates')
 

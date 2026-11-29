@@ -99,6 +99,22 @@ describe('presence lookup', () => {
     )
   })
 
+  it('uses XDG_BIN_HOME before the user-bin fallback for the uv tool bin', async () => {
+    const environment = presenceEnvironment({
+      home: HOME,
+      env: { PATH: '', XDG_BIN_HOME: 'xdg-bin' },
+      files: ['xdg-bin\\hindsight-embed.exe'],
+    })
+    expect(
+      (await resolvePresence('hindsight-embed', locations('uv-tool-bin'), environment)).state,
+    ).toBe('installed')
+  })
+
+  it('derives the uv bin directory from XDG_DATA_HOME', () => {
+    const environment = withEnv({ PATH: '', XDG_DATA_HOME: 'data-home' })
+    expect(candidatesFor('uv', 'uv-tool-bin', environment)[0]).toBe('data-home\\..\\bin\\uv')
+  })
+
   it('finds a uv venv executable with PATH and home-bin empty', async () => {
     const environment = presenceEnvironment({
       home: HOME,

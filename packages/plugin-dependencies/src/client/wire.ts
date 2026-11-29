@@ -7,7 +7,7 @@
 
 import type { PresenceFact, RowState } from '../host/check.ts'
 import type { InventoryRow } from '../host/inventory.ts'
-import { validHttpsUrl } from '../host/version.ts'
+import { validHttpsUrl, validTagText } from '../host/version.ts'
 
 /** One row after decoding: its check result plus the bundled inventory detail. */
 export interface WireRow {
@@ -36,6 +36,10 @@ export interface WireSnapshot {
   readonly lastAttemptFailed: boolean
   readonly degraded: boolean
   readonly rows: readonly WireRow[]
+  readonly previous: {
+    readonly checkedAt: string
+    readonly rows: readonly WireRow[]
+  } | null
 }
 
 const STATES: ReadonlySet<string> = new Set([
@@ -76,7 +80,7 @@ function versionOrNull(
   if (shape === 'commit') {
     if (COMMIT.test(value)) return value
     // A confirmed divergence names the release tag; it is a decision, never selected.
-    return field === 'target' && /^[A-Za-z0-9._-]+$/u.test(value) ? value : undefined
+    return field === 'target' && validTagText(value) ? value : undefined
   }
   if (shape === 'presence') return undefined
   return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(value) ? value : undefined
@@ -168,6 +172,20 @@ function decodeRow(value: unknown): WireRow | undefined {
  * Decode one list payload. Any malformed row rejects the whole payload so a
  * bad value cannot half-render or reach the plan text.
  */
+function decodePrevious(value: unknown): WireSnapshot['previous'] | undefined {
+  if (value === null || value === undefined) return null
+  if (!isRecord(value) || typeof value.checkedAt !== 'string' || !Array.isArray(value.rows)) {
+    return undefined
+  }
+  const rows: WireRow[] = []
+  for (const entry of value.rows) {
+    const row = decodeRow(entry)
+    if (row === undefined) return undefined
+    rows.push(row)
+  }
+  return { checkedAt: value.checkedAt, rows }
+}
+
 export function decodeSnapshot(value: unknown): WireSnapshot | undefined {
   if (!isRecord(value)) return undefined
   const checkedAt = nullableString(value.checkedAt)
@@ -182,12 +200,15 @@ export function decodeSnapshot(value: unknown): WireSnapshot | undefined {
     if (row === undefined) return undefined
     rows.push(row)
   }
+  const previous = decodePrevious(value.previous)
+  if (previous === undefined) return undefined
   return {
     checkedAt,
     lastAttemptAt,
     lastAttemptFailed: value.lastAttemptFailed,
     degraded: value.degraded,
     rows,
+    previous,
   }
 }
 

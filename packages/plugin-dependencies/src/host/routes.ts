@@ -44,7 +44,13 @@ export interface SnapshotPayload {
   readonly lastAttemptFailed: boolean
   /** True when every source-backed row failed. */
   readonly degraded: boolean
+  /** The latest evaluated rows; range and presence facts are fresh even after an outage. */
   readonly rows: readonly WireRow[]
+  /** The last fully successful check, kept available with its timestamp. */
+  readonly previous: {
+    readonly checkedAt: string
+    readonly rows: readonly WireRow[]
+  } | null
 }
 
 /** Knobs the tests and the real Host inject. */
@@ -129,7 +135,8 @@ export function createDependenciesRoute(
   const fetcher: Fetcher = options.fetcher ?? ((url, init) => fetch(url, init))
   const presence = options.presence ?? systemPresenceEnvironment()
   const evaluate = options.evaluate ?? runCheck
-  let snapshot: CheckOutcome | undefined
+  let latest: CheckOutcome | undefined
+  let successful: CheckOutcome | undefined
   let inflight: Promise<CheckOutcome> | undefined
   let hasAttempt = false
   let lastAttemptAt: string | null = null
@@ -167,13 +174,9 @@ export function createDependenciesRoute(
     })
       .then((outcome) => {
         hasAttempt = true
-        if (outcome.degraded && snapshot !== undefined) {
-          // An outage keeps the previous successful snapshot and its timestamp.
-          lastAttemptFailed = true
-        } else {
-          snapshot = outcome
-          lastAttemptFailed = false
-        }
+        latest = outcome
+        lastAttemptFailed = !outcome.complete
+        if (outcome.complete) successful = outcome
         return outcome
       })
       .catch((error: unknown) => {
@@ -189,11 +192,15 @@ export function createDependenciesRoute(
   }
 
   const payload = (): SnapshotPayload => ({
-    checkedAt: snapshot?.checkedAt ?? null,
+    checkedAt: latest?.checkedAt ?? null,
     lastAttemptAt,
     lastAttemptFailed,
-    degraded: snapshot?.degraded ?? true,
-    rows: wireRows(inventory, snapshot),
+    degraded: latest?.degraded ?? true,
+    rows: wireRows(inventory, latest),
+    previous:
+      successful !== undefined && successful !== latest
+        ? { checkedAt: successful.checkedAt, rows: wireRows(inventory, successful) }
+        : null,
   })
 
   const read = async (params: { readonly dsh?: string } = {}): Promise<SnapshotPayload> => {

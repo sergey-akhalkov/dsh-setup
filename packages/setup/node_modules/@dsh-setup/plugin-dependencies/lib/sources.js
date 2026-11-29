@@ -79,12 +79,21 @@ export class CheckBudget {
             const request = this.#fetcher(url, { redirect: 'manual', signal: controller.signal });
             void request.catch(() => { });
             const response = await Promise.race([request, timedOut]);
-            if (isRedirect(response)) {
-                throw new RedirectRefusedError('a source answered with a redirect, which is refused');
+            try {
+                if (isRedirect(response)) {
+                    throw new RedirectRefusedError('a source answered with a redirect, which is refused');
+                }
+                const consumed = read(response);
+                void consumed.catch(() => { });
+                return await Promise.race([consumed, timedOut]);
             }
-            const consumed = read(response);
-            void consumed.catch(() => { });
-            return await Promise.race([consumed, timedOut]);
+            catch (error) {
+                // An early rejection must not leave its unread body streaming past the
+                // slot release: cancel it before the budget moves on.
+                controller.abort();
+                void response.body?.cancel().catch(() => { });
+                throw error;
+            }
         }
         finally {
             if (timer !== undefined)
@@ -229,7 +238,7 @@ export async function githubReleaseTags(row, repository) {
         if (entry.draft === true)
             continue;
         const tag = typeof entry.tag_name === 'string' ? entry.tag_name : undefined;
-        if (tag === undefined || !/^[A-Za-z0-9._/-]+$/u.test(tag))
+        if (tag === undefined || tag === '')
             continue;
         tags.push({
             tag,

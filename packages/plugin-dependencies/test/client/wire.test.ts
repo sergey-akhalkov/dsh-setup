@@ -41,6 +41,15 @@ describe('list payload decoder', () => {
     expect(decoded?.rows[0]?.id).toBe('library')
   })
 
+  it('accepts slash- and plus-containing decision tags on commit rows', () => {
+    for (const tag of ['release/november', 'v1.0.0+build.1']) {
+      const decoded = decodeSnapshot(
+        payload([validRow({ shape: 'commit', state: 'decision', current: COMMIT, target: tag })]),
+      )
+      expect(decoded?.rows[0]?.target).toBe(tag)
+    }
+  })
+
   it('accepts a commit row whose decision target is a release tag', () => {
     const decoded = decodeSnapshot(
       payload([

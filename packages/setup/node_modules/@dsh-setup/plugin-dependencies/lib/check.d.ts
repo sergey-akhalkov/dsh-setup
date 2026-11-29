@@ -33,6 +33,8 @@ export interface CheckOutcome {
     readonly rows: readonly CheckRow[];
     /** True when every source-backed row failed, so only a retry can help. */
     readonly degraded: boolean;
+    /** True when every source-backed row answered, so this snapshot can stand as the last good one. */
+    readonly complete: boolean;
 }
 /** What a check needs from its caller. */
 export interface CheckOptions {

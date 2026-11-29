@@ -21,6 +21,7 @@ function degradedOutcome(checkedAt: string): CheckOutcome {
   return {
     checkedAt,
     degraded: true,
+    complete: false,
     rows: [
       {
         id: 'library',
@@ -40,6 +41,7 @@ function outcome(checkedAt: string): CheckOutcome {
   return {
     checkedAt,
     degraded: false,
+    complete: true,
     rows: [
       {
         id: 'library',
@@ -153,6 +155,7 @@ describe('dependencies list route', () => {
     expect(payload.rows[0]?.releaseAvailable).toBe(false)
     expect(network.calls.map((call) => call.url)).toEqual([NODE_INDEX])
     expect(network.calls.some((call) => call.url.includes('evil.example'))).toBe(false)
+    expect(network.calls.every((call) => call.init.redirect === 'manual')).toBe(true)
   })
 
   it('keeps machine presence separate from the versioned row state', async () => {
@@ -205,7 +208,7 @@ describe('dependencies list route', () => {
     expect(second.rows).toEqual(first.rows)
   })
 
-  it('keeps the previous successful snapshot through a source outage', async () => {
+  it('keeps the previous successful snapshot available through a source outage', async () => {
     let checks = 0
     const host = createDependenciesRoute({
       inventory: inventory([library()]),
@@ -219,28 +222,78 @@ describe('dependencies list route', () => {
     })
     const first = await host.read()
     const second = await host.refresh()
-    expect(second.checkedAt).toBe(first.checkedAt)
-    expect(second.rows).toEqual(first.rows)
+    expect(second.checkedAt).toBe('2026-11-28T00:01:00.000Z')
+    expect(second.rows[0]?.state).toBe('could-not-check')
+    expect(second.previous?.checkedAt).toBe(first.checkedAt)
+    expect(second.previous?.rows).toEqual(first.rows)
     expect(second.lastAttemptFailed).toBe(true)
   })
 
-  it('retains the previous snapshot when a refresh loses its network', async () => {
-    const network = fakeFetch(releaseResponses())
-    let offline = false
+  it('keeps healthy rows of a partial check and the previous successful snapshot', async () => {
+    const other = row({ id: 'other', shape: 'release', pinned: '1.0.0' })
+    let checks = 0
+    const partial = {
+      checkedAt: '2026-11-28T00:01:00.000Z',
+      degraded: false,
+      complete: false,
+      rows: [
+        {
+          id: 'library',
+          state: 'current' as const,
+          current: '1.15.0',
+          target: null,
+          detail: 'Current.',
+          releaseAvailable: true,
+          releaseUrl: null,
+          presence: null,
+        },
+        {
+          id: 'other',
+          state: 'could-not-check' as const,
+          current: '1.0.0',
+          target: null,
+          detail: 'Could not check.',
+          releaseAvailable: false,
+          releaseUrl: null,
+          presence: null,
+        },
+      ],
+    }
     const host = createDependenciesRoute({
-      inventory: inventory([library()]),
+      inventory: inventory([library(), other]),
       now: () => NOW.getTime(),
-      fetcher: async (url, init) => {
-        if (offline) throw new Error('network unavailable')
-        return network.fetcher(url, init)
+      evaluate: async () => {
+        checks += 1
+        return checks === 1 ? outcome('2026-11-28T00:00:00.000Z') : partial
       },
     })
     const first = await host.read()
-    offline = true
     const second = await host.refresh()
-    expect(second.checkedAt).toBe(first.checkedAt)
-    expect(second.rows).toEqual(first.rows)
-    expect(second.lastAttemptFailed).toBe(true)
+    expect(second.rows.find((entry) => entry.id === 'library')?.state).toBe('current')
+    expect(second.rows.find((entry) => entry.id === 'other')?.state).toBe('could-not-check')
+    expect(second.previous?.checkedAt).toBe(first.checkedAt)
+    expect(second.previous?.rows).toEqual(first.rows)
+  })
+
+  it('shows a fresh runtime fact after two offline checks even when it changes', async () => {
+    const dsh = row({
+      id: 'dsh',
+      shape: 'range',
+      runtime: 'dsh',
+      range: '>=0.2.2-rc.2 <0.3.0',
+      includePrerelease: true,
+      source: { kind: 'github', repository: 'o/dsh' },
+    })
+    const host = createDependenciesRoute({
+      inventory: inventory([dsh]),
+      fetcher: failingFetch().fetcher,
+      now: () => NOW.getTime(),
+    })
+    const first = await host.read({ dsh: '0.3.0' })
+    expect(first.rows[0]).toMatchObject({ state: 'needs-attention', current: '0.3.0' })
+    const second = await host.refresh({ dsh: '0.2.2-rc.3' })
+    expect(second.rows[0]).toMatchObject({ state: 'current', current: '0.2.2-rc.3' })
+    expect(second.previous).toBeNull()
   })
 
   it('shares a failed first attempt across plain reads and retries only on refresh', async () => {

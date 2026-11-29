@@ -37,7 +37,13 @@ export interface SnapshotPayload {
     readonly lastAttemptFailed: boolean;
     /** True when every source-backed row failed. */
     readonly degraded: boolean;
+    /** The latest evaluated rows; range and presence facts are fresh even after an outage. */
     readonly rows: readonly WireRow[];
+    /** The last fully successful check, kept available with its timestamp. */
+    readonly previous: {
+        readonly checkedAt: string;
+        readonly rows: readonly WireRow[];
+    } | null;
 }
 /** Knobs the tests and the real Host inject. */
 export interface DependenciesRouteOptions {

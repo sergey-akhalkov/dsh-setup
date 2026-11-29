@@ -122,8 +122,13 @@ export interface UpdatePlan {
   readonly count: number
 }
 
-/** The exact refresh command for a row, after the plan's placeholder substitution. */
-export function refreshCommand(row: WireRow): string {
+/**
+ * The exact refresh command for a row, after placeholder substitution.
+ * Undefined when the command requires a target the check did not produce.
+ */
+export function refreshCommand(row: WireRow): string | undefined {
+  if (row.update.command.includes('{target}') && row.target === null) return undefined
+  if (row.update.command.includes('{range}') && row.range === null) return undefined
   return row.update.command
     .replaceAll('{target}', row.target ?? '')
     .replaceAll('{range}', row.range ?? '')
@@ -133,10 +138,11 @@ function lineFor(row: WireRow): PlanLine {
   const action = row.update.class === 'edit' ? 'Edit' : 'Run'
   const link =
     row.releaseUrl !== null && validHttpsUrl(row.releaseUrl) ? `\n  Release: ${row.releaseUrl}` : ''
+  const command = refreshCommand(row) ?? 'No concrete command: the check produced no target.'
   return {
     id: row.id,
     group: row.update.class === 'machine' ? 'machine' : 'repository',
-    text: `- ${row.name}: ${row.current ?? ''} -> ${row.target ?? ''}\n  ${action}: ${refreshCommand(row)}\n  Owner: ${row.owner.document}${link}`,
+    text: `- ${row.name}: ${row.current ?? ''} -> ${row.target ?? ''}\n  ${action}: ${command}\n  Owner: ${row.owner.document}${link}`,
   }
 }
 
