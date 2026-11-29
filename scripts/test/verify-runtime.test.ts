@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  DEFAULT_BUDGET_SECONDS,
   judgeRuntime,
   main,
   measuredFiles,
@@ -119,6 +120,19 @@ describe('cli decisions through an injected spawn', () => {
     expect(run([], fake({ emptyResults: true }))).toBe(1)
     expect(run(['--budget', '0.001'], fake())).toBe(1)
     expect(run(['--budget', '600'], fake())).toBe(0)
+  })
+
+  it('takes the budget from the environment and times the whole process', () => {
+    expect(DEFAULT_BUDGET_SECONDS).toBe(360)
+    const previous = process.env.DSH_RUNTIME_BUDGET
+    // The stub reports a 1 ms span but occupies ~20 ms: a 10 ms budget must use the process time.
+    process.env.DSH_RUNTIME_BUDGET = '0.01'
+    try {
+      expect(run([], fake())).toBe(1)
+    } finally {
+      if (previous === undefined) delete process.env.DSH_RUNTIME_BUDGET
+      else process.env.DSH_RUNTIME_BUDGET = previous
+    }
   })
 })
 
