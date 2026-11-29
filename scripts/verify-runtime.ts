@@ -45,6 +45,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { convertPathToPattern } from 'tinyglobby'
 import { rootDir } from './lib/workspace.ts'
 
 /** The documented configured per-file budget; see the paired measurements above. */
@@ -309,7 +310,8 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
       const relativePath = relative(rootDir, file)
       const portable =
         process.platform === 'win32' ? relativePath.replaceAll('\\', '/') : relativePath
-      const include = escapeGlob(portable)
+      // tinyglobby is the matcher Vitest uses, so its literal-path conversion is authoritative.
+      const include = convertPathToPattern(portable)
       writeFileSync(
         overlay,
         [
