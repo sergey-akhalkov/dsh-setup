@@ -119,6 +119,9 @@ describe('durable bridge state', () => {
     expect(store.bindingMismatch(-200)).toBe(true)
     const reopened = new StateStore(path)
     expect(reopened.state.boundChatId).toBe(-100)
+    // A restored file is routing data, not proof this host verified the audience.
+    expect(reopened.isDeliveryEnabled()).toBe(false)
+    reopened.setAudience(true)
     expect(reopened.isDeliveryEnabled()).toBe(true)
   })
 
@@ -249,5 +252,111 @@ describe('durable bridge state', () => {
       ],
     })
     expect(parsed.inbox).toEqual([])
+  })
+
+  it('keeps every staged action across the inbox bound and a reload', () => {
+    const path = tempPath()
+    const store = new StateStore(path)
+    const entries: InboxEntry[] = Array.from({ length: 501 }, (_value, index) => ({
+      updateId: 1000 + index,
+      offset: 1001 + index,
+      kind: 'prompt',
+      status: 'staged',
+      createdAt: 0,
+      text: 'x',
+      sessionId: 'session-a',
+      requestId: `telegram-${String(1000 + index)}`,
+    }))
+    store.stage(entries)
+    expect(store.state.inbox).toHaveLength(501)
+    expect(new StateStore(path).state.inbox).toHaveLength(501)
+  })
+
+  it('advances across absent server-pruned update ids without dropping staged actions', () => {
+    const store = new StateStore(tempPath())
+    const prompt = (updateId: number): InboxEntry => ({
+      updateId,
+      offset: updateId + 1,
+      kind: 'prompt',
+      status: 'staged',
+      createdAt: 0,
+      text: 'x',
+      sessionId: 'session-a',
+      requestId: `telegram-${String(updateId)}`,
+    })
+    store.save((state) => {
+      state.offset = 11
+      state.uncommittedOffset = 11
+    })
+    store.stage([prompt(20), prompt(21)])
+    store.settle(20, 'delivered')
+    expect(store.advance()).toBe(21)
+    expect(store.state.inbox.map((entry) => entry.updateId)).toEqual([21])
+    store.settle(21, 'delivered')
+    expect(store.advance()).toBe(22)
+
+    // An earlier unsettled action stays queued and blocks retiring everything after it.
+    const earlier = new StateStore(tempPath())
+    earlier.stage([prompt(5), prompt(20)])
+    earlier.settle(20, 'delivered')
+    earlier.advance()
+    expect(earlier.state.inbox.map((entry) => entry.updateId)).toEqual([5, 20])
+    expect(earlier.state.receipts).toEqual([])
+    earlier.settle(5, 'delivered')
+    earlier.advance()
+    expect(earlier.state.inbox).toEqual([])
+    expect(earlier.state.receipts.map((entry) => entry.updateId)).toEqual([5, 20])
+  })
+
+  it('rejects a corrupt stored offset instead of retiring valid entries', () => {
+    const parsed = parseState({
+      version: 1,
+      offset: 11,
+      inbox: [
+        { updateId: 10, offset: 100, kind: 'ignore', status: 'settled' },
+        ...Array.from({ length: 10 }, (_value, index) => ({
+          updateId: 11 + index,
+          offset: 12 + index,
+          kind: 'ignore',
+          status: 'staged',
+        })),
+      ],
+    })
+    expect(parsed.inbox.map((entry) => entry.updateId)).toEqual([
+      11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+    ])
+  })
+
+  it('expires a restored audience verification past the retention window', () => {
+    let now = 0
+    const store = new StateStore(tempPath(), () => now)
+    store.bind(-100)
+    store.setAudience(true)
+    expect(store.isDeliveryEnabled()).toBe(true)
+    now = 24 * 60 * 60 * 1000
+    expect(store.isDeliveryEnabled()).toBe(true)
+    now += 1
+    expect(store.isDeliveryEnabled()).toBe(false)
+    store.refreshAudienceDeadline()
+    expect(store.isDeliveryEnabled()).toBe(false)
+    store.setAudience(true)
+    expect(store.isDeliveryEnabled()).toBe(true)
+  })
+
+  it('applies the archived cap through archiveTopic itself', () => {
+    const path = tempPath()
+    const store = new StateStore(path)
+    store.save((state) => {
+      for (let index = 0; index < MAX_ARCHIVED_TOPICS; index += 1) {
+        state.topics[`archived-${String(index)}`] = topic(`archived-${String(index)}`, true, index)
+      }
+      state.topics.live = topic('live', false, MAX_ARCHIVED_TOPICS + 1)
+    })
+    expect(store.archiveTopic('live')?.archived).toBe(true)
+    const archived = Object.values(store.state.topics).filter((record) => record.archived)
+    expect(archived).toHaveLength(MAX_ARCHIVED_TOPICS)
+    expect(Object.values(new StateStore(path).state.topics).filter((r) => r.archived)).toHaveLength(
+      MAX_ARCHIVED_TOPICS,
+    )
   })
 })

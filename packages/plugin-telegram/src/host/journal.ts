@@ -36,9 +36,33 @@ export function isAbsentSessionError(error: unknown): boolean {
   )
 }
 
+/** Whether an admission rejection is a permanent request-validation failure. */
+export function isInvalidRequestError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const record = error as { readonly code?: unknown; readonly message?: unknown }
+  if (
+    typeof record.code === 'string' &&
+    /^(request|validation)\/(invalid|bad|rejected)/.test(record.code)
+  ) {
+    return true
+  }
+  return (
+    typeof record.message === 'string' &&
+    /invalid (request|prompt|content)|bad request/i.test(record.message)
+  )
+}
+
 /** Prompt admission for the durable journal. */
 export class Journal {
+  /** The DSH controller requires an abort signal for every admission. */
+  private readonly abort = new AbortController()
+
   constructor(private readonly options: JournalOptions) {}
+
+  /** Abort the in-flight admission on unload. */
+  stop(): void {
+    this.abort.abort()
+  }
 
   /** Try one staged prompt. It never mutates state; the caller settles the entry. */
   async admit(entry: InboxEntry): Promise<AdmissionResult> {
@@ -75,17 +99,41 @@ export class Journal {
       }
     }
     try {
-      await controller.prompt({
-        requestId: entry.requestId,
-        sessionId: entry.sessionId,
-        mode: 'queue',
-        content: [{ type: 'text', text: entry.text }],
-      })
+      await controller.prompt(
+        {
+          requestId: entry.requestId,
+          sessionId: entry.sessionId,
+          mode: 'queue',
+          content: [{ type: 'text', text: entry.text }],
+        },
+        this.abort.signal,
+      )
     } catch (error) {
-      if (isAbsentSessionError(error)) {
+      if (isInvalidRequestError(error)) {
         return {
           kind: 'terminal',
-          notice: `Session ${entry.sessionId.slice(0, 8)} is absent; the prompt was skipped.`,
+          notice: 'The queued prompt was rejected as invalid and was skipped.',
+        }
+      }
+      // DSH also raises session/not-found when the agent was disposed during
+      // admission while the persisted session remains: recheck before skipping.
+      if (isAbsentSessionError(error)) {
+        let stillThere = true
+        try {
+          stillThere = await this.options.sessionExists(entry.sessionId)
+        } catch {
+          stillThere = true
+        }
+        if (!stillThere) {
+          return {
+            kind: 'terminal',
+            notice: `Session ${entry.sessionId.slice(0, 8)} is absent; the prompt was skipped.`,
+          }
+        }
+        this.options.warn?.(`prompt admission deferred: ${messageOf(error)}`)
+        return {
+          kind: 'retryable',
+          notice: 'The agent is not ready; the prompt stays queued and will be retried.',
         }
       }
       this.options.warn?.(`prompt admission deferred: ${messageOf(error)}`)

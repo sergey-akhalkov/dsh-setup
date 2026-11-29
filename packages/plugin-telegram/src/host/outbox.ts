@@ -13,6 +13,12 @@ export interface OutboxClient {
     text: string,
     options?: { threadId?: number; replyMarkup?: InlineKeyboard | null; replyToMessageId?: number },
   ): Promise<TelegramMessage>
+  editMessageText(
+    chatId: number,
+    messageId: number,
+    text: string,
+    options?: { replyMarkup?: InlineKeyboard | null },
+  ): Promise<boolean>
   editForumTopic(chatId: number, threadId: number, name: string): Promise<boolean>
   sendChatAction(chatId: number, threadId?: number): Promise<boolean>
 }
@@ -40,8 +46,10 @@ export const TRIM_MARKER = '\n\n[… trimmed]'
 export function trimText(text: string, maxChars: number): string {
   const characters = [...text]
   if (characters.length <= maxChars) return text
-  const room = Math.max(0, maxChars - [...TRIM_MARKER].length)
-  return `${characters.slice(0, room).join('')}${TRIM_MARKER}`
+  if (maxChars <= 0) return ''
+  const marker = maxChars < [...TRIM_MARKER].length ? '…' : TRIM_MARKER
+  const room = Math.max(0, maxChars - [...marker].length)
+  return `${characters.slice(0, room).join('')}${marker}`
 }
 
 interface Job {
@@ -76,6 +84,7 @@ export class Outbox {
   private readonly pendingEdits = new Map<number, string>()
   private readonly scheduledEdits = new Set<number>()
   private readonly lastTypingAt = new Map<number, number>()
+  private readonly typingTimers = new Map<number, ReturnType<typeof setInterval>>()
 
   constructor(options: OutboxOptions) {
     this.client = options.client
@@ -96,7 +105,7 @@ export class Outbox {
     this.generation += 1
     this.pendingEdits.clear()
     this.scheduledEdits.clear()
-    this.lastTypingAt.clear()
+    this.stopAllTyping()
   }
 
   /** The group currently served. */
@@ -128,9 +137,42 @@ export class Outbox {
     } = {},
   ): Promise<TelegramMessage> {
     const trimmed = trimText(text, options.maxChars ?? 3500)
+    const generation = this.generation
+    const force = options.force === true
+    return this.enqueue(
+      async () =>
+        await this.sendWithRetry(threadId, trimmed, options.replyMarkup, generation, force),
+      force,
+    )
+  }
+
+  /** Edit one message through the same gate, group budget, and trimming rule. */
+  editMessage(
+    messageId: number,
+    text: string,
+    options: {
+      readonly replyMarkup?: InlineKeyboard | null
+      readonly maxChars?: number
+      readonly force?: boolean
+    } = {},
+  ): Promise<boolean> {
+    const trimmed = trimText(text, options.maxChars ?? 3500)
+    const generation = this.generation
+    const force = options.force === true
     return this.enqueue(async () => {
-      return await this.sendWithRetry(threadId, trimmed, options.replyMarkup)
-    }, options.force === true)
+      if (generation !== this.generation) return false
+      if (!force && !this.isEnabled()) {
+        throw new TelegramError('suspended', 'delivery is suspended')
+      }
+      try {
+        return await this.client.editMessageText(this.chatId, messageId, trimmed, {
+          ...(options.replyMarkup === undefined ? {} : { replyMarkup: options.replyMarkup }),
+        })
+      } catch (error) {
+        this.applyFailurePolicy(error)
+        throw error
+      }
+    }, force)
   }
 
   /** Queue a quiet topic-name edit; only the latest name per topic is sent. */
@@ -139,29 +181,52 @@ export class Outbox {
     this.pendingEdits.set(threadId, name)
     if (this.scheduledEdits.has(threadId)) return
     this.scheduledEdits.add(threadId)
+    const generation = this.generation
     void this.enqueue(async () => {
+      let target = threadId
       try {
-        let next = this.pendingEdits.get(threadId)
+        let next = this.pendingEdits.get(target)
         while (next !== undefined) {
-          this.pendingEdits.delete(threadId)
+          this.pendingEdits.delete(target)
+          await this.gate()
+          if (generation !== this.generation) return
+          if (!this.isEnabled()) return
           try {
-            await this.gate()
-            await this.client.editForumTopic(this.chatId, threadId, next)
+            await this.client.editForumTopic(this.chatId, target, next)
           } catch (error) {
-            this.report(error, 'topic rename')
+            if (
+              error instanceof TelegramError &&
+              error.code === 'thread-not-found' &&
+              this.onThreadMissing !== undefined
+            ) {
+              const replacement = await this.onThreadMissing(target)
+              if (replacement === undefined) {
+                this.report(error, 'topic rename')
+              } else {
+                target = replacement
+                this.pendingEdits.set(target, next)
+              }
+            } else if (error instanceof TelegramError && error.code === 'rate-limited') {
+              // Keep the latest pending rename and honor retry_after on the next turn.
+              this.applyFailurePolicy(error)
+              this.pendingEdits.set(target, next)
+            } else {
+              this.report(error, 'topic rename')
+            }
           }
-          next = this.pendingEdits.get(threadId)
+          next = this.pendingEdits.get(target)
         }
       } finally {
         this.scheduledEdits.delete(threadId)
+        this.scheduledEdits.delete(target)
         // An edit that arrived after the last loop check still has to go out.
-        const pending = this.pendingEdits.get(threadId)
-        if (pending !== undefined) this.editTopicName(threadId, pending)
+        const pending = this.pendingEdits.get(target)
+        if (pending !== undefined) this.editTopicName(target, pending)
       }
     }).catch(() => undefined)
   }
 
-  /** Show typing while a turn runs, throttled per topic. */
+  /** Show typing once, throttled per topic. */
   typing(threadId: number | undefined): void {
     if (threadId === undefined || !this.isEnabled()) return
     const now = this.now()
@@ -175,6 +240,33 @@ export class Outbox {
         this.report(error, 'typing action')
       }
     }).catch(() => undefined)
+  }
+
+  /** Keep the typing indicator alive for as long as a turn keeps running. */
+  startTyping(threadId: number | undefined): void {
+    if (threadId === undefined || !this.isEnabled()) return
+    this.stopTyping(threadId)
+    this.typing(threadId)
+    // Never schedule at zero when the throttle seam is disabled in tests.
+    const interval = this.typingIntervalMs > 0 ? this.typingIntervalMs : 1000
+    const timer = setInterval(() => this.typing(threadId), interval)
+    if (typeof timer === 'object' && 'unref' in timer) timer.unref?.()
+    this.typingTimers.set(threadId, timer)
+  }
+
+  /** Stop refreshing typing and forget its throttle record. */
+  stopTyping(threadId: number): void {
+    const timer = this.typingTimers.get(threadId)
+    if (timer !== undefined) clearInterval(timer)
+    this.typingTimers.delete(threadId)
+    this.lastTypingAt.delete(threadId)
+  }
+
+  /** Stop every typing refresher (turn end, unload, group switch). */
+  stopAllTyping(): void {
+    for (const timer of this.typingTimers.values()) clearInterval(timer)
+    this.typingTimers.clear()
+    this.lastTypingAt.clear()
   }
 
   /** Wait until every queued and running job has settled. */
@@ -218,6 +310,11 @@ export class Outbox {
           job.resolve(undefined)
           continue
         }
+        // Suspension can begin while this job waited for its slot.
+        if (!job.force && !this.isEnabled()) {
+          job.reject(new TelegramError('suspended', 'delivery is suspended'))
+          continue
+        }
         try {
           const value = await job.run()
           job.resolve(value)
@@ -242,14 +339,35 @@ export class Outbox {
     this.nextAllowedAt = this.now() + this.minIntervalMs
   }
 
+  /** Apply `retry_after` to the shared group deadline. */
+  private applyFailurePolicy(error: unknown): void {
+    if (!(error instanceof TelegramError)) return
+    if (error.code === 'rate-limited') {
+      this.nextAllowedAt = Math.max(this.nextAllowedAt, this.now() + (error.retryAfterMs ?? 1000))
+      return
+    }
+    if (error.code === 'forbidden') this.onForbidden?.(error)
+  }
+
   private async sendWithRetry(
     requestedThreadId: number | undefined,
     text: string,
     markup: InlineKeyboard | null | undefined,
+    generation: number,
+    force: boolean,
   ): Promise<TelegramMessage> {
     let threadId = requestedThreadId
     let replaced = false
+    let attempts = 0
     for (;;) {
+      if (attempts > 0) await this.gate()
+      attempts += 1
+      if (generation !== this.generation) {
+        throw new TelegramError('suspended', 'the group binding changed; the send was dropped')
+      }
+      if (!force && !this.isEnabled()) {
+        throw new TelegramError('suspended', 'delivery is suspended')
+      }
       try {
         return await this.client.sendMessage(this.chatId, text, {
           ...(threadId === undefined ? {} : { threadId }),
@@ -257,12 +375,7 @@ export class Outbox {
         })
       } catch (error) {
         if (error instanceof TelegramError && error.code === 'rate-limited') {
-          this.nextAllowedAt = Math.max(
-            this.nextAllowedAt,
-            this.now() + (error.retryAfterMs ?? 1000),
-          )
-          const wait = this.nextAllowedAt - this.now()
-          if (wait > 0) await this.sleep(wait)
+          this.applyFailurePolicy(error)
           continue
         }
         if (
@@ -279,9 +392,7 @@ export class Outbox {
             continue
           }
         }
-        if (error instanceof TelegramError && error.code === 'forbidden') {
-          this.onForbidden?.(error)
-        }
+        this.applyFailurePolicy(error)
         throw error
       }
     }

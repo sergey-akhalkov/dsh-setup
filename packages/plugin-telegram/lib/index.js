@@ -6,7 +6,7 @@ import { Outbox } from './outbox.js';
 import { QuestionBroker } from './questions.js';
 import { SessionObserver } from './session-observer.js';
 import { StateStore } from './state.js';
-import { settledQuestionCallOf } from './surfaces.js';
+import { isRootSession, settledQuestionCallOf } from './surfaces.js';
 import { TelegramClient } from './telegram-client.js';
 import { TopicManager } from './topics.js';
 /** Cordis plugin name, equal to the package name. */
@@ -81,6 +81,10 @@ export function apply(ctx, config = {}) {
         titleFor,
         warn: (message) => logger.warn(message),
         canAct: () => state.isDeliveryEnabled() && state.state.boundChatId === resolvedConfig.chatId,
+        isRoot: (sessionId) => {
+            const session = sessions.get(sessionId);
+            return session === undefined ? undefined : isRootSession(session);
+        },
     });
     topicsRef = topics;
     const observer = new SessionObserver({
@@ -100,8 +104,12 @@ export function apply(ctx, config = {}) {
         return true;
     };
     const answerLate = async (sessionId, callId, answer) => {
+        // Positive evidence from the persisted log before an agent is ever resolved:
+        // a closed or missing call must not wake the session.
         const liveSession = sessions.get(sessionId);
-        if (liveSession !== undefined && !isQuestionOpen(liveSession, callId))
+        if (liveSession === undefined)
+            return 'closed';
+        if (!isQuestionOpen(liveSession, callId))
             return 'closed';
         const found = await controller.resolveAgent(sessionId);
         if (!('agent' in found))

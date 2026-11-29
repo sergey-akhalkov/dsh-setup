@@ -52,14 +52,12 @@ export class SessionObserver {
       .then(async () => {
         if (this.notifiedErrorTurns.get(agent.session.id) === turn) return
         this.notifiedErrorTurns.set(agent.session.id, turn)
-        const topic = await this.options.topics.ensure(
-          agent.session.id,
-          this.options.titleFor(agent.session.id),
-        )
+        const title = this.options.titleFor(agent.session.id)
+        const topic = await this.options.topics.ensure(agent.session.id, title)
         if (topic?.threadId === undefined || topic.threadId === null) return
         await this.options.outbox.send(
           topic.threadId,
-          `❌ Session error: ${errorMessageOf(error)}`,
+          `❌ Session error (${sessionName(agent.session.id, title)}): ${errorMessageOf(error)}`,
           { maxChars: this.options.maxTextChars },
         )
       })
@@ -90,34 +88,33 @@ export class SessionObserver {
   private async handle(session: SessionLike, event: SessionEventLike): Promise<void> {
     const sessionId = session.id
     const title = this.options.titleFor(sessionId)
+    // Ensure the topic on the session's first observed event, even before turn/start.
+    const topic = await this.options.topics.ensure(sessionId, title)
+    const threadId = topic?.threadId ?? undefined
     if (event.type === 'turn/start') {
       const turn = readTurn(event)
       if (turn !== undefined) this.openTurns.set(sessionId, turn)
-      const topic = await this.options.topics.ensure(sessionId, title)
-      if (topic?.threadId !== undefined && topic.threadId !== null) {
+      if (threadId !== undefined) {
         this.options.topics.rename(sessionId, 'working')
-        this.options.outbox.typing(topic.threadId)
+        this.options.outbox.startTyping(threadId)
       }
       return
     }
     if (event.type === 'step/start') {
-      const topic = this.options.topics.record(sessionId)
-      if (topic?.threadId !== undefined && topic.threadId !== null) {
-        this.options.outbox.typing(topic.threadId)
-      }
+      if (threadId !== undefined) this.options.outbox.startTyping(threadId)
       return
     }
     const end = turnEndOf(event)
     if (end === undefined) return
     this.openTurns.delete(sessionId)
-    const topic = await this.options.topics.ensure(sessionId, title)
+    if (threadId !== undefined) this.options.outbox.stopTyping(threadId)
     this.options.topics.rename(sessionId, 'idle')
-    if (topic?.threadId === undefined || topic.threadId === null) return
+    if (threadId === undefined) return
     if (end.kind === 'completed') {
       const text =
         assistantTextOfTurn(session.snapshotEvents(), end.turn) ??
         '(the turn completed without assistant text)'
-      await this.options.outbox.send(topic.threadId, text, { maxChars: this.options.maxTextChars })
+      await this.options.outbox.send(threadId, text, { maxChars: this.options.maxTextChars })
       return
     }
     if (end.kind !== 'error') return
@@ -125,9 +122,11 @@ export class SessionObserver {
     if (this.notifiedErrorTurns.get(sessionId) === end.turn) return
     this.notifiedErrorTurns.set(sessionId, end.turn)
     const reason = end.errorText === undefined ? '' : `: ${end.errorText}`
-    await this.options.outbox.send(topic.threadId, `❌ Session error${reason}`, {
-      maxChars: this.options.maxTextChars,
-    })
+    await this.options.outbox.send(
+      threadId,
+      `❌ Session error (${sessionName(sessionId, title)})${reason}`,
+      { maxChars: this.options.maxTextChars },
+    )
   }
 }
 
@@ -138,4 +137,10 @@ function readTurn(event: SessionEventLike): number | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Name a session in an error notice by its title or short id. */
+function sessionName(sessionId: string, title: string | undefined): string {
+  const trimmed = title?.trim()
+  return trimmed === undefined || trimmed === '' ? `Session ${sessionId.slice(0, 8)}` : trimmed
 }

@@ -29,7 +29,7 @@ import type {
   UserQuestionsLike,
   WorkspaceRegistryLike,
 } from './surfaces.js'
-import { settledQuestionCallOf } from './surfaces.js'
+import { isRootSession, settledQuestionCallOf } from './surfaces.js'
 import { TelegramClient } from './telegram-client.js'
 import { TopicManager } from './topics.js'
 
@@ -116,6 +116,10 @@ export function apply(ctx: Context, config: Config = {}): void {
     titleFor,
     warn: (message) => logger.warn(message),
     canAct: () => state.isDeliveryEnabled() && state.state.boundChatId === resolvedConfig.chatId,
+    isRoot: (sessionId) => {
+      const session = sessions.get(sessionId)
+      return session === undefined ? undefined : isRootSession(session)
+    },
   })
   topicsRef = topics
   const observer = new SessionObserver({
@@ -139,8 +143,11 @@ export function apply(ctx: Context, config: Config = {}): void {
     callId: string,
     answer: AskUserQuestionAnswerLike,
   ): Promise<'answered' | 'closed' | 'error'> => {
+    // Positive evidence from the persisted log before an agent is ever resolved:
+    // a closed or missing call must not wake the session.
     const liveSession = sessions.get(sessionId)
-    if (liveSession !== undefined && !isQuestionOpen(liveSession, callId)) return 'closed'
+    if (liveSession === undefined) return 'closed'
+    if (!isQuestionOpen(liveSession, callId)) return 'closed'
     const found = await controller.resolveAgent(sessionId)
     if (!('agent' in found)) return 'closed'
     if (!isQuestionOpen(found.agent.session, callId)) return 'closed'

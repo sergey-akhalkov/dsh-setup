@@ -6,8 +6,6 @@ export declare const MAX_ARCHIVED_TOPICS = 50;
 export declare const MAX_SETTLED_RECEIPTS = 100;
 /** Pending or settled question records kept. */
 export declare const MAX_QUESTIONS = 50;
-/** Staged inbox actions kept; staged actions are never evicted. */
-export declare const MAX_INBOX = 500;
 /** One forum topic mapped to one root session. */
 export interface TopicRecord {
     readonly sessionId: string;
@@ -87,12 +85,17 @@ export interface BridgeState {
     inbox: InboxEntry[];
     receipts: InboxEntry[];
     audienceVerifiedAt?: number;
+    /** End of the window in which membership monitoring is current. */
+    audienceExpiresAt?: number;
     deliverySuspended: boolean;
     suspensionReason?: string;
 }
 /** Fresh defaults for a machine with no usable state file. */
 export declare function defaultState(): BridgeState;
-/** Validate an inbox or receipt entry read from disk. */
+/**
+ * Validate an inbox or receipt entry read from disk. The next offset must be
+ * exactly `updateId + 1`; a corrupt offset could otherwise retire valid ids.
+ */
 export declare function readInboxEntry(value: unknown): InboxEntry | undefined;
 /** Parse one state document; any unreadable or foreign shape falls back to defaults. */
 export declare function parseState(raw: unknown): BridgeState;
@@ -101,15 +104,24 @@ export declare class StateStore {
     readonly path: string;
     private readonly now;
     private current;
+    /**
+     * In-process delivery gate: a restored file is routing data, never proof that
+     * this host verified the audience. Only a fresh `setAudience(true)` opens it.
+     */
+    private audienceActive;
     constructor(path: string, now?: () => number);
     /** The current in-memory state. Mutate through the store only. */
     get state(): BridgeState;
     /** Read and validate the file; a missing or unparsable file starts from defaults. */
     private load;
-    /** Replace the in-memory state, apply caps, and write it atomically. */
+    /**
+     * Apply one transition, write it atomically, and roll the in-memory state back
+     * to the last durable snapshot when the write fails. An action that was never
+     * persisted therefore never becomes replay-eligible in this process.
+     */
     save(mutator?: (state: BridgeState) => void): BridgeState;
-    private write;
-    /** Bound archived mappings, settled receipts, questions, and staged entries. */
+    private writeTo;
+    /** Bound archived mappings, settled receipts, and questions. Live records stay. */
     private applyCaps;
     /** Set the bot/owner identity, resetting routing on a change. */
     confirmIdentity(botId: number, ownerId: number): {
@@ -120,19 +132,23 @@ export declare class StateStore {
     bind(chatId: number): void;
     /** Persist the audience verification result and delivery gate. */
     setAudience(verified: boolean, reason?: string): void;
+    /** Extend the monitoring deadline after a successful poll while delivery is open. */
+    refreshAudienceDeadline(): void;
     /** Whether the stored group id differs from the configured one. */
     bindingMismatch(chatId: number): boolean;
-    /** True when a page action is authorized for delivery. */
+    /** True when a page action is authorized for delivery right now. */
     isDeliveryEnabled(): boolean;
-    /** Append or replace the staged actions of one fetched page. */
+    /** Append the staged actions of one fetched page. */
     stage(entries: readonly InboxEntry[]): void;
     /** Find one staged action by update id. */
     entry(updateId: number): InboxEntry | undefined;
     /** Mark one staged action settled with its outcome. */
     settle(updateId: number, outcome: InboxEntry['outcome'], notice?: string): void;
     /**
-     * Advance the committed offset across the contiguous prefix of settled
-     * actions and retire them into the bounded receipt list.
+     * Retire the settled prefix into the bounded receipt list and advance the
+     * committed offset across absent server-pruned ids. An unsettled received
+     * action is never dropped; the drain processes it in Telegram order even when
+     * its id is above the committed offset.
      * @returns the committed offset after the advance.
      */
     advance(): number;

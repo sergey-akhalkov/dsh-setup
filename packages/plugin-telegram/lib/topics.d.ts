@@ -31,6 +31,8 @@ export interface TopicManagerOptions {
     readonly warn?: (message: string) => void;
     /** Whether topic edits and creation are allowed right now (audience gate). */
     readonly canAct?: () => boolean;
+    /** Root-session predicate: a subagent or fork child never gets a topic. */
+    readonly isRoot?: (sessionId: string) => boolean | undefined;
 }
 /** The topic manager. */
 export declare class TopicManager {
@@ -46,11 +48,15 @@ export declare class TopicManager {
     ensure(sessionId: string, title?: string): Promise<TopicRecord | undefined>;
     /** Run the one recorded automatic retry at startup or after connectivity recovers. */
     runRecordedRetries(): Promise<void>;
-    /** An explicit owner retry from the panel; it starts a fresh, owner-driven attempt. */
+    /**
+     * An explicit owner retry from the panel. It is allowed only for a currently
+     * failed, unarchived mapping; a pending or recovered mapping is returned as is
+     * so a live thread id is never overwritten.
+     */
     explicitRetry(sessionId: string): Promise<TopicRecord | undefined>;
     /** Rename an active topic with the state icon on a quiet edit. */
     rename(sessionId: string, state: 'working' | 'idle'): void;
-    /** Mark one session archived: rename with the marker and stop routing. */
+    /** Mark one session archived: persist the marker even while delivery is gated. */
     archive(sessionId: string): TopicRecord | undefined;
     /** Refresh the raw session title used by later names. */
     setTitle(sessionId: string, title: string): void;

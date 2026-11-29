@@ -4,6 +4,7 @@ import { TOPIC_NAME_LIMIT, topicName } from '../src/host/topics.js'
 import {
   assistant,
   createHarness,
+  event,
   FakeSession,
   questionReply,
   threadMissingError,
@@ -58,6 +59,7 @@ describe('session observation and topics', () => {
   it('correlates a paired agent error and turn-end error into one message', async () => {
     const harness = createHarness()
     const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Named session')
     const agent = { id: 'session-a', session }
     session.push(turnStart(1))
     harness.observer.observe(session, turnStart(1))
@@ -67,11 +69,23 @@ describe('session observation and topics', () => {
     await harness.observer.idle()
     expect(harness.telegram.sent).toHaveLength(1)
     expect(harness.telegram.sent[0]?.text).toContain('paired boom')
+    expect(harness.telegram.sent[0]?.text).toContain('Named session')
 
     harness.observer.observeAgentError(agent, 2, new Error('standalone'))
     await harness.observer.idle()
     expect(harness.telegram.sent).toHaveLength(2)
     expect(harness.telegram.sent[1]?.text).toContain('standalone')
+    expect(harness.telegram.sent[1]?.text).toContain('Named session')
+  })
+
+  it('creates the topic on the first observed event, before turn/start', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Early topic')
+    harness.observer.observe(session, event('user/message', { role: 'user' }))
+    await harness.observer.idle()
+    expect(harness.state.state.topics['session-a']?.status).toBe('active')
+    expect(harness.telegram.topics).toHaveLength(1)
   })
 
   it('archives a topic with a marker and stops routing in that topic', async () => {
@@ -272,5 +286,85 @@ describe('session observation and topics', () => {
       true,
     )
     expect(session.events).toHaveLength(1)
+  })
+
+  it('never creates a topic for a subagent or a seeded fork child', async () => {
+    const harness = createHarness()
+    harness.sessions.add(new FakeSession('child', { origin: 'subagent' }))
+    harness.sessions.add(new FakeSession('fork', { isSeeded: true, parentSession: 'child' }))
+    await expect(harness.topics.ensure('child', 'Child')).resolves.toBeUndefined()
+    await expect(harness.topics.ensure('fork', 'Fork')).resolves.toBeUndefined()
+    expect(harness.telegram.createAttempts).toBe(0)
+    expect(harness.state.state.topics).toEqual({})
+  })
+
+  it('keeps a gated recorded retry pending without consuming it', async () => {
+    const harness = createHarness()
+    harness.sessions.add(new FakeSession('session-a'))
+    harness.state.save((state) => {
+      state.topics['session-a'] = {
+        sessionId: 'session-a',
+        threadId: null,
+        title: 'Gated',
+        status: 'creating',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    harness.state.setAudience(false, 'gated')
+    await harness.topics.runRecordedRetries()
+    expect(harness.telegram.createAttempts).toBe(0)
+    expect(harness.state.state.topics['session-a']?.retryConsumed).toBe(false)
+    expect(harness.state.state.topics['session-a']?.status).toBe('creating')
+
+    harness.state.setAudience(true)
+    await harness.topics.runRecordedRetries()
+    expect(harness.telegram.createAttempts).toBe(1)
+    expect(harness.state.state.topics['session-a']?.status).toBe('active')
+    expect(harness.state.state.topics['session-a']?.retryConsumed).toBe(true)
+  })
+
+  it('allows an explicit retry only for a failed unarchived mapping', async () => {
+    const harness = createHarness()
+    harness.sessions.add(new FakeSession('session-a'))
+    const active = await harness.topics.ensure('session-a', 'Recovered')
+    const firstThread = active?.threadId
+    const attempts = harness.telegram.createAttempts
+    const recovered = await harness.topics.explicitRetry('session-a')
+    expect(recovered?.threadId).toBe(firstThread)
+    expect(harness.telegram.createAttempts).toBe(attempts)
+
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record !== undefined) record.status = 'failed'
+    })
+    const retried = await harness.topics.explicitRetry('session-a')
+    expect(harness.telegram.createAttempts).toBe(attempts + 1)
+    expect(retried?.status).toBe('active')
+    expect(retried?.threadId).not.toBe(firstThread)
+    const after = harness.telegram.createAttempts
+    await harness.topics.explicitRetry('session-a')
+    expect(harness.telegram.createAttempts).toBe(after)
+  })
+
+  it('routes a missing thread found by a quiet rename through the one replacement', async () => {
+    const harness = createHarness()
+    harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Quiet repair')
+    const record = await harness.topics.ensure('session-a', 'Quiet repair')
+    const firstThread = record?.threadId ?? 0
+    harness.telegram.editTopicErrors.push(threadMissingError())
+    harness.outbox.editTopicName(firstThread, '💤 Quiet repair')
+    await harness.outbox.idle()
+    const repaired = harness.state.state.topics['session-a']
+    expect(repaired?.replacements).toBe(1)
+    expect(repaired?.status).toBe('active')
+    expect(repaired?.threadId).not.toBe(firstThread)
+    expect(harness.telegram.topicEdits.at(-1)?.threadId).toBe(repaired?.threadId)
+    expect(harness.telegram.topicEdits.at(-1)?.name).toBe('💤 Quiet repair')
   })
 })

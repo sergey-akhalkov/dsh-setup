@@ -5,10 +5,12 @@
  * superseded replies inert.
  */
 import { OUTCOME } from './outcome.js';
-import { actionMarker, parseNumberedReply } from './router.js';
+import { actionMarker, fitActionableText, parseNumberedReply } from './router.js';
 import { TelegramError } from './telegram-client.js';
 const MAX_FORM_CHARS = 3600;
 const MAX_FORM_OPTIONS = 30;
+/** Internal expiry signal: pass the question through to the downstream answerer. */
+const QUESTION_EXPIRED = new Error('question expired');
 /** Serialize one model question for persistence and rendering. */
 export function serializeQuestion(question) {
     const intent = question.intent;
@@ -35,17 +37,21 @@ function formCharCount(record) {
 function optionCount(record) {
     return record.questions.reduce((total, question) => total + question.options.length, 0);
 }
+function formTextBudget(maxChars) {
+    // Reserve room for a numbered part's header, the marker, and a safety margin.
+    return Math.max(200, Math.min(MAX_FORM_CHARS, maxChars) - 64);
+}
 /** Whether the form must use the numbered reply instead of inline buttons. */
-export function formNeedsSplit(record) {
-    return formCharCount(record) > MAX_FORM_CHARS || optionCount(record) > MAX_FORM_OPTIONS;
+export function formNeedsSplit(record, maxChars = MAX_FORM_CHARS) {
+    return formCharCount(record) > formTextBudget(maxChars) || optionCount(record) > MAX_FORM_OPTIONS;
 }
 function markerLine(record) {
     return actionMarker(record.callRef, record.copyId);
 }
 /** Render the actionable form: buttons normally, stable numbered parts when oversized. */
-export function renderQuestionParts(record) {
-    if (formNeedsSplit(record))
-        return renderNumberedParts(record);
+export function renderQuestionParts(record, maxChars = MAX_FORM_CHARS) {
+    if (formNeedsSplit(record, maxChars))
+        return renderNumberedParts(record, maxChars);
     return [renderButtonForm(record)];
 }
 function renderButtonForm(record) {
@@ -83,8 +89,9 @@ function renderButtonForm(record) {
     const intro = record.questions.length > 1 ? '❓ Questions\n\n' : '❓ ';
     return { text: `${intro}${lines.join('\n')}\n\n${markerLine(record)}`, keyboard };
 }
-function renderNumberedParts(record) {
+function renderNumberedParts(record, maxChars) {
     const parts = [];
+    const budget = formTextBudget(maxChars);
     let current = [];
     const flush = () => {
         if (current.length === 0)
@@ -93,7 +100,7 @@ function renderNumberedParts(record) {
         current = [];
     };
     const push = (line) => {
-        if ([...current.join('\n'), line].join('\n').length > MAX_FORM_CHARS - 120)
+        if ([...current.join('\n'), line].join('\n').length > budget - 120)
             flush();
         current.push(line);
     };
@@ -107,12 +114,38 @@ function renderNumberedParts(record) {
         });
         push(`Reply: ${String(questionIndex + 1)}. <option label or custom answer>`);
     });
-    push('Reply with the numbered form only.');
+    push(record.questions.some((question) => question.intentKind === 'approval')
+        ? 'Review every scope part, then press Allow or Reject on the final part.'
+        : 'Reply with the numbered form only.');
     flush();
     const marker = markerLine(record);
-    return parts.map((part, index) => ({
+    const rendered = parts.map((part, index) => ({
         text: `${parts.length > 1 ? `Part ${String(index + 1)}/${String(parts.length)}\n\n` : ''}${part.text}\n${marker}`,
     }));
+    // An oversized approval scope still ends with its declared buttons on the current copy.
+    const buttons = approvalButtons(record);
+    const last = rendered[rendered.length - 1];
+    if (buttons.length === 0 || last === undefined)
+        return rendered;
+    return [...rendered.slice(0, -1), { text: last.text, keyboard: buttons }];
+}
+/** Approval-intent option buttons, in question/option order. */
+function approvalButtons(record) {
+    const rows = [];
+    record.questions.forEach((question, questionIndex) => {
+        if (question.intentKind !== 'approval')
+            return;
+        const row = [];
+        question.options.forEach((option, optionIndex) => {
+            row.push({
+                text: option.label.slice(0, 60),
+                callback_data: `q:${record.callRef}:${record.copyId}:${String(questionIndex)}:${String(optionIndex)}`,
+            });
+        });
+        if (row.length > 0)
+            rows.push(row);
+    });
+    return rows;
 }
 /** Question answerer and pending-message manager. */
 export class QuestionBroker {
@@ -174,6 +207,11 @@ export class QuestionBroker {
             await this.notice(record.threadId, OUTCOME.questionClosed);
             return;
         }
+        if (this.isExpired(record)) {
+            this.expire(record.callRef);
+            await this.notice(record.threadId, OUTCOME.questionExpired);
+            return;
+        }
         const question = record.questions[questionIndex];
         const option = question?.options[optionIndex];
         if (question === undefined || option === undefined) {
@@ -213,6 +251,11 @@ export class QuestionBroker {
             await this.notice(record.threadId, OUTCOME.questionClosed);
             return;
         }
+        if (this.isExpired(record)) {
+            this.expire(record.callRef);
+            await this.notice(record.threadId, OUTCOME.questionExpired);
+            return;
+        }
         const missing = record.questions
             .map((_question, index) => ((record.selections[index]?.length ?? 0) === 0 ? index + 1 : 0))
             .filter((index) => index > 0);
@@ -242,16 +285,27 @@ export class QuestionBroker {
             await this.notice(record.threadId, OUTCOME.questionClosed);
             return;
         }
+        if (this.isExpired(record)) {
+            this.expire(record.callRef);
+            await this.notice(record.threadId, OUTCOME.questionExpired);
+            return;
+        }
         if (record.questions.some((question) => question.intentKind === 'approval')) {
             await this.notice(record.threadId, OUTCOME.refusalNeedsDetail);
             return;
         }
-        if (record.questions.length === 1 && !formNeedsSplit(record)) {
+        if (record.questions.length === 1) {
             const question = record.questions[0];
             if (question === undefined)
                 return;
+            const numbered = parseNumberedReply(text, 1);
+            const entry = numbered?.[0];
             await this.resolve(record, {
-                answers: [{ id: question.id, selected: [], custom: text.trim() }],
+                answers: [
+                    entry === undefined
+                        ? { id: question.id, selected: [], custom: text.trim() }
+                        : { id: question.id, ...selectionOf(question, entry.value) },
+                ],
             });
             return;
         }
@@ -264,24 +318,7 @@ export class QuestionBroker {
             const question = record.questions[entry.index - 1];
             if (question === undefined)
                 return { id: String(entry.index), selected: [] };
-            const option = question.options.find((item) => item.label.toLowerCase() === entry.value.toLowerCase());
-            if (option !== undefined) {
-                return { id: question.id, selected: [option.label] };
-            }
-            const customParts = entry.value
-                .split(',')
-                .map((part) => part.trim())
-                .filter((part) => part !== '');
-            const matched = customParts.every((part) => question.options.some((item) => item.label.toLowerCase() === part.toLowerCase()));
-            if (customParts.length > 1 && matched) {
-                return {
-                    id: question.id,
-                    selected: question.options
-                        .filter((item) => customParts.some((part) => part.toLowerCase() === item.label.toLowerCase()))
-                        .map((item) => item.label),
-                };
-            }
-            return { id: question.id, selected: [], custom: entry.value };
+            return { id: question.id, ...selectionOf(question, entry.value) };
         });
         await this.resolve(record, { answers });
     }
@@ -290,28 +327,31 @@ export class QuestionBroker {
         record.state = 'settled';
         record.updatedAt = this.now();
         this.options.state.save();
-        const chatId = this.options.chatId();
-        if (chatId === undefined || record.messageId === null)
+        if (record.messageId === null)
             return;
+        const marker = markerLine(record);
+        const part = renderQuestionParts(record, this.options.maxTextChars)[0];
+        const original = part?.text ?? `❓ Question\n\n${marker}`;
+        const body = original.endsWith(marker) ? original.slice(0, -marker.length) : original;
+        const edited = fitActionableText(`${body.trimEnd()}\n\n${text}\n${marker}`, marker, this.options.maxTextChars);
         try {
-            const original = renderQuestionParts(record)[0]?.text;
-            await this.options.client.editMessageText(chatId, record.messageId, `${original ?? 'Question'}\n\n${text}`, { replyMarkup: null });
+            await this.options.outbox.editMessage(record.messageId, edited, {
+                maxChars: this.options.maxTextChars,
+                replyMarkup: null,
+            });
         }
         catch {
-            // The record is settled even when the edit cannot be delivered.
+            // The recorded answer is authoritative even when the edit is suppressed.
         }
     }
     async editForm(record) {
-        const chatId = this.options.chatId();
-        if (chatId === undefined || record.messageId === null)
+        if (record.messageId === null)
             return;
-        const part = renderQuestionParts(record)[0];
+        const part = renderQuestionParts(record, this.options.maxTextChars)[0];
         if (part === undefined || part.keyboard === undefined)
             return;
         try {
-            await this.options.client.editMessageText(chatId, record.messageId, part.text, {
-                replyMarkup: part.keyboard,
-            });
+            await this.options.outbox.editMessage(record.messageId, fitActionableText(part.text, markerLine(record), this.options.maxTextChars), { maxChars: this.options.maxTextChars, replyMarkup: part.keyboard });
         }
         catch {
             // The authoritative selections stay in state; a later press re-renders.
@@ -320,11 +360,12 @@ export class QuestionBroker {
     async resolve(record, answer) {
         const pending = this.pending.get(record.callRef);
         if (pending !== undefined) {
+            // Claim the first answer and release the caller before the settlement edit.
             this.pending.delete(record.callRef);
             if (pending.timer !== undefined)
                 clearTimeout(pending.timer);
-            await this.settleMessage(record, `Answered: ${describeAnswer(answer)}`);
             pending.resolve(answer);
+            await this.settleMessage(record, `Answered: ${describeAnswer(answer)}`);
             return;
         }
         const outcome = await this.options.answerLate(record.sessionId, record.callId, answer);
@@ -346,6 +387,8 @@ export class QuestionBroker {
         const agent = request.agent;
         if (agent === undefined)
             return downstream;
+        // Attach downstream fulfillment and failure handlers before any await.
+        const gui = downstream.then((value) => ({ kind: 'value', value }), (error) => ({ kind: 'error', error }));
         const topic = await this.options.ensureTopic(agent.session.id);
         if (topic === undefined || topic.threadId === null)
             return downstream;
@@ -364,30 +407,34 @@ export class QuestionBroker {
             createdAt: this.now(),
             updatedAt: this.now(),
         };
+        const chatId = this.options.chatId();
+        if (chatId === undefined)
+            return downstream;
         this.options.state.save((state) => {
             state.questions[callRef] = record;
         });
-        const chatId = this.options.chatId();
-        if (chatId === undefined) {
-            this.options.state.save((state) => {
-                delete state.questions[callRef];
-            });
-            return downstream;
-        }
-        const delivered = await this.deliver(record);
-        if (!delivered) {
-            return downstream;
-        }
+        // Install the foreground waiter before the first send; a reply during a
+        // lost-response retry then reaches the live question and stops the retry.
+        let settleOffer;
+        let rejectOffer;
         const promise = new Promise((resolve, reject) => {
-            const offer = { record, resolve, reject };
-            offer.timer = setTimeout(() => {
-                this.expire(record.callRef);
-            }, this.options.questionTtlMs);
-            if (typeof offer.timer === 'object' && 'unref' in offer.timer)
-                offer.timer.unref?.();
-            this.pending.set(callRef, offer);
+            settleOffer = resolve;
+            rejectOffer = reject;
         });
-        const gui = downstream.then((value) => ({ kind: 'value', value }), (error) => ({ kind: 'error', error }));
+        // An expiry can reject before the race below attaches its handler.
+        void promise.catch(() => undefined);
+        const offer = {
+            record,
+            resolve: (answer) => settleOffer?.(answer),
+            reject: (error) => rejectOffer?.(error),
+        };
+        const remaining = this.options.questionTtlMs - (this.now() - record.createdAt);
+        offer.timer = setTimeout(() => {
+            this.expire(record.callRef);
+        }, Math.max(1, remaining));
+        if (typeof offer.timer === 'object' && 'unref' in offer.timer)
+            offer.timer.unref?.();
+        this.pending.set(callRef, offer);
         if (request.signal !== undefined) {
             request.signal.addEventListener('abort', () => {
                 const pending = this.pending.get(callRef);
@@ -400,17 +447,36 @@ export class QuestionBroker {
                 pending.reject(request.signal?.reason);
             }, { once: true });
         }
+        const delivered = await this.deliver(record);
+        if (!this.pending.has(callRef)) {
+            // Answered, cancelled, or expired while the send was still retrying.
+            return await promise.catch((error) => {
+                if (error === QUESTION_EXPIRED)
+                    return downstream;
+                throw error;
+            });
+        }
+        if (!delivered) {
+            this.pending.delete(callRef);
+            if (offer.timer !== undefined)
+                clearTimeout(offer.timer);
+            record.state = 'expired';
+            record.updatedAt = this.now();
+            this.options.state.save();
+            return downstream;
+        }
         const first = await Promise.race([
-            promise.then((value) => ({ kind: 'answer', value })),
+            promise.then((value) => ({ kind: 'answer', value }), (error) => ({ kind: 'error', error })),
             gui,
         ]);
         if (first.kind === 'answer')
             return first.value;
         if (first.kind === 'error') {
-            // A cancellation settles the call; other downstream failures leave Telegram
-            // as the only remaining answerer.
+            if (first.error === QUESTION_EXPIRED)
+                return downstream;
             if (request.signal?.aborted)
                 return Promise.reject(first.error);
+            // Other downstream failures leave Telegram as the only remaining answerer.
             return await promise;
         }
         // The Web GUI answered first: record it, strip the keyboard, and stay inert on press.
@@ -426,12 +492,18 @@ export class QuestionBroker {
         if (chatId === undefined)
             return false;
         for (let attempt = 0; attempt < 2; attempt += 1) {
-            const parts = renderQuestionParts(record);
+            if (record.state !== 'open')
+                return true;
+            const parts = renderQuestionParts(record, this.options.maxTextChars);
             let messageId = null;
             let failed;
             for (const part of parts) {
+                if (record.state !== 'open')
+                    return true;
+                // Reserve room for the full marker so a cap cannot strip the call identity.
+                const text = fitActionableText(part.text, markerLine(record), this.options.maxTextChars);
                 try {
-                    const message = await this.options.outbox.sendMessage(record.threadId, part.text, {
+                    const message = await this.options.outbox.sendMessage(record.threadId, text, {
                         ...(part.keyboard === undefined ? {} : { replyMarkup: part.keyboard }),
                         maxChars: this.options.maxTextChars,
                     });
@@ -443,8 +515,11 @@ export class QuestionBroker {
                     break;
                 }
             }
+            if (record.state !== 'open')
+                return true;
             if (failed === undefined) {
-                record.messageId = messageId;
+                if (messageId !== null)
+                    record.messageId = messageId;
                 record.updatedAt = this.now();
                 this.options.state.save();
                 return true;
@@ -454,6 +529,8 @@ export class QuestionBroker {
                 attempt === 0) {
                 // A lost send response gets its own timer; a new copy supersedes the old one.
                 await this.sleep(this.options.actionableRetryMs ?? 5000);
+                if (record.state !== 'open')
+                    return true;
                 record.copyId = this.generateId(6);
                 record.updatedAt = this.now();
                 this.options.state.save();
@@ -463,6 +540,9 @@ export class QuestionBroker {
             return false;
         }
         return false;
+    }
+    isExpired(record) {
+        return this.now() - record.createdAt > this.options.questionTtlMs;
     }
     expire(callRef) {
         const record = this.options.state.state.questions[callRef];
@@ -476,13 +556,20 @@ export class QuestionBroker {
             if (pending.timer !== undefined)
                 clearTimeout(pending.timer);
             this.pending.delete(callRef);
+            pending.reject(QUESTION_EXPIRED);
         }
-        const chatId = this.options.chatId();
-        if (chatId !== undefined && record.messageId !== null) {
-            void this.options.client
-                .editMessageText(chatId, record.messageId, `${renderQuestionParts(record)[0]?.text ?? 'Question'}\n\n${OUTCOME.questionExpired}`, { replyMarkup: null })
-                .catch(() => false);
-        }
+        if (record.messageId === null)
+            return;
+        const marker = markerLine(record);
+        const part = renderQuestionParts(record, this.options.maxTextChars)[0];
+        const body = part?.text.endsWith(marker) === true ? part.text.slice(0, -marker.length) : part?.text;
+        const edited = fitActionableText(`${(body ?? '❓ Question').trimEnd()}\n\n${OUTCOME.questionExpired}\n${marker}`, marker, this.options.maxTextChars);
+        void this.options.outbox
+            .editMessage(record.messageId, edited, {
+            maxChars: this.options.maxTextChars,
+            replyMarkup: null,
+        })
+            .catch(() => false);
     }
     async notice(threadId, text) {
         await this.options.outbox.send(threadId, text, { maxChars: this.options.maxTextChars });
@@ -515,6 +602,23 @@ function selectedBatch(questions, index, label) {
 }
 function toggle(labels, label) {
     return labels.includes(label) ? labels.filter((item) => item !== label) : [...labels, label];
+}
+/** Map one numbered answer to a selection; multiple labels only for a multi-select. */
+function selectionOf(question, value) {
+    const exact = question.options.find((item) => item.label.toLowerCase() === value.toLowerCase());
+    if (exact !== undefined)
+        return { selected: [exact.label] };
+    if (question.multiSelect === true) {
+        const parts = value
+            .split(',')
+            .map((part) => part.trim())
+            .filter((part) => part !== '');
+        const labels = parts.map((part) => question.options.find((item) => item.label.toLowerCase() === part.toLowerCase())?.label);
+        if (parts.length > 1 && labels.every((label) => label !== undefined)) {
+            return { selected: labels };
+        }
+    }
+    return { selected: [], custom: value };
 }
 function describeAnswer(answer) {
     const parts = answer.answers.map((item) => {

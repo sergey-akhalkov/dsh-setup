@@ -12,6 +12,9 @@ export interface OutboxClient {
         replyMarkup?: InlineKeyboard | null;
         replyToMessageId?: number;
     }): Promise<TelegramMessage>;
+    editMessageText(chatId: number, messageId: number, text: string, options?: {
+        replyMarkup?: InlineKeyboard | null;
+    }): Promise<boolean>;
     editForumTopic(chatId: number, threadId: number, name: string): Promise<boolean>;
     sendChatAction(chatId: number, threadId?: number): Promise<boolean>;
 }
@@ -54,6 +57,7 @@ export declare class Outbox {
     private readonly pendingEdits;
     private readonly scheduledEdits;
     private readonly lastTypingAt;
+    private readonly typingTimers;
     constructor(options: OutboxOptions);
     /** Switch groups; jobs enqueued for the old group are dropped. */
     setChatId(chatId: number): void;
@@ -71,16 +75,30 @@ export declare class Outbox {
         readonly maxChars?: number;
         readonly force?: boolean;
     }): Promise<TelegramMessage>;
+    /** Edit one message through the same gate, group budget, and trimming rule. */
+    editMessage(messageId: number, text: string, options?: {
+        readonly replyMarkup?: InlineKeyboard | null;
+        readonly maxChars?: number;
+        readonly force?: boolean;
+    }): Promise<boolean>;
     /** Queue a quiet topic-name edit; only the latest name per topic is sent. */
     editTopicName(threadId: number, name: string): void;
-    /** Show typing while a turn runs, throttled per topic. */
+    /** Show typing once, throttled per topic. */
     typing(threadId: number | undefined): void;
+    /** Keep the typing indicator alive for as long as a turn keeps running. */
+    startTyping(threadId: number | undefined): void;
+    /** Stop refreshing typing and forget its throttle record. */
+    stopTyping(threadId: number): void;
+    /** Stop every typing refresher (turn end, unload, group switch). */
+    stopAllTyping(): void;
     /** Wait until every queued and running job has settled. */
     idle(): Promise<void>;
     private enqueue;
     private pump;
     /** Reserve one send slot for the group budget. */
     private gate;
+    /** Apply `retry_after` to the shared group deadline. */
+    private applyFailurePolicy;
     private sendWithRetry;
     private report;
 }

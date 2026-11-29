@@ -26,10 +26,16 @@ export interface JournalOptions {
 export declare function isValidPromptText(text: string | undefined): text is string;
 /** Whether an admission rejection means the persisted session is gone. */
 export declare function isAbsentSessionError(error: unknown): boolean;
+/** Whether an admission rejection is a permanent request-validation failure. */
+export declare function isInvalidRequestError(error: unknown): boolean;
 /** Prompt admission for the durable journal. */
 export declare class Journal {
     private readonly options;
+    /** The DSH controller requires an abort signal for every admission. */
+    private readonly abort;
     constructor(options: JournalOptions);
+    /** Abort the in-flight admission on unload. */
+    stop(): void;
     /** Try one staged prompt. It never mutates state; the caller settles the entry. */
     admit(entry: InboxEntry): Promise<AdmissionResult>;
 }

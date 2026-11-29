@@ -5,12 +5,8 @@
  */
 import type { Outbox } from './outbox.js';
 import type { ApprovalOutcomeLike, ApprovalRequestLike, BridgeLogger } from './surfaces.js';
-import type { InlineKeyboard } from './telegram-client.js';
 /** The client subset the approval broker needs. */
 export interface ApprovalClient {
-    editMessageText(chatId: number, messageId: number, text: string, options?: {
-        replyMarkup?: InlineKeyboard | null;
-    }): Promise<boolean>;
     answerCallbackQuery(callbackQueryId: string, text?: string): Promise<boolean>;
 }
 /** Approval broker seams. */

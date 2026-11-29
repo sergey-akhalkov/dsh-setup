@@ -6,19 +6,13 @@
 
 import type { Outbox } from './outbox.js'
 import { OUTCOME } from './outcome.js'
-import { actionMarker } from './router.js'
+import { actionMarker, fitActionableText } from './router.js'
 import type { ApprovalOutcomeLike, ApprovalRequestLike, BridgeLogger } from './surfaces.js'
 import type { InlineKeyboard } from './telegram-client.js'
 import { TelegramError } from './telegram-client.js'
 
 /** The client subset the approval broker needs. */
 export interface ApprovalClient {
-  editMessageText(
-    chatId: number,
-    messageId: number,
-    text: string,
-    options?: { replyMarkup?: InlineKeyboard | null },
-  ): Promise<boolean>
   answerCallbackQuery(callbackQueryId: string, text?: string): Promise<boolean>
 }
 
@@ -143,13 +137,7 @@ export class ApprovalBroker {
     )
     // Avoid an unhandled rejection while the Telegram offer is still open.
     void downstreamTracked.catch(() => undefined)
-    const delivered = await this.deliver(offer)
-    if (!delivered) {
-      offer.delivery = 'failed'
-      offer.state = 'expired'
-      this.pending.delete(callRef)
-      return await this.settleWithoutMessage(downstreamTracked, downstreamSettled, 'unavailable')
-    }
+    // The bounded wait starts at admission, not after the first successful send.
     const timer = setTimeout(() => {
       if (offer.state !== 'open') return
       if (this.options.hasLiveClient()) {
@@ -162,6 +150,19 @@ export class ApprovalBroker {
     }, this.options.approvalWaitMs)
     const cleanup = (): void => {
       clearTimeout(timer)
+    }
+    const delivered = await this.deliver(offer)
+    if (offer.state === 'settled') {
+      // A cancel/expiry already settled the call while the copy was sending.
+      cleanup()
+      return await this.settleWithoutMessage(downstreamTracked, downstreamSettled, 'unavailable')
+    }
+    if (!delivered) {
+      cleanup()
+      offer.delivery = 'failed'
+      offer.state = 'expired'
+      this.pending.delete(callRef)
+      return await this.settleWithoutMessage(downstreamTracked, downstreamSettled, 'unavailable')
     }
     const gui = downstream.then(
       (outcome) => ({ kind: 'value' as const, outcome }),
@@ -182,13 +183,16 @@ export class ApprovalBroker {
         return first.outcome
       }
       if (first.kind === 'error') {
-        this.pending.delete(callRef)
-        cleanup()
-        if (offer.state === 'open') {
-          offer.state = 'expired'
-          await this.editNotice(offer, DECISION_TEXT.cancelled)
+        // A downstream provider failure never closes the Telegram offer; the
+        // owner can still Allow or Reject until cancellation or expiry.
+        if (request.signal?.aborted) {
+          this.finish(offer, 'cancelled')
+          return Promise.reject(first.error)
         }
-        return Promise.reject(first.error)
+        if (!this.options.hasLiveClient() && offer.state === 'open') {
+          this.finish(offer, 'unavailable')
+        }
+        return await offered
       }
       // The Web GUI decided first: record it, strip the keyboard, keep the outcome.
       this.pending.delete(callRef)
@@ -288,13 +292,19 @@ export class ApprovalBroker {
     const chatId = this.options.chatId()
     if (chatId === undefined) return false
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const text = renderApprovalText(offer)
+      if (offer.state !== 'open') return true
+      const marker = actionMarker(offer.callRef, offer.copyId)
+      const text = fitActionableText(renderApprovalText(offer), marker, this.options.maxTextChars)
       try {
         const message = await this.options.outbox.sendMessage(offer.threadId, text, {
           replyMarkup: approvalKeyboard(offer),
           maxChars: this.options.maxTextChars,
         })
         offer.messageId = message.message_id
+        if (offer.state !== 'open') {
+          // A copy that lands after expiry/cancellation is disabled immediately.
+          await this.editNotice(offer, OUTCOME.approvalExpired)
+        }
         return true
       } catch (error) {
         if (
@@ -304,6 +314,7 @@ export class ApprovalBroker {
         ) {
           // A lost send response is retried on its own timer with a new copy id.
           await this.sleep(this.options.actionableRetryMs ?? 5000)
+          if (offer.state !== 'open') return true
           offer.copyId = this.generateId(6)
           continue
         }
@@ -317,17 +328,22 @@ export class ApprovalBroker {
   }
 
   private async editNotice(offer: ApprovalOffer, notice: string): Promise<void> {
-    const chatId = this.options.chatId()
-    if (chatId === undefined || offer.messageId === null) return
+    if (offer.messageId === null) return
+    const marker = actionMarker(offer.callRef, offer.copyId)
+    const base = renderApprovalText(offer)
+    const body = base.endsWith(marker) ? base.slice(0, -marker.length) : base
+    const edited = fitActionableText(
+      `${body.trimEnd()}\n\n${notice}\n${marker}`,
+      marker,
+      this.options.maxTextChars,
+    )
     try {
-      await this.options.client.editMessageText(
-        chatId,
-        offer.messageId,
-        `${renderApprovalText(offer)}\n\n${notice}`,
-        { replyMarkup: null },
-      )
+      await this.options.outbox.editMessage(offer.messageId, edited, {
+        maxChars: this.options.maxTextChars,
+        replyMarkup: null,
+      })
     } catch {
-      // The recorded decision is authoritative even when the edit fails.
+      // The recorded decision is authoritative even when the edit is suppressed.
     }
   }
 }

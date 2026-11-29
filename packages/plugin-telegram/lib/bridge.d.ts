@@ -20,6 +20,7 @@ export interface BridgeClient {
     getChatMemberCount(chatId: number): Promise<number>;
     getChatMember(chatId: number, userId: number): Promise<{
         readonly status: string;
+        readonly is_member?: boolean;
     }>;
     getUpdates(offset: number | undefined, timeoutSec: number, signal: AbortSignal): Promise<TelegramUpdate[]>;
     answerCallbackQuery(callbackQueryId: string, text?: string): Promise<boolean>;
@@ -68,7 +69,8 @@ export declare class Bridge {
     private started;
     private stopped;
     private mode;
-    private hadTransient;
+    private draining;
+    private drainAgain;
     private lastSuspensionNotice;
     constructor(options: BridgeOptions);
     /** `active` once bound and verified, `binding-only` while waiting to bind. */
@@ -82,24 +84,39 @@ export declare class Bridge {
     /** Cancel the in-flight poll on unload. */
     stop(): void;
     /**
-     * Stage every update of one fetched page durably, then drain the contiguous
-     * prefix. Staging happens before the first side effect of the page.
+     * Stage every update of one fetched page durably, apply any restrictive
+     * membership change immediately, then drain in Telegram order.
      */
     handleUpdates(updates: readonly TelegramUpdate[]): Promise<void>;
-    /** Drain the journal and staged commands in order; a retryable prompt stops the prefix. */
+    /** Drain staged actions in update-id order; a retryable prompt stops the drain. */
     drain(): Promise<void>;
-    /** Verify the owner-and-bot-only audience before delivery. */
-    verifyAudience(): Promise<boolean>;
+    private drainOnce;
+    /** Try one staged prompt; `false` stops the drain without settling anything. */
+    private admitPrompt;
+    /** Persisted DSH admission evidence: the same request id already reached the log. */
+    private wasAdmitted;
+    private isArchived;
+    /** Apply a restrictive membership change as soon as its page is durable. */
+    private applyRestrictiveMembership;
+    /**
+     * Verify the owner-and-bot-only audience before delivery. `resume` retries
+     * prompts that were retained while verification was pending.
+     */
+    verifyAudience(resume?: boolean): Promise<boolean>;
+    private requestDrain;
     private suspend;
     private startPolling;
     private stage;
     private stageMessage;
+    /** Membership carries only its action payload; the enclosing update supplies id/offset. */
     private stageMembership;
     private stopArgs;
     private execute;
     private executeCallback;
     private bindOrResume;
     private executeStop;
+    /** One membership action's gate decision, shared by the drain and the early apply. */
+    private membershipDecision;
     private executeMembership;
     private selectSession;
     private sendPanel;

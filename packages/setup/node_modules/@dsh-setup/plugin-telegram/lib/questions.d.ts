@@ -16,9 +16,6 @@ export interface QuestionClient {
     }): Promise<{
         message_id: number;
     }>;
-    editMessageText(chatId: number, messageId: number, text: string, options?: {
-        replyMarkup?: InlineKeyboard | null;
-    }): Promise<boolean>;
     answerCallbackQuery(callbackQueryId: string, text?: string): Promise<boolean>;
 }
 /** Question broker seams. */
@@ -49,9 +46,9 @@ export interface QuestionPart {
 /** Serialize one model question for persistence and rendering. */
 export declare function serializeQuestion(question: QuestionLike): QuestionRecordItem;
 /** Whether the form must use the numbered reply instead of inline buttons. */
-export declare function formNeedsSplit(record: QuestionRecord): boolean;
+export declare function formNeedsSplit(record: QuestionRecord, maxChars?: number): boolean;
 /** Render the actionable form: buttons normally, stable numbered parts when oversized. */
-export declare function renderQuestionParts(record: QuestionRecord): QuestionPart[];
+export declare function renderQuestionParts(record: QuestionRecord, maxChars?: number): QuestionPart[];
 /** Question answerer and pending-message manager. */
 export declare class QuestionBroker {
     private readonly options;
@@ -80,6 +77,7 @@ export declare class QuestionBroker {
     private resolve;
     private offer;
     private deliver;
+    private isExpired;
     private expire;
     private notice;
     private noticeById;

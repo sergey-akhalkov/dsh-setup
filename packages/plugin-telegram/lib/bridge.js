@@ -18,7 +18,8 @@ export class Bridge {
     started = false;
     stopped = false;
     mode = 'inactive';
-    hadTransient = false;
+    draining = false;
+    drainAgain = false;
     lastSuspensionNotice;
     constructor(options) {
         this.options = options;
@@ -43,6 +44,8 @@ export class Bridge {
         this.started = true;
         try {
             const me = await this.options.client.getMe();
+            if (this.stopped)
+                return;
             this.botId = me.id;
             const identity = this.options.state.confirmIdentity(me.id, this.options.config.ownerId);
             if (identity.reset) {
@@ -53,15 +56,23 @@ export class Bridge {
             this.options.logger.warn(`telegram bridge: bot identity check failed; no polling (${messageOf(error)})`);
             return;
         }
+        if (this.stopped)
+            return;
         this.options.questions.reconcileExpiry();
         const bound = this.options.state.state.boundChatId;
         if (bound === this.options.config.chatId) {
             this.outboxGroup(bound);
             this.mode = 'active';
             const verified = await this.verifyAudience();
+            if (this.stopped)
+                return;
             if (verified) {
                 await this.reconcileArchives();
+                if (this.stopped)
+                    return;
                 await this.options.topics.runRecordedRetries();
+                if (this.stopped)
+                    return;
                 await this.drain();
             }
         }
@@ -71,6 +82,8 @@ export class Bridge {
                 this.outboxGroup(bound);
             this.options.state.setAudience(false, bound === undefined ? 'not bound' : 'configured chat id changed; rebind required');
         }
+        if (this.stopped)
+            return;
         if (this.options.startPolling !== false)
             this.startPolling();
     }
@@ -80,10 +93,12 @@ export class Bridge {
         this.mode = 'stopped';
         this.poll?.stop();
         this.poll = undefined;
+        this.options.outbox.stopAllTyping();
+        this.options.journal.stop();
     }
     /**
-     * Stage every update of one fetched page durably, then drain the contiguous
-     * prefix. Staging happens before the first side effect of the page.
+     * Stage every update of one fetched page durably, apply any restrictive
+     * membership change immediately, then drain in Telegram order.
      */
     async handleUpdates(updates) {
         if (this.stopped || updates.length === 0)
@@ -92,55 +107,55 @@ export class Bridge {
         for (const update of updates)
             entries.push(this.stage(update));
         this.options.state.stage(entries);
+        await this.applyRestrictiveMembership();
         await this.drain();
     }
-    /** Drain the journal and staged commands in order; a retryable prompt stops the prefix. */
+    /** Drain staged actions in update-id order; a retryable prompt stops the drain. */
     async drain() {
+        if (this.draining) {
+            this.drainAgain = true;
+            return;
+        }
+        this.draining = true;
+        try {
+            do {
+                this.drainAgain = false;
+                await this.drainOnce();
+            } while (this.drainAgain && !this.stopped);
+        }
+        finally {
+            this.draining = false;
+        }
+    }
+    async drainOnce() {
         for (;;) {
+            if (this.stopped)
+                return;
             const state = this.options.state.state;
-            const entry = state.inbox.find((item) => item.updateId === state.offset);
-            if (entry === undefined) {
-                const before = state.offset;
+            const first = state.inbox[0];
+            if (first === undefined)
+                return;
+            if (first.status === 'settled') {
                 this.options.state.advance();
-                if (this.options.state.state.offset === before)
+                continue;
+            }
+            if (first.kind === 'prompt') {
+                if (!(await this.admitPrompt(first)))
                     return;
                 continue;
             }
-            if (entry.status === 'settled') {
-                this.options.state.advance();
-                continue;
-            }
-            if (entry.kind === 'prompt') {
-                if (!this.options.state.isDeliveryEnabled()) {
-                    this.options.state.settle(entry.updateId, 'skipped', 'delivery suspended');
-                    await this.notice(entry.threadId, OUTCOME.deliverySuspended);
-                    this.options.state.advance();
-                    continue;
-                }
-                const result = await this.options.journal.admit(entry);
-                if (result.kind === 'delivered') {
-                    this.options.state.settle(entry.updateId, 'delivered');
-                    this.options.state.advance();
-                    continue;
-                }
-                if (result.kind === 'terminal') {
-                    this.options.state.settle(entry.updateId, 'skipped', result.notice);
-                    await this.notice(entry.threadId, result.notice);
-                    this.options.state.advance();
-                    continue;
-                }
-                this.options.logger.debug(result.notice);
-                return;
-            }
             try {
-                await this.execute(entry);
-                this.options.state.settle(entry.updateId, 'delivered');
-                this.options.state.advance();
-                // A rebind may clear the inbox; still acknowledge the action itself.
-                if (this.options.state.state.offset <= entry.updateId) {
+                await this.execute(first);
+                const present = this.options.state.state.inbox.some((entry) => entry.updateId === first.updateId);
+                if (present) {
+                    this.options.state.settle(first.updateId, 'delivered');
+                    this.options.state.advance();
+                }
+                else if (this.options.state.state.offset <= first.updateId) {
+                    // A rebind cleared the inbox; still acknowledge the action's own offset.
                     this.options.state.save((state) => {
-                        state.offset = entry.offset;
-                        state.uncommittedOffset = Math.max(state.uncommittedOffset, entry.offset);
+                        state.offset = Math.max(state.offset, first.offset);
+                        state.uncommittedOffset = Math.max(state.uncommittedOffset, first.offset);
                     });
                 }
             }
@@ -150,18 +165,110 @@ export class Bridge {
             }
         }
     }
-    /** Verify the owner-and-bot-only audience before delivery. */
-    async verifyAudience() {
+    /** Try one staged prompt; `false` stops the drain without settling anything. */
+    async admitPrompt(entry) {
+        if (!this.options.state.isDeliveryEnabled()) {
+            const bound = this.options.state.state.boundChatId;
+            if (bound !== undefined && bound !== this.options.config.chatId) {
+                // The configured group changed: an old-group prompt is terminal, so a full
+                // old page cannot deadlock the /start behind it.
+                this.options.state.settle(entry.updateId, 'skipped', 'delivery suspended');
+                this.options.state.advance();
+                return true;
+            }
+            // Verification pending or unavailable: keep the prompt retryable.
+            this.options.state.advance();
+            return false;
+        }
+        if (this.isArchived(entry.sessionId)) {
+            // Crash after flush is reported delivered; a never-admitted prompt is skipped.
+            if (this.wasAdmitted(entry)) {
+                this.options.state.settle(entry.updateId, 'delivered');
+            }
+            else {
+                this.options.state.settle(entry.updateId, 'skipped', 'session archived before admission');
+                await this.notice(entry.threadId, 'This session was archived; its queued prompt was skipped.');
+            }
+            this.options.state.advance();
+            return true;
+        }
+        const result = await this.options.journal.admit(entry);
+        if (result.kind === 'delivered') {
+            this.options.state.settle(entry.updateId, 'delivered');
+            this.options.state.advance();
+            return true;
+        }
+        if (result.kind === 'terminal') {
+            this.options.state.settle(entry.updateId, 'skipped', result.notice);
+            await this.notice(entry.threadId, result.notice);
+            this.options.state.advance();
+            return true;
+        }
+        this.options.logger.debug(result.notice);
+        this.options.state.advance();
+        return false;
+    }
+    /** Persisted DSH admission evidence: the same request id already reached the log. */
+    wasAdmitted(entry) {
+        if (entry.sessionId === undefined || entry.requestId === undefined)
+            return false;
+        const session = this.options.sessions?.get(entry.sessionId);
+        if (session === undefined)
+            return false;
+        return session.snapshotEvents().some((event) => {
+            if (event.type !== 'user/message')
+                return false;
+            const data = event.data;
+            if (typeof data !== 'object' || data === null)
+                return false;
+            const record = data;
+            if (record.requestId === entry.requestId)
+                return true;
+            const source = record.source;
+            return (typeof source === 'object' &&
+                source !== null &&
+                source.requestId === entry.requestId);
+        });
+    }
+    isArchived(sessionId) {
+        if (sessionId === undefined)
+            return false;
+        if (this.options.state.state.topics[sessionId]?.archived === true)
+            return true;
+        return this.options.workspaceRegistry?.archivedSessionIds.includes(sessionId) === true;
+    }
+    /** Apply a restrictive membership change as soon as its page is durable. */
+    async applyRestrictiveMembership() {
+        for (const entry of [...this.options.state.state.inbox]) {
+            if (entry.status !== 'staged' || entry.kind !== 'command' || entry.command !== 'membership') {
+                continue;
+            }
+            const decision = this.membershipDecision(entry);
+            if (decision.suspension === undefined)
+                continue;
+            await this.suspend(decision.suspension);
+            this.options.state.settle(entry.updateId, 'delivered');
+        }
+    }
+    /**
+     * Verify the owner-and-bot-only audience before delivery. `resume` retries
+     * prompts that were retained while verification was pending.
+     */
+    async verifyAudience(resume = false) {
         const bound = this.options.state.state.boundChatId;
         if (bound === undefined || this.botId === undefined) {
             this.options.state.setAudience(false, 'not bound');
+            return false;
+        }
+        if (bound !== this.options.config.chatId) {
+            this.options.state.setAudience(false, 'configured chat id changed; rebind required');
             return false;
         }
         try {
             const count = await this.options.client.getChatMemberCount(bound);
             const owner = await this.options.client.getChatMember(bound, this.options.config.ownerId);
             const bot = await this.options.client.getChatMember(bound, this.botId);
-            const ownerPresent = ['member', 'restricted', 'administrator', 'creator'].includes(owner.status);
+            const ownerPresent = isMemberActive(owner.status, owner.is_member !== false);
             const botAdmin = ['administrator', 'creator'].includes(bot.status);
             if (count === 2 && ownerPresent && botAdmin) {
                 const wasSuspended = this.options.state.state.deliverySuspended;
@@ -169,6 +276,8 @@ export class Bridge {
                 this.lastSuspensionNotice = undefined;
                 if (wasSuspended)
                     await this.notice(undefined, OUTCOME.audienceRestored);
+                if (resume)
+                    this.requestDrain();
                 return true;
             }
             const reason = count !== 2 ? OUTCOME.extraMember : !ownerPresent ? OUTCOME.ownerMissing : OUTCOME.demoted;
@@ -180,6 +289,13 @@ export class Bridge {
             await this.suspend(OUTCOME.audienceFailed);
             return false;
         }
+    }
+    requestDrain() {
+        if (this.draining) {
+            this.drainAgain = true;
+            return;
+        }
+        void this.drain();
     }
     async suspend(reason) {
         this.options.state.setAudience(false, reason);
@@ -210,17 +326,16 @@ export class Bridge {
                 this.options.logger.warn(`telegram bridge: rate limited; waiting ${String(Math.ceil(wait / 1000))}s`);
             },
             onTransient: (error) => {
-                this.hadTransient = true;
                 this.options.logger.warn(`telegram bridge: poll failed: ${messageOf(error)}`);
             },
             onGap: () => {
                 this.options.state.setAudience(false, 'audience verification expired after a poll gap');
-                void this.verifyAudience();
+                void this.verifyAudience(true);
             },
             onSuccess: () => {
-                if (!this.hadTransient)
-                    return;
-                this.hadTransient = false;
+                // A successful poll proves membership monitoring is current again; the
+                // one recorded topic-creation retry also runs without waiting for a restart.
+                this.options.state.refreshAudienceDeadline();
                 void this.options.topics.runRecordedRetries();
             },
             ...(this.options.now === undefined ? {} : { now: this.options.now }),
@@ -247,6 +362,17 @@ export class Bridge {
                 return { ...base, kind: 'ignore' };
             }
             const threadId = query.message.message_thread_id;
+            const topic = threadId === undefined
+                ? undefined
+                : Object.values(this.options.state.state.topics).find((record) => record.threadId === threadId);
+            if (topic?.archived === true) {
+                return {
+                    ...base,
+                    kind: 'ignore',
+                    ...(threadId === undefined ? {} : { threadId }),
+                    notice: OUTCOME.sessionArchived,
+                };
+            }
             return {
                 ...base,
                 kind: 'callback',
@@ -292,7 +418,12 @@ export class Bridge {
         const action = classifyMessage(message, context);
         switch (action.kind) {
             case 'start':
-                return { kind: 'command', command: 'start' };
+                // The originating chat is journaled so a config change cannot rebind another group.
+                return {
+                    kind: 'command',
+                    command: 'start',
+                    args: { chatId: message.chat.id },
+                };
             case 'sessions':
                 return {
                     kind: 'command',
@@ -343,36 +474,32 @@ export class Bridge {
                 };
         }
     }
+    /** Membership carries only its action payload; the enclosing update supplies id/offset. */
     stageMembership(update, kind) {
-        const base = {
-            updateId: 0,
-            offset: 0,
-            status: 'staged',
-            createdAt: this.now(),
-        };
-        // The caller stamps the real update id; membership carries no content.
         if (update.chat.id !== this.options.state.state.boundChatId) {
             this.stats.foreignChats += 1;
-            return { ...base, kind: 'ignore' };
+            return { kind: 'ignore' };
         }
         return {
-            ...base,
             kind: 'command',
             command: 'membership',
             args: {
                 membership: kind,
                 status: update.new_chat_member.status,
                 userId: update.new_chat_member.user.id,
+                isMember: update.new_chat_member.is_member === false ? 0 : 1,
             },
         };
     }
     stopArgs(sessionId) {
-        const observed = this.options.observer.openTurn(sessionId);
-        if (observed !== undefined)
-            return { turn: observed };
         const session = this.options.sessions?.get(sessionId);
-        const current = session === undefined ? undefined : openTurnOf(session.snapshotEvents());
-        return current === undefined ? {} : { turn: current };
+        if (session !== undefined) {
+            const current = openTurnOf(session.snapshotEvents());
+            if (current !== undefined)
+                return { turn: current };
+        }
+        const observed = this.options.observer.openTurn(sessionId);
+        return observed === undefined ? {} : { turn: observed };
     }
     async execute(entry) {
         if (entry.kind === 'ignore') {
@@ -386,7 +513,7 @@ export class Bridge {
             return;
         switch (entry.command) {
             case 'start':
-                return await this.bindOrResume();
+                return await this.bindOrResume(entry);
             case 'sessions':
             case 'panel':
                 if (!this.options.state.isDeliveryEnabled()) {
@@ -453,8 +580,13 @@ export class Bridge {
                 return;
         }
     }
-    async bindOrResume() {
+    async bindOrResume(entry) {
         const configured = this.options.config.chatId;
+        // A /start journaled for another chat never authorizes the current configuration.
+        if (entry.args?.chatId !== configured) {
+            this.options.logger.warn('telegram bridge: a staged /start belongs to another chat; ignored');
+            return;
+        }
         const bound = this.options.state.state.boundChatId;
         if (bound === undefined) {
             this.options.state.bind(configured);
@@ -479,10 +611,10 @@ export class Bridge {
         if (sessionId === undefined || this.options.controller === undefined)
             return;
         const recorded = typeof entry.args?.turn === 'number' ? entry.args.turn : undefined;
-        const session = this.options.sessions?.get(sessionId);
+        // The live agent's own log is authoritative; the observer can lag behind it.
         const live = this.options.agents?.get(sessionId);
-        const observed = this.options.observer.openTurn(sessionId);
-        const current = observed ?? (session === undefined ? undefined : openTurnOf(session.snapshotEvents()));
+        const session = live?.session ?? this.options.sessions?.get(sessionId);
+        const current = session === undefined ? undefined : openTurnOf(session.snapshotEvents());
         if (recorded === undefined || current === undefined || recorded !== current) {
             await this.notice(entry.threadId, OUTCOME.stopStale);
             return;
@@ -495,40 +627,38 @@ export class Bridge {
         this.options.controller.cancel({ sessionId });
         await this.notice(entry.threadId, OUTCOME.stopRequested);
     }
-    async executeMembership(entry) {
+    /** One membership action's gate decision, shared by the drain and the early apply. */
+    membershipDecision(entry) {
         const kind = entry.args?.membership;
         const status = entry.args?.status;
         const userId = entry.args?.userId;
         if (typeof status !== 'string' || typeof userId !== 'number')
-            return;
-        const active = ['member', 'restricted', 'administrator', 'creator'].includes(status);
+            return {};
+        const active = isMemberActive(status, entry.args?.isMember !== 0);
         if (kind === 'my_chat_member') {
-            if (active && status !== 'administrator' && status !== 'creator') {
-                await this.suspend(OUTCOME.demoted);
-            }
-            else if (status === 'administrator' || status === 'creator') {
-                await this.verifyAudience();
-            }
-            return;
+            // Telegram stops chat_member delivery once the bot is no longer an administrator.
+            return status === 'administrator' || status === 'creator'
+                ? { verify: true }
+                : { suspension: OUTCOME.demoted };
         }
         if (typeof this.botId === 'number' && userId === this.botId) {
-            if (status === 'administrator' || status === 'creator')
-                await this.verifyAudience();
-            else
-                await this.suspend(OUTCOME.demoted);
-            return;
+            return status === 'administrator' || status === 'creator'
+                ? { verify: true }
+                : { suspension: OUTCOME.demoted };
         }
         if (userId === this.options.config.ownerId) {
-            if (!active)
-                await this.suspend(OUTCOME.ownerMissing);
-            else
-                await this.verifyAudience();
+            return active ? { verify: true } : { suspension: OUTCOME.ownerMissing };
+        }
+        return active ? { suspension: OUTCOME.extraMember } : { verify: true };
+    }
+    async executeMembership(entry) {
+        const decision = this.membershipDecision(entry);
+        if (decision.suspension !== undefined) {
+            await this.suspend(decision.suspension);
             return;
         }
-        if (active)
-            await this.suspend(OUTCOME.extraMember);
-        else
-            await this.verifyAudience();
+        if (decision.verify === true)
+            await this.verifyAudience(true);
     }
     async selectSession(sessionId, threadId) {
         if (!this.options.state.isDeliveryEnabled()) {
@@ -570,7 +700,7 @@ export class Bridge {
         const listed = await this.options.controller.list({});
         const archived = new Set(this.options.workspaceRegistry?.archivedSessionIds ?? []);
         return listed.items
-            .filter((item) => item.origin !== 'subagent')
+            .filter((item) => item.origin !== 'subagent' && item.isSeeded !== true && item.parentSession === undefined)
             .map((item) => {
             const topic = this.options.topics.record(item.sessionId);
             const live = this.options.sessions?.get(item.sessionId);
@@ -600,6 +730,12 @@ export class Bridge {
                 continue;
             if (!archived.has(entry.sessionId) || entry.status === 'settled')
                 continue;
+            if (this.wasAdmitted(entry)) {
+                // The flush committed before the crash: report it, never admit it twice.
+                this.options.state.settle(entry.updateId, 'delivered');
+                delivered += 1;
+                continue;
+            }
             this.options.state.settle(entry.updateId, 'skipped', 'session archived before admission');
             await this.notice(entry.threadId, 'This session was archived; its queued prompt was skipped.');
             skipped += 1;
@@ -638,4 +774,10 @@ export class Bridge {
 }
 function messageOf(error) {
     return error instanceof Error ? error.message : 'unknown error';
+}
+/** Telegram reports restricted members with `is_member`; false means they left. */
+function isMemberActive(status, isMember) {
+    if (status === 'member' || status === 'administrator' || status === 'creator')
+        return true;
+    return status === 'restricted' && isMember;
 }

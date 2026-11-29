@@ -34,6 +34,8 @@ export class TopicManager {
     async ensure(sessionId, title) {
         if (this.options.canAct?.() === false)
             return undefined;
+        if (this.options.isRoot?.(sessionId) === false)
+            return undefined;
         const existing = this.record(sessionId);
         if (existing !== undefined) {
             if (existing.status === 'active' && !existing.archived)
@@ -60,12 +62,17 @@ export class TopicManager {
     }
     /** Run the one recorded automatic retry at startup or after connectivity recovers. */
     async runRecordedRetries() {
+        if (this.options.canAct?.() === false)
+            return;
         const chatId = this.options.chatId();
         if (chatId === undefined)
             return;
         for (const topic of this.records()) {
             if (topic.status !== 'creating' || topic.archived)
                 continue;
+            // A gated run neither creates nor consumes the retry.
+            if (this.options.canAct?.() === false || this.options.chatId() !== chatId)
+                return;
             if (topic.retryConsumed) {
                 await this.markFailed(topic.sessionId, 'topic creation retry outcome unknown');
                 continue;
@@ -80,12 +87,22 @@ export class TopicManager {
             await this.startCreating(topic.sessionId, chatId, true);
         }
     }
-    /** An explicit owner retry from the panel; it starts a fresh, owner-driven attempt. */
+    /**
+     * An explicit owner retry from the panel. It is allowed only for a currently
+     * failed, unarchived mapping; a pending or recovered mapping is returned as is
+     * so a live thread id is never overwritten.
+     */
     async explicitRetry(sessionId) {
+        if (this.options.canAct?.() === false)
+            return undefined;
+        if (this.options.isRoot?.(sessionId) === false)
+            return undefined;
         const chatId = this.options.chatId();
         if (chatId === undefined)
             return undefined;
         const topic = this.record(sessionId);
+        if (topic !== undefined && (topic.archived || topic.status !== 'failed'))
+            return topic;
         const title = topic?.title ?? this.resolveTitle(sessionId);
         this.options.state.save((state) => {
             const existing = state.topics[sessionId];
@@ -120,12 +137,10 @@ export class TopicManager {
             return;
         this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, state));
     }
-    /** Mark one session archived: rename with the marker and stop routing. */
+    /** Mark one session archived: persist the marker even while delivery is gated. */
     archive(sessionId) {
-        if (this.options.canAct?.() === false)
-            return undefined;
         const topic = this.options.state.archiveTopic(sessionId);
-        if (topic !== undefined && topic.threadId !== null) {
+        if (topic !== undefined && topic.threadId !== null && this.options.canAct?.() !== false) {
             this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, 'archived'));
         }
         return topic;
@@ -143,6 +158,10 @@ export class TopicManager {
      * A second missing thread marks the topic failed instead of looping.
      */
     async replaceMissingThread(sessionId) {
+        if (this.options.canAct?.() === false)
+            return undefined;
+        if (this.options.isRoot?.(sessionId) === false)
+            return undefined;
         const topic = this.record(sessionId);
         if (topic === undefined || topic.archived)
             return undefined;
@@ -181,6 +200,11 @@ export class TopicManager {
     async create(sessionId, chatId, explicit) {
         const record = this.record(sessionId);
         if (record === undefined)
+            return undefined;
+        // Re-check the live gate and binding immediately before the API call.
+        if (this.options.canAct?.() === false)
+            return undefined;
+        if (this.options.chatId() !== chatId)
             return undefined;
         try {
             const created = await this.options.client.createForumTopic(chatId, topicName(record.title, 'working'));
