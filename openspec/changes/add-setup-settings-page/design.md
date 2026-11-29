@@ -70,22 +70,23 @@ live requirement.
 
 The list is filtered by the `dsh-setup-` id prefix and pinned by a test.
 
-Controls keep absence out of editable values: an absent optional string renders empty with the absence
-in a placeholder, an absent literal choice gets an empty placeholder option, and clearing an optional
-number to an absent effective value removes the staged path, while clearing a number that still has an
-effective value stays invalid until corrected. Save, the row form, and the field control all check the
-unchanged value before numeric validation, so a cleared number that the refreshed row also reports
-absent cannot block a sibling write. Reverting a staged path to its effective value removes it from
-the draft (and deletes an empty row draft), so a stale revision cannot linger on a form that looks
-clean. Discovery stops at a hidden schema root: the row stays known for import
+Controls keep absence out of committed values: an absent optional string renders empty with the
+absence in a placeholder, an absent literal choice gets an empty placeholder option, and clearing an
+optional number to an absent effective value commits nothing, while clearing a number that still has
+an effective value stays invalid until corrected. A text or number edit stays local while typing and
+commits on blur; a checkbox or choice commits on change, so one user edit is one revision-fenced
+mutation. Returning a field to its effective value before committing clears the local edit and writes
+nothing. Discovery stops at a hidden schema root: the row stays known for import
 classification and its stored value counts as an exclusion, but no child control is built. A hidden
 object root counts only when its projected user layer holds a stored value; an inherited-only empty
 object counts zero.
 
-Saving stages every changed row and one Apply action writes them. Writability is rechecked before
-each row's mutation, so a profile that turns read-only mid-batch keeps the completed rows' results and
-leaves every remaining draft unwritten; the toolbar status names every staged row Apply will write,
-including one the search hides.
+The page is one column at most 880px wide: a `DSH setup` title row with the one-line description and
+a ghost `Open configuration file` action when the host exposes it, an Export/Import toolbar, and one
+card per live row. A card has a header (name, monospace id, status chip), one quiet hint line, the
+fields in a two-to-one responsive grid with muted `Inherited …` hints, an inline saving/saved/
+conflict/error line, and a compact footer with a ghost Reset values action and its disclosure. There
+is no sticky footer, Apply, Discard, staged batch, or whole-page save; the page scrolls normally.
 
 ### Volatile only where a consumer reads the field per operation
 
@@ -140,11 +141,9 @@ optional field without a schema default). Secret paths are never named. The resu
 the effective values return to the current defaults. The page does not claim the row's profile entry
 disappears, and it labels a field still recorded equal to its inherited value as an explicit default.
 
-A confirmed reset discards every unsaved draft for that row, target and sibling fields alike; no
-draft is carried across a reset or rebound to an observed revision. The refreshed mirror is the
-source of truth afterwards, and the user re-enters anything still wanted. A refused or unconfirmed
-reset keeps the drafts. This deliberately removes the reset/revision-attribution race class: a
-boolean write acknowledgement cannot say whether Reset or another writer advanced the row.
+A reset is immediate: it submits one mutation with the row's current revision and no drafts exist to
+discard. The card shows the reset status, a conflict refreshes the mirror, and a refusal leaves the
+reset action available for another try.
 
 ### Export is the visible portable layer
 
@@ -262,10 +261,10 @@ reading version 1.
   remaining rows.
 - **A write equal to the inherited config drops unnamed explicit defaults** → documented as
   effective-value semantics and covered by a test against the real editor behavior.
-- **Another writer changes the row between read and write** → revision on every write; a conflict or
-  an unconfirmed outcome is reported and the draft kept.
-- **A reset discards unsaved sibling drafts** → the policy is explicit on the page and in the spec;
-  the user re-enters work after the refreshed values, which removes any revision-attribution guess.
+- **Another writer changes the row between read and write** → revision on every write; a conflict
+  refreshes the mirror, and a refusal or unconfirmed outcome keeps the attempted value with Retry.
+- **A text edit commits only on blur** → the typed value stays local while typing, the card shows its
+  saving/saved status, and an unfocused local edit is never written by a page-level action.
 - **The page shows less than the user expects** → the section names the file-only categories and the
   export states that it covers only exposed values.
 - **The client bundle grows** → one page and a small field generator; no dependency is added there.
@@ -277,10 +276,12 @@ reading version 1.
   count; import strict-key rejection, null and type rejection, value diff, set-only write, equal-row
   drop, classifications including `unconfirmed`, and an export-then-import no-op including a row whose
   export omitted an expression.
-- Integration: fake `configForms` plus a fake settings controller; assert section registration,
-  revision-guarded save, reset as a non-secret mutate that leaves a configured secret's effective
-  value untouched and discards the row's drafts, sparse re-import producing `unchanged` and no write,
-  and that no non-setup row is read or written.
+- Integration: fake `configForms` plus a fake settings controller; assert section registration, an
+  immediate field write with its revision, a conflict refresh, a refused/unconfirmed retry, an
+  immediate reset that leaves a configured secret's effective value untouched, read-only disabled
+  edits, sparse re-import producing `unchanged` and no write, and that no non-setup row is read or
+  written. Render tests pin the no-footer page, one card per row, the 2/1 field grid, the inline
+  saving/saved/conflict/retry status, and the file-only guidance.
 - Per plugin: a live-read test for every converted field, a worktree test that changes `autoRemove` to
   `off` during an in-flight candidate refresh and asserts the final check keeps the checkout, and a
   standalone-package test that each converted package loads without the setup bundle and projects its

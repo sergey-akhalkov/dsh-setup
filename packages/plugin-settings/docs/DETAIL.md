@@ -13,26 +13,25 @@ the file-only note names their categories.
 
 ## What the page shows
 
-- The page title and one-line purpose, then a toolbar with **Export settings**, **Import settings**
-  (a labeled button over a hidden file input that shows the chosen filename), and a live status
-  naming the rows with unsaved changes, the rows that failed to apply, or the last applied result.
-  A failed row hidden by the current search gets a one-click **Show** action that clears the filter.
+- One `DSH setup` title row: the one-line description and, when the host exposes the action, a ghost
+  **Open configuration file** button (disabled with a reason otherwise).
+- A toolbar with **Export settings** and **Import settings** (a labeled button over a hidden file
+  input that shows the chosen filename).
 - A search field with a `Showing X of Y rows` count; a search that matches nothing shows
   `No setup rows match` with a **Clear search** action.
-- One card per live row under the `Live settings` group header: the row display name in bold, the
-  exact row id (monospace, truncated with the full id in a title), an `Editable` or `Read-only`
-  status chip, a short description, an `Explicit value` marker when the profile layer carries at
-  least one field, and an `Unsaved` marker while a draft differs.
-- A form with boolean, bounded-number, string, and scalar-literal-choice
-  controls, plus one nested plain-object group, laid out as labeled controls in a grid capped at two
-  columns on wide layouts that becomes one column at narrow width. A field control shows its
-  inherited value and whether the profile records an explicit value. An absent
-  optional string renders as an empty input with the absence in a placeholder,
-  and an absent literal choice shows an empty placeholder option; typing or
-  selecting stages a real value, never an absence marker. Clearing an optional
-  number back to an absent effective value removes the staged path instead of
-  leaving an invalid draft; clearing a number that still has an effective value
-  stays invalid until corrected.
+- One card per live row under the `Live settings` group header, and no nested boxes: the row display
+  name in bold, the exact row id (monospace, truncated with the full id in a title), an `Editable` or
+  `Read-only` status chip, one quiet hint line, and the fields as labeled controls in a grid capped at
+  two columns that becomes one column below 640px. Each field shows its inherited value as a muted
+  `Inherited …` line; an explicit profile value adds only an inline marker. A field description is a
+  `title` on its label rather than another line. The card's footer is one compact line with a ghost
+  **Reset values** action and its small reset-note disclosure, with no extra border.
+- Boolean, bounded-number, string, and scalar-literal-choice controls, plus nested plain-object
+  groups without a fieldset border. An absent optional string renders as an empty input with the
+  absence in a placeholder, and an absent literal choice shows an empty placeholder option; typing or
+  selecting prepares a real value, never an absence marker. Clearing an optional number back to an
+  absent effective value commits nothing; clearing a number that still has an effective value stays
+  invalid until corrected.
 - Read-only entries with their reason for arrays, maps, object unions, other
   unsupported schema shapes, secret slots, schema-disabled fields, and
   unevaluated `!!js` expressions. The page counts the expressions and
@@ -41,31 +40,22 @@ the file-only note names their categories.
   field read-only. A hidden schema root exposes no child control; its stored
   value is counted as an exclusion, and a child import is refused.
 - The collapsed **Managed in the profile file** section always renders its file-only category
-  guidance, even when the profile exposes no profile-file row card; it lists one card per such row
-  otherwise.
-- A sticky footer with one status line, the primary **Apply changes**, and **Discard**, aligned on
-  32px controls with an 8px gap. The status line names the ready count, the failed rows, or the
-  disabled reason; a read-only profile disables both actions, reset, and import, and a staged draft
-  survives that transition. Per-row **Reset values** stays in the card.
+  guidance, even when the profile exposes no profile-file row card; it lists one flat row per such
+  row otherwise. A file-only row renders the configured non-root secret paths from the Host markers
+  directly, while a Host-marked root secret suppresses every marker.
 - A compact **Import result** with one count per status and one line for every missing, rejected, or
   unconfirmed row.
 - A collapsed **How import and export work** disclosure with the import and export semantics.
-- Saving applies every staged row through the shared
-  `configForms.get(id).mutate` service, in one revision-fenced mutation per row that
-  carries the revision the edit started from. The staged controls are
-  disabled until the writes settle, and a later edit binds to the confirmed
-  revision. A refusal is reported as a conflict when the revision advanced and
-  as a generic refusal otherwise; a request that raises is reported as
-  unconfirmed, with a fresh read when the mirror exposes one and otherwise the
-  last observed revision. The draft stays visible in every failure case.
-  Returning a path to its current effective value removes that path from the
-  draft and deletes an empty row draft, so the next edit captures the revision
-  current at that edit. Apply and the row both skip an unchanged value before
-  numeric validation: a cleared number that the refreshed row also reports
-  absent cannot block a sibling write, which still carries the draft's original
-  revision and surfaces the Host conflict.
-- When the profile is read-only the footer, the reset buttons, and the import control are disabled
-  with a visible notice and reason; export remains available.
+- A committed field edit writes its row immediately through the shared
+  `configForms.get(id).mutate` service, with one revision-fenced mutation for that user edit: a
+  checkbox or choice writes on change, a text or number field stays local while typing and writes on
+  blur. The row's controls are disabled until the write settles. A conflict refreshes the mirror and
+  shows the conflict line; a refusal or unconfirmed outcome keeps the attempted value visible with
+  **Retry**. Returning a field to its current effective value before committing clears the local edit
+  and writes nothing. There is no Apply, Discard, staged batch, sticky footer, or whole-page save, and
+  the page keeps a normal viewport scroll.
+- When the profile is read-only, every field, reset, and import control is disabled with a read-only
+  line on each card; export remains available.
 
 ## The visible layer is the limit
 
@@ -134,11 +124,10 @@ effective values are unchanged. A field still recorded equal to its inherited
 value is labelled `Explicit default (same as inherited)` instead of pretending
 the record is gone.
 
-An open draft supplies the reset's revision fence, so a concurrent write is
-reported as a conflict instead of being overwritten. A confirmed reset discards
-every unsaved draft for that row, target and sibling fields alike; the refreshed
-mirror is the source of truth afterwards and no draft is carried across or
-rebound to an observed revision. A refused or unconfirmed reset keeps the drafts.
+A reset uses the row's current revision as its fence, so a concurrent write is
+reported as a conflict instead of being overwritten. The refreshed mirror is the
+source of truth afterwards. A refused or unconfirmed reset leaves the reset
+action available for another try; there are no drafts to discard.
 A configured secret nested inside a read-only container is shown as a path-level
 configured marker, never as a value.
 

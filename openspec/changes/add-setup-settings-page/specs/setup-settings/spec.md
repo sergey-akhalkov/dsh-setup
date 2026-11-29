@@ -32,16 +32,19 @@ The Harness SHALL present a `DSH setup` section in Settings that lists every act
 
 ### Requirement: Page anatomy and visible states
 
-The section SHALL present, in order: a title with a one-line purpose, a toolbar with Export, Import, and a live status, a search field with a result count, the grouped row cards, and a sticky footer whose primary action is Apply changes. It MUST reuse the shipped primitives, locale service, and `--dsw-*` tokens and MUST NOT introduce a new visual language.
+The section SHALL present one page title row (`DSH setup`, a one-line description, and a ghost `Open configuration file` action), a toolbar with Export, Import, and the chosen filename, a search field with a result count, and one card per setup row. Editing a field writes its row immediately; the page has no sticky footer, Apply, Discard, staged batch, or whole-page save. It MUST reuse the shipped primitives, locale service, and `--dsw-*` tokens and MUST NOT introduce a new visual language.
 
 #### Scenario: Visual contract
 
 - **WHEN** the user opens the section with a successful settings read
-- **THEN** the page shows its title and one-line purpose, and a toolbar with Export, a labeled Import control over a hidden file input, and a live status that names every staged row Apply will write, including a row hidden by the search, or the last applied result
+- **THEN** the page shows the `DSH setup` title row with its one-line description and the ghost `Open configuration file` action, and a toolbar with Export and a labeled Import control over a hidden file input
+- **AND** the `Open configuration file` action is enabled when the host exposes the action and disabled with a reason otherwise
 - **AND** the search field shows its placeholder and a `Showing X of Y rows` count
-- **AND** each live row is a card showing the display name in bold, the monospace row id truncated with the full id as its title, a status chip (`Editable` or `Read-only`), a short description, and its fields as labeled controls in a grid capped at two columns on wide layouts and one column at narrow width
-- **AND** every remaining setup row is a card under the collapsed `Managed in the profile file` section with a `Profile file` chip and its reason, and that section keeps its file-only category guidance on a successful empty read and whenever the search reaches it
-- **AND** the sticky footer holds one status line plus Apply changes as the primary action and Discard beside it; both controls share a 32px height and an 8px gap and are disabled when nothing is staged, and the status line names the ready count, the failed rows, or the disabled reason in words
+- **AND** the content is one column at most 880px wide, and each live row is one card with a header (bold display name, monospace row id truncated with the full id as its title, an `Editable` or `Read-only` chip), one quiet hint line, and its fields as labeled controls in a grid capped at two columns and one column below 640px
+- **AND** each field shows its inherited value as a muted inline hint, and an explicit profile value adds only an inline marker, with no nested fieldset border or full-width bordered sub-strip
+- **AND** a card's footer is one compact line with a ghost `Reset values` action and its reset-note disclosure, with no extra border
+- **AND** a field edit shows an inline row status: quiet saving, a saved message until the next edit, or a conflict/error sentence with Retry where the write failed
+- **AND** every remaining setup row is a flat row under the collapsed `Managed in the profile file` section with a `Profile file` chip and its reason, and that section keeps its file-only category guidance on a successful empty read and whenever the search reaches it
 - **AND** the `How import and export work` disclosure qualifies both accepted Host exceptions (issue #29)
 - **AND** every control has an accessible name and a visible focus ring, and the row actions stay keyboard reachable
 
@@ -53,31 +56,36 @@ The section SHALL present, in order: a title with a one-line purpose, a toolbar 
 #### Scenario: Loading, error, and read-only states are visible
 
 - **WHEN** the first read is loading, fails, or the profile is read-only
-- **THEN** the page names the state in text, the failed read offers Retry, and a read-only profile keeps Export available while disabling Apply changes, Discard, Import, and every reset with the reason, so a staged draft survives the read-only transition
+- **THEN** the page names the state in text, the failed read offers Retry, and a read-only profile keeps Export available while disabling every field, reset, and the import control, with a read-only line on each card
 
-#### Scenario: A row conflict stays visible beside its card
+#### Scenario: Immediate write conflict refreshes the row
 
-- **WHEN** an apply is refused because another writer advanced a row
-- **THEN** that row's card shows the conflict message, its draft stays in the controls, the global status names the failed row, and the footer does not claim success
-
-#### Scenario: A filtered-out failure stays reachable
-
-- **WHEN** an apply fails for a row the current search hides
-- **THEN** the global status names the row and a one-click Show action clears the search filter and reveals the conflicted card with its draft
+- **WHEN** a field write is refused because another writer advanced the row
+- **THEN** the card shows the conflict sentence, the page refreshes the mirror, and the card shows the current values so the user can re-edit
 
 
 ### Requirement: Live editing without reload
 
-Saving a listed field SHALL apply the new value to the running plugin without reloading the page or restarting the process. The plugin's next operation that reads the field MUST observe the new value.
+Writing a listed field SHALL apply the new value to the running plugin without reloading the page or restarting the process. The plugin's next operation that reads the field MUST observe the new value. A committed edit SHALL issue exactly one revision-fenced mutation for its row.
 
 #### Scenario: Save applies to the next operation
 
-- **WHEN** the user changes a listed field and saves
-- **THEN** the form reports success, the page does not reload, and the plugin's next operation uses the new value
+- **WHEN** the user changes a listed field and it commits (a checkbox or choice on change, a text or number field on blur)
+- **THEN** that row is written once, the card shows its inline saved status, the page does not reload, and the plugin's next operation uses the new value
+
+#### Scenario: Text is committed on blur
+
+- **WHEN** the user types several characters into a text or number field
+- **THEN** the value stays local while typing and exactly one row write is issued when the field loses focus
+
+#### Scenario: Reverting before commit writes nothing
+
+- **WHEN** the user returns a field to its current effective value before committing
+- **THEN** no write is issued and the local edit is cleared
 
 ### Requirement: Value reset
 
-Resetting a row SHALL submit one revision-guarded mutation with an unset operation for every editable path the Host reports as non-secret that carries an explicit value, and the Host MUST resolve each path against the current inherited configuration so the effective value becomes that inherited value, or absent when the inherited layer has none. Reset MUST NOT name a path the Host reports as secret and MUST NOT claim that it removes the row from the profile.
+Resetting a row SHALL submit one revision-guarded mutation immediately, with an unset operation for every editable path the Host reports as non-secret that carries an explicit value, and the Host MUST resolve each path against the current inherited configuration so the effective value becomes that inherited value, or absent when the inherited layer has none. Reset MUST NOT name a path the Host reports as secret and MUST NOT claim that it removes the row from the profile.
 
 #### Scenario: Reset restores inherited values
 
@@ -104,69 +112,49 @@ Resetting a row SHALL submit one revision-guarded mutation with an unset operati
 - **WHEN** an editable field still carries an explicit value equal to its inherited value after reset
 - **THEN** the page labels it as an explicit default rather than hiding that it remains recorded
 
+#### Scenario: Reset applies immediately
+
+- **WHEN** the user activates Reset values for a row
+- **THEN** one mutation is written with the row's current revision, the card shows the reset status, and no page-level Apply is required
+
+#### Scenario: Reset conflict refreshes the row
+
+- **WHEN** another writer advanced the row before the reset
+- **THEN** the reset is refused as a conflict, the page refreshes the mirror, and the card shows the current values
+
 ### Requirement: Revision-guarded writes
 
-Every interactive save or reset SHALL carry the configuration revision the page read. A refused write MUST NOT overwrite the stored value and MUST keep the user's draft visible; the page SHALL report a conflict when the revision advanced, a generic refusal otherwise, and an unconfirmed outcome when the write raises rather than returning a result.
-
-#### Scenario: Reverting an edit clears its draft
-
-- **WHEN** the user returns a staged path to its current effective value
-- **THEN** that path is removed from the draft, an empty row draft is deleted, Discard becomes disabled, and the next edit captures the revision current at that edit
-
-#### Scenario: Clearing an optional number back to absence
-
-- **WHEN** a staged optional number is cleared and its effective value is also absent
-- **THEN** the staged path is removed with no stale revision, and a later sibling save carries the revision current at that edit
-
-#### Scenario: Cleared number becomes absent after refresh
-
-- **WHEN** a cleared numeric draft later equals an absent effective value on a refreshed row
-- **THEN** it is not treated as invalid, a sibling save still carries the draft's original revision, and the Host conflict is reported
+Every interactive save or reset SHALL carry the configuration revision the page read. A refused write MUST NOT overwrite the stored value; the page SHALL keep the attempted value visible with a Retry action when the write is refused or unconfirmed, report a conflict when the revision advanced and refresh the mirror, and report a generic refusal otherwise. The row's controls SHALL be disabled while its write is in flight.
 
 #### Scenario: Absent string and choice controls
 
 - **WHEN** an editable string or literal choice has no effective value
-- **THEN** the string input is empty with the absence in a placeholder or hint, the choice shows an empty placeholder option, and choosing a literal stages that value
+- **THEN** the string input is empty with the absence in a placeholder or hint, the choice shows an empty placeholder option, and choosing a literal prepares that value for its immediate write
 
 #### Scenario: Concurrent change conflicts
 
 - **WHEN** another writer changes the same row after the page read it
-- **THEN** the write is refused, the message names a conflict, the draft stays in the form, and the stored value is unchanged
+- **THEN** the write is refused, the card names a conflict, the page refreshes the mirror, and the stored value is unchanged
 
-#### Scenario: Other refusal is reported without a cause
+#### Scenario: Other refusal is retryable
 
 - **WHEN** the write is refused and the revision did not advance
-- **THEN** the page reports the refusal without claiming a conflict and keeps the draft
+- **THEN** the card reports the refusal, keeps the attempted value visible, and offers Retry
 
 #### Scenario: Submitted row stays fixed while pending
 
 - **WHEN** an interactive write is in flight for a row
-- **THEN** that row's controls are disabled until the write settles, so a later edit binds to the confirmed revision
-
-#### Scenario: Reset uses the draft revision as its fence
-
-- **WHEN** a draft is open and another writer advances the row before the user resets
-- **THEN** the reset carries the draft's revision, is refused as a conflict, and both the other writer's value and the draft survive
-
-#### Scenario: Reset discards the row's unsaved drafts
-
-- **WHEN** a reset is confirmed
-- **THEN** every unsaved draft for that row (including sibling fields) is discarded, the form shows the mirror's confirmed values after refresh, and no draft is carried across or rebound; a refused or unconfirmed reset keeps the drafts
+- **THEN** that row's controls are disabled until the write settles
 
 #### Scenario: Lost response is reported as unconfirmed
 
 - **WHEN** an interactive write raises after the Host may have persisted it
-- **THEN** the page reports the write as unconfirmed, uses a fresh mirror read when the mirror exposes one, otherwise marks the held revision as last observed, and keeps the draft
+- **THEN** the card reports the write as unconfirmed with the held or re-read revision, keeps the attempted value visible, and offers Retry
 
 #### Scenario: Read-only profile disables writes
 
 - **WHEN** the profile reports that it does not accept writes
-- **THEN** the footer disables Apply changes and Discard with the reason, every row reset and the import control are disabled, and export remains available
-
-#### Scenario: Read-only transition mid-batch
-
-- **WHEN** the profile turns read-only after the first staged row was applied
-- **THEN** the completed rows keep their results, every remaining staged row receives no write and keeps its draft, and the status names the skipped rows
+- **THEN** every field and reset is disabled with a read-only line on each card, the import control is disabled, and export remains available
 
 ### Requirement: Deterministic export
 

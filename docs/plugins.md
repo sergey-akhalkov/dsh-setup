@@ -1164,20 +1164,27 @@ is validated offline; see the refresh recipe and the range, coverage, and exclus
 and profile-file rows. It is the setup's own surface: rows outside the id prefix are never listed,
 exported, or written, and a profile without the Harness settings stack never shows the section.
 
-**Page anatomy.** Live rows are cards under `Live settings`: the display name in bold, the monospace
-row id truncated with the full id on hover, an `Editable` or `Read-only` status chip, a short
-description, and the schema fields as labeled controls in a grid capped at two columns on wide
-layouts and one column at narrow width. Every other known setup row is a card under the collapsed
-`Managed in the profile file` section with a `Profile file` chip and a one-line reason; that section
-also names the file-only categories and opens itself when a search matches a row in it, and it keeps
-the category guidance when the profile exposes no profile-file row at all. A toolbar holds Export,
-Import (a labeled button over a hidden file input that shows the chosen filename), and a live status
-naming the staged rows, the failed rows, or the last applied result; a failed row hidden by the
-current search gets a one-click Show action that clears the filter. Search shows `Showing X of Y
-rows`, and an empty match offers Clear search. A sticky footer holds one status line, the one primary
-action `Apply changes`, and `Discard`, aligned on 32px controls; the status names the ready count, the
-failed rows, or why the actions are disabled. `How import and export work` is a collapsed help disclosure. Loading, an initial-read failure with Retry, a read-only profile, and a
-per-row conflict all render as visible text.
+**Page anatomy.** The page is one column at most 880px wide with a `DSH setup` title row: the
+description and, when the host exposes it, a ghost `Open configuration file` action. Live rows are
+cards under `Live settings`, one card per row: the display name in bold, the monospace row id
+truncated with the full id on hover, an `Editable` or `Read-only` chip, one quiet hint line, and the
+schema fields as labeled controls in a grid capped at two columns and one column below 640px. Each
+field shows its inherited value as a muted inline `Inherited …` hint; an explicit profile value adds
+only an inline marker. A card's footer is one compact line with a ghost `Reset values` action and its
+reset-note disclosure, with no nested fieldset or full-width bordered sub-strip. Editing a field
+writes its row immediately: a checkbox or choice on change, a text or number field on blur. The card
+shows an inline saving, saved, conflict, or error status, with Retry where the write failed; the row's
+controls are disabled while its write is in flight. There is no sticky footer, `Apply changes`,
+`Discard`, staged batch, or whole-page save, and the page keeps a normal viewport scroll.
+
+Every other known setup row is a flat row under the collapsed `Managed in the profile file` section
+with a `Profile file` chip and a one-line reason; that section also names the file-only categories and
+opens itself when a search matches a row in it, and it keeps the category guidance when the profile
+exposes no profile-file row at all. A toolbar holds Export and Import (a labeled button over a hidden
+file input that shows the chosen filename). Search shows `Showing X of Y rows`, and an empty match
+offers Clear search. `How import and export work` is a collapsed help disclosure. Loading, an
+initial-read failure with Retry, a read-only profile, and a per-row conflict all render as visible
+text.
 
 **Visible-layer limit.** The settings seam projects only the volatile subtrees of a row; ordinary
 configuration never reaches the browser. The page therefore edits, resets, and exports only the
@@ -1206,21 +1213,20 @@ timers; the mirrored checkpoint thresholds (`checkpoint.minToolCalls`, `requireW
 copies); the workflow checkpoint mirror and verify commands and reviewers; the worktree sweep time;
 the MCP server fleet; and the observability rows and hypotheses.
 
-**Saving and the value reset.** `Apply changes` writes every staged row as one revision-fenced
-mutation per row, only for the changed leaf paths. A refused write is a conflict when the revision
-advanced and a generic refusal otherwise; a request that raises is reported as unconfirmed. The draft
-stays visible in every failure case, the status names every row that failed even when the search
-hides its card, and a read-only profile disables `Apply changes`, `Discard`, reset, and import while
-export remains available; a staged draft survives that transition and stays visible until the
-profile is writable again.
+**Immediate writes and the value reset.** A committed field edit writes only its changed leaf path
+as one revision-fenced row mutation; there is no page-level batch. A conflict refreshes the mirror and
+shows the conflict line; a refused or unconfirmed write keeps the attempted value visible with Retry.
+A read-only profile disables every field, reset, and import while export remains available, with a
+read-only line on each card.
 
-`Reset values` submits one mutation whose `unset` operations name every editable path the Host
-reports as non-secret that carries an explicit value. The Host resolves each path against the current
-inherited configuration, so the effective value becomes the current inherited value (a base change
-masked by an active override is adopted) or absent when the inherited layer has no value. A path the
-Host reports as secret is never named, so a configured secret stays configured. Reset is a value
-reset, not a row removal: the profile entry can remain, and a field still recorded equal to its
-inherited value is labelled `Explicit default (same as inherited)`.
+`Reset values` submits one mutation immediately, with `unset` operations naming every editable path
+the Host reports as non-secret that carries an explicit value. The Host resolves each path against the
+current inherited configuration, so the effective value becomes the current inherited value (a base
+change masked by an active override is adopted) or absent when the inherited layer has no value. A path
+the Host reports as secret is never named, so a configured secret stays configured. A reset conflict
+refreshes the mirror and shows the conflict. Reset is a value reset, not a row removal: the profile
+entry can remain, and a field still recorded equal to its inherited value is labelled
+`Explicit default (same as inherited)`.
 
 **Export and apply-only import.** Export downloads `dsh-setup-settings.json`, a deterministic
 version-1 document:
