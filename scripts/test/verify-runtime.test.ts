@@ -144,9 +144,16 @@ describe('cli decisions through an injected spawn', () => {
         clock: (): bigint => (tick++ === 0 ? 0n : BigInt(Math.round(seconds * 1_000_000_000))),
       })
     }
-    expect(withClock(359.9)).toBe(0)
-    expect(withClock(360)).toBe(1)
-    expect(withClock(360.1)).toBe(1)
+    const saved = process.env.DSH_RUNTIME_BUDGET
+    // The default only applies when neither override is set.
+    delete process.env.DSH_RUNTIME_BUDGET
+    try {
+      expect(withClock(359.9)).toBe(0)
+      expect(withClock(360)).toBe(1)
+      expect(withClock(360.1)).toBe(1)
+    } finally {
+      if (saved !== undefined) process.env.DSH_RUNTIME_BUDGET = saved
+    }
   })
 })
 
