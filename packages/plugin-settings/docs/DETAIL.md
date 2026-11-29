@@ -15,7 +15,8 @@ the file-only note names their categories.
 
 - The page title and one-line purpose, then a toolbar with **Export settings**, **Import settings**
   (a labeled button over a hidden file input that shows the chosen filename), and a live status
-  naming the rows with unsaved changes or the last applied result.
+  naming the rows with unsaved changes, the rows that failed to apply, or the last applied result.
+  A failed row hidden by the current search gets a one-click **Show** action that clears the filter.
 - A search field with a `Showing X of Y rows` count; a search that matches nothing shows
   `No setup rows match` with a **Clear search** action.
 - One card per live row under the `Live settings` group header: the row display name in bold, the
@@ -23,8 +24,8 @@ the file-only note names their categories.
   status chip, a short description, an `Explicit value` marker when the profile layer carries at
   least one field, and an `Unsaved` marker while a draft differs.
 - A form with boolean, bounded-number, string, and scalar-literal-choice
-  controls, plus one nested plain-object group, laid out as labeled controls in a responsive
-  two-column grid that becomes one column at narrow width. A field control shows its
+  controls, plus one nested plain-object group, laid out as labeled controls in a grid capped at two
+  columns on wide layouts that becomes one column at narrow width. A field control shows its
   inherited value and whether the profile records an explicit value. An absent
   optional string renders as an empty input with the absence in a placeholder,
   and an absent literal choice shows an empty placeholder option; typing or
@@ -39,8 +40,12 @@ the file-only note names their categories.
   editable field stays in the live group when a current expression makes that
   field read-only. A hidden schema root exposes no child control; its stored
   value is counted as an exclusion, and a child import is refused.
+- The collapsed **Managed in the profile file** section always renders its file-only category
+  guidance, even when the profile exposes no profile-file row card; it lists one card per such row
+  otherwise.
 - A sticky footer with the one primary action, **Apply changes**, and **Discard**. Both name the
-  reason they are disabled; per-row **Reset values** stays in the card.
+  reason they are disabled; a read-only profile disables both, reset, and import, and a staged draft
+  survives that transition. Per-row **Reset values** stays in the card.
 - A compact **Import result** with one count per status and one line for every missing, rejected, or
   unconfirmed row.
 - A collapsed **How import and export work** disclosure with the import and export semantics.

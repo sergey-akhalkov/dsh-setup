@@ -39,8 +39,8 @@ The section SHALL present, in order: a title with a one-line purpose, a toolbar 
 - **WHEN** the user opens the section with a successful settings read
 - **THEN** the page shows its title and one-line purpose, and a toolbar with Export, a labeled Import control over a hidden file input, and a live status that names either the staged rows or the last applied result
 - **AND** the search field shows its placeholder and a `Showing X of Y rows` count
-- **AND** each live row is a card showing the display name in bold, the monospace row id truncated with the full id as its title, a status chip (`Editable` or `Read-only`), a short description, and its fields as labeled controls in a responsive two-column grid that becomes one column at narrow width
-- **AND** every remaining setup row is a card under the collapsed `Managed in the profile file` section with a `Profile file` chip and its reason
+- **AND** each live row is a card showing the display name in bold, the monospace row id truncated with the full id as its title, a status chip (`Editable` or `Read-only`), a short description, and its fields as labeled controls in a grid capped at two columns on wide layouts and one column at narrow width
+- **AND** every remaining setup row is a card under the collapsed `Managed in the profile file` section with a `Profile file` chip and its reason, and that section keeps its file-only category guidance even when no profile-file row card exists
 - **AND** the sticky footer holds Apply changes as the primary action and Discard beside it, disables both when nothing is staged, and shows the disabled reason in words
 - **AND** every control has an accessible name and a visible focus ring, and the row actions stay keyboard reachable
 
@@ -52,12 +52,17 @@ The section SHALL present, in order: a title with a one-line purpose, a toolbar 
 #### Scenario: Loading, error, and read-only states are visible
 
 - **WHEN** the first read is loading, fails, or the profile is read-only
-- **THEN** the page names the state in text, the failed read offers Retry, and a read-only profile keeps Export available while disabling Apply changes, Discard, Import, and every reset with the reason
+- **THEN** the page names the state in text, the failed read offers Retry, and a read-only profile keeps Export available while disabling Apply changes, Discard, Import, and every reset with the reason, so a staged draft survives the read-only transition
 
 #### Scenario: A row conflict stays visible beside its card
 
 - **WHEN** an apply is refused because another writer advanced a row
-- **THEN** that row's card shows the conflict message, its draft stays in the controls, the status names the unsaved row, and the footer does not claim success
+- **THEN** that row's card shows the conflict message, its draft stays in the controls, the global status names the failed row, and the footer does not claim success
+
+#### Scenario: A filtered-out failure stays reachable
+
+- **WHEN** an apply fails for a row the current search hides
+- **THEN** the global status names the row and a one-click Show action clears the search filter and reveals the conflicted card with its draft
 
 
 ### Requirement: Live editing without reload
@@ -316,6 +321,11 @@ The section SHALL state which configuration stays in the profile layer and SHALL
 
 - **WHEN** a known setup row has no editable field
 - **THEN** its card states a one-line reason and carries the `Profile file` chip instead of a control
+
+#### Scenario: Guidance remains without profile-file cards
+
+- **WHEN** every exposed setup row has live fields, so no profile-file row card exists
+- **THEN** the `Managed in the profile file` section still renders with the file-only category guidance, including the worktree sweep-time explanation, and invents no row card
 
 ### Requirement: Setup scope isolation
 

@@ -200,14 +200,30 @@ reading version 1.
   P0; an import that removes or alters a value it does not name is P0; any other defect is P1 and
   outside this change's posture.
 
-- **Accepted residual (owner decision 2026-11-29, issue #29)**: on the supported DSH 0.2.2-rc.5 the
-  Host settings projection rebuilds a non-volatile parent around its volatile children and drops the
-  parent's secret role, and `SettingsForms.write` rebuilds every volatile object from the projected
-  fields. A child of a secret-declared parent can therefore be exposed, and a sparse import can drop an
-  extra property of an untouched volatile object. The repository cannot fix the Host. The owner accepted
-  this residual for the next release, tracked in
+- **Accepted platform residual (owner decision 2026-11-29, issue #29)**: on the supported DSH
+  0.2.2-rc.5 the Host settings projection rebuilds a non-volatile parent around its volatile children
+  and drops the parent's secret role, and `SettingsForms.write` rebuilds every volatile object from
+  the projected fields. A child of a secret-declared parent can therefore be exposed, and a sparse
+  import can drop an extra property of an untouched volatile object. The repository cannot fix the
+  Host. The owner accepted this residual for the next release, tracked in
   https://github.com/sergey-akhalkov/dsh-setup/issues/29; the client keeps the strict projection and
   fit checks and the integration review's two P0 findings remain reported, not hidden.
+
+  **Restated decision and affected requirements.** The owner's accepted residual is a platform
+  limitation, not a client bug, and the client adds no workaround that it cannot enforce:
+  - `Secrets are never portable` (`Export omits secrets`, `Hidden root-secret row is listed
+    read-only`, `Import refuses a secret path`): the page still renders no secret value, still
+    redacts configured secret slots, and still rejects a named secret import path, but the Host
+    projection can expose a child of a secret-declared parent whose volatile subtree it rebuilds
+    without the parent's secret role.
+  - `Apply-only import with per-row report` and `Import preserves effective values` (`Absent values
+    keep their effective value`, `Equal-to-inherited write drops explicit records only`): import
+    still emits only `set` operations for paths the document names and never an `unset`, but the
+    Host rebuild of every volatile object from its projected fields means a sparse import can drop
+    an extra property of an untouched volatile object.
+  These are the affected requirements; their client-facing guarantees stay as written, and the
+  reported P0s stay visible in the review record instead of being closed by an unenforceable client
+  patch.
 
 
 ## Risks / Trade-offs
