@@ -111,7 +111,11 @@ describe('effective defaultOnPending in the working contract', () => {
     )
     expect(normalized).toContain('`workspace` under either policy')
     expect(normalized).toContain('a `granted` fixture only under `reversible`')
+    expect(normalized).toContain('restores the grant-covered resource after use')
     expect(normalized).toContain('choices never default: `timeout: -1`')
+    expect(normalized).toContain(
+      'a decision question never ends the turn while independent work continues',
+    )
     expect(normalized).toContain('A `continue` checkpoint adopts one')
     expect(normalized).toContain('a worker start alone is not enough')
     expect(normalized).toContain('Stopped, done, one-line, and single-turn requests adopt nothing')

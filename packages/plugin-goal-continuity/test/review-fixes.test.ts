@@ -701,6 +701,112 @@ describe('section-1 review fixes', () => {
     }
   })
 
+  it('builds the merged assumption from the trusted identity, not the editable file', async () => {
+    const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+    try {
+      roundTurn(harness)
+      const gate = await harness.question(ASK)
+      harness.dispatchQuestion(gate.callId, { pending: true, callId: gate.callId })
+      await harness.checkpoint(CONTINUE)
+      const path = assumptionPath(harness.workspace, harness.session.id, gate.callId)
+      const record = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+      writeFileSync(
+        path,
+        `${JSON.stringify({ ...record, decisionId: 'other-decision' })}\n`,
+        'utf8',
+      )
+      const amended = await harness.checkpoint({ ...CONTINUE, next: 'continue' })
+      expect(amended.text).toContain('decisions: 0')
+      expect((await harness.readCheckpoint(1)).decisions).toEqual([])
+    } finally {
+      await cleanup()
+    }
+  })
+
+  it('detects a grant change past the bounded review excerpt', async () => {
+    const { harness, cleanup } = await BlockReviewHarness.create(
+      { respond: () => operational('granted') },
+      { assumptionPolicy: 'reversible' },
+    )
+    try {
+      const grants = (tail: string): string =>
+        `${JSON.stringify([
+          {
+            date: '2026-01-01',
+            scope: 'the stand fixture',
+            action: 'restore the stand mode',
+            filler: 'x'.repeat(4200),
+            tail,
+          },
+        ])}\n`
+      mkdirSync(join(harness.workspace, '.dsh', 'goal-continuity'), { recursive: true })
+      writeFileSync(grantFile(harness.workspace), grants('first'), 'utf8')
+      roundTurn(harness)
+      const gate = await harness.question(ASK)
+      // The change sits past the 4,000-character prompt excerpt.
+      writeFileSync(grantFile(harness.workspace), grants('second'), 'utf8')
+      harness.dispatchQuestion(gate.callId, { pending: true, callId: gate.callId })
+      await expect(
+        harness.checkpoint({
+          ...CONTINUE,
+          decisions: [
+            {
+              id: 'stand-mode-context',
+              askCallId: gate.callId,
+              kind: 'assumed',
+              option: DEFAULT_LABEL,
+              reversible: true,
+            },
+          ],
+        }),
+      ).rejects.toThrow(
+        /no matching trusted host assumption|no longer authenticated|no longer authenticated for this goal, epoch, and grant/u,
+      )
+      expect(exists(assumptionPath(harness.workspace, harness.session.id, gate.callId))).toBe(false)
+    } finally {
+      await cleanup()
+    }
+  })
+
+  it('does not merge a confirmed default after the live switch is disabled', async () => {
+    let enabled = true
+    const harness = createHarness({
+      reviewVerdict: operational(),
+      config: { defaultOnPending: { get: () => enabled } } as never,
+      initialGoal: {},
+    })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness)
+    goalMessage(harness, goal, 1)
+    const gate = await harness.questionGate(ASK, { pending: true })
+    const first = await harness.executeCheckpoint({ ...CONTINUE, decisions: [] })
+    expect(first.text).toContain('decisions: 1')
+    enabled = false
+    const second = await harness.executeCheckpoint({
+      ...CONTINUE,
+      next: 'continue after the switch',
+      decisions: [],
+    })
+    expect(second.text).toContain('decisions: 0')
+    expect(JSON.parse(readFileSync(checkpointPath(harness, 1), 'utf8')).decisions).toHaveLength(0)
+  })
+
+  it('keeps a disabled restart reviewer from confirming the restored ask', async () => {
+    const base = await pendingAskBase()
+    try {
+      const harness = restartHarness(base, {
+        config: { blockReview: { enabled: false } },
+      })
+      await settle(harness)
+      expect(exists(assumptionPath(base.workspace, base.sessionId, base.callId))).toBe(false)
+      expect(countCalls(harness, 'resume')).toBe(0)
+      expect(harness.goals.goal?.activation).toBe('disarmed')
+    } finally {
+      await base.cleanup()
+    }
+  })
+
   it('revalidates a grant supplied only by workspace instructions', async () => {
     const { harness, cleanup } = await BlockReviewHarness.create(
       { respond: () => operational('granted') },

@@ -410,6 +410,17 @@ describe('session 1950ab52 replay', () => {
         ],
       }),
     ).rejects.toThrow(/no matching trusted host assumption|ambiguous ask|no longer authenticated/u)
+    // A batched pending result takes no partial default: no record for its call,
+    // and its close stays withheld rather than resuming the first question.
+    expect(assumptionExists(batchHarness.workspace, batchHarness.session.id, batch.callId)).toBe(
+      false,
+    )
+    turnEnd(batchHarness, COMPLETED, 1)
+    await settle(batchHarness)
+    expect(countCalls(batchHarness, 'resume')).toBe(0)
+    expect(withholdingReason(batchHarness.workspace, batchHarness.session.id)).toBe(
+      'pending-decision',
+    )
 
     // 4. The host assumption is recorded on the disarmed goal and the normal
     // resume follows the merged checkpoint; no pending stop survives.

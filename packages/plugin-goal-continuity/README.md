@@ -45,9 +45,11 @@ All state is machine-local scratch under the ignored `.dsh/` root; none of it is
 - `.dsh/goal-continuity/state/<session-hash>/consumed.json` — reserved resume and extension counters;
 - `.dsh/goal-continuity/state/<session-hash>/known-clear.json` — the versioned safe-to-resume record;
 - `.dsh/goal-continuity/state/<session-hash>/recovery.json` — one claimed compaction recovery;
-- `.dsh/goal-continuity/<session-hash>/assumptions/<ask-call-id>.json` — one host-recorded
-  assumption with its decision, question digest, bounded options, assumed option, policy basis,
-  classification, review digest, goal revision, and goal epoch (outside the `state/` directory);
+- `.dsh/goal-continuity/<session-hash>/assumptions/<safe-ask-id>.json` — one host-recorded
+  assumption (`<safe-ask-id>` is the filesystem-safe form of the ask call id; the confirmation notice
+  prints the exact relative path) with its decision, question digest, bounded options, assumed option,
+  policy basis, classification, review digest, goal revision, and goal epoch (outside the `state/`
+  directory);
 - `.dsh/goal-continuity/block-review/<goal-id>/…` — review records and question classifications;
 - `.dsh/work-checkpoints/<session-hash>/<turn>.json` — the checkpoint plan, its authenticated
   `decisions`, the tool `callId`, the goal epoch of an assumed decision, and the write-time digest.

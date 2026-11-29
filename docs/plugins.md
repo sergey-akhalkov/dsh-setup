@@ -260,7 +260,9 @@ later direct message clears, and the supervisor otherwise reads the session's la
   agent-initiated ask is settled by a host-recorded assumption when the effective
   `assumptionPolicy` admits the review's `resource`: `workspace` under either policy, `granted` only
   under `reversible` with the unchanged covering grant. The record is
-  `.dsh/goal-continuity/<hashed-session>/assumptions/<ask-call-id>.json`; only the in-process
+  `.dsh/goal-continuity/<hashed-session>/assumptions/<safe-ask-id>.json`, where `<safe-ask-id>` is the
+  filesystem-safe form of the ask call id (unsupported characters become `_`, truncated to 80
+  characters); the host confirmation notice prints the exact relative path; only the in-process
   confirmation releases the next round, so the file alone never does. The next checkpoint merges it
   as an `assumed` decision with the goal epoch. An ask with no admissible default writes the
   `pending-decision` withholding and holds only the next round; the current turn continues its

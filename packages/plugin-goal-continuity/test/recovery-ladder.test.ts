@@ -11,6 +11,7 @@ import {
   type Harness,
   noticeText,
   setGoal,
+  toolCall,
   turnEnd,
   turnStart,
 } from './harness.js'
@@ -454,5 +455,32 @@ describe('wall question at the retry bound', () => {
     expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
     expect(harness.goals.goal?.blockedReason?.message).toContain('wall question')
     expect(harness.goals.goal?.blockedReason?.message).toContain('Recommended')
+  })
+
+  it('resets the ladder after the wall round makes real progress', async () => {
+    const harness = createHarness({ reviewVerdict: OPERATIONAL_VERDICT })
+    setGoal(harness, { roundsStarted: 2 })
+    for (const turn of [1, 2, 3, 4]) await abortTurn(harness, turn)
+    const wall = harness.goals.goal
+    if (wall === undefined) throw new Error('test goal missing')
+    turnStart(harness, 5)
+    goalMessage(harness, wall, 5)
+    await harness.questionGate(ASK, { pending: true })
+    turnEnd(harness, COMPLETED, 5)
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(4)
+    // A later round with real work clears the wall and the retry count.
+    const after = harness.goals.goal
+    if (after === undefined) throw new Error('test goal missing')
+    turnStart(harness, 6)
+    goalMessage(harness, after, after.roundsStarted)
+    toolCall(harness, 'write', { file_path: 'src/progress.ts', content: 'x' }, { turn: 6 })
+    turnEnd(harness, COMPLETED, 6)
+    await settle(harness)
+    // A subsequent terminal stop retries again instead of blocking on the old wall.
+    await abortTurn(harness, 7)
+    expect(countCalls(harness, 'resume')).toBe(5)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(harness.followups).toHaveLength(1)
   })
 })

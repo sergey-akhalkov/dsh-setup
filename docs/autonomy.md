@@ -79,8 +79,10 @@ permission:
 - on a single-question, goal-scoped, agent-initiated `pending` result the **host** records the
   assumption and confirms it for that ask when the effective `assumptionPolicy` admits the resource:
   `workspace` under either policy, `granted` only under `reversible` with the unchanged covering
-  grant. The record is
-  `.dsh/goal-continuity/<session-hash>/assumptions/<ask-call-id>.json`; only the in-process
+  grant. The record is `.dsh/goal-continuity/<session-hash>/assumptions/<safe-ask-id>.json`, where
+  `<safe-ask-id>` is the filesystem-safe form of the ask call id (`goalDirectoryName`: unsupported
+  characters become `_` and the name is truncated to 80 characters); the host confirmation notice
+  prints the exact relative path; only the in-process
   confirmation releases dependent work, so the file alone never does. The next `work_checkpoint`
   merges it as an `assumed` decision with the goal epoch (goal id, objective digest, material-change
   counter). Continue without restating the assumption, and never ask the same decision again;
@@ -99,7 +101,8 @@ written; the supervisor runs one fresh review for the restored agent-initiated a
 per-goal review bound, never restored from the cached file alone) and re-arms only after it succeeds.
 A restored direct-user ask consumes no review and stays withheld for the user's answer. A pending ask
 that is the final tool result skips the `retro` close: the turn closes as a withheld close without a
-checkpoint request, while the next round stays withheld. When a later applicable checkpoint names an
+checkpoint request. That ask withholds the next round only while it lacks a trusted outcome; a host
+assumption for it continues normally. When a later applicable checkpoint names an
 unresolved `user_decision`, the turn's independent lane continues and the close ends withheld with
 the visible UNCHECKED notice after the bounded refusals.
 
