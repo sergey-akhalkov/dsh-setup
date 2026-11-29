@@ -32,7 +32,8 @@ export interface PollLoopOptions {
   readonly onRateLimited?: (retryAfterMs: number) => void
   readonly onTransient?: (error: unknown) => void
   readonly onGap?: () => void
-  readonly onSuccess?: () => void
+  /** Called with the actual successful fetch time, after the page is handled. */
+  readonly onSuccess?: (fetchedAt: number) => void
   readonly retentionMs?: number
   readonly now?: () => number
   readonly sleep?: (ms: number) => Promise<void>
@@ -85,18 +86,34 @@ export class PollLoop {
     try {
       await this.options.drain()
       if (this.stopped) return
-      if (this.gapDetected()) this.options.onGap?.()
+      let gapReported = false
+      if (this.gapDetected()) {
+        gapReported = true
+        this.options.onGap?.()
+      }
       const offset = this.options.currentOffset()
       const updates = await this.options.getUpdates(
         offset === 0 ? undefined : offset,
         this.options.pollTimeoutSec,
         controller.signal,
       )
-      this.lastSuccessAt = this.now()
+      const fetchedAt = this.now()
+      const previousSuccess = this.lastSuccessAt
+      this.lastSuccessAt = fetchedAt
       this.conflictAttempt = 0
       if (this.stopped) return
+      // A fetch that crosses the retention window proves monitoring was interrupted.
+      const retention = this.options.retentionMs ?? UPDATE_RETENTION_MS
+      if (
+        !gapReported &&
+        previousSuccess !== undefined &&
+        fetchedAt - previousSuccess > retention
+      ) {
+        this.options.onGap?.()
+      }
       if (updates.length > 0) await this.options.handlePage(updates)
-      this.options.onSuccess?.()
+      // The audience deadline extends from the fetch time, not the drain completion.
+      this.options.onSuccess?.(fetchedAt)
     } catch (error) {
       if (this.stopped) return
       if (error instanceof TelegramError) {

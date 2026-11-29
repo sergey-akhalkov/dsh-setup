@@ -3,6 +3,7 @@
  * replies before commands and prompts, parse commands and numbered batch
  * replies, and render the General-topic session picker.
  */
+import { TRIM_MARKER } from './outbox.js';
 import { OUTCOME } from './outcome.js';
 const MARKER = /\[#([0-9a-f]{8})\.([0-9a-f]{6})\]/g;
 /** Build the marker appended to every actionable message. */
@@ -23,17 +24,19 @@ export function parseActionMarker(text) {
     return found;
 }
 /**
- * Trim an actionable body while reserving room for its full marker, so a text
- * cap can never strip the call identity and turn an answer into a prompt.
- * shortcut: a cap shorter than the marker itself keeps the intact marker; such a
- * cap cannot carry an actionable message anyway.
+ * Trim an actionable body while reserving room for both the trim marker and the
+ * full call marker, so a text cap can neither strip the call identity nor hide
+ * that the body was cut.
+ * shortcut: a cap shorter than the two markers keeps them intact; such a cap
+ * cannot carry an actionable message anyway.
  */
 export function fitActionableText(text, marker, maxChars) {
     if ([...text].length <= maxChars)
         return text;
     const body = text.endsWith(marker) ? text.slice(0, text.length - marker.length) : text;
-    const room = Math.max(0, maxChars - [...marker].length - 1);
-    return `${[...body.trimEnd()].slice(0, room).join('')}\n${marker}`;
+    const suffix = `${TRIM_MARKER}\n${marker}`;
+    const room = Math.max(0, maxChars - [...suffix].length);
+    return `${[...body.trimEnd()].slice(0, room).join('')}${suffix}`;
 }
 /** Parse `/command args`; undefined for ordinary text. */
 export function parseCommand(text) {

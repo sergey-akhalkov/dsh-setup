@@ -140,3 +140,9 @@ but **not yet observed against Telegram**:
 
 Run them once with the owner's bot before relying on the bridge. Until then the implementation, the
 fake-server tests, and this documentation are the evidence; the live calibration outcome is open.
+
+A packaged-host acceptance runs in the suite (`packages/plugin-telegram/test/acceptance.test.ts`):
+it loads the vendored setup plugin in a throwaway `DSH_HOME` with synthetic credentials, rewrites
+`fetch` for `api.telegram.org` to a local fake Telegram server, binds by `/start`, creates one
+topic, and checks one completion send. It exercises packaging and routing, not the real bot; the
+itemized live checks above remain task 2.1.

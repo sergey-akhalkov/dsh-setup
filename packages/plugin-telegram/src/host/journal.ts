@@ -17,6 +17,8 @@ export interface JournalOptions {
   readonly controller: SessionControllerLike | undefined
   readonly sessions: SessionsLike | undefined
   readonly sessionExists: (sessionId: string) => Promise<boolean>
+  /** Rechecked after the existence await, immediately before admission. */
+  readonly isArchived?: (sessionId: string) => boolean
   readonly warn?: (message: string) => void
 }
 
@@ -96,6 +98,13 @@ export class Journal {
       return {
         kind: 'terminal',
         notice: `Session ${entry.sessionId.slice(0, 8)} no longer exists; the prompt was skipped.`,
+      }
+    }
+    // The archive may have landed while the existence lookup was in flight.
+    if (this.options.isArchived?.(entry.sessionId) === true) {
+      return {
+        kind: 'terminal',
+        notice: 'This session was archived; its queued prompt was skipped.',
       }
     }
     try {

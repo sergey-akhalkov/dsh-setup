@@ -9,8 +9,8 @@ import type { Outbox } from './outbox.js';
 import type { QuestionBroker } from './questions.js';
 import type { SessionObserver } from './session-observer.js';
 import type { StateStore } from './state.js';
-import type { AgentsLike, BridgeLogger, SessionControllerLike, SessionsLike, SessionTitleLike, TypertGatewayLike, WorkspaceRegistryLike } from './surfaces.js';
-import type { TelegramUpdate } from './telegram-client.js';
+import type { AgentsLike, BridgeLogger, SessionControllerLike, SessionQueryLike, SessionsLike, SessionTitleLike, TypertGatewayLike, WorkspaceRegistryLike } from './surfaces.js';
+import { type TelegramUpdate } from './telegram-client.js';
 import type { TopicManager } from './topics.js';
 /** The client surface the bridge itself uses. */
 export interface BridgeClient {
@@ -53,6 +53,8 @@ export interface BridgeOptions {
     readonly sessionTitle: SessionTitleLike | undefined;
     readonly typertGateway: TypertGatewayLike | undefined;
     readonly workspaceRegistry: WorkspaceRegistryLike | undefined;
+    /** Reads a cold stored session log; undefined only in minimal test wiring. */
+    readonly sessionQuery?: SessionQueryLike | undefined;
     readonly logger: BridgeLogger;
     readonly now?: () => number;
     readonly sleep?: (ms: number) => Promise<void>;
@@ -64,6 +66,7 @@ export declare class Bridge {
     private readonly options;
     private readonly stats;
     private readonly now;
+    private readonly sleep;
     private poll;
     private botId;
     private started;
@@ -72,6 +75,8 @@ export declare class Bridge {
     private draining;
     private drainAgain;
     private lastSuspensionNotice;
+    /** Offset of the previous stalled full page, to detect repeated re-reads. */
+    private stalledFullPageOffset;
     constructor(options: BridgeOptions);
     /** `active` once bound and verified, `binding-only` while waiting to bind. */
     get stateMode(): string;
@@ -93,11 +98,25 @@ export declare class Bridge {
     private drainOnce;
     /** Try one staged prompt; `false` stops the drain without settling anything. */
     private admitPrompt;
-    /** Persisted DSH admission evidence: the same request id already reached the log. */
-    private wasAdmitted;
+    /**
+     * Durable admission evidence for one journal entry. A live session with the
+     * request in its log must also flush; a cold stored log read by the session
+     * query service is already durable.
+     */
+    private verifyDurableAdmission;
+    /** A staged action from the old binding must not dispatch in binding-only mode. */
+    private bindingOnlyBlocks;
+    /** Whether the source topic or target session is archived right before dispatch. */
+    private stagedEntryArchived;
+    private acknowledgeCallback;
     private isArchived;
-    /** Apply a restrictive membership change as soon as its page is durable. */
-    private applyRestrictiveMembership;
+    /**
+     * Apply membership gate changes as soon as their page is durable, even when an
+     * earlier retryable prompt keeps the ordered drain blocked. Suspensions and
+     * fresh audience checks both run here; the committed offset still waits for the
+     * earlier prompt to settle.
+     */
+    private applyMembershipPrepass;
     /**
      * Verify the owner-and-bot-only audience before delivery. `resume` retries
      * prompts that were retained while verification was pending.

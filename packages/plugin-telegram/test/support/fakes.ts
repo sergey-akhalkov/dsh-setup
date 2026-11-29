@@ -16,6 +16,7 @@ import type {
   SessionControllerLike,
   SessionEventLike,
   SessionLike,
+  SessionQueryLike,
   SessionSummaryLike,
   SessionsLike,
   SessionTitleLike,
@@ -172,7 +173,11 @@ export class FakeTelegram {
     return Promise.resolve(true)
   }
 
+  actionErrors: Error[] = []
+
   sendChatAction(chatId: number, threadId?: number): Promise<boolean> {
+    const error = this.actionErrors.shift()
+    if (error !== undefined) return Promise.reject(error)
     this.actions.push({ chatId, ...(threadId === undefined ? {} : { threadId }) })
     return Promise.resolve(true)
   }
@@ -361,6 +366,8 @@ export class FakeController implements SessionControllerLike {
 /** One user-questions service double. */
 export class FakeUserQuestions implements UserQuestionsLike {
   readonly answers: { callId: string; answer: AskUserQuestionAnswerLike }[] = []
+  /** Durable projection overrides keyed by callId; absent means "read the log". */
+  readonly pendingCalls = new Map<string, boolean>()
   result = true
   error: Error | undefined
 
@@ -368,6 +375,29 @@ export class FakeUserQuestions implements UserQuestionsLike {
     if (this.error !== undefined) throw this.error
     this.answers.push({ callId, answer })
     return this.result
+  }
+
+  pending(_sessionId: string, callId: string): { readonly pending?: boolean } | undefined {
+    const pending = this.pendingCalls.get(callId)
+    return pending === undefined ? undefined : { pending }
+  }
+}
+
+/** Reads a cold stored session log; a missing entry reads as an empty session. */
+export class FakeSessionQuery implements SessionQueryLike {
+  readonly cold = new Map<string, FakeSession>()
+
+  add(session: FakeSession): FakeSession {
+    this.cold.set(session.id, session)
+    return session
+  }
+
+  async inspectSession<T>(
+    sessionId: string,
+    read: (session: SessionLike) => T,
+    _signal?: AbortSignal,
+  ): Promise<T> {
+    return read(this.cold.get(sessionId) ?? new FakeSession(sessionId))
   }
 }
 
@@ -425,6 +455,7 @@ export interface Harness {
   readonly gateway: FakeGateway
   readonly workspace: FakeWorkspace
   readonly titles: FakeTitles
+  readonly sessionQuery: FakeSessionQuery
   lateAnswer: (
     sessionId: string,
     callId: string,
@@ -444,6 +475,7 @@ export function createHarness(
     readonly approvalWaitMs?: number
     readonly maxTextChars?: number
     readonly startPolling?: boolean
+    readonly sleep?: (ms: number) => Promise<void>
   } = {},
 ): Harness {
   const ownerId = options.ownerId ?? 42
@@ -486,6 +518,7 @@ export function createHarness(
   const gateway = new FakeGateway()
   const workspace = new FakeWorkspace()
   const titles = new FakeTitles()
+  const sessionQuery = new FakeSessionQuery()
   const titleFor = (sessionId: string): string | undefined => {
     const session = sessions.get(sessionId)
     return session === undefined ? undefined : titles.titles.get(session.id)
@@ -529,6 +562,7 @@ export function createHarness(
     gateway,
     workspace,
     titles,
+    sessionQuery,
   } as Omit<Harness, 'questions' | 'approvals' | 'journal' | 'bridge' | 'lateAnswer'> & {
     questions: QuestionBroker
     approvals: ApprovalBroker
@@ -603,8 +637,10 @@ export function createHarness(
     sessionTitle: titles,
     typertGateway: gateway,
     workspaceRegistry: workspace,
+    sessionQuery,
     logger: quietLogger,
     now: clock.now,
+    ...(options.sleep === undefined ? { sleep: clock.sleep } : { sleep: options.sleep }),
     startPolling: options.startPolling ?? false,
   })
   return harness as Harness

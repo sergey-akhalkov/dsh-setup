@@ -58,6 +58,11 @@ export declare class TopicManager {
     rename(sessionId: string, state: 'working' | 'idle'): void;
     /** Mark one session archived: persist the marker even while delivery is gated. */
     archive(sessionId: string): TopicRecord | undefined;
+    /** Retry every archive rename that has not reached Telegram yet. */
+    retryPendingArchiveRenames(): void;
+    /** The current thread id for one session, resolved at notification send time. */
+    currentThreadId(sessionId: string): number | undefined;
+    private renameArchived;
     /** Refresh the raw session title used by later names. */
     setTitle(sessionId: string, title: string): void;
     /**

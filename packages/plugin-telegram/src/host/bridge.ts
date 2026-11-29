@@ -18,16 +18,19 @@ import type {
   AgentsLike,
   BridgeLogger,
   SessionControllerLike,
+  SessionQueryLike,
   SessionsLike,
   SessionTitleLike,
   TypertGatewayLike,
   WorkspaceRegistryLike,
 } from './surfaces.js'
-import { openTurnOf } from './surfaces.js'
-import type {
-  TelegramChatMemberUpdated,
-  TelegramMessage,
-  TelegramUpdate,
+import { isRootSession, openTurnOf, requestInEvents } from './surfaces.js'
+import {
+  type TelegramChatMemberUpdated,
+  TelegramError,
+  type TelegramMessage,
+  type TelegramUpdate,
+  UPDATE_PAGE_LIMIT,
 } from './telegram-client.js'
 import type { TopicManager } from './topics.js'
 
@@ -76,6 +79,8 @@ export interface BridgeOptions {
   readonly sessionTitle: SessionTitleLike | undefined
   readonly typertGateway: TypertGatewayLike | undefined
   readonly workspaceRegistry: WorkspaceRegistryLike | undefined
+  /** Reads a cold stored session log; undefined only in minimal test wiring. */
+  readonly sessionQuery?: SessionQueryLike | undefined
   readonly logger: BridgeLogger
   readonly now?: () => number
   readonly sleep?: (ms: number) => Promise<void>
@@ -87,6 +92,7 @@ export interface BridgeOptions {
 export class Bridge {
   private readonly stats: BridgeStats = { foreignSenders: 0, foreignChats: 0, ignored: 0 }
   private readonly now: () => number
+  private readonly sleep: (ms: number) => Promise<void>
   private poll: PollLoop | undefined
   private botId: number | undefined
   private started = false
@@ -95,9 +101,12 @@ export class Bridge {
   private draining = false
   private drainAgain = false
   private lastSuspensionNotice: string | undefined
+  /** Offset of the previous stalled full page, to detect repeated re-reads. */
+  private stalledFullPageOffset: number | undefined
 
   constructor(private readonly options: BridgeOptions) {
     this.now = options.now ?? Date.now
+    this.sleep = options.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   }
 
   /** `active` once bound and verified, `binding-only` while waiting to bind. */
@@ -119,11 +128,34 @@ export class Bridge {
   async start(): Promise<void> {
     if (this.started) return
     this.started = true
+    let botId: number | undefined
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const me = await this.options.client.getMe()
+        if (this.stopped) return
+        botId = me.id
+        break
+      } catch (error) {
+        if (this.stopped) return
+        // Invalid credentials stay terminal; a transient identity failure retries.
+        if (error instanceof TelegramError && error.code === 'unauthorized') {
+          this.options.logger.warn(
+            `telegram bridge: bot identity rejected; no polling (${messageOf(error)})`,
+          )
+          return
+        }
+        const wait = Math.min(60_000, 5000 * 2 ** Math.max(0, attempt - 1))
+        this.options.logger.warn(
+          `telegram bridge: bot identity check failed (attempt ${String(attempt)}); retrying (${messageOf(error)})`,
+        )
+        await this.sleep(wait)
+        if (this.stopped) return
+      }
+    }
+    if (botId === undefined || this.stopped) return
+    this.botId = botId
     try {
-      const me = await this.options.client.getMe()
-      if (this.stopped) return
-      this.botId = me.id
-      const identity = this.options.state.confirmIdentity(me.id, this.options.config.ownerId)
+      const identity = this.options.state.confirmIdentity(botId, this.options.config.ownerId)
       if (identity.reset) {
         this.options.logger.info(
           `telegram bridge: ${identity.reason ?? 'identity changed'}; routing reset`,
@@ -131,7 +163,7 @@ export class Bridge {
       }
     } catch (error) {
       this.options.logger.warn(
-        `telegram bridge: bot identity check failed; no polling (${messageOf(error)})`,
+        `telegram bridge: identity state write failed; no polling (${messageOf(error)})`,
       )
       return
     }
@@ -146,6 +178,7 @@ export class Bridge {
       if (verified) {
         await this.reconcileArchives()
         if (this.stopped) return
+        this.options.topics.retryPendingArchiveRenames()
         await this.options.topics.runRecordedRetries()
         if (this.stopped) return
         await this.drain()
@@ -178,11 +211,31 @@ export class Bridge {
    */
   async handleUpdates(updates: readonly TelegramUpdate[]): Promise<void> {
     if (this.stopped || updates.length === 0) return
+    const offsetBefore = this.options.state.state.offset
     const entries: InboxEntry[] = []
     for (const update of updates) entries.push(this.stage(update))
     this.options.state.stage(entries)
-    await this.applyRestrictiveMembership()
+    await this.applyMembershipPrepass()
     await this.drain()
+    if (this.stopped) return
+    // A full page that makes no committed progress is re-read forever; membership
+    // changes behind it are unseen, so repeated re-reads become a monitoring gap.
+    const stalled =
+      updates.length >= UPDATE_PAGE_LIMIT && this.options.state.state.offset === offsetBefore
+    if (!stalled) {
+      this.stalledFullPageOffset = undefined
+      return
+    }
+    if (this.stalledFullPageOffset !== offsetBefore) {
+      this.stalledFullPageOffset = offsetBefore
+      return
+    }
+    this.stalledFullPageOffset = undefined
+    this.options.logger.warn(
+      'telegram bridge: a full page is stalled; audience monitoring is treated as interrupted',
+    )
+    this.options.state.setAudience(false, 'audience monitoring stalled on a full page')
+    await this.verifyAudience(true)
   }
 
   /** Drain staged actions in update-id order; a retryable prompt stops the drain. */
@@ -216,6 +269,18 @@ export class Bridge {
         if (!(await this.admitPrompt(first))) return
         continue
       }
+      if (this.bindingOnlyBlocks(first)) {
+        await this.acknowledgeCallback(first)
+        this.options.state.settle(first.updateId, 'skipped', 'binding changed')
+        this.options.state.advance()
+        continue
+      }
+      if (first.kind !== 'ignore' && this.stagedEntryArchived(first)) {
+        await this.acknowledgeCallback(first)
+        this.options.state.settle(first.updateId, 'skipped', 'session archived')
+        this.options.state.advance()
+        continue
+      }
       try {
         await this.execute(first)
         const present = this.options.state.state.inbox.some(
@@ -240,32 +305,45 @@ export class Bridge {
 
   /** Try one staged prompt; `false` stops the drain without settling anything. */
   private async admitPrompt(entry: InboxEntry): Promise<boolean> {
+    if (this.isArchived(entry.sessionId)) {
+      // Resolve from durable admission evidence even while delivery is gated; an
+      // unverified flush keeps the prompt retryable instead of retiring it.
+      const admission = await this.verifyDurableAdmission(entry)
+      if (admission === 'unverified') {
+        this.options.state.advance()
+        return false
+      }
+      if (admission === 'delivered') {
+        this.options.state.settle(entry.updateId, 'delivered')
+      } else {
+        this.options.state.settle(entry.updateId, 'skipped', 'session archived before admission')
+        if (this.options.state.isDeliveryEnabled()) {
+          await this.notice(
+            entry.threadId,
+            'This session was archived; its queued prompt was skipped.',
+          )
+        }
+      }
+      this.options.state.advance()
+      return true
+    }
     if (!this.options.state.isDeliveryEnabled()) {
       const bound = this.options.state.state.boundChatId
       if (bound !== undefined && bound !== this.options.config.chatId) {
-        // The configured group changed: an old-group prompt is terminal, so a full
-        // old page cannot deadlock the /start behind it.
-        this.options.state.settle(entry.updateId, 'skipped', 'delivery suspended')
+        // The configured group changed: resolve the old prompt from durable
+        // evidence and retire it, so a full old page cannot deadlock /start.
+        const admission = await this.verifyDurableAdmission(entry)
+        if (admission === 'delivered') {
+          this.options.state.settle(entry.updateId, 'delivered')
+        } else {
+          this.options.state.settle(entry.updateId, 'skipped', 'delivery suspended')
+        }
         this.options.state.advance()
         return true
       }
       // Verification pending or unavailable: keep the prompt retryable.
       this.options.state.advance()
       return false
-    }
-    if (this.isArchived(entry.sessionId)) {
-      // Crash after flush is reported delivered; a never-admitted prompt is skipped.
-      if (this.wasAdmitted(entry)) {
-        this.options.state.settle(entry.updateId, 'delivered')
-      } else {
-        this.options.state.settle(entry.updateId, 'skipped', 'session archived before admission')
-        await this.notice(
-          entry.threadId,
-          'This session was archived; its queued prompt was skipped.',
-        )
-      }
-      this.options.state.advance()
-      return true
     }
     const result = await this.options.journal.admit(entry)
     if (result.kind === 'delivered') {
@@ -284,24 +362,66 @@ export class Bridge {
     return false
   }
 
-  /** Persisted DSH admission evidence: the same request id already reached the log. */
-  private wasAdmitted(entry: InboxEntry): boolean {
-    if (entry.sessionId === undefined || entry.requestId === undefined) return false
-    const session = this.options.sessions?.get(entry.sessionId)
-    if (session === undefined) return false
-    return session.snapshotEvents().some((event) => {
-      if (event.type !== 'user/message') return false
-      const data = event.data
-      if (typeof data !== 'object' || data === null) return false
-      const record = data as { readonly source?: unknown; readonly requestId?: unknown }
-      if (record.requestId === entry.requestId) return true
-      const source = record.source
-      return (
-        typeof source === 'object' &&
-        source !== null &&
-        (source as { readonly requestId?: unknown }).requestId === entry.requestId
+  /**
+   * Durable admission evidence for one journal entry. A live session with the
+   * request in its log must also flush; a cold stored log read by the session
+   * query service is already durable.
+   */
+  private async verifyDurableAdmission(
+    entry: InboxEntry,
+  ): Promise<'delivered' | 'not-admitted' | 'unverified'> {
+    if (entry.sessionId === undefined || entry.requestId === undefined) return 'not-admitted'
+    const sessionId = entry.sessionId
+    const requestId = entry.requestId
+    const live = this.options.sessions?.get(sessionId)
+    if (live !== undefined) {
+      if (!requestInEvents(live.snapshotEvents(), requestId)) return 'not-admitted'
+      if (this.options.sessions === undefined) return 'unverified'
+      try {
+        return (await this.options.sessions.flush(live)) === true ? 'delivered' : 'unverified'
+      } catch {
+        return 'unverified'
+      }
+    }
+    const query = this.options.sessionQuery
+    if (query === undefined) return 'unverified'
+    try {
+      const found = await query.inspectSession(sessionId, (session) =>
+        requestInEvents(session.snapshotEvents(), requestId),
       )
-    })
+      return found ? 'delivered' : 'not-admitted'
+    } catch {
+      return 'unverified'
+    }
+  }
+
+  /** A staged action from the old binding must not dispatch in binding-only mode. */
+  private bindingOnlyBlocks(entry: InboxEntry): boolean {
+    const bound = this.options.state.state.boundChatId
+    if (bound === undefined || bound === this.options.config.chatId) return false
+    return !(
+      entry.kind === 'command' &&
+      entry.command === 'start' &&
+      entry.args?.chatId === this.options.config.chatId
+    )
+  }
+
+  /** Whether the source topic or target session is archived right before dispatch. */
+  private stagedEntryArchived(entry: InboxEntry): boolean {
+    if (entry.threadId !== undefined) {
+      const topic = Object.values(this.options.state.state.topics).find(
+        (record) => record.threadId === entry.threadId,
+      )
+      if (topic?.archived === true) return true
+    }
+    return entry.sessionId !== undefined && this.isArchived(entry.sessionId)
+  }
+
+  private async acknowledgeCallback(entry: InboxEntry): Promise<void> {
+    const callbackQueryId =
+      typeof entry.args?.callbackQueryId === 'string' ? entry.args.callbackQueryId : undefined
+    if (entry.kind !== 'callback' || callbackQueryId === undefined) return
+    await this.options.client.answerCallbackQuery(callbackQueryId).catch(() => false)
   }
 
   private isArchived(sessionId: string | undefined): boolean {
@@ -310,16 +430,27 @@ export class Bridge {
     return this.options.workspaceRegistry?.archivedSessionIds.includes(sessionId) === true
   }
 
-  /** Apply a restrictive membership change as soon as its page is durable. */
-  private async applyRestrictiveMembership(): Promise<void> {
+  /**
+   * Apply membership gate changes as soon as their page is durable, even when an
+   * earlier retryable prompt keeps the ordered drain blocked. Suspensions and
+   * fresh audience checks both run here; the committed offset still waits for the
+   * earlier prompt to settle.
+   */
+  private async applyMembershipPrepass(): Promise<void> {
     for (const entry of [...this.options.state.state.inbox]) {
       if (entry.status !== 'staged' || entry.kind !== 'command' || entry.command !== 'membership') {
         continue
       }
       const decision = this.membershipDecision(entry)
-      if (decision.suspension === undefined) continue
-      await this.suspend(decision.suspension)
-      this.options.state.settle(entry.updateId, 'delivered')
+      if (decision.suspension !== undefined) {
+        await this.suspend(decision.suspension)
+        this.options.state.settle(entry.updateId, 'delivered')
+        continue
+      }
+      if (decision.verify === true) {
+        await this.verifyAudience(false)
+        this.options.state.settle(entry.updateId, 'delivered')
+      }
     }
   }
 
@@ -347,7 +478,10 @@ export class Bridge {
         const wasSuspended = this.options.state.state.deliverySuspended
         this.options.state.setAudience(true)
         this.lastSuspensionNotice = undefined
+        this.stalledFullPageOffset = undefined
         if (wasSuspended) await this.notice(undefined, OUTCOME.audienceRestored)
+        // Archive renames deferred while delivery was gated can go out now.
+        this.options.topics.retryPendingArchiveRenames()
         if (resume) this.requestDrain()
         return true
       }
@@ -407,13 +541,13 @@ export class Bridge {
         this.options.logger.warn(`telegram bridge: poll failed: ${messageOf(error)}`)
       },
       onGap: () => {
+        this.stalledFullPageOffset = undefined
         this.options.state.setAudience(false, 'audience verification expired after a poll gap')
         void this.verifyAudience(true)
       },
-      onSuccess: () => {
-        // A successful poll proves membership monitoring is current again; the
-        // one recorded topic-creation retry also runs without waiting for a restart.
-        this.options.state.refreshAudienceDeadline()
+      onSuccess: (fetchedAt) => {
+        // The deadline comes from the successful fetch, never from the later drain.
+        this.options.state.refreshAudienceDeadline(fetchedAt)
         void this.options.topics.runRecordedRetries()
       },
       ...(this.options.now === undefined ? {} : { now: this.options.now }),
@@ -550,7 +684,11 @@ export class Bridge {
           text: action.text,
           sessionId: action.sessionId,
           threadId: action.threadId,
-          requestId: `telegram-${String(updateId)}`,
+          // The verified bot id keeps a replacement bot's reused update id distinct.
+          requestId:
+            this.botId === undefined
+              ? `telegram-${String(updateId)}`
+              : `telegram-${String(this.botId)}-${String(updateId)}`,
         }
       case 'ignore':
         return {
@@ -696,15 +834,23 @@ export class Bridge {
     const bound = this.options.state.state.boundChatId
     if (bound === undefined) {
       this.options.state.bind(configured)
+      // The outbox switches only after the binding write succeeded.
       this.outboxGroup(configured)
       this.mode = 'active'
       await this.verifyAudience()
       return
     }
     if (bound !== configured) {
-      const report = this.options.state.settleForRebind()
+      // Resolve every staged old-group prompt from its durable request identity
+      // before the one atomic rebind write retires the old routing records.
+      const outcomes = new Map<number, InboxEntry['outcome']>()
+      for (const staged of [...this.options.state.state.inbox]) {
+        if (staged.kind !== 'prompt' || staged.status === 'settled') continue
+        const admission = await this.verifyDurableAdmission(staged)
+        outcomes.set(staged.updateId, admission === 'delivered' ? 'delivered' : 'skipped')
+      }
+      const report = this.options.state.rebind(configured, entry.offset, outcomes)
       this.outboxGroup(configured)
-      this.options.state.bind(configured)
       this.mode = 'active'
       await this.verifyAudience()
       await this.notice(
@@ -813,26 +959,37 @@ export class Bridge {
     if (this.options.controller === undefined) return []
     const listed = await this.options.controller.list({})
     const archived = new Set(this.options.workspaceRegistry?.archivedSessionIds ?? [])
-    return listed.items
-      .filter(
-        (item) =>
-          item.origin !== 'subagent' && item.isSeeded !== true && item.parentSession === undefined,
-      )
-      .map((item) => {
-        const topic = this.options.topics.record(item.sessionId)
-        const live = this.options.sessions?.get(item.sessionId)
-        const title =
-          (live === undefined ? undefined : this.options.sessionTitle?.get(live)?.title?.trim()) ??
-          topic?.title ??
-          `Session ${item.sessionId.slice(0, 8)}`
-        return {
-          sessionId: item.sessionId,
-          title,
-          archived: archived.has(item.sessionId) || topic?.archived === true,
-          running: item.running === true,
-          needsTopicRetry: topic?.status === 'failed',
+    const rows: PanelRow[] = []
+    for (const item of listed.items) {
+      if (item.origin === 'subagent' || item.parentSessionId !== undefined) continue
+      const live = this.options.sessions?.get(item.sessionId)
+      if (live !== undefined && !isRootSession(live)) continue
+      // A cold summary may lack the fork marker; read the stored header instead.
+      if (live === undefined && this.options.sessionQuery !== undefined) {
+        let root = true
+        try {
+          root = await this.options.sessionQuery.inspectSession(item.sessionId, (session) =>
+            isRootSession(session),
+          )
+        } catch {
+          root = true
         }
+        if (!root) continue
+      }
+      const topic = this.options.topics.record(item.sessionId)
+      const title =
+        (live === undefined ? undefined : this.options.sessionTitle?.get(live)?.title?.trim()) ??
+        topic?.title ??
+        `Session ${item.sessionId.slice(0, 8)}`
+      rows.push({
+        sessionId: item.sessionId,
+        title,
+        archived: archived.has(item.sessionId) || topic?.archived === true,
+        running: item.running === true,
+        needsTopicRetry: topic?.status === 'failed',
       })
+    }
+    return rows
   }
 
   /** Reconcile stored topics and journal receipts against the archive registry. */
@@ -841,26 +998,36 @@ export class Bridge {
     if (archivedIds.length === 0) return
     const archived = new Set(archivedIds)
     this.options.observer.reconcileArchived(archivedIds)
-    let delivered = 0
-    let skipped = 0
     for (const entry of [...this.options.state.state.inbox]) {
       if (entry.kind !== 'prompt' || entry.sessionId === undefined) continue
       if (!archived.has(entry.sessionId) || entry.status === 'settled') continue
-      if (this.wasAdmitted(entry)) {
+      const admission = await this.verifyDurableAdmission(entry)
+      if (admission === 'unverified') continue
+      if (admission === 'delivered') {
         // The flush committed before the crash: report it, never admit it twice.
         this.options.state.settle(entry.updateId, 'delivered')
-        delivered += 1
         continue
       }
       this.options.state.settle(entry.updateId, 'skipped', 'session archived before admission')
-      await this.notice(entry.threadId, 'This session was archived; its queued prompt was skipped.')
-      skipped += 1
+      if (this.options.state.isDeliveryEnabled()) {
+        await this.notice(
+          entry.threadId,
+          'This session was archived; its queued prompt was skipped.',
+        )
+      }
     }
     this.options.state.advance()
+    // Count each retired update once, whether recovered just now or earlier.
+    const seen = new Set<number>()
+    let delivered = 0
+    let skipped = 0
     for (const receipt of this.options.state.state.receipts) {
       if (receipt.kind !== 'prompt' || receipt.sessionId === undefined) continue
       if (!archived.has(receipt.sessionId)) continue
+      if (seen.has(receipt.updateId)) continue
+      seen.add(receipt.updateId)
       if (receipt.outcome === 'delivered') delivered += 1
+      else if (receipt.outcome === 'skipped') skipped += 1
     }
     if (delivered + skipped > 0) {
       await this.notice(

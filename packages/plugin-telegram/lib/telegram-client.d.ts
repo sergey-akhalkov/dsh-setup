@@ -78,6 +78,8 @@ export interface TelegramUpdate {
     readonly chat_member?: TelegramChatMemberUpdated;
     readonly my_chat_member?: TelegramChatMemberUpdated;
 }
+/** One `getUpdates` page at most; a full page that stalls is a monitoring risk. */
+export declare const UPDATE_PAGE_LIMIT = 100;
 /** The update kinds polling asks for; membership events are required for the audience gate. */
 export declare const ALLOWED_UPDATES: readonly ["message", "callback_query", "chat_member", "my_chat_member"];
 /** Client options; `fetchImpl` and `baseUrl` exist for the local fake server test. */

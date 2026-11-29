@@ -33,6 +33,8 @@ export interface TopicRecord {
   createdAt: number
   updatedAt: number
   lastError?: string
+  /** A quiet archive rename still awaits a successful edit. */
+  archiveRenamePending?: boolean
 }
 
 /** One journaled update action. Prompts carry the exact text and target. */
@@ -154,6 +156,7 @@ function readTopic(value: unknown): TopicRecord | undefined {
     createdAt: isFiniteNumber(value.createdAt) ? value.createdAt : 0,
     updatedAt: isFiniteNumber(value.updatedAt) ? value.updatedAt : 0,
     ...(typeof value.lastError === 'string' ? { lastError: value.lastError } : {}),
+    ...(value.archiveRenamePending === true ? { archiveRenamePending: true } : {}),
   }
 }
 
@@ -518,12 +521,18 @@ export class StateStore {
     })
   }
 
-  /** Extend the monitoring deadline after a successful poll while delivery is open. */
-  refreshAudienceDeadline(): void {
-    // A successful poll never revives a verification that already expired.
-    if (!this.isDeliveryEnabled()) return
+  /**
+   * Extend the monitoring deadline from the successful fetch time, never from a
+   * later drain completion, and never revive an expired verification.
+   */
+  refreshAudienceDeadline(fetchedAt: number = this.now()): void {
+    if (!this.audienceActive || this.current.deliverySuspended) return
+    const deadline = this.current.audienceExpiresAt
+    if (deadline === undefined || fetchedAt > deadline) return
+    // A fresh verification completed after this fetch already owns the deadline.
+    if ((this.current.audienceVerifiedAt ?? 0) > fetchedAt) return
     this.save((state) => {
-      state.audienceExpiresAt = this.now() + UPDATE_RETENTION_MS
+      state.audienceExpiresAt = fetchedAt + UPDATE_RETENTION_MS
     })
   }
 
@@ -554,6 +563,8 @@ export class StateStore {
         ...state.receipts.map((entry) => entry.updateId),
       ])
       for (const entry of entries) {
+        // A redelivered update below the committed cursor was already consumed.
+        if (entry.updateId < state.offset) continue
         if (!known.has(entry.updateId)) {
           state.inbox.push(entry)
           known.add(entry.updateId)
@@ -649,11 +660,58 @@ export class StateStore {
     return report
   }
 
+  /**
+   * Rebind and retire the old group's records in one atomic write: the new chat
+   * id, the delivered/skipped outcomes resolved by the caller, and the
+   * authorizing command's committed offset land together. A crash therefore
+   * cannot erase the staged `/start` while keeping the old binding.
+   */
+  rebind(
+    chatId: number,
+    authorizingOffset: number,
+    outcomes: ReadonlyMap<number, InboxEntry['outcome']> = new Map(),
+  ): { readonly delivered: number; readonly skipped: number } {
+    let report = { delivered: 0, skipped: 0 }
+    this.audienceActive = false
+    this.save((state) => {
+      let delivered = 0
+      let skipped = 0
+      for (const entry of state.inbox) {
+        if (entry.kind !== 'prompt') continue
+        const outcome =
+          outcomes.get(entry.updateId) ?? (entry.status === 'settled' ? entry.outcome : undefined)
+        if (outcome === 'delivered') delivered += 1
+        else skipped += 1
+      }
+      for (const receipt of state.receipts) {
+        if (receipt.kind !== 'prompt') continue
+        if (receipt.outcome === 'delivered') delivered += 1
+        else if (receipt.outcome === 'skipped') skipped += 1
+      }
+      state.inbox = []
+      state.receipts = []
+      state.topics = {}
+      state.questions = {}
+      state.audienceVerifiedAt = undefined
+      state.audienceExpiresAt = undefined
+      state.deliverySuspended = true
+      state.suspensionReason = 'audience not verified'
+      state.boundChatId = chatId
+      state.boundAt = this.now()
+      state.offset = Math.max(state.offset, authorizingOffset)
+      state.uncommittedOffset = Math.max(state.uncommittedOffset, authorizingOffset)
+      report = { delivered, skipped }
+    })
+    return report
+  }
+
   /** Record the explicit archive marker for one session and return its mapping. */
   archiveTopic(sessionId: string): TopicRecord | undefined {
     const topic = this.current.topics[sessionId]
     if (topic === undefined) return undefined
     topic.archived = true
+    // The quiet rename stays pending until an edit actually succeeds.
+    if (topic.threadId !== null) topic.archiveRenamePending = true
     topic.updatedAt = this.now()
     this.save()
     return topic

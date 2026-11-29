@@ -33,13 +33,12 @@ export interface AgentLike {
     readonly session: SessionLike;
     readonly status?: string;
 }
-/** One Session-list row. */
+/** One Session-list row (the real list contract names the fork parent). */
 export interface SessionSummaryLike {
     readonly sessionId: string;
     readonly origin?: 'subagent';
-    /** A fork child is seeded and names its parent; neither is a root session. */
-    readonly isSeeded?: boolean;
-    readonly parentSession?: string;
+    /** A fork child names its parent; it is not a root session. */
+    readonly parentSessionId?: string;
     readonly running?: boolean;
     readonly updatedAt?: number;
 }
@@ -140,6 +139,10 @@ export type ApprovalOutcomeLike = 'allowed-once' | 'rejected' | 'cancelled' | 'u
 /** The subset of the user-questions service used for a late answer. */
 export interface UserQuestionsLike {
     answer(agent: AgentLike, callId: string, answer: AskUserQuestionAnswerLike): boolean;
+    /** The durable projection of one call: `{pending:true}` stays answerable. */
+    pending?(sessionId: string, callId: string): {
+        readonly pending?: boolean;
+    } | undefined;
 }
 /** The subset of the session-title service used here. */
 export interface SessionTitleLike {
@@ -154,6 +157,10 @@ export interface TypertGatewayLike {
 /** The subset of the workspace registry used for archive reconciliation. */
 export interface WorkspaceRegistryLike {
     readonly archivedSessionIds: readonly string[];
+}
+/** The subset of the session-query service that can read a cold stored log. */
+export interface SessionQueryLike {
+    inspectSession<T>(sessionId: string, read: (session: SessionLike) => T, signal?: AbortSignal): Promise<T>;
 }
 /** The logger facade the bridge writes through. */
 export interface BridgeLogger {
@@ -183,3 +190,7 @@ export declare function isRootSession(session: SessionLike): boolean;
 export declare function settledQuestionCallOf(event: SessionEventLike): string | undefined;
 /** Extract an error message without ever printing the request that produced it. */
 export declare function errorMessageOf(error: unknown): string;
+/** Whether a session log holds durable admission evidence for one request id. */
+export declare function requestInEvents(events: readonly SessionEventLike[], requestId: string): boolean;
+/** Positive evidence that one question call was recorded in the persisted log. */
+export declare function questionCallInLog(events: readonly SessionEventLike[], callId: string): boolean;

@@ -20,6 +20,8 @@ export interface JournalOptions {
     readonly controller: SessionControllerLike | undefined;
     readonly sessions: SessionsLike | undefined;
     readonly sessionExists: (sessionId: string) => Promise<boolean>;
+    /** Rechecked after the existence await, immediately before admission. */
+    readonly isArchived?: (sessionId: string) => boolean;
     readonly warn?: (message: string) => void;
 }
 /** Prompt text validation used before journaling and again before admission. */

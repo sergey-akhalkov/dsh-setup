@@ -15,10 +15,11 @@ export declare function actionMarker(callRef: string, copyId: string): string;
 /** Read the last marker in a message, or undefined for ordinary text. */
 export declare function parseActionMarker(text: string | undefined): ActionMarker | undefined;
 /**
- * Trim an actionable body while reserving room for its full marker, so a text
- * cap can never strip the call identity and turn an answer into a prompt.
- * shortcut: a cap shorter than the marker itself keeps the intact marker; such a
- * cap cannot carry an actionable message anyway.
+ * Trim an actionable body while reserving room for both the trim marker and the
+ * full call marker, so a text cap can neither strip the call identity nor hide
+ * that the body was cut.
+ * shortcut: a cap shorter than the two markers keeps them intact; such a cap
+ * cannot carry an actionable message anyway.
  */
 export declare function fitActionableText(text: string, marker: string, maxChars: number): string;
 /** One parsed slash command. */
