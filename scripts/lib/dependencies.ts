@@ -720,11 +720,14 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
     }
   }
 
-  // 8. Installer-owned tool pin: `$ToolVersion` paired with a `tool install <name>==`
-  // whose argument is either the validated variable or that same literal version.
+  // 8. Installer-owned tool pin: `$ToolVersion` and the daemon `$ApiVersion`
+  // paired with a `tool install <name>==` whose argument is either the validated
+  // variable or that same literal version. The two constants move together
+  // because the profile records `$ApiVersion` as HINDSIGHT_EMBED_API_VERSION.
   const installer = repo.read('install.ps1')
   if (installer !== undefined) {
     const toolVersion = /\$ToolVersion\s*=\s*'([^']+)'/u.exec(installer)?.[1]
+    const apiVersion = /\$ApiVersion\s*=\s*'([^']+)'/u.exec(installer)?.[1]
     const invocation =
       /'install'\s*,\s*(?:\(\s*)?'([A-Za-z0-9._-]+)==([^']*)'\s*(\+\s*\$ToolVersion\s*)?(?:\)\s*)?\)/u.exec(
         installer,
@@ -732,10 +735,14 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
     const toolName = invocation?.[1]
     const literalVersion = invocation?.[2] ?? ''
     const usesVariable = invocation?.[3] !== undefined
-    if (toolVersion === undefined || toolName === undefined) {
+    if (toolVersion === undefined || apiVersion === undefined || toolName === undefined) {
       fail('install.ps1: the installer-owned tool pin could not be read')
     } else if (!validVersionText(toolVersion)) {
       fail(`install.ps1: $ToolVersion "${toolVersion}" is not a version`)
+    } else if (!validVersionText(apiVersion)) {
+      fail(`install.ps1: $ApiVersion "${apiVersion}" is not a version`)
+    } else if (apiVersion !== toolVersion) {
+      fail(`install.ps1: $ApiVersion ${apiVersion} disagrees with $ToolVersion ${toolVersion}`)
     } else if (usesVariable ? literalVersion !== '' : literalVersion !== toolVersion) {
       fail(
         literalVersion === ''

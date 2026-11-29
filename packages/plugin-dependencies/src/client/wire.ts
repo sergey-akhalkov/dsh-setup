@@ -18,6 +18,8 @@ export interface WireRow {
   readonly state: RowState
   readonly current: string | null
   readonly target: string | null
+  /** The newest upstream value the check observed, independent of the target. */
+  readonly latest: string | null
   readonly detail: string
   readonly releaseAvailable: boolean
   readonly releaseUrl: string | null
@@ -86,6 +88,15 @@ function versionOrNull(
   return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(value) ? value : undefined
 }
 
+/** The checked upstream value: a version, a commit, or a release tag for a commit row. */
+function decodeLatest(value: unknown, shape: InventoryRow['shape']): string | null | undefined {
+  if (value === null) return null
+  if (typeof value !== 'string' || value.length > 100) return undefined
+  if (shape === 'presence') return undefined
+  if (shape === 'commit') return COMMIT.test(value) || validTagText(value) ? value : undefined
+  return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(value) ? value : undefined
+}
+
 function decodePresence(value: unknown): PresenceFact | null | undefined {
   if (value === null || value === undefined) return null
   if (!isRecord(value)) return undefined
@@ -119,8 +130,16 @@ function decodeRow(value: unknown): WireRow | undefined {
   const rowShape = shape as InventoryRow['shape']
   const current = versionOrNull(value.current, rowShape, 'current')
   const target = versionOrNull(value.target, rowShape, 'target')
+  const latest = decodeLatest(value.latest, rowShape)
   const releaseUrl = nullableString(value.releaseUrl)
-  if (current === undefined || target === undefined || releaseUrl === undefined) return undefined
+  if (
+    current === undefined ||
+    target === undefined ||
+    latest === undefined ||
+    releaseUrl === undefined
+  ) {
+    return undefined
+  }
   if (releaseUrl !== null && !validHttpsUrl(releaseUrl)) return undefined
   const detail = stringValue(value.detail)
   const risk = stringValue(value.risk)
@@ -149,6 +168,7 @@ function decodeRow(value: unknown): WireRow | undefined {
     state: state as RowState,
     current,
     target,
+    latest,
     detail,
     releaseAvailable: value.releaseAvailable,
     releaseUrl,

@@ -288,12 +288,16 @@ A row has one of five shapes, and only that shape's comparison is asked for:
 - `range`: the running runtime against the declared window; this row is never selected for a plan.
 - `presence`: the declared installation locations for a command with no pin.
 
-Refresh each shape with its row's action:
+Refresh each shape with its row's action, then set the row's `pinned` value in
+`packages/plugin-dependencies/dependencies.yml` to the same target before regenerating:
 
 - `release`: a `script` when the repository has an update script (`pnpm openspec:update --version
   <target>`, `pnpm ponytail:update --version <target>`, `pnpm answer-page:update --version
   <target>`), an `edit` when the pin lives in a manifest, NOTICE, defaults file, or installer, and
-  `machine` only for a global install. `<target>` is the release the check reported.
+  `machine` only for a global install. `<target>` is the release the check reported. A vendored
+  OpenSpec release also moves the `openspec-cli` row and the documented install command in
+  `docs/install.md`; the installer-owned Hindsight row moves `$ToolVersion` and `$ApiVersion` in
+  `install.ps1` together.
 - `commit`: edit both owners of the pin, `dsh.json` -> `installBundles.git` and the `$GitBundles`
   entry in `install.ps1`, to the target commit.
 - `fork`: follow the fork README's rebase procedure, then update its NOTICE and the bundled

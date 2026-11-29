@@ -101,6 +101,7 @@ function wire(overrides: Partial<WireRow> & Pick<WireRow, 'id' | 'shape' | 'stat
     group: 'bundled',
     current: '1.0.0',
     target: '1.1.0',
+    latest: '1.1.0',
     detail: 'detail for the row',
     releaseAvailable: true,
     releaseUrl: 'https://example.test/release',
@@ -489,6 +490,91 @@ describe('row anatomy and interaction', () => {
     ).toHaveLength(1)
   })
 
+  it('shows the checked latest value separately from the plan target', () => {
+    const release = wire({
+      id: 'release',
+      shape: 'release',
+      state: 'update',
+      name: 'Library',
+      current: '1.0.0',
+      target: '1.2.0',
+      latest: '2.0.0',
+    })
+    const { tree } = renderView(ready([release]))
+    const text = textOf(tree)
+    expect(text).toContain('row.pinned')
+    expect(text).toContain('1.0.0')
+    expect(text).toContain('row.targetLabel')
+    expect(text).toContain('1.2.0')
+    expect(text).toContain('row.latest')
+    expect(text).toContain('2.0.0')
+  })
+
+  it('shows the running runtime and latest for a range row without a plan target', () => {
+    const node = wire({
+      id: 'node',
+      shape: 'range',
+      state: 'current',
+      name: 'Node.js',
+      group: 'engine',
+      current: '24.18.0',
+      target: null,
+      latest: '25.0.0',
+    })
+    const { tree } = renderView(ready([node]))
+    const text = textOf(tree)
+    expect(text).toContain('row.running')
+    expect(text).not.toContain('row.pinned')
+    expect(text).toContain('24.18.0')
+    expect(text).toContain('row.latest')
+    expect(text).toContain('25.0.0')
+    expect(text).not.toContain('row.targetLabel')
+  })
+
+  it('shows a fork behind its pin as current with the older upstream value', () => {
+    const fork = wire({
+      id: 'fork',
+      shape: 'fork',
+      state: 'current',
+      name: 'Fork',
+      current: '0.4.0',
+      target: null,
+      latest: '0.3.0',
+    })
+    const { tree } = renderView(ready([fork]))
+    const text = textOf(tree)
+    expect(text).toContain('state.current')
+    expect(text).toContain('0.4.0')
+    expect(text).toContain('row.latest')
+    expect(text).toContain('0.3.0')
+    expect(primary(tree).props.disabled).toBe(true)
+  })
+
+  it('states an unavailable latest on a versioned row and omits versions for presence', () => {
+    const failed = wire({
+      id: 'failed',
+      shape: 'release',
+      state: 'could-not-check',
+      name: 'Failed',
+      target: null,
+      latest: null,
+    })
+    const uv = wire({
+      id: 'uv',
+      shape: 'presence',
+      state: 'installed',
+      name: 'uv',
+      current: null,
+      target: null,
+      latest: null,
+    })
+    const failedText = textOf(renderView(ready([failed])).tree)
+    expect(failedText).toContain('row.latestUnavailable')
+    const presenceText = textOf(renderView(ready([uv])).tree)
+    expect(presenceText).not.toContain('row.latestUnavailable')
+    expect(presenceText).not.toContain('row.pinned')
+  })
+
   it('renders the disabled reason as a quiet second line outside the status chip', () => {
     const decision = wire({
       id: 'decision',
@@ -540,6 +626,29 @@ describe('row anatomy and interaction', () => {
     )[0]
     expect(disclosureAfter).toBeDefined()
     expect(disclosureAfter?.props['aria-controls']).toBe('dsh-deps-expand-release')
+  })
+
+  it('substitutes the target in the expanded follow-up steps', () => {
+    const release = wire({
+      id: 'release',
+      shape: 'release',
+      state: 'update',
+      name: 'Library',
+      update: {
+        class: 'edit',
+        command: 'Edit docs/example.md to {target}',
+        followUp: ['Set the `release` inventory entry to `{target}` before regenerating.'],
+      },
+    })
+    const render = renderView(ready([release]))
+    const disclosure = must(
+      findAll(render.tree, (element) => element.props['aria-expanded'] === false)[0],
+      'disclosure',
+    )
+    ;(disclosure.props.onClick as () => void)()
+    const text = textOf(render.tree)
+    expect(text).toContain('Set the `release` inventory entry to `1.1.0` before regenerating.')
+    expect(text).not.toContain('{target}')
   })
 
   it('selects a row without opening its details', () => {

@@ -230,9 +230,10 @@ function baseInventory(): Inventory {
   }
 }
 
-function installScript(toolVersion = '1.1.0'): string {
+function installScript(toolVersion = '1.1.0', apiVersion = toolVersion): string {
   return [
     `$ToolVersion = '${toolVersion}'`,
+    `$ApiVersion = '${apiVersion}'`,
     "Invoke-NativeCapture $UvPath @('tool', 'install', ('hindsight-embed==' + $ToolVersion))",
   ].join('\n')
 }
@@ -370,6 +371,13 @@ describe('dependency inventory agreement', () => {
     expect(problems(files).join('\n')).toContain('$ToolVersion 1.2.0')
   })
 
+  it('fails when only $ApiVersion drifts from $ToolVersion', () => {
+    const files = { ...baseFiles(), 'install.ps1': installScript('1.1.0', '1.2.0') }
+    expect(problems(files).join('\n')).toContain(
+      '$ApiVersion 1.2.0 disagrees with $ToolVersion 1.1.0',
+    )
+  })
+
   it('fails on NOTICE drift for the bundled runtime dependency', () => {
     const files = { ...baseFiles(), 'packages/plugin-codex/NOTICE': notice('0.171.0') }
     expect(problems(files).join('\n')).toContain('bundled @openai/codex 0.171.0')
@@ -471,6 +479,7 @@ describe('dependency inventory agreement', () => {
       ...baseFiles(),
       'install.ps1': [
         "$ToolVersion = '1.1.0'",
+        "$ApiVersion = '1.1.0'",
         "Invoke-NativeCapture $UvPath @('tool', 'install', 'hindsight-embed==')",
       ].join('\n'),
     }
@@ -566,6 +575,7 @@ describe('dependency inventory agreement', () => {
       ...baseFiles(),
       'install.ps1': [
         "$ToolVersion = '1.1.0'",
+        "$ApiVersion = '1.1.0'",
         "Invoke-NativeCapture $UvPath @('tool', 'install', 'hindsight-embed==1.2.0')",
       ].join('\n'),
     }

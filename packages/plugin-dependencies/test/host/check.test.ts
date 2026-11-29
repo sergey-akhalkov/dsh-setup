@@ -98,6 +98,7 @@ describe('release rows', () => {
     const result = resultFor(outcome, 'library')
     expect(result.state).toBe('update')
     expect(result.target).toBe('1.16.0')
+    expect(result.latest).toBe('2.0.0')
     expect(result.detail).toContain('2.0.0')
     expect(result.detail).toContain('decision')
   })
@@ -393,6 +394,8 @@ describe('fork rows', () => {
     })
     const result = resultFor(outcome, 'fork')
     expect(result.state).toBe('current')
+    expect(result.latest).toBe('0.2.0')
+    expect(result.target).toBeNull()
     expect(result.detail).toContain('ahead')
   })
 

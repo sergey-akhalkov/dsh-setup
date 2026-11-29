@@ -1103,7 +1103,9 @@ command or edit that refreshes it, the follow-ups, and a one-line risk. A releas
 against the newest admissible release (the declared range, or the pinned major series when no range
 is declared); a commit row against the newest published release tag's commit by ancestry; a fork row against
 its upstream package version; a range row against the running runtime; and a presence row against
-its declared installation locations. `pnpm validate:repo` derives the required set from the
+its declared installation locations. The installer-owned Hindsight row moves `$ToolVersion` and
+`$ApiVersion` together, because the profile records the latter as `HINDSIGHT_EMBED_API_VERSION`.
+`pnpm validate:repo` derives the required set from the
 lockfiles, `dsh.json`, `defaults.yml`, package manifests, the vendored copies, `install.ps1`, the
 NOTICE files, and the inventory's prerequisite coverage, and fails when a derived upstream has no row
 or a row disagrees with its owner.
@@ -1113,8 +1115,11 @@ grouped by the decision each one needs — **Updates ready**, **Up to date**, **
 **Could not check** — in that order, and a group with no rows is absent. Each row shows a checkbox
 only when it is selectable, its name and monospace id on one line with truncation, a right-aligned
 fixed-width status chip (current, update available, needs a decision, not pinned, installed, not
-installed, needs attention, or could not check), the installed and latest values in monospace, and a
-versioned row's machine presence as a separate fact. A disabled reason is a quiet secondary line, not
+installed, needs attention, or could not check), the installed pin or running runtime and the newest
+checked upstream value in monospace, and a versioned row's machine presence as a separate fact. When
+the plan target differs from the newest checked value, both are named; when the source did not answer,
+the row says `Latest unavailable` instead of repeating the installed value. A presence row has no
+version values. A disabled reason is a quiet secondary line, not
 a second status. Expanding a row shows its check result, owning document, refresh command, follow-ups,
 release link, and risk. The sticky footer states the selected count, a secondary **Select all
 eligible** action, and the one filled primary action; when the primary action is disabled because no
@@ -1136,7 +1141,11 @@ check it keeps that snapshot and marks the latest attempt failed.
 decision, unknown, unpinned, not-installed, and needs-attention rows, and every range or presence row,
 are never selected by hand, by select-all, or by the announced count. The one primary action builds an
 ordered plan — repository work first, then machine work — which stays visible and copyable on the
-page with or without a live session and shows the effects it will not cause. Confirming writes one
+page with or without a live session and shows the effects it will not cause. Every line carries the
+row's documented follow-up steps, including the matching `dependencies.yml` pin edit before any
+regeneration, so the plan can be executed without failing the agreement check. Selecting the vendored
+OpenSpec assets also names the `openspec-cli` inventory row and the documented install command, even
+when the CLI row itself is not selected. Confirming writes one
 composer draft to the live session, appending after whatever the composer already holds, including
 its reference chips; with no live session both draft actions are disabled with the reason while the
 plan stays readable. The page never installs a package, writes a pin, restarts the app, or marks a

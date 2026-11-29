@@ -121,6 +121,8 @@ export const INVENTORY: Inventory = {
         "class": "script",
         "command": "pnpm openspec:update --version {target}",
         "followUp": [
+          "Set the `openspec-assets` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
+          "Set the `openspec-cli` entry in the same inventory and the documented install command in `docs/install.md` to `{target}`.",
           "Run `pnpm gen` and `pnpm build`.",
           "Run `pnpm validate:repo`.",
           "Commit the regenerated assets and lock, then release the version."
@@ -146,6 +148,7 @@ export const INVENTORY: Inventory = {
         "class": "machine",
         "command": "npm install -g @fission-ai/openspec@{target}",
         "followUp": [
+          "Set the `openspec-cli` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
           "Update the documented command in `docs/install.md` to the same version.",
           "Run `pnpm validate:repo`."
         ]
@@ -176,6 +179,7 @@ export const INVENTORY: Inventory = {
         "class": "script",
         "command": "pnpm ponytail:update --version {target}",
         "followUp": [
+          "Set the `ponytail-assets` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
           "Run `pnpm gen` and `pnpm build`.",
           "Run `pnpm validate:repo`.",
           "Commit the regenerated prompt and lock, then release the version."
@@ -201,6 +205,7 @@ export const INVENTORY: Inventory = {
         "class": "script",
         "command": "pnpm answer-page:update --version {target}",
         "followUp": [
+          "Set the `answer-page-assets` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
           "Run `pnpm gen` and `pnpm build`.",
           "Run `pnpm validate:repo`.",
           "Commit the regenerated renderer and lock, then release the version."
@@ -226,6 +231,7 @@ export const INVENTORY: Inventory = {
         "class": "edit",
         "command": "Edit `dsh.json` and `install.ps1` (GitBundles): pin the bundle to {target}",
         "followUp": [
+          "Set the `huashu-design` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
           "Compare the new upstream SKILL.md with the adapter description in `packages/plugin-huashu-design/src/host/index.ts` and re-sync it.",
           "Run `pnpm build`, `pnpm gen`, and `pnpm validate:repo`."
         ]
@@ -250,6 +256,7 @@ export const INVENTORY: Inventory = {
         "class": "edit",
         "command": "Edit the `@vectorize-io/hindsight-coding-agents` pin to {target} in `packages/plugin-hindsight/package.json`, then run `pnpm install`",
         "followUp": [
+          "Set the `hindsight-package` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
           "Run `pnpm build`, `pnpm gen`, and `pnpm validate:repo`.",
           "Release the version that carries the new pin."
         ]
@@ -268,17 +275,19 @@ export const INVENTORY: Inventory = {
       },
       "owner": {
         "document": "install.ps1",
-        "field": "$ToolVersion"
+        "field": "$ToolVersion and $ApiVersion"
       },
       "update": {
         "class": "edit",
-        "command": "Edit `install.ps1` `$ToolVersion` to {target}, then run `install.ps1 -HindsightOnly`",
+        "command": "Edit `install.ps1` `$ToolVersion` and `$ApiVersion` to {target}, then run `install.ps1 -HindsightOnly`",
         "followUp": [
+          "Set the `hindsight-embed` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before rerunning the installer.",
+          "Change both `$ToolVersion` and `$ApiVersion` in `install.ps1`; the profile's `HINDSIGHT_EMBED_API_VERSION` must match.",
           "Run the installer from an ordinary PowerShell window, not a Harness-hosted shell.",
-          "Confirm the pinned tool is installed and the daemon is healthy."
+          "Confirm the pinned tool is installed, the daemon is healthy, and the profile API version matches the pin."
         ]
       },
-      "risk": "The installer owns this pin and the local daemon runtime; a failed update leaves the previous tool installed.",
+      "risk": "The installer owns both version constants and the local daemon runtime; a mismatch leaves the daemon unable to connect, and a failed update leaves the previous tool installed.",
       "presence": {
         "command": "hindsight-embed",
         "locations": [
@@ -307,6 +316,7 @@ export const INVENTORY: Inventory = {
         "class": "edit",
         "command": "Edit the `fflate` pin to {target} in `packages/plugin-hindsight/package.json`, then run `pnpm install`",
         "followUp": [
+          "Set the `fflate` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
           "Run `pnpm build`, `pnpm gen`, and `pnpm validate:repo`."
         ]
       },
@@ -330,6 +340,7 @@ export const INVENTORY: Inventory = {
         "class": "edit",
         "command": "Edit the `@modelcontextprotocol/client` pin to {target} in `packages/plugin-mcp-lazy/package.json`, then run `pnpm install`",
         "followUp": [
+          "Set the `mcp-client` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
           "Run `pnpm build`, `pnpm gen`, and `pnpm validate:repo`.",
           "Verify the lazy proxy still discovers and calls one server."
         ]
@@ -354,6 +365,7 @@ export const INVENTORY: Inventory = {
         "class": "edit",
         "command": "Edit the `yaml` pin to {target} in `packages/plugin-workflows/package.json`, then run `pnpm install`",
         "followUp": [
+          "Set the `yaml` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
           "Run `pnpm build`, `pnpm gen`, and `pnpm validate:repo`.",
           "Run the workflows suite."
         ]
@@ -379,6 +391,7 @@ export const INVENTORY: Inventory = {
         "class": "edit",
         "command": "Edit the `@deepseek-ai/schemastery` range to `~{target}` in `packages/plugin-codex-subagent/package.json`, then run `pnpm install`",
         "followUp": [
+          "Set the `schemastery` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` with range `~{target}` before regenerating.",
           "Run `pnpm build`, `pnpm gen`, and `pnpm validate:repo`."
         ]
       },
@@ -402,6 +415,7 @@ export const INVENTORY: Inventory = {
         "class": "edit",
         "command": "Edit the `@openai/codex` pin to {target} in `packages/plugin-codex-subagent/package.json` and `NOTICE`, then run `pnpm install`",
         "followUp": [
+          "Set the `openai-codex` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
           "Run `pnpm build`, `pnpm gen`, and `pnpm validate:repo`.",
           "Verify the bundled platform binary runs the fork provider."
         ]
@@ -426,6 +440,7 @@ export const INVENTORY: Inventory = {
         "class": "edit",
         "command": "Rebase `packages/plugin-codex-subagent` onto `@deepseek-ai/dsh-subagent-codex` {target} with the fork README procedure",
         "followUp": [
+          "Set the `codex-fork` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
           "Update `NOTICE` and the bundled `@openai/codex` pin together.",
           "Run the fork tests, then `pnpm build`, `pnpm gen`, and `pnpm validate:repo`."
         ]
@@ -460,6 +475,7 @@ export const INVENTORY: Inventory = {
         "class": "edit",
         "command": "Edit the `serena-agent==` pin to {target} in `packages/setup/defaults.yml`",
         "followUp": [
+          "Set the `serena-agent` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
           "Run `pnpm gen` and `pnpm validate:repo`.",
           "Release the version that carries the new pin, then restart the app."
         ]
@@ -540,6 +556,7 @@ export const INVENTORY: Inventory = {
         "class": "machine",
         "command": "npm install --global pnpm@{target}",
         "followUp": [
+          "Set the `pnpm` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
           "Edit `package.json` `packageManager` to the same version.",
           "Run `pnpm install` to regenerate the lockfile."
         ]

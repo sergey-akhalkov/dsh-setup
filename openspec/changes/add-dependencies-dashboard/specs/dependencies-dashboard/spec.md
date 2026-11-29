@@ -87,6 +87,11 @@ disagreeing row.
 - **WHEN** a NOTICE declares an upstream version or a bundled runtime dependency that differs from its fork row
 - **THEN** validation fails and names the fork row
 
+#### Scenario: Installer API version drift
+
+- **WHEN** only the installer's `$ApiVersion` differs from `$ToolVersion` and the inventory pin
+- **THEN** validation fails and names `$ApiVersion`, `$ToolVersion`, and the installer-owned row
+
 #### Scenario: Documented command drift
 
 - **WHEN** the documented global install command for the OpenSpec CLI names a version other than the vendored assets' version
@@ -226,6 +231,36 @@ state, while a presence row's state IS the lookup result.
 - **WHEN** a row's pinned value is current and its command is present on the machine
 - **THEN** the row reports current and states the machine presence separately
 
+### Requirement: Checked upstream value
+
+The check SHALL report the newest upstream value it observed separately from the plan target, so a
+row can state the installed pin or running runtime, the checked latest value, and the target a plan
+would install. A release row's latest value SHALL be the newest published release even when it is
+outside the declared range, a fork row's SHALL be the newest published upstream version, a commit
+row's SHALL be the newest release tag, and a range row's SHALL be the newest published runtime
+release. A presence row has no version values. The latest value MUST be null when the row's source
+did not answer.
+
+#### Scenario: Compatible patch and newer major
+
+- **WHEN** a release row's newest admissible release is a compatible patch and a newer major exists outside its range
+- **THEN** the row reports the patch as its plan target and the newer major as the checked latest value, and its detail states that the major requires a decision
+
+#### Scenario: Fork ahead of upstream
+
+- **WHEN** a fork's pinned version is newer than the newest published upstream version
+- **THEN** the row reports current, states the older upstream value as the checked latest value, and offers no update or plan target
+
+#### Scenario: Unavailable latest
+
+- **WHEN** a source-backed versioned row's source does not answer
+- **THEN** its checked latest value is null, the row states that the latest value is unavailable, and a locally decided range or presence state still stands
+
+#### Scenario: Latest is separate from the target
+
+- **WHEN** a row's checked latest value is newer than its plan target, or older than its installed pin
+- **THEN** the page shows both values so the target and the newest upstream value cannot be confused
+
 ### Requirement: Settings section with a stated count
 
 The page SHALL register as its own section in the application settings, independent of any session and
@@ -296,20 +331,21 @@ one filled primary action; it MUST NOT introduce a page-specific colour, radius,
 #### Scenario: Row anatomy, group headers, and footer hierarchy
 
 - **WHEN** the page renders rows with updates ready, up to date, needs attention, and could not check
-- **THEN** each group heading names its decision and row count, and each row shows a checkbox only when the row is selectable, its name and monospace id on one line with truncation and a title, a right-aligned fixed-width status chip, the installed and latest values in monospace, and any disabled reason as a quiet secondary line that is not part of the status chip
+- **THEN** each group heading names its decision and row count, and each row shows a checkbox only when the row is selectable, its name and monospace id on one line with truncation and a title, a right-aligned fixed-width status chip, the installed pin or running runtime, the plan target when it differs, and the checked latest value in monospace (or `Latest unavailable`), and any disabled reason as a quiet secondary line that is not part of the status chip
 - **AND** the sticky footer states the selected count, places **Select all eligible** as a secondary action beside the single filled primary action, and states the reason when the primary action is disabled because no live session resolves or nothing is selected
 
 ### Requirement: Row detail and next action
 
 A row SHALL expand to show the document that owns its value, the exact command or edit that refreshes
-it, the follow-up steps that make the update effective, the upstream release link, and its risk note. A
-release row that requires a decision SHALL offer one secondary action that writes a composer draft
-asking for that newer release to be assessed; it MUST NOT update anything.
+it, the follow-up steps that make the update effective (including the matching inventory pin edit
+before any regeneration), the upstream release link, and its risk note. A release row that requires a
+decision SHALL offer one secondary action that writes a composer draft asking for that newer release
+to be assessed; it MUST NOT update anything.
 
 #### Scenario: Expanded detail
 
 - **WHEN** the user expands a row
-- **THEN** it shows the owning document, the refresh command, the follow-up steps, the release link, and the risk note
+- **THEN** it shows the owning document, the refresh command, the follow-up steps including the inventory pin edit, the release link, and the risk note
 
 #### Scenario: Decision row next action
 
@@ -326,7 +362,12 @@ The page MUST NOT install a package, write a pin, restart the application, or ma
 #### Scenario: Plan contents
 
 - **WHEN** the user confirms the primary action with repository rows and machine rows selected
-- **THEN** the plan lists each row's current and target value and its command or edit, and states that nothing is installed yet and that a global install needs an application restart
+- **THEN** the plan lists each row's current and target value, its command or edit, and its documented follow-up steps, including the matching inventory pin edit before any regeneration, and states that nothing is installed yet and that a global install needs an application restart
+
+#### Scenario: Inventory pin edit and the OpenSpec CLI pair
+
+- **WHEN** the selected rows include the vendored OpenSpec assets row
+- **THEN** the plan names the `openspec-assets` inventory pin edit and the `openspec-cli` inventory row plus documented install command edit, even when the CLI row is not selected, and both precede the regeneration steps
 
 #### Scenario: Occupied composer
 

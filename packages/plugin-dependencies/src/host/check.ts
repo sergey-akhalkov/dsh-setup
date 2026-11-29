@@ -55,6 +55,12 @@ export interface CheckRow {
   readonly current: string | null
   /** The update target when one exists. */
   readonly target: string | null
+  /**
+   * The newest upstream value the source reported for this check, even when it
+   * is outside the admissible range or older than the pin. Separate from
+   * `target`, which is only what the plan may install.
+   */
+  readonly latest: string | null
   readonly detail: string
   /** False when the row's upstream source failed, even if its local state stands. */
   readonly releaseAvailable: boolean
@@ -141,6 +147,7 @@ function failureRow(
     state: 'could-not-check',
     current: row.pinned,
     target: null,
+    latest: null,
     detail: `Could not check ${row.name}: ${message}. Retry when the source is reachable.`,
     releaseAvailable: false,
     releaseUrl: sourceLink(row) ?? null,
@@ -177,6 +184,7 @@ async function evaluateRelease(
       state: 'unpinned',
       current: null,
       target: null,
+      latest: null,
       detail: 'Nothing is pinned, so there is no target to compare; record a version first.',
       releaseAvailable: true,
       releaseUrl: sourceLink(row) ?? null,
@@ -200,6 +208,7 @@ async function evaluateRelease(
   const base = {
     id: row.id,
     current: row.pinned,
+    latest: newest.release.version,
     releaseAvailable: true,
     releaseUrl: releaseLink(row, newest.release),
     presence,
@@ -246,6 +255,7 @@ async function evaluateRange(
       state: 'could-not-check',
       current: running ?? null,
       target: null,
+      latest: null,
       detail: `The running ${row.runtime ?? 'runtime'} version could not be read.`,
       releaseAvailable: false,
       releaseUrl: null,
@@ -259,6 +269,7 @@ async function evaluateRange(
       state: 'could-not-check',
       current: running,
       target: null,
+      latest: null,
       detail: 'The declared range or the running version is not a version this evaluator accepts.',
       releaseAvailable: false,
       releaseUrl: null,
@@ -268,6 +279,7 @@ async function evaluateRange(
   let releaseAvailable = false
   let releaseUrl: string | null = sourceLink(row) ?? null
   let information = ''
+  let latest: string | null = null
   try {
     const releases = await releasesFor(row, new RowBudget(budget, 1))
     const normalized = normalizeRange(range)
@@ -275,6 +287,7 @@ async function evaluateRange(
     const newest = newestFrom(releases)
     if (newest === undefined) throw new SourceError('the source answered with no usable version')
     releaseAvailable = true
+    latest = newest.release.version
     if (inside !== undefined) {
       information =
         position === 'inside'
@@ -297,6 +310,7 @@ async function evaluateRange(
       state: 'current',
       current: running,
       target: null,
+      latest,
       detail: `Running ${running} is inside ${range}.${information}`,
       releaseAvailable,
       releaseUrl,
@@ -308,6 +322,7 @@ async function evaluateRange(
     state: 'needs-attention',
     current: running,
     target: null,
+    latest,
     detail: `Running ${running} is outside ${range}; install a supported runtime.${information}`,
     releaseAvailable,
     releaseUrl,
@@ -333,6 +348,7 @@ async function evaluateFork(
   const base = {
     id: row.id,
     current: row.pinned,
+    latest: newest.release.version,
     releaseAvailable: true,
     releaseUrl: releaseLink(row, newest.release),
     presence,
@@ -376,6 +392,7 @@ async function evaluateCommit(
   const base = {
     id: row.id,
     current: row.pinned,
+    latest: resolved.tag,
     releaseAvailable: true,
     releaseUrl: newest.link,
     tag: resolved.tag,
@@ -422,6 +439,7 @@ async function evaluatePresence(
       state: 'installed',
       current: null,
       target: null,
+      latest: null,
       detail: `Installed at ${result.path ?? spec.command}.`,
       releaseAvailable: true,
       releaseUrl: sourceLink(row) ?? null,
@@ -434,6 +452,7 @@ async function evaluatePresence(
       state: 'could-not-check',
       current: null,
       target: null,
+      latest: null,
       detail: 'A declared location could not be read, so absence is not proven. Retry the check.',
       releaseAvailable: false,
       releaseUrl: sourceLink(row) ?? null,
@@ -445,6 +464,7 @@ async function evaluatePresence(
     state: 'not-installed',
     current: null,
     target: null,
+    latest: null,
     detail: `Not found at any declared location; install ${spec.command} and retry.`,
     releaseAvailable: true,
     releaseUrl: sourceLink(row) ?? null,
@@ -487,6 +507,7 @@ function rangeDeadlineRow(
     state: position === 'inside' ? 'current' : 'needs-attention',
     current: running,
     target: null,
+    latest: null,
     detail: `Running ${running} is ${position === 'inside' ? 'inside' : 'outside'} ${range}. The release source is unavailable.`,
     releaseAvailable: false,
     releaseUrl: sourceLink(row) ?? null,

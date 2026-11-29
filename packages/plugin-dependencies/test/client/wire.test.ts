@@ -12,6 +12,7 @@ function validRow(overrides: Record<string, unknown> = {}) {
     state: 'update',
     current: '1.0.0',
     target: '1.1.0',
+    latest: '1.1.0',
     detail: 'Update.',
     releaseAvailable: true,
     releaseUrl: 'https://example.test/release',
@@ -82,6 +83,33 @@ describe('list payload decoder', () => {
   it('rejects a malformed version for the row shape', () => {
     expect(decodeSnapshot(payload([validRow({ current: 'latest' })]))).toBeUndefined()
     expect(decodeSnapshot(payload([validRow({ target: 'v1.1.0' })]))).toBeUndefined()
+  })
+
+  it('decodes the checked latest value separately from the target', () => {
+    const decoded = decodeSnapshot(payload([validRow({ latest: '2.0.0' })]))
+    expect(decoded?.rows[0]?.latest).toBe('2.0.0')
+    expect(decoded?.rows[0]?.target).toBe('1.1.0')
+    expect(decodeSnapshot(payload([validRow({ latest: null })]))?.rows[0]?.latest).toBeNull()
+    expect(decodeSnapshot(payload([{ ...validRow(), latest: undefined }]))).toBeUndefined()
+    expect(decodeSnapshot(payload([validRow({ latest: 'latest' })]))).toBeUndefined()
+  })
+
+  it('accepts a release tag as the checked latest on a commit row', () => {
+    const decoded = decodeSnapshot(
+      payload([
+        validRow({
+          shape: 'commit',
+          state: 'current',
+          current: COMMIT,
+          target: null,
+          latest: 'v1.17.0',
+        }),
+      ]),
+    )
+    expect(decoded?.rows[0]?.latest).toBe('v1.17.0')
+    expect(
+      decodeSnapshot(payload([validRow({ shape: 'presence', current: null, latest: '1.0.0' })])),
+    ).toBeUndefined()
   })
 
   it('rejects a malformed owner, update, or presence fact', () => {
