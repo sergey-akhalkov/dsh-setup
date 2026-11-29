@@ -58,7 +58,10 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   renamed quietly with a state icon (`⏳` working, `💤` idle, `📦` archived). Subagent sessions and
   fork children get no topic. The name is truncated to Telegram's 128-character limit. Archive
   renames the topic and stops routing; history stays. A topic Telegram reports missing is recreated
-  once; a second failure is reported in `/sessions`.
+  once; a second failure is reported in `/sessions`. If Telegram creates a topic but its response is
+  lost, the automatic retry can create a duplicate; text sent to the unlinked copy is ignored, so
+  confirm the linked topic in the picker before deleting the duplicate, then retry explicitly from
+  `/sessions`.
 - **Notifications.** A completed turn sends one new message with the final assistant text, trimmed to
   the configured cap and marked when trimmed. An error sends one message; a paired `agent/error` and
   turn-end error produce one. Telegram never notifies on an edit, so status changes are quiet renames.
@@ -79,23 +82,26 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   the next uncommitted offset. The offset advances only across a contiguous prefix of settled updates
   and an entry retires only after the target session's flush resolves `true`. A vanished session or a
   permanently invalid request is consumed once and reported; a transient detach stays retryable.
-- **Rate limits and link previews.** All sends and edits share one group queue at about twenty
-  messages per minute with `retry_after`; text over the cap is trimmed. Every send and edit carrying
-  session text disables link previews, so a URL in a session result triggers no Telegram-side fetch.
+- **Rate limits and link previews.** Completion and notice sends and their edits share one group
+  queue at about twenty messages per minute with `retry_after`; text over the cap is trimmed.
+  Question and approval keyboard edits call the Telegram client directly and do not use that queue,
+  so a rate-limited approval edit is discarded and the previous keyboard can stay visible until a
+  later edit succeeds. Every send and edit carrying session text disables link previews, so a URL in
+  a session result triggers no Telegram-side fetch.
 
 ## Configuration
 
-| Key              | Default  | Meaning                                                   |
-| ---------------- | -------- | --------------------------------------------------------- |
-| `enabled`        | `false`  | Row switch; the setup ships it disabled                   |
-| `token`          | —        | Bot token from @BotFather; machine-local, never committed |
-| `ownerId`        | —        | Numeric Telegram user id of the only human member         |
-| `chatId`         | —        | Numeric private forum group id (negative)                 |
-| `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60              |
-| `debounceMs`     | `400`    | Quiet window before typed text is admitted                |
-| `maxTextChars`   | `3500`   | Completion/notice cap, capped at 4096                     |
-| `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome      |
-| `questionTtlMs`  | `900000` | How long an actionable question message stays answerable  |
+| Key              | Default  | Meaning                                                                                                                   |
+| ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`        | omitted  | Optional mirror switch; omit it. The setup ships the row `disabled: true`, and an explicit `false` keeps the bridge inert |
+| `token`          | —        | Bot token from @BotFather; machine-local, never committed                                                                 |
+| `ownerId`        | —        | Numeric Telegram user id of the only human member                                                                         |
+| `chatId`         | —        | Numeric private forum group id (negative)                                                                                 |
+| `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                              |
+| `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                           |
+| `maxTextChars`   | `3500`   | Completion/notice cap, capped at 4096                                                                                     |
+| `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome                                                                      |
+| `questionTtlMs`  | `900000` | How long an actionable question message stays answerable                                                                  |
 
 Without a token, owner id, or chat id the bridge logs one informational line and makes no Telegram
 request. The durable routing state is `.dsh-setup-telegram.json` in the Harness home; it is derived

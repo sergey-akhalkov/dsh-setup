@@ -162,17 +162,21 @@ token, owner id, and group id. The served group must contain only the owner and 
 owner binds it with `/start`. The full security model, setup, limits, and the pending live transport
 spike are in [telegram.md](telegram.md).
 
-| Key              | Default  | Meaning                                                  |
-| ---------------- | -------- | -------------------------------------------------------- |
-| `enabled`        | `false`  | Row switch; the setup ships the row disabled             |
-| `token`          | —        | Bot token from @BotFather; never committed or logged     |
-| `ownerId`        | —        | Numeric Telegram user id of the only human member        |
-| `chatId`         | —        | Numeric private forum group id (negative)                |
-| `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60             |
-| `debounceMs`     | `400`    | Quiet window before typed text is admitted               |
-| `maxTextChars`   | `3500`   | Completion/notice cap, capped at 4096                    |
-| `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome     |
-| `questionTtlMs`  | `900000` | How long an actionable question message stays answerable |
+| Bundle                                                      | Row                  | Setup default | Guide                      |
+| ----------------------------------------------------------- | -------------------- | ------------- | -------------------------- |
+| [`@dsh-setup/plugin-telegram`](../packages/plugin-telegram) | `dsh-setup-telegram` | disabled      | [telegram.md](telegram.md) |
+
+| Key              | Default  | Meaning                                                                                                                   |
+| ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`        | omitted  | Optional mirror switch; omit it. The setup ships the row `disabled: true`, and an explicit `false` keeps the bridge inert |
+| `token`          | —        | Bot token from @BotFather; never committed or logged                                                                      |
+| `ownerId`        | —        | Numeric Telegram user id of the only human member                                                                         |
+| `chatId`         | —        | Numeric private forum group id (negative)                                                                                 |
+| `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                              |
+| `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                           |
+| `maxTextChars`   | `3500`   | Completion/notice cap, capped at 4096                                                                                     |
+| `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome                                                                      |
+| `questionTtlMs`  | `900000` | How long an actionable question message stays answerable                                                                  |
 
 ## Answer pages
 
