@@ -6,6 +6,7 @@ import {
   type ConcentratedFindingClass,
   concentratedFindingClasses,
   containedRecordTarget,
+  preparedReviewDigest,
   publishReviewOutcome,
   type ReviewAttemptHandle,
   type ReviewAttemptOutcome,
@@ -13,7 +14,9 @@ import {
   type ReviewRunInput,
   type ReviewRunResult,
   readReviewRecordFingerprint,
+  readSettledReviewRound,
   recordReviewFailure,
+  type SettledReviewRound,
   sectionReviewDigest,
 } from './review.js'
 import {
@@ -32,7 +35,7 @@ import {
   readReviewThreadSequenceStrict,
   reviewThreadSettlementSequence,
 } from './review-snapshot.js'
-import { settleStep, type WorkflowRun } from './runs.js'
+import { setRunStatus, settleStep, type WorkflowRun } from './runs.js'
 
 /**
  * The engine-side review scheduler: it admits one prepared review immediately
@@ -562,8 +565,17 @@ export class ReviewScheduler {
       }
       entry.request = { ...entry.request, baseline: entry.baseline }
     }
-    // The baseline read may have awaited; disposal or a successor can land
-    // while it is pending, so ownership is checked again before start.
+    if (this.disposed || !this.queue.owns(entry.file.id)) return
+    // A settled verdict on the digest this attempt would review is final: a
+    // queued or supervisor retry must not start another reviewer on unchanged
+    // inputs. An unconsumed explicit request stays the owner's fresh round.
+    const stored = await this.storedVerdictFor(entry)
+    if (stored !== undefined) {
+      await this.settleStoredVerdict(entry, stored)
+      return
+    }
+    // The stored-verdict read may have awaited; disposal or a successor can
+    // land while it is pending, so ownership is checked again before start.
     if (this.disposed || !this.queue.owns(entry.file.id)) return
     entry.started = true
     // A fresh provider attempt needs a fresh settlement identity. A resumed run
@@ -629,6 +641,71 @@ export class ReviewScheduler {
       if (timer !== undefined) clearTimeout(timer)
     }
     void this.finish(entry, attempt)
+  }
+
+  /**
+   * The settled non-PASS record at the digest this attempt would review, if one
+   * exists. The record's own digest is computed by the same formula the attempt
+   * would record, so a retry of unchanged inputs is recognized exactly.
+   */
+  private async storedVerdictFor(entry: ScheduledEntry): Promise<SettledReviewRound | undefined> {
+    const request = entry.request
+    if (request.step.review === undefined) return undefined
+    // An unconsumed explicit request is the owner's deliberate fresh round.
+    if (
+      request.run.context.explicitReview === true &&
+      request.run.context.explicitReviewConsumed !== true
+    ) {
+      return undefined
+    }
+    const recordId = request.prepared.section?.recordId ?? entry.taskId
+    const digest = preparedReviewDigest(request.prepared, request.step)
+    const settled = await readSettledReviewRound({
+      workspace: entry.workspace,
+      definition: request.definition,
+      step: request.step,
+      change: entry.change,
+      ...(recordId === undefined ? {} : { recordId }),
+      ...(request.prepared.section === undefined
+        ? {}
+        : { covered: request.prepared.section.covered.map((task) => task.id) }),
+      // A whole-scope record is due only at its prepared digest.
+      ...(request.step.review.scope === 'task' ? {} : { digests: [digest] }),
+    }).catch(() => undefined)
+    if (settled === undefined || settled.verdict === 'PASS') return undefined
+    const recordScope =
+      typeof settled.record.scopeDigest === 'string' ? settled.record.scopeDigest : undefined
+    if (recordScope !== undefined) {
+      return request.prepared.scopeDigest === recordScope ? settled : undefined
+    }
+    return settled.digest === digest ? settled : undefined
+  }
+
+  /** Settle the queued attempt from the stored record without a new reviewer. */
+  private async settleStoredVerdict(
+    entry: ScheduledEntry,
+    settled: SettledReviewRound,
+  ): Promise<void> {
+    const now = Date.now()
+    const blocked = settled.verdict === 'FINDINGS'
+    const reason = `the review is settled on ${settled.verdict} at the current reviewed digest (record ${settled.recordPath}); no reviewer was started because nothing changed since that verdict`
+    const run = setRunStatus(
+      settleStep(entry.run, entry.request.step.id, blocked ? 'blocked' : 'failed', {
+        at: now,
+        reason,
+        evidence: { kind: 'record', path: settled.recordPath, digest: settled.digest },
+      }),
+      blocked ? 'blocked' : 'failed',
+      now,
+      reason,
+    )
+    await this.host.persistRun(entry.workspace, run).catch(() => undefined)
+    this.lastSettled.set(entry.run.id, {
+      state: 'failed',
+      recordPath: settled.recordPath,
+      verdict: settled.verdict,
+    })
+    await this.queue.complete(entry, 'failed')
   }
 
   /** Re-check and re-prepare a queued entry's inputs exactly once. */

@@ -10,6 +10,7 @@ import * as review from '../src/host/review.ts'
 import {
   ProviderStartError,
   portableApprovalOf,
+  preparedReviewDigest,
   type ReviewRecord,
   type ReviewRunInput,
   recordReviewFailure,
@@ -563,6 +564,84 @@ describe('thread record evidence', () => {
     })
     expect(calls).toBe(2)
     expect(await durable()).toMatchObject({ threadId: 'thread-Y', sequence: 2 })
+    scheduler.dispose()
+  })
+
+  it('does not retry a queued attempt whose unit settled at the same digest', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const def = definition()
+    const run = runFor(def)
+    const step = def.steps[0]
+    if (step === undefined) throw new Error('test step missing')
+    const preparedDigest = preparedReviewDigest({ specDigest: digest }, step)
+    const recordPath = join(root, '.dsh/workflows/records/spec-review/auth/spec.json')
+    let calls = 0
+    const runner: SubagentRunner = {
+      run: async () => {
+        calls += 1
+        // A competing round publishes a verdict at this attempt's digest while
+        // this activation fails before starting.
+        await mkdir(join(root, '.dsh', 'workflows', 'records', 'spec-review', 'auth'), {
+          recursive: true,
+        })
+        await writeFile(
+          recordPath,
+          `${JSON.stringify({
+            definition: 'spec-review',
+            rule: 'spec-review',
+            change: 'auth',
+            phase: 'spec',
+            scope: 'whole',
+            digest: preparedDigest,
+            verdict: 'FINDINGS',
+            findings: [
+              {
+                severity: 'P1',
+                class: 'missing-test',
+                title: 'a finding',
+                evidence: 'the finding stands',
+                fix: 'repair it',
+              },
+            ],
+            target: { provider: 'codex-subagent' },
+            reviewer: 'codex',
+            time: '2026-11-29T00:00:00.000Z',
+          })}\n`,
+          'utf8',
+        )
+        throw new ProviderStartError('the provider did not start')
+      },
+    }
+    const persisted: WorkflowRun[] = []
+    const scheduler = new ReviewScheduler(
+      { enabled: true, maxAttempts: 2, baseDelayMs: 20, maxDelayMs: 20 },
+      {
+        persistRun: async (_workspace, entry) => {
+          persisted.push(entry)
+          return entry
+        },
+        discardSnapshot: async () => undefined,
+        preserveThreads: async () => undefined,
+      },
+    )
+    const admission = await scheduler.enqueue({
+      workspace: root,
+      run,
+      request: requestFor(def, run, root, digest, runner),
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    expect(admission.kind).toBe('accepted')
+    await waitFor(() => calls >= 1)
+    // Let the retry backoff fire: the guard must find the record instead of
+    // starting a second reviewer.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(calls).toBe(1)
+    const blocked = persisted.find(
+      (entry) => entry.steps.find((candidate) => candidate.id === 'review')?.state === 'blocked',
+    )
+    expect(blocked).toBeDefined()
     scheduler.dispose()
   })
 

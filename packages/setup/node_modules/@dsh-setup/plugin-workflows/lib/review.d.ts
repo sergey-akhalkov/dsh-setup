@@ -189,6 +189,8 @@ export interface ReviewRecord {
     readonly sectionTitle?: string;
     readonly taskIds?: readonly string[];
     readonly digest: string;
+    /** The scoped digest of the change's owned surface; digest stays the full binding. */
+    readonly scopeDigest?: string;
     readonly worktreeDigest?: string;
     /** The snapshot tree the verdict was rendered from; a focused re-review diffs from it. */
     readonly reviewedTree?: string;
@@ -347,6 +349,8 @@ export interface ReviewRunInput {
         readonly tree?: string;
         /** The frozen change-artifact digest for a task review. */
         readonly artifactDigest?: string;
+        /** The digest of the change's owned surface, used for due-ness checks. */
+        readonly scopeDigest?: string;
         /** The frozen checkout to run in; absent means the live worktree. */
         readonly reviewCwd?: string;
         /**
@@ -432,6 +436,34 @@ export declare function recordReviewFailure(input: {
         readonly reuse: 'resumed' | 'created' | 'inferred';
     };
 }): Promise<ReviewRunResult>;
+/** The digest one prepared attempt records; the single formula settlement uses. */
+export declare function preparedReviewDigest(prepared: ReviewRunInput['prepared'], step: Step): string;
+/**
+ * The digests a fresh attempt on one unit would record from the given live
+ * inputs. A snapshot attempt binds the frozen input tree; a live fallback binds
+ * the worktree digest, so both are candidates and a record from either path can
+ * prove the unit unchanged.
+ */
+export declare function reviewUnitDigests(input: {
+    readonly step: Step;
+    readonly section?: SectionReview;
+    readonly specDigest: string;
+    readonly tree?: string;
+    readonly live?: string;
+}): readonly string[];
+/**
+ * The digest a fresh attempt on one live unit would record, computed from the
+ * workspace now. Compared with a settled record so an unchanged unit starts no
+ * new round; an unreadable input yields no candidates and the caller stays due.
+ */
+export declare function currentReviewUnitDigests(input: {
+    readonly workspace: string;
+    readonly change: string;
+    readonly step: Step;
+    readonly section?: SectionReview;
+    readonly runGit: GitRunner;
+    readonly signal?: AbortSignal;
+}): Promise<readonly string[]>;
 /**
  * The step's record contract narrowed to the ERROR verdict, when it is one.
  * Shared with the intake, which consumes a current matching ERROR without

@@ -99,3 +99,13 @@ export declare function sectionCoverage(markdown: string, key: string, taskIds: 
 } | {
     readonly error: string;
 };
+/**
+ * The code paths one review unit's plan headings own, used to scope its review
+ * digest: a section uses its own heading, a task its enclosing heading, and a
+ * whole-scope unit every heading. An unrelated file outside these paths must not
+ * make a settled unit due again.
+ */
+export declare function reviewOwnedPaths(markdown: string, unit?: {
+    readonly sectionKey?: string;
+    readonly taskId?: string;
+}): readonly string[];

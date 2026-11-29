@@ -3,6 +3,7 @@ import z from '@deepseek-ai/schemastery';
 import { type Definition, type Step } from './definitions.js';
 import { type ObservedEvent } from './evaluate.js';
 import { type JournalInput } from './journal.js';
+import { type SectionReview } from './review.js';
 import { type DefinitionEvent } from './triggers.js';
 /** Workflows: a read-only Host recorder and the Workflows conversation view. */
 export declare const name = "@dsh-setup/plugin-workflows";
@@ -36,6 +37,13 @@ export interface ResolvedCheckpointApplicability {
     readonly enforceParallel: boolean;
 }
 export declare const DEFAULT_CHECKPOINT_APPLICABILITY: ResolvedCheckpointApplicability;
+/** The run context of one section-scope task review. */
+interface SectionRun {
+    readonly key: string;
+    /** The stable 16-hex record id the step's evidence path names. */
+    readonly recordId: string;
+    readonly taskIds: readonly string[];
+}
 /** One review run whose admission may still be in flight for a unit. */
 export interface StartingReview {
     readonly id: string;
@@ -52,6 +60,13 @@ export interface StartingReview {
  * identity matches the built-in review, and another workspace never matches.
  */
 export declare function startingReviewUnitIdOf(entries: Iterable<StartingReview>, workspace: string, definition: Definition, step: Step, change: string, definitions: readonly Definition[], exclude?: string): string | undefined;
+/**
+ * Resolve a section run against one tasks.md copy: the submitted covered ids
+ * must still be checked tasks of the same section, so a changed set needs a
+ * fresh review instead of a silently widened one. Exported for tests that build
+ * a settled section record at the current digest.
+ */
+export declare function resolveSectionReview(markdown: string, run: SectionRun, change: string, frozen: boolean): SectionReview;
 /**
  * Register the recorder. Every listener is observe-only: it never calls
  * `agent.steer`, `agent.inject`, or a tool, and a thrown observation is
@@ -89,3 +104,4 @@ export interface WorkflowsConfig {
  */
 export declare const Config: ReturnType<typeof z.object>;
 export declare function apply(ctx: Context, config?: WorkflowsConfig): void;
+export {};

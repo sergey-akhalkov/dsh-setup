@@ -19,8 +19,9 @@ import { isInside } from './fs-change.js'
 import type { GitRunner } from './git.js'
 import { readPortableApproval, reviewerBinding, taskReviewCoverage } from './parity.js'
 import { checkpointRecordError, localRecordError, portableRecordError } from './projection.js'
-import { containsHarnessState, reviewInputTree } from './review-snapshot.js'
+import { containsHarnessState, reviewInputTree, scopedReviewTree } from './review-snapshot.js'
 import type { RunEvidence } from './runs.js'
+import { reviewOwnedPaths } from './tasks.js'
 
 /**
  * The evidence verifier. It is a pure-ish function over the workspace and the
@@ -666,6 +667,27 @@ export function reviewDigest(input: {
     : hashParts(['whole-review-worktree-v1', input.specDigest, input.tree])
 }
 
+/** The scoped whole-worktree digest a scoped integration record binds. */
+async function scopedCurrentWorktreeDigest(
+  workspace: string,
+  change: string,
+  specDigest: string | undefined,
+  runGit: GitRunner,
+): Promise<string | undefined> {
+  if (specDigest === undefined) return undefined
+  const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`)
+  if (plan === undefined) return undefined
+  const owned = reviewOwnedPaths(plan.text, {})
+  const tree = await scopedReviewTree(
+    workspace,
+    join(workspace, 'openspec', 'changes', change),
+    owned,
+    runGit,
+    AbortSignal.timeout(60_000),
+  ).catch(() => undefined)
+  return tree === undefined ? undefined : reviewDigest({ scope: 'whole', specDigest, tree })
+}
+
 function mismatch(detail: string, path?: string, item?: string): EvidenceCheck {
   return failure('record-mismatch', detail, path, item)
 }
@@ -924,31 +946,47 @@ async function recordCheck(
       )
     }
     const current = await currentSpecDigest(context.workspace, change.text)
-    const tree =
-      worktreeBound && context.runGit !== undefined
-        ? await reviewInputTree(
-            context.workspace,
-            { dir: join(context.workspace, 'openspec', 'changes', change.text) },
-            context.runGit,
-            AbortSignal.timeout(60_000),
-          ).catch(() => undefined)
+    // A scoped record binds only the change's owned paths: an unrelated commit
+    // must not stale it. Older records keep the full-worktree comparison.
+    const scoped =
+      worktreeBound && typeof record.scopeDigest === 'string' && context.runGit !== undefined
+        ? await scopedCurrentWorktreeDigest(context.workspace, change.text, current, context.runGit)
         : undefined
-    const currentDigest =
-      current === undefined || (worktreeBound && tree === undefined)
-        ? undefined
-        : reviewDigest({
-            scope: 'whole',
-            specDigest: current,
-            ...(tree === undefined ? {} : { tree }),
-          })
-    if (currentDigest === undefined || record.digest !== currentDigest) {
-      return mismatch(
-        worktreeBound
-          ? 'the whole-worktree record is stale for the current worktree or change artifacts'
-          : 'the whole-spec record is stale for the current change artifacts',
-        path.text,
-        item,
-      )
+    if (worktreeBound && typeof record.scopeDigest === 'string') {
+      if (scoped === undefined || record.scopeDigest !== scoped) {
+        return mismatch(
+          'the whole-worktree record is stale for the change’s reviewed paths or artifacts',
+          path.text,
+          item,
+        )
+      }
+    } else {
+      const tree =
+        worktreeBound && context.runGit !== undefined
+          ? await reviewInputTree(
+              context.workspace,
+              { dir: join(context.workspace, 'openspec', 'changes', change.text) },
+              context.runGit,
+              AbortSignal.timeout(60_000),
+            ).catch(() => undefined)
+          : undefined
+      const currentDigest =
+        current === undefined || (worktreeBound && tree === undefined)
+          ? undefined
+          : reviewDigest({
+              scope: 'whole',
+              specDigest: current,
+              ...(tree === undefined ? {} : { tree }),
+            })
+      if (currentDigest === undefined || record.digest !== currentDigest) {
+        return mismatch(
+          worktreeBound
+            ? 'the whole-worktree record is stale for the current worktree or change artifacts'
+            : 'the whole-spec record is stale for the current change artifacts',
+          path.text,
+          item,
+        )
+      }
     }
   } else if (evidence.digest !== undefined && record.digest !== evidence.digest) {
     return mismatch(`the record digest is not "${evidence.digest}"`, path.text, item)

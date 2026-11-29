@@ -161,6 +161,14 @@ export declare class ReviewScheduler {
     constructor(limits: QueueLimits, host: ReviewSchedulerHost);
     /** The queue's start hook: start the target and report once it is live. */
     private start;
+    /**
+     * The settled non-PASS record at the digest this attempt would review, if one
+     * exists. The record's own digest is computed by the same formula the attempt
+     * would record, so a retry of unchanged inputs is recognized exactly.
+     */
+    private storedVerdictFor;
+    /** Settle the queued attempt from the stored record without a new reviewer. */
+    private settleStoredVerdict;
     /** Re-check and re-prepare a queued entry's inputs exactly once. */
     private reprepareIfChanged;
     /** Settle a finished attempt: retry (publishing nothing) or publish once. */
