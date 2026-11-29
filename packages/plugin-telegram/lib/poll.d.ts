@@ -24,7 +24,8 @@ export interface PollLoopOptions {
     readonly onRateLimited?: (retryAfterMs: number) => void;
     readonly onTransient?: (error: unknown) => void;
     readonly onGap?: () => void;
-    readonly onSuccess?: () => void;
+    /** Called with the actual successful fetch time, after the page is handled. */
+    readonly onSuccess?: (fetchedAt: number) => void;
     readonly retentionMs?: number;
     readonly now?: () => number;
     readonly sleep?: (ms: number) => Promise<void>;

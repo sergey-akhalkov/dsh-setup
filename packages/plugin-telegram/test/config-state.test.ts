@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { defaultStatePath, resolveConfig } from '../src/host/config.js'
+import { UPDATE_RETENTION_MS } from '../src/host/poll.js'
 import {
   defaultState,
   type InboxEntry,
@@ -270,6 +271,39 @@ describe('durable bridge state', () => {
     store.stage(entries)
     expect(store.state.inbox).toHaveLength(501)
     expect(new StateStore(path).state.inbox).toHaveLength(501)
+  })
+
+  it('extends the monitoring deadline from the fetch time, not the drain completion', () => {
+    let now = 0
+    const store = new StateStore(tempPath(), () => now)
+    store.bind(-100)
+    store.setAudience(true)
+    now = 1000
+    store.refreshAudienceDeadline(500)
+    expect(store.state.audienceExpiresAt).toBe(500 + UPDATE_RETENTION_MS)
+    // A fetch after the window closed cannot revive the verification.
+    now = UPDATE_RETENTION_MS + 2000
+    store.refreshAudienceDeadline(UPDATE_RETENTION_MS + 1000)
+    expect(store.isDeliveryEnabled()).toBe(false)
+  })
+
+  it('discards a redelivered update below the committed offset', () => {
+    const store = new StateStore(tempPath())
+    store.save((state) => {
+      state.offset = 102
+      state.uncommittedOffset = 102
+    })
+    store.stage([
+      {
+        updateId: 1,
+        offset: 2,
+        kind: 'ignore',
+        status: 'staged',
+        createdAt: 0,
+      },
+    ])
+    expect(store.state.inbox).toEqual([])
+    expect(store.state.offset).toBe(102)
   })
 
   it('advances across absent server-pruned update ids without dropping staged actions', () => {

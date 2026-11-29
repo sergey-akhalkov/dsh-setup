@@ -90,3 +90,51 @@ export function errorMessageOf(error) {
         return error.message;
     return 'unknown error';
 }
+/** The RPC/request identity one session message carries (DSH writes `source.rpcId`). */
+function messageSourceRequestId(message) {
+    if (!isRecord(message))
+        return undefined;
+    const source = message.source;
+    if (!isRecord(source))
+        return undefined;
+    const id = source.rpcId ?? source.requestId;
+    return typeof id === 'string' ? id : undefined;
+}
+/** Whether a session log holds durable admission evidence for one request id. */
+export function requestInEvents(events, requestId) {
+    for (const event of events) {
+        const data = event.data;
+        if (!isRecord(data))
+            continue;
+        if (event.type === 'user/message' && messageSourceRequestId(data) === requestId)
+            return true;
+        if (event.type === 'agent/inbox/spliced') {
+            const inserted = data.inserted;
+            if (Array.isArray(inserted)) {
+                if (inserted.some((message) => messageSourceRequestId(message) === requestId))
+                    return true;
+            }
+        }
+        if (data.requestId === requestId)
+            return true;
+    }
+    return false;
+}
+/** Positive evidence that one question call was recorded in the persisted log. */
+export function questionCallInLog(events, callId) {
+    return events.some((event) => {
+        const data = event.data;
+        if (!isRecord(data))
+            return false;
+        if (data.callId === callId)
+            return true;
+        if (isRecord(data.source) && data.source.callId === callId)
+            return true;
+        if (isRecord(data.message)) {
+            const message = data.message;
+            if (message.toolCallId === callId || message.id === callId)
+                return true;
+        }
+        return false;
+    });
+}

@@ -32,8 +32,6 @@ export class TopicManager {
     }
     /** Read or create the topic for one session; an archived or failed one is not recreated. */
     async ensure(sessionId, title) {
-        if (this.options.canAct?.() === false)
-            return undefined;
         if (this.options.isRoot?.(sessionId) === false)
             return undefined;
         const existing = this.record(sessionId);
@@ -53,6 +51,9 @@ export class TopicManager {
             }
             return undefined;
         }
+        // Never create while the audience gate is closed.
+        if (this.options.canAct?.() === false)
+            return undefined;
         const chatId = this.options.chatId();
         if (chatId === undefined)
             return undefined;
@@ -69,6 +70,9 @@ export class TopicManager {
             return;
         for (const topic of this.records()) {
             if (topic.status !== 'creating' || topic.archived)
+                continue;
+            // A creation already in flight must not consume the recorded retry.
+            if (this.creating.has(topic.sessionId))
                 continue;
             // A gated run neither creates nor consumes the retry.
             if (this.options.canAct?.() === false || this.options.chatId() !== chatId)
@@ -101,26 +105,15 @@ export class TopicManager {
         if (chatId === undefined)
             return undefined;
         const topic = this.record(sessionId);
-        if (topic !== undefined && (topic.archived || topic.status !== 'failed'))
+        if (topic === undefined)
+            return undefined;
+        // Only a currently failed, unarchived mapping may restart creation.
+        if (topic.archived || topic.status !== 'failed')
             return topic;
-        const title = topic?.title ?? this.resolveTitle(sessionId);
         this.options.state.save((state) => {
             const existing = state.topics[sessionId];
-            if (existing === undefined) {
-                state.topics[sessionId] = {
-                    sessionId,
-                    threadId: null,
-                    title,
-                    status: 'creating',
-                    retryConsumed: true,
-                    replacements: 0,
-                    archived: false,
-                    messageId: null,
-                    createdAt: this.now(),
-                    updatedAt: this.now(),
-                };
+            if (existing === undefined)
                 return;
-            }
             existing.status = 'creating';
             existing.retryConsumed = true;
             existing.lastError = undefined;
@@ -140,10 +133,45 @@ export class TopicManager {
     /** Mark one session archived: persist the marker even while delivery is gated. */
     archive(sessionId) {
         const topic = this.options.state.archiveTopic(sessionId);
-        if (topic !== undefined && topic.threadId !== null && this.options.canAct?.() !== false) {
-            this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, 'archived'));
+        if (topic === undefined)
+            return undefined;
+        this.options.outbox.stopTypingSession(sessionId);
+        if (topic.threadId !== null && this.options.canAct?.() !== false) {
+            this.renameArchived(topic);
         }
         return topic;
+    }
+    /** Retry every archive rename that has not reached Telegram yet. */
+    retryPendingArchiveRenames() {
+        if (this.options.canAct?.() === false)
+            return;
+        for (const topic of this.records()) {
+            if (!topic.archived || topic.threadId === null)
+                continue;
+            if (topic.archiveRenamePending !== true)
+                continue;
+            this.renameArchived(topic);
+        }
+    }
+    /** The current thread id for one session, resolved at notification send time. */
+    currentThreadId(sessionId) {
+        return this.record(sessionId)?.threadId ?? undefined;
+    }
+    renameArchived(topic) {
+        const threadId = topic.threadId;
+        if (threadId === null)
+            return;
+        this.options.outbox.editTopicName(threadId, topicName(topic.title, 'archived'), {
+            onSuccess: () => {
+                this.options.state.save((state) => {
+                    const record = state.topics[topic.sessionId];
+                    if (record === undefined)
+                        return;
+                    delete record.archiveRenamePending;
+                    record.updatedAt = this.now();
+                });
+            },
+        });
     }
     /** Refresh the raw session title used by later names. */
     setTitle(sessionId, title) {
@@ -181,7 +209,12 @@ export class TopicManager {
             record.threadId = null;
             record.updatedAt = this.now();
         });
-        return await this.startCreating(sessionId, chatId, true);
+        const replacement = await this.startCreating(sessionId, chatId, true);
+        if (replacement?.threadId !== null && replacement?.threadId !== undefined) {
+            // A running turn keeps showing typing on the new thread.
+            this.options.outbox.retargetTyping(sessionId, replacement.threadId);
+        }
+        return replacement;
     }
     async startCreating(sessionId, chatId, explicit) {
         const pending = this.creating.get(sessionId);

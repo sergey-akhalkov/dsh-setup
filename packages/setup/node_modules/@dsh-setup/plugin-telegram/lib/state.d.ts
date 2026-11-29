@@ -21,6 +21,8 @@ export interface TopicRecord {
     createdAt: number;
     updatedAt: number;
     lastError?: string;
+    /** A quiet archive rename still awaits a successful edit. */
+    archiveRenamePending?: boolean;
 }
 /** One journaled update action. Prompts carry the exact text and target. */
 export interface InboxEntry {
@@ -132,8 +134,11 @@ export declare class StateStore {
     bind(chatId: number): void;
     /** Persist the audience verification result and delivery gate. */
     setAudience(verified: boolean, reason?: string): void;
-    /** Extend the monitoring deadline after a successful poll while delivery is open. */
-    refreshAudienceDeadline(): void;
+    /**
+     * Extend the monitoring deadline from the successful fetch time, never from a
+     * later drain completion, and never revive an expired verification.
+     */
+    refreshAudienceDeadline(fetchedAt?: number): void;
     /** Whether the stored group id differs from the configured one. */
     bindingMismatch(chatId: number): boolean;
     /** True when a page action is authorized for delivery right now. */
@@ -161,6 +166,16 @@ export declare class StateStore {
      * @returns delivered and skipped journal counts.
      */
     settleForRebind(): {
+        readonly delivered: number;
+        readonly skipped: number;
+    };
+    /**
+     * Rebind and retire the old group's records in one atomic write: the new chat
+     * id, the delivered/skipped outcomes resolved by the caller, and the
+     * authorizing command's committed offset land together. A crash therefore
+     * cannot erase the staged `/start` while keeping the old binding.
+     */
+    rebind(chatId: number, authorizingOffset: number, outcomes?: ReadonlyMap<number, InboxEntry['outcome']>): {
         readonly delivered: number;
         readonly skipped: number;
     };

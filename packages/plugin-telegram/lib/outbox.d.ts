@@ -57,7 +57,11 @@ export declare class Outbox {
     private readonly pendingEdits;
     private readonly scheduledEdits;
     private readonly lastTypingAt;
-    private readonly typingTimers;
+    /** Active typing turns keyed by session (one refresher per turn). */
+    private readonly typingTurns;
+    /** At most one queued typing action per turn key. */
+    private readonly typingPending;
+    private typingEpoch;
     constructor(options: OutboxOptions);
     /** Switch groups; jobs enqueued for the old group are dropped. */
     setChatId(chatId: number): void;
@@ -75,22 +79,46 @@ export declare class Outbox {
         readonly maxChars?: number;
         readonly force?: boolean;
     }): Promise<TelegramMessage>;
+    /**
+     * Send one new message whose topic is resolved when the job actually runs, so
+     * a quiet rename that repaired a missing thread is visible to the completion.
+     */
+    sendResolved(resolveThread: () => number | undefined, text: string, options?: {
+        readonly replyMarkup?: InlineKeyboard | null;
+        readonly maxChars?: number;
+        readonly force?: boolean;
+    }): Promise<void>;
     /** Edit one message through the same gate, group budget, and trimming rule. */
     editMessage(messageId: number, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;
         readonly maxChars?: number;
         readonly force?: boolean;
     }): Promise<boolean>;
-    /** Queue a quiet topic-name edit; only the latest name per topic is sent. */
-    editTopicName(threadId: number, name: string): void;
-    /** Show typing once, throttled per topic. */
+    /**
+     * Queue a quiet topic-name edit; only the latest name per topic is sent.
+     * `onSuccess` runs for each name that actually reached Telegram.
+     */
+    editTopicName(threadId: number, name: string, options?: {
+        readonly onSuccess?: () => void;
+    }): void;
+    /** Show typing once, throttled per topic (direct calls outside a tracked turn). */
     typing(threadId: number | undefined): void;
-    /** Keep the typing indicator alive for as long as a turn keeps running. */
-    startTyping(threadId: number | undefined): void;
-    /** Stop refreshing typing and forget its throttle record. */
-    stopTyping(threadId: number): void;
-    /** Stop every typing refresher (turn end, unload, group switch). */
+    /**
+     * Keep the typing indicator alive for as long as a turn keeps running. The
+     * session key owns one refresher and at most one queued action.
+     */
+    startTyping(threadId: number | undefined, sessionKey?: string): void;
+    /** Stop refreshing typing for one thread (optionally scoped to a session key). */
+    stopTyping(threadId: number | undefined, sessionKey?: string): void;
+    /** Stop one tracked turn's refresher; its pending queued action is dropped at dispatch. */
+    stopTypingSession(sessionKey: string): void;
+    /** Move an open turn's typing refresher to a replacement thread. */
+    retargetTyping(sessionKey: string, threadId: number): void;
+    /** Stop every typing refresher (unload or group switch). */
     stopAllTyping(): void;
+    private refreshTyping;
+    /** Enqueue at most one typing action per turn key, checked again at dispatch. */
+    private queueTyping;
     /** Wait until every queued and running job has settled. */
     idle(): Promise<void>;
     private enqueue;

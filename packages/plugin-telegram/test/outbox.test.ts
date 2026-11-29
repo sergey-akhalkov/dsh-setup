@@ -158,6 +158,60 @@ describe('outbound queue', () => {
     expect(clock.time).toBeGreaterThanOrEqual(7000)
   })
 
+  it('applies a typing action rate limit to the shared group cooldown', async () => {
+    const { outbox, telegram, clock } = makeOutbox(3000)
+    telegram.actionErrors.push(new TelegramError('rate-limited', 'limited', 12_000))
+    outbox.typing(5)
+    await outbox.send(1, 'queued behind a discarded typing action')
+    expect(telegram.actions).toHaveLength(0)
+    expect(telegram.sent[0]?.at).toBeGreaterThanOrEqual(12_000)
+    expect(clock.time).toBeGreaterThanOrEqual(12_000)
+  })
+
+  it('sends the newest rename after a rate-limited cooldown, not the stale name', async () => {
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    telegram.editTopicErrors.push(new TelegramError('rate-limited', 'limited', 7000))
+    let outbox: Outbox
+    let injected = false
+    outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 0,
+      now: clock.now,
+      sleep: (ms) => {
+        clock.time += ms
+        if (!injected) {
+          injected = true
+          outbox.editTopicName(10, '💤 idle')
+        }
+        return Promise.resolve()
+      },
+    })
+    outbox.editTopicName(10, '⏳ working')
+    await outbox.idle()
+    expect(telegram.topicEdits.map((edit) => edit.name)).toEqual(['💤 idle'])
+    expect(clock.time).toBeGreaterThanOrEqual(7000)
+  })
+
+  it('drops a queued typing action after its turn stops', async () => {
+    const { outbox, telegram } = makeOutbox(3000)
+    outbox.startTyping(7, 'session-a')
+    outbox.stopTyping(7, 'session-a')
+    await outbox.idle()
+    expect(telegram.actions).toHaveLength(0)
+  })
+
+  it('keeps one refresher and one pending action per active turn', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    outbox.startTyping(7, 'session-a')
+    outbox.startTyping(7, 'session-a')
+    await outbox.idle()
+    expect(telegram.actions).toHaveLength(1)
+    outbox.stopTyping(7, 'session-a')
+  })
+
   it('refreshes typing while a turn runs and stops on request', async () => {
     const realNow = (): number => Date.now()
     const telegram = new FakeTelegram()

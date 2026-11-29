@@ -38,13 +38,12 @@ export interface AgentLike {
   readonly status?: string
 }
 
-/** One Session-list row. */
+/** One Session-list row (the real list contract names the fork parent). */
 export interface SessionSummaryLike {
   readonly sessionId: string
   readonly origin?: 'subagent'
-  /** A fork child is seeded and names its parent; neither is a root session. */
-  readonly isSeeded?: boolean
-  readonly parentSession?: string
+  /** A fork child names its parent; it is not a root session. */
+  readonly parentSessionId?: string
   readonly running?: boolean
   readonly updatedAt?: number
 }
@@ -148,6 +147,8 @@ export type ApprovalOutcomeLike = 'allowed-once' | 'rejected' | 'cancelled' | 'u
 /** The subset of the user-questions service used for a late answer. */
 export interface UserQuestionsLike {
   answer(agent: AgentLike, callId: string, answer: AskUserQuestionAnswerLike): boolean
+  /** The durable projection of one call: `{pending:true}` stays answerable. */
+  pending?(sessionId: string, callId: string): { readonly pending?: boolean } | undefined
 }
 
 /** The subset of the session-title service used here. */
@@ -163,6 +164,15 @@ export interface TypertGatewayLike {
 /** The subset of the workspace registry used for archive reconciliation. */
 export interface WorkspaceRegistryLike {
   readonly archivedSessionIds: readonly string[]
+}
+
+/** The subset of the session-query service that can read a cold stored log. */
+export interface SessionQueryLike {
+  inspectSession<T>(
+    sessionId: string,
+    read: (session: SessionLike) => T,
+    signal?: AbortSignal,
+  ): Promise<T>
 }
 
 /** The logger facade the bridge writes through. */
@@ -264,4 +274,45 @@ export function errorMessageOf(error: unknown): string {
   if (error instanceof Error) return error.message
   if (isRecord(error) && typeof error.message === 'string') return error.message
   return 'unknown error'
+}
+
+/** The RPC/request identity one session message carries (DSH writes `source.rpcId`). */
+function messageSourceRequestId(message: unknown): string | undefined {
+  if (!isRecord(message)) return undefined
+  const source = message.source
+  if (!isRecord(source)) return undefined
+  const id = source.rpcId ?? source.requestId
+  return typeof id === 'string' ? id : undefined
+}
+
+/** Whether a session log holds durable admission evidence for one request id. */
+export function requestInEvents(events: readonly SessionEventLike[], requestId: string): boolean {
+  for (const event of events) {
+    const data = event.data
+    if (!isRecord(data)) continue
+    if (event.type === 'user/message' && messageSourceRequestId(data) === requestId) return true
+    if (event.type === 'agent/inbox/spliced') {
+      const inserted = data.inserted
+      if (Array.isArray(inserted)) {
+        if (inserted.some((message) => messageSourceRequestId(message) === requestId)) return true
+      }
+    }
+    if (data.requestId === requestId) return true
+  }
+  return false
+}
+
+/** Positive evidence that one question call was recorded in the persisted log. */
+export function questionCallInLog(events: readonly SessionEventLike[], callId: string): boolean {
+  return events.some((event) => {
+    const data = event.data
+    if (!isRecord(data)) return false
+    if (data.callId === callId) return true
+    if (isRecord(data.source) && data.source.callId === callId) return true
+    if (isRecord(data.message)) {
+      const message = data.message
+      if (message.toolCallId === callId || message.id === callId) return true
+    }
+    return false
+  })
 }

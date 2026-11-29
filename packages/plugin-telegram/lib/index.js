@@ -6,7 +6,7 @@ import { Outbox } from './outbox.js';
 import { QuestionBroker } from './questions.js';
 import { SessionObserver } from './session-observer.js';
 import { StateStore } from './state.js';
-import { isRootSession, settledQuestionCallOf } from './surfaces.js';
+import { isRootSession, questionCallInLog, settledQuestionCallOf } from './surfaces.js';
 import { TelegramClient } from './telegram-client.js';
 import { TopicManager } from './topics.js';
 /** Cordis plugin name, equal to the package name. */
@@ -21,6 +21,7 @@ export const inject = [
     'sessionTitle',
     'typertGateway',
     'workspaceRegistry',
+    'sessionQuery',
 ];
 /** Register one Host event without importing the DSH event catalogs into this package. */
 function listen(ctx, name, listener, options) {
@@ -44,6 +45,7 @@ export function apply(ctx, config = {}) {
     const sessionTitle = ctx.get('sessionTitle');
     const typertGateway = ctx.get('typertGateway');
     const workspaceRegistry = ctx.get('workspaceRegistry');
+    const sessionQuery = ctx.get('sessionQuery');
     if (sessions === undefined ||
         controller === undefined ||
         userQuestions === undefined ||
@@ -101,7 +103,12 @@ export function apply(ctx, config = {}) {
             if (settledQuestionCallOf(event) === callId)
                 return false;
         }
-        return true;
+        // The durable projection wins when the service exposes it; otherwise require
+        // positive evidence that this call was recorded in the persisted log.
+        const projection = userQuestions.pending?.(session.id, callId);
+        if (projection !== undefined)
+            return projection.pending !== false;
+        return questionCallInLog(session.snapshotEvents(), callId);
     };
     const answerLate = async (sessionId, callId, answer) => {
         // Positive evidence from the persisted log before an agent is ever resolved:
@@ -157,6 +164,8 @@ export function apply(ctx, config = {}) {
             const listed = await controller.list({});
             return listed.items.some((item) => item.sessionId === sessionId);
         },
+        isArchived: (sessionId) => topics.record(sessionId)?.archived === true ||
+            workspaceRegistry?.archivedSessionIds.includes(sessionId) === true,
         warn: (message) => logger.warn(message),
     });
     bridge = new Bridge({
@@ -180,6 +189,7 @@ export function apply(ctx, config = {}) {
         sessionTitle,
         typertGateway,
         workspaceRegistry,
+        sessionQuery,
         logger: logger,
     });
     listen(ctx, 'session/event', (session, event) => observer.observe(session, event));

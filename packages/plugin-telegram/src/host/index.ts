@@ -23,13 +23,14 @@ import type {
   SessionControllerLike,
   SessionEventLike,
   SessionLike,
+  SessionQueryLike,
   SessionsLike,
   SessionTitleLike,
   TypertGatewayLike,
   UserQuestionsLike,
   WorkspaceRegistryLike,
 } from './surfaces.js'
-import { isRootSession, settledQuestionCallOf } from './surfaces.js'
+import { isRootSession, questionCallInLog, settledQuestionCallOf } from './surfaces.js'
 import { TelegramClient } from './telegram-client.js'
 import { TopicManager } from './topics.js'
 
@@ -46,6 +47,7 @@ export const inject = [
   'sessionTitle',
   'typertGateway',
   'workspaceRegistry',
+  'sessionQuery',
 ]
 
 /** Register one Host event without importing the DSH event catalogs into this package. */
@@ -78,6 +80,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const sessionTitle = ctx.get('sessionTitle') as SessionTitleLike | undefined
   const typertGateway = ctx.get('typertGateway') as TypertGatewayLike | undefined
   const workspaceRegistry = ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
+  const sessionQuery = ctx.get('sessionQuery') as SessionQueryLike | undefined
   if (
     sessions === undefined ||
     controller === undefined ||
@@ -136,7 +139,11 @@ export function apply(ctx: Context, config: Config = {}): void {
     for (const event of session.snapshotEvents()) {
       if (settledQuestionCallOf(event) === callId) return false
     }
-    return true
+    // The durable projection wins when the service exposes it; otherwise require
+    // positive evidence that this call was recorded in the persisted log.
+    const projection = userQuestions.pending?.(session.id, callId)
+    if (projection !== undefined) return projection.pending !== false
+    return questionCallInLog(session.snapshotEvents(), callId)
   }
   const answerLate = async (
     sessionId: string,
@@ -190,6 +197,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       const listed = await controller.list({})
       return listed.items.some((item) => item.sessionId === sessionId)
     },
+    isArchived: (sessionId) =>
+      topics.record(sessionId)?.archived === true ||
+      workspaceRegistry?.archivedSessionIds.includes(sessionId) === true,
     warn: (message) => logger.warn(message),
   })
   bridge = new Bridge({
@@ -213,6 +223,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     sessionTitle,
     typertGateway,
     workspaceRegistry,
+    sessionQuery,
     logger: logger as BridgeLogger,
   })
   listen(ctx, 'session/event', (session: SessionLike, event: SessionEventLike) =>

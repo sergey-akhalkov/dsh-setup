@@ -69,6 +69,13 @@ export class Journal {
                 notice: `Session ${entry.sessionId.slice(0, 8)} no longer exists; the prompt was skipped.`,
             };
         }
+        // The archive may have landed while the existence lookup was in flight.
+        if (this.options.isArchived?.(entry.sessionId) === true) {
+            return {
+                kind: 'terminal',
+                notice: 'This session was archived; its queued prompt was skipped.',
+            };
+        }
         try {
             await controller.prompt({
                 requestId: entry.requestId,

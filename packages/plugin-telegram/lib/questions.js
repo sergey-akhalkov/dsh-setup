@@ -326,7 +326,13 @@ export class QuestionBroker {
     async settleMessage(record, text) {
         record.state = 'settled';
         record.updatedAt = this.now();
-        this.options.state.save();
+        this.options.state.save((state) => {
+            const target = state.questions[record.callRef];
+            if (target === undefined)
+                return;
+            target.state = 'settled';
+            target.updatedAt = this.now();
+        });
         if (record.messageId === null)
             return;
         const marker = markerLine(record);
@@ -376,7 +382,13 @@ export class QuestionBroker {
         if (outcome === 'closed') {
             record.state = 'expired';
             record.updatedAt = this.now();
-            this.options.state.save();
+            this.options.state.save((state) => {
+                const target = state.questions[record.callRef];
+                if (target === undefined)
+                    return;
+                target.state = 'expired';
+                target.updatedAt = this.now();
+            });
             await this.settleMessage(record, OUTCOME.questionClosed);
             await this.notice(record.threadId, OUTCOME.questionClosed);
             return;
@@ -518,10 +530,19 @@ export class QuestionBroker {
             if (record.state !== 'open')
                 return true;
             if (failed === undefined) {
-                if (messageId !== null)
+                if (messageId !== null) {
                     record.messageId = messageId;
-                record.updatedAt = this.now();
-                this.options.state.save();
+                    record.updatedAt = this.now();
+                    // A failed unrelated write may have reloaded the state: address the
+                    // persisted record by callRef instead of the detached object.
+                    this.options.state.save((state) => {
+                        const target = state.questions[record.callRef];
+                        if (target === undefined)
+                            return;
+                        target.messageId = messageId;
+                        target.updatedAt = this.now();
+                    });
+                }
                 return true;
             }
             if (failed instanceof TelegramError &&
@@ -531,9 +552,16 @@ export class QuestionBroker {
                 await this.sleep(this.options.actionableRetryMs ?? 5000);
                 if (record.state !== 'open')
                     return true;
-                record.copyId = this.generateId(6);
+                const nextCopy = this.generateId(6);
+                record.copyId = nextCopy;
                 record.updatedAt = this.now();
-                this.options.state.save();
+                this.options.state.save((state) => {
+                    const target = state.questions[record.callRef];
+                    if (target === undefined)
+                        return;
+                    target.copyId = nextCopy;
+                    target.updatedAt = this.now();
+                });
                 continue;
             }
             this.options.logger?.warn(`question delivery failed: ${failed instanceof Error ? failed.message : 'unknown error'}`);

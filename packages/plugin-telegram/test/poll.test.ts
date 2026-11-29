@@ -123,6 +123,36 @@ describe('long-poll lifecycle', () => {
     expect(gaps).toBe(1)
   })
 
+  it('detects a retention gap when the fetch itself crosses the window', async () => {
+    let now = 0
+    let gaps = 0
+    const successAt: number[] = []
+    let calls = 0
+    const loop = new PollLoop({
+      getUpdates: () => {
+        calls += 1
+        if (calls === 2) now = 2500
+        return Promise.resolve([])
+      },
+      currentOffset: () => 0,
+      handlePage: () => Promise.resolve(),
+      drain: () => Promise.resolve(),
+      pollTimeoutSec: 30,
+      onUnauthorized: () => undefined,
+      onGap: () => {
+        gaps += 1
+      },
+      onSuccess: (fetchedAt) => successAt.push(fetchedAt),
+      retentionMs: 1000,
+      now: () => now,
+    })
+    await loop.runOnce()
+    now = 500
+    await loop.runOnce()
+    expect(gaps).toBe(1)
+    expect(successAt.at(-1)).toBe(2500)
+  })
+
   it('stages and handles every update of a page', async () => {
     const pages: number[][] = []
     const loop = new PollLoop({

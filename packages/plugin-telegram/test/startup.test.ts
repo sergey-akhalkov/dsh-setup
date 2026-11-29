@@ -108,6 +108,8 @@ describe('telegram plugin entry point', () => {
       {},
       { token: 'secret' },
       { token: 'secret', ownerId: 42 },
+      { token: 'secret', chatId: -100 },
+      { ownerId: 42, chatId: -100 },
       { enabled: false, token: 'secret', ownerId: 42, chatId: -100 },
     ]
     for (const config of configs) {

@@ -1,5 +1,8 @@
+import { mkdirSync, rmdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { TRIM_MARKER } from '../src/host/outbox.js'
 import { parseActionMarker } from '../src/host/router.js'
+import { StateStore } from '../src/host/state.js'
 import type {
   AskUserQuestionAnswerLike,
   AskUserQuestionRequestLike,
@@ -395,6 +398,7 @@ describe('questions from Telegram', () => {
       expect(parseActionMarker(message.text)).toBeDefined()
       expect([...message.text].length).toBeLessThanOrEqual(60)
     }
+    expect(harness.telegram.sent.some((message) => message.text.includes(TRIM_MARKER))).toBe(true)
     const last = harness.telegram.sent.at(-1)
     const marker = parseActionMarker(last?.text)
     await harness.questions.handleCallback('cb', marker?.callRef ?? '', marker?.copyId ?? '', 0, 1)
@@ -493,6 +497,50 @@ describe('questions from Telegram', () => {
     gate.release()
     await expect(pending).resolves.toEqual(guiAnswer)
     expect(Object.values(harness.state.state.questions)[0]?.state).toBe('expired')
+  })
+
+  it('writes the retried copy id into the persisted record after a reload', async () => {
+    const harness = createHarness()
+    const original = harness.telegram.sendMessage.bind(harness.telegram)
+    let first = true
+    let release: (() => void) | undefined
+    harness.telegram.sendMessage = (chatId, text, options = {}) => {
+      if (first) {
+        first = false
+        return new Promise((_resolve, reject) => {
+          release = () => reject(networkError())
+        })
+      }
+      return original(chatId, text, options)
+    }
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [
+        { id: 'q1', question: 'Reloaded copy', options: [{ label: 'A' }] },
+      ]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => Object.keys(harness.state.state.questions).length === 1)
+    // An unrelated failed write rolls the in-memory state back and detaches records.
+    mkdirSync(`${harness.path}.tmp`)
+    try {
+      expect(() => harness.state.save()).toThrow()
+    } finally {
+      rmdirSync(`${harness.path}.tmp`)
+    }
+    release?.()
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const marker = parseActionMarker(harness.telegram.sent.at(-1)?.text)
+    expect(marker).toBeDefined()
+    const persisted = new StateStore(harness.path).state.questions[marker?.callRef ?? '']
+    expect(persisted?.copyId).toBe(marker?.copyId)
+    await harness.questions.handleReply(
+      marker?.callRef ?? '',
+      marker?.copyId ?? '',
+      'retried answer',
+    )
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: [], custom: 'retried answer' }],
+    })
   })
 
   it('passes an expired question through to the downstream answerer', async () => {
@@ -655,6 +703,7 @@ describe('approvals from Telegram', () => {
     const sent = harness.telegram.sent.at(-1)
     expect(parseActionMarker(sent?.text)).toBeDefined()
     expect([...(sent?.text ?? '')].length).toBeLessThanOrEqual(80)
+    expect(sent?.text).toContain(TRIM_MARKER)
   })
 
   it('starts the approval deadline at admission, before the send completes', async () => {

@@ -84,7 +84,14 @@ export class Outbox {
   private readonly pendingEdits = new Map<number, string>()
   private readonly scheduledEdits = new Set<number>()
   private readonly lastTypingAt = new Map<number, number>()
-  private readonly typingTimers = new Map<number, ReturnType<typeof setInterval>>()
+  /** Active typing turns keyed by session (one refresher per turn). */
+  private readonly typingTurns = new Map<
+    string,
+    { threadId: number; timer?: ReturnType<typeof setInterval> }
+  >()
+  /** At most one queued typing action per turn key. */
+  private readonly typingPending = new Set<string>()
+  private typingEpoch = 0
 
   constructor(options: OutboxOptions) {
     this.client = options.client
@@ -146,6 +153,28 @@ export class Outbox {
     )
   }
 
+  /**
+   * Send one new message whose topic is resolved when the job actually runs, so
+   * a quiet rename that repaired a missing thread is visible to the completion.
+   */
+  sendResolved(
+    resolveThread: () => number | undefined,
+    text: string,
+    options: {
+      readonly replyMarkup?: InlineKeyboard | null
+      readonly maxChars?: number
+      readonly force?: boolean
+    } = {},
+  ): Promise<void> {
+    const trimmed = trimText(text, options.maxChars ?? 3500)
+    const generation = this.generation
+    const force = options.force === true
+    return this.enqueue(async () => {
+      const threadId = resolveThread()
+      await this.sendWithRetry(threadId, trimmed, options.replyMarkup, generation, force)
+    }, force)
+  }
+
   /** Edit one message through the same gate, group budget, and trimming rule. */
   editMessage(
     messageId: number,
@@ -175,8 +204,15 @@ export class Outbox {
     }, force)
   }
 
-  /** Queue a quiet topic-name edit; only the latest name per topic is sent. */
-  editTopicName(threadId: number, name: string): void {
+  /**
+   * Queue a quiet topic-name edit; only the latest name per topic is sent.
+   * `onSuccess` runs for each name that actually reached Telegram.
+   */
+  editTopicName(
+    threadId: number,
+    name: string,
+    options: { readonly onSuccess?: () => void } = {},
+  ): void {
     if (!this.isEnabled()) return
     this.pendingEdits.set(threadId, name)
     if (this.scheduledEdits.has(threadId)) return
@@ -189,10 +225,17 @@ export class Outbox {
         while (next !== undefined) {
           this.pendingEdits.delete(target)
           await this.gate()
+          // A newer name may have arrived while this job waited for its slot.
+          const latest = this.pendingEdits.get(target)
+          if (latest !== undefined) {
+            this.pendingEdits.delete(target)
+            next = latest
+          }
           if (generation !== this.generation) return
           if (!this.isEnabled()) return
           try {
             await this.client.editForumTopic(this.chatId, target, next)
+            options.onSuccess?.()
           } catch (error) {
             if (
               error instanceof TelegramError &&
@@ -203,13 +246,17 @@ export class Outbox {
               if (replacement === undefined) {
                 this.report(error, 'topic rename')
               } else {
+                // Carry the newest queued name to the replacement thread.
+                const latest = this.pendingEdits.get(target) ?? next
+                this.pendingEdits.delete(target)
                 target = replacement
-                this.pendingEdits.set(target, next)
+                this.pendingEdits.set(target, latest)
               }
             } else if (error instanceof TelegramError && error.code === 'rate-limited') {
-              // Keep the latest pending rename and honor retry_after on the next turn.
+              // Keep the latest pending rename and honor retry_after on the next turn;
+              // never overwrite a newer name that arrived while this attempt waited.
               this.applyFailurePolicy(error)
-              this.pendingEdits.set(target, next)
+              if (!this.pendingEdits.has(target)) this.pendingEdits.set(target, next)
             } else {
               this.report(error, 'topic rename')
             }
@@ -221,52 +268,123 @@ export class Outbox {
         this.scheduledEdits.delete(target)
         // An edit that arrived after the last loop check still has to go out.
         const pending = this.pendingEdits.get(target)
-        if (pending !== undefined) this.editTopicName(target, pending)
+        if (pending !== undefined) this.editTopicName(target, pending, options)
       }
     }).catch(() => undefined)
   }
 
-  /** Show typing once, throttled per topic. */
+  /** Show typing once, throttled per topic (direct calls outside a tracked turn). */
   typing(threadId: number | undefined): void {
+    if (threadId === undefined) return
+    this.queueTyping(
+      `direct:${String(threadId)}`,
+      threadId,
+      () => this.isEnabled(),
+      () => threadId,
+    )
+  }
+
+  /**
+   * Keep the typing indicator alive for as long as a turn keeps running. The
+   * session key owns one refresher and at most one queued action.
+   */
+  startTyping(threadId: number | undefined, sessionKey = `thread:${String(threadId)}`): void {
     if (threadId === undefined || !this.isEnabled()) return
+    this.stopTypingSession(sessionKey)
+    const turn = { threadId } as { threadId: number; timer?: ReturnType<typeof setInterval> }
+    // Never schedule at zero when the throttle seam is disabled in tests.
+    const interval = this.typingIntervalMs > 0 ? this.typingIntervalMs : 1000
+    turn.timer = setInterval(() => this.refreshTyping(sessionKey), interval)
+    if (typeof turn.timer === 'object' && 'unref' in turn.timer) turn.timer.unref?.()
+    this.typingTurns.set(sessionKey, turn)
+    this.refreshTyping(sessionKey)
+  }
+
+  /** Stop refreshing typing for one thread (optionally scoped to a session key). */
+  stopTyping(threadId: number | undefined, sessionKey?: string): void {
+    if (sessionKey !== undefined) {
+      this.stopTypingSession(sessionKey)
+    } else if (threadId !== undefined) {
+      for (const [key, turn] of [...this.typingTurns]) {
+        if (turn.threadId === threadId) this.stopTypingSession(key)
+      }
+    }
+    if (threadId !== undefined) this.lastTypingAt.delete(threadId)
+  }
+
+  /** Stop one tracked turn's refresher; its pending queued action is dropped at dispatch. */
+  stopTypingSession(sessionKey: string): void {
+    const turn = this.typingTurns.get(sessionKey)
+    if (turn?.timer !== undefined) clearInterval(turn.timer)
+    this.typingTurns.delete(sessionKey)
+    if (turn !== undefined) this.lastTypingAt.delete(turn.threadId)
+  }
+
+  /** Move an open turn's typing refresher to a replacement thread. */
+  retargetTyping(sessionKey: string, threadId: number): void {
+    const turn = this.typingTurns.get(sessionKey)
+    if (turn === undefined) return
+    const previous = turn.threadId
+    turn.threadId = threadId
+    this.lastTypingAt.delete(previous)
+    this.lastTypingAt.delete(threadId)
+    this.refreshTyping(sessionKey)
+  }
+
+  /** Stop every typing refresher (unload or group switch). */
+  stopAllTyping(): void {
+    for (const turn of this.typingTurns.values()) {
+      if (turn.timer !== undefined) clearInterval(turn.timer)
+    }
+    this.typingTurns.clear()
+    this.typingPending.clear()
+    this.lastTypingAt.clear()
+    this.typingEpoch += 1
+  }
+
+  private refreshTyping(sessionKey: string): void {
+    const turn = this.typingTurns.get(sessionKey)
+    if (turn === undefined) return
+    this.queueTyping(
+      sessionKey,
+      turn.threadId,
+      () => {
+        const active = this.typingTurns.get(sessionKey)
+        return active !== undefined && this.isEnabled()
+      },
+      () => this.typingTurns.get(sessionKey)?.threadId,
+    )
+  }
+
+  /** Enqueue at most one typing action per turn key, checked again at dispatch. */
+  private queueTyping(
+    key: string,
+    threadId: number,
+    isActive: () => boolean,
+    resolveThread: () => number | undefined,
+  ): void {
+    if (!this.isEnabled()) return
     const now = this.now()
     const previous = this.lastTypingAt.get(threadId)
     if (previous !== undefined && now - previous < this.typingIntervalMs) return
+    if (this.typingPending.has(key)) return
     this.lastTypingAt.set(threadId, now)
+    this.typingPending.add(key)
+    const epoch = this.typingEpoch
     void this.enqueue(async () => {
       try {
-        await this.client.sendChatAction(this.chatId, threadId)
+        // The turn may have ended, a replacement moved it, or the host unloaded.
+        if (epoch !== this.typingEpoch || !isActive()) return
+        if (!this.isEnabled()) return
+        const target = resolveThread()
+        if (target === undefined) return
+        await this.client.sendChatAction(this.chatId, target)
       } catch (error) {
         this.report(error, 'typing action')
+      } finally {
+        this.typingPending.delete(key)
       }
     }).catch(() => undefined)
-  }
-
-  /** Keep the typing indicator alive for as long as a turn keeps running. */
-  startTyping(threadId: number | undefined): void {
-    if (threadId === undefined || !this.isEnabled()) return
-    this.stopTyping(threadId)
-    this.typing(threadId)
-    // Never schedule at zero when the throttle seam is disabled in tests.
-    const interval = this.typingIntervalMs > 0 ? this.typingIntervalMs : 1000
-    const timer = setInterval(() => this.typing(threadId), interval)
-    if (typeof timer === 'object' && 'unref' in timer) timer.unref?.()
-    this.typingTimers.set(threadId, timer)
-  }
-
-  /** Stop refreshing typing and forget its throttle record. */
-  stopTyping(threadId: number): void {
-    const timer = this.typingTimers.get(threadId)
-    if (timer !== undefined) clearInterval(timer)
-    this.typingTimers.delete(threadId)
-    this.lastTypingAt.delete(threadId)
-  }
-
-  /** Stop every typing refresher (turn end, unload, group switch). */
-  stopAllTyping(): void {
-    for (const timer of this.typingTimers.values()) clearInterval(timer)
-    this.typingTimers.clear()
-    this.lastTypingAt.clear()
   }
 
   /** Wait until every queued and running job has settled. */
@@ -399,9 +517,13 @@ export class Outbox {
   }
 
   private report(error: unknown, action: string): void {
-    if (error instanceof TelegramError && error.code === 'forbidden') {
-      this.onForbidden?.(error)
-      return
+    if (error instanceof TelegramError) {
+      // Even a discarded typing job or rename must pace every queued operation.
+      if (error.code === 'rate-limited') this.applyFailurePolicy(error)
+      if (error.code === 'forbidden') {
+        this.onForbidden?.(error)
+        return
+      }
     }
     this.onWarning?.(`${action} failed: ${error instanceof Error ? error.message : String(error)}`)
   }

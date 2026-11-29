@@ -96,25 +96,31 @@ export class SessionObserver {
       if (turn !== undefined) this.openTurns.set(sessionId, turn)
       if (threadId !== undefined) {
         this.options.topics.rename(sessionId, 'working')
-        this.options.outbox.startTyping(threadId)
+        this.options.outbox.startTyping(threadId, sessionId)
       }
       return
     }
     if (event.type === 'step/start') {
-      if (threadId !== undefined) this.options.outbox.startTyping(threadId)
+      if (threadId !== undefined) this.options.outbox.startTyping(threadId, sessionId)
       return
     }
     const end = turnEndOf(event)
     if (end === undefined) return
     this.openTurns.delete(sessionId)
-    if (threadId !== undefined) this.options.outbox.stopTyping(threadId)
+    this.options.outbox.stopTyping(threadId, sessionId)
     this.options.topics.rename(sessionId, 'idle')
     if (threadId === undefined) return
+    // Resolve the topic when the queued message actually sends: a quiet edit may
+    // have replaced the thread while this completion waited in the queue.
+    const resolveThread = (): number | undefined =>
+      this.options.topics.currentThreadId(sessionId) ?? threadId
     if (end.kind === 'completed') {
       const text =
         assistantTextOfTurn(session.snapshotEvents(), end.turn) ??
         '(the turn completed without assistant text)'
-      await this.options.outbox.send(threadId, text, { maxChars: this.options.maxTextChars })
+      await this.options.outbox.sendResolved(resolveThread, text, {
+        maxChars: this.options.maxTextChars,
+      })
       return
     }
     if (end.kind !== 'error') return
@@ -122,8 +128,8 @@ export class SessionObserver {
     if (this.notifiedErrorTurns.get(sessionId) === end.turn) return
     this.notifiedErrorTurns.set(sessionId, end.turn)
     const reason = end.errorText === undefined ? '' : `: ${end.errorText}`
-    await this.options.outbox.send(
-      threadId,
+    await this.options.outbox.sendResolved(
+      resolveThread,
       `❌ Session error (${sessionName(sessionId, title)})${reason}`,
       { maxChars: this.options.maxTextChars },
     )
