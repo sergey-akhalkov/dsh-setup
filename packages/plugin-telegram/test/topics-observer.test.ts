@@ -78,6 +78,36 @@ describe('session observation and topics', () => {
     expect(harness.telegram.sent[1]?.text).toContain('Named session')
   })
 
+  it('sends only the final assistant message of a completed turn', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Final text')
+    session
+      .push(turnStart(1))
+      .push(assistant(1, 'first draft'))
+      .push(assistant(1, 'final answer'))
+      .push(turnEnd(1))
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    const sent = harness.telegram.sent.filter((message) => message.text.includes('first draft'))
+    expect(sent).toHaveLength(0)
+    expect(harness.telegram.sent.some((message) => message.text.includes('final answer'))).toBe(
+      true,
+    )
+  })
+
+  it('sends an error notice for a turn-end error with no agent/error event', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Solo error')
+    session.push(turnStart(1)).push(turnEnd(1, 'error', { message: 'turn-end only' }))
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toHaveLength(1)
+    expect(harness.telegram.sent[0]?.text).toContain('turn-end only')
+    expect(harness.telegram.sent[0]?.text).toContain('Solo error')
+  })
+
   it('creates the topic on the first observed event, before turn/start', async () => {
     const harness = createHarness()
     const session = harness.sessions.add(new FakeSession('session-a'))

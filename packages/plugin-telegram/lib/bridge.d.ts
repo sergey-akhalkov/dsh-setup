@@ -83,9 +83,11 @@ export declare class Bridge {
     /** Orders concurrent audience results; a newer result wins. */
     private audienceCheckSeq;
     private audienceAppliedSeq;
+    private audienceRetryAfterAt;
     private prepassRunning;
     private reportSending;
     private noticeSeq;
+    private startupArchiveReconciled;
     /** Binding-mismatch prompts deferred for durable reconciliation this drain. */
     private readonly deferredThisDrain;
     constructor(options: BridgeOptions);

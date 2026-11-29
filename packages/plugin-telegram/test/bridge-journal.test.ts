@@ -1226,6 +1226,31 @@ describe('audience and admission recovery', () => {
     )
   })
 
+  it('keeps a staged action from before a quiet-week cursor reset', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    harness.state.stage([
+      {
+        updateId: 10,
+        offset: 11,
+        kind: 'ignore',
+        status: 'staged',
+        createdAt: 0,
+        notice: 'old action',
+      },
+    ])
+    harness.state.save((state) => {
+      state.offset = 10
+      state.uncommittedOffset = 11
+      state.lastUpdateAt = -UPDATE_CURSOR_RESET_MS - 1
+    })
+    await harness.bridge.handleUpdates([messageUpdate(90, { text: 'new', chatId: harness.chatId })])
+    const texts = harness.telegram.sent.map((message) => message.text)
+    expect(texts).toContain('old action')
+    expect(harness.state.state.offset).toBe(91)
+    expect(harness.state.state.inbox).toEqual([])
+  })
+
   it('requires an explicit true flag for a restricted owner', async () => {
     const harness = createHarness()
     harness.telegram.members.set(harness.ownerId, 'restricted')

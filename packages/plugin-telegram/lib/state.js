@@ -286,6 +286,11 @@ export function parseState(raw) {
     }
     if (isFiniteNumber(raw.lastUpdateAt))
         state.lastUpdateAt = raw.lastUpdateAt;
+    if (isFiniteNumber(raw.telegramCursor) && raw.telegramCursor >= 0) {
+        state.telegramCursor = raw.telegramCursor;
+    }
+    if (isFiniteNumber(raw.resetFloor) && raw.resetFloor >= 0)
+        state.resetFloor = raw.resetFloor;
     if (Array.isArray(raw.callbackReceipts)) {
         state.callbackReceipts = raw.callbackReceipts
             .filter((value) => typeof value === 'string')
@@ -464,16 +469,25 @@ export class StateStore {
         this.revoked = true;
         this.audienceActive = false;
     }
+    /** Whether this instance has been retired (writes are no longer durable). */
+    isRevoked() {
+        return this.revoked;
+    }
     /** Close the in-memory delivery gate without requiring a disk write. */
     closeGate(reason) {
         this.audienceActive = false;
         this.current.deliverySuspended = true;
         this.current.suspensionReason = reason;
     }
-    /** Re-establish the Telegram cursor after the documented id-reset interval. */
+    /** Re-establish the Telegram read cursor without discarding staged actions. */
     resetUpdateCursor(firstUpdateId, now) {
         if (this.revoked)
             return;
+        const staged = this.current.inbox
+            .filter((entry) => entry.status === 'staged')
+            .map((entry) => entry.updateId);
+        this.current.telegramCursor = firstUpdateId;
+        this.current.resetFloor = Math.min(firstUpdateId, ...staged);
         this.current.offset = firstUpdateId;
         this.current.uncommittedOffset = firstUpdateId;
         this.current.lastUpdateAt = now;
@@ -561,9 +575,12 @@ export class StateStore {
                 ...state.receipts.map((entry) => entry.updateId),
             ]);
             for (const entry of entries) {
-                // A redelivered update below the committed cursor was already consumed.
-                if (entry.updateId < state.offset)
+                // A redelivered update below the committed cursor was already consumed,
+                // unless it predates a quiet-week cursor reset and still needs draining.
+                if (entry.updateId < state.offset &&
+                    (state.resetFloor === undefined || entry.updateId < state.resetFloor)) {
                     continue;
+                }
                 if (!known.has(entry.updateId)) {
                     state.inbox.push(entry);
                     known.add(entry.updateId);
@@ -571,6 +588,9 @@ export class StateStore {
             }
             state.inbox.sort((left, right) => left.updateId - right.updateId);
             state.uncommittedOffset = Math.max(state.offset, ...state.inbox.map((entry) => entry.offset));
+            if (state.telegramCursor !== undefined) {
+                state.telegramCursor = Math.max(state.telegramCursor, ...entries.map((entry) => entry.offset));
+            }
         });
     }
     /** Find one staged action by update id. */
@@ -622,6 +642,11 @@ export class StateStore {
                 state.receipts.push(entry);
                 // `readInboxEntry` guarantees this equals updateId + 1 on reload.
                 state.offset = Math.max(state.offset, entry.offset);
+            }
+            if (state.inbox.length === 0)
+                delete state.resetFloor;
+            if (state.telegramCursor !== undefined) {
+                state.telegramCursor = Math.max(state.telegramCursor, state.offset);
             }
             if (state.receipts.length > MAX_SETTLED_RECEIPTS) {
                 state.receipts = state.receipts.slice(-MAX_SETTLED_RECEIPTS);

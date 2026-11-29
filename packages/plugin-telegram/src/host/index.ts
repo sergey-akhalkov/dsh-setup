@@ -123,6 +123,8 @@ export function apply(ctx: Context, config: Config = {}): void {
       const session = sessions.get(sessionId)
       return session === undefined ? undefined : isRootSession(session)
     },
+    onForbidden: () => bridge?.onForbidden(),
+    maxChars: resolvedConfig.maxTextChars,
   })
   topicsRef = topics
   const observer = new SessionObserver({
@@ -135,7 +137,14 @@ export function apply(ctx: Context, config: Config = {}): void {
   const eligible = (): boolean =>
     state.isDeliveryEnabled() && state.state.boundChatId === resolvedConfig.chatId
   const ensureTopic = async (sessionId: string) => {
-    const topic = await topics.ensure(sessionId, titleFor(sessionId))
+    let topic: Awaited<ReturnType<TopicManager['ensure']>>
+    try {
+      topic = await topics.ensure(sessionId, titleFor(sessionId))
+    } catch {
+      // A storage failure while creating an eligible topic is an outage, not an
+      // excluded destination.
+      throw new TopicCreationFailedError(`topic creation failed for ${sessionId}`)
+    }
     // A failed creation for a root session is an outage, not an ineligible
     // destination; the broker must apply no-answer/disconnect handling.
     if (topic === undefined && topics.record(sessionId)?.status === 'failed') {

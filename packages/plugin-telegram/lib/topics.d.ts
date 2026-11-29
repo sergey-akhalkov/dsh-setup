@@ -37,6 +37,10 @@ export interface TopicManagerOptions {
     readonly canAct?: () => boolean;
     /** Root-session predicate: a subagent or fork child never gets a topic. */
     readonly isRoot?: (sessionId: string) => boolean | undefined;
+    /** A classified 403 from a topic call means the group rights were lost. */
+    readonly onForbidden?: () => void;
+    /** The configured notice cap for failure messages. */
+    readonly maxChars?: number;
 }
 /** The topic manager. */
 export declare class TopicManager {

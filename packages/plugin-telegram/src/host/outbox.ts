@@ -148,6 +148,11 @@ export class Outbox {
     return this.chatId
   }
 
+  /** Publish a Telegram retry_after deadline to the shared group queue. */
+  deferGroup(retryAfterMs: number): void {
+    this.nextAllowedAt = Math.max(this.nextAllowedAt, this.now() + retryAfterMs)
+  }
+
   /** Send one new message, trimming it to the configured cap. */
   send(
     threadId: number | undefined,

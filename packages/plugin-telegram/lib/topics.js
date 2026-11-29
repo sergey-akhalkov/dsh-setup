@@ -213,7 +213,8 @@ export class TopicManager {
             record.threadId = null;
             record.updatedAt = this.now();
         });
-        const replacement = await this.startCreating(sessionId, chatId, true);
+        // The replacement's first unknown outcome stays retryable like an original.
+        const replacement = await this.startCreating(sessionId, chatId, false);
         if (replacement?.threadId !== null && replacement?.threadId !== undefined) {
             // A running turn keeps showing typing on the new thread.
             this.options.outbox.retargetTyping(sessionId, replacement.threadId);
@@ -260,6 +261,16 @@ export class TopicManager {
         }
         catch (error) {
             const code = error.code;
+            if (code === 'forbidden') {
+                this.options.onForbidden?.();
+                this.options.warn?.(`topic creation forbidden for session ${sessionId.slice(0, 8)}`);
+                return undefined;
+            }
+            if (code === 'rate-limited') {
+                // Publish Telegram's cooldown to the shared group queue.
+                this.options.outbox.deferGroup(error.retryAfterMs ?? 1000);
+                return undefined;
+            }
             if (code === 'unknown-creation' && !explicit) {
                 // Leave `creating`; the recorded retry runs at the next start or recovery.
                 return undefined;
@@ -299,6 +310,7 @@ export class TopicManager {
         // and awaiting a notice here would deadlock that same queue.
         void this.options.outbox
             .send(undefined, `${OUTCOME.topicFailed} Topic creation for session ${sessionId.slice(0, 8)} failed: ${reason}. Retry it from /sessions.`, {
+            maxChars: this.options.maxChars ?? 3500,
             replyMarkup: [
                 [
                     {

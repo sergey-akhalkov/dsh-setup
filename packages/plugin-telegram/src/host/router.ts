@@ -183,7 +183,9 @@ export function parseCallbackCallRef(data: string | undefined): string | undefin
   const question = /^q:([0-9a-f]{8}):/.exec(data)
   if (question?.[1] !== undefined) return question[1]
   const approval = /^a:([0-9a-f]{8}):/.exec(data)
-  return approval?.[1]
+  if (approval?.[1] !== undefined) return approval[1]
+  const done = /^d:([0-9a-f]{8}):/.exec(data)
+  return done?.[1]
 }
 
 /** Classify one message; unauthorized senders and foreign chats are never content-routed. */

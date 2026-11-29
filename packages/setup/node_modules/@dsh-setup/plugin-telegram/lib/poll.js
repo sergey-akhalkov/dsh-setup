@@ -16,6 +16,7 @@ export class PollLoop {
     running = false;
     stopped = false;
     conflictAttempt = 0;
+    stalledAttempts = 0;
     lastSuccessAt;
     now;
     sleep;
@@ -59,7 +60,8 @@ export class PollLoop {
                 this.options.onGap?.();
             }
             const offset = this.options.currentOffset();
-            const updates = await this.options.getUpdates(offset === 0 ? undefined : offset, this.options.pollTimeoutSec, controller.signal);
+            const reset = this.options.shouldResetCursor?.() === true;
+            const updates = await this.options.getUpdates(reset ? undefined : offset === 0 ? undefined : offset, this.options.pollTimeoutSec, controller.signal);
             const fetchedAt = this.now();
             const previousSuccess = this.lastSuccessAt;
             this.lastSuccessAt = fetchedAt;
@@ -75,6 +77,14 @@ export class PollLoop {
             }
             if (updates.length > 0)
                 await this.options.handlePage(updates);
+            // Repeated full pages that make no committed progress back off.
+            if (updates.length >= 100 && this.options.currentOffset() === offset) {
+                this.stalledAttempts += 1;
+                await this.sleep(Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.min(4, this.stalledAttempts - 1)));
+            }
+            else {
+                this.stalledAttempts = 0;
+            }
             // The audience deadline extends from the fetch time, not the drain completion.
             this.options.onSuccess?.(fetchedAt);
         }

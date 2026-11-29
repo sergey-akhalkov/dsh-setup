@@ -169,4 +169,22 @@ describe('long-poll lifecycle', () => {
     await loop.runOnce()
     expect(pages).toEqual([[1, 2]])
   })
+
+  it('omits the stale offset when a quiet week may have reset update ids', async () => {
+    let seen: number | undefined = 42
+    const loop = new PollLoop({
+      getUpdates: (offset) => {
+        seen = offset
+        return Promise.resolve([])
+      },
+      currentOffset: () => 500,
+      shouldResetCursor: () => true,
+      handlePage: () => Promise.resolve(),
+      drain: () => Promise.resolve(),
+      pollTimeoutSec: 1,
+      onUnauthorized: () => undefined,
+    })
+    await loop.runOnce()
+    expect(seen).toBeUndefined()
+  })
 })

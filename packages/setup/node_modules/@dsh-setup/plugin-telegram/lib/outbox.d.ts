@@ -76,6 +76,8 @@ export declare class Outbox {
     dispose(): void;
     /** The group currently served. */
     get groupId(): number;
+    /** Publish a Telegram retry_after deadline to the shared group queue. */
+    deferGroup(retryAfterMs: number): void;
     /** Send one new message, trimming it to the configured cap. */
     send(threadId: number | undefined, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;

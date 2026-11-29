@@ -56,6 +56,10 @@ export interface TopicManagerOptions {
   readonly canAct?: () => boolean
   /** Root-session predicate: a subagent or fork child never gets a topic. */
   readonly isRoot?: (sessionId: string) => boolean | undefined
+  /** A classified 403 from a topic call means the group rights were lost. */
+  readonly onForbidden?: () => void
+  /** The configured notice cap for failure messages. */
+  readonly maxChars?: number
 }
 
 /** The topic manager. */
@@ -233,7 +237,8 @@ export class TopicManager {
       record.threadId = null
       record.updatedAt = this.now()
     })
-    const replacement = await this.startCreating(sessionId, chatId, true)
+    // The replacement's first unknown outcome stays retryable like an original.
+    const replacement = await this.startCreating(sessionId, chatId, false)
     if (replacement?.threadId !== null && replacement?.threadId !== undefined) {
       // A running turn keeps showing typing on the new thread.
       this.options.outbox.retargetTyping(sessionId, replacement.threadId)
@@ -285,6 +290,16 @@ export class TopicManager {
       return updated
     } catch (error) {
       const code = (error as TelegramError).code
+      if (code === 'forbidden') {
+        this.options.onForbidden?.()
+        this.options.warn?.(`topic creation forbidden for session ${sessionId.slice(0, 8)}`)
+        return undefined
+      }
+      if (code === 'rate-limited') {
+        // Publish Telegram's cooldown to the shared group queue.
+        this.options.outbox.deferGroup((error as TelegramError).retryAfterMs ?? 1000)
+        return undefined
+      }
       if (code === 'unknown-creation' && !explicit) {
         // Leave `creating`; the recorded retry runs at the next start or recovery.
         return undefined
@@ -329,6 +344,7 @@ export class TopicManager {
         undefined,
         `${OUTCOME.topicFailed} Topic creation for session ${sessionId.slice(0, 8)} failed: ${reason}. Retry it from /sessions.`,
         {
+          maxChars: this.options.maxChars ?? 3500,
           replyMarkup: [
             [
               {
