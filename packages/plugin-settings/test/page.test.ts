@@ -456,7 +456,7 @@ describe('settings page states', () => {
     ).toBe('mine')
   })
 
-  it('saves a retained sibling draft at the revision-changing reset revision', async () => {
+  it('discards the sibling draft, then saves a fresh edit at the reset revision', async () => {
     let revision = 3
     let user: Record<string, unknown> = { count: 7 }
     const base: Record<string, unknown> = { ...BASE, count: 3 }
@@ -503,17 +503,30 @@ describe('settings page states', () => {
     user = {}
     releaseReset?.(true)
     await flush()
-    // The retained sibling draft is attributable to the reset and saves at 4.
-    tree = renderPage(
-      mirrorOf([namespaceView({ revision: 4, user: undefined, value: { ...VALUE } })]),
-      forms,
+    const refreshed = mirrorOf([
+      namespaceView({ revision: 4, user: undefined, value: { ...VALUE } }),
+    ])
+    tree = renderPage(refreshed, forms)
+    expect(
+      walk(tree).find(
+        (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
+      )?.props.value,
+    ).toBe('dsh')
+    // A fresh edit starts from the confirmed revision and saves successfully.
+    const fresh = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
     )
+    if (fresh === undefined) throw new Error('name input missing')
+    ;(fresh.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'fresh' },
+    })
+    tree = renderPage(refreshed, forms)
     click(tree, t('formSave'))
     await flush()
     expect(expected).toEqual([3, 4])
   })
 
-  it('keeps the original fence when an explicit default makes reset a possible no-op', async () => {
+  it('discards the draft after a possible-no-op reset and saves a fresh edit', async () => {
     const schema = {
       uid: 7_000,
       refs: {
@@ -524,8 +537,8 @@ describe('settings page states', () => {
       },
     }
     const base = { count: 3, name: 'dsh' }
-    let revision = 3
-    let user: Record<string, unknown> = { count: 3, sweepAt: '05:00' }
+    const revision = 3
+    const user: Record<string, unknown> = { count: 3, sweepAt: '05:00' }
     let releaseReset: ((accepted: boolean) => void) | undefined
     const expected: number[] = []
     const forms: ConfigFormsLike = {
@@ -557,16 +570,6 @@ describe('settings page states', () => {
         secrets: [],
       }),
     ])
-    const updated = mirrorOf([
-      namespaceView({
-        schema,
-        revision: 4,
-        user: { count: 3, sweepAt: '05:00', name: 'external' },
-        base,
-        value: { count: 3, name: 'external' },
-        secrets: [],
-      }),
-    ])
     let tree = renderPage(initial, forms)
     const rowButton = walk(tree).find((el) => el.type === 'button')
     if (rowButton === undefined) throw new Error('row button missing')
@@ -581,26 +584,27 @@ describe('settings page states', () => {
     })
     tree = renderPage(initial, forms)
     click(tree, t('formReset'))
-    // The explicit default already equals its inherited value, so Reset could
-    // be a no-op; the external sibling edit arrives before the ack.
-    revision = 4
-    user = { count: 3, sweepAt: '05:00', name: 'external' }
-    tree = renderPage(updated, forms)
+    // The explicit default already equals its inherited value; the reset
+    // succeeds without advancing revision 3.
     releaseReset?.(true)
     await flush()
-    tree = renderPage(updated, forms)
-    click(tree, t('formSave'))
-    await flush()
-    tree = renderPage(updated, forms)
-    expect(expected).toEqual([3, 3])
-    expect(textOf(tree)).toContain(t('formConflict'))
-    click(tree, t('formDiscard'))
-    tree = renderPage(updated, forms)
+    tree = renderPage(initial, forms)
     expect(
       walk(tree).find(
         (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
       )?.props.value,
-    ).toBe('external')
+    ).toBe('dsh')
+    const fresh = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
+    )
+    if (fresh === undefined) throw new Error('name input missing')
+    ;(fresh.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'fresh' },
+    })
+    tree = renderPage(initial, forms)
+    click(tree, t('formSave'))
+    await flush()
+    expect(expected).toEqual([3, 3])
   })
 
   it('keeps the fence through a masked base change and a sibling edit', async () => {
@@ -680,83 +684,23 @@ describe('settings page states', () => {
     releaseReset?.(true)
     await flush()
     tree = renderPage(updated, forms)
-    click(tree, t('formSave'))
-    await flush()
-    tree = renderPage(updated, forms)
-    expect(expected).toEqual([3, 3])
-    expect(textOf(tree)).toContain(t('formConflict'))
-    click(tree, t('formDiscard'))
-    tree = renderPage(updated, forms)
+    // The confirmed reset discards the sibling draft; the external value shows.
     expect(
       walk(tree).find(
         (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
       )?.props.value,
     ).toBe('external')
-  })
-
-  it('does not bind a reset-retained sibling draft to an external revision', async () => {
-    let revision = 3
-    let releaseReset: ((accepted: boolean) => void) | undefined
-    const expected: number[] = []
-    const forms: ConfigFormsLike = {
-      get: () => ({
-        getSnapshot: () => ({ revision, writable: true }),
-        mutate: async (_ops, mutationRevision) => {
-          expected.push(mutationRevision ?? -1)
-          if (expected.length === 1) {
-            return new Promise<boolean>((resolve) => {
-              releaseReset = resolve
-            })
-          }
-          // The external revision 5 fences the retained draft's save.
-          return false
-        },
-      }),
-      describe: () => ({
-        getSnapshot: () => ({ status: 'ready', error: null }),
-        subscribe: () => () => undefined,
-        ensure: async () => undefined,
-      }),
-    }
-    const initial = mirrorOf([namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })])
-    const updated = mirrorOf([
-      namespaceView({ revision: 5, user: { count: 9 }, value: { ...VALUE, count: 9 } }),
-    ])
-    let tree = renderPage(initial, forms)
-    const rowButton = walk(tree).find((el) => el.type === 'button')
-    if (rowButton === undefined) throw new Error('row button missing')
-    ;(rowButton.props.onClick as () => void)()
-    tree = renderPage(initial, forms)
-    const name = walk(tree).find(
+    const fresh = walk(tree).find(
       (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
     )
-    if (name === undefined) throw new Error('name input missing')
-    ;(name.props.onChange as (event: { target: { value: string } }) => void)({
-      target: { value: 'draft' },
+    if (fresh === undefined) throw new Error('name input missing')
+    ;(fresh.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'fresh' },
     })
-    tree = renderPage(initial, forms)
-    click(tree, t('formReset'))
-    // Another writer advances the row to revision 5 before the reset ack lands.
-    revision = 5
-    tree = renderPage(updated, forms)
-    releaseReset?.(true)
-    await flush()
     tree = renderPage(updated, forms)
     click(tree, t('formSave'))
     await flush()
-    tree = renderPage(updated, forms)
-    expect(expected).toEqual([3, 3])
-    expect(textOf(tree)).toContain(t('formConflict'))
-    expect(
-      walk(tree).find(
-        (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
-      )?.props.value,
-    ).toBe('9')
-    expect(
-      walk(tree).find(
-        (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
-      )?.props.value,
-    ).toBe('draft')
+    expect(expected).toEqual([3, 4])
   })
 
   it('binds a later edit to the confirmed revision after a save advances it', async () => {
@@ -807,7 +751,7 @@ describe('settings page states', () => {
     expect(expected).toEqual([3, 4])
   })
 
-  it('clears the reset-path draft after a confirmed reset and keeps a refused one', async () => {
+  it('discards all drafts after a confirmed reset and keeps refused ones', async () => {
     const initial = mirrorOf([namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })])
     const refreshed = mirrorOf([namespaceView()])
     let tree = renderPage(
@@ -849,8 +793,8 @@ describe('settings page states', () => {
     const input = (id: string): unknown =>
       walk(tree).find((el) => el.type === 'Input' && el.props.id === id)?.props.value
     expect(input('dsh-setup-dsh-setup-worktrees-count')).toBe('3')
-    // The sibling draft is retained and reconciled by the reset, not erased.
-    expect(input('dsh-setup-dsh-setup-worktrees-name')).toBe('draft')
+    // The confirmed reset discards the sibling draft too.
+    expect(input('dsh-setup-dsh-setup-worktrees-name')).toBe('dsh')
 
     tree = renderPage(
       initial,
@@ -862,6 +806,13 @@ describe('settings page states', () => {
     if (refused === undefined) throw new Error('count input missing')
     ;(refused.props.onChange as (event: { target: { value: string } }) => void)({
       target: { value: '9' },
+    })
+    const sibling = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
+    )
+    if (sibling === undefined) throw new Error('name input missing')
+    ;(sibling.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'draft' },
     })
     tree = renderPage(
       initial,
@@ -878,6 +829,11 @@ describe('settings page states', () => {
         (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
       )?.props.value,
     ).toBe('9')
+    expect(
+      walk(tree).find(
+        (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
+      )?.props.value,
+    ).toBe('draft')
   })
 
   it('exports the last successful snapshot after a failed refresh, including read-only', () => {

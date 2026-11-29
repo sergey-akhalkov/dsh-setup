@@ -117,6 +117,12 @@ optional field without a schema default). Secret paths are never named. The resu
 the effective values return to the current defaults. The page does not claim the row's profile entry
 disappears, and it labels a field still recorded equal to its inherited value as an explicit default.
 
+A confirmed reset discards every unsaved draft for that row, target and sibling fields alike; no
+draft is carried across a reset or rebound to an observed revision. The refreshed mirror is the
+source of truth afterwards, and the user re-enters anything still wanted. A refused or unconfirmed
+reset keeps the drafts. This deliberately removes the reset/revision-attribution race class: a
+boolean write acknowledgement cannot say whether Reset or another writer advanced the row.
+
 ### Export is the visible portable layer
 
 The file is `{ "version": 1, "settings": { "<row id>": <portable visible values> } }`, entries and
@@ -172,7 +178,8 @@ reading version 1.
   change adds no network, publication, credential, or production effect; Hindsight timers and Git
   push paths are out of the editable set.
 - **Secrets**: never exported or imported; reset names only non-secret paths; the import refuses a
-  secret path. A configured secret survives a reset and an import.
+  secret path. A configured secret's effective value survives a reset and an import; an explicit
+  record equal to the inherited value can still disappear with a whole-row cleanup.
 - **Defect budget**: P0 in posture. A converted field that keeps a cached value after a live change is
   P0; an import that removes or alters a value it does not name is P0; any other defect is P1 and
   outside this change's posture.
@@ -191,6 +198,8 @@ reading version 1.
   effective-value semantics and covered by a test against the real editor behavior.
 - **Another writer changes the row between read and write** → revision on every write; a conflict or
   an unconfirmed outcome is reported and the draft kept.
+- **A reset discards unsaved sibling drafts** → the policy is explicit on the page and in the spec;
+  the user re-enters work after the refreshed values, which removes any revision-attribution guess.
 - **The page shows less than the user expects** → the section names the file-only categories and the
   export states that it covers only exposed values.
 - **The client bundle grows** → one page and a small field generator; no dependency is added there.
@@ -203,8 +212,9 @@ reading version 1.
   drop, classifications including `unconfirmed`, and an export-then-import no-op including a row whose
   export omitted an expression.
 - Integration: fake `configForms` plus a fake settings controller; assert section registration,
-  revision-guarded save, reset as a non-secret mutate that leaves a configured secret untouched,
-  sparse re-import producing `unchanged` and no write, and that no non-setup row is read or written.
+  revision-guarded save, reset as a non-secret mutate that leaves a configured secret's effective
+  value untouched and discards the row's drafts, sparse re-import producing `unchanged` and no write,
+  and that no non-setup row is read or written.
 - Per plugin: a live-read test for every converted field, a worktree test that changes `autoRemove` to
   `off` during an in-flight candidate refresh and asserts the final check keeps the checkout, and a
   standalone-package test that each converted package loads without the setup bundle and projects its

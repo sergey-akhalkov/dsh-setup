@@ -92,15 +92,12 @@ value is labelled `Explicit default (same as inherited)` instead of pretending
 the record is gone.
 
 An open draft supplies the reset's revision fence, so a concurrent write is
-reported as a conflict instead of being overwritten. A sibling draft retained
-across a reset advances to the new revision only when the increment is
-attributable: the response is accepted, the revision moved by exactly one, and
-at least one reset path's stored user value or presence changed across the
-acknowledgment. A changed inherited base alone is not evidence, because it can
-move without a revision. Otherwise the original fence stays; a later save
-proceeds while that revision is still current and conflicts only once the Host
-revision has advanced beyond it. A configured secret nested inside a read-only
-container is shown as a path-level configured marker, never as a value.
+reported as a conflict instead of being overwritten. A confirmed reset discards
+every unsaved draft for that row, target and sibling fields alike; the refreshed
+mirror is the source of truth afterwards and no draft is carried across or
+rebound to an observed revision. A refused or unconfirmed reset keeps the drafts.
+A configured secret nested inside a read-only container is shown as a path-level
+configured marker, never as a value.
 
 ## Export
 

@@ -87,10 +87,10 @@ Every interactive save or reset SHALL carry the configuration revision the page 
 - **WHEN** a draft is open and another writer advances the row before the user resets
 - **THEN** the reset carries the draft's revision, is refused as a conflict, and both the other writer's value and the draft survive
 
-#### Scenario: Retained sibling drafts follow an attributable reset
+#### Scenario: Reset discards the row's unsaved drafts
 
-- **WHEN** a confirmed reset leaves a sibling draft
-- **THEN** that draft advances only when the revision moved by exactly one and at least one reset path's stored user value or presence changed across the acknowledgment (a changed inherited base alone is not evidence); otherwise it keeps its original fence, and a save proceeds while that revision is current or conflicts once the Host revision has advanced
+- **WHEN** a reset is confirmed
+- **THEN** every unsaved draft for that row (including sibling fields) is discarded, the form shows the mirror's confirmed values after refresh, and no draft is carried across or rebound; a refused or unconfirmed reset keeps the drafts
 
 #### Scenario: Lost response is reported as unconfirmed
 
