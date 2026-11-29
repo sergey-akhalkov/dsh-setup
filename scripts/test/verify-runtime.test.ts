@@ -272,3 +272,49 @@ describe.runIf(process.platform === 'win32')('windows casing', () => {
     }
   })
 })
+
+it('rejects every path before the first child starts', () => {
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
+  const fixture = fileURLToPath(new URL('./verify-runtime.test.ts', import.meta.url))
+  const spawn = vi.fn()
+  const status = main([fixture, join(repoRoot, 'scripts', 'lib', 'workspace.ts')], {
+    spawn: spawn as never,
+  })
+  expect(status).toBe(2)
+  expect(spawn).not.toHaveBeenCalled()
+})
+
+it('prints no timing line for a mixed report', () => {
+  const logged: string[] = []
+  const log = vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+    logged.push(String(line))
+  })
+  const fixture = fileURLToPath(new URL('./verify-runtime.test.ts', import.meta.url))
+  const fake = (_command: string, args: readonly string[]): { status: number } => {
+    const flag = args.find((value) => value.startsWith('--outputFile='))
+    const output = flag?.slice('--outputFile='.length)
+    if (output !== undefined) {
+      writeFileSync(
+        output,
+        JSON.stringify({
+          testResults: [
+            { name: fixture, startTime: 0, endTime: 1, assertionResults: [{ status: 'passed' }] },
+            {
+              name: 'other.test.ts',
+              startTime: 0,
+              endTime: 1,
+              assertionResults: [{ status: 'passed' }],
+            },
+          ],
+        }),
+      )
+    }
+    return { status: 0 }
+  }
+  try {
+    expect(main([fixture, '--budget', '600'], { spawn: fake as never })).toBe(1)
+  } finally {
+    log.mockRestore()
+  }
+  expect(logged.filter((line) => line.includes(' s  '))).toHaveLength(0)
+})
