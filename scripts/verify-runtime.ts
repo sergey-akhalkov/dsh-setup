@@ -14,6 +14,14 @@
  * it was already red before the fixture cut, so its timing is comparable but its
  * verdict is not.
  *
+ * Fixture parity on the current revision, same code and environment: host-wiring ran
+ * with the cached template fixture (247/247 passed) and with the pre-cut per-case
+ * git-init fixture (246/247 passed). The single difference was a 40 s timeout in
+ * `public review start through the workflows tool allows a waiting close with eight
+ * live reviews and submits no steer`; that case does not use the cut fixture, and
+ * under a 120 s cap it passed with both (55.1 s / 54.8 s), so the named-case
+ * outcomes otherwise match.
+ *
  * The budget comes from those pairs: the slowest observed value (246 s) plus 25 %
  * gives 308 s, rounded up to 360 s for a busy host. That keeps 46 % headroom over
  * the slowest paired baseline run and sits below the 600 s tool timeout, so a
@@ -195,12 +203,6 @@ function readReport(file: string): VitestReport | undefined {
   }
 }
 
-/**
- * Full-process measurements on one Windows session, two runs each, recorded against the ±25 %
- * repeatability claim: host-wiring 227.8 s / 224.3 s (+1.5 %), git 71.4 s / 57.7 s (+19 %),
- * lane-gate 14.6 s / 16.8 s (+13 %). The 360 s default sits above the slowest of them with
- * headroom, and the earlier per-case figures are the pre-optimization baseline this replaced.
- */
 /** Path key for comparing report entries: separators and case fold only where the platform does. */
 function normalizedPath(value: string): string {
   if (process.platform !== 'win32') return value
@@ -237,9 +239,17 @@ export interface CliDeps {
   clock?: () => bigint
 }
 
-export /** Escape the glob metacharacters that can widen a literal path. `!` is literal mid-name. */
-function escapeGlob(value: string): string {
-  return value.replaceAll(/[\\*?[\]{}()]/gu, (character) => `[${character}]`)
+/** Escape each glob metacharacter independently, including a literal POSIX backslash. */
+const GLOB_METACHARACTERS = /[\\*?[\]{}()]/gu
+
+/**
+ * The Vitest include that selects exactly one file. tinyglobby converts the literal path, but on
+ * POSIX it reads a backslash before a glob symbol as that symbol's escape; escaping the
+ * metacharacters independently keeps `a\[b].test.ts` and `a[b].test.ts` distinct.
+ */
+export function includePattern(portablePath: string): string {
+  if (!portablePath.includes('\\')) return convertPathToPattern(portablePath)
+  return portablePath.replaceAll(GLOB_METACHARACTERS, (character) => `\\${character}`)
 }
 
 /**
@@ -311,7 +321,7 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
       const portable =
         process.platform === 'win32' ? relativePath.replaceAll('\\', '/') : relativePath
       // tinyglobby is the matcher Vitest uses, so its literal-path conversion is authoritative.
-      const include = convertPathToPattern(portable)
+      const include = includePattern(portable)
       writeFileSync(
         overlay,
         [
