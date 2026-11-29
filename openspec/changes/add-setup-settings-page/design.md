@@ -200,6 +200,16 @@ reading version 1.
   P0; an import that removes or alters a value it does not name is P0; any other defect is P1 and
   outside this change's posture.
 
+- **Accepted residual (owner decision 2026-11-29, issue #29)**: on the supported DSH 0.2.2-rc.5 the
+  Host settings projection rebuilds a non-volatile parent around its volatile children and drops the
+  parent's secret role, and `SettingsForms.write` rebuilds every volatile object from the projected
+  fields. A child of a secret-declared parent can therefore be exposed, and a sparse import can drop an
+  extra property of an untouched volatile object. The repository cannot fix the Host. The owner accepted
+  this residual for the next release, tracked in
+  https://github.com/sergey-akhalkov/dsh-setup/issues/29; the client keeps the strict projection and
+  fit checks and the integration review's two P0 findings remain reported, not hidden.
+
+
 ## Risks / Trade-offs
 
 - **A converted field silently stops updating** if a consumer cached it → each conversion lands with a
