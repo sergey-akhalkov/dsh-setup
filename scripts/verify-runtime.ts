@@ -238,7 +238,7 @@ export interface CliDeps {
 
 export /** Escape the glob metacharacters that can widen a literal path. `!` is literal mid-name. */
 function escapeGlob(value: string): string {
-  return value.replaceAll(/[*?[\]{}()]/gu, (character) => `[${character}]`)
+  return value.replaceAll(/[\\*?[\]{}()]/gu, (character) => `[${character}]`)
 }
 
 /**

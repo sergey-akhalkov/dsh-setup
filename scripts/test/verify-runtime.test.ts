@@ -265,14 +265,8 @@ describe.runIf(process.platform === 'win32')('windows casing', () => {
         fixture,
         "import { expect, it } from 'vitest'\nit('case', () => expect(1).toBe(1))\n",
       )
-      // The resolved real casing must be used, so an uppercase request still measures the suite.
-      expect(
-        main([
-          fixture.toUpperCase() === fixture ? fixture : fixture.toUpperCase(),
-          '--budget',
-          '600',
-        ]),
-      ).toBe(0)
+      // Only the fixture's own ASCII name changes case; the checkout path stays byte-identical.
+      expect(main([join(directory, 'A.TEST.TS'), '--budget', '600'])).toBe(0)
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }
