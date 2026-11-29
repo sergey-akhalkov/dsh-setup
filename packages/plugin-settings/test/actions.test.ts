@@ -599,6 +599,27 @@ describe('stateful writes', () => {
     expect(effective().count).toBe(8)
   })
 
+  it('drops an equal explicit secret record when reset makes the row equal to its base', async () => {
+    // The Host editor's cleanup model: a stored row equal to its inherited
+    // config is dropped whole, including an explicit secret record.
+    const base = { ...BASE, count: 3, token: 'inherited-secret' }
+    const { forms, effective, stored } = statefulForms(base, {
+      count: 7,
+      token: 'inherited-secret',
+    })
+    const row = settingsRow({
+      user: { count: 7, token: 'inherited-secret' },
+      value: { ...VALUE, count: 7 },
+      base,
+      secrets: [{ path: ['token'], set: true }],
+    })
+    await expect(resetRow(forms, row)).resolves.toEqual({ kind: 'saved' })
+    expect(stored()).toEqual({})
+    expect(effective().count).toBe(3)
+    // The effective secret is unchanged now, but has no stored override left.
+    expect(getPath(effective(), ['token'])).toBe('inherited-secret')
+  })
+
   it('resets a field with no inherited value or schema default to absence', async () => {
     const schema = {
       uid: 1_200,

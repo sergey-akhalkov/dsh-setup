@@ -23,6 +23,7 @@ import {
 import type { Translate } from './locale.ts'
 import {
   type FieldModel,
+  getPath,
   type MirrorSnapshot,
   matchesQuery,
   pathKey,
@@ -584,15 +585,28 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     })
   }
   /**
-   * The revision this write actually confirmed, for retained sibling edits.
-   * A newer mirrored revision means another writer advanced past our commit, so
-   * the original fence stays. An unavailable confirmation also keeps it.
+   * Attribute a revision increment to Reset only when the reset paths actually
+   * reached their inherited values; otherwise an external writer may own the
+   * new revision, so the retained draft keeps its original fence.
    */
-  const confirmedRevision = (target: SettingsRow, previous: number): number | undefined => {
-    const observed = configForms.get(target.id).getSnapshot().revision
-    return observed === previous || observed === previous + 1 ? observed : undefined
+  const confirmedResetRevision = (
+    target: SettingsRow,
+    previous: number,
+    paths: readonly (readonly string[])[],
+  ): number | undefined => {
+    const snapshot = configForms.get(target.id).getSnapshot()
+    if (paths.length === 0 || snapshot.revision !== previous + 1) return undefined
+    if (snapshot.user === undefined && snapshot.base === undefined) return undefined
+    const applied = paths.every((path) =>
+      Object.is(getPath(snapshot.user, path), getPath(snapshot.base, path)),
+    )
+    return applied ? snapshot.revision : undefined
   }
-  /** Drop only the values this write submitted; newer edits stay staged. */
+  /**
+   * Drop only the values this write submitted; newer edits stay staged. A
+   * retained sibling draft keeps its original fence unless the reset revision
+   * is attributable, so an ambiguous increment leads to a reconciling conflict.
+   */
   const clearSubmitted = (
     id: string,
     submitted: Readonly<Record<string, unknown>>,
@@ -622,7 +636,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       const outcome = await saveRow(configForms, captured, submitted)
       setNotice(target.id, outcomeNotice(t, outcome, 'save'))
       if (outcome.kind === 'saved') {
-        clearSubmitted(target.id, submitted, confirmedRevision(target, captured.revision))
+        clearSubmitted(target.id, submitted)
       }
     } finally {
       setBusy(false)
@@ -632,11 +646,12 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
 
   const reset = async (target: SettingsRow): Promise<void> => {
     // Reset clears the reset-path drafts present when it starts; every sibling
-    // draft stays and is rebound to the revision the reset confirmed.
+    // draft stays and is rebound only to an attributable reset revision.
+    const paths = resetPaths(target)
     const draft = drafts[target.id]
     const submitted: Record<string, unknown> = {}
     if (draft !== undefined) {
-      for (const path of resetPaths(target)) {
+      for (const path of paths) {
         const key = pathKey(path)
         if (Object.hasOwn(draft.values, key)) submitted[key] = draft.values[key]
       }
@@ -649,7 +664,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       const outcome = await resetRow(configForms, { ...target, revision })
       setNotice(target.id, outcomeNotice(t, outcome, 'reset'))
       if (outcome.kind === 'saved') {
-        clearSubmitted(target.id, submitted, confirmedRevision(target, revision))
+        clearSubmitted(target.id, submitted, confirmedResetRevision(target, revision, paths))
       }
     } finally {
       setBusy(false)

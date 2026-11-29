@@ -56,7 +56,7 @@ Resetting a row SHALL submit one revision-guarded mutation with an unset operati
 #### Scenario: Reset preserves a secret
 
 - **WHEN** the row has a configured secret field and the user resets the row
-- **THEN** the reset unsets only the non-secret paths and the stored secret is unchanged
+- **THEN** the reset unsets only the non-secret paths and the secret's effective value is unchanged; an explicit secret record equal to the inherited value may be dropped with the stored row config, so a later inherited change follows
 
 #### Scenario: Explicit default is labelled
 
@@ -87,10 +87,10 @@ Every interactive save or reset SHALL carry the configuration revision the page 
 - **WHEN** a draft is open and another writer advances the row before the user resets
 - **THEN** the reset carries the draft's revision, is refused as a conflict, and both the other writer's value and the draft survive
 
-#### Scenario: Reset reconciles retained sibling drafts
+#### Scenario: Retained sibling drafts follow an attributable reset
 
 - **WHEN** a confirmed reset leaves a sibling draft
-- **THEN** that draft carries the revision the write actually confirmed, including an unchanged revision, while a newer external revision keeps the original fence and still produces a conflict
+- **THEN** that draft advances only when the reset paths now hold their inherited values and the revision moved by exactly one; otherwise it keeps its original fence and its next save conflicts until the user reconciles or discards it
 
 #### Scenario: Lost response is reported as unconfirmed
 

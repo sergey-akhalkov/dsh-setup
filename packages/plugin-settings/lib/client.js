@@ -65,7 +65,7 @@ window.__ModuleLoader__.load({
       formExplicitDefault: "Explicit default (same as inherited)",
       formInherited: "Inherited: {value}",
       formInheritingNone: "No inherited value",
-      formResetNote: "Reset restores the inherited values in one write. If the result equals the inherited config, the Host may remove the stored profile config of the row, including explicit defaults the reset did not name; their effective values are unchanged. A secret field is never named, so a configured secret stays configured.",
+      formResetNote: "Reset restores the inherited values in one write. If the result equals the inherited config, the Host may remove the stored profile config of the row, including explicit defaults the reset did not name; their effective values are unchanged. A secret field is never named, so its effective value is unchanged; an explicit secret record equal to the inherited value can be dropped with the rest of the stored row config.",
       formResetDefaultNote: "A field still recorded equal to its inherited value is shown as an explicit default.",
       formDisabled: "This field is disabled in its schema and cannot be edited.",
       formUnsupported: "{count} value(s) are read-only because their shape cannot be edited here.",
@@ -1147,9 +1147,14 @@ window.__ModuleLoader__.load({
           return next;
         });
       };
-      const confirmedRevision = (target, previous) => {
-        const observed = configForms.get(target.id).getSnapshot().revision;
-        return observed === previous || observed === previous + 1 ? observed : void 0;
+      const confirmedResetRevision = (target, previous, paths) => {
+        const snapshot2 = configForms.get(target.id).getSnapshot();
+        if (paths.length === 0 || snapshot2.revision !== previous + 1) return void 0;
+        if (snapshot2.user === void 0 && snapshot2.base === void 0) return void 0;
+        const applied = paths.every(
+          (path) => Object.is(getPath(snapshot2.user, path), getPath(snapshot2.base, path))
+        );
+        return applied ? snapshot2.revision : void 0;
       };
       const clearSubmitted = (id, submitted, confirmed) => {
         setDrafts((previous) => {
@@ -1175,7 +1180,7 @@ window.__ModuleLoader__.load({
           const outcome = await saveRow(configForms, captured, submitted);
           setNotice(target.id, outcomeNotice(t, outcome, "save"));
           if (outcome.kind === "saved") {
-            clearSubmitted(target.id, submitted, confirmedRevision(target, captured.revision));
+            clearSubmitted(target.id, submitted);
           }
         } finally {
           setBusy(false);
@@ -1183,10 +1188,11 @@ window.__ModuleLoader__.load({
         }
       };
       const reset = async (target) => {
+        const paths = resetPaths(target);
         const draft = drafts[target.id];
         const submitted = {};
         if (draft !== void 0) {
-          for (const path of resetPaths(target)) {
+          for (const path of paths) {
             const key = pathKey(path);
             if (Object.hasOwn(draft.values, key)) submitted[key] = draft.values[key];
           }
@@ -1198,7 +1204,7 @@ window.__ModuleLoader__.load({
           const outcome = await resetRow(configForms, { ...target, revision });
           setNotice(target.id, outcomeNotice(t, outcome, "reset"));
           if (outcome.kind === "saved") {
-            clearSubmitted(target.id, submitted, confirmedRevision(target, revision));
+            clearSubmitted(target.id, submitted, confirmedResetRevision(target, revision, paths));
           }
         } finally {
           setBusy(false);

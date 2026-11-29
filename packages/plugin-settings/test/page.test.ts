@@ -61,7 +61,7 @@ import {
   SettingsPage,
 } from '../src/client/page.tsx'
 import { exportDocument } from '../src/client/portable.ts'
-import { mirrorOf, namespaceView, settingsRow, settingsViewOf, VALUE } from './fixtures.ts'
+import { BASE, mirrorOf, namespaceView, settingsRow, settingsViewOf, VALUE } from './fixtures.ts'
 
 const t = (key: string, params?: Record<string, unknown>): string => translate(EN, key, params)
 
@@ -456,14 +456,79 @@ describe('settings page states', () => {
     ).toBe('mine')
   })
 
-  it('keeps the original fence when an accepted reset does not advance the revision', async () => {
+  it('saves a retained sibling draft at the revision-changing reset revision', async () => {
     let revision = 3
+    let user: Record<string, unknown> = { count: 7 }
+    const base: Record<string, unknown> = { ...BASE, count: 3 }
+    let releaseReset: ((accepted: boolean) => void) | undefined
     const expected: number[] = []
     const forms: ConfigFormsLike = {
       get: () => ({
-        getSnapshot: () => ({ revision, writable: true }),
+        getSnapshot: () => ({ revision, writable: true, user, base }),
         mutate: async (_ops, mutationRevision) => {
           expected.push(mutationRevision ?? -1)
+          if (expected.length === 1) {
+            return new Promise<boolean>((resolve) => {
+              releaseReset = resolve
+            })
+          }
+          if (mutationRevision !== revision) return false
+          revision += 1
+          return true
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({ status: 'ready', error: null }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+      }),
+    }
+    const initial = mirrorOf([namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })])
+    let tree = renderPage(initial, forms)
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(initial, forms)
+    const name = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
+    )
+    if (name === undefined) throw new Error('name input missing')
+    ;(name.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'draft' },
+    })
+    tree = renderPage(initial, forms)
+    click(tree, t('formReset'))
+    // The successful reset advances 3 → 4 and writes the inherited count.
+    revision = 4
+    user = { count: 3 }
+    releaseReset?.(true)
+    await flush()
+    // The retained sibling draft is attributable to the reset and saves at 4.
+    tree = renderPage(
+      mirrorOf([namespaceView({ revision: 4, user: { count: 3 }, value: { ...VALUE, count: 3 } })]),
+      forms,
+    )
+    click(tree, t('formSave'))
+    await flush()
+    expect(expected).toEqual([3, 4])
+  })
+
+  it('keeps the original fence when another writer advances before a no-op reset ack', async () => {
+    let revision = 3
+    const user: Record<string, unknown> = { name: 'external' }
+    const base: Record<string, unknown> = { ...BASE, count: 3 }
+    let releaseReset: ((accepted: boolean) => void) | undefined
+    const expected: number[] = []
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision, writable: true, user, base }),
+        mutate: async (_ops, mutationRevision) => {
+          expected.push(mutationRevision ?? -1)
+          if (expected.length === 1) {
+            return new Promise<boolean>((resolve) => {
+              releaseReset = resolve
+            })
+          }
           return mutationRevision === revision
         },
       }),
@@ -488,28 +553,32 @@ describe('settings page states', () => {
     })
     tree = renderPage(initial, forms)
     click(tree, t('formReset'))
-    await flush()
-    // An external edit advances to revision 4 after the no-op reset at 3.
+    // Another writer changes the drafted sibling to revision 4 before the
+    // boolean reset acknowledgement arrives.
     revision = 4
     const updated = mirrorOf([
-      namespaceView({ revision: 4, user: { count: 9 }, value: { ...VALUE, count: 9 } }),
+      namespaceView({
+        revision: 4,
+        user: { name: 'external' },
+        value: { ...VALUE, name: 'external' },
+      }),
     ])
+    tree = renderPage(updated, forms)
+    releaseReset?.(true)
+    await flush()
     tree = renderPage(updated, forms)
     click(tree, t('formSave'))
     await flush()
     tree = renderPage(updated, forms)
     expect(expected).toEqual([3, 3])
     expect(textOf(tree)).toContain(t('formConflict'))
-    expect(
-      walk(tree).find(
-        (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
-      )?.props.value,
-    ).toBe('9')
+    click(tree, t('formDiscard'))
+    tree = renderPage(updated, forms)
     expect(
       walk(tree).find(
         (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
       )?.props.value,
-    ).toBe('draft')
+    ).toBe('external')
   })
 
   it('does not bind a reset-retained sibling draft to an external revision', async () => {

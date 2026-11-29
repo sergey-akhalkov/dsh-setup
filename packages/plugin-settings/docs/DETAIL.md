@@ -78,8 +78,11 @@ name every editable, non-secret path that carries an explicit value. The Host
 resolves each path against the current inherited configuration inside the
 write, so the effective value becomes the current inherited value — including a
 base change that an active override had masked — or becomes absent when the
-inherited layer has no value. A secret path is never named, so a configured
-secret stays configured.
+inherited layer has no value. A secret path is never named, so its effective
+value is unchanged. An explicit secret record equal to the inherited value can
+still be dropped with the rest of the stored row config when the reset makes the
+row equal to its inherited config; the effective secret value then follows a
+later inherited change.
 
 Reset is a value reset, not a row removal claim: the profile stores whole row
 configs, so when the result equals the inherited config the Host may remove the
@@ -89,11 +92,13 @@ value is labelled `Explicit default (same as inherited)` instead of pretending
 the record is gone.
 
 An open draft supplies the reset's revision fence, so a concurrent write is
-reported as a conflict instead of being overwritten. Sibling drafts retained
-across a reset carry only the revision that write actually confirmed; a newer
-external revision keeps their original fence and still conflicts. A configured
-secret nested inside a read-only container is shown as a path-level configured
-marker, never as a value.
+reported as a conflict instead of being overwritten. A sibling draft retained
+across a reset advances to the new revision only when the increment is
+attributable: the response is accepted, the revision moved by exactly one, and
+every reset path now holds its inherited value. Otherwise the original fence
+stays and the next save conflicts until the user reconciles or discards it. A
+configured secret nested inside a read-only container is shown as a path-level
+configured marker, never as a value.
 
 ## Export
 
