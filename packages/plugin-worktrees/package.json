@@ -1,6 +1,6 @@
 {
   "name": "@dsh-setup/plugin-worktrees",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Git worktree cleanup: a safe scheduled sweep that removes merged and clean lane worktrees without --force, a persistent sweep report, and a right-sidebar Worktrees panel with per-worktree status, detail, and confirmed deletion of unfinished work",
   "license": "MIT",
   "icon": "./icon.svg",
