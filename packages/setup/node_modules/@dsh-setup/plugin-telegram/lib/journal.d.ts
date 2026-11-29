@@ -9,6 +9,8 @@ import type { SessionControllerLike, SessionsLike } from './surfaces.js';
 export type AdmissionResult = {
     readonly kind: 'delivered';
 } | {
+    readonly kind: 'archived';
+} | {
     readonly kind: 'terminal';
     readonly notice: string;
 } | {

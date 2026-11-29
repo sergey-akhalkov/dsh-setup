@@ -77,20 +77,27 @@ export class Outbox {
 
   private chatId: number
   private generation = 0
+  private closed = false
   private queue: Job[] = []
   private running = false
   private waiters: (() => void)[] = []
   private nextAllowedAt = 0
-  private readonly pendingEdits = new Map<number, string>()
+  private editToken = 0
+  private readonly editJobs = new Map<number, number>()
+  private readonly pendingEdits = new Map<
+    number,
+    { readonly name: string; readonly onSuccess?: () => void }
+  >()
   private readonly scheduledEdits = new Set<number>()
   private readonly lastTypingAt = new Map<number, number>()
+  private typingToken = 0
   /** Active typing turns keyed by session (one refresher per turn). */
   private readonly typingTurns = new Map<
     string,
     { threadId: number; timer?: ReturnType<typeof setInterval> }
   >()
-  /** At most one queued typing action per turn key. */
-  private readonly typingPending = new Set<string>()
+  /** At most one queued typing action per turn key (value is its job token). */
+  private readonly typingPending = new Map<string, number>()
   private typingEpoch = 0
 
   constructor(options: OutboxOptions) {
@@ -113,6 +120,27 @@ export class Outbox {
     this.pendingEdits.clear()
     this.scheduledEdits.clear()
     this.stopAllTyping()
+  }
+
+  /**
+   * Retire this instance: close the gate, drop queued jobs, and invalidate every
+   * retry so no send can reach the old group after a profile reload.
+   */
+  dispose(): void {
+    if (this.closed) return
+    this.closed = true
+    this.generation += 1
+    this.pendingEdits.clear()
+    this.scheduledEdits.clear()
+    this.editJobs.clear()
+    this.stopAllTyping()
+    const queued = this.queue.splice(0)
+    for (const job of queued) job.reject(new TelegramError('suspended', 'bridge disposed'))
+    if (!this.running && this.waiters.length > 0) {
+      const waiters = this.waiters
+      this.waiters = []
+      for (const resolve of waiters) resolve()
+    }
   }
 
   /** The group currently served. */
@@ -189,7 +217,7 @@ export class Outbox {
     const generation = this.generation
     const force = options.force === true
     return this.enqueue(async () => {
-      if (generation !== this.generation) return false
+      if (this.closed || generation !== this.generation) return false
       if (!force && !this.isEnabled()) {
         throw new TelegramError('suspended', 'delivery is suspended')
       }
@@ -213,10 +241,15 @@ export class Outbox {
     name: string,
     options: { readonly onSuccess?: () => void } = {},
   ): void {
-    if (!this.isEnabled()) return
-    this.pendingEdits.set(threadId, name)
+    if (this.closed || !this.isEnabled()) return
+    this.pendingEdits.set(threadId, {
+      name,
+      ...(options.onSuccess === undefined ? {} : { onSuccess: options.onSuccess }),
+    })
     if (this.scheduledEdits.has(threadId)) return
     this.scheduledEdits.add(threadId)
+    const token = ++this.editToken
+    this.editJobs.set(threadId, token)
     const generation = this.generation
     void this.enqueue(async () => {
       let target = threadId
@@ -231,11 +264,12 @@ export class Outbox {
             this.pendingEdits.delete(target)
             next = latest
           }
-          if (generation !== this.generation) return
+          if (this.closed || generation !== this.generation) return
           if (!this.isEnabled()) return
           try {
-            await this.client.editForumTopic(this.chatId, target, next)
-            options.onSuccess?.()
+            await this.client.editForumTopic(this.chatId, target, next.name)
+            // The callback belongs to the name that actually reached Telegram.
+            next.onSuccess?.()
           } catch (error) {
             if (
               error instanceof TelegramError &&
@@ -247,10 +281,10 @@ export class Outbox {
                 this.report(error, 'topic rename')
               } else {
                 // Carry the newest queued name to the replacement thread.
-                const latest = this.pendingEdits.get(target) ?? next
+                const carried = this.pendingEdits.get(target) ?? next
                 this.pendingEdits.delete(target)
                 target = replacement
-                this.pendingEdits.set(target, latest)
+                this.pendingEdits.set(target, carried)
               }
             } else if (error instanceof TelegramError && error.code === 'rate-limited') {
               // Keep the latest pending rename and honor retry_after on the next turn;
@@ -264,13 +298,28 @@ export class Outbox {
           next = this.pendingEdits.get(target)
         }
       } finally {
-        this.scheduledEdits.delete(threadId)
-        this.scheduledEdits.delete(target)
-        // An edit that arrived after the last loop check still has to go out.
-        const pending = this.pendingEdits.get(target)
-        if (pending !== undefined) this.editTopicName(target, pending, options)
+        this.finishEditJob(threadId, target, token)
       }
-    }).catch(() => undefined)
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        // A job rejected before it ran never reached the inner finally.
+        this.finishEditJob(threadId, threadId, token)
+      })
+  }
+
+  /** Release one edit job's scheduling slot; a rejected job must not block recovery. */
+  private finishEditJob(threadId: number, target: number, token: number): void {
+    if (this.editJobs.get(threadId) !== token) return
+    this.editJobs.delete(threadId)
+    this.scheduledEdits.delete(threadId)
+    this.scheduledEdits.delete(target)
+    const pending = this.pendingEdits.get(target) ?? this.pendingEdits.get(threadId)
+    if (pending === undefined) return
+    const key = this.pendingEdits.has(target) ? target : threadId
+    this.editTopicName(key, pending.name, {
+      ...(pending.onSuccess === undefined ? {} : { onSuccess: pending.onSuccess }),
+    })
   }
 
   /** Show typing once, throttled per topic (direct calls outside a tracked turn). */
@@ -363,18 +412,23 @@ export class Outbox {
     isActive: () => boolean,
     resolveThread: () => number | undefined,
   ): void {
-    if (!this.isEnabled()) return
+    if (this.closed || !this.isEnabled()) return
     const now = this.now()
     const previous = this.lastTypingAt.get(threadId)
     if (previous !== undefined && now - previous < this.typingIntervalMs) return
     if (this.typingPending.has(key)) return
     this.lastTypingAt.set(threadId, now)
-    this.typingPending.add(key)
+    const token = ++this.typingToken
+    this.typingPending.set(key, token)
     const epoch = this.typingEpoch
+    const release = (): void => {
+      // Only this job may clear its own slot; a newer turn keeps its pending one.
+      if (this.typingPending.get(key) === token) this.typingPending.delete(key)
+    }
     void this.enqueue(async () => {
       try {
         // The turn may have ended, a replacement moved it, or the host unloaded.
-        if (epoch !== this.typingEpoch || !isActive()) return
+        if (this.closed || epoch !== this.typingEpoch || !isActive()) return
         if (!this.isEnabled()) return
         const target = resolveThread()
         if (target === undefined) return
@@ -382,9 +436,11 @@ export class Outbox {
       } catch (error) {
         this.report(error, 'typing action')
       } finally {
-        this.typingPending.delete(key)
+        release()
       }
-    }).catch(() => undefined)
+    })
+      .catch(() => undefined)
+      .finally(release)
   }
 
   /** Wait until every queued and running job has settled. */
@@ -396,6 +452,7 @@ export class Outbox {
   }
 
   private enqueue<T>(run: () => Promise<T>, force = false): Promise<T> {
+    if (this.closed) return Promise.reject(new TelegramError('suspended', 'bridge disposed'))
     return new Promise<T>((resolve, reject) => {
       this.queue.push({
         generation: this.generation,
@@ -415,6 +472,10 @@ export class Outbox {
       while (this.queue.length > 0) {
         const job = this.queue.shift()
         if (job === undefined) break
+        if (this.closed) {
+          job.reject(new TelegramError('suspended', 'bridge disposed'))
+          continue
+        }
         if (job.generation !== this.generation) {
           job.resolve(undefined)
           continue
@@ -480,7 +541,7 @@ export class Outbox {
     for (;;) {
       if (attempts > 0) await this.gate()
       attempts += 1
-      if (generation !== this.generation) {
+      if (this.closed || generation !== this.generation) {
         throw new TelegramError('suspended', 'the group binding changed; the send was dropped')
       }
       if (!force && !this.isEnabled()) {

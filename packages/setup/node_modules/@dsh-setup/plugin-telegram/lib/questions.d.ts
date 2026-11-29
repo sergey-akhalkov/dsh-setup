@@ -96,6 +96,8 @@ export declare class QuestionBroker {
     /** Retire the current persisted record, respecting its copy identity. */
     private retireRecord;
     private noProvider;
+    /** The current persisted record when it is still open for this exact copy. */
+    private currentCopy;
     private deliver;
     /** Save the accepted part ids and retrieve any settlement that waited for them. */
     private reconcileDelivery;

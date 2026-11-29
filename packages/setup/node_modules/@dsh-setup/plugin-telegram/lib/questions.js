@@ -41,12 +41,14 @@ function optionCount(record) {
     return record.questions.reduce((total, question) => total + question.options.length, 0);
 }
 function formTextBudget(maxChars) {
-    // Reserve room for a numbered part's header, the marker, and a safety margin.
-    return Math.max(200, Math.min(MAX_FORM_CHARS, maxChars) - 64);
+    // Reserve room for a part header, a keyboard marker, and line overhead.
+    return Math.max(16, Math.min(MAX_FORM_CHARS, maxChars) - 40);
 }
 /** Whether the form must use the numbered reply instead of inline buttons. */
 export function formNeedsSplit(record, maxChars = MAX_FORM_CHARS) {
-    return formCharCount(record) > formTextBudget(maxChars) || optionCount(record) > MAX_FORM_OPTIONS;
+    const cap = Math.min(MAX_FORM_CHARS, maxChars);
+    const lineOverhead = record.questions.length * 20 + 80;
+    return formCharCount(record) + lineOverhead > cap || optionCount(record) > MAX_FORM_OPTIONS;
 }
 function markerLine(record) {
     return actionMarker(record.callRef, record.copyId);
@@ -102,20 +104,20 @@ function renderNumberedParts(record, maxChars) {
         parts.push({ text: current.join('\n') });
         current = [];
     };
-    const chunkSize = Math.max(120, budget - 160);
+    // Split oversized scope lines against the configured cap, never truncate them:
+    // the final condition must reach Telegram before its grant buttons appear.
+    const chunkSize = Math.max(8, budget - 16);
     const push = (line) => {
         const characters = [...line];
         if (characters.length <= chunkSize) {
-            if ([...current.join('\n'), line].join('\n').length > budget - 120)
+            if ([...current.join('\n'), line].join('\n').length > budget)
                 flush();
             current.push(line);
             return;
         }
-        // An oversized scope line is split, never truncated: the final condition
-        // must reach Telegram before its grant buttons appear.
         for (let offset = 0; offset < characters.length; offset += chunkSize) {
             const chunk = characters.slice(offset, offset + chunkSize).join('');
-            if ([...current.join('\n'), chunk].join('\n').length > budget - 120)
+            if ([...current.join('\n'), chunk].join('\n').length > budget)
                 flush();
             current.push(chunk);
         }
@@ -246,8 +248,35 @@ export class QuestionBroker {
             return;
         }
         const single = record.questions.length === 1;
-        if (question.intentKind === 'approval' || (single && question.multiSelect !== true)) {
-            // Claim the decision before the acknowledgement can be held open.
+        if (question.intentKind === 'approval') {
+            if (single) {
+                // Claim the decision before the acknowledgement can be held open.
+                const resolving = this.resolve(record, selectedBatch(record.questions, questionIndex, option.label));
+                await acknowledge();
+                await resolving;
+                return;
+            }
+            // A batch approval press must not submit empty sibling answers.
+            record.selections[questionIndex] = [option.label];
+            const complete = record.questions.every((_item, index) => (record.selections[index]?.length ?? 0) > 0);
+            if (complete) {
+                const resolving = this.resolve(record, {
+                    answers: record.questions.map((item, index) => ({
+                        id: item.id,
+                        selected: record.selections[index] ?? [],
+                    })),
+                });
+                await acknowledge();
+                await resolving;
+                return;
+            }
+            record.updatedAt = this.now();
+            this.options.state.save();
+            await acknowledge();
+            await this.editForm(record);
+            return;
+        }
+        if (single && question.multiSelect !== true) {
             const resolving = this.resolve(record, selectedBatch(record.questions, questionIndex, option.label));
             await acknowledge();
             await resolving;
@@ -704,19 +733,28 @@ export class QuestionBroker {
     noProvider() {
         return this.options.noProvider?.() ?? NO_PROVIDER;
     }
+    /** The current persisted record when it is still open for this exact copy. */
+    currentCopy(callRef, copyId) {
+        const current = this.options.state.state.questions[callRef];
+        if (current === undefined || current.state !== 'open' || current.copyId !== copyId) {
+            return undefined;
+        }
+        return current;
+    }
     async deliver(record) {
         const chatId = this.options.chatId();
         if (chatId === undefined)
             return false;
         for (let attempt = 0; attempt < 2; attempt += 1) {
-            if (record.state !== 'open')
+            // A rollback may have detached the captured record; the durable copy wins.
+            if (this.currentCopy(record.callRef, record.copyId) === undefined)
                 return true;
             const parts = renderQuestionParts(record, this.options.maxTextChars);
             let firstId = null;
             let keyboardId = null;
             let failed;
             for (const part of parts) {
-                if (record.state !== 'open') {
+                if (this.currentCopy(record.callRef, record.copyId) === undefined) {
                     await this.reconcileDelivery(record, firstId, keyboardId);
                     return true;
                 }
@@ -741,13 +779,13 @@ export class QuestionBroker {
                     failed = error;
                     break;
                 }
-                if (record.state !== 'open') {
-                    // A settlement raced the send: reconcile the accepted part and stop.
+                if (this.currentCopy(record.callRef, record.copyId) === undefined) {
+                    // A settlement or rollback raced the send: reconcile the accepted part and stop.
                     await this.reconcileDelivery(record, firstId, keyboardId);
                     return true;
                 }
             }
-            if (record.state !== 'open') {
+            if (this.currentCopy(record.callRef, record.copyId) === undefined) {
                 await this.reconcileDelivery(record, firstId, keyboardId);
                 return true;
             }
@@ -760,18 +798,23 @@ export class QuestionBroker {
                 attempt === 0) {
                 // A lost send response gets its own timer; a new copy supersedes the old one.
                 await this.sleep(this.options.actionableRetryMs ?? 5000);
-                if (record.state !== 'open')
+                const previousCopy = record.copyId;
+                if (this.currentCopy(record.callRef, previousCopy) === undefined)
                     return true;
                 const nextCopy = this.generateId(6);
-                record.copyId = nextCopy;
-                record.updatedAt = this.now();
                 this.options.state.save((state) => {
                     const target = state.questions[record.callRef];
-                    if (target === undefined)
+                    // A newer copy or terminal state that landed during the delay wins.
+                    if (target === undefined || target.state !== 'open' || target.copyId !== previousCopy) {
                         return;
+                    }
                     target.copyId = nextCopy;
                     target.updatedAt = this.now();
                 });
+                if (this.currentCopy(record.callRef, nextCopy) === undefined)
+                    return true;
+                record.copyId = nextCopy;
+                record.updatedAt = this.now();
                 continue;
             }
             this.options.logger?.warn(`question delivery failed: ${failed instanceof Error ? failed.message : 'unknown error'}`);
@@ -788,7 +831,7 @@ export class QuestionBroker {
         record.updatedAt = this.now();
         this.options.state.save((state) => {
             const current = state.questions[record.callRef];
-            if (current === undefined)
+            if (current === undefined || current.copyId !== record.copyId)
                 return;
             current.messageId = target;
             current.updatedAt = this.now();

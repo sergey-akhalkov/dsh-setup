@@ -2,9 +2,10 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apply } from '../../setup/node_modules/@dsh-setup/plugin-telegram/lib/index.js'
+import { parse as parseYaml } from 'yaml'
 import {
   event,
   FakeController,
@@ -186,6 +187,25 @@ afterEach(() => {
   else process.env.DSH_HOME = previousHome
 })
 
+/** Find one generated setup row by id at any patch depth. */
+function setupRow(value: unknown, id: string): Record<string, unknown> | undefined {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = setupRow(item, id)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+  if (typeof value !== 'object' || value === null) return undefined
+  const record = value as Record<string, unknown>
+  if (record.id === id) return record
+  for (const item of Object.values(record)) {
+    const found = setupRow(item, id)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
 describe('packaged-host acceptance', () => {
   it('routes the packaged plugin to a local fake Telegram server', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dsh-telegram-acceptance-'))
@@ -202,8 +222,30 @@ describe('packaged-host acceptance', () => {
     const controller = new FakeController()
     controller.items = [{ sessionId: 'session-a' }]
     const host = acceptanceHost(session, controller)
+    // Load the generated setup row, not the vendored entry directly: the row
+    // contributes its name and configuration, and the profile override supplies
+    // the synthetic credentials and the disabled:false selection.
+    const setupDir = fileURLToPath(new URL('../../setup/', import.meta.url))
+    const patch = parseYaml(readFileSync(join(setupDir, 'cordis.patch.yml'), 'utf8')) as unknown
+    const row = setupRow(patch, 'dsh-setup-telegram')
+    expect(row).toBeDefined()
+    expect(row?.disabled).toBe(true)
+    const rowConfig =
+      typeof row?.config === 'object' && row.config !== null
+        ? (row.config as Record<string, unknown>)
+        : {}
+    const entry = join(setupDir, 'node_modules', String(row?.name), 'lib', 'index.js')
+    const packaged = (await import(pathToFileURL(entry).href)) as {
+      apply: (ctx: Context, config?: Record<string, unknown>) => void
+    }
     try {
-      apply(host.ctx, { token: 'synthetic-token', ownerId: 42, chatId: -100 })
+      packaged.apply(host.ctx, {
+        ...rowConfig,
+        enabled: true,
+        token: 'synthetic-token',
+        ownerId: 42,
+        chatId: -100,
+      })
       const statePath = join(home, '.dsh-setup-telegram.json')
       const readState = (): Record<string, unknown> => {
         try {

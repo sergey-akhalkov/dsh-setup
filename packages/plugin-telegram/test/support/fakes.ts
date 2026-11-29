@@ -477,6 +477,7 @@ export function createHarness(
     readonly maxTextChars?: number
     readonly startPolling?: boolean
     readonly sleep?: (ms: number) => Promise<void>
+    readonly sessionExists?: (sessionId: string) => Promise<boolean>
   } = {},
 ): Harness {
   const ownerId = options.ownerId ?? 42
@@ -581,10 +582,14 @@ export function createHarness(
     )
   }
   harness.lateAnswer = async (sessionId, callId, answer) => {
-    if (questionState(sessionId, callId) !== 'open') return 'closed'
+    const before = questionState(sessionId, callId)
+    if (before === 'closed') return 'closed'
+    if (before !== 'open') return 'error'
     const agent = controller.agents.get(sessionId)
     if (agent === undefined) return 'closed'
-    if (questionState(sessionId, callId) !== 'open') return 'closed'
+    const after = questionState(sessionId, callId)
+    if (after === 'closed') return 'closed'
+    if (after !== 'open') return 'error'
     return userQuestions.answer(agent, callId, answer) ? 'answered' : 'closed'
   }
   const eligible = (): boolean => state.isDeliveryEnabled() && state.state.boundChatId === chatId
@@ -625,9 +630,14 @@ export function createHarness(
   harness.journal = new Journal({
     controller,
     sessions,
-    sessionExists: async (sessionId) =>
-      sessions.get(sessionId) !== undefined ||
-      controller.items.some((item) => item.sessionId === sessionId),
+    sessionExists:
+      options.sessionExists ??
+      (async (sessionId) =>
+        sessions.get(sessionId) !== undefined ||
+        controller.items.some((item) => item.sessionId === sessionId)),
+    isArchived: (sessionId) =>
+      state.state.topics[sessionId]?.archived === true ||
+      workspace.archivedSessionIds.includes(sessionId),
   })
   harness.bridge = new Bridge({
     config: {

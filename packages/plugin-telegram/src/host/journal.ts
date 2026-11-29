@@ -9,6 +9,7 @@ import type { SessionControllerLike, SessionsLike } from './surfaces.js'
 /** The result of trying one journaled prompt. */
 export type AdmissionResult =
   | { readonly kind: 'delivered' }
+  | { readonly kind: 'archived' }
   | { readonly kind: 'terminal'; readonly notice: string }
   | { readonly kind: 'retryable'; readonly notice: string }
 
@@ -100,12 +101,10 @@ export class Journal {
         notice: `Session ${entry.sessionId.slice(0, 8)} no longer exists; the prompt was skipped.`,
       }
     }
-    // The archive may have landed while the existence lookup was in flight.
+    // The archive may have landed while the existence lookup was in flight. The
+    // bridge resolves this from durable admission evidence before retiring it.
     if (this.options.isArchived?.(entry.sessionId) === true) {
-      return {
-        kind: 'terminal',
-        notice: 'This session was archived; its queued prompt was skipped.',
-      }
+      return { kind: 'archived' }
     }
     try {
       await controller.prompt(

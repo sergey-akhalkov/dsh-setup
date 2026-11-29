@@ -6,12 +6,7 @@
 
 import type { Outbox } from './outbox.js'
 import { OUTCOME } from './outcome.js'
-import {
-  actionableBudgetFits,
-  actionMarker,
-  fitActionableText,
-  fitSettlementText,
-} from './router.js'
+import { actionableBudgetFits, actionMarker, fitSettlementText } from './router.js'
 import type { ApprovalOutcomeLike, ApprovalRequestLike, BridgeLogger } from './surfaces.js'
 import type { InlineKeyboard } from './telegram-client.js'
 import { TelegramError } from './telegram-client.js'
@@ -70,6 +65,7 @@ const DECISION_TEXT: Readonly<Record<ApprovalOutcomeLike, string>> = {
 export class ApprovalBroker {
   private readonly pending = new Map<string, ApprovalOffer>()
   private readonly settled = new Map<string, ApprovalOutcomeLike>()
+  private readonly sessionIds = new Map<string, string>()
   private readonly sleep: (ms: number) => Promise<void>
   private readonly generateId: (length: number) => string
 
@@ -90,6 +86,11 @@ export class ApprovalBroker {
   /** The recorded decision for a call, including a settled one. */
   decisionOf(callRef: string): ApprovalOutcomeLike | undefined {
     return this.pending.get(callRef)?.decision ?? this.settled.get(callRef)
+  }
+
+  /** The session an approval call belonged to, for archive-safe dispatch. */
+  sessionIdFor(callRef: string): string | undefined {
+    return this.pending.get(callRef)?.sessionId ?? this.sessionIds.get(callRef)
   }
 
   /**
@@ -169,6 +170,7 @@ export class ApprovalBroker {
         reject: (error) => rejectPromise?.(error),
       }
       this.pending.set(callRef, offer)
+      this.sessionIds.set(callRef, offer.sessionId)
       if (expired) {
         this.pending.delete(callRef)
         return 'unavailable'
@@ -334,21 +336,33 @@ export class ApprovalBroker {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (offer.state !== 'open') return true
       const marker = actionMarker(offer.callRef, offer.copyId)
-      const text = fitActionableText(renderApprovalText(offer), marker, this.options.maxTextChars)
-      if (text === undefined) return false
+      const text = renderApprovalText(offer)
+      // Never omit part of the approval scope while offering grant buttons:
+      // oversize text is split, and only the final part carries the keyboard.
+      const parts =
+        [...text].length <= this.options.maxTextChars
+          ? [text]
+          : splitApprovalParts(text, marker, this.options.maxTextChars)
+      let accepted = 0
       try {
-        const message = await this.options.outbox.sendMessage(offer.threadId, text, {
-          replyMarkup: approvalKeyboard(offer),
-          maxChars: this.options.maxTextChars,
-        })
-        offer.messageId = message.message_id
+        for (const part of parts) {
+          if (offer.state !== 'open') return true
+          const last = accepted === parts.length - 1
+          const message = await this.options.outbox.sendMessage(offer.threadId, part, {
+            ...(last ? { replyMarkup: approvalKeyboard(offer) } : {}),
+            maxChars: this.options.maxTextChars,
+          })
+          accepted += 1
+          offer.messageId = message.message_id
+        }
         await this.reconcileLateCopy(offer)
         return true
       } catch (error) {
         if (
           error instanceof TelegramError &&
           (error.code === 'network' || error.code === 'server') &&
-          attempt === 0
+          attempt === 0 &&
+          accepted === 0
         ) {
           // A lost send response is retried on its own timer with a new copy id.
           await this.sleep(this.options.actionableRetryMs ?? 5000)
@@ -393,6 +407,22 @@ export class ApprovalBroker {
       // The recorded decision is authoritative even when the edit is suppressed.
     }
   }
+}
+
+/** Split an oversize approval text so the final condition precedes its buttons. */
+function splitApprovalParts(text: string, marker: string, maxChars: number): string[] {
+  const body = text.endsWith(marker) ? text.slice(0, text.length - marker.length).trimEnd() : text
+  const tail = `\n${marker}`
+  // Leave the final part room for the marker; every part stays within the cap.
+  const chunkSize = Math.max(16, maxChars - [...tail].length - 1)
+  const characters = [...body]
+  const parts: string[] = []
+  for (let offset = 0; offset < characters.length; offset += chunkSize) {
+    parts.push(characters.slice(offset, offset + chunkSize).join(''))
+  }
+  const last = parts.length - 1
+  parts[last] = `${parts[last] ?? ''}${tail}`
+  return parts
 }
 
 /** Render the approval text with its call marker. */

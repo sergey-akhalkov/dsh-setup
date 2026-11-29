@@ -143,13 +143,16 @@ describe('telegram plugin entry point', () => {
       }),
     )
     const calls: string[] = []
+    const sentTexts: string[] = []
     const inFlight = new Promise<Response>(() => undefined)
     vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
       const method = String(url).split('/').at(-1) ?? ''
       calls.push(method)
       const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
         user_id?: number
+        text?: string
       }
+      if (method === 'sendMessage' && typeof body.text === 'string') sentTexts.push(body.text)
       if (method === 'getMe') return reply({ ok: true, result: { id: 900, is_bot: true } })
       if (method === 'getChatMemberCount') return reply({ ok: true, result: 2 })
       if (method === 'getChatMember') {
@@ -188,6 +191,19 @@ describe('telegram plugin entry point', () => {
       const topics = readState().topics as Record<string, { archived?: boolean }> | undefined
       return topics?.['session-a']?.archived === true
     })
+
+    // The production agent/error subscription, not the observer helper.
+    const errored = new FakeSession('session-b')
+    dispatch(host, 'agent/error', {
+      agent: { session: errored },
+      turn: 3,
+      error: new Error('boom'),
+    })
+    // The shipped outbox paces the group, and a rename may hold the next slot.
+    await waitFor(() => sentTexts.some((text) => text.includes('boom')), 10_000)
+    const errors = sentTexts.filter((text) => text.includes('boom'))
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain('session-')
 
     for (const disposer of host.disposers) disposer()
   })

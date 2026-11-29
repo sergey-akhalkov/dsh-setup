@@ -3,7 +3,10 @@ import { Outbox, TRIM_MARKER, trimText } from '../src/host/outbox.js'
 import { TelegramError } from '../src/host/telegram-client.js'
 import { FakeClock, FakeTelegram, networkError } from './support/fakes.js'
 
-function makeOutbox(interval = 0): { outbox: Outbox; telegram: FakeTelegram; clock: FakeClock } {
+function makeOutbox(
+  interval = 0,
+  isEnabled?: () => boolean,
+): { outbox: Outbox; telegram: FakeTelegram; clock: FakeClock } {
   const clock = new FakeClock()
   const telegram = new FakeTelegram()
   telegram.now = clock.now
@@ -14,6 +17,7 @@ function makeOutbox(interval = 0): { outbox: Outbox; telegram: FakeTelegram; clo
     typingIntervalMs: 5000,
     now: clock.now,
     sleep: clock.sleep,
+    ...(isEnabled === undefined ? {} : { isEnabled }),
   })
   return { outbox, telegram, clock }
 }
@@ -49,14 +53,72 @@ describe('outbound queue', () => {
     expect(clock.time).toBeGreaterThanOrEqual(7000)
   })
 
-  it('coalesces topic-name edits to the latest name', async () => {
+  it('coalesces topic-name edits to the latest name and its callback', async () => {
     const { outbox, telegram } = makeOutbox(0)
-    outbox.editTopicName(10, '⏳ first')
-    outbox.editTopicName(10, '💤 second')
+    let first = 0
+    let second = 0
+    outbox.editTopicName(10, '⏳ first', { onSuccess: () => (first += 1) })
+    outbox.editTopicName(10, '💤 second', { onSuccess: () => (second += 1) })
     await outbox.idle()
     const edits = telegram.topicEdits.filter((edit) => edit.threadId === 10)
     expect(edits).toHaveLength(1)
     expect(edits[0]?.name).toBe('💤 second')
+    expect(first).toBe(0)
+    expect(second).toBe(1)
+  })
+
+  it('releases an edit scheduling slot rejected before it ran', async () => {
+    let enabled = true
+    const { outbox, telegram } = makeOutbox(0, () => enabled)
+    outbox.editTopicName(10, '💤 stale')
+    enabled = false
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    enabled = true
+    outbox.editTopicName(10, '💤 recovered')
+    await outbox.idle()
+    const edits = telegram.topicEdits.filter((edit) => edit.threadId === 10)
+    expect(edits.at(-1)?.name).toBe('💤 recovered')
+  })
+
+  it('clears a rejected typing job so the next refresh sends', async () => {
+    let enabled = true
+    const { outbox, telegram, clock } = makeOutbox(0, () => enabled)
+    outbox.startTyping(7, 'session-a')
+    enabled = false
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    enabled = true
+    clock.time = 6000
+    outbox.startTyping(7, 'session-a')
+    await outbox.idle()
+    expect(telegram.actions).toHaveLength(1)
+    outbox.stopAllTyping()
+  })
+
+  it('disposes queued sends and retries for the retiring group', async () => {
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    let releaseSleep: (() => void) | undefined
+    const outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 3000,
+      now: clock.now,
+      sleep: () =>
+        new Promise((resolve) => {
+          releaseSleep = resolve
+        }),
+    })
+    telegram.sendErrors.push(new TelegramError('rate-limited', 'slow down', 3000))
+    const pending = outbox.send(7, 'old group')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    outbox.dispose()
+    releaseSleep?.()
+    await expect(pending).rejects.toMatchObject({ code: 'suspended' })
+    await expect(outbox.send(7, 'after dispose')).rejects.toMatchObject({ code: 'suspended' })
+    await outbox.idle()
+    expect(telegram.sendAttempts).toBe(1)
+    expect(telegram.sent).toHaveLength(0)
   })
 
   it('reports a permanent send failure and drops jobs after a group switch', async () => {

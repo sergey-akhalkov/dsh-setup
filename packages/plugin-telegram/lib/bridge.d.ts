@@ -77,6 +77,9 @@ export declare class Bridge {
     private lastSuspensionNotice;
     /** Offset of the previous stalled full page, to detect repeated re-reads. */
     private stalledFullPageOffset;
+    /** Invalidates audience checks that started before a restrictive event. */
+    private audienceEpoch;
+    private audienceRetryStarted;
     constructor(options: BridgeOptions);
     /** `active` once bound and verified, `binding-only` while waiting to bind. */
     get stateMode(): string;
@@ -99,6 +102,12 @@ export declare class Bridge {
     /** Try one staged prompt; `false` stops the drain without settling anything. */
     private admitPrompt;
     /**
+     * Retire an archived prompt from durable evidence: delivered when the request
+     * was flushed, skipped when it was never admitted or the session is gone, and
+     * still retryable when the evidence cannot be read.
+     */
+    private settleArchivedPrompt;
+    /**
      * Durable admission evidence for one journal entry. A live session with the
      * request in its log must also flush; a cold stored log read by the session
      * query service is already durable.
@@ -106,6 +115,8 @@ export declare class Bridge {
     private verifyDurableAdmission;
     /** A staged action from the old binding must not dispatch in binding-only mode. */
     private bindingOnlyBlocks;
+    /** The session an actionable entry targets, including legacy entries without one. */
+    private targetSessionId;
     /** Whether the source topic or target session is archived right before dispatch. */
     private stagedEntryArchived;
     private acknowledgeCallback;
@@ -117,11 +128,27 @@ export declare class Bridge {
      * earlier prompt to settle.
      */
     private applyMembershipPrepass;
+    /** Close the gate synchronously when this page carries a restriction. */
+    private closeGateForRestrictivePage;
+    private invalidateAudienceChecks;
+    private stagedRestrictionReason;
     /**
      * Verify the owner-and-bot-only audience before delivery. `resume` retries
      * prompts that were retained while verification was pending.
      */
     verifyAudience(resume?: boolean): Promise<boolean>;
+    /** One fresh audience read; distinguishes transient failure from a real result. */
+    private checkAudience;
+    /** Retry a transient audience failure with bounded backoff, independent of updates. */
+    private scheduleAudienceRetry;
+    /** Mark staged restoration checks settled after an independent retry succeeds. */
+    private settleRestorationEntries;
+    /** Quiet membership recheck for a stalled full page; no toggle, no false notice. */
+    private refreshStalledMonitoring;
+    /** Deliver notices that were deferred while delivery was gated. */
+    private flushPendingNotices;
+    /** Send a notice now, or retain it durably until verification reopens delivery. */
+    private deliverNotice;
     private requestDrain;
     private suspend;
     private startPolling;

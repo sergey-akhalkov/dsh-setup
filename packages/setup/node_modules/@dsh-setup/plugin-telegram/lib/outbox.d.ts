@@ -50,21 +50,30 @@ export declare class Outbox {
     private readonly isEnabled;
     private chatId;
     private generation;
+    private closed;
     private queue;
     private running;
     private waiters;
     private nextAllowedAt;
+    private editToken;
+    private readonly editJobs;
     private readonly pendingEdits;
     private readonly scheduledEdits;
     private readonly lastTypingAt;
+    private typingToken;
     /** Active typing turns keyed by session (one refresher per turn). */
     private readonly typingTurns;
-    /** At most one queued typing action per turn key. */
+    /** At most one queued typing action per turn key (value is its job token). */
     private readonly typingPending;
     private typingEpoch;
     constructor(options: OutboxOptions);
     /** Switch groups; jobs enqueued for the old group are dropped. */
     setChatId(chatId: number): void;
+    /**
+     * Retire this instance: close the gate, drop queued jobs, and invalidate every
+     * retry so no send can reach the old group after a profile reload.
+     */
+    dispose(): void;
     /** The group currently served. */
     get groupId(): number;
     /** Send one new message, trimming it to the configured cap. */
@@ -101,6 +110,8 @@ export declare class Outbox {
     editTopicName(threadId: number, name: string, options?: {
         readonly onSuccess?: () => void;
     }): void;
+    /** Release one edit job's scheduling slot; a rejected job must not block recovery. */
+    private finishEditJob;
     /** Show typing once, throttled per topic (direct calls outside a tracked turn). */
     typing(threadId: number | undefined): void;
     /**

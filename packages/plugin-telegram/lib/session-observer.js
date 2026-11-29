@@ -5,8 +5,13 @@ export class SessionObserver {
     openTurns = new Map();
     notifiedErrorTurns = new Map();
     tail = Promise.resolve();
+    stopped = false;
     constructor(options) {
         this.options = options;
+    }
+    /** Invalidate pending observer work on unload; no side effect may start after. */
+    stop() {
+        this.stopped = true;
     }
     /** The last turn still open for one session, if any. */
     openTurn(sessionId) {
@@ -14,7 +19,7 @@ export class SessionObserver {
     }
     /** Observe one session event; handlers stay ordered and errors stay contained. */
     observe(session, event) {
-        if (!isRootSession(session))
+        if (this.stopped || !isRootSession(session))
             return;
         this.tail = this.tail
             .then(() => this.handle(session, event))
@@ -24,15 +29,19 @@ export class SessionObserver {
     }
     /** Observe an `agent/error` outside the turn-end path. */
     observeAgentError(agent, turn, error) {
-        if (!isRootSession(agent.session))
+        if (this.stopped || !isRootSession(agent.session))
             return;
         this.tail = this.tail
             .then(async () => {
+            if (this.stopped)
+                return;
             if (this.notifiedErrorTurns.get(agent.session.id) === turn)
                 return;
             this.notifiedErrorTurns.set(agent.session.id, turn);
             const title = this.options.titleFor(agent.session.id);
             const topic = await this.options.topics.ensure(agent.session.id, title);
+            if (this.stopped)
+                return;
             if (topic?.threadId === undefined || topic.threadId === null)
                 return;
             await this.options.outbox.send(topic.threadId, `❌ Session error (${sessionName(agent.session.id, title)}): ${errorMessageOf(error)}`, { maxChars: this.options.maxTextChars });
@@ -59,10 +68,15 @@ export class SessionObserver {
         await this.tail;
     }
     async handle(session, event) {
+        if (this.stopped)
+            return;
         const sessionId = session.id;
         const title = this.options.titleFor(sessionId);
         // Ensure the topic on the session's first observed event, even before turn/start.
         const topic = await this.options.topics.ensure(sessionId, title);
+        // The unload may have happened while a cold topic lookup was in flight.
+        if (this.stopped)
+            return;
         const threadId = topic?.threadId ?? undefined;
         if (event.type === 'turn/start') {
             const turn = readTurn(event);

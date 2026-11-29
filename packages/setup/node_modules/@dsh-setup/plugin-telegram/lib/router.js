@@ -100,6 +100,16 @@ export function parseNumberedReply(text, questionCount) {
         .sort(([left], [right]) => left - right)
         .map(([index, value]) => ({ index, value }));
 }
+/** The call reference encoded in one actionable callback payload. */
+export function parseCallbackCallRef(data) {
+    if (data === undefined)
+        return undefined;
+    const question = /^q:([0-9a-f]{8}):/.exec(data);
+    if (question?.[1] !== undefined)
+        return question[1];
+    const approval = /^a:([0-9a-f]{8}):/.exec(data);
+    return approval?.[1];
+}
 /** Classify one message; unauthorized senders and foreign chats are never content-routed. */
 export function classifyMessage(message, context) {
     if (message.from === undefined || message.from.id !== context.ownerId)

@@ -102,8 +102,17 @@ export interface BridgeState {
   audienceVerifiedAt?: number
   /** End of the window in which membership monitoring is current. */
   audienceExpiresAt?: number
+  /** Notices deferred while delivery was gated, flushed after verification. */
+  pendingNotices: PendingNotice[]
   deliverySuspended: boolean
   suspensionReason?: string
+}
+
+/** One owner notice waiting for delivery to reopen. */
+export interface PendingNotice {
+  readonly threadId?: number
+  readonly text: string
+  readonly createdAt: number
 }
 
 /** Fresh defaults for a machine with no usable state file. */
@@ -116,6 +125,7 @@ export function defaultState(): BridgeState {
     questions: {},
     inbox: [],
     receipts: [],
+    pendingNotices: [],
     deliverySuspended: true,
     suspensionReason: 'not bound',
   }
@@ -331,7 +341,21 @@ export function parseState(raw: unknown): BridgeState {
         const parsed = readInboxEntry(entry)
         return parsed === undefined ? [] : [parsed]
       })
+      // A restored action below the committed cursor already ran.
+      .filter((entry) => entry.updateId >= state.offset)
       .sort((left, right) => left.updateId - right.updateId)
+  }
+  if (Array.isArray(raw.pendingNotices)) {
+    state.pendingNotices = raw.pendingNotices.flatMap((value) => {
+      if (!isRecord(value) || typeof value.text !== 'string') return []
+      return [
+        {
+          ...(isFiniteNumber(value.threadId) ? { threadId: value.threadId } : {}),
+          text: value.text,
+          createdAt: isFiniteNumber(value.createdAt) ? value.createdAt : 0,
+        },
+      ]
+    })
   }
   if (Array.isArray(raw.receipts)) {
     state.receipts = raw.receipts.flatMap((entry) => {
@@ -413,10 +437,15 @@ export class StateStore {
 
   /** Bound archived mappings, settled receipts, and questions. Live records stay. */
   private applyCaps(state: BridgeState): void {
-    const archived = Object.values(state.topics)
-      .filter((topic) => topic.archived)
+    const archived = Object.values(state.topics).filter((topic) => topic.archived)
+    // A pending archive rename still needs its thread/name; keep it until the
+    // edit succeeds, even when the routing map exceeds its retention bound.
+    const pendingRenames = archived.filter((topic) => topic.archiveRenamePending === true)
+    const retireable = archived
+      .filter((topic) => topic.archiveRenamePending !== true)
       .sort((left, right) => left.updatedAt - right.updatedAt)
-    for (const topic of archived.slice(0, Math.max(0, archived.length - MAX_ARCHIVED_TOPICS))) {
+    const room = Math.max(0, MAX_ARCHIVED_TOPICS - pendingRenames.length)
+    for (const topic of retireable.slice(0, Math.max(0, retireable.length - room))) {
       delete state.topics[topic.sessionId]
     }
     if (state.receipts.length > MAX_SETTLED_RECEIPTS) {

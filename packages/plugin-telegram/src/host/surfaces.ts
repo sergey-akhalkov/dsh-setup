@@ -325,13 +325,8 @@ export function questionProjectionState(
       (entry) => isRecord(entry) && entry.callId === callId && entry.state !== 'settled',
     )
     if (active) return 'open'
-    if (
-      Array.isArray(projection.settled) &&
-      projection.settled.some((entry) => isRecord(entry) && entry.callId === callId)
-    ) {
-      return 'closed'
-    }
-    return undefined
+    // The projection lists every answerable call, so absence is terminal.
+    return 'closed'
   }
   if (
     Array.isArray(projection.settled) &&

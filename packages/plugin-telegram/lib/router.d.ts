@@ -76,6 +76,8 @@ export interface RoutingContext {
     readonly boundChatId: number | undefined;
     readonly topics: readonly TopicRecord[];
 }
+/** The call reference encoded in one actionable callback payload. */
+export declare function parseCallbackCallRef(data: string | undefined): string | undefined;
 /** Classify one message; unauthorized senders and foreign chats are never content-routed. */
 export declare function classifyMessage(message: TelegramMessage, context: RoutingContext): MessageAction;
 /** What one callback press means for the bridge. */

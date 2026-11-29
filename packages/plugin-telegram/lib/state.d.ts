@@ -89,8 +89,16 @@ export interface BridgeState {
     audienceVerifiedAt?: number;
     /** End of the window in which membership monitoring is current. */
     audienceExpiresAt?: number;
+    /** Notices deferred while delivery was gated, flushed after verification. */
+    pendingNotices: PendingNotice[];
     deliverySuspended: boolean;
     suspensionReason?: string;
+}
+/** One owner notice waiting for delivery to reopen. */
+export interface PendingNotice {
+    readonly threadId?: number;
+    readonly text: string;
+    readonly createdAt: number;
 }
 /** Fresh defaults for a machine with no usable state file. */
 export declare function defaultState(): BridgeState;

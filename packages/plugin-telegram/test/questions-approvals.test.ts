@@ -1,6 +1,5 @@
 import { mkdirSync, rmdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { TRIM_MARKER } from '../src/host/outbox.js'
 import { parseActionMarker } from '../src/host/router.js'
 import { StateStore } from '../src/host/state.js'
 import type {
@@ -406,7 +405,6 @@ describe('questions from Telegram', () => {
       expect(parseActionMarker(message.text)).toBeDefined()
       expect([...message.text].length).toBeLessThanOrEqual(60)
     }
-    expect(harness.telegram.sent.some((message) => message.text.includes(TRIM_MARKER))).toBe(true)
     const last = harness.telegram.sent.at(-1)
     const marker = parseActionMarker(last?.text)
     await harness.questions.handleCallback('cb', marker?.callRef ?? '', marker?.copyId ?? '', 0, 1)
@@ -698,25 +696,36 @@ describe('approvals from Telegram', () => {
     await expect(pending).resolves.toBe('allowed-once')
   })
 
-  it('reserves the approval marker under a small text cap', async () => {
+  it('keeps the whole approval scope under a small text cap', async () => {
     const harness = createHarness({ maxTextChars: 80 })
     const session = harness.sessions.add(new FakeSession('session-a'))
     harness.titles.titles.set('session-a', 'Approval cap')
-    void harness.approvals
-      .onRequest(
-        {
-          agent: { id: 'session-a', session },
-          toolName: 'pwsh',
-          reason: `Run ${'r'.repeat(300)}`,
-        },
-        () => new Promise(() => undefined),
-      )
-      .catch(() => undefined)
-    await waitFor(() => harness.telegram.sent.length > 0)
-    const sent = harness.telegram.sent.at(-1)
-    expect(parseActionMarker(sent?.text)).toBeDefined()
-    expect([...(sent?.text ?? '')].length).toBeLessThanOrEqual(80)
-    expect(sent?.text).toContain(TRIM_MARKER)
+    const pending = harness.approvals.onRequest(
+      {
+        agent: { id: 'session-a', session },
+        toolName: 'pwsh',
+        reason: `Run ${'r'.repeat(300)}`,
+      },
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 1)
+    const parts = harness.telegram.sent
+    for (const part of parts) expect([...(part.text ?? '')].length).toBeLessThanOrEqual(80)
+    expect(parts.map((part) => part.text).join('')).toContain(`Run ${'r'.repeat(20)}`)
+    const keyboards = parts.filter((part) => part.keyboard !== undefined)
+    expect(keyboards).toHaveLength(1)
+    expect(keyboards[0]).toBe(parts.at(-1))
+    const marker = parseActionMarker(parts.at(-1)?.text)
+    expect(marker).toBeDefined()
+    await harness.approvals.handleCallback(
+      'cb',
+      marker?.callRef ?? '',
+      marker?.copyId ?? '',
+      'allow',
+    )
+    await expect(pending).resolves.toBe('allowed-once')
+    await waitFor(() => harness.telegram.edited.length > 0)
+    expect(harness.telegram.edited.at(-1)?.messageId).toBe(parts.at(-1)?.messageId)
   })
 
   it('starts the approval deadline at admission, before the send completes', async () => {
@@ -1287,6 +1296,127 @@ describe('section 4 question contracts', () => {
     })
     await unrelated.questions.handleCallback('cb', 'ref12345', 'copy12', 0, 0)
     expect(unrelated.userQuestions.answers).toHaveLength(0)
+  })
+
+  it('does not retry a detached question after its current record expires', async () => {
+    const harness = createHarness()
+    let firstReject: (() => void) | undefined
+    let attempts = 0
+    const original = harness.telegram.sendMessage.bind(harness.telegram)
+    harness.telegram.sendMessage = (chatId, text, options) => {
+      attempts += 1
+      if (attempts === 1) {
+        return new Promise((_resolve, reject) => {
+          firstReject = () => reject(networkError())
+        })
+      }
+      return original(chatId, text, options)
+    }
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [
+        { id: 'q1', question: 'Keep going?', options: [{ label: 'Yes' }] },
+      ]),
+      () => new Promise(() => undefined),
+    )
+    void pending.catch(() => undefined)
+    await waitFor(() => Object.keys(harness.state.state.questions).length === 1)
+    const callRef = Object.keys(harness.state.state.questions)[0] ?? ''
+    harness.state.save((state) => {
+      state.questions[callRef]!.state = 'expired'
+    })
+    firstReject?.()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(attempts).toBe(1)
+    expect(harness.state.state.questions[callRef]?.state).toBe('expired')
+  })
+
+  it('does not close an open question when the durable lookup is indeterminate', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(
+      new FakeSession('session-a', {
+        events: [event('tool/call', { callId: 'call-open', name: 'Bash' })],
+      }),
+    )
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.state.save((state) => {
+      state.questions['ref12345'] = {
+        callRef: 'ref12345',
+        callId: 'call-open',
+        sessionId: 'session-a',
+        threadId: 3,
+        copyId: 'copy12',
+        messageId: 77,
+        questions: [
+          { id: 'q1', question: 'Continue?', options: [{ label: 'Yes' }], multiSelect: false },
+        ],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    await harness.questions.handleCallback('cb', 'ref12345', 'copy12', 0, 0)
+    expect(harness.userQuestions.answers).toHaveLength(0)
+    expect(harness.state.state.questions['ref12345']?.state).toBe('open')
+  })
+
+  it('does not submit empty siblings when an approval press lands in a batch', async () => {
+    const harness = createHarness()
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [
+        {
+          id: 'approve',
+          question: 'Apply the change?',
+          options: [{ label: 'Allow' }, { label: 'Deny' }],
+          intent: { kind: 'approval', approve: 'Allow', reject: 'Deny' },
+        },
+        { id: 'extra', question: 'Anything else?', options: [{ label: 'Yes' }] },
+      ]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const marker = firstMarker(harness)
+    await harness.questions.handleCallback('cb', marker.callRef, marker.copyId, 0, 0)
+    expect(harness.userQuestions.answers).toHaveLength(0)
+    expect(harness.state.state.questions[marker.callRef]?.state).toBe('open')
+    await harness.questions.handleCallback('cb2', marker.callRef, marker.copyId, 1, 0)
+    await harness.questions.handleDone('cb3', marker.callRef, marker.copyId)
+    await expect(pending).resolves.toEqual({
+      answers: [
+        { id: 'approve', selected: ['Allow'] },
+        { id: 'extra', selected: ['Yes'] },
+      ],
+    })
+  })
+
+  it('sizes approval parts against a small configured cap', async () => {
+    const harness = createHarness({ maxTextChars: 120 })
+    const detail = `${'scope line '.repeat(70)}FINAL CONDITION`
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [
+        {
+          id: 'q1',
+          question: 'Approve the long scope?',
+          detail,
+          options: [{ label: 'Approve' }, { label: 'Reject' }],
+          intent: { kind: 'approval', approve: 'Approve', reject: 'Reject' },
+        },
+      ]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 1)
+    const parts = harness.telegram.sent.filter((message) => message.text.includes('[#'))
+    expect(parts.length).toBeGreaterThan(1)
+    for (const part of parts) expect([...part.text].length).toBeLessThanOrEqual(120)
+    expect(parts.map((part) => part.text).join('')).toContain('FINAL CONDITION')
+    const withKeyboard = parts.filter((part) => part.keyboard !== undefined)
+    expect(withKeyboard).toHaveLength(1)
+    expect(withKeyboard[0]).toBe(parts.at(-1))
+    const marker = parseActionMarker(parts.at(-1)?.text)
+    await harness.questions.handleCallback('cb', marker?.callRef ?? '', marker?.copyId ?? '', 0, 0)
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: ['Approve'] }],
+    })
   })
 
   it('updates the durable record by callRef after rollback and a failed send', async () => {

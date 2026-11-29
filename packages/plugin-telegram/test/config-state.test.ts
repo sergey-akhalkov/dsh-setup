@@ -287,6 +287,49 @@ describe('durable bridge state', () => {
     expect(store.isDeliveryEnabled()).toBe(false)
   })
 
+  it('drops restored inbox entries below the committed offset', () => {
+    const parsed = parseState({
+      version: 1,
+      offset: 102,
+      inbox: [
+        {
+          updateId: 1,
+          offset: 2,
+          kind: 'command',
+          command: 'start',
+          status: 'staged',
+          args: { chatId: -100 },
+        },
+      ],
+    })
+    expect(parsed.inbox).toEqual([])
+  })
+
+  it('keeps pending archive renames beyond the routing-map retention cap', () => {
+    const store = new StateStore(tempPath())
+    store.save((state) => {
+      for (let index = 0; index < MAX_ARCHIVED_TOPICS; index += 1) {
+        const record = topic(`archived-${String(index)}`, true, index)
+        record.threadId = 7
+        record.archiveRenamePending = true
+        state.topics[record.sessionId] = record
+      }
+      state.topics.live = topic('live', false, MAX_ARCHIVED_TOPICS + 1)
+    })
+    store.archiveTopic('live')
+    expect(Object.values(store.state.topics).filter((record) => record.archived)).toHaveLength(
+      MAX_ARCHIVED_TOPICS + 1,
+    )
+    // Once a rename succeeds, ordinary retention applies again.
+    store.save((state) => {
+      const oldest = state.topics['archived-0']
+      if (oldest !== undefined) delete oldest.archiveRenamePending
+    })
+    expect(Object.values(store.state.topics).filter((record) => record.archived)).toHaveLength(
+      MAX_ARCHIVED_TOPICS,
+    )
+  })
+
   it('discards a redelivered update below the committed offset', () => {
     const store = new StateStore(tempPath())
     store.save((state) => {

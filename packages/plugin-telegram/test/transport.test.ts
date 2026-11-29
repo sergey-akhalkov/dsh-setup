@@ -9,6 +9,7 @@ import { Journal } from '../src/host/journal.js'
 import { Outbox } from '../src/host/outbox.js'
 import { PollLoop } from '../src/host/poll.js'
 import { QuestionBroker } from '../src/host/questions.js'
+import { parseActionMarker } from '../src/host/router.js'
 import { SessionObserver } from '../src/host/session-observer.js'
 import { StateStore } from '../src/host/state.js'
 import { TelegramClient } from '../src/host/telegram-client.js'
@@ -16,6 +17,7 @@ import { TopicManager } from '../src/host/topics.js'
 import {
   FakeController,
   FakeGateway,
+  FakeSession,
   FakeSessions,
   memberUpdate,
   quietLogger,
@@ -24,6 +26,7 @@ import {
 interface Recorded {
   readonly method: string
   readonly body: Record<string, unknown>
+  readonly at: number
 }
 
 interface FakeServer {
@@ -47,12 +50,13 @@ async function readBody(request: IncomingMessage): Promise<Record<string, unknow
 
 async function startServer(
   handler: (method: string, body: Record<string, unknown>, response: ServerResponse) => void,
+  now: () => number = () => 0,
 ): Promise<FakeServer> {
   const calls: Recorded[] = []
   const server: Server = createServer((request, response) => {
     void readBody(request).then((body) => {
       const method = request.url?.split('/').at(-1) ?? ''
-      calls.push({ method, body })
+      calls.push({ method, body, at: now() })
       handler(method, body, response)
     })
   })
@@ -106,13 +110,20 @@ describe('production poller and outbox against a local Telegram server', () => {
       ok(response, [])
     })
     servers.push(server)
+    // Reopen the durable state before polling; the offset must come from the file.
+    const persistedPath = statePath()
+    new StateStore(persistedPath).save((state) => {
+      state.offset = 42
+      state.uncommittedOffset = 42
+    })
+    const reopened = new StateStore(persistedPath)
     const client = new TelegramClient({ token: 'token', baseUrl: server.url })
     const sleeps: number[] = []
     const limited: number[] = []
     let conflicts = 0
     const loop = new PollLoop({
       getUpdates: (offset, timeoutSec, signal) => client.getUpdates(offset, timeoutSec, signal),
-      currentOffset: () => 42,
+      currentOffset: () => reopened.state.offset,
       handlePage: () => Promise.resolve(),
       drain: () => Promise.resolve(),
       pollTimeoutSec: 1,
@@ -139,8 +150,17 @@ describe('production poller and outbox against a local Telegram server', () => {
     expect(sleeps).toHaveLength(2)
   })
 
-  it('suspends the production outbox on a demotion delivered by the page handler', async () => {
-    const server = await startServer((_method, _body, response) => ok(response))
+  it('suspends the production outbox on a demotion delivered by getUpdates', async () => {
+    const server = await startServer((method, _body, response) => {
+      if (method === 'getUpdates') {
+        reply(response, 200, {
+          ok: true,
+          result: [memberUpdate(1, { kind: 'my_chat_member', userId: 900, status: 'member' })],
+        })
+        return
+      }
+      ok(response)
+    })
     servers.push(server)
     const client = new TelegramClient({ token: 'token', baseUrl: server.url })
     const state = new StateStore(statePath())
@@ -211,9 +231,15 @@ describe('production poller and outbox against a local Telegram server', () => {
       logger: quietLogger,
       startPolling: false,
     })
-    await bridge.handleUpdates([
-      memberUpdate(1, { kind: 'my_chat_member', userId: 900, status: 'member' }),
-    ])
+    const loop = new PollLoop({
+      getUpdates: (offset, timeoutSec, signal) => client.getUpdates(offset, timeoutSec, signal),
+      currentOffset: () => state.state.offset,
+      handlePage: (updates) => bridge.handleUpdates(updates),
+      drain: () => Promise.resolve(),
+      pollTimeoutSec: 1,
+      onUnauthorized: () => undefined,
+    })
+    await loop.runOnce()
     expect(state.state.deliverySuspended).toBe(true)
     await expect(outbox.send(undefined, 'session text')).rejects.toMatchObject({
       code: 'suspended',
@@ -295,10 +321,51 @@ describe('production poller and outbox against a local Telegram server', () => {
     expect(threadSends[1]).toBe(repaired?.threadId)
   })
 
-  it('spreads a >20 send burst across topics, trims, and disables previews on sends and edits', async () => {
+  it('paces a >20 send burst at production spacing, trims, and disables previews', async () => {
+    let now = 0
+    const server = await startServer(
+      (method, _body, response) => {
+        if (method === 'sendMessage') {
+          ok(response, { message_id: 1, chat: { id: -100 } })
+          return
+        }
+        ok(response)
+      },
+      () => now,
+    )
+    servers.push(server)
+    const client = new TelegramClient({ token: 'token', baseUrl: server.url })
+    // The shipped pacing defaults apply; only the clock is virtual.
+    const outbox = new Outbox({
+      client,
+      chatId: -100,
+      now: () => now,
+      sleep: (ms) => {
+        now += ms
+        return Promise.resolve()
+      },
+    })
+    for (let index = 0; index < 21; index += 1) {
+      void outbox.send(index % 2, `completion ${String(index)}`)
+    }
+    await outbox.idle()
+    const sends = server.calls.filter((call) => call.method === 'sendMessage')
+    expect(sends).toHaveLength(21)
+    for (let index = 1; index < sends.length; index += 1) {
+      expect((sends[index]?.at ?? 0) - (sends[index - 1]?.at ?? 0)).toBeGreaterThanOrEqual(3000)
+    }
+
+    await outbox.send(1, 'z'.repeat(5000), { maxChars: 100 })
+    const trimmed = [...server.calls].reverse().find((call) => call.method === 'sendMessage')
+    if (trimmed === undefined) throw new Error('the trimmed send is missing')
+    expect([...(trimmed.body.text as string)].length).toBe(100)
+    expect(trimmed.body.link_preview_options).toEqual({ is_disabled: true })
+  })
+
+  it('settles a URL-bearing actionable request through the production edit path', async () => {
     const server = await startServer((method, _body, response) => {
       if (method === 'sendMessage') {
-        ok(response, { message_id: 1, chat: { id: -100 } })
+        ok(response, { message_id: 55, chat: { id: -100 } })
         return
       }
       if (method === 'editMessageText') {
@@ -309,23 +376,55 @@ describe('production poller and outbox against a local Telegram server', () => {
     })
     servers.push(server)
     const client = new TelegramClient({ token: 'token', baseUrl: server.url })
-    const outbox = new Outbox({ client, chatId: -100, minIntervalMs: 0 })
-    for (let index = 0; index < 21; index += 1) {
-      void outbox.send(index % 2, `completion ${String(index)}`)
-    }
-    await outbox.idle()
-    expect(server.calls.filter((call) => call.method === 'sendMessage')).toHaveLength(21)
-
-    await outbox.send(1, 'z'.repeat(5000), { maxChars: 100 })
-    const trimmed = [...server.calls].reverse().find((call) => call.method === 'sendMessage')
-    if (trimmed === undefined) throw new Error('the trimmed send is missing')
-    expect([...(trimmed.body.text as string)].length).toBe(100)
-    expect(trimmed.body.link_preview_options).toEqual({ is_disabled: true })
-
-    await outbox.editMessage(55, 'a URL https://example.com', {
-      maxChars: 100,
+    const state = new StateStore(statePath())
+    state.bind(-100)
+    state.setAudience(true)
+    const outbox = new Outbox({
+      client,
+      chatId: -100,
+      minIntervalMs: 0,
+      isEnabled: () => state.isDeliveryEnabled(),
     })
-    const edited = [...server.calls].reverse().find((call) => call.method === 'editMessageText')
+    const questions = new QuestionBroker({
+      state,
+      client,
+      outbox,
+      chatId: () => state.state.boundChatId,
+      isEligible: () => state.isDeliveryEnabled(),
+      hasLiveClient: () => false,
+      ensureTopic: async () => ({ threadId: 1 }),
+      answerLate: async () => 'closed',
+      questionTtlMs: 60_000,
+      maxTextChars: 4096,
+    })
+    const pending = questions.onRequest(
+      {
+        agent: { id: 'session-a', session: new FakeSession('session-a') },
+        questions: [
+          {
+            id: 'q1',
+            question: 'Open https://example.com and continue?',
+            options: [{ label: 'Yes' }],
+          },
+        ],
+      },
+      () => new Promise(() => undefined),
+    )
+    await new Promise<void>((resolve) => {
+      const timer = setInterval(() => {
+        if (server.calls.some((call) => call.method === 'sendMessage')) {
+          clearInterval(timer)
+          resolve()
+        }
+      }, 5)
+    })
+    const sent = server.calls.find((call) => call.method === 'sendMessage')
+    const marker = parseActionMarker(sent?.body.text as string)
+    expect(marker).toBeDefined()
+    await questions.handleCallback('cb', marker?.callRef ?? '', marker?.copyId ?? '', 0, 0)
+    await pending
+    const edited = server.calls.find((call) => call.method === 'editMessageText')
     expect(edited?.body.link_preview_options).toEqual({ is_disabled: true })
+    expect(edited?.body.text).toContain('Answered')
   })
 })

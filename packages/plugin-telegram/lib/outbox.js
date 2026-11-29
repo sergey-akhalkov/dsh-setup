@@ -27,17 +27,21 @@ export class Outbox {
     isEnabled;
     chatId;
     generation = 0;
+    closed = false;
     queue = [];
     running = false;
     waiters = [];
     nextAllowedAt = 0;
+    editToken = 0;
+    editJobs = new Map();
     pendingEdits = new Map();
     scheduledEdits = new Set();
     lastTypingAt = new Map();
+    typingToken = 0;
     /** Active typing turns keyed by session (one refresher per turn). */
     typingTurns = new Map();
-    /** At most one queued typing action per turn key. */
-    typingPending = new Set();
+    /** At most one queued typing action per turn key (value is its job token). */
+    typingPending = new Map();
     typingEpoch = 0;
     constructor(options) {
         this.client = options.client;
@@ -58,6 +62,29 @@ export class Outbox {
         this.pendingEdits.clear();
         this.scheduledEdits.clear();
         this.stopAllTyping();
+    }
+    /**
+     * Retire this instance: close the gate, drop queued jobs, and invalidate every
+     * retry so no send can reach the old group after a profile reload.
+     */
+    dispose() {
+        if (this.closed)
+            return;
+        this.closed = true;
+        this.generation += 1;
+        this.pendingEdits.clear();
+        this.scheduledEdits.clear();
+        this.editJobs.clear();
+        this.stopAllTyping();
+        const queued = this.queue.splice(0);
+        for (const job of queued)
+            job.reject(new TelegramError('suspended', 'bridge disposed'));
+        if (!this.running && this.waiters.length > 0) {
+            const waiters = this.waiters;
+            this.waiters = [];
+            for (const resolve of waiters)
+                resolve();
+        }
     }
     /** The group currently served. */
     get groupId() {
@@ -93,7 +120,7 @@ export class Outbox {
         const generation = this.generation;
         const force = options.force === true;
         return this.enqueue(async () => {
-            if (generation !== this.generation)
+            if (this.closed || generation !== this.generation)
                 return false;
             if (!force && !this.isEnabled()) {
                 throw new TelegramError('suspended', 'delivery is suspended');
@@ -114,12 +141,17 @@ export class Outbox {
      * `onSuccess` runs for each name that actually reached Telegram.
      */
     editTopicName(threadId, name, options = {}) {
-        if (!this.isEnabled())
+        if (this.closed || !this.isEnabled())
             return;
-        this.pendingEdits.set(threadId, name);
+        this.pendingEdits.set(threadId, {
+            name,
+            ...(options.onSuccess === undefined ? {} : { onSuccess: options.onSuccess }),
+        });
         if (this.scheduledEdits.has(threadId))
             return;
         this.scheduledEdits.add(threadId);
+        const token = ++this.editToken;
+        this.editJobs.set(threadId, token);
         const generation = this.generation;
         void this.enqueue(async () => {
             let target = threadId;
@@ -134,13 +166,14 @@ export class Outbox {
                         this.pendingEdits.delete(target);
                         next = latest;
                     }
-                    if (generation !== this.generation)
+                    if (this.closed || generation !== this.generation)
                         return;
                     if (!this.isEnabled())
                         return;
                     try {
-                        await this.client.editForumTopic(this.chatId, target, next);
-                        options.onSuccess?.();
+                        await this.client.editForumTopic(this.chatId, target, next.name);
+                        // The callback belongs to the name that actually reached Telegram.
+                        next.onSuccess?.();
                     }
                     catch (error) {
                         if (error instanceof TelegramError &&
@@ -152,10 +185,10 @@ export class Outbox {
                             }
                             else {
                                 // Carry the newest queued name to the replacement thread.
-                                const latest = this.pendingEdits.get(target) ?? next;
+                                const carried = this.pendingEdits.get(target) ?? next;
                                 this.pendingEdits.delete(target);
                                 target = replacement;
-                                this.pendingEdits.set(target, latest);
+                                this.pendingEdits.set(target, carried);
                             }
                         }
                         else if (error instanceof TelegramError && error.code === 'rate-limited') {
@@ -173,14 +206,29 @@ export class Outbox {
                 }
             }
             finally {
-                this.scheduledEdits.delete(threadId);
-                this.scheduledEdits.delete(target);
-                // An edit that arrived after the last loop check still has to go out.
-                const pending = this.pendingEdits.get(target);
-                if (pending !== undefined)
-                    this.editTopicName(target, pending, options);
+                this.finishEditJob(threadId, target, token);
             }
-        }).catch(() => undefined);
+        })
+            .catch(() => undefined)
+            .finally(() => {
+            // A job rejected before it ran never reached the inner finally.
+            this.finishEditJob(threadId, threadId, token);
+        });
+    }
+    /** Release one edit job's scheduling slot; a rejected job must not block recovery. */
+    finishEditJob(threadId, target, token) {
+        if (this.editJobs.get(threadId) !== token)
+            return;
+        this.editJobs.delete(threadId);
+        this.scheduledEdits.delete(threadId);
+        this.scheduledEdits.delete(target);
+        const pending = this.pendingEdits.get(target) ?? this.pendingEdits.get(threadId);
+        if (pending === undefined)
+            return;
+        const key = this.pendingEdits.has(target) ? target : threadId;
+        this.editTopicName(key, pending.name, {
+            ...(pending.onSuccess === undefined ? {} : { onSuccess: pending.onSuccess }),
+        });
     }
     /** Show typing once, throttled per topic (direct calls outside a tracked turn). */
     typing(threadId) {
@@ -261,7 +309,7 @@ export class Outbox {
     }
     /** Enqueue at most one typing action per turn key, checked again at dispatch. */
     queueTyping(key, threadId, isActive, resolveThread) {
-        if (!this.isEnabled())
+        if (this.closed || !this.isEnabled())
             return;
         const now = this.now();
         const previous = this.lastTypingAt.get(threadId);
@@ -270,12 +318,18 @@ export class Outbox {
         if (this.typingPending.has(key))
             return;
         this.lastTypingAt.set(threadId, now);
-        this.typingPending.add(key);
+        const token = ++this.typingToken;
+        this.typingPending.set(key, token);
         const epoch = this.typingEpoch;
+        const release = () => {
+            // Only this job may clear its own slot; a newer turn keeps its pending one.
+            if (this.typingPending.get(key) === token)
+                this.typingPending.delete(key);
+        };
         void this.enqueue(async () => {
             try {
                 // The turn may have ended, a replacement moved it, or the host unloaded.
-                if (epoch !== this.typingEpoch || !isActive())
+                if (this.closed || epoch !== this.typingEpoch || !isActive())
                     return;
                 if (!this.isEnabled())
                     return;
@@ -288,9 +342,11 @@ export class Outbox {
                 this.report(error, 'typing action');
             }
             finally {
-                this.typingPending.delete(key);
+                release();
             }
-        }).catch(() => undefined);
+        })
+            .catch(() => undefined)
+            .finally(release);
     }
     /** Wait until every queued and running job has settled. */
     async idle() {
@@ -301,6 +357,8 @@ export class Outbox {
         });
     }
     enqueue(run, force = false) {
+        if (this.closed)
+            return Promise.reject(new TelegramError('suspended', 'bridge disposed'));
         return new Promise((resolve, reject) => {
             this.queue.push({
                 generation: this.generation,
@@ -321,6 +379,10 @@ export class Outbox {
                 const job = this.queue.shift();
                 if (job === undefined)
                     break;
+                if (this.closed) {
+                    job.reject(new TelegramError('suspended', 'bridge disposed'));
+                    continue;
+                }
                 if (job.generation !== this.generation) {
                     job.resolve(undefined);
                     continue;
@@ -384,7 +446,7 @@ export class Outbox {
             if (attempts > 0)
                 await this.gate();
             attempts += 1;
-            if (generation !== this.generation) {
+            if (this.closed || generation !== this.generation) {
                 throw new TelegramError('suspended', 'the group binding changed; the send was dropped');
             }
             if (!force && !this.isEnabled()) {

@@ -19,7 +19,10 @@ export declare class SessionObserver {
     private readonly openTurns;
     private readonly notifiedErrorTurns;
     private tail;
+    private stopped;
     constructor(options: SessionObserverOptions);
+    /** Invalidate pending observer work on unload; no side effect may start after. */
+    stop(): void;
     /** The last turn still open for one session, if any. */
     openTurn(sessionId: string): number | undefined;
     /** Observe one session event; handlers stay ordered and errors stay contained. */

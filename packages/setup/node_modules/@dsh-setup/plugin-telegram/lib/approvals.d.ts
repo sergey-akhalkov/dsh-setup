@@ -36,11 +36,14 @@ export declare class ApprovalBroker {
     private readonly options;
     private readonly pending;
     private readonly settled;
+    private readonly sessionIds;
     private readonly sleep;
     private readonly generateId;
     constructor(options: ApprovalBrokerOptions);
     /** The recorded decision for a call, including a settled one. */
     decisionOf(callRef: string): ApprovalOutcomeLike | undefined;
+    /** The session an approval call belonged to, for archive-safe dispatch. */
+    sessionIdFor(callRef: string): string | undefined;
     /**
      * Waterfall listener: `next()` starts immediately and independently of the
      * Telegram offer; the first substantive answer settles the call.

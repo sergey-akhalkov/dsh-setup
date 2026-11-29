@@ -110,25 +110,34 @@ export function apply(ctx, config = {}) {
                 ?.userQuestions;
         }
         catch {
-            return 'unknown';
+            return 'indeterminate';
         }
         const serviceProjection = userQuestions.pending?.(sessionId, callId);
         if (projection === undefined && serviceProjection !== undefined) {
             projection = { ...serviceProjection, callId };
         }
         const live = sessions.get(sessionId);
-        return questionStateFrom(projection, live?.snapshotEvents() ?? [], callId);
+        const state = questionStateFrom(projection, live?.snapshotEvents() ?? [], callId);
+        // An unreadable projection must not close a call that may still be open.
+        return state === 'unknown' ? 'indeterminate' : state;
     };
     const answerLate = async (sessionId, callId, answer) => {
         // Positive evidence from the durable projection before an agent is resolved:
-        // a closed, missing, or concurrently settled call must not wake the session.
-        if ((await readQuestionState(sessionId, callId)) !== 'open')
+        // a closed or concurrently settled call must not wake the session; an
+        // unreadable lookup is retryable instead of closing.
+        const before = await readQuestionState(sessionId, callId);
+        if (before === 'closed')
             return 'closed';
+        if (before === 'indeterminate')
+            return 'error';
         const found = await controller.resolveAgent(sessionId);
         if (!('agent' in found))
             return 'closed';
-        if ((await readQuestionState(sessionId, callId)) !== 'open')
+        const after = await readQuestionState(sessionId, callId);
+        if (after === 'closed')
             return 'closed';
+        if (after === 'indeterminate')
+            return 'error';
         try {
             return userQuestions.answer(found.agent, callId, answer) ? 'answered' : 'closed';
         }

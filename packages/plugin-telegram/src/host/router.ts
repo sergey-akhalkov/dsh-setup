@@ -162,6 +162,15 @@ export interface RoutingContext {
   readonly topics: readonly TopicRecord[]
 }
 
+/** The call reference encoded in one actionable callback payload. */
+export function parseCallbackCallRef(data: string | undefined): string | undefined {
+  if (data === undefined) return undefined
+  const question = /^q:([0-9a-f]{8}):/.exec(data)
+  if (question?.[1] !== undefined) return question[1]
+  const approval = /^a:([0-9a-f]{8}):/.exec(data)
+  return approval?.[1]
+}
+
 /** Classify one message; unauthorized senders and foreign chats are never content-routed. */
 export function classifyMessage(message: TelegramMessage, context: RoutingContext): MessageAction {
   if (message.from === undefined || message.from.id !== context.ownerId) return { kind: 'ignore' }
