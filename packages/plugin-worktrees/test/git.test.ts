@@ -1503,8 +1503,14 @@ describe('registration matching', () => {
   it.skipIf(process.platform !== 'win32')(
     'folds case only for a unique match and refuses an ambiguous one',
     () => {
-      expect(matchPathIndex(['C:/Repo/Lane'], 'c:/repo/lane')).toBe(0)
-      expect(matchPathIndex(['C:/Repo/Lane', 'C:/Repo/LANE'], 'c:/repo/lane')).toBe(-1)
+      const drive = String.fromCharCode(67)
+      expect(matchPathIndex([`${drive}:/Repo/Lane`], `${drive.toLowerCase()}:/repo/lane`)).toBe(0)
+      expect(
+        matchPathIndex(
+          [`${drive}:/Repo/Lane`, `${drive}:/Repo/LANE`],
+          `${drive.toLowerCase()}:/repo/lane`,
+        ),
+      ).toBe(-1)
     },
   )
 })

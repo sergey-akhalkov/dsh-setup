@@ -2091,7 +2091,7 @@ describe('task-review runtime from a tasks.md change', () => {
     })
   })
 
-  it('suppresses a second run for a task a live run already covers', async () => {
+  it('starts a fresh run when a stored run has no live executor', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await tempWorkspace()
     const changeDir = join(workspace, 'openspec', 'changes', 'auth')
@@ -2117,30 +2117,19 @@ describe('task-review runtime from a tasks.md change', () => {
     await runs.writeRun(workspace, existing, auth)
     await writeFile(join(changeDir, 'tasks.md'), '- [x] 1.1 Task\n', 'utf8')
     host.fireFs()
-    const journalFile = join(workspace, '.dsh', 'workflows', 'events', 'session-1.jsonl')
-    const rows = async (): Promise<Array<Record<string, unknown>>> =>
-      (await readFile(journalFile, 'utf8').catch(() => ''))
-        .trim()
-        .split('\n')
-        .filter((line) => line !== '')
-        .flatMap((line) => {
-          try {
-            const entry = JSON.parse(line) as { triggers?: Array<Record<string, unknown>> }
-            return entry.triggers ?? []
-          } catch {
-            return []
-          }
-        })
-        .filter((row) => row.id === 'definition:task-review')
-    await waitFor(async () =>
-      (await rows()).some(
-        (row) => row.reason === 'run-suppressed' && String(row.detail).includes('already covers'),
-      ),
-    )
+    await waitFor(async () => {
+      const current = (await runs.listAuthenticatedRuns(workspace, auth)).filter(
+        (entry) => entry.definition.id === 'task-review',
+      )
+      return current.length === 2
+    })
+    // Design D6: a stored running run with no live executor is not coverage,
+    // so the due unit starts a fresh run instead of suppressing.
     const reviewRuns = (await runs.listAuthenticatedRuns(workspace, auth)).filter(
       (entry) => entry.definition.id === 'task-review',
     )
-    expect(reviewRuns.map((entry) => entry.id)).toEqual([existing.id])
+    expect(reviewRuns).toHaveLength(2)
+    expect(reviewRuns.map((entry) => entry.id)).toContain(existing.id)
   })
 
   it('starts a task review a stored foreign open step does not cover', async () => {
@@ -2764,7 +2753,7 @@ describe('turn-close lane dispatch', () => {
     expect(created.every((run) => run.dedupeKey === undefined)).toBe(true)
   })
 
-  it('suppresses a unit a live run already covers', async () => {
+  it('starts every due unit when the stored run has no live executor', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await laneWorkspace()
     const host = fakeHost(workspace)
@@ -2792,10 +2781,11 @@ describe('turn-close lane dispatch', () => {
     await runs.writeRun(workspace, pending, auth)
     await establishInvolvement(host)
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
-    await waitFor(async () => (await taskRuns(workspace)).length === 2)
+    await waitFor(async () => (await taskRuns(workspace)).length === 3)
     const created = (await taskRuns(workspace)).filter((run) => run.id !== pending.id)
-    expect(created).toHaveLength(1)
-    expect(created[0]?.context.section).toBe('2')
+    // Design D6: the stored run has no live executor, so both due sections start.
+    expect(created).toHaveLength(2)
+    expect(created.map((run) => run.context.section).sort()).toEqual(['1', '2'])
   })
 
   it('starts the next round for a unit a code fix left due', async () => {

@@ -87,7 +87,7 @@ describe('fresh-workspace migration', () => {
     expect(patch).toContain('automation: false')
     expect(patch).toContain('periodic: true')
     expect(patch).toContain('- id: dsh-setup-verification-gate')
-    expect(patch.match(/disabled: true/gu)?.length).toBe(1)
+    expect(patch.match(/disabled: true/gu)?.length).toBe(2)
     expect(patch).toContain('verify:')
     expect(patch).toContain('maxBlocks: 8')
     expect(patch).toContain('bottleneckAge: 2')
