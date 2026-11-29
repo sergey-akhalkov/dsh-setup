@@ -123,37 +123,36 @@ describe('cli decisions through an injected spawn', () => {
 })
 
 it('orders the printed timings slowest first and refuses a foreign report', () => {
-  const longer = fileURLToPath(new URL('./verify-runtime.test.ts', import.meta.url))
-  const shorter = fileURLToPath(new URL('../../scripts/lib/workspace.ts', import.meta.url))
-  const files = [longer, shorter]
+  const slow = fileURLToPath(new URL('./verify-runtime.test.ts', import.meta.url))
+  const fast = fileURLToPath(new URL('../../scripts/lib/workspace.ts', import.meta.url))
+  // Supply the faster file first so argument order and duration order differ.
+  const files = [fast, slow]
   const seen: string[] = []
+  let foreign = false
   const spawn = (_command: string, args: readonly string[]): { status: number } => {
     const flag = args.find((value) => value.startsWith('--outputFile='))
     const output = flag?.slice('--outputFile='.length)
     const requested = args[args.length - 1] as string
-    const name = process.env.FOREIGN === '1' ? files[0] : requested
+    const name = foreign ? slow : requested
     if (output !== undefined) {
       writeFileSync(output, JSON.stringify({ testResults: [{ name, startTime: 0, endTime: 1 }] }))
     }
-    const wait = requested === files[0] ? 200 : 10
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, requested === slow ? 200 : 10)
     return { status: 0 }
   }
   const log = vi.spyOn(console, 'log').mockImplementation((line: string) => {
     seen.push(String(line))
   })
   try {
-    expect(main(files, { spawn: spawn as never })).toBe(0)
+    expect(main([...files, '--budget', '600'], { spawn: spawn as never })).toBe(0)
   } finally {
     log.mockRestore()
   }
   const timings = seen.filter((line) => line.includes(' s  '))
+  expect(timings).toHaveLength(2)
   expect(timings[0]).toContain('verify-runtime.test.ts')
+  expect(timings[1]).toContain('workspace.ts')
 
-  process.env.FOREIGN = '1'
-  try {
-    expect(main([shorter], { spawn: spawn as never })).toBe(1)
-  } finally {
-    delete process.env.FOREIGN
-  }
+  foreign = true
+  expect(main([fast, '--budget', '600'], { spawn: spawn as never })).toBe(1)
 })
