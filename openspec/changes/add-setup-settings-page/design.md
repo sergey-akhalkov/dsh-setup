@@ -210,20 +210,26 @@ reading version 1.
   fit checks and the integration review's two P0 findings remain reported, not hidden.
 
   **Restated decision and affected requirements.** The owner's accepted residual is a platform
-  limitation, not a client bug, and the client adds no workaround that it cannot enforce:
+  limitation, not a client bug, and the client adds no workaround that it cannot enforce. It is
+  carried into the plan itself: `proposal.md` "Accepted Host exceptions", the delta-spec
+  `Secrets are never portable` and `Apply-only import with per-row report` requirements, `tasks.md`
+  1.6, and the user-facing `docs/plugins.md` and `DETAIL.md`:
   - `Secrets are never portable` (`Export omits secrets`, `Hidden root-secret row is listed
-    read-only`, `Import refuses a secret path`): the page still renders no secret value, still
-    redacts configured secret slots, and still rejects a named secret import path, but the Host
-    projection can expose a child of a secret-declared parent whose volatile subtree it rebuilds
-    without the parent's secret role.
+    read-only`, `Import refuses a secret path`, `Accepted ancestor-role exception`) and `Value
+    reset` (`Reset preserves a secret`): the page still renders no secret value, still redacts every
+    configured secret slot the Host reports, still rejects a named secret import path, and still
+    never names a Host-reported secret path in a reset, but the Host projection can expose a child
+    of a secret-declared parent whose volatile subtree it rebuilds without the parent's role.
   - `Apply-only import with per-row report` and `Import preserves effective values` (`Absent values
     keep their effective value`, `Equal-to-inherited write drops explicit records only`): import
     still emits only `set` operations for paths the document names and never an `unset`, but the
     Host rebuild of every volatile object from its projected fields means a sparse import can drop
     an extra property of an untouched volatile object.
-  These are the affected requirements; their client-facing guarantees stay as written, and the
-  reported P0s stay visible in the review record instead of being closed by an unenforceable client
-  patch.
+  These are the affected requirements; their client-facing guarantees stay as written for the roles
+  and paths the Host preserves. The ancestor-role exception is removed when a supported Host
+  preserves ancestor secret roles; the volatile-sibling exception is removed when a supported Host
+  preserves untouched sibling properties. Until then the reported P0s stay visible in the review
+  record instead of being closed by an unenforceable client patch.
 
 
 ## Risks / Trade-offs

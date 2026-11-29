@@ -22,20 +22,34 @@ the settings seam and volatile configuration fields. The setup's own rows are ab
   running plugin without a page reload or an app restart: worktree cleanup thresholds, two
   goal-continuity checkpoint limits, and workflow review retry limits. Each converted field gets a
   test proving the next operation observes the new value, including the final deletion decision.
-- Reset restores the visible non-secret fields to their inherited values in one revision-guarded
-  write and never touches a secret. It does not claim to remove the row from the profile: the profile
+- Reset restores the visible fields the Host reports as non-secret to their inherited values in one
+  revision-guarded write and never touches a path the Host reports as secret. It does not claim to
+  remove the row from the profile: the profile
   layer stores whole row configs, and the Host may drop explicit values recorded equal to the
   default, so the page describes the result as a value reset.
 - Add deterministic export and import of the setup's visible user values as one JSON file
   (`{ "version": 1, "settings": { "<row id>": { ... } } }`). The file contains only portable plain
-  values the settings surface exposes for `dsh-setup-*` rows: sorted, no secrets, no unevaluated
-  expressions, no timestamps, no arrays or other shapes the page cannot reproduce. Import **applies
-  values only**: it never removes or unsets anything, so re-importing an export is a no-op and an
-  omitted field keeps its current effective value. Import preserves effective values, not stored
-  override records: when a write makes a row equal to its inherited config, the Host drops that row's
-  explicit defaults, and their effective values are unchanged anyway. Each row is validated strictly
-  against its form schema, written as one revision-guarded operation, and reported as applied,
-  unchanged, missing, rejected, or unconfirmed.
+  values the settings surface exposes for `dsh-setup-*` rows: sorted, no secret slot the Host
+  reports (see the accepted Host exceptions below), no unevaluated expressions, no timestamps, no
+  arrays or other shapes the page cannot reproduce. Import **applies values only**: it never removes
+  or unsets anything, so re-importing an export is a no-op and an omitted field keeps its current
+  effective value except where the accepted Host exception below records that the Host's volatile
+  rebuild drops an unnamed sibling. Import preserves effective values, not stored override records:
+  when a write makes a row equal to its inherited config, the Host drops that row's explicit
+  defaults, and their effective values are unchanged anyway. Each row is validated strictly against
+  its form schema, written as one revision-guarded operation, and reported as applied, unchanged,
+  missing, rejected, or unconfirmed. Before reporting a row unchanged, import re-reads its named
+  values from the current snapshot and reports a conflict when another writer changed them while an
+  earlier row's write was pending.
+- **Accepted Host exceptions (owner decision 2026-11-29, issue #29)**: on DSH 0.2.2-rc.5 the Host
+  settings projection drops an ancestor `role: secret` when it rebuilds a non-volatile parent around
+  volatile children, so a child under a secret-declared parent can be displayed, exported, imported,
+  or named by a reset as a non-secret field; and `SettingsForms.write` rebuilds every volatile object
+  from the projected fields, so a write can drop an unnamed sibling property of a volatile object.
+  The page keeps every secret role the Host preserves, refuses nothing it cannot preserve, and adds
+  no client workaround it cannot enforce. Both exceptions are tracked in
+  https://github.com/sergey-akhalkov/dsh-setup/issues/29 and are removed when a supported Host
+  preserves ancestor secret roles and untouched sibling properties respectively.
 - Keep configuration whose live change cannot be honored out of the forms, and name it on the page:
   the question-timeout preset switch and timeout (derived into preset rows at apply), Hindsight
   server address and export timers (a timer is created at apply), goal-continuity checkpoint

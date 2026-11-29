@@ -1193,13 +1193,13 @@ hides its card, and a read-only profile disables `Apply changes`, `Discard`, res
 export remains available; a staged draft survives that transition and stays visible until the
 profile is writable again.
 
-`Reset values` submits one mutation whose `unset` operations name every editable, non-secret path
-that carries an explicit value. The Host resolves each path against the current inherited
-configuration, so the effective value becomes the current inherited value (a base change masked by
-an active override is adopted) or absent when the inherited layer has no value. A secret path is
-never named, so a configured secret stays configured. Reset is a value reset, not a row removal: the
-profile entry can remain, and a field still recorded equal to its inherited value is labelled
-`Explicit default (same as inherited)`.
+`Reset values` submits one mutation whose `unset` operations name every editable path the Host
+reports as non-secret that carries an explicit value. The Host resolves each path against the current
+inherited configuration, so the effective value becomes the current inherited value (a base change
+masked by an active override is adopted) or absent when the inherited layer has no value. A path the
+Host reports as secret is never named, so a configured secret stays configured. Reset is a value
+reset, not a row removal: the profile entry can remain, and a field still recorded equal to its
+inherited value is labelled `Explicit default (same as inherited)`.
 
 **Export and apply-only import.** Export downloads `dsh-setup-settings.json`, a deterministic
 version-1 document:
@@ -1217,21 +1217,32 @@ version-1 document:
 
 Entries and keys are sorted, repeated exports are byte-identical, and the file carries only portable
 explicit values: scalars, scalar literal choices (for example the worktree cleanup policy), and
-scalar leaves of nested plain-object groups. Secrets, unevaluated `!!js` expressions, arrays, maps,
-object unions, timestamps, and host names never appear; non-portable values are counted and reported
-as excluded. With no explicit portable value, the document is
+scalar leaves of nested plain-object groups. Secrets the Host reports, unevaluated `!!js` expressions,
+arrays, maps, object unions, timestamps, and host names never appear; non-portable values are counted
+and reported as excluded. With no explicit portable value, the document is
 `{ "version": 1, "settings": {} }` and the page states that no value exists.
 
+**Accepted Host exceptions (owner decision, issue #29).** On the supported DSH 0.2.2-rc.5 the Host
+drops an ancestor `role: secret` when it rebuilds a non-volatile parent around volatile children, so
+a child under a secret-declared parent can be displayed, exported, imported, or named by a reset as a
+non-secret field; and `SettingsForms.write` rebuilds every volatile object from the projected fields,
+so a sparse import can drop an unnamed sibling property of a volatile object. The page keeps every
+secret role the Host preserves and refuses nothing it cannot preserve. Both exceptions are tracked in
+[issue #29](https://github.com/sergey-akhalkov/dsh-setup/issues/29) and are removed when a supported
+Host preserves ancestor secret roles and untouched sibling properties respectively.
+
 Import validates the whole document (`version` exactly 1, a `settings` object) and then each named
-row: every supplied path must be an editable, non-secret, portable field of that row; expressions,
-`null`, wrong scalar types, wrong literals, arrays, maps, and object unions are rejected before any
-write. Only `set` operations for values that differ from the current effective value are submitted,
-one atomic revision-fenced mutation per row. Import never emits `unset` and never touches a row or
-value the document does not name, so re-importing an export is a no-op and a sparse document cannot
-erase configuration. Each named row is reported as applied, unchanged, missing, rejected (a conflict
-when the revision advanced, a refusal otherwise), or unconfirmed; the page renders one compact result
-with a count per status and a line for every missing, rejected, or unconfirmed row, and a rejected
-row does not block the others.
+row: every supplied path must be an editable field the Host reports as non-secret and portable;
+expressions, `null`, wrong scalar types, wrong literals, arrays, maps, and object unions are rejected
+before any write. Only `set` operations for values that differ from the current effective value are
+submitted, one atomic revision-fenced mutation per row. Import never emits `unset` and never touches a
+row or value the document does not name, so re-importing an export is a no-op and a sparse document
+cannot erase configuration, except the accepted volatile-sibling rebuild exception above. Before
+reporting a row unchanged, import re-reads its named values from the current snapshot and reports a
+conflict if another writer changed them while an earlier row's write was pending. Each named row is
+reported as applied, unchanged, missing, rejected (a conflict when the revision advanced, a refusal
+otherwise), or unconfirmed; the page renders one compact result with a count per status and a line for
+every missing, rejected, or unconfirmed row, and a rejected row does not block the others.
 
 Import preserves **effective values**, not stored override records. When a write makes a row equal to
 its inherited config, the Host may drop explicit defaults recorded equal to the default; their
