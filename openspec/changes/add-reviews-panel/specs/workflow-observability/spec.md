@@ -1,0 +1,151 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Review header item
+
+The plugin SHALL render one session-header item showing `N reviews` (singular `1 review`) with the
+engine's subagent and background-job geometry: a 28px trigger, 12px typography and spacing, a 14px
+ongoing spinner while a visible review is starting or running, a static review glyph otherwise, and
+the same narrow-width collapse. The item SHALL always be present; `0 reviews` opens an empty panel.
+Its accessible name SHALL name the visible count and the running and waiting counts.
+
+#### Scenario: Reviews render as the engine counters do
+
+- **WHEN** the session has two reviews, one running and one waiting
+- **THEN** the header shows `2 reviews` with the 14px ongoing spinner and the same geometry as the subagent and background-job items, and the accessible name names the running and waiting counts
+
+#### Scenario: Empty panel is reachable
+
+- **WHEN** the session has no live, waiting, or retained settled review
+- **THEN** the header still shows `0 reviews` without a spinner, and opening it shows `No reviews yet`
+
+### Requirement: Review panel rows
+
+Clicking the header item SHALL toggle an anchored popover listing the visible reviews newest-first.
+Each row SHALL show the review title and the change/spec under review on a second muted line, plus a
+status chip for running, waiting, `PASS`, `FINDINGS`, or `ERROR`. Expanding a settled row SHALL show
+the verdict summary, finding count, and repeated finding classes; expanding a running or waiting row
+SHALL show the bounded input prompt in monospace with a copy action.
+
+#### Scenario: A running review expands to its prompt
+
+- **WHEN** the owner expands a running review row that has a rendered prompt
+- **THEN** the expanded region shows the bounded prompt in monospace and a copy action
+
+#### Scenario: A settled review shows its verdict
+
+- **WHEN** the owner expands a settled `FINDINGS` row with two findings
+- **THEN** the expanded region shows the verdict summary with two findings and the repeated finding classes
+
+### Requirement: Review panel retention
+
+The panel SHALL retain recently settled reviews in the host's bounded tail and the owner's
+dismissals in the browser, not discard a settlement when its polling entry ends. "Clear finished"
+SHALL hide every visible settled row, and a per-row dismiss SHALL hide that review. Dismissals SHALL
+be keyed by run id plus status, so a cleared running review reappears when it settles and a cleared
+settled row stays hidden. New reviews SHALL appear first.
+
+#### Scenario: Finished reviews stay until cleared
+
+- **WHEN** a review settles while the panel is closed and the owner reopens it
+- **THEN** the settled review is still a row, newest first by start time, until the owner dismisses it or clears the finished tail
+
+#### Scenario: A cleared row reappears only on a status change
+
+- **WHEN** the owner dismisses a running review and that same review later settles
+- **THEN** the row reappears in its settled form, while a dismissed settled row stays hidden across polls
+
+### Requirement: Review panel accessibility
+
+The panel MUST support keyboard operation, a focus trap, Escape and outside-pointer dismissal,
+`aria-expanded`/`aria-controls`, and reduced motion. Opening, closing, and moving between rows MUST
+be possible from the keyboard alone.
+
+#### Scenario: Escape closes the panel
+
+- **WHEN** the open panel has focus and the owner presses Escape
+- **THEN** the panel closes and focus returns to the header item
+
+#### Scenario: Keyboard navigation moves between rows
+
+- **WHEN** the open panel has focus and the owner presses ArrowDown, ArrowUp, Home, or End
+- **THEN** focus moves to the next, previous, first, or last row button
+
+### Requirement: Review panel read-only and shared
+
+The panel MUST NOT steer, block a turn, or start a review, and MUST reuse the existing live review
+read instead of adding a second polling loop. It SHALL keep the settled entries the host retains and
+its own dismissed signatures; a failed read MUST keep the last state. The header SHALL identify its
+session as the active subscription; the bounded read SHALL reserve that session's place in the next
+batch and rotate the remaining places, so no subscribed session is starved.
+
+#### Scenario: Active session is never starved
+
+- **WHEN** the header session subscribes after at least one hundred other sessions, or is already subscribed through a sidebar row
+- **THEN** its review feed is read in the next batch, and later batches rotate the remaining sessions so none is starved
+
+#### Scenario: Read failure keeps the last state
+
+- **WHEN** the review feed read fails
+- **THEN** the panel keeps the entries it last received instead of disappearing
+
+## MODIFIED Requirements
+
+### Requirement: Review liveness read surface
+
+The plugin SHALL serve a read-only review-liveness surface with two request forms: one live
+`session` reports every live, waiting, or recently settled review in that session's workspace, each
+entry naming the owning session; a bounded `sessions` list reports only those sessions' entries. It
+MUST resolve each session to its workspace, MUST NOT return workspace paths, full prompts, findings
+text, or diffs, and MUST NOT steer, block a turn, or write review state. The response SHALL carry
+`live` (starting, live, or waiting entries) and `settled` (at most 20 retained settlements per
+workspace, newest first); a live entry MAY carry the installed definition title and a bounded,
+path- and credential-redacted excerpt of the running attempt's rendered prompt; a settled entry
+SHALL carry the verdict, finding count, and repeated finding classes and counts. A run present in
+`live` SHALL NOT also appear in `settled`.
+
+#### Scenario: Live entries are reported
+
+- **WHEN** a workspace has a review run that is starting or running
+- **THEN** the surface reports its session, change, definition, title, unit, state, attempt, start time, and any bounded prompt
+
+#### Scenario: Settled entries are retained
+
+- **WHEN** a review settles
+- **THEN** the surface reports it in `settled` with its verdict, finding count, repeated finding classes, and settlement time until it ages out of the 20-entry tail
+
+#### Scenario: Workspace form includes another session's run
+
+- **WHEN** the requesting session is idle and another live session in the same workspace runs the review
+- **THEN** the single-session form reports that review and names the owning session
+
+#### Scenario: Session list form is session-attributed
+
+- **WHEN** the request names only session A and the review is owned by session B
+- **THEN** the response omits B's entry, so a sidebar row and the panel show only their own session's reviews
+
+#### Scenario: Closed sessions are skipped
+
+- **WHEN** a requested session id is not live in the host
+- **THEN** the response omits it instead of failing the read
+
+#### Scenario: Empty result
+
+- **WHEN** the requested scope has no live, waiting, or retained settled review
+- **THEN** both arrays are empty
+
+#### Scenario: Ambiguous request
+
+- **WHEN** a request carries neither form, both forms, or more than 100 session ids
+- **THEN** the surface refuses the call with a bounded reason
+
+#### Scenario: Read-only
+
+- **WHEN** a caller uses any method other than a read
+- **THEN** the surface refuses the call and no review state or turn is changed
+
+#### Scenario: Prompt boundary
+
+- **WHEN** a rendered prompt contains a workspace path or a credential-shaped value
+- **THEN** the response carries the redacted, bounded form and no workspace path
