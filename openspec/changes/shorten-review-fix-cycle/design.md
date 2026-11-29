@@ -83,9 +83,9 @@ new cadence: `Owned verification` accepts only a foreground zero-exit result, so
 run of `pnpm check` proves nothing there. The contract therefore carries one clause — narrow per commit,
 one full gate per handoff on its revision, one launch of a long check, configured command outranks — and
 its 140 bytes are an approved addition inside the 6 300-byte ceiling; the timeout-transition sentence
-added at review consumes the remaining headroom, so the file sits at the derived 6 117-byte ceiling and
-the section 6 bytes under the token budget. The revision clause is what stops the
-repeated full gates without weakening the evidence.
+added at review still leaves the final rendered contract at 5 949 bytes, 351 bytes under the ceiling
+and well under the 1 575-token budget. The revision clause is what stops the repeated full gates
+without weakening the evidence.
 
 ## Risks / Trade-offs
 
