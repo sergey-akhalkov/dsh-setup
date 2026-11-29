@@ -249,7 +249,7 @@ function samePathList(list: readonly string[], wanted: string): boolean {
     const missing: string[] = []
     for (;;) {
       try {
-        const real = realpathSync(current)
+        const real = realpathSync.native(current)
         return missing.length === 0 ? real : join(real, ...missing.reverse())
       } catch {
         const parent = dirname(current)

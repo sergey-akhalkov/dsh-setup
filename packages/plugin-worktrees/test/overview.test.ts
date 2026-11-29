@@ -105,7 +105,7 @@ function sameCanonicalPath(left: string, right: string): boolean {
     const missing: string[] = []
     for (;;) {
       try {
-        const real = realpathSync(current)
+        const real = realpathSync.native(current)
         const whole = missing.length === 0 ? real : join(real, ...missing.reverse())
         return process.platform === 'win32' ? whole.toLowerCase() : whole
       } catch {

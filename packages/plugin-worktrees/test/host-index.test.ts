@@ -119,7 +119,7 @@ function gitPath(path: string): string {
   const missing: string[] = []
   for (;;) {
     try {
-      const real = realpathSync(current)
+      const real = realpathSync.native(current)
       const whole = missing.length === 0 ? real : join(real, ...missing.reverse())
       return whole.replaceAll('\\', '/')
     } catch {
