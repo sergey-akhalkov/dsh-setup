@@ -243,9 +243,9 @@ export class TopicManager {
             return undefined;
         if (this.options.chatId() !== chatId)
             return undefined;
+        let updated;
         try {
             const created = await this.options.client.createForumTopic(chatId, topicName(record.title, 'working'));
-            let updated;
             this.options.state.save((state) => {
                 const target = state.topics[sessionId];
                 if (target === undefined)
@@ -256,7 +256,6 @@ export class TopicManager {
                 target.updatedAt = this.now();
                 updated = target;
             });
-            return updated;
         }
         catch (error) {
             const code = error.code;
@@ -268,6 +267,13 @@ export class TopicManager {
             await this.markFailed(sessionId, reason);
             return undefined;
         }
+        // The mapping is durable and active: a completion retained while it was not
+        // active can be delivered now.
+        const threadId = updated?.threadId;
+        if (threadId !== null && threadId !== undefined) {
+            this.options.onActive?.(sessionId, threadId);
+        }
+        return updated;
     }
     rememberCreating(sessionId, title) {
         this.options.state.save((state) => {

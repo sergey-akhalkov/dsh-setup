@@ -499,6 +499,7 @@ export function createHarness(
     state.setAudience(true)
   }
   let topicsRef: TopicManager | undefined
+  let observerRef: SessionObserver | undefined
   const outbox = new Outbox({
     client: telegram,
     chatId,
@@ -539,6 +540,7 @@ export function createHarness(
         ? undefined
         : session.header.origin !== 'subagent' && session.header.isSeeded !== true
     },
+    onActive: (sessionId) => observerRef?.flushCompletion(sessionId),
   })
   topicsRef = topics
   const observer = new SessionObserver({
@@ -547,6 +549,7 @@ export function createHarness(
     maxTextChars,
     titleFor,
   })
+  observerRef = observer
   const harness = {
     ownerId,
     botId,
