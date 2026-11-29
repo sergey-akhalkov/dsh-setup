@@ -55,8 +55,11 @@ export declare function startReviewDisplay(input: {
     readonly inProcess: boolean;
     readonly probe?: ReviewDeliveryProbe;
 }): ReviewDisplay;
-/** The notice's bounded one-line summary. The tooltip and screen copy read it. */
-export declare const REVIEW_NOTICE_SUMMARY_MAX_CHARS = 200;
+/**
+ * The notice's bounded one-line summary. The host commits a notice summary durably,
+ * so it must fit DSH's `CONTEXT_SUMMARY_MAX_CHARS` bound (120).
+ */
+export declare const REVIEW_NOTICE_SUMMARY_MAX_CHARS = 120;
 /** The identity a forwarded notice names: rule, change, and reviewed unit. */
 export interface ReviewNoticeIdentity {
     readonly rule: string;

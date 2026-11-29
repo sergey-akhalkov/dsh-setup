@@ -184,19 +184,11 @@ export function hostSubagentRunner(runtime, agent) {
             // published activation. Other caller deliveries (a subagent step) carry
             // no notice identity and stay silent.
             const noticeIdentity = request.delivery === 'caller' ? request.notice : undefined;
-            let result;
+            // One outer try/finally: the abort listener is removed on fulfillment,
+            // rejection, and a throwing notice build alike, so a settled child is
+            // never disposed by a later cancellation.
             try {
-                result = await activation.result;
-            }
-            catch (error) {
-                // A rejected activation still notifies its activation, but the notice
-                // never carries the raw exception: the workflow classifier owns that.
-                if (noticeIdentity !== undefined) {
-                    deliverReviewNotice(agent, buildReviewNotice(String(activation.childId), noticeIdentity, undefined), String(activation.childId));
-                }
-                throw error;
-            }
-            try {
+                const result = await activation.result;
                 const text = result.output
                     .filter((block) => block.type === 'text')
                     .map((block) => block.text)
@@ -218,6 +210,14 @@ export function hostSubagentRunner(runtime, agent) {
                     ...(result.diagnostic === undefined ? {} : { error: result.diagnostic }),
                     ...threadMetadataOf(result),
                 };
+            }
+            catch (error) {
+                // A rejected activation still notifies its activation, but the notice
+                // never carries the raw exception: the workflow classifier owns that.
+                if (noticeIdentity !== undefined) {
+                    deliverReviewNotice(agent, buildReviewNotice(String(activation.childId), noticeIdentity, undefined), String(activation.childId));
+                }
+                throw error;
             }
             finally {
                 controller.removeEventListener('abort', stop);

@@ -13838,6 +13838,10 @@ window.__ModuleLoader__.load({
         return other !== void 0 && entry.session === other.session && entry.change === other.change && entry.definition === other.definition && entry.unit === other.unit && entry.label === other.label && entry.state === other.state && entry.attempt === other.attempt && entry.since === other.since;
       });
     }
+    var NO_ENTRIES = [];
+    function sessionEntries(state, sessionId) {
+      return state !== void 0 && sessionId !== void 0 && state.session === sessionId ? state.entries : NO_ENTRIES;
+    }
     function reviewMarkView(entry, t) {
       if (entry.state === "waiting") {
         return {
@@ -13948,6 +13952,7 @@ window.__ModuleLoader__.load({
       let disposed = false;
       let inFlight = false;
       let activeSession;
+      let activeOwner;
       let rotation = 0;
       const visible = () => (documentLike?.visibilityState ?? "visible") === "visible";
       const publish = () => {
@@ -13993,11 +13998,17 @@ window.__ModuleLoader__.load({
       return {
         subscribe(session, listener, subscribeOptions) {
           if (disposed) return () => void 0;
-          if (subscribeOptions?.active === true) activeSession = session;
+          const owner = subscribeOptions?.active === true ? {} : void 0;
+          if (owner !== void 0) {
+            activeSession = session;
+            activeOwner = owner;
+          }
           const first = listeners.size === 0;
           const sessionListeners = listeners.get(session) ?? /* @__PURE__ */ new Set();
           sessionListeners.add(listener);
           listeners.set(session, sessionListeners);
+          const cached = last.get(session);
+          if (cached !== void 0) listener(cached);
           if (first) {
             queueMicrotask(() => {
               void poll();
@@ -14009,7 +14020,10 @@ window.__ModuleLoader__.load({
               listeners.delete(session);
               last.delete(session);
             }
-            if (activeSession === session) activeSession = void 0;
+            if (owner !== void 0 && activeOwner === owner) {
+              activeOwner = void 0;
+              activeSession = void 0;
+            }
           };
         },
         dispose() {
@@ -14017,6 +14031,7 @@ window.__ModuleLoader__.load({
           listeners.clear();
           last.clear();
           activeSession = void 0;
+          activeOwner = void 0;
           if (timer2 !== void 0) clearTimer(timer2);
           timer2 = void 0;
           documentLike?.removeEventListener?.("visibilitychange", onVisibility);
@@ -14031,18 +14046,21 @@ window.__ModuleLoader__.load({
     );
     function useLiveReviews(sessionId, options) {
       const active = options?.active === true;
-      const [entries, setEntries] = (0, import_react8.useState)([]);
+      const [state, setState] = (0, import_react8.useState)(void 0);
       (0, import_react8.useEffect)(() => {
         if (sessionId === void 0) return void 0;
+        const target = sessionId;
         return store.subscribe(
-          sessionId,
+          target,
           (next) => {
-            setEntries((previous) => sameEntries(previous, next) ? previous : next);
+            setState(
+              (previous) => previous !== void 0 && previous.session === target && sameEntries(previous.entries, next) ? previous : { session: target, entries: next }
+            );
           },
           { active }
         );
       }, [sessionId, active]);
-      return entries;
+      return sessionEntries(state, sessionId);
     }
     var MARK_CSS = `
     .dsh-wf-review-mark { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none; }

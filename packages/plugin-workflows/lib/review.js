@@ -1607,14 +1607,16 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
     // A frozen snapshot runs in its checkout; a live fallback runs where the
     // session works, not implicitly in the parent's directory.
     const attemptCwd = input.prepared.reviewCwd ?? input.prepared.liveCwd;
-    const delivery = input.delivery ?? 'parent';
+    // Resolved here, per attempt: a queued review or a retry must not reuse the
+    // provider/host decision taken when it was admitted.
+    const delivery = input.resolveDelivery?.() ?? input.delivery ?? 'parent';
     // The forwarded notice names the rule, change, and reviewed unit; the runner
     // delivers it only for a caller-delivered external activation.
-    const noticeUnit = input.prepared.section !== undefined
-        ? `section ${input.prepared.section.title || input.prepared.section.key}`
-        : input.task !== undefined
-            ? `task ${input.task.number ?? input.task.id}`
-            : `phase ${record.phase}`;
+    const noticeUnit = reviewNoticeUnit({
+        ...(input.prepared.section === undefined ? {} : { section: input.prepared.section }),
+        ...(input.task === undefined ? {} : { task: input.task }),
+        phase: record.phase,
+    });
     try {
         child = await Promise.race([
             input.runner.run({
@@ -1703,6 +1705,18 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
             ...(parsed.previous === undefined ? {} : { previous: parsed.previous }),
         },
     });
+}
+/**
+ * The reviewed-unit label one forwarded notice names. A section unit uses its
+ * stable key, never its heading: a long heading must not consume the notice's
+ * bounded summary and hide the settlement outcome.
+ */
+export function reviewNoticeUnit(input) {
+    if (input.section !== undefined)
+        return `section ${input.section.key}`;
+    if (input.task !== undefined)
+        return `task ${input.task.number ?? input.task.id}`;
+    return `phase ${input.phase}`;
 }
 /**
  * Prepare one review attempt and return only after the target actually started.

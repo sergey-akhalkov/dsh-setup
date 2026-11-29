@@ -4949,16 +4949,20 @@ export function apply(ctx, config = {}) {
                             ...(nextTask === undefined ? {} : { task: nextTask }),
                         };
                     };
-                    // The effective display is resolved per start and bound to the
-                    // running host: only a proven drain-safe DSH build may use caller
-                    // delivery, and only for an external provider.
-                    const provider = optionalService('subagents')?.getProvider(resolved.reviewer.provider);
-                    const profileContext = optionalService('profileContext');
-                    const quiet = startReviewDisplay({
-                        requested: requestedReviewDisplay,
-                        inProcess: typeof provider?.prepareContinuable === 'function',
-                        ...(profileContext === undefined ? {} : { profile: profileContext }),
-                    }) === 'quiet';
+                    // The effective display is resolved immediately before each start,
+                    // including a retry: a provider can be replaced and the host identity
+                    // can change while this review waits in the queue.
+                    const resolveDelivery = () => {
+                        const provider = optionalService('subagents')?.getProvider(resolved.reviewer.provider);
+                        const profile = optionalService('profileContext');
+                        return startReviewDisplay({
+                            requested: requestedReviewDisplay,
+                            inProcess: typeof provider?.prepareContinuable === 'function',
+                            ...(profile === undefined ? {} : { profile }),
+                        }) === 'quiet'
+                            ? 'caller'
+                            : 'parent';
+                    };
                     const request = {
                         run: reviewRun,
                         definition: reviewDefinition,
@@ -4967,7 +4971,7 @@ export function apply(ctx, config = {}) {
                         runner: reviewRunner,
                         context,
                         change,
-                        delivery: quiet ? 'caller' : 'parent',
+                        resolveDelivery,
                         ...(task === undefined ? {} : { task }),
                         prepared: current.prepared,
                         timeoutMs: reviewTimeoutMs(),

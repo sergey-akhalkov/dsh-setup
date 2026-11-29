@@ -360,6 +360,12 @@ export interface ReviewRunInput {
     readonly now?: number;
     /** The effective display this start resolved; absent keeps parent delivery. */
     readonly delivery?: 'parent' | 'caller';
+    /**
+     * Re-resolve the effective display immediately before this activation starts.
+     * A queued entry or a retry re-reads the provider and host identity instead of
+     * carrying the decision taken at admission; it wins over `delivery`.
+     */
+    readonly resolveDelivery?: () => 'parent' | 'caller';
     /** The transport attempt this verdict/error settled, for the durable record. */
     readonly attempts?: number;
     readonly signal?: AbortSignal;
@@ -535,6 +541,21 @@ export interface ReviewAttemptHandle {
     readonly result: Promise<ReviewAttemptOutcome>;
     readonly now: number;
 }
+/**
+ * The reviewed-unit label one forwarded notice names. A section unit uses its
+ * stable key, never its heading: a long heading must not consume the notice's
+ * bounded summary and hide the settlement outcome.
+ */
+export declare function reviewNoticeUnit(input: {
+    readonly section?: {
+        readonly key: string;
+    };
+    readonly task?: {
+        readonly id: string;
+        readonly number?: string;
+    };
+    readonly phase: string;
+}): string;
 /**
  * Prepare one review attempt and return only after the target actually started.
  * The result continues in the background; the queue's start hook awaits
