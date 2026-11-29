@@ -26,17 +26,20 @@ const sectionBytes = Buffer.byteLength(`${largestRendered}${alwaysOnFooter()}`, 
 const renderedBytes = Buffer.byteLength(largestRendered, 'utf8')
 const estimatedTokens = sectionBytes / 4
 
-const BUDGET_TOKENS = 1575
+const BUDGET_TOKENS = 1500
 const MINIMUM_BYTES = 3200
+// The documented ceiling is the registered section, footer included.
+const MAX_SECTION_BYTES = 6000
 // Derived from the same two inputs the token check uses, so the caps cannot drift.
-const MAXIMUM_BYTES = BUDGET_TOKENS * 4 - Buffer.byteLength(alwaysOnFooter(), 'utf8')
+const MAXIMUM_BYTES = MAX_SECTION_BYTES - Buffer.byteLength(alwaysOnFooter(), 'utf8')
 
 describe('always-on contract budget', () => {
   it('stays inside the documented per-step budget', () => {
     expect(
-      estimatedTokens,
-      `the largest registered working-principles section is ${sectionBytes} bytes (~${Math.round(estimatedTokens)} estimated tokens), over the ${BUDGET_TOKENS}-token budget`,
-    ).toBeLessThanOrEqual(BUDGET_TOKENS)
+      sectionBytes,
+      `the largest registered working-principles section is ${sectionBytes} bytes (~${Math.round(estimatedTokens)} estimated tokens), over the ${MAX_SECTION_BYTES}-byte budget`,
+    ).toBeLessThanOrEqual(MAX_SECTION_BYTES)
+    expect(estimatedTokens).toBeLessThanOrEqual(BUDGET_TOKENS)
   })
 
   it('stays within the reviewed contract size range', () => {
@@ -58,7 +61,7 @@ describe('always-on contract budget', () => {
   it('states the goal-round continuation policy in the existing section', () => {
     const section = contract.split('## Recover instead of repeating')[1] ?? ''
     expect(section).toContain('`job_output(wait: true)`')
-    expect(section).toContain('three rounds')
+    expect(section).toContain('three consecutive rounds')
     expect(section).toContain('user-only')
     expect(section).toContain('not a menu')
     expect(section).toContain('permission the runtime grants')
