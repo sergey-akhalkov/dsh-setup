@@ -294,6 +294,24 @@ function delayedReviewHost(
   return { ctx, agent, digests, releases, steers, toolDefinitions, disposed, emit }
 }
 
+/**
+ * The close only evaluates a run whose change is recorded for the session, so a fixture that
+ * writes the run directly must record that involvement too; otherwise no refusal is delivered.
+ */
+async function recordInvolvement(
+  workspace: string,
+  session: string,
+  change: string,
+): Promise<void> {
+  const directory = join(workspace, '.dsh', 'workflows', 'involvement')
+  await mkdir(directory, { recursive: true })
+  await writeFile(
+    join(directory, `${session}.json`),
+    `${JSON.stringify({ changes: [change], at: Date.now() }, null, 2)}\n`,
+    "utf8",
+  )
+}
+
 describe('native review host admission', () => {
   it('starts no reviewer for an unchecked frozen task and removes its snapshot lease', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
@@ -1468,6 +1486,7 @@ describe('review round settlement', () => {
         now: 1_000,
       })
       await writeRun(workspace, run, auth)
+      await recordInvolvement(workspace, run.session, 'auth')
       const recordPath = join(
         workspace,
         '.dsh',
@@ -1832,6 +1851,7 @@ describe('review round settlement', () => {
         now: 1_000,
       })
       await writeRun(workspace, run, auth)
+      await recordInvolvement(workspace, run.session, 'auth')
       await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
       expect(host.steers.join('\n')).toContain('settled on FINDINGS')
       expect(host.digests).toHaveLength(0)
@@ -2153,6 +2173,7 @@ describe('review round settlement', () => {
         now: 1_000,
       })
       await writeRun(workspace, run, auth)
+      await recordInvolvement(workspace, run.session, 'auth')
       await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
       expect(host.steers.join('\n')).toContain('settled on FINDINGS')
       expect(enqueue).not.toHaveBeenCalled()
