@@ -120,6 +120,7 @@ export class SessionObserver {
     void this.options.outbox
       .sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? target, text, {
         maxChars: this.options.maxTextChars,
+        format: 'html',
       })
       .catch((error: unknown) => {
         this.options.warn?.(`completion delivery failed: ${errorMessageOf(error)}`)
@@ -185,7 +186,7 @@ export class SessionObserver {
         '(the turn completed without assistant text)'
       // The turn's last assistant text already reached its topic as its own message.
       if (streamed?.turn === end.turn && streamed.lastText === text) return
-      await this.sendCompletion(sessionId, text, title)
+      await this.sendCompletion(sessionId, text, title, true)
       return
     }
     if (end.kind !== 'error') return
@@ -205,6 +206,7 @@ export class SessionObserver {
     sessionId: string,
     text: string,
     title: string | undefined,
+    format = false,
   ): Promise<void> {
     const threadId = this.threadFor(sessionId)
     if (threadId === undefined) {
@@ -214,7 +216,7 @@ export class SessionObserver {
     await this.options.outbox.sendResolved(
       () => this.options.topics.currentThreadId(sessionId) ?? threadId,
       text,
-      { maxChars: this.options.maxTextChars },
+      { maxChars: this.options.maxTextChars, ...(format ? { format: 'html' as const } : {}) },
     )
   }
 
@@ -236,7 +238,7 @@ export class SessionObserver {
     await this.options.outbox.sendResolved(
       () => this.options.topics.currentThreadId(sessionId) ?? threadId,
       message.text,
-      { maxChars: this.options.maxTextChars },
+      { maxChars: this.options.maxTextChars, format: 'html' },
     )
     streamed.lastText = message.text
   }

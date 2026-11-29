@@ -94,6 +94,8 @@ export interface SendOptions {
     readonly threadId?: number;
     readonly replyMarkup?: InlineKeyboard | null;
     readonly replyToMessageId?: number;
+    /** Parse the text as Telegram HTML entities. */
+    readonly parseMode?: 'HTML';
 }
 /** The disabled link-preview object required on every session-text send and edit. */
 export declare const LINK_PREVIEW_DISABLED: {

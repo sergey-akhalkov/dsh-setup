@@ -1430,6 +1430,26 @@ describe('section 4 question contracts', () => {
     })
   })
 
+  it('keeps question and approval notices unformatted', async () => {
+    const harness = createHarness()
+    void harness.questions.onRequest(
+      questionRequest(harness, [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }] }]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 0)
+    expect(harness.telegram.sent[0]?.parseMode).toBeUndefined()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.approvals
+      .onRequest(
+        { agent: { id: 'session-a', session }, toolName: 'pwsh', reason: '**scope**' },
+        () => new Promise(() => undefined),
+      )
+      .catch(() => undefined)
+    await waitFor(() => harness.telegram.sent.length > 1)
+    expect(harness.telegram.sent.at(-1)?.parseMode).toBeUndefined()
+    expect(harness.telegram.sent.at(-1)?.text).toContain('**scope**')
+  })
+
   it('keeps option buttons for a short question at a small cap', async () => {
     const harness = createHarness({ maxTextChars: 100 })
     const pending = harness.questions.onRequest(

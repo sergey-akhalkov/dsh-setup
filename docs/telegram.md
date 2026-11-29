@@ -73,6 +73,13 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   when trimmed. An error sends one message; a paired `agent/error` and turn-end error produce one.
   Status changes are renames; Telegram documents no notification for an edit, and the member-side
   quiet-rename observation is still unverified (see Live verification).
+- **Formatted delivery.** Streamed assistant text and turn completions are sent as Telegram HTML:
+  plain `&`, `<`, and `>` are escaped, and only `**bold**`/`__bold__`, `*italic*`/`_italic_`,
+  backtick code, triple-backtick fences, `~~strike~~`, and HTTP(S) `[label](url)` links become
+  entities. Everything else, including unsupported Markdown and literal HTML, stays literal.
+  `maxTextChars` limits the visible text, not the tags. If Telegram rejects the entities, the
+  message is retried once as plain text with the tags stripped. Approval, question, and notice
+  messages are never formatted.
 - **Questions and approvals.** A single single-select question resolves on the option press; a custom
   reply resolves a single-question call; a multi-select or multi-question call resolves on a complete
   batch. An approval-intent question shows its scope detail before any action and refuses free text.

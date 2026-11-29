@@ -153,6 +153,7 @@ export class TelegramClient {
             chat_id: chatId,
             text,
             link_preview_options: LINK_PREVIEW_DISABLED,
+            ...(options.parseMode === undefined ? {} : { parse_mode: options.parseMode }),
             ...(options.threadId === undefined ? {} : { message_thread_id: options.threadId }),
             ...(options.replyToMessageId === undefined
                 ? {}
