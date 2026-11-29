@@ -681,7 +681,7 @@ describe('session 1950ab52 replay', () => {
     }
     // The session genuinely carries the history: seven asks, five pending, and
     // the same stand-mode decision four times.
-    const events = harness.session.snapshotEvents() as Array<{
+    const events = harness.session.snapshotEvents() as unknown as Array<{
       type?: string
       data?: { name?: string; arguments?: string; message?: { content?: Array<{ text?: string }> } }
     }>

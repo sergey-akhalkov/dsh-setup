@@ -668,6 +668,39 @@ describe('section-1 review fixes', () => {
     }
   })
 
+  it('keeps the withholding when the working directory changes during the wait', async () => {
+    const { harness, cleanup } = await BlockReviewHarness.create(
+      { respond: () => operational('granted') },
+      { assumptionPolicy: 'reversible' },
+    )
+    try {
+      writeGrant(harness.workspace)
+      roundTurn(harness)
+      const gate = await harness.question(ASK)
+      // The reviewed grant source is bound to the effective directory the
+      // reviewer used; a directory change before `pending` cannot revalidate it.
+      harness.changeWorkingDirectory(join(harness.workspace, 'moved'))
+      harness.dispatchQuestion(gate.callId, { pending: true, callId: gate.callId })
+      await expect(
+        harness.checkpoint({
+          ...CONTINUE,
+          decisions: [
+            {
+              id: 'stand-mode-context',
+              askCallId: gate.callId,
+              kind: 'assumed',
+              option: DEFAULT_LABEL,
+              reversible: true,
+            },
+          ],
+        }),
+      ).rejects.toThrow(/no matching trusted host assumption|no longer authenticated/u)
+      expect(exists(assumptionPath(harness.workspace, harness.session.id, gate.callId))).toBe(false)
+    } finally {
+      await cleanup()
+    }
+  })
+
   it('revalidates a grant supplied only by workspace instructions', async () => {
     const { harness, cleanup } = await BlockReviewHarness.create(
       { respond: () => operational('granted') },

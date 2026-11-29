@@ -260,7 +260,7 @@ later direct message clears, and the supervisor otherwise reads the session's la
   agent-initiated ask is settled by a host-recorded assumption when the effective
   `assumptionPolicy` admits the review's `resource`: `workspace` under either policy, `granted` only
   under `reversible` with the unchanged covering grant. The record is
-  `.dsh/goal-continuity/state/<hashed-session>/assumptions/<ask-call-id>.json`; only the in-process
+  `.dsh/goal-continuity/<hashed-session>/assumptions/<ask-call-id>.json`; only the in-process
   confirmation releases the next round, so the file alone never does. The next checkpoint merges it
   as an `assumed` decision with the goal epoch. An ask with no admissible default writes the
   `pending-decision` withholding and holds only the next round; the current turn continues its
@@ -289,8 +289,9 @@ later direct message clears, and the supervisor otherwise reads the session's la
 
 The durable local state sits under `.dsh/goal-continuity/state/<hashed-session>/`: the versioned
 `known-clear` record, the user-stop marker, the per-reason withholding, the consumed resume and
-extension counters, the recovery claim, the bounded `status.json` lines, and the
-`assumptions/<ask-call-id>.json` records the host writes for confirmed defaults. A restored session
+extension counters, the recovery claim, and the bounded `status.json` lines. The
+`.dsh/goal-continuity/<hashed-session>/assumptions/<ask-call-id>.json` records the host writes for
+confirmed defaults sit beside that `state/` directory, not inside it. A restored session
 with missing state withholds rather than resuming. `resumeAfterRestart` is `false`, `true`, or
 `unattended` (the shipped default); origin does not affect it.
 
