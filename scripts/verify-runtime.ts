@@ -247,10 +247,9 @@ function escapeGlob(value: string): string {
  * insensitively, so a differently cased but existing suite is accepted there.
  */
 function isTestFile(relativePath: string): boolean {
-  const normalized = (
-    process.platform === 'win32' ? relativePath.toLowerCase() : relativePath
-  ).replaceAll('\\', '/')
-  return /^(packages\/[^/]+\/test|scripts\/test)\/.+\.test\.ts$/u.test(normalized)
+  // The resolved on-disk spelling is compared case-sensitively: the configured globs are.
+  const normalized = relativePath.replaceAll('\\', '/')
+  return /^(packages\/[^/]+\/test|scripts\/test)\/.*\.test\.ts$/u.test(normalized)
 }
 export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync }): number {
   const clock = deps.clock ?? ((): bigint => process.hrtime.bigint())
