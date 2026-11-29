@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { checkpointCloseIssue } from '../../plugin-workflows/src/host/parity.ts'
+import {
+  type CheckpointGoalEpoch,
+  checkpointCloseIssue,
+} from '../../plugin-workflows/src/host/parity.ts'
 import { goalContinuityStateDirectory } from '../lib/index.js'
 import { BlockReviewHarness } from './block-review-harness.js'
 import {
@@ -842,7 +845,11 @@ describe('session 1950ab52 replay', () => {
     // An edit and revert still advances the material counter: the old checkpoint
     // epoch no longer matches, so its assumption cannot be re-authenticated.
     const status = harness.ctx.get('goalContinuityStatus') as {
+<<<<<<< HEAD
       epochFor(agent: unknown): Parameters<typeof checkpointCloseIssue>[0]['epoch']
+=======
+      epochFor(agent: unknown): CheckpointGoalEpoch | undefined
+>>>>>>> fix-recommended
     }
     harness.ctx.emit('goal/changed', {
       agent: harness.agent,
@@ -862,19 +869,38 @@ describe('session 1950ab52 replay', () => {
     } as never)
     expect(status.epochFor(harness.agent)?.materialCounter).toBe(2)
     // The saved turn-4 checkpoint still carries the pre-revert epoch; the close
-    // verifier must refuse it and ask for an amended checkpoint.
+    // verifier must accept it with its own receipt and refuse the reverted epoch.
     const saved = JSON.parse(readFileSync(checkpointPath(harness, 4), 'utf8')) as Record<
       string,
       unknown
     >
-    const issue = checkpointCloseIssue({
-      record: saved as never,
-      checkpointId: String(saved.checkpoint),
-      observations: [],
-      bottleneckAge: 2,
-      epoch: status.epochFor(harness.agent),
-    })
-    expect(issue).toMatch(/goal epoch|amended work_checkpoint/u)
+    const savedCallId = String(saved.callId)
+    const savedDigest = String(saved.digest)
+    const savedEpoch = saved.epoch as CheckpointGoalEpoch
+    const closeWith = (epoch: CheckpointGoalEpoch | undefined): unknown =>
+      checkpointCloseIssue({
+        record: saved as never,
+        checkpointId: String(saved.checkpoint),
+        observations: [
+          {
+            toolName: 'work_checkpoint',
+            arguments: {},
+            ok: true,
+            seq: 1,
+            callId: savedCallId,
+            detail: `Decision digest ${savedDigest}; call ${savedCallId}.`,
+          },
+        ],
+        bottleneckAge: 2,
+        fresh: true,
+        defaultOnPending: true,
+        enforceParallel: false,
+        workerVisible: false,
+        checkpointOrder: 2,
+        epoch,
+      })
+    expect(closeWith(savedEpoch)).toBeUndefined()
+    expect(closeWith(status.epochFor(harness.agent))).toContain('goal epoch no longer matches')
     await expect(
       harness.executeCheckpoint(
         { ...continuePlan('continue after the revert'), decisions: [assumedDecision] },

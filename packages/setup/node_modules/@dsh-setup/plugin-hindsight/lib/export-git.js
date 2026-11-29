@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ExportError, messageOf } from './export-errors.js';
 /** Fixed identity: the export repository must not borrow the user's Git identity. */
@@ -191,6 +191,9 @@ export async function commitSnapshot(dir, options) {
             GIT_COMMITTER_EMAIL: EXPORT_GIT_IDENTITY.email,
         },
     };
+    // A commit killed mid-write leaves index.lock behind and every later commit
+    // fails; the snapshot lock already keeps live exporters apart.
+    await clearStaleIndexLock(dir);
     await runGit(['add', '--all'], run);
     const status = await runGit(['status', '--porcelain'], run);
     if (status.stdout === '')
@@ -230,6 +233,36 @@ export async function hasUnpushedCommits(dir) {
         allowFailure: true,
     });
     return ahead.code === 0 && Number(ahead.stdout) > 0;
+}
+/** An index lock older than this cannot belong to a live Git command. */
+export const STALE_INDEX_LOCK_MS = 10 * 60 * 1000;
+/** Remove an `index.lock` a killed Git left behind, so commits resume. */
+export function clearStaleIndexLock(dir, options = {}) {
+    const lock = join(dir, '.git', 'index.lock');
+    try {
+        const age = (options.now ?? Date.now()) - statSync(lock).mtimeMs;
+        if (age < (options.olderThanMs ?? STALE_INDEX_LOCK_MS))
+            return false;
+        rmSync(lock, { force: true });
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+/**
+ * The origin of a repository the exporter itself wrote, for when the
+ * machine-local configuration lost its remote. A foreign repository is never
+ * adopted: the last commit must carry the export identity.
+ */
+export async function rememberedExportRemote(dir, options = {}) {
+    const run = { cwd: dir, timeoutMs: options.timeoutMs, env: options.env };
+    if (!(await hasCommits(dir)))
+        return undefined;
+    const author = await runGit(['log', '-1', '--format=%an'], { ...run, allowFailure: true });
+    if (author.code !== 0 || author.stdout !== EXPORT_GIT_IDENTITY.name)
+        return undefined;
+    return originUrl(run);
 }
 function firstLine(text) {
     return (text

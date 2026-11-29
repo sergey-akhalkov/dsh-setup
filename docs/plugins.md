@@ -335,7 +335,7 @@ The row ships enabled with `resumeAfterRestart: unattended`, `resumeAfterUserSto
 `autoGoal: substantial`, `autoGoalMinToolCalls: 20`, `watchdogSeconds: 30`,
 `watchdogGraceSeconds: 60`, `defaultOnPending: true`, `assumptionPolicy: reversible` in the setup
 bundle (the standalone plugin default is `operational`), `recovery.enabled: true`,
-`recovery.maxContinuityStops: 0`, `maxSessionResumes: 20`, `roundExtension: 1000`,
+`recovery.maxContinuityStops: 3`, `maxSessionResumes: 20`, `roundExtension: 1000`,
 `maxRoundExtensions: 2`, `hardMaxGoalRounds: 5000`, `blockReview.enabled: true`,
 `blockReview.reviewQuestions: true`, and `checkpoint.enabled: true`. The
 checkpoint defaults to `minToolCalls: 4`, `requireWrite: true`, `maxBlocks: 3`, `enforceParallel:
@@ -344,8 +344,8 @@ true`, `stepInterval: 40`, `maxMessageChars: 1200`, and `periodic: false`. The s
 close, and the plugin keeps the bounded mid-turn request. Set `resumeAfterRestart: false` to keep a
 restored goal disarmed, `autoGoal: off` to supervise only user-created goals, `defaultOnPending:
 false` to forbid assumptions, `assumptionPolicy: operational` to admit only workspace defaults,
-`recovery.maxContinuityStops` to a positive bound (up to 10) to retry with a changed-route directive
-instead of the shipped immediate block, or `recovery.enabled: false` to block terminal stops instead
+`recovery.maxContinuityStops` to `0` for the immediate block instead of the shipped changed-route
+ladder, or `recovery.enabled: false` to block terminal stops instead
 of compacting. Set `blockReview.reviewQuestions: false` to review
 only blocks and leave questions unexamined, set `checkpoint.periodic: false` to silence only the
 mid-turn request, set `checkpoint.enabled: false` to keep continuity and the review while disabling

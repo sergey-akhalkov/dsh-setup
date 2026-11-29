@@ -3,10 +3,12 @@ import { isForbiddenExportDir, type ResolvedExportConfig } from './export-config
 import { ExportError, messageOf } from './export-errors.js'
 import {
   bootstrapRepository,
+  clearStaleIndexLock,
   commitSnapshot,
   hasUnpushedCommits,
   packLooseObjects,
   pushSnapshot,
+  rememberedExportRemote,
 } from './export-git.js'
 import { acquireSnapshotLock, type BankSnapshotInput, writeSnapshot } from './export-snapshot.js'
 import { unpackArchive } from './export-zip.js'
@@ -150,7 +152,14 @@ export async function runExportCycle(options: ExportCycleOptions): Promise<Expor
   let lock: ReturnType<typeof acquireSnapshotLock> | undefined
   try {
     const gitOptions = { timeoutMs: options.git?.timeoutMs, env: options.git?.env }
-    await bootstrapRepository({ dir: config.dir, remote: config.remote, ...gitOptions })
+    // The machine-local configuration is the only source of a remote, but a
+    // wiped home must not silently turn a publishing export into a local one:
+    // a repository the exporter itself wrote already knows its origin.
+    const remote = config.remote ?? (await rememberedExportRemote(config.dir, gitOptions))
+    if (config.remote === undefined && remote !== undefined) {
+      report(options, `using the repository origin as the export remote: ${remote}`)
+    }
+    await bootstrapRepository({ dir: config.dir, remote, ...gitOptions })
 
     lock = acquireSnapshotLock(config.dir)
     const client = new TransferClient({
@@ -189,7 +198,7 @@ export async function runExportCycle(options: ExportCycleOptions): Promise<Expor
         entries: unpackArchive(transferred.zip),
       })
     }
-    return await snapshotAndPublish(options, banks, now)
+    return await snapshotAndPublish(options, banks, now, remote)
   } catch (error) {
     const reason = messageOf(error)
     if (error instanceof ExportError && error.code === 'lock') {

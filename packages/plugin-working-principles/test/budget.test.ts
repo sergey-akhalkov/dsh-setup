@@ -179,6 +179,13 @@ describe('always-on contract budget', () => {
     expect(scope).toContain('scope decision')
     expect(scope).toContain('lifecycle behavior, or acceptance scenario')
     expect(scope).toContain('tests needed for the agreed result')
+    expect(contract).toContain("A grant's named, scoped action needs no new approval")
+    expect(contract).toContain('a pending question cannot authorize publication')
+    expect(contract).toContain("executes the reviewer's next action")
+    expect(contract).toContain('Verify tools, commands, and inputs first')
+    expect(contract).toContain('tracked files or output')
+    expect(contract).toContain('while an authorized route remains')
+    expect(contract).toContain('escalate with cause and proposed remedy')
     expect(contract).toContain('never converted into a permission request')
     expect(contract).toContain('foreign or stale grant')
   })
@@ -267,6 +274,7 @@ describe('always-on contract budget', () => {
 
   it('exempts a one-line fix from the plan and worker rule', () => {
     expect(contract).toContain('one-line fix needs none')
+    expect(contract).toContain('Do not edit in plan mode')
     expect(contract).toContain('one-line, and single-turn requests adopt nothing')
   })
 
