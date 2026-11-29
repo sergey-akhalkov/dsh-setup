@@ -25,5 +25,5 @@ state field, so no shared contract is serialized before the lane starts.
 ## 4. Documentation and verification — `docs/telegram.md`, `docs/plugins.md`, `packages/plugin-telegram/README.md`, `packages/plugin-telegram/package.json`, `README.md`, `packages/plugin-telegram/lib/**`, `packages/setup/**`
 
 - [x] 4.1 Document the streamed, once-per-message behavior, the suspension refusal and no-replay rule, the archived-topic dispatch cancellation, the one-message rate-budget cost, and the mid-turn reload suppression limit.
-- [x] 4.2 Run `pnpm build`, `pnpm gen`, `pnpm exec vitest run packages/plugin-telegram/test`, `pnpm typecheck`, `pnpm lint`, and `pnpm gen:check`; commit the generated output with its sources.
-- [ ] 4.3 Run the full `pnpm check` handoff gate on a quiet machine and record its outcome; the touched-scope commands above passed, while unrelated workflow and worktree suites timed out in the implementation environment.
+- [x] 4.2 Run `pnpm build`, `pnpm gen`, `pnpm exec vitest run packages/plugin-telegram/test`, `pnpm typecheck`, and `pnpm lint`; commit the generated output with its sources.
+- [ ] 4.3 Run the final `pnpm check` handoff gate and `pnpm gen:check` on a quiet machine and record the outcome; the touched-scope commands above passed, while unrelated workflow and worktree suites timed out in the implementation environment.
