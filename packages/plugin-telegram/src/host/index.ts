@@ -30,7 +30,7 @@ import type {
   UserQuestionsLike,
   WorkspaceRegistryLike,
 } from './surfaces.js'
-import { isRootSession, questionCallInLog, settledQuestionCallOf } from './surfaces.js'
+import { isRootSession, questionStateFrom } from './surfaces.js'
 import { TelegramClient } from './telegram-client.js'
 import { TopicManager } from './topics.js'
 
@@ -135,29 +135,40 @@ export function apply(ctx: Context, config: Config = {}): void {
   const eligible = (): boolean =>
     state.isDeliveryEnabled() && state.state.boundChatId === resolvedConfig.chatId
   const ensureTopic = async (sessionId: string) => topics.ensure(sessionId, titleFor(sessionId))
-  const isQuestionOpen = (session: SessionLike, callId: string): boolean => {
-    for (const event of session.snapshotEvents()) {
-      if (settledQuestionCallOf(event) === callId) return false
+  /**
+   * Read the durable user-questions projection for one exact call, including a
+   * cold session's cached list projection. No positive record means "closed".
+   */
+  const readQuestionState = async (
+    sessionId: string,
+    callId: string,
+  ): Promise<'open' | 'closed' | 'unknown'> => {
+    let projection: unknown
+    try {
+      const listed = await controller.list({})
+      projection = listed.items.find((item) => item.sessionId === sessionId)?.projections?.values
+        ?.userQuestions
+    } catch {
+      return 'unknown'
     }
-    // The durable projection wins when the service exposes it; otherwise require
-    // positive evidence that this call was recorded in the persisted log.
-    const projection = userQuestions.pending?.(session.id, callId)
-    if (projection !== undefined) return projection.pending !== false
-    return questionCallInLog(session.snapshotEvents(), callId)
+    const serviceProjection = userQuestions.pending?.(sessionId, callId)
+    if (projection === undefined && serviceProjection !== undefined) {
+      projection = { ...serviceProjection, callId }
+    }
+    const live = sessions.get(sessionId)
+    return questionStateFrom(projection, live?.snapshotEvents() ?? [], callId)
   }
   const answerLate = async (
     sessionId: string,
     callId: string,
     answer: AskUserQuestionAnswerLike,
   ): Promise<'answered' | 'closed' | 'error'> => {
-    // Positive evidence from the persisted log before an agent is ever resolved:
-    // a closed or missing call must not wake the session.
-    const liveSession = sessions.get(sessionId)
-    if (liveSession === undefined) return 'closed'
-    if (!isQuestionOpen(liveSession, callId)) return 'closed'
+    // Positive evidence from the durable projection before an agent is resolved:
+    // a closed, missing, or concurrently settled call must not wake the session.
+    if ((await readQuestionState(sessionId, callId)) !== 'open') return 'closed'
     const found = await controller.resolveAgent(sessionId)
     if (!('agent' in found)) return 'closed'
-    if (!isQuestionOpen(found.agent.session, callId)) return 'closed'
+    if ((await readQuestionState(sessionId, callId)) !== 'open') return 'closed'
     try {
       return userQuestions.answer(found.agent, callId, answer) ? 'answered' : 'closed'
     } catch {

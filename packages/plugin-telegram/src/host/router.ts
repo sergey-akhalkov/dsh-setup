@@ -34,18 +34,59 @@ export function parseActionMarker(text: string | undefined): ActionMarker | unde
   return found
 }
 
+/** Minimum body and settlement-outcome room beside the markers. */
+const ACTIONABLE_BODY_MIN = 4
+const SETTLEMENT_OUTCOME_RESERVE = 24
+
 /**
- * Trim an actionable body while reserving room for both the trim marker and the
- * full call marker, so a text cap can neither strip the call identity nor hide
- * that the body was cut.
- * shortcut: a cap shorter than the two markers keeps them intact; such a cap
- * cannot carry an actionable message anyway.
+ * Whether a cap can carry a usable actionable message plus its full marker and
+ * a visible settlement outcome later. Smaller caps decline the offer entirely.
  */
-export function fitActionableText(text: string, marker: string, maxChars: number): string {
+export function actionableBudgetFits(marker: string, maxChars: number): boolean {
+  return (
+    maxChars >=
+    [...TRIM_MARKER].length + [...marker].length + SETTLEMENT_OUTCOME_RESERVE + ACTIONABLE_BODY_MIN
+  )
+}
+
+function bodyWithoutMarker(text: string, marker: string): string {
+  return text.endsWith(marker) ? text.slice(0, text.length - marker.length) : text
+}
+
+/**
+ * Trim an actionable body while reserving room for the trim notice and the full
+ * call marker. Returns undefined when the cap cannot carry a usable message; the
+ * caller must then decline the Telegram offer instead of sending a markerless one.
+ */
+export function fitActionableText(
+  text: string,
+  marker: string,
+  maxChars: number,
+): string | undefined {
   if ([...text].length <= maxChars) return text
-  const body = text.endsWith(marker) ? text.slice(0, text.length - marker.length) : text
+  if (!actionableBudgetFits(marker, maxChars)) return undefined
+  const body = bodyWithoutMarker(text, marker)
   const suffix = `${TRIM_MARKER}\n${marker}`
   const room = Math.max(0, maxChars - [...suffix].length)
+  return `${[...body.trimEnd()].slice(0, room).join('')}${suffix}`
+}
+
+/**
+ * Compose a settlement edit that reserves room for the outcome and the marker
+ * first, so a near-cap original request can never trim away the decision.
+ */
+export function fitSettlementText(
+  original: string,
+  outcome: string,
+  marker: string,
+  maxChars: number,
+): string | undefined {
+  const body = bodyWithoutMarker(original, marker)
+  const tail = `${outcome}\n${marker}`
+  if ([...body].length + 2 + [...tail].length <= maxChars) return `${body}\n\n${tail}`
+  const suffix = `${TRIM_MARKER}\n\n${tail}`
+  if ([...suffix].length > maxChars) return undefined
+  const room = maxChars - [...suffix].length
   return `${[...body.trimEnd()].slice(0, room).join('')}${suffix}`
 }
 

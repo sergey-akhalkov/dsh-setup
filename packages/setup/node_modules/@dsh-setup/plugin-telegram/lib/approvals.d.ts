@@ -51,6 +51,8 @@ export declare class ApprovalBroker {
     private finish;
     private settleWithoutMessage;
     private deliver;
+    /** A copy that lands after a decision/expiry shows the recorded outcome. */
+    private reconcileLateCopy;
     private editNotice;
 }
 /** Render the approval text with its call marker. */
