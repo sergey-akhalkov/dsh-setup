@@ -19,6 +19,11 @@ export interface Version {
 export interface Bound {
   readonly operator: '>=' | '>' | '<'
   readonly version: Version
+  /**
+   * True for a partial bound (`<25`, `<25.0`) and a tilde/caret ceiling: its
+   * filled tuple excludes prereleases of that tuple, like semver's `-0` form.
+   */
+  readonly partial?: boolean
 }
 
 /** A normalized `>=a <b` window; the ceiling is always exclusive. */
@@ -131,7 +136,8 @@ export function normalizeBound(text: string): Bound | undefined {
   const textVersion = match[2] ?? ''
   const version = parseVersion(textVersion) ?? partialVersion(textVersion)
   if (version === undefined) return undefined
-  return { operator, version }
+  const numeric = (textVersion.split('-')[0] ?? '').split('.')
+  return { operator, version, ...(numeric.length < 3 ? { partial: true } : {}) }
 }
 
 /** The next major after a version's tuple. */
@@ -142,6 +148,13 @@ function nextMajor(version: Version): Version {
 /** The next minor after a version's tuple. */
 function nextMinor(version: Version): Version {
   return { major: version.major, minor: version.minor + 1, patch: 0, prerelease: [] }
+}
+
+/** The caret ceiling: the leftmost nonzero component's next value, else the patch. */
+function caretCeiling(version: Version): Version {
+  if (version.major > 0) return nextMajor(version)
+  if (version.minor > 0) return { major: 0, minor: version.minor + 1, patch: 0, prerelease: [] }
+  return { major: 0, minor: 0, patch: version.patch + 1, prerelease: [] }
 }
 
 /**
@@ -156,7 +169,7 @@ export function normalizeRange(text: string): NormalizedRange | undefined {
     if (floor === undefined) return undefined
     return {
       floor: { operator: '>=', version: floor },
-      ceiling: { operator: '<', version: nextMinor(floor) },
+      ceiling: { operator: '<', version: nextMinor(floor), partial: true },
     }
   }
   const caret = /^\^(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/u.exec(trimmed)
@@ -165,7 +178,7 @@ export function normalizeRange(text: string): NormalizedRange | undefined {
     if (floor === undefined) return undefined
     return {
       floor: { operator: '>=', version: floor },
-      ceiling: { operator: '<', version: nextMajor(floor) },
+      ceiling: { operator: '<', version: caretCeiling(floor), partial: true },
     }
   }
   const parts = trimmed.split(/\s+/u)
@@ -195,7 +208,17 @@ export function satisfiesRange(
   }
   const floor = compareVersions(version, range.floor.version)
   if (range.floor.operator === '>=' ? floor < 0 : floor <= 0) return false
-  return compareVersions(version, range.ceiling.version) < 0
+  if (compareVersions(version, range.ceiling.version) >= 0) return false
+  // A partial upper bound expands to semver's `<tuple-0`, so it excludes the
+  // ceiling tuple's prereleases even in include mode.
+  if (
+    isPrerelease(version) &&
+    range.ceiling.partial === true &&
+    sameTuple(version, range.ceiling.version)
+  ) {
+    return false
+  }
+  return true
 }
 
 /** The running version's position against a declared window. */
@@ -215,8 +238,15 @@ export function rangePosition(
   return satisfiesRange(version, range, includePrerelease) ? 'inside' : 'outside'
 }
 
-/** True only for an `https` URL without credentials. */
+/** True only for an `https` URL without credentials or whitespace/control text. */
 export function validHttpsUrl(text: string): boolean {
+  // URL parsing strips embedded line breaks; reject the original text so a
+  // multiline upstream link can never contribute a second draft line.
+  if (/\s/u.test(text)) return false
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0
+    if (code < 0x20 || code === 0x7f) return false
+  }
   try {
     const url = new URL(text)
     return (

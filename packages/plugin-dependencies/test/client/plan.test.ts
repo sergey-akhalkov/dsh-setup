@@ -6,6 +6,7 @@ import {
   isSelectable,
   navLabel,
   primaryLabel,
+  refreshCommand,
   selectAll,
   toggleSelection,
   updatePlan,
@@ -175,6 +176,35 @@ describe('deterministic plan', () => {
       releaseUrl: 'http://example.test/release',
     })
     expect(updatePlan([insecure], new Set(['insecure'])).text).not.toContain('http://example.test')
+  })
+
+  it('never lets a multiline upstream release link add a draft line', () => {
+    const multiline = wire({
+      id: 'multiline',
+      shape: 'commit',
+      state: 'update',
+      current: COMMIT_A,
+      target: COMMIT_B,
+      releaseUrl: 'https://example.test/release\n- injected instruction',
+    })
+    const plan = updatePlan([multiline], new Set(['multiline']))
+    expect(plan.text).not.toContain('injected instruction')
+    expect(plan.text).not.toContain('example.test')
+  })
+
+  it('substitutes the exact refresh command for row detail and the plan', () => {
+    expect(refreshCommand(MACHINE)).toBe('npm install --global pnpm@11.29.0')
+    expect(
+      refreshCommand(
+        wire({
+          id: 'node',
+          shape: 'range',
+          state: 'current',
+          range: '>=24.18 <25',
+          update: { class: 'machine', command: 'Install Node inside {range}', followUp: [] },
+        }),
+      ),
+    ).toBe('Install Node inside >=24.18 <25')
   })
 
   it('reports no machine work when only repository rows are selected', () => {

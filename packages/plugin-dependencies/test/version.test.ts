@@ -86,10 +86,11 @@ describe('range normalization', () => {
     expect(normalizeRange('>=24.18 <25')).toBeDefined()
   })
 
-  it('excludes the exact upper boundary', () => {
+  it('excludes the exact upper boundary and a partial ceiling prerelease', () => {
     expect(rangePosition('25.0.0', '>=24.18.0 <25')).toBe('at-or-above')
     expect(rangePosition('25.0.0-rc.1', '>=24.18.0 <25')).toBe('outside')
-    expect(rangePosition('25.0.0-rc.1', '>=24.18.0 <25', true)).toBe('inside')
+    expect(rangePosition('25.0.0-rc.1', '>=24.18.0 <25', true)).toBe('outside')
+    expect(rangePosition('25.0.0-rc.1', '>=24.18.0 <25.0.0', true)).toBe('inside')
     expect(rangePosition('24.18.0', '>=24.18.0 <25')).toBe('inside')
   })
 
@@ -111,31 +112,43 @@ describe('range normalization', () => {
 })
 
 describe('prerelease gate', () => {
-  const matrix: ReadonlyArray<{ version: string; range: string; includePrerelease?: boolean }> = [
+  const matrix: ReadonlyArray<{ version: string; range: string }> = [
     { version: '25.0.0-rc.1', range: '>=24.18.0 <25' },
+    { version: '25.0.0-rc.1', range: '>=24.18.0 <25.0.0' },
     { version: '3.19.0-rc.1', range: '>=3.18.5 <3.19.0' },
+    { version: '3.19.0-rc.1', range: '~3.18.5' },
     { version: '0.2.2-rc.5', range: '>=0.2.2-rc.2 <0.3.0' },
     { version: '0.3.0-rc.1', range: '>=0.2.2-rc.2 <0.3.0' },
-    { version: '0.3.0-rc.1', range: '>=0.2.2-rc.2 <0.3.0', includePrerelease: true },
+    { version: '0.3.0', range: '^0.2.2' },
+    { version: '0.0.4', range: '^0.0.3' },
   ]
 
-  it('agrees with node-semver over the boundary matrix', () => {
+  it('agrees with node-semver over the boundary matrix in both modes', () => {
     for (const entry of matrix) {
       const range = normalizeRange(entry.range)
       if (range === undefined) throw new Error(`fixture range ${entry.range} is invalid`)
-      const local = satisfiesRange(at(entry.version), range, entry.includePrerelease)
-      const oracle = satisfies(entry.version, entry.range, {
-        includePrerelease: entry.includePrerelease === true,
-      })
-      expect(local, `${entry.version} against ${entry.range}`).toBe(oracle)
+      for (const includePrerelease of [false, true]) {
+        const local = satisfiesRange(at(entry.version), range, includePrerelease)
+        const oracle = satisfies(entry.version, entry.range, { includePrerelease })
+        expect(
+          local,
+          `${entry.version} against ${entry.range} include=${String(includePrerelease)}`,
+        ).toBe(oracle)
+      }
     }
   })
 
-  it('rejects a prerelease of a ceiling unless the include mode admits it', () => {
-    const range = normalizeRange('>=24.18.0 <25')
-    if (range === undefined) throw new Error('fixture range is invalid')
-    expect(satisfiesRange(at('25.0.0-rc.1'), range)).toBe(false)
-    expect(satisfiesRange(at('25.0.0-rc.1'), range, true)).toBe(true)
+  it('keeps a partial ceiling excluding its own prerelease even in include mode', () => {
+    const partial = normalizeRange('>=24.18.0 <25')
+    const full = normalizeRange('>=24.18.0 <25.0.0')
+    if (partial === undefined || full === undefined) throw new Error('fixture range is invalid')
+    expect(satisfiesRange(at('25.0.0-rc.1'), partial, true)).toBe(false)
+    expect(satisfiesRange(at('25.0.0-rc.1'), full, true)).toBe(true)
+  })
+
+  it('normalizes zero-major caret ranges by their leftmost nonzero component', () => {
+    expect(formatVersion(normalizeRange('^0.2.2')?.ceiling.version ?? at('0.0.0'))).toBe('0.3.0')
+    expect(formatVersion(normalizeRange('^0.0.3')?.ceiling.version ?? at('0.0.0'))).toBe('0.0.4')
   })
 })
 
@@ -148,6 +161,9 @@ describe('display validation', () => {
       'https://user:pass@example.com',
       'not a url',
       'ftp://example.com',
+      'https://example.com/\n- injected line',
+      'https://example.com/a b',
+      'https://example.com/\u0000',
     ]) {
       expect(validHttpsUrl(text)).toBe(false)
     }

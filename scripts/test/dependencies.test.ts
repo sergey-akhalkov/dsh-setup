@@ -1,6 +1,18 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join, relative, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import type {
   Inventory,
   InventoryRow,
@@ -414,6 +426,182 @@ describe('dependency inventory agreement', () => {
     )
   })
 
+  it('fails when only the documented CLI command moves to another version', () => {
+    const inventory = {
+      ...baseInventory(),
+      prerequisiteCoverage: baseInventory().prerequisiteCoverage.map((entry) =>
+        entry.id === 'openspec-cli'
+          ? { ...entry, command: 'npm install -g @fission-ai/openspec@1.0.0-rc.1' }
+          : entry,
+      ),
+    }
+    expect(problems(baseFiles(), inventory).join('\n')).toContain(
+      'documented OpenSpec CLI command names 1.0.0-rc.1',
+    )
+  })
+
+  it('fails when only the OpenSpec CLI row pin moves', () => {
+    const inventory = replaceRow(baseInventory(), 'openspec-cli', { pinned: '9.9.9' })
+    expect(problems(baseFiles(), inventory).join('\n')).toContain(
+      'documented OpenSpec CLI command names 1.0.0, row "openspec-cli" pins 9.9.9',
+    )
+  })
+
+  it('fails when the OpenSpec CLI coverage entry is removed', () => {
+    const inventory = {
+      ...baseInventory(),
+      prerequisiteCoverage: baseInventory().prerequisiteCoverage.filter(
+        (entry) => entry.id !== 'openspec-cli',
+      ),
+    }
+    expect(problems(baseFiles(), inventory).join('\n')).toContain(
+      'prerequisite coverage "openspec-cli" is missing',
+    )
+  })
+
+  it('fails when the installer argument pins a different literal version', () => {
+    const files = {
+      ...baseFiles(),
+      'install.ps1': [
+        "$ToolVersion = '1.1.0'",
+        "Invoke-NativeCapture $UvPath @('tool', 'install', 'hindsight-embed==1.2.0')",
+      ].join('\n'),
+    }
+    expect(problems(files).join('\n')).toContain(
+      'the tool install argument names hindsight-embed 1.2.0, $ToolVersion is 1.1.0',
+    )
+  })
+
+  it('fails when NOTICE drops a bundled dependency the fork row claims', () => {
+    const files = {
+      ...baseFiles(),
+      'packages/plugin-codex/NOTICE': `provider \`@deepseek-ai/dsh-subagent-codex\`, version
+\`${FORK}\`, from the project.
+`,
+    }
+    expect(problems(files).join('\n')).toContain(
+      'row "codex-fork" claims bundled @openai/codex 0.170.0 but NOTICE has no such declaration',
+    )
+  })
+
+  it('fails when the pnpm row loses the owning engine range', () => {
+    const inventory = replaceRow(baseInventory(), 'pnpm', {})
+    const withoutRange: Inventory = {
+      ...inventory,
+      rows: inventory.rows.map((entry) =>
+        entry.id === 'pnpm' ? ({ ...entry, range: null } as InventoryRow) : entry,
+      ),
+    }
+    expect(problems(baseFiles(), withoutRange).join('\n')).toContain(
+      'package.json: engines.pnpm >=11.28.5 <12 disagrees with row "pnpm" range none',
+    )
+  })
+
+  it('fails when a defaults-owned row loses its declaration', () => {
+    const files = {
+      ...baseFiles(),
+      'packages/setup/defaults.yml': ['- id: x', '  config:', '    args: []'].join('\n'),
+    }
+    expect(problems(files).join('\n')).toContain(
+      'row "serena-agent" claims serena-agent 1.7.0 but the document has no such pin',
+    )
+  })
+
+  it('fails when a provenance row names another source', () => {
+    const inventory = replaceRow(baseInventory(), 'openspec-assets', {
+      source: { kind: 'npm', package: 'unrelated' },
+    })
+    expect(problems(baseFiles(), inventory).join('\n')).toContain(
+      'provenance row "openspec-assets" must name the locked GitHub repository',
+    )
+  })
+
+  it('fails when a production row owner does not declare the package', () => {
+    const inventory = replaceRow(baseInventory(), 'yaml', {
+      owner: { document: 'README.md' },
+    })
+    expect(problems(baseFiles(), inventory).join('\n')).toContain(
+      'production dependency yaml: row "yaml" owner README.md does not declare it',
+    )
+  })
+
+  it('fails on a duplicate installer row', () => {
+    const inventory = baseInventory()
+    const duplicate = {
+      ...(inventory.rows.find((entry) => entry.id === 'hindsight-embed') as InventoryRow),
+      id: 'hindsight-embed-again',
+    }
+    expect(
+      problems(baseFiles(), { ...inventory, rows: [...inventory.rows, duplicate] }).join('\n'),
+    ).toContain('derived installer pin hindsight-embed has 2 rows')
+  })
+
+  it('fails on a duplicate git row', () => {
+    const inventory = baseInventory()
+    const duplicate = {
+      ...(inventory.rows.find((entry) => entry.id === 'huashu-design') as InventoryRow),
+      id: 'huashu-design-again',
+    }
+    expect(
+      problems(baseFiles(), { ...inventory, rows: [...inventory.rows, duplicate] }).join('\n'),
+    ).toContain('derived git upstream o/design has 2 commit rows')
+  })
+
+  it('fails on a duplicate defaults pin row', () => {
+    const inventory = baseInventory()
+    const duplicate = {
+      ...(inventory.rows.find((entry) => entry.id === 'serena-agent') as InventoryRow),
+      id: 'serena-agent-again',
+    }
+    expect(
+      problems(baseFiles(), { ...inventory, rows: [...inventory.rows, duplicate] }).join('\n'),
+    ).toContain('derived pin serena-agent has 2 rows')
+  })
+
+  it('fails on a duplicate runtime row', () => {
+    const inventory = baseInventory()
+    const duplicate = {
+      ...(inventory.rows.find((entry) => entry.id === 'node') as InventoryRow),
+      id: 'node-again',
+    }
+    expect(
+      problems(baseFiles(), { ...inventory, rows: [...inventory.rows, duplicate] }).join('\n'),
+    ).toContain('derived Node range has 2 rows')
+  })
+
+  it('fails on a duplicate fork row', () => {
+    const inventory = baseInventory()
+    const duplicate = {
+      ...(inventory.rows.find((entry) => entry.id === 'codex-fork') as InventoryRow),
+      id: 'codex-fork-again',
+    }
+    expect(
+      problems(baseFiles(), { ...inventory, rows: [...inventory.rows, duplicate] }).join('\n'),
+    ).toContain('derived fork @deepseek-ai/dsh-subagent-codex has 2 rows')
+  })
+
+  it('fails when the shipped Schemastery manifest is missing or malformed', () => {
+    const files = baseFiles()
+    const { 'packages/setup/node_modules/@deepseek-ai/schemastery/package.json': _, ...missing } =
+      files
+    expect(problems(missing).join('\n')).toContain(
+      'vendored package @deepseek-ai/schemastery is missing',
+    )
+    expect(
+      problems({
+        ...files,
+        'packages/setup/node_modules/@deepseek-ai/schemastery/package.json': '{}',
+      }).join('\n'),
+    ).toContain('name is not @deepseek-ai/schemastery')
+  })
+
+  it('fails when a non-engine row enables includePrerelease', () => {
+    const inventory = replaceRow(baseInventory(), 'node', { includePrerelease: true })
+    expect(problems(baseFiles(), inventory).join('\n')).toContain(
+      'includePrerelease is reserved for the DSH engine row',
+    )
+  })
+
   it('fails when an excluded package is a production dependency', () => {
     const files = {
       ...baseFiles(),
@@ -430,5 +618,57 @@ describe('dependency inventory agreement', () => {
   it('passes on the real repository inventory', () => {
     const inventory = loadInventory(readFileSync(join(rootDir, INVENTORY_PATH), 'utf8'))
     expect(checkDependencies(inventory, createFileRepo(rootDir))).toEqual([])
+  })
+
+  it('fails through the validate:repo entry point when a required row is removed', () => {
+    // Exercise the actual wiring, not only checkDependencies: copy the
+    // repository, run the entry point clean, then remove one required row.
+    const workspace = mkdtempSync(join(tmpdir(), 'dsh-validate-deps-'))
+    // `openspec/` is not read by the validator; skipping it keeps the copy small.
+    const skip = new Set(['.git', '.tmp', '.dsh', 'node_modules', 'coverage', 'market', 'openspec'])
+    const run = (): ReturnType<typeof spawnSync> =>
+      spawnSync(process.execPath, ['scripts/validate-repo.ts'], {
+        cwd: workspace,
+        encoding: 'utf8',
+      })
+    try {
+      cpSync(rootDir, workspace, {
+        recursive: true,
+        filter(source) {
+          const parts = relative(rootDir, source).split(sep)
+          if (parts[0] === '') return true
+          if (skip.has(parts[0] ?? '')) return false
+          // Vendored package manifests are all the validator reads from the
+          // vendored tree; copying their code would only slow the fixture.
+          if (parts.slice(0, 3).join('/') !== 'packages/setup/node_modules') return true
+          return statSync(source).isDirectory() || basename(source) === 'package.json'
+        },
+      })
+      // The entry point imports only these two packages; copy their real
+      // directories instead of the workspace's link layout.
+      mkdirSync(join(workspace, 'node_modules'))
+      for (const name of ['semver', 'yaml']) {
+        cpSync(
+          realpathSync(join(rootDir, 'node_modules', name)),
+          join(workspace, 'node_modules', name),
+          { recursive: true },
+        )
+      }
+      const clean = run()
+      expect(clean.status, clean.stderr?.toString()).toBe(0)
+
+      const inventoryPath = join(workspace, INVENTORY_PATH)
+      const document = parseYaml(readFileSync(inventoryPath, 'utf8')) as {
+        rows: Array<{ id: string }>
+      }
+      document.rows = document.rows.filter((entry) => entry.id !== 'yaml')
+      writeFileSync(inventoryPath, stringifyYaml(document), 'utf8')
+
+      const broken = run()
+      expect(broken.status).toBe(1)
+      expect(broken.stderr?.toString()).toContain('derived production dependency yaml')
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
   })
 })

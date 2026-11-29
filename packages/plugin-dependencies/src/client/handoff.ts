@@ -15,15 +15,20 @@ export type DraftResult =
   | { readonly ok: true; readonly appended: boolean }
   | { readonly ok: false; readonly reason: string }
 
+/** The session generation a confirmation opened against. */
+export interface DraftToken {
+  readonly sessionId: string
+}
+
 /** The handoff operation surface. */
 export interface ComposerHandoff {
   availability(): HandoffAvailability
   /** Resolve the session and read the composer before showing the confirmation. */
   begin():
-    | { readonly ok: true; readonly existingDraft: string }
+    | { readonly ok: true; readonly existingDraft: string; readonly token: DraftToken }
     | { readonly ok: false; readonly reason: string }
-  /** Resolve it again, preserve the draft, and write the plan once. */
-  write(text: string): DraftResult
+  /** Resolve the same session generation, append the plan, and write it once. */
+  write(text: string, token: DraftToken): DraftResult
 }
 
 /** A stable observable source for the availability fact. */
@@ -42,8 +47,13 @@ interface SessionSummary {
   readonly retainedBy?: Readonly<Partial<Record<string, number>>>
 }
 
+interface SessionBinding {
+  readonly sessionId: string
+}
+
 interface SessionsFace {
   scope(id: string): unknown
+  binding?(id: string): SessionBinding | undefined
   list: {
     getSnapshot(): { readonly byId: Readonly<Record<string, SessionSummary>> }
     subscribe(listener: () => void): () => void
@@ -61,11 +71,17 @@ interface UiSessionFace {
 
 interface InputFace {
   readonly state?: { getSnapshot(): { readonly draft?: unknown } }
-  setDraft(text: string): void
 }
 
 interface ConversationFace {
-  input: { for(actx: unknown): InputFace }
+  input: {
+    for(actx: unknown): InputFace
+    /** Appends as new paragraphs, preserving the editor document and its reference chips. */
+    requestDraftInitialization?(
+      binding: SessionBinding,
+      options: { readonly prompt: string; readonly whenDraftExists: 'append' },
+    ): 'applied' | 'preserved' | 'blocked'
+  }
 }
 
 function contextOf(ctx: ClientContext): {
@@ -90,9 +106,13 @@ function currentSessionId(services: ReturnType<typeof contextOf>): string | unde
   return main?.[0]
 }
 
-function resolve(
-  services: ReturnType<typeof contextOf>,
-): { readonly input: InputFace; readonly draft: string } | { readonly reason: string } {
+function resolve(services: ReturnType<typeof contextOf>):
+  | {
+      readonly conversation: ConversationFace
+      readonly binding: SessionBinding
+      readonly draft: string
+    }
+  | { readonly reason: string } {
   const id = currentSessionId(services)
   if (id === undefined) {
     return { reason: 'No live session is open. Open a session, then hand the plan to it.' }
@@ -103,23 +123,19 @@ function resolve(
     return { reason: 'The session composer is not available in this host.' }
   }
   const actx = sessions.scope(id)
-  if (actx === undefined) {
+  const binding = sessions.binding?.(id)
+  if (actx === undefined || binding === undefined) {
     return { reason: 'The session is no longer live. Reopen it and retry.' }
   }
   const input = conversation.input.for(actx)
   const raw = input.state?.getSnapshot().draft
-  return { input, draft: typeof raw === 'string' ? raw : '' }
-}
-
-/** Append the plan after existing text without changing that text. */
-export function appendDraft(existing: string, plan: string): string {
-  if (existing.trim() === '') return plan
-  return existing.endsWith('\n') ? `${existing}\n${plan}` : `${existing}\n\n${plan}`
+  return { conversation, binding, draft: typeof raw === 'string' ? raw : '' }
 }
 
 /** Build the composer handoff over the root client services. */
 export function createHandoff(ctx: ClientContext): ComposerHandoff {
   const services = contextOf(ctx)
+  const tokens = new WeakMap<DraftToken, SessionBinding>()
   const availability = (): HandoffAvailability => {
     const resolved = resolve(services)
     return 'reason' in resolved
@@ -131,21 +147,49 @@ export function createHandoff(ctx: ClientContext): ComposerHandoff {
     begin() {
       const resolved = resolve(services)
       if ('reason' in resolved) return { ok: false, reason: resolved.reason }
-      return { ok: true, existingDraft: resolved.draft }
+      const token: DraftToken = { sessionId: resolved.binding.sessionId }
+      tokens.set(token, resolved.binding)
+      return { ok: true, existingDraft: resolved.draft, token }
     },
-    write(text) {
+    write(text, token) {
+      const binding = tokens.get(token)
+      if (binding === undefined) {
+        return { ok: false, reason: 'This confirmation is no longer bound to a session.' }
+      }
       const resolved = resolve(services)
       if ('reason' in resolved) return { ok: false, reason: resolved.reason }
-      const appended = resolved.draft.trim() !== ''
+      if (resolved.binding !== binding) {
+        return {
+          ok: false,
+          reason: 'The current session changed after confirmation opened; reopen it to retry.',
+        }
+      }
+      const append = resolved.conversation.input.requestDraftInitialization
+      if (append === undefined) {
+        return { ok: false, reason: 'This host cannot append to the composer draft.' }
+      }
       try {
-        resolved.input.setDraft(appendDraft(resolved.draft, text))
+        const outcome = append.call(resolved.conversation.input, binding, {
+          prompt: text,
+          whenDraftExists: 'append',
+        })
+        if (outcome === 'blocked') {
+          return {
+            ok: false,
+            reason: 'The composer is busy with a submission; retry when it is idle.',
+          }
+        }
+        if (outcome !== 'applied') {
+          return { ok: false, reason: 'The composer did not accept the plan.' }
+        }
       } catch (error) {
         return {
           ok: false,
           reason: error instanceof Error ? error.message : 'The draft could not be written.',
         }
       }
-      return { ok: true, appended }
+      tokens.delete(token)
+      return { ok: true, appended: resolved.draft !== '' }
     },
   }
 }

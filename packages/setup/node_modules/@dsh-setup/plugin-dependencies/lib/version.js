@@ -119,7 +119,8 @@ export function normalizeBound(text) {
     const version = parseVersion(textVersion) ?? partialVersion(textVersion);
     if (version === undefined)
         return undefined;
-    return { operator, version };
+    const numeric = (textVersion.split('-')[0] ?? '').split('.');
+    return { operator, version, ...(numeric.length < 3 ? { partial: true } : {}) };
 }
 /** The next major after a version's tuple. */
 function nextMajor(version) {
@@ -128,6 +129,14 @@ function nextMajor(version) {
 /** The next minor after a version's tuple. */
 function nextMinor(version) {
     return { major: version.major, minor: version.minor + 1, patch: 0, prerelease: [] };
+}
+/** The caret ceiling: the leftmost nonzero component's next value, else the patch. */
+function caretCeiling(version) {
+    if (version.major > 0)
+        return nextMajor(version);
+    if (version.minor > 0)
+        return { major: 0, minor: version.minor + 1, patch: 0, prerelease: [] };
+    return { major: 0, minor: 0, patch: version.patch + 1, prerelease: [] };
 }
 /**
  * Normalize one range to `>=floor <ceiling`. Accepted forms are the two-bound
@@ -142,7 +151,7 @@ export function normalizeRange(text) {
             return undefined;
         return {
             floor: { operator: '>=', version: floor },
-            ceiling: { operator: '<', version: nextMinor(floor) },
+            ceiling: { operator: '<', version: nextMinor(floor), partial: true },
         };
     }
     const caret = /^\^(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/u.exec(trimmed);
@@ -152,7 +161,7 @@ export function normalizeRange(text) {
             return undefined;
         return {
             floor: { operator: '>=', version: floor },
-            ceiling: { operator: '<', version: nextMajor(floor) },
+            ceiling: { operator: '<', version: caretCeiling(floor), partial: true },
         };
     }
     const parts = trimmed.split(/\s+/u);
@@ -180,7 +189,16 @@ export function satisfiesRange(version, range, includePrerelease = false) {
     const floor = compareVersions(version, range.floor.version);
     if (range.floor.operator === '>=' ? floor < 0 : floor <= 0)
         return false;
-    return compareVersions(version, range.ceiling.version) < 0;
+    if (compareVersions(version, range.ceiling.version) >= 0)
+        return false;
+    // A partial upper bound expands to semver's `<tuple-0`, so it excludes the
+    // ceiling tuple's prereleases even in include mode.
+    if (isPrerelease(version) &&
+        range.ceiling.partial === true &&
+        sameTuple(version, range.ceiling.version)) {
+        return false;
+    }
+    return true;
 }
 /** Classify a running version against the declared range text. */
 export function rangePosition(running, rangeText, includePrerelease = false) {
@@ -194,8 +212,17 @@ export function rangePosition(running, rangeText, includePrerelease = false) {
         return 'below';
     return satisfiesRange(version, range, includePrerelease) ? 'inside' : 'outside';
 }
-/** True only for an `https` URL without credentials. */
+/** True only for an `https` URL without credentials or whitespace/control text. */
 export function validHttpsUrl(text) {
+    // URL parsing strips embedded line breaks; reject the original text so a
+    // multiline upstream link can never contribute a second draft line.
+    if (/\s/u.test(text))
+        return false;
+    for (const character of text) {
+        const code = character.codePointAt(0) ?? 0;
+        if (code < 0x20 || code === 0x7f)
+            return false;
+    }
     try {
         const url = new URL(text);
         return (url.protocol === 'https:' && url.hostname !== '' && url.username === '' && url.password === '');

@@ -79,8 +79,12 @@ const EN: Record<string, string> = {
   'class.script': 'script',
   'class.edit': 'edit',
   'class.machine': 'machine',
+  'plan.preview': 'Current handoff plan',
+  'plan.copy': 'Copy plan',
   'confirm.title': 'Confirm the update plan',
-  'confirm.occupied': 'The composer already holds text; the plan will be added after it.',
+  'confirm.assessTitle': 'Confirm the assessment request',
+  'confirm.assessWrite': 'Add assessment request to composer',
+  'confirm.occupied': 'The composer already holds text; the handoff will be added after it.',
   'confirm.empty': 'The plan will be placed in the empty composer.',
   'confirm.effects':
     'Nothing is installed by this handoff. A global install needs an application restart after the update is installed.',
@@ -92,6 +96,9 @@ const EN: Record<string, string> = {
   'notice.noSelection': 'Select at least one update before handing off a plan.',
   'notice.assessUnavailable': 'This release cannot be assessed: its version is not display-safe.',
   'notice.assessWritten': 'The assessment request was added to the composer.',
+  'notice.copied': 'The update plan was copied to the clipboard.',
+  'notice.copyUnavailable':
+    'The clipboard is not available in this host; select the plan text instead.',
 }
 
 interface ClientContext {

@@ -131,6 +131,7 @@ export function createDependenciesRoute(
   const evaluate = options.evaluate ?? runCheck
   let snapshot: CheckOutcome | undefined
   let inflight: Promise<CheckOutcome> | undefined
+  let hasAttempt = false
   let lastAttemptAt: string | null = null
   let lastAttemptFailed = false
 
@@ -165,11 +166,18 @@ export function createDependenciesRoute(
       now: () => new Date(now()),
     })
       .then((outcome) => {
-        snapshot = outcome
-        lastAttemptFailed = false
+        hasAttempt = true
+        if (outcome.degraded && snapshot !== undefined) {
+          // An outage keeps the previous successful snapshot and its timestamp.
+          lastAttemptFailed = true
+        } else {
+          snapshot = outcome
+          lastAttemptFailed = false
+        }
         return outcome
       })
       .catch((error: unknown) => {
+        hasAttempt = true
         lastAttemptFailed = true
         throw error
       })
@@ -189,7 +197,9 @@ export function createDependenciesRoute(
   })
 
   const read = async (params: { readonly dsh?: string } = {}): Promise<SnapshotPayload> => {
-    if (snapshot !== undefined && inflight === undefined) return payload()
+    // A failed first attempt is still the completed attempt: plain reads share
+    // its payload, and only an explicit refresh retries it.
+    if (hasAttempt && inflight === undefined) return payload()
     try {
       await (inflight ?? start(params.dsh))
     } catch {
@@ -199,20 +209,30 @@ export function createDependenciesRoute(
     return payload()
   }
 
-  const refresh = async (params: { readonly dsh?: string } = {}): Promise<SnapshotPayload> => {
-    if (inflight !== undefined) {
-      try {
-        await inflight
-      } catch {
-        // The refresh still starts its own check below.
+  // One evaluation per explicit refresh; a refresh arriving while another check
+  // runs waits its turn instead of sharing that check's result.
+  let refreshQueue: Promise<unknown> = Promise.resolve()
+  const refresh = (params: { readonly dsh?: string } = {}): Promise<SnapshotPayload> => {
+    const run = refreshQueue.then(async () => {
+      if (inflight !== undefined) {
+        try {
+          await inflight
+        } catch {
+          // This refresh still starts its own check.
+        }
       }
-    }
-    try {
-      await start(params.dsh)
-    } catch {
-      // Keep the previous snapshot; the payload states the attempt failed.
-    }
-    return payload()
+      try {
+        await start(params.dsh)
+      } catch {
+        // Keep the previous snapshot; the payload states the attempt failed.
+      }
+      return payload()
+    })
+    refreshQueue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
   }
 
   const route: FetchRoute = {

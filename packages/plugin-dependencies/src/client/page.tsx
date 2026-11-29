@@ -9,7 +9,7 @@
 import { type ReactNode, useRef, useState } from 'react'
 import type { PresenceFact } from '../host/check.ts'
 import { validHttpsUrl } from '../host/version.ts'
-import type { ComposerHandoff, HandoffAvailability } from './handoff.ts'
+import type { ComposerHandoff, DraftToken, HandoffAvailability } from './handoff.ts'
 import {
   announcedCount,
   decisionDraft,
@@ -18,6 +18,7 @@ import {
   groupedRows,
   isSelectable,
   primaryLabel,
+  refreshCommand,
   STATE_LABEL,
   selectAll,
   toggleSelection,
@@ -172,7 +173,7 @@ function RowView(props: RowViewProps): ReactNode {
             </dd>
             <dt>{t('detail.refresh')}</dt>
             <dd>
-              <code>{row.update.command}</code>
+              <code>{refreshCommand(row)}</code>
               <span className="dsh-deps-updateclass"> ({t(`class.${row.update.class}`)})</span>
             </dd>
             {row.update.followUp.length === 0 ? null : (
@@ -200,7 +201,7 @@ function RowView(props: RowViewProps): ReactNode {
             <dt>{t('detail.risk')}</dt>
             <dd>{row.risk}</dd>
           </dl>
-          {row.state === 'decision' ? (
+          {row.state === 'decision' && row.shape === 'release' ? (
             <div className="dsh-deps-assess">
               <button
                 type="button"
@@ -222,14 +223,17 @@ function RowView(props: RowViewProps): ReactNode {
 
 interface ConfirmationProps {
   readonly t: Translate
+  readonly title: string
+  readonly writeLabel: string
   readonly planText: string
   readonly existingDraft: string
+  readonly availability: HandoffAvailability
   readonly onConfirm: () => void
   readonly onCancel: () => void
 }
 
 function Confirmation(props: ConfirmationProps): ReactNode {
-  const occupied = props.existingDraft.trim() !== ''
+  const occupied = props.existingDraft !== ''
   return (
     <div
       className="dsh-deps-dialog"
@@ -237,7 +241,7 @@ function Confirmation(props: ConfirmationProps): ReactNode {
       aria-modal="false"
       aria-labelledby="dsh-deps-confirm-title"
     >
-      <h3 id="dsh-deps-confirm-title">{props.t('confirm.title')}</h3>
+      <h3 id="dsh-deps-confirm-title">{props.title}</h3>
       <pre className="dsh-deps-plan">{props.planText}</pre>
       <p>{occupied ? props.t('confirm.occupied') : props.t('confirm.empty')}</p>
       <p>{props.t('confirm.effects')}</p>
@@ -245,10 +249,16 @@ function Confirmation(props: ConfirmationProps): ReactNode {
         <button type="button" onClick={props.onCancel}>
           {props.t('confirm.cancel')}
         </button>
-        <button type="button" className="dsh-deps-primary" onClick={props.onConfirm}>
-          {props.t('confirm.write')}
+        <button
+          type="button"
+          className="dsh-deps-primary"
+          disabled={!props.availability.available}
+          onClick={props.onConfirm}
+        >
+          {props.writeLabel}
         </button>
       </div>
+      {props.availability.available ? null : <p role="status">{props.availability.reason}</p>}
     </div>
   )
 }
@@ -263,8 +273,10 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
   const [selectionState, setSelectionState] = useState<ReadonlySet<string> | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [confirmation, setConfirmation] = useState<null | {
+    readonly kind: 'plan' | 'assess'
     readonly planText: string
     readonly existingDraft: string
+    readonly token: DraftToken
     readonly count: number
   }>(null)
   const [handedOff, setHandedOff] = useState<number | null>(null)
@@ -304,17 +316,28 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
     }
     const plan = updatePlan(rows, selected)
     setNotice(null)
-    setConfirmation({ planText: plan.text, existingDraft: begun.existingDraft, count: plan.count })
+    setConfirmation({
+      kind: 'plan',
+      planText: plan.text,
+      existingDraft: begun.existingDraft,
+      token: begun.token,
+      count: plan.count,
+    })
   }
 
   const confirm = (): void => {
     if (confirmation === null) return
-    const result = props.handoff.write(confirmation.planText)
+    if (!props.availability.available) {
+      setNotice(props.availability.reason)
+      return
+    }
+    const result = props.handoff.write(confirmation.planText, confirmation.token)
     if (!result.ok) {
       setNotice(result.reason)
       return
     }
-    setHandedOff(confirmation.count)
+    if (confirmation.kind === 'plan') setHandedOff(confirmation.count)
+    else setNotice(t('notice.assessWritten'))
     setConfirmation(null)
     focusPrimary()
   }
@@ -330,8 +353,40 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
       setNotice(t('notice.assessUnavailable'))
       return
     }
-    const result = props.handoff.write(text)
-    setNotice(result.ok ? t('notice.assessWritten') : result.reason)
+    if (!props.availability.available) {
+      setNotice(props.availability.reason)
+      return
+    }
+    const begun = props.handoff.begin()
+    if (!begun.ok) {
+      setNotice(begun.reason)
+      return
+    }
+    setNotice(null)
+    setConfirmation({
+      kind: 'assess',
+      planText: text,
+      existingDraft: begun.existingDraft,
+      token: begun.token,
+      count: 0,
+    })
+  }
+
+  const preview = count === 0 ? null : updatePlan(rows, selected)
+  const copyPlan = (text: string): void => {
+    const clipboard = globalThis.navigator?.clipboard
+    if (clipboard === undefined) {
+      setNotice(t('notice.copyUnavailable'))
+      return
+    }
+    void clipboard
+      .writeText(text)
+      .then(() => {
+        setNotice(t('notice.copied'))
+      })
+      .catch(() => {
+        setNotice(t('notice.copyUnavailable'))
+      })
   }
 
   const checkDisabled = snapshot.checking
@@ -444,6 +499,22 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
         </p>
       ) : null}
       <div className="dsh-deps-scroll">{body}</div>
+      {preview === null ? null : (
+        <section className="dsh-deps-preview" aria-label={t('plan.preview')}>
+          <div className="dsh-deps-preview-head">
+            <h3>{t('plan.preview')}</h3>
+            <button
+              type="button"
+              onClick={() => {
+                copyPlan(preview.text)
+              }}
+            >
+              {t('plan.copy')}
+            </button>
+          </div>
+          <pre className="dsh-deps-plan">{preview.text}</pre>
+        </section>
+      )}
       <footer className="dsh-deps-footer">
         <div className="dsh-deps-footer-meta">
           <p>{t('footer.selected', { count })}</p>
@@ -487,8 +558,11 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
       {confirmation === null ? null : (
         <Confirmation
           t={t}
+          title={confirmation.kind === 'plan' ? t('confirm.title') : t('confirm.assessTitle')}
+          writeLabel={confirmation.kind === 'plan' ? t('confirm.write') : t('confirm.assessWrite')}
           planText={confirmation.planText}
           existingDraft={confirmation.existingDraft}
+          availability={props.availability}
           onConfirm={confirm}
           onCancel={cancel}
         />
@@ -554,6 +628,9 @@ export const PAGE_CSS = `
 .dsh-deps-dialog h3 { margin: 0 0 8px; font-size: 14px; }
 .dsh-deps-plan { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; background: var(--dsh-bg, #0f172a); padding: 10px; border-radius: 6px; overflow: auto; }
 .dsh-deps-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.dsh-deps-preview { margin: 8px 0; border: 1px solid var(--dsh-border, #334155); border-radius: 8px; padding: 8px 10px; }
+.dsh-deps-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dsh-deps-preview-head h3 { margin: 0; font-size: 13px; }
 .dsh-deps-state { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 12px 0; }
 .dsh-deps-state p { margin: 0; }
 `

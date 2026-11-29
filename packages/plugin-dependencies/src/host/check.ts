@@ -11,17 +11,20 @@ import {
   type CheckBudget,
   compareCommits,
   githubReleases,
-  newestTagCommit,
+  githubReleaseTags,
   nodeReleases,
   npmReleases,
   pypiReleases,
   type Release,
   RowBudget,
   releaseLink,
+  SourceError,
   sourceLink,
+  tagCommit,
 } from './sources.js'
 import {
   compareVersions,
+  type NormalizedRange,
   normalizeRange,
   parseVersion,
   rangePosition,
@@ -77,15 +80,13 @@ export interface CheckOptions {
   readonly now?: () => Date
 }
 
-function sameMajorWindow(pinned: Version): {
-  floor: { operator: '>='; version: Version }
-  ceiling: { operator: '<'; version: Version }
-} {
+function sameMajorWindow(pinned: Version): NormalizedRange {
   return {
     floor: { operator: '>=', version: pinned },
     ceiling: {
       operator: '<',
       version: { major: pinned.major + 1, minor: 0, patch: 0, prerelease: [] },
+      partial: true,
     },
   }
 }
@@ -126,7 +127,11 @@ async function releasesFor(row: InventoryRow, budget: RowBudget): Promise<Releas
   return nodeReleases(budget)
 }
 
-function failureRow(row: InventoryRow, error: unknown): CheckRow {
+function failureRow(
+  row: InventoryRow,
+  error: unknown,
+  presence: PresenceFact | null = null,
+): CheckRow {
   const message = error instanceof Error ? error.message : String(error)
   return {
     id: row.id,
@@ -136,14 +141,17 @@ function failureRow(row: InventoryRow, error: unknown): CheckRow {
     detail: `Could not check ${row.name}: ${message}. Retry when the source is reachable.`,
     releaseAvailable: false,
     releaseUrl: sourceLink(row) ?? null,
-    presence: null,
+    presence,
   }
 }
 
-function presenceOf(row: InventoryRow, environment: PresenceEnvironment): PresenceFact | null {
+async function presenceOf(
+  row: InventoryRow,
+  environment: PresenceEnvironment,
+): Promise<PresenceFact | null> {
   if (row.presence === undefined) return null
   try {
-    return resolvePresence(row.presence.command, row.presence.locations, environment)
+    return await resolvePresence(row.presence.command, row.presence.locations, environment)
   } catch {
     return { state: 'could-not-check' }
   }
@@ -176,12 +184,15 @@ async function evaluateRelease(
   const rowBudget = new RowBudget(budget, 1)
   const releases = await releasesFor(row, rowBudget)
   const newest = newestFrom(releases)
+  if (newest === undefined) {
+    throw new SourceError('the source answered with no usable version')
+  }
   const admissible = newestAdmissible(releases, range, row.includePrerelease ?? false)
   const base = {
     id: row.id,
     current: row.pinned,
     releaseAvailable: true,
-    releaseUrl: newest === undefined ? (sourceLink(row) ?? null) : releaseLink(row, newest.release),
+    releaseUrl: releaseLink(row, newest.release),
     presence,
   } as const
   if (admissible !== undefined && compareVersions(admissible.version, pinned) > 0) {
@@ -196,7 +207,7 @@ async function evaluateRelease(
       detail: `Update ${row.pinned} to ${admissible.release.version}.${outside}`,
     }
   }
-  if (newest !== undefined && compareVersions(newest.version, pinned) > 0) {
+  if (compareVersions(newest.version, pinned) > 0) {
     return {
       ...base,
       state: 'decision',
@@ -208,10 +219,7 @@ async function evaluateRelease(
     ...base,
     state: 'current',
     target: null,
-    detail:
-      newest === undefined
-        ? 'No published release was found; the pinned value stays current.'
-        : `The newest published release ${newest.release.version} is not newer than the pinned value.`,
+    detail: `The newest published release ${newest.release.version} is not newer than the pinned value.`,
   }
 }
 
@@ -253,10 +261,11 @@ async function evaluateRange(
   let information = ''
   try {
     const releases = await releasesFor(row, new RowBudget(budget, 1))
-    releaseAvailable = true
     const normalized = normalizeRange(range)
     const inside = newestAdmissible(releases, normalized, row.includePrerelease ?? false)
     const newest = newestFrom(releases)
+    if (newest === undefined) throw new SourceError('the source answered with no usable version')
+    releaseAvailable = true
     if (inside !== undefined) {
       information =
         position === 'inside'
@@ -309,14 +318,17 @@ async function evaluateFork(
   if (upstream === undefined) throw new Error('fork metadata is missing')
   const releases = await npmReleases(new RowBudget(budget, 1), upstream)
   const newest = newestFrom(releases)
+  if (newest === undefined) {
+    throw new SourceError('the upstream package answered with no usable version')
+  }
   const base = {
     id: row.id,
     current: row.pinned,
     releaseAvailable: true,
-    releaseUrl: newest === undefined ? (sourceLink(row) ?? null) : releaseLink(row, newest.release),
+    releaseUrl: releaseLink(row, newest.release),
     presence,
   } as const
-  if (newest !== undefined && compareVersions(newest.version, pinned) > 0) {
+  if (compareVersions(newest.version, pinned) > 0) {
     return {
       ...base,
       state: 'update',
@@ -329,11 +341,9 @@ async function evaluateFork(
     state: 'current',
     target: null,
     detail:
-      newest === undefined
-        ? 'The upstream package has no published version; the fork stays at its declared version.'
-        : compareVersions(newest.version, pinned) < 0
-          ? `Upstream ${newest.release.version} is older; the fork is ahead.`
-          : `Upstream ${newest.release.version} equals the fork version.`,
+      compareVersions(newest.version, pinned) < 0
+        ? `Upstream ${newest.release.version} is older; the fork is ahead.`
+        : `Upstream ${newest.release.version} equals the fork version.`,
   }
 }
 
@@ -346,33 +356,33 @@ async function evaluateCommit(
   const repository = row.source.kind === 'github' ? row.source.repository : undefined
   if (repository === undefined) throw new Error('a commit row needs a GitHub source')
   const rowBudget = new RowBudget(budget, 4)
-  const releases = await githubReleases(rowBudget, repository)
-  const newest = newestFrom(releases)
-  if (newest === undefined) throw new Error('the repository publishes no release')
-  const tagCommit = await newestTagCommit(rowBudget, repository, releases)
-  const status = await compareCommits(rowBudget, repository, row.pinned, tagCommit.commit)
+  const tags = await githubReleaseTags(rowBudget, repository)
+  const newest = tags[0]
+  if (newest === undefined) throw new SourceError('the repository publishes no release tag')
+  const resolved = await tagCommit(rowBudget, repository, newest.tag)
+  const status = await compareCommits(rowBudget, repository, row.pinned, resolved.commit)
   const base = {
     id: row.id,
     current: row.pinned,
     releaseAvailable: true,
-    releaseUrl: newest.release.link,
-    tag: tagCommit.tag,
+    releaseUrl: newest.link,
+    tag: resolved.tag,
     presence,
   } as const
   if (status === 'ahead') {
     return {
       ...base,
       state: 'update',
-      target: tagCommit.commit,
-      detail: `Release ${tagCommit.tag} is a strict descendant of the pin; update to ${tagCommit.commit}.`,
+      target: resolved.commit,
+      detail: `Release ${resolved.tag} is a strict descendant of the pin; update to ${resolved.commit}.`,
     }
   }
   if (status === 'diverged') {
     return {
       ...base,
       state: 'decision',
-      target: tagCommit.tag,
-      detail: `The pin and release ${tagCommit.tag} have diverged; merging or rebasing is a decision.`,
+      target: resolved.tag,
+      detail: `The pin and release ${resolved.tag} have diverged; merging or rebasing is a decision.`,
     }
   }
   return {
@@ -381,8 +391,8 @@ async function evaluateCommit(
     target: null,
     detail:
       status === 'identical'
-        ? `The pin is release ${tagCommit.tag}.`
-        : `The pin is a descendant of release ${tagCommit.tag}; the branch head alone is never an update.`,
+        ? `The pin is release ${resolved.tag}.`
+        : `The pin is a descendant of release ${resolved.tag}; the branch head alone is never an update.`,
   }
 }
 
@@ -392,7 +402,7 @@ async function evaluatePresence(
 ): Promise<CheckRow> {
   const spec = row.presence
   if (spec === undefined) throw new Error('a presence row needs declared locations')
-  const result = resolvePresence(spec.command, spec.locations, environment)
+  const result = await resolvePresence(spec.command, spec.locations, environment)
   if (result.state === 'installed') {
     return {
       id: row.id,
@@ -429,35 +439,36 @@ async function evaluatePresence(
   }
 }
 
-async function evaluateRow(row: InventoryRow, options: CheckOptions): Promise<CheckRow> {
-  const presence = row.shape === 'presence' ? null : presenceOf(row, options.presence)
-  let evaluated: CheckRow
+async function evaluateRow(
+  row: InventoryRow,
+  options: CheckOptions,
+  presence: PresenceFact | null,
+): Promise<CheckRow> {
   try {
-    if (row.shape === 'presence') evaluated = await evaluatePresence(row, options.presence)
-    else if (row.shape === 'range')
-      evaluated = await evaluateRange(row, options.budget, options.runtimes, presence)
-    else if (row.shape === 'fork') evaluated = await evaluateFork(row, options.budget, presence)
-    else if (row.shape === 'commit') evaluated = await evaluateCommit(row, options.budget, presence)
-    else evaluated = await evaluateRelease(row, options.budget, presence)
+    if (row.shape === 'presence') return await evaluatePresence(row, options.presence)
+    if (row.shape === 'range')
+      return await evaluateRange(row, options.budget, options.runtimes, presence)
+    if (row.shape === 'fork') return await evaluateFork(row, options.budget, presence)
+    if (row.shape === 'commit') return await evaluateCommit(row, options.budget, presence)
+    return await evaluateRelease(row, options.budget, presence)
   } catch (error) {
-    evaluated = failureRow(row, error)
-    if (presence !== null) evaluated = { ...evaluated, presence }
+    return failureRow(row, error, presence)
   }
-  return evaluated
 }
 
-/** Race one source-decided row against the shared deadline; unresolved means could not check. */
+/** Race one row against the shared deadline; unresolved means could not check. */
 function deadlineRow(
   row: InventoryRow,
   promise: Promise<CheckRow>,
   remaining: number,
+  presence: () => PresenceFact | null,
 ): Promise<CheckRow> {
   if (remaining <= 0)
-    return Promise.resolve(failureRow(row, new Error('the check deadline passed')))
+    return Promise.resolve(failureRow(row, new Error('the check deadline passed'), presence()))
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<CheckRow>((resolve) => {
     timer = setTimeout(() => {
-      resolve(failureRow(row, new Error('the check deadline passed')))
+      resolve(failureRow(row, new Error('the check deadline passed'), presence()))
     }, remaining)
   })
   return Promise.race([promise, deadline]).finally(() => {
@@ -473,11 +484,14 @@ export async function runCheck(options: CheckOptions): Promise<CheckOutcome> {
   const now = options.now ?? (() => new Date())
   const rows = await Promise.all(
     options.inventory.rows.map(async (row) => {
-      const evaluation = evaluateRow(row, options)
-      if (row.shape === 'release' || row.shape === 'fork' || row.shape === 'commit') {
-        return deadlineRow(row, evaluation, options.budget.remaining())
-      }
-      return evaluation
+      let presence: PresenceFact | null = null
+      const evaluation = (async () => {
+        if (row.shape !== 'presence') presence = await presenceOf(row, options.presence)
+        return evaluateRow(row, options, presence)
+      })()
+      // A slow source or filesystem lookup must not hold the snapshot past the
+      // shared deadline; a presence fact confirmed before the stall survives.
+      return deadlineRow(row, evaluation, options.budget.remaining(), () => presence)
     }),
   )
   const sourceRows = rows.filter((row) => {
