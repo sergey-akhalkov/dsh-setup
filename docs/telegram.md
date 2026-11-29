@@ -86,12 +86,11 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   the next uncommitted offset. The offset advances only across a contiguous prefix of settled updates
   and an entry retires only after the target session's flush resolves `true`. A vanished session or a
   permanently invalid request is consumed once and reported; a transient detach stays retryable.
-- **Rate limits and link previews.** Completion and notice sends and their edits share one group
-  queue at about twenty messages per minute with `retry_after`; text over the cap is trimmed.
-  Question and approval keyboard edits call the Telegram client directly and do not use that queue,
-  so a rate-limited approval edit is discarded and the previous keyboard can stay visible until a
-  later edit succeeds. Every send and edit carrying session text disables link previews, so a URL in
-  a session result triggers no Telegram-side fetch.
+- **Rate limits and link previews.** Completion and notice sends, keyboard edits, and their retries
+  share one group queue at about twenty messages per minute with `retry_after`; a 429 delays
+  subsequent operations, and text over the cap is trimmed. A failed approval edit can leave the
+  previous keyboard visible until a later edit succeeds. Every send and edit carrying session text
+  disables link previews, so a URL in a session result triggers no Telegram-side fetch.
 
 ## Configuration
 

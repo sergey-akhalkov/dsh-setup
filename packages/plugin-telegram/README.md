@@ -70,9 +70,8 @@ GUI wins, and late or superseded presses are inert. Topic text is admitted throu
 `sessionController.prompt` and journaled before admission; `/stop` cancels only the recorded current
 turn; `/sessions` opens the root-session picker.
 
-Completion and notice sends and their edits share one group queue at about twenty messages per
-minute, honor `retry_after`, trim beyond the configured cap, and disable link previews for session
-text. Question and approval keyboard edits call the client directly and do not use that queue, so a
-rate-limited approval edit is discarded and the previous keyboard can stay visible until a later edit
+Completion and notice sends, keyboard edits, and their retries share one group queue at about twenty
+messages per minute, honor `retry_after`, trim beyond the configured cap, and disable link previews
+for session text. A failed approval edit can leave the previous keyboard visible until a later edit
 succeeds. The security model, profile override, limits, and the still-pending live transport spike
 are documented in the repository's `docs/telegram.md`.
