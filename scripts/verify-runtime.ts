@@ -49,6 +49,7 @@ import { spawnSync } from 'node:child_process'
 import {
   copyFileSync,
   existsSync,
+  constants as fsConstants,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -277,17 +278,27 @@ export function includePattern(portablePath: string): string {
  * if a suite does that.
  */
 function prepareProbe(file: string, index: number, probes: string[]): string {
-  const probe = join(
-    dirname(file),
-    `runtime-probe-${String(process.pid)}-${String(Date.now())}-${String(index)}.ts`,
-  )
-  try {
-    linkSync(file, probe)
-  } catch {
-    copyFileSync(file, probe)
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const probe = join(
+      dirname(file),
+      `runtime-probe-${String(process.pid)}-${String(Date.now())}-${String(index)}-${String(attempt)}.ts`,
+    )
+    try {
+      linkSync(file, probe)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
+      try {
+        // Exclusive creation: a name collision must never overwrite an existing file.
+        copyFileSync(file, probe, fsConstants.COPYFILE_EXCL)
+      } catch (copyError) {
+        if ((copyError as NodeJS.ErrnoException).code === 'EEXIST') continue
+        throw copyError
+      }
+    }
+    probes.push(probe)
+    return probe
   }
-  probes.push(probe)
-  return probe
+  throw new Error(`could not create a runtime probe beside ${file}`)
 }
 
 /**

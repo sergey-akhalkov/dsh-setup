@@ -780,6 +780,7 @@ describe('section-1 review fixes', () => {
     turnStart(harness)
     goalMessage(harness, goal, 1)
     const gate = await harness.questionGate(ASK, { pending: true })
+    expect(gate).toBeDefined()
     const first = await harness.executeCheckpoint({ ...CONTINUE, decisions: [] })
     expect(first.text).toContain('decisions: 1')
     enabled = false
