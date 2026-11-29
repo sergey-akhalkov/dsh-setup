@@ -722,6 +722,41 @@ describe('assistant text streaming', () => {
     expect(harness.telegram.sent).toEqual([])
   })
 
+  it('refuses a message observed while an earlier send holds the session queue', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Held queue')
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = harness.telegram.sendMessage.bind(harness.telegram)
+    let attempts = 0
+    harness.telegram.sendMessage = async (...args) => {
+      attempts += 1
+      if (attempts === 1) await gate
+      return send(...args)
+    }
+    const first = assistant(1, 'first', 15, 'first-id')
+    session.push(first)
+    harness.observer.observe(session, first)
+    await waitFor(() => attempts === 1)
+    harness.state.setAudience(false, 'suspended')
+    const second = assistant(1, 'second', 25, 'second-id')
+    session.push(second)
+    harness.observer.observe(session, second)
+    // The arrival check refuses synchronously; the first send still holds the queue.
+    expect(harness.warnings.some((line) => line.includes('suspended'))).toBe(true)
+    harness.state.setAudience(true)
+    harness.observer.observe(session, turnEnd(1))
+    release?.()
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((message) => message.text)).toEqual(['first'])
+  })
+
   it('does not repeat a delivered identity that returns before turn end', async () => {
     const harness = createHarness()
     const session = harness.sessions.add(new FakeSession('session-a'))
