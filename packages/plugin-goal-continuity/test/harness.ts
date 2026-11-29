@@ -286,7 +286,10 @@ export interface Harness {
   emitSession(event: unknown): void
   emitStatus(status: 'idle' | 'running'): void
   emitError(): void
-  executeCheckpoint(args: Record<string, unknown>): Promise<{ callId: string; text: string }>
+  executeCheckpoint(
+    args: Record<string, unknown>,
+    options?: { turn?: number },
+  ): Promise<{ callId: string; text: string }>
   questionGate(
     args: Record<string, unknown>,
     result: Record<string, unknown>,
@@ -484,6 +487,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   let questionCallSeq = 0
   const executeCheckpoint = async (
     args: Record<string, unknown>,
+    options: { turn?: number } = {},
   ): Promise<{ callId: string; text: string }> => {
     const definition = toolDefinitions.get('work_checkpoint') as
       | {
@@ -492,17 +496,18 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       | undefined
     if (definition === undefined) throw new Error('the checkpoint tool is not registered')
     const callId = `call-cp-${++checkpointCallSeq}`
+    const turn = options.turn ?? 1
     emitSession({
       type: 'tool/call',
       time: Date.now(),
-      data: { turn: 1, step: 1, callId, name: 'work_checkpoint', arguments: JSON.stringify(args) },
+      data: { turn, step: 1, callId, name: 'work_checkpoint', arguments: JSON.stringify(args) },
     })
     const value = (await definition.execute(args, { agent, callId })) as { text: string }
     emitSession({
       type: 'tool/result',
       time: Date.now(),
       data: {
-        turn: 1,
+        turn,
         step: 1,
         message: {
           role: 'tool',

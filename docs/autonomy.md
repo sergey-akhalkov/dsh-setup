@@ -80,7 +80,7 @@ permission:
   assumption and confirms it for that ask when the effective `assumptionPolicy` admits the resource:
   `workspace` under either policy, `granted` only under `reversible` with the unchanged covering
   grant. The record is
-  `.dsh/goal-continuity/state/<session-hash>/assumptions/<ask-call-id>.json`; only the in-process
+  `.dsh/goal-continuity/<session-hash>/assumptions/<ask-call-id>.json`; only the in-process
   confirmation releases dependent work, so the file alone never does. The next `work_checkpoint`
   merges it as an `assumed` decision with the goal epoch (goal id, objective digest, material-change
   counter). Continue without restating the assumption, and never ask the same decision again;

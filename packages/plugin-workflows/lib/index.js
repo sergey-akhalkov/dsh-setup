@@ -3310,7 +3310,6 @@ export function apply(ctx, config = {}) {
                         !retiredLaneChildren.has(entry.handle));
                     if (direct !== undefined) {
                         completeLaneStart(sessionId, pending, direct.handle, workspace);
-                        return;
                     }
                     void (async () => {
                         const subagents = optionalService('subagents');

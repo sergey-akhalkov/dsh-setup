@@ -4087,7 +4087,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             )
             if (direct !== undefined) {
               completeLaneStart(sessionId, pending, direct.handle, workspace)
-              return
             }
             void (async () => {
               const subagents = optionalService<SubagentRuntime>('subagents')
