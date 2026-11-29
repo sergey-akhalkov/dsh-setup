@@ -202,25 +202,22 @@ export async function importSettings(
   const parsed = parseExportDocument(text)
   if (!parsed.ok) return parsed
   const results: ImportRowResult[] = []
-  // The caller's snapshot was fresh at the start of the import. A write whose
-  // response was lost can leave the mirror stale when its own refresh failed,
-  // so an unchanged report needs a successful fresh read before it is trusted.
-  let fresh = true
+  // An unchanged report must never trust a stale view. Check the held read for
+  // an error before every unchanged row, not only after a lost-response write,
+  // and force a fresh read when the view is stale or absent.
   const freshSnapshot = async (): Promise<MirrorSnapshot | undefined> => {
-    if (!fresh) {
-      const describe = forms.describe()
-      const load = describe.load
-      if (typeof load !== 'function') return undefined
-      try {
-        await load.call(describe)
-      } catch {
-        return undefined
-      }
-      const settled = describe.getSnapshot()
-      if (settled.error !== null || settled.view === undefined) return undefined
-      fresh = true
+    let current = forms.describe().getSnapshot()
+    if (current.error === null && current.view !== undefined) return current
+    const describe = forms.describe()
+    const load = describe.load
+    if (typeof load !== 'function') return undefined
+    try {
+      await load.call(describe)
+    } catch {
+      return undefined
     }
-    return forms.describe().getSnapshot()
+    current = describe.getSnapshot()
+    return current.error === null && current.view !== undefined ? current : undefined
   }
   for (const plan of planImport(rows, parsed.document)) {
     // The profile can turn read-only while earlier rows were still writing.
@@ -291,7 +288,6 @@ export async function importSettings(
       continue
     }
     const outcome = await write(forms, plan.row, plan.ops)
-    if (outcome.kind === 'unconfirmed') fresh = outcome.observed === 'fresh'
     if (outcome.kind === 'saved') results.push({ id: plan.id, status: 'applied' })
     else if (outcome.kind === 'conflict') {
       results.push({

@@ -22,9 +22,10 @@ export function translate(
 /** English copy; other locales fall back to it. */
 export const EN: Readonly<Record<string, string>> = {
   nav: 'DSH setup',
-  title: 'Setup settings',
-  intro:
-    'Live settings for the rows this setup installs. Each change applies to the running plugin without a reload.',
+  title: 'DSH setup',
+  intro: 'Live settings for every setup row; changes apply as soon as you make them.',
+  openConfigFile: 'Open configuration file',
+  openConfigUnavailable: 'This host does not expose the profile file from this page.',
   readOnly:
     'This profile does not accept writes. Saving, resetting, and importing are disabled; export still works.',
   loading: 'Loading settings…',
@@ -79,7 +80,11 @@ export const EN: Readonly<Record<string, string>> = {
   formExplicit: 'Explicit value in the profile',
   formExplicitDefault: 'Explicit default (same as inherited)',
   formInherited: 'Inherited: {value}',
+  rowInheritedOnly: 'All values are inherited.',
+  rowExplicitHint: '{count} value(s) overridden in this profile.',
+  rowReadOnlyStatus: 'Read-only: this profile does not accept writes.',
   formInheritingNone: 'No inherited value',
+  formInheritedHint: 'Inherited {value}',
   formChoiceNone: 'Choose a value',
   formResetNote:
     'Reset restores the inherited values in one write and discards this row\u2019s unsaved drafts. If the result equals the inherited config, the Host may remove the stored profile config of the row, including explicit defaults the reset did not name; their effective values are unchanged. A secret field is never named, so its effective value is unchanged; an explicit secret record equal to the inherited value can be dropped with the rest of the stored row config.',
