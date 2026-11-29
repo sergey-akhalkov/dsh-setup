@@ -117,8 +117,17 @@ describe('effective defaultOnPending in the working contract', () => {
       'a decision question never ends the turn while independent work continues',
     )
     expect(normalized).toContain('A `continue` checkpoint adopts one')
+    expect(normalized).toContain('A `continue` checkpoint adopts one on an eligible root turn')
+    expect(normalized).toContain(
+      'A substantial turn adopts one only with the configured tool-call minimum',
+    )
     expect(normalized).toContain('a worker start alone is not enough')
     expect(normalized).toContain('Stopped, done, one-line, and single-turn requests adopt nothing')
+    expect(normalized).toContain('if only one operational option is viable, state it and take it')
+    expect(normalized).toContain('records lanes, owners, and scopes in the written plan')
+    expect(normalized).toContain('updates that plan at each checkpoint')
+    expect(normalized).toContain('lifecycle behavior, or acceptance scenario')
+    expect(normalized).toContain('tests needed for the agreed result')
   })
 
   it('carries the verification-cost rule into the assembled prompt', () => {

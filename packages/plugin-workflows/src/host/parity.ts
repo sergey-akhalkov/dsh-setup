@@ -1044,6 +1044,7 @@ export interface CheckpointCloseRecord {
   readonly lanes?: unknown
   readonly decisions?: unknown
   readonly decisionKeys?: unknown
+  readonly next?: unknown
   readonly bottleneckAge?: unknown
   readonly bottleneckChanged?: unknown
   readonly epoch?: {
@@ -1127,6 +1128,8 @@ function checkpointRecordDigest(record: CheckpointCloseRecord): string | undefin
             }
           : {}),
         ...(epoch === undefined ? {} : { epoch }),
+        ...(typeof record.next === 'string' ? { next: record.next } : {}),
+        ...(Array.isArray(record.decisionKeys) ? { decisionKeys: record.decisionKeys } : {}),
       }),
     )
     .digest('hex')
@@ -1597,8 +1600,11 @@ export function checkpointCloseIssue(input: {
   const record = input.record
   const rawArguments = isRecord(input.checkpointArguments) ? input.checkpointArguments : undefined
   if (record === undefined) return undefined
-  const lanesSource =
-    rawArguments !== undefined && Array.isArray(rawArguments.lanes)
+  // The stored lanes are the host-resolved state (a dependent lane may already be
+  // blocked); the original arguments only restore a plan the record never stored.
+  const lanesSource = Array.isArray(record.lanes)
+    ? record
+    : rawArguments !== undefined && Array.isArray(rawArguments.lanes)
       ? { ...record, lanes: rawArguments.lanes }
       : record
   const rawBottleneck =
@@ -1638,6 +1644,22 @@ export function checkpointCloseIssue(input: {
   const assumedDecisions = persistedDecisions(record).filter(
     (decision) => decision.kind === 'assumed',
   )
+  const recordedDigest = typeof record.digest === 'string' ? record.digest : undefined
+  const recomputedDigest = checkpointRecordDigest(record)
+  if (
+    assumedDecisions.length > 0 &&
+    (recordedDigest === undefined ||
+      recomputedDigest === undefined ||
+      recordedDigest !== recomputedDigest)
+  ) {
+    return 'the checkpoint records an assumed decision whose contents do not match its write-time digest; write an amended work_checkpoint before the close'
+  }
+  if (
+    recordedDigest !== undefined &&
+    (recomputedDigest === undefined || recordedDigest !== recomputedDigest)
+  ) {
+    return 'the checkpoint record contents do not match its write-time digest; write an amended work_checkpoint before the close'
+  }
   if (assumedDecisions.length > 0) {
     const recordedEpoch = record.epoch
     if (
@@ -1659,11 +1681,14 @@ export function checkpointCloseIssue(input: {
         ? record.outcome
         : ''
   if (outcome !== 'continue') {
-    // A done plan is stale while any human answer lacks its authenticated amendment.
+    // A done or satisfied plan is stale while any human answer lacks an
+    // authenticated amendment written after that reply.
     const decisions = persistedDecisions(record)
-    const uncovered = (input.questionReplies ?? []).find(
-      (reply) => !decisions.some((decision) => decision.askCallId === reply.askCallId),
-    )
+    const uncovered = (input.questionReplies ?? []).find((reply) => {
+      const decision = decisions.find((entry) => entry.askCallId === reply.askCallId)
+      if (decision === undefined || decision.kind !== 'answered') return true
+      return input.checkpointOrder === undefined || reply.order > input.checkpointOrder
+    })
     if (!stale && uncovered !== undefined) {
       return `an answer to ask ${uncovered.askCallId} has no authenticated amendment; record one before the close`
     }

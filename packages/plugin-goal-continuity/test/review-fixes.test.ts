@@ -675,11 +675,14 @@ describe('section-1 review fixes', () => {
     )
     try {
       writeGrant(harness.workspace)
+      const moved = join(harness.workspace, 'moved')
+      // Identical text in another directory names a different relative fixture.
+      writeGrant(moved)
       roundTurn(harness)
       const gate = await harness.question(ASK)
       // The reviewed grant source is bound to the effective directory the
       // reviewer used; a directory change before `pending` cannot revalidate it.
-      harness.changeWorkingDirectory(join(harness.workspace, 'moved'))
+      harness.changeWorkingDirectory(moved)
       harness.dispatchQuestion(gate.callId, { pending: true, callId: gate.callId })
       await expect(
         harness.checkpoint({
@@ -791,6 +794,134 @@ describe('section-1 review fixes', () => {
     })
     expect(second.text).toContain('decisions: 0')
     expect(JSON.parse(readFileSync(checkpointPath(harness, 1), 'utf8')).decisions).toHaveLength(0)
+    // The close cannot release the pending ask either: the live switch is off.
+    turnEnd(harness, { kind: 'completed' }, 1)
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(
+      JSON.parse(
+        readFileSync(
+          join(
+            goalContinuityStateDirectory(harness.workspace, harness.session.id),
+            'withholding.json',
+          ),
+          'utf8',
+        ),
+      ).reason,
+    ).toBe('pending-decision')
+  })
+
+  it('keeps a pre-pause receipt from releasing the ask after pause and resume', async () => {
+    const harness = createHarness({ reviewVerdict: operational(), initialGoal: {} })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness)
+    goalMessage(harness, goal, 1)
+    const gate = await harness.questionGate(ASK, { pending: true })
+    await harness.executeCheckpoint({ ...CONTINUE, decisions: [] })
+    const paused = harness.goals.pause(harness.agent, {
+      id: goal.id as never,
+      revision: goal.revision,
+    })
+    harness.goals.resume(harness.agent, { id: paused.id as never, revision: paused.revision })
+    const resumesBefore = countCalls(harness, 'resume')
+    turnEnd(harness, { kind: 'completed' }, 1)
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(resumesBefore)
+    expect(
+      JSON.parse(
+        readFileSync(
+          join(
+            goalContinuityStateDirectory(harness.workspace, harness.session.id),
+            'withholding.json',
+          ),
+          'utf8',
+        ),
+      ).reason,
+    ).toBe('pending-decision')
+    void gate
+  })
+
+  it('still reviews a mid-turn direct message when a notification opened the turn', async () => {
+    const harness = createHarness({ reviewVerdict: operational(), initialGoal: {} })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 1)
+    harness.emitSession({
+      type: 'user/message',
+      seq: 1,
+      time: Date.now(),
+      data: {
+        id: 'notice-1',
+        role: 'user',
+        content: [{ type: 'text', text: 'a subagent settled' }],
+        source: { kind: 'agent-message' },
+      },
+    })
+    harness.emitSession({
+      type: 'user/message',
+      seq: 1,
+      time: Date.now(),
+      data: {
+        id: 'direct-1',
+        role: 'user',
+        content: [{ type: 'text', text: 'keep going' }],
+        source: { kind: 'user' },
+      },
+    })
+    const gate = await harness.questionGate(ASK, { pending: true })
+    expect(gate.allowed).toBe(true)
+    await harness.executeCheckpoint({ ...CONTINUE, decisions: [] })
+    expect(exists(assumptionPath(harness.workspace, harness.session.id, gate.callId))).toBe(true)
+    expect(goal.id).toBeTruthy()
+  })
+
+  it('reconstructs the material counter from the durable goal-change log', () => {
+    const events = [
+      {
+        type: 'goal/change',
+        data: {
+          operation: 'create',
+          goal: { id: 'goal-1', objective: 'Ship the migration.' },
+        },
+      },
+      {
+        type: 'goal/change',
+        data: { operation: 'edit', goal: { id: 'goal-1', objective: 'Ship B.' } },
+      },
+      {
+        type: 'goal/change',
+        data: { operation: 'edit', goal: { id: 'goal-1', objective: 'Ship the migration.' } },
+      },
+    ]
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      events,
+      initialGoal: { id: 'goal-1', objective: 'Ship the migration.' },
+    })
+    const status = harness.ctx.get('goalContinuityStatus') as {
+      epochFor(agent: unknown): { materialCounter: number } | undefined
+    }
+    expect(status.epochFor(harness.agent)?.materialCounter).toBe(2)
+  })
+
+  it('applies a late-answer route correction once and keeps later next actions', async () => {
+    const { harness, cleanup } = await BlockReviewHarness.create({ respond: () => operational() })
+    try {
+      roundTurn(harness)
+      const gate = await harness.question(ASK)
+      harness.dispatchQuestion(gate.callId, { pending: true, callId: gate.callId })
+      await harness.checkpoint(CONTINUE)
+      harness.lateReply(gate.callId, [{ id: 'stand-mode-context', selected: [OTHER_LABEL] }])
+      await harness.checkpoint({ ...CONTINUE, next: 'repeat the restored fixture step' })
+      const later = await harness.checkpoint({ ...CONTINUE, next: 'do the new work' })
+      expect(later.text).toContain('next: do the new work')
+      const record = await harness.readCheckpoint(1)
+      expect(record.next).toBe('do the new work')
+    } finally {
+      await cleanup()
+    }
   })
 
   it('keeps a disabled restart reviewer from confirming the restored ask', async () => {

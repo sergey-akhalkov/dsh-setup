@@ -1140,8 +1140,21 @@ describe('owned checkpoint decisions', () => {
     const longId = 'x'.repeat(200)
     const storedId = longId.slice(0, 120)
     const decisions = [{ id: storedId, askCallId: 'ask-long', kind: 'answered' }]
+    const decisionKeys = [
+      {
+        id: createHash('sha256').update(longId).digest('hex').slice(0, 32),
+        askCallId: createHash('sha256').update('ask-long').digest('hex').slice(0, 32),
+      },
+    ]
     const digest = createHash('sha256')
-      .update(JSON.stringify({ checkpointId: 'checkpoint-1-aaaaaaaa', revision: 1, decisions }))
+      .update(
+        JSON.stringify({
+          checkpointId: 'checkpoint-1-aaaaaaaa',
+          revision: 1,
+          decisions,
+          decisionKeys,
+        }),
+      )
       .digest('hex')
     expect(
       checkpointCloseIssue({
@@ -1154,12 +1167,7 @@ describe('owned checkpoint decisions', () => {
           digest,
           lanes: [],
           decisions,
-          decisionKeys: [
-            {
-              id: createHash('sha256').update(longId).digest('hex').slice(0, 32),
-              askCallId: createHash('sha256').update('ask-long').digest('hex').slice(0, 32),
-            },
-          ],
+          decisionKeys,
           bottleneck: {
             id: longId,
             owner: 'lead',
@@ -1340,6 +1348,69 @@ describe('owned checkpoint decisions', () => {
         defaultOnPending: true,
       }),
     ).toContain('authenticated amendment')
+  })
+
+  it('authenticates assumed decisions, route, and identity keys on every outcome', () => {
+    const checkpointId = 'checkpoint-1-aaaaaaaa'
+    const decisions = [{ id: 'guard', askCallId: 'ask-1', kind: 'assumed', reversible: true }]
+    const epoch = { goalId: 'goal-1', objectiveDigest: 'a'.repeat(32), materialCounter: 0 }
+    const decisionKeys = [{ id: 'b'.repeat(32), askCallId: 'c'.repeat(32) }]
+    const digest = createHash('sha256')
+      .update(
+        JSON.stringify({
+          checkpointId,
+          revision: 1,
+          decisions,
+          epoch,
+          next: 'done',
+          decisionKeys,
+        }),
+      )
+      .digest('hex')
+    const record = {
+      version: 2,
+      checkpoint: checkpointId,
+      revision: 1,
+      callId: 'call-cp',
+      digest,
+      outcome: 'done',
+      lanes: [],
+      decisions,
+      decisionKeys,
+      epoch,
+      next: 'done',
+    }
+    const close = (value: Record<string, unknown>, extra: Record<string, unknown> = {}): unknown =>
+      checkpointCloseIssue({
+        record: value as never,
+        checkpointId,
+        observations: [],
+        bottleneckAge: 0,
+        epoch,
+        fresh: true,
+        ...extra,
+      })
+    expect(close(record)).toBeUndefined()
+    // An epoch-only edit on a done checkpoint no longer verifies.
+    expect(close({ ...record, epoch: { ...epoch, materialCounter: 1 } })).toContain(
+      'write-time digest',
+    )
+    // A route-only edit changes the authenticated stored next action.
+    expect(close({ ...record, next: 'a different route' })).toContain('write-time digest')
+    // A key-only edit invalidates the same receipt.
+    expect(
+      close({
+        ...record,
+        decisionKeys: [...decisionKeys, { id: 'd'.repeat(32), askCallId: 'e'.repeat(32) }],
+      }),
+    ).toContain('write-time digest')
+    // A contradictory reply after the checkpoint needs an answered amendment.
+    expect(
+      close(record, {
+        questionReplies: [{ askCallId: 'ask-1', order: 5 }],
+        checkpointOrder: 2,
+      }),
+    ).toContain('no authenticated amendment')
   })
 
   it('rejects decisions edited after the write-time digest', () => {

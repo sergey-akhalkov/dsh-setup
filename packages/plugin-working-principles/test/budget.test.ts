@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { Context } from '@deepseek-ai/cordis'
+import type { PromptSection } from '@deepseek-ai/dsh-system-prompt'
+import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { describe, expect, it } from 'vitest'
-import { alwaysOnFooter } from '../lib/index.js'
+import { apply, DEFAULT_ON_PENDING_VARIABLE } from '../lib/index.js'
 
 /**
  * The always-on contract is paid on every model step of every session, so its
@@ -14,37 +17,100 @@ import { alwaysOnFooter } from '../lib/index.js'
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
 const contractPath = join(packageDir, 'assets', 'working-principles', 'contract.md')
 const contract = readFileSync(contractPath, 'utf8')
-// Measure every actual provider value and enforce the limit on the largest.
-const POLICY_VALUES = ['disabled', 'enabled (operational)', 'enabled (reversible)'] as const
-const rendered = POLICY_VALUES.map((value) =>
-  contract.replace('{{goal_default_on_pending}}', value),
-)
-const largestRendered = rendered.reduce((largest, value) =>
-  Buffer.byteLength(value, 'utf8') > Buffer.byteLength(largest, 'utf8') ? value : largest,
-)
-const sectionBytes = Buffer.byteLength(`${largestRendered}${alwaysOnFooter()}`, 'utf8')
-const renderedBytes = Buffer.byteLength(largestRendered, 'utf8')
+
+interface FakePrompt {
+  readonly sections: PromptSection[]
+  readonly variables: Map<string, (context: unknown) => string | undefined>
+}
+
+function fakeContext(
+  defaultOnPending: boolean,
+  assumptionPolicy?: 'operational' | 'reversible',
+): { ctx: Context; prompt: FakePrompt } {
+  const prompt: FakePrompt = { sections: [], variables: new Map() }
+  const ctx = {
+    skills: { registerProvider: () => () => undefined },
+    systemPrompt: {
+      section: (section: PromptSection) => {
+        prompt.sections.push(section)
+        return () => undefined
+      },
+      variable: (name: string, provider: (context: unknown) => string | undefined) => {
+        prompt.variables.set(name, provider)
+        return () => undefined
+      },
+    },
+    get: (name: string) =>
+      name === 'goalContinuityStatus'
+        ? {
+            automation: true,
+            defaultOnPending,
+            ...(assumptionPolicy === undefined ? {} : { assumptionPolicy }),
+          }
+        : undefined,
+  } as unknown as Context
+  return { ctx, prompt }
+}
+
+/** Render the registered section with the profile's actual policy provider. */
+function registeredSection(
+  defaultOnPending: boolean,
+  assumptionPolicy?: 'operational' | 'reversible',
+): string {
+  const { ctx, prompt } = fakeContext(defaultOnPending, assumptionPolicy)
+  apply(ctx)
+  const section = prompt.sections[0] as PromptSection
+  const provider = prompt.variables.get(DEFAULT_ON_PENDING_VARIABLE)
+  return renderPrompt({
+    sections: [
+      {
+        name: section.name,
+        text: section.text as string,
+        ...(section.interpolate === undefined ? {} : { interpolate: section.interpolate }),
+      },
+    ],
+    contexts: [],
+    variables: { [DEFAULT_ON_PENDING_VARIABLE]: provider?.(undefined) ?? 'disabled' },
+    tools: [],
+  } as never)
+}
+
+const POLICY_CONFIGS = [
+  { name: 'operational', defaultOnPending: true, assumptionPolicy: 'operational' as const },
+  { name: 'reversible', defaultOnPending: true, assumptionPolicy: 'reversible' as const },
+  { name: 'disabled', defaultOnPending: false, assumptionPolicy: undefined },
+] as const
+const registered = POLICY_CONFIGS.map((config) => ({
+  ...config,
+  // The registered section text already includes the always-on footer.
+  bytes: Buffer.byteLength(
+    registeredSection(config.defaultOnPending, config.assumptionPolicy),
+    'utf8',
+  ),
+}))
+const sectionBytes = Math.max(...registered.map((entry) => entry.bytes))
 const estimatedTokens = sectionBytes / 4
 
-const BUDGET_TOKENS = 1575
+const BUDGET_TOKENS = 1500
 const MINIMUM_BYTES = 3200
 // The documented ceiling is the registered section, footer included.
-const MAX_SECTION_BYTES = 6300
-// Derived from the same two inputs the token check uses, so the caps cannot drift.
-const MAXIMUM_BYTES = MAX_SECTION_BYTES - Buffer.byteLength(alwaysOnFooter(), 'utf8')
+const MAX_SECTION_BYTES = 6000
 
 describe('always-on contract budget', () => {
-  it('stays inside the documented per-step budget', () => {
-    expect(
-      sectionBytes,
-      `the largest registered working-principles section is ${sectionBytes} bytes (~${Math.round(estimatedTokens)} estimated tokens), over the ${MAX_SECTION_BYTES}-byte budget`,
-    ).toBeLessThanOrEqual(MAX_SECTION_BYTES)
+  it('stays inside the 6,000-byte section budget for each actual policy rendering', () => {
+    for (const entry of registered) {
+      expect(
+        entry.bytes,
+        `the ${entry.name} rendering of the registered working-principles section is ${entry.bytes} bytes, over the ${MAX_SECTION_BYTES}-byte budget`,
+      ).toBeLessThanOrEqual(MAX_SECTION_BYTES)
+    }
     expect(estimatedTokens).toBeLessThanOrEqual(BUDGET_TOKENS)
   })
 
   it('stays within the reviewed contract size range', () => {
-    expect(renderedBytes).toBeGreaterThanOrEqual(MINIMUM_BYTES)
-    expect(renderedBytes).toBeLessThanOrEqual(MAXIMUM_BYTES)
+    expect(Math.min(...registered.map((entry) => entry.bytes))).toBeGreaterThanOrEqual(
+      MINIMUM_BYTES,
+    )
   })
 
   it('states the quiz rule for a user decision', () => {
@@ -52,6 +118,7 @@ describe('always-on contract budget', () => {
     expect(contract).toContain('(Recommended)')
     expect(contract).toContain('plus and minus')
     expect(contract).toContain('marginal option')
+    expect(contract).toContain('if only one operational option is viable, state it and take it')
   })
 
   it('names no invocation the Harness does not provide', () => {
@@ -110,6 +177,8 @@ describe('always-on contract budget', () => {
     expect(scope).toContain('test-only activation')
     expect(scope).toContain('production behavior change')
     expect(scope).toContain('scope decision')
+    expect(scope).toContain('lifecycle behavior, or acceptance scenario')
+    expect(scope).toContain('tests needed for the agreed result')
     expect(contract).toContain('never converted into a permission request')
     expect(contract).toContain('foreign or stale grant')
   })
@@ -120,6 +189,10 @@ describe('always-on contract budget', () => {
       'A multi-step task runs under a goal created before the first step',
     )
     expect(normalized).toContain('A `continue` checkpoint adopts one')
+    expect(normalized).toContain('A `continue` checkpoint adopts one on an eligible root turn')
+    expect(normalized).toContain(
+      'A substantial turn adopts one only with the configured tool-call minimum, two written path groups, and an open todo',
+    )
     expect(normalized).toContain('two written path groups')
     expect(normalized).toContain('a worker start alone is not enough')
     expect(normalized).toContain('Stopped, done, one-line, and single-turn requests adopt nothing')
@@ -170,7 +243,8 @@ describe('always-on contract budget', () => {
     expect(delegation).toContain('A multi-file or multi-step task')
     expect(delegation).toContain('lanes, owners, and scopes')
     expect(delegation).toContain('before the first edit')
-    expect(delegation).toContain('refreshes them at each checkpoint')
+    expect(delegation).toContain('in the written plan')
+    expect(delegation).toContain('updates that plan at each checkpoint')
     expect(delegation).toContain('one tagged worker per other independent lane')
     expect(delegation).toContain('verify in a fresh context')
   })

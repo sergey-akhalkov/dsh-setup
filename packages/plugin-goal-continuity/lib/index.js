@@ -827,11 +827,13 @@ function openTurn(agent, goal) {
         if (event === undefined || event.type !== 'user/message')
             continue;
         const kind = event.data.source.kind;
-        // The opener is decided once: a direct message that arrives mid-turn does not
-        // convert a notification- or goal-opened turn into a user-invited one.
-        if (!opened && (kind === 'user' || kind === 'user-question-reply' || kind === 'goal')) {
-            opened = true;
-            openedByDirectUser = kind !== 'goal';
+        // The opener is the first non-context message: a notification or settlement
+        // turn stays agent-initiated even when a direct message arrives later.
+        if (kind !== 'runtime-context') {
+            if (!opened) {
+                opened = true;
+                openedByDirectUser = kind === 'user' || kind === 'user-question-reply';
+            }
         }
         if (kind === 'user') {
             directMessages.push(bound(messageText(event.data), MAX_USER_MESSAGE_CHARS));
@@ -2019,7 +2021,10 @@ function installBlockReview(ctx, config) {
         /** The epoch and grant ledger the review runs under; an edit during the wait stales it. */
         const reviewContext = {
             epoch: currentEpoch(ctx, goal, reviewWorkspace),
-            grantsDigest: grantSourcesDigest(workspace),
+            ...(() => {
+                const grantsDigest = grantSourcesDigest(workspace);
+                return grantsDigest === undefined ? {} : { grantsDigest };
+            })(),
         };
         /** Release a provisional decision when the review or dispatch refuses it. */
         const releaseGuard = () => {
@@ -2837,7 +2842,11 @@ function verifiedCheckpointReceipt(agent, workspace, callId, turn) {
             materialCounter: rawEpoch.materialCounter,
         }
         : undefined;
-    if (checkpointDigestOf(record.checkpoint, record.revision, record.decisions, age, epoch) !== digest) {
+    const recordedNext = typeof record.next === 'string' ? record.next : undefined;
+    const recordedKeys = Array.isArray(record.decisionKeys)
+        ? record.decisionKeys.filter((entry) => isRecord(entry) && typeof entry.id === 'string' && typeof entry.askCallId === 'string')
+        : undefined;
+    if (checkpointDigestOf(record.checkpoint, record.revision, record.decisions, age, epoch, recordedNext, recordedKeys) !== digest) {
         return undefined;
     }
     // The full-identity hashes are optional for a legacy record; a present but
@@ -2878,12 +2887,6 @@ function receiptDecisionKeysFor(receipt, epoch) {
         const decision = receipt.decisions[index];
         return decision !== undefined && (decision.kind !== 'assumed' || assumedFresh);
     });
-}
-/** Whether the receipt authenticated this complete ask id/decision id pair. */
-function receiptCoversDecision(receipt, epoch, askCallId, id) {
-    const askKey = decisionIdentity(askCallId);
-    const idKey = decisionIdentity(id);
-    return receiptDecisionKeysFor(receipt, epoch).some((key) => key.askCallId === askKey && key.id === idKey);
 }
 /** The lane states one stored record carries, when it is a readable plan. */ function recordLaneStates(record) {
     if (!Array.isArray(record.lanes))
@@ -3205,6 +3208,27 @@ function checkpointPlan(evidence, workspace, storedModes = new Map()) {
     catch {
         return undefined;
     }
+}
+/** The call id of the latest successful checkpoint in one turn. */
+function latestCheckpointCallId(agent, turn) {
+    const events = sessionEvents(agent);
+    const successful = new Set();
+    for (const event of events) {
+        if (event.type === 'tool/result' && event.data.message.isError !== true) {
+            successful.add(String(event.data.message.toolCallId));
+        }
+    }
+    let latest;
+    for (const event of events) {
+        if (event.type !== 'tool/call' || event.data.name !== CHECKPOINT_TOOL)
+            continue;
+        if (event.data.turn !== turn)
+            continue;
+        const callId = String(event.data.callId);
+        if (successful.has(callId))
+            latest = callId;
+    }
+    return latest;
 }
 /** Consecutive no-effect goal rounds that end automatic continuation. */
 const NO_EFFECT_ROUND_LIMIT = 2;
@@ -4176,6 +4200,56 @@ function currentEpoch(ctx, goal, workspace) {
         materialCounter: state.counters.get(goal.id) ?? 0,
     };
 }
+/**
+ * Advance the authorization generation after a lifecycle invalidation: an old
+ * receipt or an outstanding review recorded under the prior epoch becomes stale.
+ */
+function advanceGoalAuthorization(ctx, goalId, workspace) {
+    const state = epochStateFor(ctx);
+    const counter = (state.counters.get(goalId) ?? 0) + 1;
+    state.counters.set(goalId, counter);
+    const objective = state.objectives.get(goalId);
+    if (workspace !== undefined && objective !== undefined) {
+        persistEpoch(workspace, goalId, { counter, objective });
+    }
+}
+/**
+ * Recover the material counter from the durable goal-change log. The persisted
+ * epoch file is best-effort; when a write failed, replaying the session's
+ * objective-changing edits keeps a restart from reviving an old receipt.
+ */
+function reconstructEpoch(ctx, agent, workspace) {
+    const reconstructed = new Map();
+    for (const event of sessionEvents(agent)) {
+        if (event.type !== 'goal/change')
+            continue;
+        const data = event.data;
+        const goal = data.goal;
+        if (typeof goal?.id !== 'string' || typeof goal.objective !== 'string')
+            continue;
+        const operation = String(data.operation);
+        const previous = reconstructed.get(goal.id);
+        if (operation === 'create' || previous === undefined) {
+            reconstructed.set(goal.id, { counter: 0, objective: goal.objective });
+            continue;
+        }
+        reconstructed.set(goal.id, {
+            counter: operation === 'edit' && previous.objective !== goal.objective
+                ? previous.counter + 1
+                : previous.counter,
+            objective: goal.objective,
+        });
+    }
+    if (reconstructed.size === 0)
+        return;
+    const state = epochStateFor(ctx);
+    const persisted = readEpochFile(workspace);
+    for (const [id, entry] of reconstructed) {
+        state.counters.set(id, Math.max(entry.counter, persisted[id]?.counter ?? 0, state.counters.get(id) ?? 0));
+        if (!state.objectives.has(id))
+            state.objectives.set(id, entry.objective);
+    }
+}
 function epochMatches(left, right) {
     return (left !== undefined &&
         right !== undefined &&
@@ -4189,22 +4263,32 @@ function epochMatches(left, right) {
  * changed source, scope, or working directory cannot revalidate a stale verdict.
  */
 function grantSourcesDigest(workspace) {
-    // Bind the whole evidence, not only the bounded prompt excerpt: a change past
-    // the excerpt limits or two paths that redact to the same placeholder must differ.
-    const full = (path) => {
+    // Bind the canonical source identity and the whole evidence. Incremental hashing
+    // keeps large files off one string, and an unreadable source is unverifiable.
+    const root = resolve(workspace);
+    const hash = createHash('sha256');
+    const source = (path) => {
         try {
             return readFileSync(path, 'utf8');
         }
-        catch {
-            return '(missing)';
+        catch (error) {
+            if (error.code === 'ENOENT')
+                return '(missing)';
+            return undefined;
         }
     };
-    return createHash('sha256')
-        .update(JSON.stringify({
-        instructions: full(join(workspace, 'AGENTS.md')),
-        grants: full(join(workspace, GRANTS_PATH)),
-    }))
-        .digest('hex');
+    for (const path of [join(root, 'AGENTS.md'), join(root, GRANTS_PATH)]) {
+        const content = source(path);
+        if (content === undefined)
+            return undefined;
+        hash.update(path);
+        hash.update('\u0000');
+        hash.update(String(content.length));
+        hash.update('\u0000');
+        hash.update(content);
+        hash.update('\u0000');
+    }
+    return hash.digest('hex');
 }
 function assumptionsDirectory(workspace, sessionId) {
     return join(workspace, '.dsh', 'goal-continuity', createHash('sha256').update(sessionId).digest('hex').slice(0, 16), 'assumptions');
@@ -4307,17 +4391,16 @@ function turnWasDirectUser(agent, index) {
             break;
         }
     }
-    // The opener is the first human or goal signal of the turn; system context that
-    // precedes it says nothing about who opened the turn.
+    // The opener is the first non-context message of the turn; a notification or
+    // settlement opener stays agent-initiated even when direct input arrives later.
     for (let cursor = start; cursor <= index; cursor += 1) {
         const event = events[cursor];
         if (event?.type !== 'user/message')
             continue;
         const kind = event.data.source.kind;
-        if (kind === 'user' || kind === 'user-question-reply')
-            return true;
-        if (kind === 'goal')
-            return false;
+        if (kind === 'runtime-context')
+            continue;
+        return kind === 'user' || kind === 'user-question-reply';
     }
     return false;
 }
@@ -5490,6 +5573,10 @@ function hostDecisionMerges(ctx, agent, goal, supplied, reviewWorkspace, config)
         }
         if (outcome?.kind !== 'answers')
             continue;
+        // The answer was already amended when the record was superseded; merging it
+        // again would replay its route correction on every later checkpoint.
+        if (record.supersededBy !== undefined)
+            continue;
         const answer = outcome.answers.find((item) => item.id === record.decisionId);
         if (answer === undefined)
             continue;
@@ -5499,7 +5586,7 @@ function hostDecisionMerges(ctx, agent, goal, supplied, reviewWorkspace, config)
     return merged;
 }
 /** The write-time digest the verifier binds to the persisted record. */
-function checkpointDigestOf(checkpointId, revision, decisions, age, epoch) {
+function checkpointDigestOf(checkpointId, revision, decisions, age, epoch, next, decisionKeys) {
     return createHash('sha256')
         .update(JSON.stringify({
         checkpointId,
@@ -5514,6 +5601,8 @@ function checkpointDigestOf(checkpointId, revision, decisions, age, epoch) {
                     : { bottleneckChanged: age.bottleneckChanged }),
             }),
         ...(epoch === undefined ? {} : { epoch }),
+        ...(next === undefined ? {} : { next }),
+        ...(decisionKeys === undefined ? {} : { decisionKeys }),
     }))
         .digest('hex');
 }
@@ -5722,15 +5811,13 @@ function installCheckpointTool(ctx, stateFor, config, effectiveDefaultOnPending)
             const revision = (typeof previous?.revision === 'number' ? previous.revision : 0) + 1;
             state.checkpointRevision = revision;
             const decisionRecord = storedDecisions(authenticated, workspace);
-            const digest = checkpointDigestOf(id, revision, decisionRecord, bottleneckAge.age === 0
-                ? undefined
-                : {
-                    bottleneckAge: bottleneckAge.age,
-                    bottleneckChanged: bottleneckAge.changed,
-                }, epoch);
-            const callId = String(exec.callId);
+            const decisionKeys = authenticated.map((decision) => ({
+                id: decisionIdentity(decision.id),
+                askCallId: decisionIdentity(decision.askCallId),
+            }));
             // A contradictory late answer becomes the persisted next route; the
-            // assumption's restored fixture must not be repeated.
+            // assumption's restored fixture must not be repeated. The route correction
+            // applies only while the assumption has not already been superseded.
             const priorAnswers = new Map();
             let correctedNext;
             for (const item of authenticated) {
@@ -5740,6 +5827,8 @@ function installCheckpointTool(ctx, stateFor, config, effectiveDefaultOnPending)
                 if (prior === undefined)
                     continue;
                 priorAnswers.set(item.askCallId, prior);
+                if (prior.supersededBy !== undefined)
+                    continue;
                 const chosen = item.option ?? item.answer ?? (item.selected ?? []).join(', ');
                 if (chosen.trim() !== '' &&
                     normalizedOption(chosen) !== normalizedOption(prior.assumedOption)) {
@@ -5747,6 +5836,16 @@ function installCheckpointTool(ctx, stateFor, config, effectiveDefaultOnPending)
                 }
             }
             const nextText = correctedNext ?? input.next;
+            // The stored route and identity keys are part of the receipt digest, so a
+            // route-only or key-only edit cannot keep the original digest valid.
+            const storedNext = storedText(nextText, workspace, MAX_CHECKPOINT_NEXT_CHARS);
+            const digest = checkpointDigestOf(id, revision, decisionRecord, bottleneckAge.age === 0
+                ? undefined
+                : {
+                    bottleneckAge: bottleneckAge.age,
+                    bottleneckChanged: bottleneckAge.changed,
+                }, epoch, storedNext, decisionKeys);
+            const callId = String(exec.callId);
             const previousStates = previous === undefined ? undefined : recordLaneStates(previous);
             const previousAges = previous === undefined ? undefined : recordLaneAges(previous);
             // A lane's unchanged count persists in the record, so a periodic checkpoint
@@ -5794,7 +5893,7 @@ function installCheckpointTool(ctx, stateFor, config, effectiveDefaultOnPending)
                 ...(bottleneckAge.age === 0
                     ? {}
                     : { bottleneckAge: bottleneckAge.age, bottleneckChanged: bottleneckAge.changed }),
-                next: storedText(nextText, workspace, MAX_CHECKPOINT_NEXT_CHARS),
+                next: storedNext,
                 time: new Date().toISOString(),
                 // The persisted copy is bounded and redacted like every decision field;
                 // the record path already hashed the original id.
@@ -6492,7 +6591,21 @@ function installCheckpointGate(ctx, config, stateFor) {
             refuse(agent, budget, composeCheckpointRequest(evidence, workspace, config.maxMessageChars, { count: state.steps }, checkpointHistory(workspace, agent.session.id, turn, config)), 'goal-continuity: work checkpoint required', 'this turn closed without a successful work_checkpoint after the refusal cap', signal);
             return;
         }
-        const plan = checkpointPlan(evidence, workspace, storedLaneModes(workspace, agent.session.id, turn));
+        let plan = checkpointPlan(evidence, workspace, storedLaneModes(workspace, agent.session.id, turn));
+        if (plan !== undefined) {
+            // The receipt is the authority for a decision: a submitted assumption that
+            // the host never authenticated, or whose epoch has since changed, cannot
+            // satisfy the remedy; a host-only merge the call arguments omit still can.
+            const goalNow = readCurrentGoal(ctx, agent);
+            const epochNow = goalNow === undefined ? undefined : currentEpoch(ctx, goalNow, workspace);
+            const callId = latestCheckpointCallId(agent, turn);
+            const receipt = callId === undefined ? undefined : verifiedCheckpointReceipt(agent, workspace, callId, turn);
+            const authenticatedAssumed = receiptDecisionsFor(receipt, epochNow).filter((decision) => decision.kind === 'assumed');
+            const decisions = (plan.decisions ?? []).filter((decision) => decision.kind !== 'assumed');
+            for (const decision of authenticatedAssumed)
+                decisions.push(decision);
+            plan = { ...plan, decisions };
+        }
         // A logged successful call is a checkpoint even if its arguments are
         // unreadable; only a readable plan still gates the close.
         if (plan === undefined || plan.outcome === 'done')
@@ -6725,6 +6838,24 @@ export function apply(ctx, config) {
                 holds.add(wait.askCallId);
         }
         state.pendingAskHolds = holds;
+    }
+    /**
+     * Whether an assumption still satisfies the current eligibility rule: a live
+     * switch, unchanged review, and unchanged grant evidence. A receipt or trust
+     * entry alone never survives a later revocation.
+     */
+    /**
+     * Whether an assumption still satisfies the current policy and review rule. A
+     * receipt is evidence on its own; releasing a live pending ask additionally
+     * requires the in-process trust at the call sites.
+     */
+    function liveAssumptionEligible(agent, goal, askCallId, reviewWorkspace = stateWorkspaceFor(ctx, agent)) {
+        if (!effectiveDefaultOnPending())
+            return false;
+        const review = readQuestionReview(reviewWorkspace, goal.id, askCallId);
+        if (review === undefined)
+            return false;
+        return (reviewAssumptionEligibility(ctx, goal, reviewWorkspace, workspaceFor(ctx, agent), review, resolved.assumptionPolicy) !== undefined);
     }
     /** Restore the durable counters a restart must keep: no refill, no double charge. */
     function restoreConsumed(agent, state) {
@@ -7038,7 +7169,11 @@ export function apply(ctx, config) {
         const decisionDigest = decisionDigestOf(argumentsValue);
         const evidence = buildEvidence(agent, goal, subject, workspace);
         const digest = evidenceDigest(goal.objective, 'question', subject, evidence, decisionDigest);
-        const reviewed = await countReviewAttempts(reviewWorkspace, goal.id);
+        // Count attempts charged by the current stable location and by the effective
+        // working directory the prior implementation used, so an upgrade cannot refill.
+        const stableReviewed = await countReviewAttempts(reviewWorkspace, goal.id);
+        const legacyWorkspace = workspace;
+        const reviewed = Math.max(stableReviewed, legacyWorkspace === reviewWorkspace ? 0 : await countReviewAttempts(legacyWorkspace, goal.id));
         if (reviewed >= resolved.blockReview.maxReviewsPerGoal) {
             appendStatus(reviewWorkspace, agent.session.id, 'restart', 'the restored ask stays withheld because the review bound is spent');
             return;
@@ -7070,12 +7205,17 @@ export function apply(ctx, config) {
             current.phase !== 'active' ||
             current.id !== goal.id ||
             !epochMatches(reviewedEpoch, currentEpoch(ctx, current, reviewWorkspace)) ||
+            reviewedGrants === undefined ||
+            grantSourcesDigest(workspace) === undefined ||
             reviewedGrants !== grantSourcesDigest(workspace) ||
             askOutcomeFor(agent, askCallId)?.kind !== 'pending') {
             appendStatus(reviewWorkspace, agent.session.id, 'restart', 'the restored ask changed while it was reviewed; the withholding stays');
             return;
         }
-        writeQuestionReview(reviewWorkspace, goal, askCallId, digest, decisionDigest, true, subjectComplete ? classification : undefined, { epoch: reviewedEpoch, grantsDigest: reviewedGrants });
+        writeQuestionReview(reviewWorkspace, goal, askCallId, digest, decisionDigest, true, subjectComplete ? classification : undefined, {
+            epoch: reviewedEpoch,
+            ...(reviewedGrants === undefined ? {} : { grantsDigest: reviewedGrants }),
+        });
         if (subjectComplete) {
             const trust = reviewTrustFor(ctx);
             trust.digests.add(digest);
@@ -7186,8 +7326,12 @@ export function apply(ctx, config) {
             try {
                 for (const callId of reviewable) {
                     const current = readGoal(agent);
-                    if (current === undefined || current.phase !== 'active')
+                    // The queue belongs to the goal it was built for: a replacement goal
+                    // neither inherits its asks nor pays for their review.
+                    if (current === undefined || current.phase !== 'active' || current.id !== goal.id)
                         break;
+                    if (askCallEventIndex(agent, callId) < goalLifetimeStart(agent, goal.id))
+                        continue;
                     await reviewRestoredAsk(agent, current, callId, workspace);
                     state.restartReviewed.add(callId);
                 }
@@ -7494,8 +7638,8 @@ export function apply(ctx, config) {
             const dispatched = wall.phase === 'dispatched' || wallAskDispatched(agent, wall);
             wallSteersFor(ctx).delete(goal.id);
             terminate(agent, state, goal, cause, dispatched
-                ? `a terminal stop recurred after the wall question without an effective round; options: ${wall.options.join('; ')}`
-                : `the wall-question steer failed: the steered turn settled without a dispatched ask; options: ${wall.options.join('; ')}`, 'answer the wall question, or resume manually with /goal resume');
+                ? `a terminal stop recurred after the wall question without an effective round; options: ${(wall.dispatchedOptions ?? wall.options).join('; ')}`
+                : `the wall-question steer failed: the steered turn settled without a dispatched ask; options: ${(wall.dispatchedOptions ?? wall.options).join('; ')}`, 'answer the wall question, or resume manually with /goal resume');
             return;
         }
         const nextAttempt = attempts + 1;
@@ -7558,11 +7702,14 @@ export function apply(ctx, config) {
             const question = questions?.get(WALL_DECISION_ID);
             if (question === undefined)
                 continue;
+            // Exactly the one wall question, with the full set of required choices.
+            if (questions?.size !== 1)
+                continue;
             const labels = (question.options ?? []).map((option) => option.label);
             const recommended = labels.filter((label) => /\(\s*recommended\s*\)/iu.test(label));
-            // The dispatched wall question must offer the required 2-4 choices with one
-            // unique recommendation matching the steer; otherwise it is not the wall.
-            if (labels.length < 2 || labels.length > 4)
+            if (labels.length !== wall.options.length)
+                continue;
+            if (!wall.options.every((label) => labels.includes(label)))
                 continue;
             if (recommended.length !== 1 || recommended[0] !== wall.options[0])
                 continue;
@@ -7576,9 +7723,8 @@ export function apply(ctx, config) {
                 }
                 const text = toolResultText(result);
                 if (askResultIsPending(text, callId) || answerItems(text) !== undefined) {
-                    // The final block names the choices the user actually received.
-                    ;
-                    wall.options = labels;
+                    // The steered choices stay immutable; retain the dispatched order separately.
+                    wall.dispatchedOptions = labels;
                     return true;
                 }
                 return false;
@@ -7601,7 +7747,7 @@ export function apply(ctx, config) {
             return false;
         }
         wallSteersFor(ctx).delete(goal.id);
-        terminate(agent, state, goal, 'agent-error', `the wall-question steer failed: the steered turn settled without a dispatched ask (${reason.kind}); options: ${wall.options.join('; ')}`, 'resume manually with /goal resume after fixing the blocker');
+        terminate(agent, state, goal, 'agent-error', `the wall-question steer failed: the steered turn settled without a dispatched ask (${reason.kind}); options: ${(wall.dispatchedOptions ?? wall.options).join('; ')}`, 'resume manually with /goal resume after fixing the blocker');
         return true;
     }
     /** A terminal stop vetoed by its own settled evidence: one notice, no evidence notice. */
@@ -7702,7 +7848,7 @@ export function apply(ctx, config) {
         if (wall !== undefined && wallAskDispatched(agent, wall)) {
             wallSteersFor(ctx).delete(goal.id);
             removeStateRecord(recoveryClaimPath(workspace, sessionId));
-            terminate(agent, state, goal, cause, `a terminal stop recurred after the wall question without an effective round; options: ${wall.options.join('; ')}`, 'answer the wall question, or resume manually with /goal resume');
+            terminate(agent, state, goal, cause, `a terminal stop recurred after the wall question without an effective round; options: ${(wall.dispatchedOptions ?? wall.options).join('; ')}`, 'answer the wall question, or resume manually with /goal resume');
             return;
         }
         const turn = state.turn ?? 0;
@@ -8443,8 +8589,9 @@ export function apply(ctx, config) {
         state.lastSettledAt = Date.now();
         state.observed = true;
         restoreConsumed(agent, state);
-        refreshPendingAskHolds(agent, state);
         const workspace = stateWorkspaceFor(ctx, agent);
+        reconstructEpoch(ctx, agent, workspace);
+        refreshPendingAskHolds(agent, state);
         const sessionId = agent.session.id;
         if (!restored) {
             // A fresh in-process agent initializes known-clear so its first adoption is eligible.
@@ -8560,24 +8707,24 @@ export function apply(ctx, config) {
         const covered = (index, callId, id) => {
             const goal = goalOf();
             const epoch = goal === undefined ? undefined : currentEpoch(ctx, goal, workspace);
+            // A review that exists is re-evaluated live; a receipt without a review is a
+            // legacy fixture that the receipt digest itself has already authenticated.
+            const reviewed = goal !== undefined && readQuestionReview(workspace, goal.id, callId) !== undefined;
             return checkpoints.some((checkpoint) => checkpoint.index > index &&
-                (receiptDecisionsFor(checkpoint.receipt, epoch).some((decision) => decision.askCallId === callId && decision.id === id) ||
-                    receiptCoversDecision(checkpoint.receipt, epoch, callId, id)));
+                receiptDecisionsFor(checkpoint.receipt, epoch).some((decision) => decision.askCallId === callId &&
+                    decision.id === id &&
+                    (decision.kind !== 'assumed' ||
+                        !reviewed ||
+                        (goal !== undefined && liveAssumptionEligible(agent, goal, callId, workspace)))));
         };
         for (const [callId, index] of pending) {
-            // A still-pending ask is settled only by an assumption that is still
-            // eligible under the live policy and the unchanged grant evidence.
+            // A still-pending ask is settled only by the in-process confirmation, and
+            // only while the live policy and unchanged grant evidence still admit it.
             const goal = goalOf();
-            if (goal !== undefined) {
-                const trusted = trustedAssumptionFor(ctx, goal, callId, undefined, workspace);
-                if (trusted !== undefined && effectiveDefaultOnPending()) {
-                    const review = readQuestionReview(workspace, goal.id, callId);
-                    const eligible = review === undefined
-                        ? undefined
-                        : reviewAssumptionEligibility(ctx, goal, workspace, workspaceFor(ctx, agent), review, resolved.assumptionPolicy);
-                    if (eligible !== undefined)
-                        continue;
-                }
+            if (goal !== undefined &&
+                trustedAssumptionFor(ctx, goal, callId, undefined, workspace) !== undefined &&
+                liveAssumptionEligible(agent, goal, callId, workspace)) {
+                continue;
             }
             const unresolved = (questions.get(callId) ?? []).filter((id) => !covered(index, callId, id));
             if (unresolved.length > 0) {
@@ -8982,6 +9129,7 @@ export function apply(ctx, config) {
                         // authorized after it, even when the ask is still pending.
                         const goal = readGoal(agent);
                         if (goal !== undefined && goal.phase === 'active') {
+                            advanceGoalAuthorization(ctx, goal.id, workspace);
                             invalidateGoalAssumptions(ctx, goal.id);
                             invalidateGoalReviewAuthority(ctx, workspace, goal.id);
                         }
@@ -9087,6 +9235,7 @@ export function apply(ctx, config) {
                 change.operation === 'complete') {
                 const goalId = change.goal?.id ?? change.ref.id;
                 const workspace = stateWorkspaceFor(ctx, agent);
+                advanceGoalAuthorization(ctx, goalId, workspace);
                 invalidateGoalAssumptions(ctx, goalId);
                 invalidateGoalReviewAuthority(ctx, workspace, goalId);
             }
