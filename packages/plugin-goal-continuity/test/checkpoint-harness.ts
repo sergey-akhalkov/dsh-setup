@@ -182,12 +182,12 @@ export class CheckpointHarness {
         ? await mkdtemp(join(tmpdir(), 'dsh-goal-checkpoint-'))
         : undefined
     const workspace = options.workspace ?? join(scratch as string, 'repo')
-    if (options.workspace === undefined) await mkdir(workspace, { recursive: true })
-    if (options.workspace === undefined) {
-      try {
+    try {
+      if (options.workspace === undefined) {
         // The lane guards verify real linked worktrees, so a scratch workspace is
         // a repository with an initial commit and the two directories the guard
         // tests probe as subdirectories.
+        await mkdir(workspace, { recursive: true })
         await mkdir(join(workspace, 'src'), { recursive: true })
         await mkdir(join(workspace, 'notes'), { recursive: true })
         await writeFile(join(workspace, '.gitignore'), '.dsh/\n', 'utf8')
@@ -199,27 +199,29 @@ export class CheckpointHarness {
         git('config', 'user.email', 'lane-harness@example.test')
         git('add', '-A')
         git('commit', '-m', 'init')
-      } catch (error) {
-        // A rejected initialization never returns its cleanup, so remove the scratch tree here.
-        await rm(scratch as string, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
-        throw error
       }
-    }
-    const harness = new CheckpointHarness(workspace, options)
-    return {
-      harness,
-      cleanup: async () => {
-        // A shared workspace belongs to the caller; only a scratch tree (with
-        // its sibling worktrees) is removed.
-        if (options.workspace === undefined) {
-          await rm(scratch as string, {
-            recursive: true,
-            force: true,
-            maxRetries: 20,
-            retryDelay: 100,
-          })
-        }
-      },
+      const harness = new CheckpointHarness(workspace, options)
+      return {
+        harness,
+        cleanup: async () => {
+          // A shared workspace belongs to the caller; only a scratch tree (with
+          // its sibling worktrees) is removed.
+          if (options.workspace === undefined) {
+            await rm(scratch as string, {
+              recursive: true,
+              force: true,
+              maxRetries: 20,
+              retryDelay: 100,
+            })
+          }
+        },
+      }
+    } catch (error) {
+      // A rejected initialization never returns its cleanup, so remove the scratch tree here.
+      if (scratch !== undefined) {
+        await rm(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+      }
+      throw error
     }
   }
 
