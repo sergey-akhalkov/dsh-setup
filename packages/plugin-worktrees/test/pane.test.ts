@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
@@ -160,9 +160,10 @@ interface Fixture {
   readonly root: string
   readonly merged: string
   readonly unmerged: string
+  readonly locked: string
 }
 
-/** A merged and clean lane plus an unmerged lane with a changed file. */
+/** A merged and clean lane, an unmerged dirty lane, and a locked lane. */
 async function createRepository(): Promise<Fixture> {
   const container = await mkdtemp(join(tmpdir(), 'worktrees-pane-'))
   temporary.push(container)
@@ -186,7 +187,10 @@ async function createRepository(): Promise<Fixture> {
   git(unmerged, ['add', '.'])
   git(unmerged, ['commit', '-qm', 'unmerged work'])
   await writeFile(join(unmerged, 'kept.txt'), 'edited after the commit\n', 'utf8')
-  return { root, merged, unmerged }
+  const locked = join(container, 'lane-locked')
+  git(root, ['worktree', 'add', '-q', '-b', 'lane-locked', locked])
+  git(root, ['worktree', 'lock', locked])
+  return { root, merged, unmerged, locked }
 }
 
 function hostFor(root: string): WorktreeHost {
@@ -582,6 +586,9 @@ describe('registered pane', { timeout: 300_000 }, () => {
     )
     expect(inputByLabel(preview.elements, 'lane-real')?.props.checked).toBe(true)
     expect(inputByLabel(preview.elements, 'lane-kept')?.props.checked).toBe(false)
+    expect(inputByLabel(preview.elements, 'lane-locked')).toBeUndefined()
+    expect(preview.text).toContain('cleanup.inUse')
+    expect(preview.text).toContain('lane-locked')
 
     // Select all removable adds the review row and turns the action into a force delete.
     await render(root, {
@@ -622,10 +629,128 @@ describe('registered pane', { timeout: 300_000 }, () => {
     })
     const outcomes = await settle(root, (rendered) => rendered.text.includes('cleanup.outcomes'))
     expect(outcomes.text).toContain('cleanup.removed')
+    // The locked row is part of the outcome inventory as a skipped row, not
+    // silently absent from a batch that only iterated the selection.
+    expect(outcomes.text).toContain('cleanup.skipped')
+    const skipped = outcomes.elements.find(
+      (element) => element.type === 'li' && textOf(element).includes('lane-locked'),
+    )
+    expect(skipped === undefined ? '' : textOf(skipped)).toContain('cleanup.skipped')
+    expect(worktreeListed(fixture.root, fixture.locked)).toBe(true)
     expect(worktreeListed(fixture.root, fixture.merged)).toBe(false)
     expect(worktreeListed(fixture.root, fixture.unmerged)).toBe(false)
     expect(branchExists(fixture.root, 'lane-real')).toBe(true)
     expect(branchExists(fixture.root, 'lane-kept')).toBe(true)
+  })
+
+  it('drops an automatically selected safe row once a refresh makes it dirty', async () => {
+    const fixture = await createRepository()
+    const host = hostFor(fixture.root)
+    activeHost = host
+    const routes = createWorktreeRoutes(host.routes)
+    const root = mountPanel(routes)
+    const initial = await settle(root, (rendered) => rendered.text.includes('lane-kept'))
+    expect(inputByLabel(initial.elements, 'lane-real')?.props.checked).toBe(true)
+    expect(inputByLabel(initial.elements, 'lane-kept')?.props.checked).toBe(false)
+
+    // The checkout becomes dirty after the safe row was auto-selected. A
+    // refresh must drop the stale selection instead of confirming it.
+    await writeFile(join(fixture.merged, 'dirty.txt'), 'dirty\n', 'utf8')
+    await render(root, {
+      clicks: [
+        (elements) => {
+          const refresh = elements.find(
+            (element) =>
+              element.type === 'button' && element.props['aria-label'] === 'actions.refresh',
+          )
+          if (refresh === undefined) throw new Error('no refresh button')
+          ;(refresh.props.onClick as () => void)()
+        },
+      ],
+    })
+    const refreshed = await settle(
+      root,
+      (rendered) => inputByLabel(rendered.elements, 'lane-real')?.props.checked === false,
+    )
+    expect(inputByLabel(refreshed.elements, 'lane-real')?.props.checked).toBe(false)
+  })
+
+  it('drops a review row from the selection when its review cannot confirm', async () => {
+    const fixture = await createRepository()
+    const big = join(dirname(fixture.root), 'lane-big')
+    git(fixture.root, ['worktree', 'add', '-q', '-b', 'lane-big', big])
+    // A changed file over the fingerprint input budget leaves the row reviewable
+    // but unconfirmable: the diff issues no fingerprint.
+    await writeFile(join(big, 'big.bin'), '', 'utf8')
+    await truncate(join(big, 'big.bin'), 17 * 1024 * 1024)
+    const host = hostFor(fixture.root)
+    activeHost = host
+    const root = mountPanel(createWorktreeRoutes(host.routes))
+    await settle(root, (rendered) => rendered.text.includes('lane-kept'))
+    await render(root, {
+      clicks: [
+        (elements) => {
+          click(buttonContaining(elements, 'actions.remove'), 'actions.remove')
+        },
+      ],
+    })
+    await settle(root, (rendered) => rendered.text.includes('cleanup.selectAll'))
+    await render(root, {
+      clicks: [
+        (elements) => {
+          const all = buttonContaining(elements, 'cleanup.selectAll')
+          if (all === undefined) throw new Error('no select-all button')
+          ;(all.props.onClick as () => void)()
+        },
+      ],
+    })
+    const refused = await settle(
+      root,
+      (rendered) => inputByLabel(rendered.elements, 'lane-big')?.props.checked === false,
+    )
+    // The unconfirmable review does not contribute to the selection or its loss
+    // acknowledgement, while the other removable rows stay actionable.
+    expect(refused.text).toContain('fingerprint input budget')
+    expect(inputByLabel(refused.elements, 'lane-real')?.props.checked).toBe(true)
+    expect(inputByLabel(refused.elements, 'lane-kept')?.props.checked).toBe(true)
+  })
+
+  it('measures an unvisited workspace when the overview opens', async () => {
+    const first = await createRepository()
+    const container = await mkdtemp(join(tmpdir(), 'worktrees-second-'))
+    temporary.push(container)
+    const secondRoot = join(container, 'second-repo')
+    await mkdir(secondRoot, { recursive: true })
+    git(secondRoot, ['init', '-q', '-b', 'main'])
+    git(secondRoot, ['config', 'user.email', 'test@example.invalid'])
+    git(secondRoot, ['config', 'user.name', 'pane test'])
+    await writeFile(join(secondRoot, 'README.md'), '# second fixture\n', 'utf8')
+    git(secondRoot, ['add', '.'])
+    git(secondRoot, ['commit', '-qm', 'second fixture'])
+    const secondLane = join(container, 'lane-second')
+    git(secondRoot, ['worktree', 'add', '-q', '-b', 'lane-second', secondLane])
+    const host = hostFor(first.root)
+    activeHost = host
+    await host.enroll(secondRoot)
+    const root = mountPanel(createWorktreeRoutes(host.routes))
+    await settle(root, (rendered) => rendered.text.includes('lane-kept'))
+
+    await render(root, {
+      clicks: [
+        (elements) => {
+          click(buttonByText(elements, 'nav.workspaces'), 'nav.workspaces')
+        },
+      ],
+    })
+    // The retained workspace was never measured; opening the overview starts
+    // one scan for it instead of leaving its size unknown until a manual rescan.
+    const overview = await settle(
+      root,
+      (rendered) =>
+        rendered.text.includes('workspaces.summary') && !rendered.text.includes('sizes.never'),
+    )
+    expect(overview.text).toContain('second-repo')
+    expect(requestBodies.some((body) => typeof body.workspace === 'string')).toBe(true)
   })
 
   it('opens the vertical workspaces overview from the header', async () => {

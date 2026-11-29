@@ -21,6 +21,7 @@ import {
   type ReportsPayload,
   WORKTREE_REPORTS_ROUTE,
   WORKTREE_SWEEP_ROUTE,
+  WORKTREES_ROUTE,
 } from '../src/host/routes.ts'
 import type { ScheduleClock } from '../src/host/schedule.ts'
 
@@ -234,6 +235,12 @@ async function reports(primary: string): Promise<SweepReport[]> {
   } catch {
     return []
   }
+}
+
+function routeOf(routes: readonly FetchRoute[], path: string): FetchRoute {
+  const route = routes.find((entry) => entry.path === path)
+  if (route === undefined) throw new Error(`no route ${path}`)
+  return route
 }
 
 function checkout(path: string): WorktreeFacts['checkout'] {
@@ -805,6 +812,80 @@ describe('retained target', () => {
       await waitFor(() => clock.timers.length === 1, 'the failed sweep to settle')
       // The retained store refused the inventory-error report.
       expect(await reports(primary)).toEqual([])
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('keeps one target and one timer for two concurrent identifications', async () => {
+    const primary = await newDirectory()
+    const identity = identityOf(primary)
+    const nested = join(primary, 'packages', 'nested')
+    await mkdir(nested, { recursive: true })
+    const clock = new FakeClock(Date.UTC(2026, 10, 26, 0, 0))
+    const host = repositoryHost(identity, repository(primary, identity.commonDir, []), {
+      now: () => clock.now(),
+      clock,
+      catchUpDelayMs: 1_000,
+      startSchedules: true,
+    })
+    try {
+      // Both discoveries resolve the same common directory while the other is
+      // still enrolling: the target and its one catch-up timer must not double.
+      await Promise.all([host.identify(primary), host.identify(nested)])
+      expect(host.targetCount()).toBe(1)
+      expect(host.scheduleCount()).toBe(1)
+      expect(clock.timers).toHaveLength(1)
+      host.pause()
+      expect(clock.timers).toEqual([])
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('never removes when a repository identity is unprovable', async () => {
+    const primary = await newDirectory()
+    const identity = identityOf(primary)
+    const lane = join(primary, '..', 'lane-one')
+    const clock = new FakeClock(Date.UTC(2026, 10, 26, 0, 0))
+    const removed: string[] = []
+    const host = repositoryHost(
+      identity,
+      repository(primary, identity.commonDir, [worktree(lane)]),
+      {
+        readIdentity: async () => identity,
+        filesystemId: async () => undefined,
+        remove: async (_primary, path) => {
+          removed.push(path)
+        },
+        now: () => clock.now(),
+        clock,
+        catchUpDelayMs: 1_000,
+        startSchedules: true,
+      },
+    )
+    try {
+      await host.identify(primary)
+      expect(host.targetCount()).toBe(1)
+      // The scheduled catch-up cannot prove the repository identity, so it
+      // reports a failed read and never reaches the remover.
+      await clock.advance(1_000)
+      await waitFor(() => clock.timers.length === 1, 'the unprovable sweep to settle')
+      expect(removed).toEqual([])
+      const routes = createWorktreeRoutes(host.routes)
+      const listed = await routeOf(routes, WORKTREES_ROUTE).fetch(
+        new Request(`http://host${WORKTREES_ROUTE}?session=s1`),
+      )
+      expect(listed.status).toBe(200)
+      const swept = await routeOf(routes, WORKTREE_SWEEP_ROUTE).fetch(
+        new Request(`http://host${WORKTREE_SWEEP_ROUTE}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session: 's1' }),
+        }),
+      )
+      expect(swept.status).toBe(500)
+      expect(removed).toEqual([])
     } finally {
       host.dispose()
     }

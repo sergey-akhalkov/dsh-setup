@@ -135,6 +135,8 @@ export interface WorktreeHostOptions {
   readonly resumeRetryMs?: number
   /** Timer seam for the schedules; tests inject a fake clock. */
   readonly clock?: ScheduleClock
+  /** Filesystem-identity seam; a test can force an unprovable repository identity. */
+  readonly filesystemId?: (path: string) => Promise<string | undefined>
   readonly onError?: (error: unknown) => void
 }
 
@@ -187,14 +189,16 @@ export function createWorktreeHost(options: WorktreeHostOptions): WorktreeHost {
     partial: measurement.partial,
     ...(measurement.reason === undefined ? {} : { reason: measurement.reason }),
   })
-  const filesystemId = async (path: string): Promise<string | undefined> => {
-    try {
-      const stats = await lstat(path, { bigint: true })
-      return stats.ino === 0n ? undefined : `${String(stats.dev)}:${String(stats.ino)}`
-    } catch {
-      return undefined
-    }
-  }
+  const filesystemId =
+    options.filesystemId ??
+    (async (path: string): Promise<string | undefined> => {
+      try {
+        const stats = await lstat(path, { bigint: true })
+        return stats.ino === 0n ? undefined : `${String(stats.dev)}:${String(stats.ino)}`
+      } catch {
+        return undefined
+      }
+    })
   const targetById = (id: string): Target | undefined => {
     for (const target of targets.values()) if (target.id === id) return target
     return undefined
