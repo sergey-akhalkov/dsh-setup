@@ -796,6 +796,63 @@ describe('settings page states', () => {
     expect(expected).toEqual([4])
   })
 
+  it('clears an optional number back to absence without a stale revision', async () => {
+    const schema = {
+      uid: 100,
+      refs: {
+        '100': { type: 'object', meta: {}, dict: { points: 1000, label: 1001 } },
+        '1000': { type: 'number', meta: {} },
+        '1001': { type: 'string', meta: {} },
+      },
+    }
+    const expected: number[] = []
+    const forms = fakeForms(async (_ops, revision) => {
+      expected.push(revision ?? -1)
+      return true
+    }, 4)
+    const snapshot = mirrorOf([
+      namespaceView({ schema, base: {}, user: undefined, value: {}, secrets: [] }),
+    ])
+    let tree = renderPage(snapshot, forms)
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(snapshot, forms)
+    const points = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-points',
+    )
+    if (points === undefined) throw new Error('points input missing')
+    ;(points.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '5' },
+    })
+    tree = renderPage(snapshot, forms)
+    const cleared = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-points',
+    )
+    if (cleared === undefined) throw new Error('points input missing')
+    ;(cleared.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '' },
+    })
+    tree = renderPage(snapshot, forms)
+    expect(button(tree, t('formDiscard'))?.props.disabled).toBe(true)
+    // A sibling edit after the mirror advances must capture revision 4.
+    const advanced = mirrorOf([
+      namespaceView({ schema, revision: 4, base: {}, user: undefined, value: {}, secrets: [] }),
+    ])
+    tree = renderPage(advanced, forms)
+    const label = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-label',
+    )
+    if (label === undefined) throw new Error('label input missing')
+    ;(label.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'fresh' },
+    })
+    tree = renderPage(advanced, forms)
+    click(tree, t('formSave'))
+    await flush()
+    expect(expected).toEqual([4])
+  })
+
   it('renders an absent optional string as empty and saves the typed value', async () => {
     const schema = {
       uid: 100,

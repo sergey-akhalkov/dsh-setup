@@ -15,6 +15,11 @@ The Harness SHALL present a `DSH setup` section in Settings that lists every act
 - **WHEN** the profile has active `dsh-setup-*` rows that declare editable fields
 - **THEN** the section lists each one by display name and row id, with a marker when the field carries an explicit value in the profile
 
+#### Scenario: Hidden schema root exposes no child
+
+- **WHEN** a setup namespace's schema root is hidden while the user layer stores a child value
+- **THEN** no child control is rendered, export omits the child and counts one exclusion, and an import naming that child is rejected while the namespace stays known for classification
+
 #### Scenario: Rows without editable fields are omitted
 
 - **WHEN** a setup row declares no editable field, or every declared field is disabled by its schema
@@ -71,6 +76,11 @@ Every interactive save or reset SHALL carry the configuration revision the page 
 
 - **WHEN** the user returns a staged path to its current effective value
 - **THEN** that path is removed from the draft, an empty row draft is deleted, Discard becomes disabled, and the next edit captures the revision current at that edit
+
+#### Scenario: Clearing an optional number back to absence
+
+- **WHEN** a staged optional number is cleared and its effective value is also absent
+- **THEN** the staged path is removed with no stale revision, and a later sibling save carries the revision current at that edit
 
 #### Scenario: Absent string and choice controls
 

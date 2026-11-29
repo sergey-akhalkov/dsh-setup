@@ -179,6 +179,17 @@ export async function importSettings(
   if (!parsed.ok) return parsed
   const results: ImportRowResult[] = []
   for (const plan of planImport(rows, parsed.document)) {
+    // The profile can turn read-only while earlier rows were still writing.
+    // Every remaining row is refused, even one that would be unchanged.
+    if (!forms.get(plan.id).getSnapshot().writable) {
+      results.push({
+        id: plan.id,
+        status: 'rejected',
+        classification: 'refused',
+        reason: 'the profile is read-only',
+      })
+      continue
+    }
     if (plan.status === 'missing') {
       results.push({ id: plan.id, status: 'missing' })
       continue
@@ -194,16 +205,6 @@ export async function importSettings(
     }
     if (plan.status === 'unchanged' || plan.row === undefined) {
       results.push({ id: plan.id, status: 'unchanged' })
-      continue
-    }
-    // The profile can turn read-only while earlier rows were still writing.
-    if (!forms.get(plan.row.id).getSnapshot().writable) {
-      results.push({
-        id: plan.id,
-        status: 'rejected',
-        classification: 'refused',
-        reason: 'the profile is read-only',
-      })
       continue
     }
     const outcome = await write(forms, plan.row, plan.ops)

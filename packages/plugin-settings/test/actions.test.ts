@@ -415,6 +415,51 @@ describe('apply-only import', () => {
     expect(calls.map((call) => call.id)).toEqual(['dsh-setup-worktrees'])
   })
 
+  it('refuses unchanged and changed rows once a write turns the profile read-only', async () => {
+    let readOnly = false
+    const fake = fakeForms({
+      writable: () => !readOnly,
+      mutate: () => {
+        readOnly = true
+        return true
+      },
+    })
+    const rows = [
+      settingsRow({ ns: 'dsh-setup-a', user: { count: 3 }, value: { ...VALUE, count: 3 } }),
+      settingsRow({ ns: 'dsh-setup-b', user: { count: 7 }, value: { ...VALUE, count: 7 } }),
+      settingsRow({ ns: 'dsh-setup-c', user: { count: 7 }, value: { ...VALUE, count: 7 } }),
+    ]
+    const outcome = await importSettings(
+      fake.forms,
+      rows,
+      doc({
+        'dsh-setup-a': { count: 7 },
+        'dsh-setup-b': { count: 7 },
+        'dsh-setup-c': { count: 9 },
+      }),
+    )
+    if (!outcome.ok) throw new Error('unexpected refusal')
+    expect(outcome.results).toEqual(
+      expect.arrayContaining([
+        { id: 'dsh-setup-a', status: 'applied' },
+        {
+          id: 'dsh-setup-b',
+          status: 'rejected',
+          classification: 'refused',
+          reason: 'the profile is read-only',
+        },
+        {
+          id: 'dsh-setup-c',
+          status: 'rejected',
+          classification: 'refused',
+          reason: 'the profile is read-only',
+        },
+      ]),
+    )
+    expect(outcome.results).toHaveLength(3)
+    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-setup-a'])
+  })
+
   it('reports a missing row and keeps applying the rest', async () => {
     const { forms, calls } = fakeForms()
     const outcome = await importSettings(

@@ -71,9 +71,11 @@ live requirement.
 The list is filtered by the `dsh-setup-` id prefix and pinned by a test.
 
 Controls keep absence out of editable values: an absent optional string renders empty with the absence
-in a placeholder, and an absent literal choice gets an empty placeholder option. Reverting a staged
-path to its effective value removes it from the draft (and deletes an empty row draft), so a stale
-revision cannot linger on a form that looks clean.
+in a placeholder, an absent literal choice gets an empty placeholder option, and clearing an optional
+number to an absent effective value removes the staged path. Reverting a staged path to its effective
+value removes it from the draft (and deletes an empty row draft), so a stale revision cannot linger on
+a form that looks clean. Discovery stops at a hidden schema root: the row stays known for import
+classification and its stored value counts as an exclusion, but no child control is built.
 
 ### Volatile only where a consumer reads the field per operation
 
@@ -161,7 +163,7 @@ schema's literals (this order matters because schema resolution can normalize `n
 compute set ops only for values that differ from the current effective value; submit one atomic
 `configForms.mutate` with the revision read. No `unset` is ever emitted. Writability is rechecked
 against each row's current controller before its mutation: a profile that turns read-only mid-import
-keeps completed results and refuses the remaining rows.
+keeps completed results and refuses every remaining row, including one that would be unchanged.
 
 Classification: `applied` on success; `unchanged` when no value differs; `missing` for an unknown row;
 `rejected` on any validation, shape, or write refusal (a conflict when the revision advanced,

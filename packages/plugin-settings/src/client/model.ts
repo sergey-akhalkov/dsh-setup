@@ -427,6 +427,20 @@ export function buildFormModel(namespace: NamespaceView): FormModel {
   const fields: FieldModel[] = []
   const disabled = root?.meta?.disabled === true
   const declares = root !== undefined && !rootSecret && declaresEditable(root, [])
+  if (root?.meta?.hidden === true) {
+    // A hidden root exposes no child control or importable path; the row stays
+    // known so import classifies it and export counts its hidden value.
+    return Object.freeze({
+      fields: [],
+      editable: [],
+      declaresEditable: false,
+      excluded: 0,
+      hiddenExcluded,
+      expressions: 0,
+      unsupported: 0,
+      hasExplicit: false,
+    })
+  }
   if (!rootSecret && (isExpression(namespace.user) || isExpression(namespace.value))) {
     expressions += 1
     hasExplicit = isExpression(namespace.user)
@@ -526,7 +540,9 @@ export function matchesQuery(row: SettingsRow, query: string): boolean {
 /** Whether a scalar value equals the field's effective value. */
 export function sameScalar(field: FieldModel, value: unknown): boolean {
   if (field.kind === 'number') {
-    return typeof value === 'number' && value === field.value
+    return value === undefined
+      ? field.value === undefined
+      : typeof value === 'number' && value === field.value
   }
   return value === field.value
 }

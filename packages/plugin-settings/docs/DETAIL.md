@@ -19,13 +19,16 @@ apply live stay out of the forms and are named in the file-only note.
   inherited value and whether the profile records an explicit value. An absent
   optional string renders as an empty input with the absence in a placeholder,
   and an absent literal choice shows an empty placeholder option; typing or
-  selecting stages a real value, never an absence marker.
+  selecting stages a real value, never an absence marker. Clearing an optional
+  number back to an absent effective value removes the staged path instead of
+  leaving an invalid draft.
 - Read-only entries with their reason for arrays, maps, object unions, other
   unsupported schema shapes, secret slots, schema-disabled fields, and
   unevaluated `!!js` expressions. The page counts the expressions and
   unsupported values it had to leave out. A row whose schema declares an
   editable field stays listed when a current expression makes that field
-  read-only.
+  read-only. A hidden schema root exposes no child control; its stored value is
+  counted as an exclusion, and a child import is refused.
 - Saving writes only the changed leaf paths through the shared
   `configForms.get(id).mutate` service, in one revision-fenced mutation that
   carries the revision the edit started from. The submitted row's controls are
@@ -173,8 +176,8 @@ configuration.
   complete a successful refresh before any import; a failed refresh or a
   refreshed read-only profile refuses without writing. Writability is also
   rechecked before each row write: a profile that turns read-only mid-import
-  keeps the rows already completed and refuses the remaining rows without a
-  mutation. The file control is locked from selection through read, refresh, and
+  keeps the rows already completed and refuses every remaining row without a
+  mutation, including one that would otherwise be unchanged. The file control is locked from selection through read, refresh, and
   apply, and an unreadable file replaces the previous report with a file-read
   refusal and writes nothing.
 

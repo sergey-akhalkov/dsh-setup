@@ -98,6 +98,47 @@ describe('deterministic export', () => {
     expect(result.excluded).toBe(1)
   })
 
+  it('stops discovery at a hidden root and refuses its child import', () => {
+    const schema = {
+      uid: 100,
+      refs: {
+        '100': { type: 'object', meta: { hidden: true }, dict: { count: 12 } },
+        '12': { type: 'number', meta: { default: 3, min: 0, max: 10 } },
+      },
+    }
+    const hidden = row({
+      schema,
+      base: { count: 3 },
+      user: { count: 7 },
+      value: { count: 7 },
+      secrets: [],
+    })
+    expect(
+      buildFormModel(
+        namespaceView({
+          schema,
+          user: { count: 7 },
+          value: { count: 7 },
+          base: { count: 3 },
+          secrets: [],
+        }),
+      ),
+    ).toMatchObject({
+      fields: [],
+      editable: [],
+      declaresEditable: false,
+      hiddenExcluded: 1,
+    })
+    const result = exportDocument(settingsViewOf([hidden]))
+    expect(result.document.settings).toEqual({})
+    expect(result.excluded).toBe(1)
+    expect(
+      planImport([hidden], document({ 'dsh-setup-worktrees': { count: 7 } }))[0],
+    ).toMatchObject({
+      status: 'rejected',
+    })
+  })
+
   it('counts a hidden array from the projected user layer', () => {
     const schema = {
       uid: 100,

@@ -332,6 +332,18 @@ window.__ModuleLoader__.load({
       const fields = [];
       const disabled = root?.meta?.disabled === true;
       const declares = root !== void 0 && !rootSecret && declaresEditable(root, []);
+      if (root?.meta?.hidden === true) {
+        return Object.freeze({
+          fields: [],
+          editable: [],
+          declaresEditable: false,
+          excluded: 0,
+          hiddenExcluded,
+          expressions: 0,
+          unsupported: 0,
+          hasExplicit: false
+        });
+      }
       if (!rootSecret && (isExpression(namespace.user) || isExpression(namespace.value))) {
         expressions += 1;
         hasExplicit = isExpression(namespace.user);
@@ -417,7 +429,7 @@ window.__ModuleLoader__.load({
     }
     function sameScalar(field, value) {
       if (field.kind === "number") {
-        return typeof value === "number" && value === field.value;
+        return value === void 0 ? field.value === void 0 : typeof value === "number" && value === field.value;
       }
       return value === field.value;
     }
@@ -733,6 +745,15 @@ window.__ModuleLoader__.load({
       if (!parsed.ok) return parsed;
       const results = [];
       for (const plan of planImport(rows, parsed.document)) {
+        if (!forms.get(plan.id).getSnapshot().writable) {
+          results.push({
+            id: plan.id,
+            status: "rejected",
+            classification: "refused",
+            reason: "the profile is read-only"
+          });
+          continue;
+        }
         if (plan.status === "missing") {
           results.push({ id: plan.id, status: "missing" });
           continue;
@@ -748,15 +769,6 @@ window.__ModuleLoader__.load({
         }
         if (plan.status === "unchanged" || plan.row === void 0) {
           results.push({ id: plan.id, status: "unchanged" });
-          continue;
-        }
-        if (!forms.get(plan.row.id).getSnapshot().writable) {
-          results.push({
-            id: plan.id,
-            status: "rejected",
-            classification: "refused",
-            reason: "the profile is read-only"
-          });
           continue;
         }
         const outcome = await write(forms, plan.row, plan.ops);
