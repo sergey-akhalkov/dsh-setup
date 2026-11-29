@@ -137,7 +137,7 @@ Detail: [docs/releasing.md](docs/releasing.md).
 ## 9. Tests
 
 Vitest covers `packages/*/test/**` and `scripts/test/**`: `pnpm test`, or
-`pnpm exec vitest run <file> -t "<name>"` for one test in one file. Tests that load built `lib/**`
+`pnpm exec vitest run <file> -t "<name>"` for one test. Tests that load built `lib/**`
 output need `pnpm build` first. A live acceptance runs locally in a throwaway `DSH_HOME` with a fake
 change; never ask the owner to drive it. Check the Workflows view in the Nuphus MCP browser
 (`nuphus-discipline` skill); never report it as unavailable.
@@ -192,8 +192,7 @@ local reproduction: [docs/contributing.md](docs/contributing.md#ci-gate-what-blo
 - **A file the owner must open never goes in `.tmp/`**: scripts use it as scratch. Write it to
   `.dsh/design/` and name the full path in the reply.
 - **LF everywhere.** `.gitattributes` forces `eol=lf` because `gen:check` compares bytes.
-- **Markdown is Biome-checked and formatted**; run `pnpm exec biome check --write <touched-files>` after editing docs (tables get
-  padded).
+- **Markdown is Biome-checked and formatted**; run `pnpm exec biome check --write <touched-files>` after editing docs.
 - **NodeNext + strict TypeScript**: scripts import with `.ts` extensions; emitted packages do not get
   `allowImportingTsExtensions`.
 - **`install.ps1` runs through `Invoke-Expression`**: no bare `exit` (the documented `irm | iex` form
