@@ -190,7 +190,8 @@ export declare function resolveConfig(raw: unknown): ResolvedConfig;
  * read per checkpoint close and request. The remaining fields stay ordinary
  * because changing them at runtime cannot be honored (registration-bound
  * switches, mirrored thresholds, timers), and `resolveConfig` still validates
- * every value fail-loud at load.
+ * every value fail-loud at load. The wrapper refuses an explicit null that a
+ * schema default would otherwise turn into the default value.
  */
 export declare const Config: ReturnType<typeof z.object>;
 /** Lane states a checkpoint plan can carry. */

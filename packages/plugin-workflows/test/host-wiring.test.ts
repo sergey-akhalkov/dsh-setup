@@ -13819,6 +13819,88 @@ describe('public review start through the workflows tool', () => {
     expect(record.failureClass).toBe('child-limit')
   })
 
+  it('reads the mounted retry limit for the next review settlement', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const { dir, taskId } = await reviewWorkspace()
+    let maxAttempts = 3
+    let calls = 0
+    const runtime = {
+      getProvider: (provider: string) => (provider === 'codex-subagent' ? {} : undefined),
+      startActivation: async () => {
+        calls += 1
+        throw new Error('the provider active child limit is reached')
+      },
+    }
+    const host = fakeHost(dir, { subagents: runtime })
+    apply(host.ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+      reviewQueue: {
+        enabled: true,
+        maxAttempts: { get: () => maxAttempts },
+        baseDelayMs: 50,
+        maxDelayMs: 50,
+      },
+    })
+    // The mounted scheduler must read the live reference, not its mount value.
+    maxAttempts = 1
+    await start(host, 'task-review', taskId)
+    const recordPath = join(
+      dir,
+      '.dsh',
+      'workflows',
+      'records',
+      'task-review',
+      'auth',
+      'tasks',
+      `${taskId}.json`,
+    )
+    await waitFor(async () => (await readFile(recordPath, 'utf8').catch(() => '')) !== '', 10_000)
+    const record = JSON.parse(await readFile(recordPath, 'utf8')) as Record<string, unknown>
+    expect(record.attempts).toBe(1)
+    expect(calls).toBe(1)
+  })
+
+  it('reads the mounted timeout when the retry attempt starts', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const { dir, taskId } = await reviewWorkspace()
+    let timeoutMs = 600_000
+    let calls = 0
+    const runtime = {
+      getProvider: (provider: string) => (provider === 'codex-subagent' ? {} : undefined),
+      startActivation: async () => {
+        calls += 1
+        if (calls === 1) {
+          // The settings edit lands during the first attempt, before the retry
+          // attempt starts.
+          timeoutMs = 1_000
+          throw new Error('the provider active child limit is reached')
+        }
+        return new Promise(() => undefined)
+      },
+    }
+    const host = fakeHost(dir, { subagents: runtime })
+    apply(host.ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+      reviewQueue: { enabled: true, maxAttempts: 2, baseDelayMs: 20, maxDelayMs: 20 },
+      timeouts: { review: { get: () => timeoutMs } },
+    })
+    await start(host, 'task-review', taskId)
+    const recordPath = join(
+      dir,
+      '.dsh',
+      'workflows',
+      'records',
+      'task-review',
+      'auth',
+      'tasks',
+      `${taskId}.json`,
+    )
+    await waitFor(async () => (await readFile(recordPath, 'utf8').catch(() => '')) !== '', 2_500)
+    const record = JSON.parse(await readFile(recordPath, 'utf8')) as Record<string, unknown>
+    expect(record.attempts).toBe(2)
+    expect(String(record.error)).toMatch(/timed out/u)
+  })
+
   it('clears the retry failure class and keeps the count when the retry passes', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const { dir, taskId } = await reviewWorkspace()

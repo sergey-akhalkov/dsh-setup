@@ -353,15 +353,33 @@ export function resolveConfig(raw) {
     });
 }
 /**
- * Cordis's schema hook. Four decision-time fields are volatile, so a settings
- * write updates them in place: `defaultOnPending` is read per ask answer, and
- * `checkpoint.maxBlocks`, `maxMessageChars`, and `laneStaleCheckpoints` are
- * read per checkpoint close and request. The remaining fields stay ordinary
- * because changing them at runtime cannot be honored (registration-bound
- * switches, mirrored thresholds, timers), and `resolveConfig` still validates
- * every value fail-loud at load.
+ * Reject an explicit null where a Schema default would silently replace it and
+ * hide the value from `resolveConfig`. Omitted fields still take their defaults.
  */
-export const Config = z.object({
+function nullDefaultIssue(node, raw, path = []) {
+    if (!isRecord(raw))
+        return undefined;
+    for (const [key, ref] of Object.entries(node.dict ?? {})) {
+        if (!Object.hasOwn(raw, key))
+            continue;
+        const child = ref;
+        const childPath = [...path, key];
+        const value = raw[key];
+        if (value === null && child.meta !== undefined && Object.hasOwn(child.meta, 'default')) {
+            return { message: `goal-continuity ${childPath.join('.')} must not be null`, path: childPath };
+        }
+        const issue = nullDefaultIssue(child, value, childPath);
+        if (issue !== undefined)
+            return issue;
+    }
+    return undefined;
+}
+/** A schema integer bounded by the consumer's accepted range. */
+function boundedInteger(field) {
+    const [min, max] = CHECKPOINT_INTEGER_RANGES[field];
+    return z.number().min(min).max(max).step(1);
+}
+const configSchema = z.object({
     enabled: z.boolean().default(DEFAULT_CONFIG.enabled),
     resumeAfterRestart: z.any(),
     resumeAfterUserStop: z.any(),
@@ -383,17 +401,51 @@ export const Config = z.object({
         enabled: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.enabled),
         minToolCalls: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.minToolCalls),
         requireWrite: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.requireWrite),
-        maxBlocks: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.maxBlocks).volatile(),
+        maxBlocks: boundedInteger('maxBlocks').default(DEFAULT_CHECKPOINT_CONFIG.maxBlocks).volatile(),
         enforceParallel: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.enforceParallel),
-        maxMessageChars: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.maxMessageChars).volatile(),
+        maxMessageChars: boundedInteger('maxMessageChars')
+            .default(DEFAULT_CHECKPOINT_CONFIG.maxMessageChars)
+            .volatile(),
         stepInterval: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.stepInterval),
         bottleneckAge: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.bottleneckAge),
-        laneStaleCheckpoints: z
-            .natural()
+        laneStaleCheckpoints: boundedInteger('laneStaleCheckpoints')
             .default(DEFAULT_CHECKPOINT_CONFIG.laneStaleCheckpoints)
             .volatile(),
     }),
     speedReview: z.any(),
+});
+/**
+ * Cordis's schema hook. Four decision-time fields are volatile, so a settings
+ * write updates them in place: `defaultOnPending` is read per ask answer, and
+ * `checkpoint.maxBlocks`, `maxMessageChars`, and `laneStaleCheckpoints` are
+ * read per checkpoint close and request. The remaining fields stay ordinary
+ * because changing them at runtime cannot be honored (registration-bound
+ * switches, mirrored thresholds, timers), and `resolveConfig` still validates
+ * every value fail-loud at load. The wrapper refuses an explicit null that a
+ * schema default would otherwise turn into the default value.
+ */
+export const Config = new Proxy(configSchema, {
+    apply(target, thisArg, args) {
+        const issue = nullDefaultIssue(configSchema, args[0]);
+        if (issue !== undefined)
+            throw new Error(issue.message);
+        return Reflect.apply(target, thisArg, args);
+    },
+    get(target, key, receiver) {
+        if (key === '~standard') {
+            return {
+                version: 1,
+                vendor: 'schemastery',
+                validate(value) {
+                    const issue = nullDefaultIssue(configSchema, value);
+                    if (issue !== undefined)
+                        return { issues: [issue] };
+                    return configSchema['~standard'].validate(value);
+                },
+            };
+        }
+        return Reflect.get(target, key, receiver);
+    },
 });
 /** Shell outcomes kept per session; older entries are dropped. */
 const MAX_SHELL_OUTCOMES = 32;

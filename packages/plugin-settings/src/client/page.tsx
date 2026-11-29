@@ -61,8 +61,14 @@ export interface SettingsPageProps {
   readonly useSettings: <T>(select: (snapshot: MirrorSnapshot) => T) => T
 }
 
+/** One staged draft with the revision the edit started from. */
+interface RowDraft {
+  readonly revision: number
+  readonly values: Readonly<Record<string, unknown>>
+}
+
 /** One staged draft collection, keyed by row id. */
-type DraftsByRow = Readonly<Record<string, Readonly<Record<string, unknown>>>>
+type DraftsByRow = Readonly<Record<string, RowDraft>>
 
 /** One uploaded import result with the parsed-file refusal, if any. */
 type ImportState =
@@ -162,13 +168,15 @@ export function FieldControl(props: {
   const { t, rowId, field, draft, readOnly, onEdit } = props
   const id = `dsh-setup-${rowId}-${pathKey(field.path)}`
   const key = pathKey(field.path)
+  const fieldReadOnly = readOnly || field.disabled
   if (field.kind === 'group') {
     return (
-      <fieldset className="dsh-setup-group">
+      <fieldset className="dsh-setup-group" disabled={field.disabled}>
         <legend>{field.label}</legend>
         {field.description === undefined ? null : (
           <p className="dsh-setup-hint">{field.description}</p>
         )}
+        {field.disabled ? <p className="dsh-setup-hint">{t('formDisabled')}</p> : null}
         {(field.children ?? []).map((child) => (
           <FieldControl
             key={pathKey(child.path)}
@@ -211,7 +219,7 @@ export function FieldControl(props: {
     control = (
       <Checkbox
         checked={current === true}
-        disabled={readOnly}
+        disabled={fieldReadOnly}
         label={field.label}
         onChange={(next) => {
           onEdit(key, next)
@@ -219,20 +227,23 @@ export function FieldControl(props: {
       />
     )
   } else if (field.kind === 'choice') {
+    const choices = field.choices ?? []
+    const selected = choices.indexOf(current)
     control = (
       <span className="dsh-setup-control">
         <label htmlFor={id}>{field.label}</label>
         <select
           id={id}
-          value={typeof current === 'string' ? current : ''}
-          disabled={readOnly}
+          value={selected === -1 ? '' : String(selected)}
+          disabled={fieldReadOnly}
           onChange={(event) => {
-            onEdit(key, event.target.value)
+            const choice = choices[Number(event.target.value)]
+            if (choice !== undefined) onEdit(key, choice)
           }}
         >
-          {(field.choices ?? []).map((choice) => (
-            <option key={choice} value={choice}>
-              {choice}
+          {choices.map((choice, index) => (
+            <option key={`${typeof choice}:${String(choice)}`} value={String(index)}>
+              {String(choice)}
             </option>
           ))}
         </select>
@@ -249,7 +260,7 @@ export function FieldControl(props: {
           min={field.min}
           max={field.max}
           step={field.step}
-          disabled={readOnly}
+          disabled={fieldReadOnly}
           aria-invalid={invalid ? 'true' : undefined}
           onChange={(event) => {
             const text = event.target.value.trim()
@@ -271,7 +282,7 @@ export function FieldControl(props: {
           id={id}
           type="text"
           value={typeof current === 'string' ? current : valueText(current)}
-          disabled={readOnly}
+          disabled={fieldReadOnly}
           onChange={(event) => {
             onEdit(key, event.target.value)
           }}
@@ -282,6 +293,7 @@ export function FieldControl(props: {
   return (
     <div className="dsh-setup-field">
       {control}
+      {field.disabled ? <p className="dsh-setup-hint">{t('formDisabled')}</p> : null}
       <FieldMeta t={t} field={field} />
     </div>
   )
@@ -529,13 +541,31 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       return next
     })
   }
+  /** Drop only the values this write submitted; newer edits stay staged. */
+  const clearSubmitted = (id: string, submitted: Readonly<Record<string, unknown>>): void => {
+    setDrafts((previous) => {
+      const current = previous[id]
+      if (current === undefined) return previous
+      const remaining = { ...current.values }
+      for (const [key, value] of Object.entries(submitted)) {
+        if (Object.hasOwn(remaining, key) && Object.is(remaining[key], value)) delete remaining[key]
+      }
+      const next = { ...previous }
+      if (Object.keys(remaining).length === 0) delete next[id]
+      else next[id] = { ...current, values: remaining }
+      return next
+    })
+  }
 
   const save = async (target: SettingsRow): Promise<void> => {
+    const draft = drafts[target.id]
+    const submitted = draft?.values ?? {}
     setBusy(true)
     try {
-      const outcome = await saveRow(configForms, target, drafts[target.id] ?? {})
+      const captured = { ...target, revision: draft?.revision ?? target.revision }
+      const outcome = await saveRow(configForms, captured, submitted)
       setNotice(target.id, outcomeNotice(t, outcome, 'save'))
-      if (outcome.kind === 'saved') clearDrafts(target.id)
+      if (outcome.kind === 'saved') clearSubmitted(target.id, submitted)
     } finally {
       setBusy(false)
     }
@@ -546,15 +576,22 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     try {
       const outcome = await resetRow(configForms, target)
       setNotice(target.id, outcomeNotice(t, outcome, 'reset'))
-      if (outcome.kind === 'saved') clearDrafts(target.id)
+      // A reset submits no draft value: every staged edit stays for the user.
     } finally {
       setBusy(false)
     }
   }
 
   const exportAll = (): void => {
+    if (!view.canExport) return
     const result = exportDocument(view)
-    setExportNotice(t(result.empty ? 'exportEmpty' : 'exportDone', { count: result.excluded }))
+    setExportNotice(
+      result.empty
+        ? result.excluded === 0
+          ? t('exportEmpty')
+          : t('exportEmptyExcluded', { count: result.excluded })
+        : t('exportDone', { count: result.excluded }),
+    )
     download(result.text)
   }
 
@@ -567,9 +604,8 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     try {
       const outcome = await importSettings(configForms, view.rows, await file.text())
       setImportState({ ok: true, value: outcome })
-      if (outcome.ok && outcome.results.some((result) => result.status === 'applied')) {
-        setDrafts({})
-      }
+      // Import applies only the values it names; a draft is an unsubmitted edit
+      // and stays visible for every row, applied or not.
     } finally {
       setBusy(false)
     }
@@ -629,15 +665,23 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
           <RowForm
             t={t}
             row={row}
-            draft={drafts[row.id] ?? {}}
+            draft={drafts[row.id]?.values ?? {}}
             {...(notices[row.id] === undefined ? {} : { notice: notices[row.id] })}
             busy={busy}
             readOnly={!view.writable}
             onEdit={(key, value) => {
-              setDrafts((previous) => ({
-                ...previous,
-                [row.id]: { ...(previous[row.id] ?? {}), [key]: value },
-              }))
+              setDrafts((previous) => {
+                // The first edit captures the revision it started from; a later
+                // mirror update must not silently rebase the draft.
+                const current = previous[row.id] ?? { revision: row.revision, values: {} }
+                return {
+                  ...previous,
+                  [row.id]: {
+                    revision: current.revision,
+                    values: { ...current.values, [key]: value },
+                  },
+                }
+              })
             }}
             onDiscard={() => {
               clearDrafts(row.id)
@@ -665,7 +709,13 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
         </p>
       )}
       <div className="dsh-setup-page-actions">
-        <Button type="button" variant="outline" size="sm" onClick={exportAll}>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!view.canExport}
+          onClick={exportAll}
+        >
           {t('exportButton')}
         </Button>
         <span className="dsh-setup-control">
@@ -676,7 +726,11 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
             accept="application/json,.json"
             disabled={!view.writable || busy}
             onChange={(event) => {
-              void importFile(event.target.files?.[0])
+              const file = event.target.files?.[0]
+              // Clearing the value lets the same file be selected again and
+              // fire a fresh change event for a required re-import.
+              event.target.value = ''
+              void importFile(file)
             }}
           />
         </span>

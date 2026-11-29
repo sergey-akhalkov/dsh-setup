@@ -687,6 +687,50 @@ it('retries a transient review start before settling', async () => {
   scheduler.dispose()
 })
 
+it('reads the live timeout when a retry attempt starts', async () => {
+  const { root, digest } = await reviewWorkspace()
+  let calls = 0
+  let reads = 0
+  const persisted: WorkflowRun[] = []
+  const scheduler = new ReviewScheduler(
+    limitsFor({ maxAttempts: 2, baseDelayMs: 10, maxDelayMs: 20 }),
+    {
+      // The first attempt uses the admitted timeout; the retry must re-read it.
+      readTimeoutMs: () => {
+        reads += 1
+        return reads === 1 ? 5_000 : 25
+      },
+      persistRun: async (_workspace, run) => {
+        persisted.push(run)
+        return run
+      },
+      discardSnapshot: async () => undefined,
+    },
+  )
+  const runner: SubagentRunner = {
+    run: async () => {
+      calls += 1
+      if (calls === 1) throw new Error('active child limit reached')
+      return new Promise<never>(() => undefined)
+    },
+  }
+  const request = requestFor(root, digest, { runner })
+  await scheduler.enqueue({
+    workspace: root,
+    run: request.run,
+    request,
+    rule: 'spec-review',
+    change: 'auth',
+    digest,
+  })
+  await waitFor(async () => persisted.length === 1, 1_500)
+  const record = JSON.parse(await readFile(recordPath(root), 'utf8')) as ReviewRecord
+  expect(record.attempts).toBe(2)
+  expect(record.error).toMatch(/timed out/u)
+  expect(reads).toBe(2)
+  scheduler.dispose()
+})
+
 it('reports the live run before a snapshot and clears it after settle', async () => {
   const { root, digest } = await reviewWorkspace()
   const def = definition()

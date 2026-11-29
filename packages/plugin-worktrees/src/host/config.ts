@@ -104,14 +104,40 @@ export function resolveConfig(raw: unknown = {}): WorktreesConfig {
   }
 }
 
+/** The schema node facts the raw-null guard reads. */
+interface RawSchemaNode {
+  readonly meta?: { readonly default?: unknown }
+  readonly dict?: Readonly<Record<string, unknown>>
+}
+
 /**
- * Cordis's schema hook: the three policy fields are volatile, so a settings
- * write updates them in place; `sweepAt` stays ordinary because changing it
- * cannot re-arm the running timer.
+ * Reject an explicit null where a Schema default would silently replace it and
+ * hide the value from `resolveConfig`. Omitted fields still take their defaults.
  */
-export const Config: ReturnType<typeof z.object> = z.object({
+function nullDefaultIssue(
+  node: RawSchemaNode,
+  raw: unknown,
+  path: readonly string[] = [],
+): { message: string; path: string[] } | undefined {
+  if (!isRecord(raw)) return undefined
+  for (const [key, ref] of Object.entries(node.dict ?? {})) {
+    if (!Object.hasOwn(raw, key)) continue
+    const child = ref as RawSchemaNode
+    const childPath = [...path, key]
+    const value = raw[key]
+    if (value === null && child.meta !== undefined && Object.hasOwn(child.meta, 'default')) {
+      return { message: `worktrees ${childPath.join('.')} must not be null`, path: childPath }
+    }
+    const issue = nullDefaultIssue(child, value, childPath)
+    if (issue !== undefined) return issue
+  }
+  return undefined
+}
+
+const configSchema: ReturnType<typeof z.object> = z.object({
   staleDays: z
-    .natural()
+    .number()
+    .min(0)
     .default(DEFAULT_CONFIG.staleDays)
     .description('Days since the branch last moved before a checkout may be swept')
     .volatile(),
@@ -126,8 +152,41 @@ export const Config: ReturnType<typeof z.object> = z.object({
     .description('Automatic removal scope: lane worktrees, every worktree, or off')
     .volatile(),
   minIdleMinutes: z
-    .natural()
+    .number()
+    .min(0)
     .default(DEFAULT_CONFIG.minIdleMinutes)
     .description('Minutes of activity that protect a checkout from the sweep')
     .volatile(),
 })
+
+/**
+ * Cordis's schema hook: the three policy fields are volatile, so a settings
+ * write updates them in place; `sweepAt` stays ordinary because changing it
+ * cannot re-arm the running timer. The wrapper refuses an explicit null that a
+ * schema default would otherwise turn into the default value.
+ */
+export const Config: ReturnType<typeof z.object> = new Proxy(configSchema, {
+  apply(target, thisArg, args: [unknown, unknown?]) {
+    const issue = nullDefaultIssue(configSchema as unknown as RawSchemaNode, args[0])
+    if (issue !== undefined) throw new Error(issue.message)
+    return Reflect.apply(target, thisArg, args)
+  },
+  get(target, key, receiver) {
+    if (key === '~standard') {
+      return {
+        version: 1,
+        vendor: 'schemastery',
+        validate(value: unknown) {
+          const issue = nullDefaultIssue(configSchema as unknown as RawSchemaNode, value)
+          if (issue !== undefined) return { issues: [issue] }
+          return (
+            configSchema as unknown as {
+              '~standard': { validate(value: unknown): unknown }
+            }
+          )['~standard'].validate(value)
+        },
+      }
+    }
+    return Reflect.get(target, key, receiver)
+  },
+}) as ReturnType<typeof z.object>

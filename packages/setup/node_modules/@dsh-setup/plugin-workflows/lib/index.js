@@ -31,7 +31,7 @@ import { registerActiveRunsContext } from './prompt.js';
 import { issueCompletionReceipt, listReceipts } from './receipts.js';
 import { definitionsRegistry } from './registry.js';
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js';
-import { concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_QUEUE, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeoutSource, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
+import { concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_QUEUE, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, provisionalReviewSteps, REVIEW_QUEUE_LIMITS, REVIEW_TIMEOUT_LIMITS, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeoutSource, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
 import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler } from './review-scheduler.js';
@@ -931,15 +931,36 @@ function resolveSectionReview(markdown, run, change, frozen) {
     }
     return sectionReviewOf(coverage.section, coverage.covered, run.recordId);
 }
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 /**
- * Cordis's schema hook. The review budget and timeout are volatile, so an
- * admission, retry, or attempt re-reads them through `resolveReviewQueue` /
- * `resolveReviewTimeoutSource` without a remount. The structural fields stay
- * ordinary: the mirror, verify commands, and reviewers cannot change behavior
- * of an already-running engine this way. `apply` still validates every value
- * fail-loud at load.
+ * Reject an explicit null where a Schema default would silently replace it and
+ * hide the value from `apply`. Omitted fields still take their defaults.
  */
-export const Config = z.object({
+function nullDefaultIssue(node, raw, path = []) {
+    if (!isRecord(raw))
+        return undefined;
+    for (const [key, ref] of Object.entries(node.dict ?? {})) {
+        if (!Object.hasOwn(raw, key))
+            continue;
+        const child = ref;
+        const childPath = [...path, key];
+        const value = raw[key];
+        if (value === null && child.meta !== undefined && Object.hasOwn(child.meta, 'default')) {
+            return { message: `workflows ${childPath.join('.')} must not be null`, path: childPath };
+        }
+        const issue = nullDefaultIssue(child, value, childPath);
+        if (issue !== undefined)
+            return issue;
+    }
+    return undefined;
+}
+/** A schema integer bounded by the range the consumer enforces. */
+function boundedInteger(bounds) {
+    return z.number().min(bounds[0]).max(bounds[1]).step(1);
+}
+const configSchema = z.object({
     allowIntent: z.boolean().default(false),
     maxRuns: z.natural().default(DEFAULT_MAX_RUNS),
     checkpointApplicability: z.any(),
@@ -949,14 +970,52 @@ export const Config = z.object({
         enabled: z.boolean().default(DEFAULT_REVIEW_QUEUE.enabled),
         concurrency: z.any(),
         maxQueued: z.any(),
-        maxAttempts: z.natural().default(DEFAULT_REVIEW_QUEUE.maxAttempts).volatile(),
-        baseDelayMs: z.natural().default(DEFAULT_REVIEW_QUEUE.baseDelayMs).volatile(),
-        maxDelayMs: z.natural().default(DEFAULT_REVIEW_QUEUE.maxDelayMs).volatile(),
+        maxAttempts: boundedInteger(REVIEW_QUEUE_LIMITS.maxAttempts)
+            .default(DEFAULT_REVIEW_QUEUE.maxAttempts)
+            .volatile(),
+        baseDelayMs: boundedInteger(REVIEW_QUEUE_LIMITS.baseDelayMs)
+            .default(DEFAULT_REVIEW_QUEUE.baseDelayMs)
+            .volatile(),
+        maxDelayMs: boundedInteger(REVIEW_QUEUE_LIMITS.maxDelayMs)
+            .default(DEFAULT_REVIEW_QUEUE.maxDelayMs)
+            .volatile(),
         waitTimeoutMs: z.any(),
     }),
     timeouts: z.object({
-        review: z.natural().default(DEFAULT_REVIEW_TIMEOUT_MS).volatile(),
+        review: boundedInteger(REVIEW_TIMEOUT_LIMITS).default(DEFAULT_REVIEW_TIMEOUT_MS).volatile(),
     }),
+});
+/**
+ * Cordis's schema hook. The review budget and timeout are volatile, so an
+ * admission, retry, or attempt re-reads them through `resolveReviewQueue` /
+ * `resolveReviewTimeoutSource` without a remount. The structural fields stay
+ * ordinary: the mirror, verify commands, and reviewers cannot change behavior
+ * of an already-running engine this way. `apply` still validates every value
+ * fail-loud at load. The wrapper refuses an explicit null that a schema default
+ * would otherwise turn into the default value.
+ */
+export const Config = new Proxy(configSchema, {
+    apply(target, thisArg, args) {
+        const issue = nullDefaultIssue(configSchema, args[0]);
+        if (issue !== undefined)
+            throw new Error(issue.message);
+        return Reflect.apply(target, thisArg, args);
+    },
+    get(target, key, receiver) {
+        if (key === '~standard') {
+            return {
+                version: 1,
+                vendor: 'schemastery',
+                validate(value) {
+                    const issue = nullDefaultIssue(configSchema, value);
+                    if (issue !== undefined)
+                        return { issues: [issue] };
+                    return configSchema['~standard'].validate(value);
+                },
+            };
+        }
+        return Reflect.get(target, key, receiver);
+    },
 });
 export function apply(ctx, config = {}) {
     if (config.allowIntent !== undefined && typeof config.allowIntent !== 'boolean') {
@@ -4007,12 +4066,10 @@ export function apply(ctx, config = {}) {
         return merged;
     });
     /** Advance one run through its verified evidence; a deferred step never steers. */
-    const reviewScheduler = new ReviewScheduler({
-        enabled: reviewQueue.enabled,
-        maxAttempts: reviewQueue.maxAttempts,
-        baseDelayMs: reviewQueue.baseDelayMs,
-        maxDelayMs: reviewQueue.maxDelayMs,
-    }, {
+    const reviewScheduler = new ReviewScheduler(reviewQueue, {
+        // The live reference object, not a snapshot: its getters must survive so a
+        // settings edit changes the next retry decision.
+        readTimeoutMs: reviewTimeoutMs,
         persistRun: async (targetWorkspace, settledRun) => {
             const auth = storedAuth;
             if (auth === undefined)

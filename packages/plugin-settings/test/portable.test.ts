@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pathKey, type SettingsRow } from '../src/client/model.ts'
+import { buildFormModel, pathKey, type SettingsRow } from '../src/client/model.ts'
 import {
   EXPORT_VERSION,
   type ExportDocument,
@@ -7,7 +7,7 @@ import {
   parseExportDocument,
   planImport,
 } from '../src/client/portable.ts'
-import { settingsRow, settingsViewOf, VALUE } from './fixtures.ts'
+import { namespaceView, SCHEMA, settingsRow, settingsViewOf, VALUE } from './fixtures.ts'
 
 function row(overrides: Parameters<typeof settingsRow>[0] = {}): SettingsRow {
   return settingsRow(overrides)
@@ -30,7 +30,9 @@ describe('deterministic export', () => {
     )
     expect(result.text).toBe(`${JSON.stringify(result.document, null, 2)}\n`)
     expect(result.empty).toBe(false)
-    expect(result.excluded).toBe(0)
+    // The fixture row declares a configured secret: a stored value the file
+    // cannot carry, counted without reading it.
+    expect(result.excluded).toBe(1)
   })
 
   it('sorts row ids and nested keys', () => {
@@ -82,10 +84,10 @@ describe('deterministic export', () => {
     })
     const result = exportDocument(settingsViewOf([messy]))
     expect(result.document.settings['dsh-setup-worktrees']).toEqual({ count: 7 })
-    expect(result.excluded).toBe(4)
+    expect(result.excluded).toBe(5)
   })
 
-  it('never exports a secret', () => {
+  it('never exports a secret but counts a configured slot', () => {
     const secret = row({
       user: { token: 'not-redacted-in-this-fixture', count: 7 },
       value: { ...VALUE, count: 7 },
@@ -93,13 +95,41 @@ describe('deterministic export', () => {
     const result = exportDocument(settingsViewOf([secret]))
     expect(result.document.settings['dsh-setup-worktrees']).toEqual({ count: 7 })
     expect(result.text).not.toContain('not-redacted-in-this-fixture')
+    expect(result.excluded).toBe(1)
+  })
+
+  it('counts only configured secrets, from the presence marker', () => {
+    const unconfigured = row({ secrets: [{ path: ['token'], set: false }] })
+    expect(exportDocument(settingsViewOf([unconfigured])).excluded).toBe(0)
+    const configured = row({ secrets: [{ path: ['token'], set: true }] })
+    expect(exportDocument(settingsViewOf([configured])).excluded).toBe(1)
   })
 
   it('produces an empty settings object when no value exists', () => {
-    const result = exportDocument(settingsViewOf([row()]))
+    const result = exportDocument(settingsViewOf([row({ secrets: [] })]))
     expect(result.document).toEqual({ version: 1, settings: {} })
     expect(result.empty).toBe(true)
     expect(result.text).toBe('{\n  "version": 1,\n  "settings": {}\n}\n')
+  })
+
+  it('counts a root expression and omits the row entry', () => {
+    const expression = row({
+      user: { __jsExpr: 'loadSettings()', count: 7 },
+      secrets: [],
+    })
+    const result = exportDocument(settingsViewOf([expression]))
+    expect(result.document.settings).toEqual({})
+    expect(result.empty).toBe(true)
+    expect(result.excluded).toBe(1)
+  })
+
+  it('carries only explicit user-layer values, not inherited ones', () => {
+    const inheritedOnly = row({ base: { count: 3 }, secrets: [] })
+    expect(exportDocument(settingsViewOf([inheritedOnly])).document.settings).toEqual({})
+    const explicit = row({ user: { count: 3 }, secrets: [] })
+    expect(exportDocument(settingsViewOf([explicit])).document.settings).toEqual({
+      'dsh-setup-worktrees': { count: 3 },
+    })
   })
 })
 
@@ -232,5 +262,143 @@ describe('apply-only import planning', () => {
     const explicit = row({ user: { count: 7 }, value: { ...VALUE, count: 7 } })
     const plans = planImport([explicit], document({ 'dsh-setup-worktrees': { count: 3 } }))
     expect(plans[0]?.ops).toEqual([{ op: 'set', path: ['count'], value: 3 }])
+  })
+
+  it('round-trips numeric and boolean literal choices with their JSON type', () => {
+    const schema = {
+      uid: 800,
+      refs: {
+        '800': { type: 'object', meta: {}, dict: { level: 801, toggle: 802 } },
+        '801': { type: 'union', meta: {}, list: [803, 804] },
+        '803': { type: 'const', meta: {}, value: 1 },
+        '804': { type: 'const', meta: {}, value: 2 },
+        '802': { type: 'union', meta: {}, list: [805, 806] },
+        '805': { type: 'const', meta: {}, value: true },
+        '806': { type: 'const', meta: {}, value: false },
+      },
+    }
+    const base = { level: 1, toggle: true }
+    const changed = settingsRow({
+      schema,
+      user: { level: 2, toggle: false },
+      value: { level: 2, toggle: false },
+      base,
+      secrets: [],
+    })
+    const exported = exportDocument(settingsViewOf([changed]))
+    expect(exported.document.settings['dsh-setup-worktrees']).toEqual({
+      level: 2,
+      toggle: false,
+    })
+    expect(planImport([changed], exported.document)[0]?.status).toBe('unchanged')
+    const plan = planImport(
+      [changed],
+      document({ 'dsh-setup-worktrees': { level: 1, toggle: true } }),
+    )
+    expect(plan[0]?.ops).toEqual([
+      { op: 'set', path: ['level'], value: 1 },
+      { op: 'set', path: ['toggle'], value: true },
+    ])
+    const wrong = planImport(
+      [changed],
+      document({ 'dsh-setup-worktrees': { level: '2', toggle: 1 } }),
+    )[0]
+    expect(wrong?.status).toBe('rejected')
+    expect(wrong?.ops).toEqual([])
+  })
+
+  it('rejects a literal dotted key instead of aliasing a nested field', () => {
+    const plans = planImport(
+      [row({ user: { count: 7 }, value: { ...VALUE, count: 7 } })],
+      document({ 'dsh-setup-worktrees': { 'group.limit': 9, count: 7 } }),
+    )
+    expect(plans[0]).toMatchObject({ status: 'rejected', ops: [] })
+    expect(plans[0]?.reason).toMatch(/"group\.limit" is not an editable, portable field/u)
+  })
+
+  it('rejects a deeply nested unknown value without traversing it', () => {
+    let deep: Record<string, unknown> = { value: 1 }
+    for (let index = 0; index < 20_000; index += 1) deep = { nested: deep }
+    const good = row({
+      ns: 'dsh-setup-workflows',
+      user: { count: 2 },
+      value: { ...VALUE, count: 2 },
+    })
+    const plans = planImport(
+      [row(), good],
+      document({
+        'dsh-setup-workflows': { count: 4 },
+        'dsh-setup-worktrees': { missing: deep },
+      }),
+    )
+    expect(plans.map((plan) => [plan.id, plan.status ?? 'ready'])).toEqual([
+      ['dsh-setup-workflows', 'ready'],
+      ['dsh-setup-worktrees', 'rejected'],
+    ])
+    expect(plans[1]?.ops).toEqual([])
+  })
+
+  it('rejects a numeric import outside the schema bounds', () => {
+    for (const [value, reason] of [
+      [11, /must be at most 10/u],
+      [-1, /must be at least 0/u],
+    ] as const) {
+      const plan = planImport([row()], document({ 'dsh-setup-worktrees': { count: value } }))[0]
+      expect(plan?.status).toBe('rejected')
+      expect(plan?.reason).toMatch(reason)
+      expect(plan?.ops).toEqual([])
+    }
+  })
+
+  it('rejects a disabled field path', () => {
+    const schema = {
+      uid: 600,
+      refs: {
+        '600': { type: 'object', meta: {}, dict: { count: 612 } },
+        '612': { type: 'number', meta: { default: 3, min: 0, max: 10, disabled: true } },
+      },
+    }
+    const disabled = settingsRow({
+      schema,
+      value: { count: 3 },
+      base: { count: 3 },
+      secrets: [],
+    })
+    const plan = planImport([disabled], document({ 'dsh-setup-worktrees': { count: 7 } }))[0]
+    expect(plan?.status).toBe('rejected')
+    expect(plan?.reason).toMatch(/disabled by its schema/u)
+    expect(plan?.ops).toEqual([])
+  })
+
+  it('rejects every child of a schema-declared root secret', () => {
+    const schema = {
+      uid: 700,
+      refs: {
+        '700': { type: 'object', meta: { role: 'secret' }, dict: { count: 12 } },
+        '12': SCHEMA.refs['12'],
+      },
+    }
+    const namespace = namespaceView({
+      ns: 'dsh-setup-secret',
+      schema,
+      value: { count: 3 },
+      base: { count: 3 },
+      user: undefined,
+      secrets: [{ path: [], set: true }],
+    })
+    const secretRow: SettingsRow = {
+      id: namespace.ns,
+      name: 'Secret',
+      revision: namespace.revision,
+      value: namespace.value,
+      base: namespace.base,
+      user: namespace.user,
+      writable: true,
+      model: buildFormModel(namespace),
+    }
+    const plan = planImport([secretRow], document({ 'dsh-setup-secret': { count: 7 } }))[0]
+    expect(plan?.status).toBe('rejected')
+    expect(plan?.reason).toMatch(/secret field/u)
+    expect(plan?.ops).toEqual([])
   })
 })

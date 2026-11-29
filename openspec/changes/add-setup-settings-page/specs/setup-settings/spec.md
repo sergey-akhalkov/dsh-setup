@@ -89,12 +89,17 @@ Every interactive save or reset SHALL carry the configuration revision the page 
 
 ### Requirement: Deterministic export
 
-The page SHALL export the values that the settings surface exposes for setup rows as one JSON document with `version` 1 and a `settings` object keyed by row id. The document MUST contain only portable plain values — scalars, scalar literals including an enum choice, and nested plain-object groups — and MUST NOT contain a secret, an unevaluated expression, an array, a container union, a timestamp, or a host name. Entries and keys MUST be sorted and formatting MUST be stable.
+The page SHALL export the explicit portable values the mirror's `user` layer carries for setup rows as one JSON document with `version` 1 and a `settings` object keyed by row id. Entries and keys MUST be sorted, formatting MUST be stable, and a listed row with only inherited values produces no entry.
 
 #### Scenario: Export contains only exposed portable values
 
 - **WHEN** the user exports settings
-- **THEN** the file contains one entry per setup row with an exposed value and no entry for any other row
+- **THEN** the file contains one entry per setup row with an explicit exposed value from the mirror's user layer, only scalars, scalar literals including a non-string choice, and nested plain-object groups, and no secret, expression, array, container union, timestamp, or host name
+
+#### Scenario: Inherited-only row produces no entry
+
+- **WHEN** a listed row has only inherited values and no explicit user-layer values
+- **THEN** the exported document contains no entry for that row
 
 #### Scenario: Enum choice is portable
 
@@ -103,8 +108,8 @@ The page SHALL export the values that the settings surface exposes for setup row
 
 #### Scenario: Non-portable value is excluded
 
-- **WHEN** an exposed value is an unevaluated expression, an array, or a container union
-- **THEN** the file omits that value and the page reports how many values were excluded
+- **WHEN** an exposed value is an unevaluated expression, an array, a container union, a schema-disabled field, or a configured secret
+- **THEN** the file omits that value and the page reports how many values were excluded, including when the exported `settings` object is empty
 
 #### Scenario: Repeated export is identical
 
@@ -146,7 +151,7 @@ Import SHALL preserve effective values rather than stored override records: when
 
 #### Scenario: Null value rejects the row
 
-- **WHEN** a named field's supplied value is null or has a type outside the field's schema type and literals
+- **WHEN** a named field's supplied value is null, has a type outside the field's schema type and literals, or a number is outside the field's schema bounds
 - **THEN** the whole row is rejected before validation normalizes the value and no field of it is written
 
 #### Scenario: Unsupported document is refused
@@ -180,7 +185,7 @@ The export MUST NOT contain a value for any schema-declared secret slot, and the
 
 #### Scenario: Import refuses a secret path
 
-- **WHEN** the imported document supplies a path that the row's schema declares secret
+- **WHEN** the imported document supplies a path that the row's schema declares secret, including a child of a root-level secret slot
 - **THEN** that row is rejected and no secret value is written
 
 ### Requirement: File-only configuration is named

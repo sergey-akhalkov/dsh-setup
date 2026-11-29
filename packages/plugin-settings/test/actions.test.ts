@@ -6,6 +6,7 @@ import {
   resetRow,
   saveRow,
 } from '../src/client/actions.ts'
+import { getPath, hasPath } from '../src/client/model.ts'
 import type { SettingsOp } from '../src/client/portable.ts'
 import { BASE, settingsRow, settingsViewOf, VALUE } from './fixtures.ts'
 
@@ -18,18 +19,24 @@ interface FakeCall {
 interface FakeBehaviour {
   readonly revision?: number
   readonly afterRevision?: number
+  readonly afterEnsureRevision?: number
   readonly mutate?: (call: FakeCall, index: number) => Promise<boolean> | boolean
+  readonly ensure?: () => Promise<void>
 }
 
 function fakeForms(behaviour: FakeBehaviour = {}): {
   forms: ConfigFormsLike
   calls: FakeCall[]
   reads: string[]
+  ensured: number
 } {
   const calls: FakeCall[] = []
   const reads: string[] = []
+  const state = { ensured: 0, reloaded: false }
   const snapshot = (): ConfigFormSnapshotLike => ({
-    revision: behaviour.afterRevision ?? behaviour.revision ?? 3,
+    revision: state.reloaded
+      ? (behaviour.afterEnsureRevision ?? behaviour.afterRevision ?? behaviour.revision ?? 3)
+      : (behaviour.afterRevision ?? behaviour.revision ?? 3),
     writable: true,
   })
   const form = {
@@ -49,11 +56,18 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
       describe: () => ({
         getSnapshot: () => ({ status: 'ready', error: null }),
         subscribe: () => () => undefined,
-        ensure: async () => undefined,
+        ensure: async () => {
+          state.ensured += 1
+          state.reloaded = true
+          await behaviour.ensure?.()
+        },
       }),
     },
     calls,
     reads,
+    get ensured() {
+      return state.ensured
+    },
   }
 }
 
@@ -154,6 +168,45 @@ describe('interactive writes', () => {
     await expect(
       resetRow(forms, settingsRow({ user: { count: 7 }, value: { ...VALUE, count: 7 } })),
     ).resolves.toMatchObject({ kind: 'unconfirmed', message: 'connection lost' })
+  })
+
+  it('re-reads the mirror after a lost response and keeps the outcome unconfirmed', async () => {
+    let throws = true
+    const fake = fakeForms({
+      revision: 3,
+      afterEnsureRevision: 4,
+      mutate: () => {
+        if (throws) throw new Error('connection lost')
+        return true
+      },
+    })
+    const outcome = await saveRow(fake.forms, settingsRow(), { count: 7 })
+    expect(outcome).toMatchObject({ kind: 'unconfirmed', revision: 4 })
+    expect(fake.ensured).toBe(1)
+
+    throws = false
+    const { forms: clean, ensured: cleanEnsured } = fakeForms({
+      mutate: () => true,
+    })
+    await expect(saveRow(clean, settingsRow(), { count: 7 })).resolves.toEqual({ kind: 'saved' })
+    expect(cleanEnsured).toBe(0)
+  })
+
+  it('keeps the last observed revision when the mirror reload fails', async () => {
+    const { forms } = fakeForms({
+      revision: 3,
+      mutate: () => {
+        throw new Error('lost')
+      },
+      ensure: async () => {
+        throw new Error('reload failed')
+      },
+    })
+    await expect(saveRow(forms, settingsRow(), { count: 7 })).resolves.toEqual({
+      kind: 'unconfirmed',
+      message: 'lost',
+      revision: 3,
+    })
   })
 
   it('never reads or writes a row outside the page scope', async () => {
@@ -300,5 +353,134 @@ describe('apply-only import', () => {
       { op: 'set', path: ['mode'], value: 'off' },
     ])
     expect(JSON.stringify(calls[0]?.ops)).not.toContain('unset')
+  })
+})
+
+/** Deep merge the inherited layer under the stored user layer. */
+function merge(
+  base: Record<string, unknown>,
+  user: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...base }
+  for (const [key, value] of Object.entries(user)) {
+    const inherited = merged[key]
+    merged[key] =
+      typeof inherited === 'object' &&
+      inherited !== null &&
+      typeof value === 'object' &&
+      value !== null &&
+      !Array.isArray(value)
+        ? merge(inherited as Record<string, unknown>, value as Record<string, unknown>)
+        : value
+  }
+  return merged
+}
+
+function removeAt(target: Record<string, unknown>, path: readonly string[]): void {
+  let node: Record<string, unknown> | undefined = target
+  for (const key of path.slice(0, -1)) {
+    const child = node?.[key]
+    node =
+      typeof child === 'object' && child !== null ? (child as Record<string, unknown>) : undefined
+  }
+  if (node !== undefined) delete node[path[path.length - 1] as string]
+}
+
+/** A stateful settings controller that applies ops and drops an equal row config. */
+function statefulForms(base: Record<string, unknown>, initial: Record<string, unknown>) {
+  let user = structuredClone(initial)
+  let revision = 3
+  const effective = (): Record<string, unknown> => merge(base, user)
+  const forms: ConfigFormsLike = {
+    get: () => ({
+      getSnapshot: (): ConfigFormSnapshotLike => ({ revision, writable: true }),
+      async mutate(ops, expected): Promise<boolean> {
+        if (expected !== undefined && expected !== revision) return false
+        for (const op of ops) {
+          if (op.op === 'set') {
+            let node = user
+            for (const key of op.path.slice(0, -1)) {
+              const child = node[key]
+              if (typeof child !== 'object' || child === null) node[key] = {}
+              node = node[key] as Record<string, unknown>
+            }
+            node[op.path[op.path.length - 1] as string] = op.value
+          } else {
+            removeAt(user, op.path)
+          }
+        }
+        // The config editor deletes a row's profile config when the result
+        // equals its inherited config, dropping unnamed explicit defaults.
+        if (JSON.stringify(effective()) === JSON.stringify(base)) user = {}
+        revision += 1
+        return true
+      },
+    }),
+    describe: () => ({
+      getSnapshot: () => ({ status: 'ready', error: null }),
+      subscribe: () => () => undefined,
+      ensure: async () => undefined,
+    }),
+  }
+  return { forms, effective, stored: () => user }
+}
+
+describe('stateful writes', () => {
+  it('reset preserves a configured secret and adopts a changed base', async () => {
+    const { forms, effective, stored } = statefulForms(
+      { ...BASE, count: 5 },
+      { count: 7, token: 'configured' },
+    )
+    const row = settingsRow({
+      user: { count: 7, token: 'configured' },
+      value: { ...VALUE, count: 7 },
+      base: { ...BASE, count: 5 },
+      secrets: [{ path: ['token'], set: true }],
+    })
+    await expect(resetRow(forms, row)).resolves.toEqual({ kind: 'saved' })
+    expect(stored()).toEqual({ token: 'configured' })
+    expect(effective().count).toBe(5)
+  })
+
+  it('resets an optional field with no inherited value to absence', async () => {
+    const { forms, effective, stored } = statefulForms(noName(), { name: 'other' })
+    const row = settingsRow({
+      user: { name: 'other' },
+      value: { ...VALUE, name: 'other' },
+      base: noName(),
+      secrets: [],
+    })
+    await expect(resetRow(forms, row)).resolves.toEqual({ kind: 'saved' })
+    expect(stored()).toEqual({})
+    expect(hasPath(effective(), ['name'])).toBe(false)
+  })
+
+  it('applies an equal-to-inherited import and drops the unnamed explicit default', async () => {
+    const base = { count: 3, flag: true }
+    const { forms, effective, stored } = statefulForms(base, { count: 7, flag: true })
+    const row = settingsRow({
+      schema: {
+        uid: 900,
+        refs: {
+          '900': { type: 'object', meta: {}, dict: { count: 12, flag: 11 } },
+          '12': { type: 'number', meta: { default: 3, min: 0, max: 10 } },
+          '11': { type: 'boolean', meta: { default: true } },
+        },
+      },
+      user: { count: 7, flag: true },
+      value: { count: 7, flag: true },
+      base,
+      secrets: [],
+    })
+    const outcome = await importSettings(
+      forms,
+      [row],
+      JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 3 } } }),
+    )
+    if (!outcome.ok) throw new Error('unexpected refusal')
+    expect(outcome.results[0]?.status).toBe('applied')
+    expect(stored()).toEqual({})
+    expect(effective()).toEqual({ count: 3, flag: true })
+    expect(getPath(effective(), ['flag'])).toBe(true)
   })
 })

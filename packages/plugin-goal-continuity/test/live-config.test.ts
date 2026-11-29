@@ -1,6 +1,26 @@
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Volatile } from '@deepseek-ai/cordis'
+import {
+  Config,
+  DEFAULT_CHECKPOINT_CONFIG,
+  DEFAULT_CONFIG,
+  goalContinuityStateDirectory,
+  resolveConfig,
+} from '@dsh-setup/plugin-goal-continuity'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Config, resolveConfig } from '../lib/index.js'
+import { BlockReviewHarness } from './block-review-harness.js'
 import { CheckpointHarness, type CheckpointHarnessOptions } from './checkpoint-harness.js'
 import { noticeText } from './harness.js'
 
@@ -77,20 +97,6 @@ describe('volatile goal-continuity fields', () => {
     return created.harness
   }
 
-  it('re-reads defaultOnPending when the assumption policy is queried', async () => {
-    let enabled = true
-    const harness = await create({
-      config: { defaultOnPending: reference(() => enabled) } as never,
-    })
-    harness.ctx.provide('subagents', {
-      getProvider: () => ({ capabilities: { agentPreset: true }, inheritsParentContext: false }),
-    } as never)
-    const status = harness.ctx.get('goalContinuityStatus') as { defaultOnPending: boolean }
-    expect(status.defaultOnPending).toBe(true)
-    enabled = false
-    expect(status.defaultOnPending).toBe(false)
-  })
-
   it('re-reads checkpoint.maxBlocks on the next close refusal', async () => {
     let maxBlocks = 10
     const harness = await create({
@@ -120,6 +126,90 @@ describe('volatile goal-continuity fields', () => {
     expect(wide.length).toBeGreaterThan(tight.length)
   })
 
+  it('records a pending assumption from the live defaultOnPending, not the mount value', async () => {
+    const DEFAULT_LABEL = 'Use the stand mode context (Recommended)'
+    const ASK = {
+      questions: [
+        {
+          id: 'stand-mode-context',
+          question: 'Which context should the stand mode use?',
+          options: [
+            { label: DEFAULT_LABEL, description: 'keeps the fast path' },
+            { label: 'Use the session context' },
+          ],
+        },
+      ],
+    }
+    const verdict = (): string =>
+      `\`\`\`json\n${JSON.stringify({
+        verdict: 'blocker',
+        classification: {
+          kind: 'operational',
+          default: DEFAULT_LABEL,
+          reversible: true,
+          resource: 'workspace',
+        },
+        evidence: [],
+        confidence: 'high',
+      })}\n\`\`\``
+    const assumptionFile = (
+      target: Awaited<ReturnType<typeof BlockReviewHarness.create>>['harness'],
+      callId: string,
+    ): string =>
+      join(
+        goalContinuityStateDirectory(target.workspace, target.session.id),
+        'assumptions',
+        `${callId}.json`,
+      )
+    const roundTurn = (
+      target: Awaited<ReturnType<typeof BlockReviewHarness.create>>['harness'],
+    ): void => {
+      target.turnStart()
+      const goal = target.goal
+      if (goal === undefined) throw new Error('test goal missing')
+      goal.roundsStarted = 3
+      target.goalRound(goal, 3)
+    }
+
+    let enabled = true
+    const disabled = await BlockReviewHarness.create(
+      { respond: verdict },
+      { defaultOnPending: reference(() => enabled) } as never,
+      {},
+    )
+    try {
+      roundTurn(disabled.harness)
+      enabled = false
+      const gate = await disabled.harness.question(ASK)
+      expect(gate.decision).toEqual({ kind: 'allow' })
+      disabled.harness.dispatchQuestion(gate.callId, { pending: true, callId: gate.callId })
+      await disabled.harness.checkpoint(SERIAL)
+      expect(existsSync(assumptionFile(disabled.harness, gate.callId))).toBe(false)
+    } finally {
+      await disabled.cleanup()
+    }
+
+    let lateEnabled = false
+    const enabledHarness = await BlockReviewHarness.create(
+      { respond: verdict },
+      { defaultOnPending: reference(() => lateEnabled) } as never,
+      {},
+    )
+    try {
+      roundTurn(enabledHarness.harness)
+      lateEnabled = true
+      const gate = await enabledHarness.harness.question(ASK)
+      enabledHarness.harness.dispatchQuestion(gate.callId, {
+        pending: true,
+        callId: gate.callId,
+      })
+      await enabledHarness.harness.checkpoint(SERIAL)
+      expect(existsSync(assumptionFile(enabledHarness.harness, gate.callId))).toBe(true)
+    } finally {
+      await enabledHarness.cleanup()
+    }
+  })
+
   it('re-reads checkpoint.laneStaleCheckpoints on the next checkpoint request', async () => {
     let threshold = 2
     const harness = await create({
@@ -137,6 +227,27 @@ describe('volatile goal-continuity fields', () => {
     threshold = 10
     await harness.turnStopping(3)
     expect(noticeText(harness.steers[1] as never)).not.toContain('Stale lanes')
+  })
+
+  it('enforces the consumer bounds and rejects explicit null', () => {
+    const bounded = Config({
+      checkpoint: { maxBlocks: 0, maxMessageChars: 200, laneStaleCheckpoints: 1 },
+    })
+    expect(bounded.checkpoint.maxBlocks.get()).toBe(0)
+    expect(bounded.checkpoint.maxMessageChars.get()).toBe(200)
+    expect(bounded.checkpoint.laneStaleCheckpoints.get()).toBe(1)
+    for (const [field, value] of [
+      ['maxBlocks', 101],
+      ['maxMessageChars', 20_001],
+      ['laneStaleCheckpoints', 0],
+    ] as const) {
+      expect(() => Config({ checkpoint: { [field]: value } })).toThrow(/checkpoint/u)
+    }
+    expect(() => Config({ checkpoint: { maxBlocks: null } })).toThrow(/must not be null/u)
+    expect(() => Config({ defaultOnPending: null })).toThrow(/must not be null/u)
+    const omitted = Config({})
+    expect(omitted.defaultOnPending.get()).toBe(DEFAULT_CONFIG.defaultOnPending)
+    expect(omitted.checkpoint.maxMessageChars.get()).toBe(DEFAULT_CHECKPOINT_CONFIG.maxMessageChars)
   })
 
   it('resolves every converted field from its live reference', () => {
@@ -172,9 +283,42 @@ describe('volatile goal-continuity fields', () => {
 })
 
 describe('standalone projection', () => {
+  const packageDir = fileURLToPath(new URL('..', import.meta.url))
   const projected = volatilePaths(
     Config.toJSON() as unknown as { uid: number; refs: Record<string, unknown> },
   )
+
+  function dependencyRoot(name: string): string {
+    const require = createRequire(join(packageDir, 'package.json'))
+    let directory = dirname(require.resolve(name))
+    for (;;) {
+      if (existsSync(join(directory, 'package.json'))) return directory
+      const parent = dirname(directory)
+      if (parent === directory) throw new Error(`no package root for ${name}`)
+      directory = parent
+    }
+  }
+
+  /** Load the built package with only its declared runtime dependencies. */
+  async function loadInstalled(): Promise<typeof import('@dsh-setup/plugin-goal-continuity')> {
+    const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>
+    }
+    const fixture = mkdtempSync(join(tmpdir(), 'goal-continuity-install-'))
+    try {
+      cpSync(join(packageDir, 'lib'), join(fixture, 'lib'), { recursive: true })
+      for (const dependency of Object.keys(manifest.dependencies ?? {})) {
+        const target = join(fixture, 'node_modules', ...dependency.split('/'))
+        mkdirSync(dirname(target), { recursive: true })
+        symlinkSync(dependencyRoot(dependency), target, 'junction')
+      }
+      return (await import(
+        pathToFileURL(join(fixture, 'lib', 'index.js')).href
+      )) as typeof import('@dsh-setup/plugin-goal-continuity')
+    } finally {
+      rmSync(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    }
+  }
 
   it('projects exactly the four live fields without the setup bundle', () => {
     expect(projected).toEqual([
@@ -183,6 +327,16 @@ describe('standalone projection', () => {
       'checkpoint.maxMessageChars',
       'defaultOnPending',
     ])
+  })
+
+  it('loads from an isolated production-dependency fixture with the same projection', async () => {
+    const installed = await loadInstalled()
+    expect(
+      volatilePaths(
+        installed.Config.toJSON() as unknown as { uid: number; refs: Record<string, unknown> },
+      ),
+    ).toEqual(projected)
+    expect(installed.resolveConfig({})).toEqual(DEFAULT_CONFIG)
   })
 
   it('never projects a registration-bound, mirrored, or timer field', () => {

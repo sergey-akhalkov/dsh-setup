@@ -351,6 +351,10 @@ export class ReviewScheduler {
         // Capture the checkout's own unit thread before the attempt, so a runtime
         // without trusted metadata can still only ever claim `inferred`.
         entry.threadBefore = threadIdOf(await readReviewThreadEntry(reviewCwdOf(entry), entry.snapshotKey).catch(() => undefined));
+        // Each attempt reads the live timeout once and stamps it on its request, so
+        // both the activation deadline and the settlement use the same value.
+        const timeoutMs = this.host.readTimeoutMs?.() ?? entry.request.timeoutMs;
+        entry.request = { ...entry.request, timeoutMs };
         // The attempt's own record carries the transport attempt it settled.
         const attempt = await beginReviewAttempt(this.attemptRequest(entry));
         // Disposal can land while the asynchronous preparation reads its inputs.
@@ -365,7 +369,7 @@ export class ReviewScheduler {
             // classifier and keeps its deadline across the retry backoff. A hanging
             // activation must not outlive the timeout: publish and quarantine it.
             const started = await new Promise((resolve, reject) => {
-                timer = setTimeout(() => resolve('timeout'), entry.request.timeoutMs);
+                timer = setTimeout(() => resolve('timeout'), timeoutMs);
                 attempt.started.then(() => resolve('started'), (error) => reject(error));
             });
             if (started === 'timeout') {

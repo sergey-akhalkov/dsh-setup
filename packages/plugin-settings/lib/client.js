@@ -65,8 +65,9 @@ window.__ModuleLoader__.load({
       formExplicitDefault: "Explicit default (same as inherited)",
       formInherited: "Inherited: {value}",
       formInheritingNone: "No inherited value",
-      formResetNote: "Reset restores the inherited values in one write and never removes the row from the profile. A secret field is never named, so a configured secret stays configured.",
+      formResetNote: "Reset restores the inherited values in one write. If the result equals the inherited config, the Host may remove the stored profile config of the row, including explicit defaults the reset did not name; their effective values are unchanged. A secret field is never named, so a configured secret stays configured.",
       formResetDefaultNote: "A field still recorded equal to its inherited value is shown as an explicit default.",
+      formDisabled: "This field is disabled in its schema and cannot be edited.",
       formUnsupported: "{count} value(s) are read-only because their shape cannot be edited here.",
       formExpressions: "{count} unevaluated expression(s) are read-only and excluded from export.",
       formSecretConfigured: "Configured",
@@ -96,9 +97,10 @@ window.__ModuleLoader__.load({
       formResetNothing: "No explicit editable value to reset.",
       exportButton: "Export settings",
       exportEmpty: "No value exists: the exported document has an empty settings object.",
+      exportEmptyExcluded: "No portable value exists; {count} non-portable value(s), including configured secrets, were excluded.",
       exportDone: "Exported the setup settings; {count} non-portable value(s) were excluded.",
       importButton: "Apply settings file",
-      importHint: "Import applies only the values the file names and never removes a value; a re-import of an export is a no-op. Each row is written atomically, and a rejected row does not block the others.",
+      importHint: "Import applies only the values the file names and never removes a value; a re-import of an export is a no-op. Each row is written atomically, and a rejected row does not block the others. Import preserves effective values, not stored override records: if the write makes a row equal to its inherited config, the Host may drop the stored explicit-default records, and their effective values are unchanged.",
       importInvalid: "The file was not applied: {reason}",
       importMissingFile: "Choose a JSON settings file first.",
       importReport: "Import report",
@@ -120,13 +122,16 @@ window.__ModuleLoader__.load({
     function pathKey(path) {
       return path.join(".");
     }
+    function pathStartsWith(path, prefix) {
+      return prefix.length <= path.length && prefix.every((segment, index) => segment === path[index]);
+    }
     function isPlainObject(value) {
       if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
       const proto = Object.getPrototypeOf(value);
       return proto === Object.prototype || proto === null;
     }
     function isExpression(value) {
-      return isPlainObject(value) && Object.keys(value).length === 1 && typeof value.__jsExpr === "string";
+      return isPlainObject(value) && typeof value.__jsExpr === "string";
     }
     function getPath(value, path) {
       let current = value;
@@ -153,13 +158,16 @@ window.__ModuleLoader__.load({
       if (typeof ref !== "number" && typeof ref !== "string") return void 0;
       return envelope.refs[String(ref)];
     }
+    function isScalarLiteral(value) {
+      return typeof value === "string" || typeof value === "boolean" || typeof value === "number" && Number.isFinite(value);
+    }
     function literalsOf(envelope, node) {
-      if (node.type === "const") return typeof node.value === "string" ? [node.value] : void 0;
+      if (node.type === "const") return isScalarLiteral(node.value) ? [node.value] : void 0;
       if (node.type !== "union") return void 0;
       const values = [];
       for (const member of node.list ?? []) {
         const child = nodeOf(envelope, member);
-        if (child?.type !== "const" || typeof child.value !== "string") return void 0;
+        if (child?.type !== "const" || !isScalarLiteral(child.value)) return void 0;
         values.push(child.value);
       }
       return values.length === 0 ? void 0 : values;
@@ -174,15 +182,10 @@ window.__ModuleLoader__.load({
       return "unsupported";
     }
     function secretConfigured(secrets, path) {
-      const key = pathKey(path);
-      return secrets.some((secret) => pathKey(secret.path) === key && secret.set);
+      return secrets.some((secret) => secret.set && pathStartsWith(path, secret.path));
     }
     function secretAt(secrets, path) {
-      const key = pathKey(path);
-      return secrets.some((secret) => {
-        const entry = pathKey(secret.path);
-        return key === entry || key.startsWith(`${entry}.`);
-      });
+      return secrets.some((secret) => pathStartsWith(path, secret.path));
     }
     function buildFormModel(namespace) {
       const editable = [];
@@ -194,6 +197,7 @@ window.__ModuleLoader__.load({
       const empty = () => Object.freeze({
         fields: [],
         editable: [],
+        declaresEditable: false,
         excluded: 0,
         expressions: 0,
         unsupported: 0,
@@ -204,21 +208,33 @@ window.__ModuleLoader__.load({
       if (typeof envelope.refs !== "object" || envelope.refs === null) return empty();
       const schema = envelope;
       const root = nodeOf(schema, schema.uid);
-      const fieldsOf = (node, path) => {
+      const rootSecret = secretAt(secrets, []) || root?.meta?.role === "secret";
+      const declaresEditable = (node) => {
+        if (node.meta?.role === "secret") return false;
+        if (node.type === "object") {
+          return Object.values(node.dict ?? {}).some((ref) => {
+            const child = nodeOf(schema, ref);
+            return child !== void 0 && child.meta?.hidden !== true && declaresEditable(child);
+          });
+        }
+        return node.type === "boolean" || node.type === "number" || node.type === "string" || literalsOf(schema, node) !== void 0;
+      };
+      const fieldsOf = (node, path, disabled2, inheritedSecret) => {
         const children = [];
         for (const [key, ref] of Object.entries(node.dict ?? {})) {
           const child = nodeOf(schema, ref);
           if (child === void 0 || child.meta?.hidden === true) continue;
-          children.push(...fieldOf(child, [...path, key]));
+          children.push(...fieldOf(child, [...path, key], disabled2, inheritedSecret));
         }
         return children;
       };
-      const fieldOf = (node, path) => {
+      const fieldOf = (node, path, inheritedDisabled, inheritedSecret) => {
         const user = getPath(namespace.user, path);
         const value = getPath(namespace.value, path);
         const inherited = getPath(namespace.base, path);
         const explicit = hasPath(namespace.user, path);
-        const secret = node.meta?.role === "secret" || secretAt(secrets, path);
+        const secret = inheritedSecret || node.meta?.role === "secret" || secretAt(secrets, path);
+        const disabled2 = inheritedDisabled || node.meta?.disabled === true;
         const label = humanize(path[path.length - 1] ?? "");
         const common = {
           path,
@@ -228,6 +244,7 @@ window.__ModuleLoader__.load({
           inherited,
           explicit,
           explicitDefault: explicit && (typeof user === "boolean" || typeof user === "number" || typeof user === "string") && user === inherited,
+          disabled: disabled2,
           secret,
           secretConfigured: secretConfigured(secrets, path)
         };
@@ -239,7 +256,13 @@ window.__ModuleLoader__.load({
           return [{ ...common, kind: "expression", reason: "expression" }];
         }
         if (node.type === "object") {
-          return [{ ...common, kind: "group", children: fieldsOf(node, path) }];
+          return [
+            {
+              ...common,
+              kind: "group",
+              children: fieldsOf(node, path, disabled2, secret)
+            }
+          ];
         }
         const literals = literalsOf(schema, node);
         if (literals !== void 0) {
@@ -272,21 +295,42 @@ window.__ModuleLoader__.load({
             if (field.explicit && !field.secret) excluded += 1;
             continue;
           }
+          if (field.disabled) {
+            if (field.explicit && !field.secret) excluded += 1;
+            continue;
+          }
           if (field.secret) continue;
           editable.push(field);
         }
       };
       const fields = [];
+      const disabled = root?.meta?.disabled === true;
+      const declares = root !== void 0 && !rootSecret && declaresEditable(root);
+      if (!rootSecret && (isExpression(namespace.user) || isExpression(namespace.value))) {
+        expressions += 1;
+        hasExplicit = isExpression(namespace.user);
+        if (hasExplicit) excluded += 1;
+        return Object.freeze({
+          fields: [],
+          editable: [],
+          declaresEditable: declares,
+          excluded,
+          expressions,
+          unsupported,
+          hasExplicit
+        });
+      }
       for (const [key, ref] of Object.entries(root?.dict ?? {})) {
         const node = nodeOf(schema, ref);
         if (node === void 0 || node.meta?.hidden === true) continue;
-        const list = fieldOf(node, [key]);
+        const list = fieldOf(node, [key], disabled, rootSecret);
         fields.push(...list);
         flatten(list);
       }
       return Object.freeze({
         fields,
         editable,
+        declaresEditable: declares,
         excluded,
         expressions,
         unsupported,
@@ -295,14 +339,21 @@ window.__ModuleLoader__.load({
     }
     function settingsView(snapshot) {
       const view = snapshot.view;
+      const canExport = view !== void 0 && snapshot.status === "ready" && snapshot.error === null;
       if (view === void 0) {
-        return { status: snapshot.status, writable: false, error: snapshot.error, rows: [] };
+        return {
+          status: snapshot.status,
+          writable: false,
+          canExport: false,
+          error: snapshot.error,
+          rows: []
+        };
       }
       const rows = [];
       for (const namespace of view.namespaces) {
         if (!namespace.ns.startsWith(SETUP_PREFIX)) continue;
         const model = buildFormModel(namespace);
-        if (model.editable.length === 0) continue;
+        if (!model.declaresEditable) continue;
         rows.push({
           id: namespace.ns,
           name: displayName(namespace.ns),
@@ -318,6 +369,7 @@ window.__ModuleLoader__.load({
       return {
         status: snapshot.status,
         writable: view.writable,
+        canExport,
         error: snapshot.error,
         rows
       };
@@ -359,13 +411,19 @@ window.__ModuleLoader__.load({
       if (field.kind === "boolean") return typeof value === "boolean";
       if (field.kind === "number") return typeof value === "number" && Number.isFinite(value);
       if (field.kind === "string") return typeof value === "string";
-      if (field.kind === "choice")
-        return typeof value === "string" && (field.choices ?? []).includes(value);
+      if (field.kind === "choice") return (field.choices ?? []).some((choice) => choice === value);
       return false;
     }
     function collect(field, user, target, excluded) {
-      if (field.secret) return;
+      if (field.secret) {
+        if (field.secretConfigured) excluded.count += 1;
+        return;
+      }
       const present = hasPath(user, field.path);
+      if (field.disabled) {
+        if (present) excluded.count += 1;
+        return;
+      }
       if (field.kind === "group") {
         const value2 = getPath(user, field.path);
         if (!present) return;
@@ -392,6 +450,10 @@ window.__ModuleLoader__.load({
       const excluded = { count: 0 };
       const entries = [];
       for (const row of view.rows) {
+        if (isExpression(row.user)) {
+          excluded.count += 1;
+          continue;
+        }
         const values = {};
         for (const field of row.model.fields) collect(field, row.user, values, excluded);
         if (Object.keys(values).length > 0)
@@ -434,45 +496,64 @@ window.__ModuleLoader__.load({
         }
       };
     }
-    function suppliedLeaves(value, prefix) {
-      if (isExpression(value)) {
-        return `uses an unevaluated expression at "${prefix.join(".") || "."}"`;
-      }
-      if (Array.isArray(value)) {
-        return [{ path: prefix, value }];
-      }
-      if (isPlainObject(value)) {
-        if (Object.keys(value).length === 0) return [{ path: prefix, value }];
-        const leaves = [];
-        for (const [key, child] of Object.entries(value)) {
-          const nested = suppliedLeaves(child, [...prefix, key]);
-          if (typeof nested === "string") return nested;
-          leaves.push(...nested);
-        }
-        return leaves;
-      }
-      return [{ path: prefix, value }];
-    }
-    function fieldAt(fields, path) {
-      const key = pathKey(path);
-      for (const field of fields) {
-        if (pathKey(field.path) === key) return field;
-        const child = fieldAt(field.children ?? [], path);
-        if (child !== void 0) return child;
-      }
-      return void 0;
-    }
     function shapeError(field, value) {
       if (value === null) return "null is not an accepted value";
       if (field.kind === "boolean") return typeof value === "boolean" ? void 0 : "must be a boolean";
       if (field.kind === "number") {
-        return typeof value === "number" && Number.isFinite(value) ? void 0 : "must be a finite number";
+        if (typeof value !== "number" || !Number.isFinite(value)) return "must be a finite number";
+        if (field.min !== void 0 && value < field.min) return `must be at least ${String(field.min)}`;
+        if (field.max !== void 0 && value > field.max) return `must be at most ${String(field.max)}`;
+        return void 0;
       }
       if (field.kind === "string") return typeof value === "string" ? void 0 : "must be a string";
       if (field.kind === "choice") {
-        return typeof value === "string" && (field.choices ?? []).includes(value) ? void 0 : `must be one of ${(field.choices ?? []).map((choice) => `"${choice}"`).join(", ")}`;
+        return (field.choices ?? []).some((choice) => choice === value) ? void 0 : `must be one of ${(field.choices ?? []).map((choice) => JSON.stringify(choice)).join(", ")}`;
       }
       return "is not a portable scalar field";
+    }
+    function planSection(row, section) {
+      const ops = [];
+      const walk = (fields, values, prefix) => {
+        for (const [key, value] of Object.entries(values)) {
+          const path = [...prefix, key];
+          const field = fields.find(
+            (candidate) => candidate.path.length === path.length && candidate.path[prefix.length] === key
+          );
+          if (field === void 0) {
+            return `"${path.join(".")}" is not an editable, portable field of ${row.id}`;
+          }
+          if (field.secret) {
+            return `"${path.join(".")}" is a secret field and cannot be imported`;
+          }
+          if (field.disabled) {
+            return `"${path.join(".")}" is disabled by its schema and cannot be imported`;
+          }
+          if (field.kind === "group") {
+            if (isExpression(value)) {
+              return `uses an unevaluated expression at "${path.join(".")}"`;
+            }
+            if (!isPlainObject(value)) {
+              return `"${path.join(".")}" is not a portable scalar field`;
+            }
+            if (Object.keys(value).length === 0) continue;
+            const nested = walk(field.children ?? [], value, path);
+            if (nested !== void 0) return nested;
+            continue;
+          }
+          if (isExpression(value)) {
+            return `uses an unevaluated expression at "${path.join(".")}"`;
+          }
+          if (field.kind === "expression" || field.kind === "unsupported") {
+            return `"${path.join(".")}" cannot be reproduced from a portable file`;
+          }
+          const shape = shapeError(field, value);
+          if (shape !== void 0) return `"${path.join(".")}" ${shape}`;
+          if (!sameScalar(field, value)) ops.push({ op: "set", path: [...field.path], value });
+        }
+        return void 0;
+      };
+      const reason = walk(row.model.fields, section, []);
+      return reason === void 0 ? { ops } : { reason };
     }
     function planImport(rows, document2) {
       const plans = [];
@@ -497,45 +578,14 @@ window.__ModuleLoader__.load({
           plans.push({ id, row, status: "unchanged", ops: [] });
           continue;
         }
-        const supplied = suppliedLeaves(section, []);
-        if (typeof supplied === "string") {
-          plans.push({ id, row, status: "rejected", reason: supplied, ops: [] });
-          continue;
+        const plan = planSection(row, section);
+        if ("reason" in plan) {
+          plans.push({ id, row, status: "rejected", reason: plan.reason, ops: [] });
+        } else if (plan.ops.length === 0) {
+          plans.push({ id, row, status: "unchanged", ops: [] });
+        } else {
+          plans.push({ id, row, ops: plan.ops });
         }
-        const ops = [];
-        let rejection;
-        for (const leaf of supplied) {
-          const field = fieldAt(row.model.fields, leaf.path);
-          if (field === void 0) {
-            rejection = `"${leaf.path.join(".")}" is not an editable, portable field of ${id}`;
-            break;
-          }
-          if (field.secret) {
-            rejection = `"${leaf.path.join(".")}" is a secret field and cannot be imported`;
-            break;
-          }
-          if (field.kind === "group") {
-            if (isPlainObject(leaf.value) && Object.keys(leaf.value).length === 0) continue;
-            rejection = `"${leaf.path.join(".")}" is not a portable scalar field`;
-            break;
-          }
-          if (field.kind === "expression" || field.kind === "unsupported") {
-            rejection = `"${leaf.path.join(".")}" cannot be reproduced from a portable file`;
-            break;
-          }
-          const shape = shapeError(field, leaf.value);
-          if (shape !== void 0) {
-            rejection = `"${leaf.path.join(".")}" ${shape}`;
-            break;
-          }
-          if (!sameScalar(field, leaf.value)) {
-            ops.push({ op: "set", path: leaf.path, value: leaf.value });
-          }
-        }
-        if (rejection !== void 0)
-          plans.push({ id, row, status: "rejected", reason: rejection, ops: [] });
-        else if (ops.length === 0) plans.push({ id, row, status: "unchanged", ops: [] });
-        else plans.push({ id, row, ops });
       }
       return plans;
     }
@@ -547,7 +597,13 @@ window.__ModuleLoader__.load({
         const accepted = await form.mutate(ops, row.revision);
         if (accepted) return { kind: "saved" };
       } catch (error) {
-        const observed = form.getSnapshot().revision;
+        let observed;
+        try {
+          await forms.describe().ensure();
+          observed = forms.get(row.id).getSnapshot().revision;
+        } catch {
+          observed = form.getSnapshot().revision;
+        }
         return {
           kind: "unconfirmed",
           message: error instanceof Error ? error.message : String(error),
@@ -710,10 +766,12 @@ window.__ModuleLoader__.load({
       const { t, rowId, field, draft, readOnly, onEdit } = props;
       const id = `dsh-setup-${rowId}-${pathKey(field.path)}`;
       const key = pathKey(field.path);
+      const fieldReadOnly = readOnly || field.disabled;
       if (field.kind === "group") {
-        return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("fieldset", { className: "dsh-setup-group", children: [
+        return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("fieldset", { className: "dsh-setup-group", disabled: field.disabled, children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("legend", { children: field.label }),
           field.description === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: field.description }),
+          field.disabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: t("formDisabled") }) : null,
           (field.children ?? []).map((child) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
             FieldControl,
             {
@@ -746,7 +804,7 @@ window.__ModuleLoader__.load({
           import_dsh_client_ui_primitives.Checkbox,
           {
             checked: current === true,
-            disabled: readOnly,
+            disabled: fieldReadOnly,
             label: field.label,
             onChange: (next) => {
               onEdit(key, next);
@@ -754,18 +812,21 @@ window.__ModuleLoader__.load({
           }
         );
       } else if (field.kind === "choice") {
+        const choices = field.choices ?? [];
+        const selected = choices.indexOf(current);
         control = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-setup-control", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { htmlFor: id, children: field.label }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
             "select",
             {
               id,
-              value: typeof current === "string" ? current : "",
-              disabled: readOnly,
+              value: selected === -1 ? "" : String(selected),
+              disabled: fieldReadOnly,
               onChange: (event) => {
-                onEdit(key, event.target.value);
+                const choice = choices[Number(event.target.value)];
+                if (choice !== void 0) onEdit(key, choice);
               },
-              children: (field.choices ?? []).map((choice) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: choice, children: choice }, choice))
+              children: choices.map((choice, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: String(index), children: String(choice) }, `${typeof choice}:${String(choice)}`))
             }
           )
         ] });
@@ -781,7 +842,7 @@ window.__ModuleLoader__.load({
               min: field.min,
               max: field.max,
               step: field.step,
-              disabled: readOnly,
+              disabled: fieldReadOnly,
               "aria-invalid": invalid ? "true" : void 0,
               onChange: (event) => {
                 const text = event.target.value.trim();
@@ -800,7 +861,7 @@ window.__ModuleLoader__.load({
               id,
               type: "text",
               value: typeof current === "string" ? current : valueText(current),
-              disabled: readOnly,
+              disabled: fieldReadOnly,
               onChange: (event) => {
                 onEdit(key, event.target.value);
               }
@@ -810,6 +871,7 @@ window.__ModuleLoader__.load({
       }
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup-field", children: [
         control,
+        field.disabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: t("formDisabled") }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FieldMeta, { t, field })
       ] });
     }
@@ -984,12 +1046,29 @@ window.__ModuleLoader__.load({
           return next;
         });
       };
+      const clearSubmitted = (id, submitted) => {
+        setDrafts((previous) => {
+          const current = previous[id];
+          if (current === void 0) return previous;
+          const remaining = { ...current.values };
+          for (const [key, value] of Object.entries(submitted)) {
+            if (Object.hasOwn(remaining, key) && Object.is(remaining[key], value)) delete remaining[key];
+          }
+          const next = { ...previous };
+          if (Object.keys(remaining).length === 0) delete next[id];
+          else next[id] = { ...current, values: remaining };
+          return next;
+        });
+      };
       const save = async (target) => {
+        const draft = drafts[target.id];
+        const submitted = draft?.values ?? {};
         setBusy(true);
         try {
-          const outcome = await saveRow(configForms, target, drafts[target.id] ?? {});
+          const captured = { ...target, revision: draft?.revision ?? target.revision };
+          const outcome = await saveRow(configForms, captured, submitted);
           setNotice(target.id, outcomeNotice(t, outcome, "save"));
-          if (outcome.kind === "saved") clearDrafts(target.id);
+          if (outcome.kind === "saved") clearSubmitted(target.id, submitted);
         } finally {
           setBusy(false);
         }
@@ -999,14 +1078,16 @@ window.__ModuleLoader__.load({
         try {
           const outcome = await resetRow(configForms, target);
           setNotice(target.id, outcomeNotice(t, outcome, "reset"));
-          if (outcome.kind === "saved") clearDrafts(target.id);
         } finally {
           setBusy(false);
         }
       };
       const exportAll = () => {
+        if (!view.canExport) return;
         const result = exportDocument(view);
-        setExportNotice(t(result.empty ? "exportEmpty" : "exportDone", { count: result.excluded }));
+        setExportNotice(
+          result.empty ? result.excluded === 0 ? t("exportEmpty") : t("exportEmptyExcluded", { count: result.excluded }) : t("exportDone", { count: result.excluded })
+        );
         download(result.text);
       };
       const importFile = async (file) => {
@@ -1018,9 +1099,6 @@ window.__ModuleLoader__.load({
         try {
           const outcome = await importSettings(configForms, view.rows, await file.text());
           setImportState({ ok: true, value: outcome });
-          if (outcome.ok && outcome.results.some((result) => result.status === "applied")) {
-            setDrafts({});
-          }
         } finally {
           setBusy(false);
         }
@@ -1077,15 +1155,21 @@ window.__ModuleLoader__.load({
             {
               t,
               row,
-              draft: drafts[row.id] ?? {},
+              draft: drafts[row.id]?.values ?? {},
               ...notices[row.id] === void 0 ? {} : { notice: notices[row.id] },
               busy,
               readOnly: !view.writable,
               onEdit: (key, value) => {
-                setDrafts((previous) => ({
-                  ...previous,
-                  [row.id]: { ...previous[row.id] ?? {}, [key]: value }
-                }));
+                setDrafts((previous) => {
+                  const current = previous[row.id] ?? { revision: row.revision, values: {} };
+                  return {
+                    ...previous,
+                    [row.id]: {
+                      revision: current.revision,
+                      values: { ...current.values, [key]: value }
+                    }
+                  };
+                });
               },
               onDiscard: () => {
                 clearDrafts(row.id);
@@ -1106,7 +1190,17 @@ window.__ModuleLoader__.load({
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-intro", children: t("intro") }),
         view.writable ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-notice", role: "note", children: t("readOnly") }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup-page-actions", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.Button, { type: "button", variant: "outline", size: "sm", onClick: exportAll, children: t("exportButton") }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            import_dsh_client_ui_primitives.Button,
+            {
+              type: "button",
+              variant: "outline",
+              size: "sm",
+              disabled: !view.canExport,
+              onClick: exportAll,
+              children: t("exportButton")
+            }
+          ),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-setup-control", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { htmlFor: "dsh-setup-import", children: t("importButton") }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -1117,7 +1211,9 @@ window.__ModuleLoader__.load({
                 accept: "application/json,.json",
                 disabled: !view.writable || busy,
                 onChange: (event) => {
-                  void importFile(event.target.files?.[0]);
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  void importFile(file);
                 }
               }
             )

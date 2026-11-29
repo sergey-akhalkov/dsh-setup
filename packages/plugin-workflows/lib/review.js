@@ -236,6 +236,14 @@ export const DEFAULT_REVIEW_QUEUE = Object.freeze({
     // together settle as queue-timeout before a slot frees.
     waitTimeoutMs: 1_200_000,
 });
+/** Inclusive bounds the queue consumers enforce per live numeric field. */
+export const REVIEW_QUEUE_LIMITS = {
+    maxAttempts: [1, 10],
+    baseDelayMs: [0, 3_600_000],
+    maxDelayMs: [0, 3_600_000],
+};
+/** Inclusive bounds the review timeout consumer enforces. */
+export const REVIEW_TIMEOUT_LIMITS = [1_000, 3_600_000];
 const REVIEW_QUEUE_KEYS = new Set([
     'enabled',
     'concurrency',
@@ -282,7 +290,7 @@ export function resolveReviewQueue(raw) {
         const value = current(raw[field]);
         if (value === undefined)
             return DEFAULT_REVIEW_QUEUE[field];
-        const [min, max] = field === 'maxAttempts' ? [1, 10] : field === 'baseDelayMs' ? [0, 3_600_000] : [0, 3_600_000];
+        const [min, max] = REVIEW_QUEUE_LIMITS[field];
         return integerIn(value, field, min, max);
     };
     // Validate the live fields once so a bad profile still fails the load.
@@ -325,7 +333,7 @@ export function resolveReviewTimeout(raw) {
     const review = current(raw.review);
     if (review === undefined)
         return DEFAULT_REVIEW_TIMEOUT_MS;
-    return integerIn(review, 'review', 1_000, 3_600_000);
+    return integerIn(review, 'review', REVIEW_TIMEOUT_LIMITS[0], REVIEW_TIMEOUT_LIMITS[1]);
 }
 /**
  * A live `timeouts.review` reader for the engine. It validates the profile once
@@ -339,7 +347,7 @@ export function resolveReviewTimeoutSource(raw) {
     const review = raw.review;
     return () => review === undefined
         ? DEFAULT_REVIEW_TIMEOUT_MS
-        : integerIn(current(review), 'review', 1_000, 3_600_000);
+        : integerIn(current(review), 'review', REVIEW_TIMEOUT_LIMITS[0], REVIEW_TIMEOUT_LIMITS[1]);
 }
 /** The review step's record phase; a task-scoped record is always phase "task". */
 export function reviewPhase(scope, phase) {

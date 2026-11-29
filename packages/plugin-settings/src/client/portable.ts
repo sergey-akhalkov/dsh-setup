@@ -15,7 +15,6 @@ import {
   hasPath,
   isExpression,
   isPlainObject,
-  pathKey,
   type SettingsRow,
   type SettingsView,
   sameScalar,
@@ -87,8 +86,7 @@ function portable(field: FieldModel, value: unknown): boolean {
   if (field.kind === 'boolean') return typeof value === 'boolean'
   if (field.kind === 'number') return typeof value === 'number' && Number.isFinite(value)
   if (field.kind === 'string') return typeof value === 'string'
-  if (field.kind === 'choice')
-    return typeof value === 'string' && (field.choices ?? []).includes(value)
+  if (field.kind === 'choice') return (field.choices ?? []).some((choice) => choice === value)
   return false
 }
 
@@ -99,8 +97,17 @@ function collect(
   target: Record<string, unknown>,
   excluded: { count: number },
 ): void {
-  if (field.secret) return
+  // A configured secret is a stored value the file cannot carry; count the
+  // presence marker without ever reading the value.
+  if (field.secret) {
+    if (field.secretConfigured) excluded.count += 1
+    return
+  }
   const present = hasPath(user, field.path)
+  if (field.disabled) {
+    if (present) excluded.count += 1
+    return
+  }
   if (field.kind === 'group') {
     const value = getPath(user, field.path)
     if (!present) return
@@ -133,6 +140,10 @@ export function exportDocument(view: SettingsView): ExportResult {
   const excluded = { count: 0 }
   const entries: Array<[string, Record<string, unknown>]> = []
   for (const row of view.rows) {
+    if (isExpression(row.user)) {
+      excluded.count += 1
+      continue
+    }
     const values: Record<string, unknown> = {}
     for (const field of row.model.fields) collect(field, row.user, values, excluded)
     if (Object.keys(values).length > 0)
@@ -181,62 +192,84 @@ export function parseExportDocument(text: string): ParsedDocument {
   }
 }
 
-interface SuppliedLeaf {
-  readonly path: readonly string[]
-  readonly value: unknown
-}
-
-/**
- * Flatten one supplied row section into leaf paths. An expression is refused
- * whole rather than descending into its sentinel key.
- */
-function suppliedLeaves(value: unknown, prefix: readonly string[]): SuppliedLeaf[] | string {
-  if (isExpression(value)) {
-    return `uses an unevaluated expression at "${prefix.join('.') || '.'}"`
-  }
-  if (Array.isArray(value)) {
-    return [{ path: prefix, value }]
-  }
-  if (isPlainObject(value)) {
-    if (Object.keys(value).length === 0) return [{ path: prefix, value }]
-    const leaves: SuppliedLeaf[] = []
-    for (const [key, child] of Object.entries(value)) {
-      const nested = suppliedLeaves(child, [...prefix, key])
-      if (typeof nested === 'string') return nested
-      leaves.push(...nested)
-    }
-    return leaves
-  }
-  return [{ path: prefix, value }]
-}
-
-/** Find one field by path anywhere in the row's form model. */
-function fieldAt(fields: readonly FieldModel[], path: readonly string[]): FieldModel | undefined {
-  const key = pathKey(path)
-  for (const field of fields) {
-    if (pathKey(field.path) === key) return field
-    const child = fieldAt(field.children ?? [], path)
-    if (child !== undefined) return child
-  }
-  return undefined
-}
-
 /** The specific shape refusal for one supplied leaf, if any. */
 function shapeError(field: FieldModel, value: unknown): string | undefined {
   if (value === null) return 'null is not an accepted value'
   if (field.kind === 'boolean') return typeof value === 'boolean' ? undefined : 'must be a boolean'
   if (field.kind === 'number') {
-    return typeof value === 'number' && Number.isFinite(value)
-      ? undefined
-      : 'must be a finite number'
+    if (typeof value !== 'number' || !Number.isFinite(value)) return 'must be a finite number'
+    if (field.min !== undefined && value < field.min) return `must be at least ${String(field.min)}`
+    if (field.max !== undefined && value > field.max) return `must be at most ${String(field.max)}`
+    return undefined
   }
   if (field.kind === 'string') return typeof value === 'string' ? undefined : 'must be a string'
   if (field.kind === 'choice') {
-    return typeof value === 'string' && (field.choices ?? []).includes(value)
+    return (field.choices ?? []).some((choice) => choice === value)
       ? undefined
-      : `must be one of ${(field.choices ?? []).map((choice) => `"${choice}"`).join(', ')}`
+      : `must be one of ${(field.choices ?? []).map((choice) => JSON.stringify(choice)).join(', ')}`
   }
   return 'is not a portable scalar field'
+}
+
+/**
+ * Validate one supplied row section against its field tree while descending:
+ * an unknown key is refused before its value is traversed, and a field is
+ * found by exact path segments so a literal dotted key never aliases a child.
+ */
+function planSection(
+  row: SettingsRow,
+  section: Record<string, unknown>,
+): { readonly ops: readonly SettingsOp[] } | { readonly reason: string } {
+  const ops: SettingsOp[] = []
+  const walk = (
+    fields: readonly FieldModel[],
+    values: Record<string, unknown>,
+    prefix: readonly string[],
+  ): string | undefined => {
+    for (const [key, value] of Object.entries(values)) {
+      const path = [...prefix, key]
+      const field = fields.find(
+        (candidate) =>
+          candidate.path.length === path.length && candidate.path[prefix.length] === key,
+      )
+      if (field === undefined) {
+        return `"${path.join('.')}" is not an editable, portable field of ${row.id}`
+      }
+      if (field.secret) {
+        return `"${path.join('.')}" is a secret field and cannot be imported`
+      }
+      if (field.disabled) {
+        return `"${path.join('.')}" is disabled by its schema and cannot be imported`
+      }
+      if (field.kind === 'group') {
+        if (isExpression(value)) {
+          return `uses an unevaluated expression at "${path.join('.')}"`
+        }
+        if (!isPlainObject(value)) {
+          return `"${path.join('.')}" is not a portable scalar field`
+        }
+        // An empty group names no value; children arrive as their own keys.
+        if (Object.keys(value).length === 0) continue
+        const nested = walk(field.children ?? [], value, path)
+        if (nested !== undefined) return nested
+        continue
+      }
+      if (isExpression(value)) {
+        return `uses an unevaluated expression at "${path.join('.')}"`
+      }
+      if (field.kind === 'expression' || field.kind === 'unsupported') {
+        return `"${path.join('.')}" cannot be reproduced from a portable file`
+      }
+      const shape = shapeError(field, value)
+      if (shape !== undefined) return `"${path.join('.')}" ${shape}`
+      // The validated schema path is the write path; the supplied key is only
+      // matched by exact segments above.
+      if (!sameScalar(field, value)) ops.push({ op: 'set', path: [...field.path], value })
+    }
+    return undefined
+  }
+  const reason = walk(row.model.fields, section, [])
+  return reason === undefined ? { ops } : { reason }
 }
 
 /**
@@ -274,46 +307,14 @@ export function planImport(
       plans.push({ id, row, status: 'unchanged', ops: [] })
       continue
     }
-    const supplied = suppliedLeaves(section, [])
-    if (typeof supplied === 'string') {
-      plans.push({ id, row, status: 'rejected', reason: supplied, ops: [] })
-      continue
+    const plan = planSection(row, section)
+    if ('reason' in plan) {
+      plans.push({ id, row, status: 'rejected', reason: plan.reason, ops: [] })
+    } else if (plan.ops.length === 0) {
+      plans.push({ id, row, status: 'unchanged', ops: [] })
+    } else {
+      plans.push({ id, row, ops: plan.ops })
     }
-    const ops: SettingsOp[] = []
-    let rejection: string | undefined
-    for (const leaf of supplied) {
-      const field = fieldAt(row.model.fields, leaf.path)
-      if (field === undefined) {
-        rejection = `"${leaf.path.join('.')}" is not an editable, portable field of ${id}`
-        break
-      }
-      if (field.secret) {
-        rejection = `"${leaf.path.join('.')}" is a secret field and cannot be imported`
-        break
-      }
-      if (field.kind === 'group') {
-        // An empty group names no value; children arrive as their own leaves.
-        if (isPlainObject(leaf.value) && Object.keys(leaf.value).length === 0) continue
-        rejection = `"${leaf.path.join('.')}" is not a portable scalar field`
-        break
-      }
-      if (field.kind === 'expression' || field.kind === 'unsupported') {
-        rejection = `"${leaf.path.join('.')}" cannot be reproduced from a portable file`
-        break
-      }
-      const shape = shapeError(field, leaf.value)
-      if (shape !== undefined) {
-        rejection = `"${leaf.path.join('.')}" ${shape}`
-        break
-      }
-      if (!sameScalar(field, leaf.value)) {
-        ops.push({ op: 'set', path: leaf.path, value: leaf.value })
-      }
-    }
-    if (rejection !== undefined)
-      plans.push({ id, row, status: 'rejected', reason: rejection, ops: [] })
-    else if (ops.length === 0) plans.push({ id, row, status: 'unchanged', ops: [] })
-    else plans.push({ id, row, ops })
   }
   return plans
 }

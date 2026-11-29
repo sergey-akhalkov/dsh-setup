@@ -189,10 +189,14 @@ describe('settings page states', () => {
     expect(textOf(tree)).toContain(t('loading'))
   })
 
-  it('shows the mirror error and keeps the export available', () => {
+  it('shows the mirror error and cannot export before a successful read', () => {
     const tree = renderPage({ status: 'idle', error: 'offline' }, noopForms)
     expect(textOf(tree)).toContain(t('error', { message: 'offline' }))
-    expect(button(tree, t('exportButton'))).toBeDefined()
+    expect(button(tree, t('exportButton'))?.props.disabled).toBe(true)
+    expect(
+      button(renderPage({ status: 'loading', error: null }, noopForms), t('exportButton'))?.props
+        .disabled,
+    ).toBe(true)
   })
 
   it('shows the empty state when no setup row exposes a live setting', () => {
@@ -222,15 +226,15 @@ describe('settings page states', () => {
     expect(textOf(tree)).toContain(t('readOnly'))
     expect(button(tree, t('formSave'))?.props.disabled).toBe(true)
     expect(button(tree, t('formReset'))?.props.disabled).toBe(true)
-    expect(button(tree, t('exportButton'))?.props.disabled).toBeUndefined()
+    expect(button(tree, t('exportButton'))?.props.disabled).toBe(false)
     const file = walk(tree).find((el) => el.type === 'input' && el.props.type === 'file')
     expect(file?.props.disabled).toBe(true)
   })
 
   it('reports an empty export state when no value exists', () => {
-    let tree = renderPage(mirrorOf([namespaceView()]), noopForms)
+    let tree = renderPage(mirrorOf([namespaceView({ secrets: [] })]), noopForms)
     click(tree, t('exportButton'))
-    tree = renderPage(mirrorOf([namespaceView()]), noopForms)
+    tree = renderPage(mirrorOf([namespaceView({ secrets: [] })]), noopForms)
     expect(textOf(tree)).toContain(t('exportEmpty'))
   })
 
@@ -239,6 +243,7 @@ describe('settings page states', () => {
       namespaceView({
         user: { name: { __jsExpr: 'process.env.DSH_NAME' }, count: 7 },
         value: { ...VALUE, count: 7 },
+        secrets: [],
       }),
     ])
     let tree = renderPage(view, noopForms)
@@ -248,6 +253,7 @@ describe('settings page states', () => {
           settingsRow({
             user: { name: { __jsExpr: 'x' }, count: 7 },
             value: { ...VALUE, count: 7 },
+            secrets: [],
           }),
         ]),
       ),
@@ -255,6 +261,21 @@ describe('settings page states', () => {
     click(tree, t('exportButton'))
     tree = renderPage(view, noopForms)
     expect(textOf(tree)).toContain(t('exportDone', { count: 1 }))
+  })
+
+  it('reports the excluded count when the exported settings object is empty', () => {
+    const view = mirrorOf([
+      namespaceView({
+        user: { name: { __jsExpr: 'process.env.DSH_NAME' } },
+        value: { ...VALUE },
+        secrets: [],
+      }),
+    ])
+    let tree = renderPage(view, noopForms)
+    click(tree, t('exportButton'))
+    tree = renderPage(view, noopForms)
+    expect(textOf(tree)).toContain(t('exportEmptyExcluded', { count: 1 }))
+    expect(textOf(tree)).not.toContain(t('exportEmpty'))
   })
 
   it('saves the staged value and reports success', async () => {
@@ -313,6 +334,163 @@ describe('settings page states', () => {
         (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
       )?.props.value,
     ).toBe('7')
+  })
+
+  it('saves the revision captured when editing began, not the latest render', async () => {
+    const revisions: number[] = []
+    const forms = fakeForms(async (_ops, revision) => {
+      revisions.push(revision ?? -1)
+      return false
+    }, 9)
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    const count = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
+    )
+    if (count === undefined) throw new Error('count input missing')
+    ;(count.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '7' },
+    })
+    // Another writer advances the mirror while the draft is open.
+    tree = renderPage(mirrorOf([namespaceView({ revision: 4 })]), forms)
+    click(tree, t('formSave'))
+    await flush()
+    expect(revisions).toEqual([3])
+    tree = renderPage(mirrorOf([namespaceView({ revision: 4 })]), forms)
+    expect(textOf(tree)).toContain(t('formConflict'))
+    expect(
+      walk(tree).find(
+        (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
+      )?.props.value,
+    ).toBe('7')
+  })
+
+  it('keeps an edit made while its earlier save is pending', async () => {
+    let release: ((accepted: boolean) => void) | undefined
+    const forms = fakeForms(
+      () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve
+        }),
+    )
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    let count = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
+    )
+    if (count === undefined) throw new Error('count input missing')
+    ;(count.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '7' },
+    })
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    click(tree, t('formSave'))
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    count = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
+    )
+    if (count === undefined) throw new Error('count input missing')
+    ;(count.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '9' },
+    })
+    release?.(true)
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(
+      walk(tree).find(
+        (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
+      )?.props.value,
+    ).toBe('9')
+  })
+
+  it('keeps drafts for rows a mixed import omits or rejects', async () => {
+    const worktrees = namespaceView()
+    const workflows = namespaceView({ ns: 'dsh-setup-workflows' })
+    const snapshot = mirrorOf([worktrees, workflows])
+    const forms = fakeForms(async () => true)
+    const rowButton = (tree: unknown, name: string): (() => void) | undefined => {
+      const target = walk(tree).find(
+        (el) => el.type === 'button' && el.props['aria-label'] === t('rowLabel', { name }),
+      )
+      return target?.props.onClick as (() => void) | undefined
+    }
+    const countInput = (tree: unknown, id: string): El | undefined =>
+      walk(tree).find((el) => el.type === 'Input' && el.props.id === id)
+    let tree = renderPage(snapshot, forms)
+    rowButton(tree, 'Worktrees')?.()
+    tree = renderPage(snapshot, forms)
+    const worktreeCount = countInput(tree, 'dsh-setup-dsh-setup-worktrees-count')
+    if (worktreeCount === undefined) throw new Error('worktrees count input missing')
+    ;(worktreeCount.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '9' },
+    })
+    tree = renderPage(snapshot, forms)
+    rowButton(tree, 'Workflows')?.()
+    tree = renderPage(snapshot, forms)
+    const workflowCount = countInput(tree, 'dsh-setup-dsh-setup-workflows-count')
+    if (workflowCount === undefined) throw new Error('workflows count input missing')
+    ;(workflowCount.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '9' },
+    })
+    tree = renderPage(snapshot, forms)
+    rowButton(tree, 'Worktrees')?.()
+    tree = renderPage(snapshot, forms)
+    const file = {
+      text: async () =>
+        JSON.stringify({
+          version: 1,
+          settings: {
+            'dsh-setup-workflows': { unknown: 1 },
+            'dsh-setup-worktrees': { count: 7 },
+          },
+        }),
+    }
+    const input = walk(tree).find((el) => el.type === 'input' && el.props.type === 'file')
+    if (input === undefined) throw new Error('file input missing')
+    ;(input.props.onChange as (event: { target: { files: unknown[]; value: string } }) => void)({
+      target: { files: [file], value: 'selected' },
+    })
+    await flush()
+    tree = renderPage(snapshot, forms)
+    expect(countInput(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('9')
+    tree = renderPage(snapshot, forms)
+    rowButton(tree, 'Workflows')?.()
+    tree = renderPage(snapshot, forms)
+    expect(countInput(tree, 'dsh-setup-dsh-setup-workflows-count')?.props.value).toBe('9')
+  })
+
+  it('runs a second import when the same file is selected again', async () => {
+    const writes: number[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops.length)
+      return true
+    })
+    const file = {
+      text: async () =>
+        JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }),
+    }
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    const input = walk(tree).find((el) => el.type === 'input' && el.props.type === 'file')
+    if (input === undefined) throw new Error('file input missing')
+    const change = input.props.onChange as (event: {
+      target: { files: unknown[]; value: string }
+    }) => void
+    const first = { target: { files: [file], value: 'selected' } }
+    change(first)
+    await flush()
+    expect(first.target.value).toBe('')
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    const again = walk(tree).find((el) => el.type === 'input' && el.props.type === 'file')
+    if (again === undefined) throw new Error('file input missing')
+    const second = { target: { files: [file], value: 'selected' } }
+    ;(again.props.onChange as typeof change)(second)
+    await flush()
+    expect(writes).toEqual([1, 1])
   })
 })
 
@@ -377,6 +555,103 @@ describe('row form states', () => {
       onEdit: () => undefined,
     })
     expect(textOf(tree)).toContain(t('formReasonArray'))
+  })
+
+  it('guards enabled save and reset actions when the profile turns read-only', () => {
+    const row = settingsRow({ user: { count: 7 }, value: { ...VALUE, count: 7 } })
+    const writable = renderRow(row, { draft: { count: 9 } })
+    expect(button(writable, t('formSave'))?.props.disabled).toBe(false)
+    expect(button(writable, t('formReset'))?.props.disabled).toBe(false)
+    const readOnly = renderRow(row, { draft: { count: 9 }, readOnly: true })
+    expect(button(readOnly, t('formSave'))?.props.disabled).toBe(true)
+    expect(button(readOnly, t('formReset'))?.props.disabled).toBe(true)
+  })
+
+  it('renders a schema-disabled scalar and group read-only', () => {
+    const schema = {
+      uid: 300,
+      refs: {
+        '300': { type: 'object', meta: {}, dict: { count: 312, group: 315 } },
+        '312': { type: 'number', meta: { default: 3, min: 0, max: 10, disabled: true } },
+        '315': {
+          type: 'object',
+          meta: { default: {}, disabled: true },
+          dict: { limit: 16 },
+        },
+        '16': { type: 'number', meta: { default: 5, min: 0, max: 100 } },
+      },
+    }
+    const row = settingsRow({
+      schema,
+      value: { count: 3, group: { limit: 5 } },
+      base: { count: 3, group: { limit: 5 } },
+      secrets: [],
+    })
+    const tree = renderRow(row)
+    for (const id of [
+      'dsh-setup-dsh-setup-worktrees-count',
+      'dsh-setup-dsh-setup-worktrees-group.limit',
+    ]) {
+      const input = walk(tree).find((el) => el.type === 'Input' && el.props.id === id)
+      expect(input?.props.disabled).toBe(true)
+    }
+    expect(textOf(tree)).toContain(t('formDisabled'))
+  })
+
+  it('maps a numeric literal menu selection back to its JSON type', () => {
+    const schema = {
+      uid: 400,
+      refs: {
+        '400': { type: 'object', meta: {}, dict: { level: 401 } },
+        '401': { type: 'union', meta: {}, list: [403, 404] },
+        '403': { type: 'const', meta: {}, value: 1 },
+        '404': { type: 'const', meta: {}, value: 2 },
+      },
+    }
+    const row = settingsRow({
+      schema,
+      value: { level: 1 },
+      base: { level: 1 },
+      secrets: [],
+    })
+    const level = row.model.fields[0]
+    if (level === undefined) throw new Error('level field missing')
+    const edits: unknown[] = []
+    const tree = FieldControl({
+      t,
+      rowId: row.id,
+      field: level,
+      draft: {},
+      readOnly: false,
+      onEdit: (_key, value) => {
+        edits.push(value)
+      },
+    })
+    const select = walk(tree).find((el) => el.type === 'select')
+    if (select === undefined) throw new Error('choice select missing')
+    expect(select.props.value).toBe('0')
+    ;(select.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '1' },
+    })
+    expect(edits).toEqual([2])
+  })
+
+  it('shows the root-expression notice for a row with no editable field', () => {
+    const tree = renderRow(
+      settingsRow({ user: { __jsExpr: 'loadSettings()' }, value: { ...VALUE }, secrets: [] }),
+    )
+    expect(textOf(tree)).toContain(t('formExpressions', { count: 1 }))
+    expect(
+      walk(tree).find((el) => el.type === 'Input' && el.props.id.endsWith('-count')),
+    ).toBeUndefined()
+  })
+
+  it('states the effective-value limit in the reset and import notes', () => {
+    const page = textOf(renderPage(mirrorOf([namespaceView({ secrets: [] })]), noopForms))
+    expect(page).toContain('preserves effective values')
+    const row = textOf(renderRow(settingsRow({ secrets: [] })))
+    expect(row).toContain('effective values are unchanged')
+    expect(row).toContain('may remove the stored profile config')
   })
 })
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildFormModel,
   displayName,
+  type FieldModel,
   getPath,
   hasPath,
   matchesQuery,
@@ -160,6 +161,151 @@ describe('form model', () => {
       error: 'offline',
       rows: [],
     })
+  })
+})
+
+describe('read-only and literal edge cases', () => {
+  function fieldOfRow(
+    row: ReturnType<typeof settingsRow>,
+    rowPath: string,
+  ): FieldModel | undefined {
+    const find = (fields: readonly FieldModel[]): FieldModel | undefined => {
+      for (const field of fields) {
+        if (pathKey(field.path) === rowPath) return field
+        const child = find(field.children ?? [])
+        if (child !== undefined) return child
+      }
+      return undefined
+    }
+    return find(row.model.fields)
+  }
+
+  it('recognizes an expression marker on an object with sibling keys and at the row root', () => {
+    const fieldRow = settingsRow({
+      user: { name: { __jsExpr: 'process.env.DSH_NAME', fallback: 'dsh' } },
+      value: { ...VALUE, name: 'resolved' },
+    })
+    expect(fieldOfRow(fieldRow, 'name')).toMatchObject({
+      kind: 'expression',
+      reason: 'expression',
+    })
+    expect(fieldRow.model.expressions).toBe(1)
+    expect(fieldRow.model.editable.map((entry) => pathKey(entry.path))).not.toContain('name')
+
+    const root = namespaceView({
+      user: { __jsExpr: 'loadSettings()', count: 1 },
+      value: { ...VALUE },
+    })
+    const model = buildFormModel(root)
+    expect(model).toMatchObject({
+      fields: [],
+      editable: [],
+      expressions: 1,
+      excluded: 1,
+      declaresEditable: true,
+    })
+    const view = settingsView(mirrorOf([root]))
+    expect(view.rows.map((row) => row.id)).toEqual(['dsh-setup-worktrees'])
+    expect(view.rows[0]?.model.expressions).toBe(1)
+  })
+
+  it('retains a row whose declared field is currently an expression', () => {
+    const view = settingsView(
+      mirrorOf([
+        namespaceView({
+          user: { name: { __jsExpr: 'process.env.DSH_NAME' } },
+          value: { ...VALUE, name: 'resolved' },
+        }),
+      ]),
+    )
+    expect(view.rows).toHaveLength(1)
+    expect(view.rows[0]?.model.editable.map((entry) => pathKey(entry.path))).not.toContain('name')
+  })
+
+  it('carries a disabled scalar and a disabled group into read-only fields', () => {
+    const schema = {
+      uid: 300,
+      refs: {
+        '300': { type: 'object', meta: {}, dict: { count: 312, group: 315 } },
+        '312': { type: 'number', meta: { default: 3, min: 0, max: 10, disabled: true } },
+        '315': {
+          type: 'object',
+          meta: { default: {}, disabled: true },
+          dict: { limit: 16, note: 17 },
+        },
+        '16': { type: 'number', meta: { default: 5, min: 0, max: 100 } },
+        '17': { type: 'string', meta: { default: 'n' } },
+      },
+    }
+    const row = settingsRow({
+      schema,
+      user: { count: 7, group: { limit: 9 } },
+      value: { count: 7, group: { limit: 9, note: 'n' } },
+      base: { count: 3, group: { limit: 5, note: 'n' } },
+    })
+    expect(fieldOfRow(row, 'count')).toMatchObject({ disabled: true, kind: 'number' })
+    expect(fieldOfRow(row, 'group')).toMatchObject({ disabled: true, kind: 'group' })
+    expect(fieldOfRow(row, 'group.limit')).toMatchObject({ disabled: true })
+    expect(row.model.editable).toEqual([])
+    expect(resetPaths(row)).toEqual([])
+    expect(row.model.excluded).toBe(2)
+  })
+
+  it('marks a schema-declared root secret from its role or an empty secret path', () => {
+    const schema = {
+      uid: 500,
+      refs: {
+        '500': { type: 'object', meta: { role: 'secret' }, dict: { count: 12 } },
+        '12': SCHEMA.refs['12'],
+      },
+    }
+    for (const view of [
+      namespaceView({ schema }),
+      namespaceView({ secrets: [{ path: [], set: true }] }),
+    ]) {
+      const model = buildFormModel(view)
+      expect(model.editable).toEqual([])
+      expect(model.declaresEditable).toBe(false)
+      const count = model.fields.find((field) => pathKey(field.path) === 'count')
+      expect(count).toMatchObject({ secret: true, reason: 'secret' })
+      expect(settingsView(mirrorOf([view])).rows).toEqual([])
+    }
+  })
+
+  it('preserves the scalar type of numeric and boolean literal choices', () => {
+    const schema = {
+      uid: 400,
+      refs: {
+        '400': { type: 'object', meta: {}, dict: { level: 401, toggle: 402 } },
+        '401': { type: 'union', meta: {}, list: [403, 404] },
+        '403': { type: 'const', meta: {}, value: 1 },
+        '404': { type: 'const', meta: {}, value: 2 },
+        '402': { type: 'union', meta: {}, list: [405, 406] },
+        '405': { type: 'const', meta: {}, value: true },
+        '406': { type: 'const', meta: {}, value: false },
+      },
+    }
+    const row = settingsRow({
+      schema,
+      value: { level: 1, toggle: true },
+      base: { level: 1, toggle: true },
+    })
+    expect(fieldOfRow(row, 'level')).toMatchObject({ kind: 'choice', choices: [1, 2] })
+    expect(fieldOfRow(row, 'toggle')).toMatchObject({ kind: 'choice', choices: [true, false] })
+  })
+
+  it('requires a successful mirror read before export', () => {
+    expect(settingsView({ status: 'loading', error: null }).canExport).toBe(false)
+    expect(settingsView({ status: 'idle', error: 'offline' }).canExport).toBe(false)
+    expect(settingsView(mirrorOf([namespaceView()])).canExport).toBe(true)
+    expect(settingsView(mirrorOf([namespaceView()], false)).canExport).toBe(true)
+    expect(
+      settingsView({
+        status: 'ready',
+        error: 'refresh failed',
+        view: { writable: true, hasDocument: true, namespaces: [] },
+      }).canExport,
+    ).toBe(false)
   })
 })
 
