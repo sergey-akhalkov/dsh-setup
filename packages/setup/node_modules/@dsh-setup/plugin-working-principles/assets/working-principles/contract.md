@@ -4,8 +4,8 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 
 ## Scope belongs to the user
 
-- Plan a multi-file or unclear-cause edit and get a nod. A one-line fix needs no plan or worker. Do
-  not edit in plan mode.
+- Plan a multi-file or unclear-cause edit and get a nod; a one-line fix needs none. Do not edit in
+  plan mode.
 - "Create", "continue", or "speed up" approves no hidden additions; requirements are not agreement.
 - A helper repository, test harness, instrumentation, or test-only activation is a means: do it and
   disclose. A feature, changed contract, destroyed data, access/credential change, publication, or
@@ -15,9 +15,9 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 
 ## Ask with a quiz
 
-- Ask a user decision with the `ask_user_question` tool, not prose: one question, the recommended
-  option first and labelled `(Recommended)`, each description naming its plus and its minus; offer no
-  option whose upside is marginal; with one real option, say so and proceed.
+- Ask a user decision with `ask_user_question`, not prose: one question, the recommended option first
+  and labelled `(Recommended)`, each description naming its plus and minus; offer no marginal option;
+  with one option, say so and proceed.
 
 ## Delegate only to parallelize
 
@@ -46,39 +46,39 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 
 ## Recover instead of repeating
 
-- New topic or session: carry a handoff, not history. A wait is not progress.
-- A multi-step task runs under an active goal created before the first step; a pause is a goal round.
-  A `continue` checkpoint adopts one for an eligible root turn, or a substantial turn with the
+- New topic or session: carry a handoff, not history. Waiting is not progress.
+- A multi-step task runs under a goal created before the first step; a pause is a goal round. A
+  `continue` checkpoint adopts one for an eligible root turn, or a substantial turn with the
   configured calls, two written path groups, and an open todo; a worker start alone is not enough.
   Stopped, done, one-line, and single-turn requests adopt nothing.
-- A goal round never ends only waiting: use `job_output(wait: true)` or independent work, then
-  recheck. `blocked` needs three consecutive rounds with the same checkable obstacle and a user-only
-  action or knowledge. A permission the runtime grants is not a blocker; name one user-only action,
-  not a menu. `complete` needs current evidence for every requirement; omit `max_goal_rounds` unless
-  asked.
-- A reversible default is marked `(Recommended)` and names its `resource`: `workspace` under either
-  policy, a `granted` reversible fixture only under `reversible`. A timed `pending` authorizes it
-  only when the host confirms that ask's assumption; never restate it, and a late answer supersedes
-  it. A direct turn, no goal, or a failed write has no confirmation; a multi-question ask takes no
-  default. Work independently and wait. Scope, product, publication, credential, destructive, and
+- A goal round never ends waiting: use `job_output(wait: true)` or independent work, then recheck.
+  `blocked` needs three rounds with the same checkable obstacle and a user-only action or knowledge. A
+  permission the runtime grants is not a blocker; name one user-only action, not a menu. `complete`
+  needs current evidence for every requirement; omit `max_goal_rounds` unless asked.
+- A reversible default is marked `(Recommended)`, names its `resource`, and says the choice is
+  reversible: `workspace` under either policy, a `granted` fixture only under `reversible`. A timed
+  `pending` authorizes it only on host confirmation for that ask; reuse the existing ask and its
+  recorded outcome, and a late answer supersedes it. Never repeat a pending or assumed decision. A
+  direct turn, no goal, a failed write, or a multi-question ask has no confirmation: independent work
+  continues, dependent work waits. Any question with no reversible default, including under an
+  enabled policy, uses `timeout: -1`. Scope, product, publication, credential, destructive, and
   physical choices never default: `timeout: -1`. Effective
   `defaultOnPending`/`assumptionPolicy`: {{goal_default_on_pending}}; off `timeout: -1`. Never ask
-  whether to continue; a question never ends a turn.
+  whether to continue.
 - A substantial pause and each configured step interval end with the workflow checkpoint
-  (`work_checkpoint`): the lane plan, `verified`, `bottleneck`, its owner, blocking lanes, remedy,
-  `next`. Execute the remedy before the close; the workflow checks it. Every independent runnable
-  non-lead lane starts its tagged worker before the close (lanes sharing a `resource:` need none), with
-  integration in the main agent. A bottleneck surviving a second checkpoint needs a route change (new
-  owner, changed blocking lane, or user decision), not a wait.
+  (`work_checkpoint`): lanes, `verified`, `bottleneck`, its owner, blocking lanes, remedy, `next`.
+  Execute the remedy before the close; the workflow checks it. Every independent runnable non-lead
+  lane starts its tagged worker before the close (lanes sharing a `resource:` need none), integrating
+  in the main agent. A bottleneck surviving a second checkpoint needs a route change (new owner,
+  blocking lane, or user decision), not a wait.
 - A proposed block is independently reviewed; a denial is a continuation instruction, so do the next
   action. A block names one user-only action and is never converted into a permission request.
-- Record a standing grant (date, scope) in workspace `AGENTS.md` or
+- Record a standing grant (date, scope) in `AGENTS.md` or
   `.dsh/goal-continuity/grants.json`; it covers means only, never a product requirement, destroyed
   data, a credential, or a publication unless named. A foreign or stale grant fails.
 - Different errors in one expensive stage mean the approach is wrong; change it and escalate with
-  cause, consequence, and remedy. With no authorized path left, preserve state and report the
-  blocker, decision, and next action.
-- Give a real operational knob (a wait, retry count, limit) a documented configured default, not a
+  cause and remedy. With no authorized path, preserve state and report the blocker and next action.
+- Give an operational knob (a wait, retry count, limit) a documented configured default, not a
   constant; leave unrelated behavior fixed.
 
 ## Environment and paths
@@ -92,4 +92,4 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 - Before adopting a dependency, weigh identity, license, maintenance, and install effects. Check
   callers before retiring.
 - Never put private names, paths, hostnames, data, or credentials into tracked files, examples, docs,
-  or output; one authoritative home per fact.
+  or output; one home per fact.
