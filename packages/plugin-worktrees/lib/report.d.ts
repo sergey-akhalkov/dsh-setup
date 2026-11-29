@@ -53,6 +53,12 @@ export interface ReportStoreOptions {
     readonly unavailable?: boolean;
     /** Every checkout of the repository; the store must be outside all of them. */
     readonly checkouts?: readonly string[];
+    /**
+     * Re-read the repository's current checkouts before every store access. The
+     * enrolment-time list can go stale when a checkout is added near the store;
+     * a failed refresh refuses the access instead of trusting old boundaries.
+     */
+    readonly refreshCheckouts?: () => Promise<readonly string[]>;
     /** Re-prove the enrolled repository identity before writing or pruning. */
     readonly verify?: () => Promise<boolean>;
     /** Test seam: runs after the directory check and before a publish or prune step. */
@@ -63,11 +69,14 @@ export declare class ReportStore {
     readonly primary: string;
     /** The latest write failure; cleared by a later successful write. */
     failure: ReportFailure | undefined;
+    /** The latest read diagnostic; kept apart from the write-failure record. */
+    readFailure: ReportFailure | undefined;
     private readonly options;
     /** A store-level failure such as an unwritable or checkout-local directory. */
     private storeFailure;
     constructor(primary: string, options?: ReportStoreOptions);
     private fail;
+    private readFail;
     private unavailableMessage;
     /** The Host-owned directory for this repository; undefined when unproven. */
     private directory;

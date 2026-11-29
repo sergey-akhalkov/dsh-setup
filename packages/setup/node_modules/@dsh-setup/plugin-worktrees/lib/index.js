@@ -4,7 +4,7 @@ import { listCheckouts, readCandidateWorktree, readRepository, readStatusSnapsho
 import { overviewPayload, workspaceId } from './overview.js';
 import { planRepository } from './policy.js';
 import { ReportStore, reportStoreId } from './report.js';
-import { createWorktreeRoutes, } from './routes.js';
+import { createWorktreeRoutes, rowConfirmable, } from './routes.js';
 import { SweepSchedule } from './schedule.js';
 import { measureWorkspace, SizeCache } from './sizes.js';
 import { WorkspaceSweeper } from './sweep.js';
@@ -54,6 +54,8 @@ export function createWorktreeHost(options) {
     const identities = new Map();
     const sizes = new SizeCache(now);
     const gitOptions = options.runGit === undefined ? {} : { run: options.runGit };
+    const readCheckouts = options.readCheckouts ??
+        (async (primary) => (await listCheckouts(primary)).map((checkout) => checkout.path));
     const wireSize = (measurement) => ({
         bytes: measurement.bytes,
         measuredAt: new Date(measurement.measuredAt).toISOString(),
@@ -85,12 +87,46 @@ export function createWorktreeHost(options) {
             knownCheckouts.add(worktree.checkout.path);
         return facts;
     };
+    /**
+     * Rebuild the size-exclusion set from every retained target's current
+     * inventory. A failed read keeps that repository's last known paths; the
+     * caller evicts measurements when the set or a registration changed.
+     */
+    const refreshKnownCheckouts = async () => {
+        const next = new Set();
+        let changed = false;
+        for (const target of targets.values()) {
+            try {
+                const paths = await readCheckouts(target.identity.primary);
+                if (target.checkouts.join('\u0000') !== paths.join('\u0000')) {
+                    target.checkouts = paths;
+                    changed = true;
+                }
+                for (const path of paths)
+                    next.add(path);
+            }
+            catch {
+                for (const path of target.checkouts)
+                    next.add(path);
+            }
+        }
+        if (next.size !== knownCheckouts.size || [...next].some((path) => !knownCheckouts.has(path))) {
+            changed = true;
+        }
+        knownCheckouts.clear();
+        for (const path of next)
+            knownCheckouts.add(path);
+        return changed;
+    };
     // Provider availability: an identify that finishes after its provider left
     // stays retained, and only a later resume may arm its timer.
     let paused = false;
     let disposed = false;
     // Invalidates a resume that was overtaken by a pause or a newer resume.
     let generation = 0;
+    // Catalog enrolments started by `observe`; the overview waits for them so a
+    // delayed identity lookup cannot omit a known workspace from the first read.
+    const pendingEnrollments = new Set();
     /** A report store bound to the enrolled checkout and its Git common directory. */
     const storeFor = (identity, commonId, checkouts = []) => new ReportStore(identity.primary, {
         ...(checkouts.length === 0 ? {} : { checkouts }),
@@ -98,6 +134,9 @@ export function createWorktreeHost(options) {
         ...(commonId === undefined
             ? { unavailable: true }
             : { repositoryId: reportStoreId(identity.commonDir, commonId) }),
+        // The checkout boundaries can change after enrolment; every store access
+        // re-reads them and refuses when that is not possible.
+        refreshCheckouts: async () => readCheckouts(identity.primary),
         verify: async () => {
             const current = await options.readIdentity(identity.primary).catch(() => undefined);
             if (current === undefined)
@@ -147,10 +186,17 @@ export function createWorktreeHost(options) {
             existing.sweeper.dispose();
             targets.delete(identity.commonDir);
             existing = undefined;
+            if (replaced) {
+                // The path now holds another repository; cached sizes belong to the
+                // predecessor and must not be published under the replacement's id.
+                sizes.clear();
+            }
         }
         const primary = identity.primary;
-        const checkouts = await listCheckouts(primary).catch(() => []);
-        const reports = storeFor(identity, commonId, checkouts.map((checkout) => checkout.path));
+        const checkouts = await readCheckouts(primary).catch(() => []);
+        for (const path of checkouts)
+            knownCheckouts.add(path);
+        const reports = storeFor(identity, commonId, checkouts);
         const liveAgentsNow = options.liveAgentCountNow;
         const sweeper = new WorkspaceSweeper({
             config: options.config,
@@ -170,7 +216,7 @@ export function createWorktreeHost(options) {
             liveAgentCount: () => options.liveAgentCount(primary),
             ...(liveAgentsNow === undefined ? {} : { liveAgentCountNow: () => liveAgentsNow(primary) }),
             refreshCandidate: async (path, signal) => {
-                const refreshed = await readCandidateWorktree(primary, path, gitOptions, signal, identity.commonDir);
+                const refreshed = await readCandidateWorktree(primary, path, gitOptions, signal, identity.commonDir, commonId);
                 // Only a confirmed absent registration is undefined; a failed or
                 // foreign read is a Git failure the sweep reports with its message.
                 if (refreshed === undefined)
@@ -215,12 +261,13 @@ export function createWorktreeHost(options) {
             return raced;
         }
         const target = {
-            id: workspaceId(replaced && commonId !== undefined
-                ? `${identity.commonDir}\0${commonId}`
-                : identity.commonDir),
+            // The filesystem identity is part of every id: a replacement repository
+            // at the same pathname must never inherit the predecessor's workspace id.
+            id: workspaceId(commonId === undefined ? identity.commonDir : `${identity.commonDir}\0${commonId}`),
             identity,
             ...(commonId === undefined ? {} : { commonId }),
             workspace: primary,
+            checkouts,
             reports,
             sweeper,
             discovered: false,
@@ -264,6 +311,9 @@ export function createWorktreeHost(options) {
             };
         },
         async overview(currentWorkspace) {
+            // A delayed enrollment from the session catalog must land before the
+            // enumeration; otherwise the first overview omits a known workspace.
+            await Promise.all([...pendingEnrollments]);
             // The current session's workspace is always part of the overview; an
             // unreadable retained workspace is left out instead of failing the list.
             const currentTarget = currentWorkspace === undefined ? undefined : await targetFor(currentWorkspace);
@@ -273,14 +323,25 @@ export function createWorktreeHost(options) {
                     const current = await options.readIdentity(target.identity.primary);
                     const currentId = await filesystemId(current.commonDir);
                     if (current.commonDir !== target.identity.commonDir ||
-                        (target.commonId !== undefined &&
-                            currentId !== undefined &&
-                            currentId !== target.commonId)) {
+                        target.commonId === undefined ||
+                        currentId !== target.commonId) {
                         continue;
                     }
                     const facts = await trackedRepository(target.identity.primary);
+                    // The facts read is asynchronous too: a replacement present when it
+                    // started must not be published under the enrolled id.
+                    if (facts.commonDir !== target.identity.commonDir ||
+                        target.commonId === undefined ||
+                        facts.commonId !== target.commonId) {
+                        continue;
+                    }
                     const plan = planRepository(facts, options.config, now(), await options.liveAgentCount(target.identity.primary));
-                    rows.push({ id: target.id, plan, sizeOf: (path) => sizes.get(path) });
+                    rows.push({
+                        id: target.id,
+                        plan,
+                        sizeOf: (path) => sizes.get(path),
+                        isConfirmable: (row) => rowConfirmable(row, facts.worktrees.find((entry) => entry.checkout.path === row.path), facts.baseCommit, plan.liveAgents),
+                    });
                 }
                 catch (error) {
                     if (target === currentTarget)
@@ -295,6 +356,11 @@ export function createWorktreeHost(options) {
                 throw new Error('the workspace no longer resolves to its enrolled repository');
             }
             const facts = await trackedRepository(target.identity.primary);
+            // Current registrations own the exclusions. A changed set invalidates the
+            // earlier measurements because a parent scan may have skipped a subtree
+            // that is now ordinary files, or counted a checkout that moved.
+            if (await refreshKnownCheckouts())
+                sizes.clear();
             const measured = await measureWorkspace(facts.worktrees.map((entry) => ({ path: entry.checkout.path })), sizes, {
                 now,
                 ...(rescan ? { rescan: true } : {}),
@@ -314,6 +380,9 @@ export function createWorktreeHost(options) {
             }
             return result;
         },
+        retainedFailure(id) {
+            return targetById(id)?.reports.failure;
+        },
     };
     // The extra synchronous count is available to a route that must recheck the
     // live set immediately before a confirmed removal.
@@ -322,7 +391,7 @@ export function createWorktreeHost(options) {
         now,
         workspaceOf: options.workspaceOf,
         readRepository: trackedRepository,
-        readCandidate: (workspace, path, expectedCommonDir) => readCandidateWorktree(workspace, path, gitOptions, undefined, expectedCommonDir),
+        readCandidate: (workspace, path, expectedCommonDir, expectedCommonId) => readCandidateWorktree(workspace, path, gitOptions, undefined, expectedCommonDir, expectedCommonId),
         readStatus: (path) => readStatusSnapshot(path, gitOptions),
         liveAgentCount: options.liveAgentCount,
         ...(options.runGit === undefined ? {} : { git: gitOptions }),
@@ -383,51 +452,53 @@ export function createWorktreeHost(options) {
         },
         remove: options.remove,
     };
-    return {
-        routes,
-        async identify(workspace) {
-            if (disposed)
-                return;
-            const target = await targetFor(workspace);
-            target.discovered = true;
-            // A discovery that finishes after its provider left stays retained; only
-            // a resume that verifies the retained identity may arm its timer.
-            if (paused)
-                return;
-            startSchedule(target);
-        },
-        async enroll(workspace) {
-            if (disposed)
-                return;
-            // Known for the overview, but only a running turn may arm a schedule.
-            await targetFor(workspace);
-        },
-        pause() {
-            paused = true;
-            generation += 1;
-            for (const target of targets.values())
-                target.schedule?.pause();
-        },
-        async resume() {
-            if (disposed)
-                return;
-            const token = generation + 1;
-            generation = token;
-            const retained = [...targets.values()];
-            const verified = new Set();
-            await Promise.all(retained.map(async (target) => {
-                let current;
-                try {
-                    current = await options.readIdentity(target.identity.primary);
-                }
-                catch {
-                    // A failed re-read leaves the target paused; a later rebind retries.
-                    return;
-                }
-                // A pause or a newer resume that landed during this lookup wins; it
-                // must not be overturned by an older mismatch below.
-                if (disposed || token !== generation)
-                    return;
+    const trackEnrollment = (task) => {
+        pendingEnrollments.add(task);
+        void task.then(() => pendingEnrollments.delete(task), () => pendingEnrollments.delete(task));
+        return task;
+    };
+    const identifyNow = async (workspace) => {
+        if (disposed)
+            return;
+        const target = await targetFor(workspace);
+        target.discovered = true;
+        // A discovery that finishes after its provider left stays retained; only
+        // a resume that verifies the retained identity may arm its timer.
+        if (paused)
+            return;
+        startSchedule(target);
+    };
+    const enrollNow = async (workspace) => {
+        if (disposed)
+            return;
+        // Known for the overview, but only a running turn may arm a schedule.
+        await targetFor(workspace);
+    };
+    // A transient identity failure must not leave a retained target without a
+    // timer for the rest of the Host lifetime: retry the verification on a fixed
+    // interval, and every scheduled sweep also re-verifies the identity.
+    const clock = options.clock ?? realClock;
+    const resumeRetryMs = options.resumeRetryMs ?? 60_000;
+    let resumeRetry;
+    const clearResumeRetry = () => {
+        if (resumeRetry === undefined)
+            return;
+        clock.clearTimeout(resumeRetry);
+        resumeRetry = undefined;
+    };
+    const resumeNow = async () => {
+        if (disposed)
+            return;
+        const token = generation + 1;
+        generation = token;
+        const retained = [...targets.values()];
+        const verified = new Set();
+        let needsRetry = false;
+        await Promise.all(retained.map(async (target) => {
+            let current;
+            try {
+                current = await options.readIdentity(target.identity.primary);
+                const currentId = await filesystemId(current.commonDir);
                 if (current.commonDir !== target.identity.commonDir) {
                     // The primary path now resolves to another repository: forget the
                     // retained target instead of resuming a sweep for the wrong repo.
@@ -437,24 +508,73 @@ export function createWorktreeHost(options) {
                     }
                     return;
                 }
-                verified.add(target);
-            }));
-            // A pause or a newer resume that landed during the verification wins.
+                if (target.commonId === undefined ||
+                    currentId === undefined ||
+                    currentId !== target.commonId) {
+                    needsRetry = true;
+                    return;
+                }
+            }
+            catch {
+                // A failed re-read leaves the target paused; the retry below verifies
+                // it again without waiting for another provider event.
+                needsRetry = true;
+                return;
+            }
+            // A pause or a newer resume that landed during this lookup wins; it
+            // must not be overturned by an older mismatch below.
             if (disposed || token !== generation)
                 return;
-            paused = false;
-            for (const target of targets.values()) {
-                if (!target.discovered)
-                    continue;
-                // A retained target arms only after its identity verified; a target a
-                // live agent discovered while paused is fresh evidence and may arm.
-                if (retained.includes(target) && !verified.has(target))
-                    continue;
-                startSchedule(target);
+            verified.add(target);
+        }));
+        // A pause or a newer resume that landed during the verification wins.
+        if (disposed || token !== generation)
+            return;
+        paused = false;
+        for (const target of targets.values()) {
+            if (!target.discovered)
+                continue;
+            // A retained target arms only after its identity verified; a target a
+            // live agent discovered while paused is fresh evidence and may arm.
+            if (retained.includes(target) && !verified.has(target))
+                continue;
+            startSchedule(target);
+        }
+        if (needsRetry && !paused) {
+            if (resumeRetry === undefined) {
+                resumeRetry = clock.setTimeout(() => {
+                    resumeRetry = undefined;
+                    if (disposed || paused)
+                        return;
+                    void resumeNow().catch((error) => options.onError?.(error));
+                }, resumeRetryMs);
             }
+        }
+        else {
+            clearResumeRetry();
+        }
+    };
+    return {
+        routes,
+        identify(workspace) {
+            return trackEnrollment(identifyNow(workspace));
+        },
+        enroll(workspace) {
+            return trackEnrollment(enrollNow(workspace));
+        },
+        pause() {
+            paused = true;
+            generation += 1;
+            clearResumeRetry();
+            for (const target of targets.values())
+                target.schedule?.pause();
+        },
+        resume() {
+            return resumeNow();
         },
         dispose() {
             disposed = true;
+            clearResumeRetry();
             for (const target of targets.values()) {
                 target.schedule?.dispose();
                 target.sweeper.dispose();

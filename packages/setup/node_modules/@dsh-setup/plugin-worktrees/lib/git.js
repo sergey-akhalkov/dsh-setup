@@ -239,6 +239,22 @@ export function samePath(left, right) {
     const b = resolve(right);
     return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
+/**
+ * The index of the candidate that matches `wanted`: an exact normalized match
+ * first, else a unique case-folded match. Two case-distinct registrations on a
+ * case-sensitive volume are distinct checkouts, so an ambiguous folded match is
+ * refused (-1) instead of selecting the first one.
+ */
+export function matchPathIndex(candidates, wanted) {
+    const normalized = resolve(wanted);
+    const exact = candidates.findIndex((candidate) => resolve(candidate) === normalized);
+    if (exact !== -1)
+        return exact;
+    const folded = candidates
+        .map((candidate, index) => (samePath(candidate, wanted) ? index : -1))
+        .filter((index) => index !== -1);
+    return folded.length === 1 ? folded[0] : -1;
+}
 /** Whether `child` is strictly inside `parent` (never equal). */
 export function isInside(parent, child) {
     const base = resolve(parent);
@@ -324,22 +340,34 @@ function blobSha(content, format) {
         .update(content)
         .digest('hex');
 }
-/** The repository's object format, defaulting to sha1 when git cannot say. */
+/**
+ * The repository's object format; undefined when Git cannot prove it. A symlink
+ * or blob verification that guesses the format would compare against the wrong
+ * hash, so the read is incomplete instead.
+ */
 async function objectFormat(options, cwd) {
     try {
         const raw = (await gitText(options, ['rev-parse', '--show-object-format'], cwd)).trim();
-        return raw === 'sha256' ? 'sha256' : 'sha1';
+        return raw === 'sha1' || raw === 'sha256' ? raw : undefined;
     }
     catch {
-        return 'sha1';
+        return undefined;
     }
 }
 /** The on-disk state of one gitlink path. */
 async function gitlinkPathState(cwd, path) {
-    const target = join(cwd, path);
+    // Prove the parent chain stays inside the checkout before lstat/readdir: a
+    // junction above the gitlink would otherwise enumerate another location.
+    const leaf = await containedLeaf(cwd, path);
+    if (leaf === undefined) {
+        return {
+            state: 'unreadable',
+            issue: `the submodule directory "${path}" resolves outside the checkout`,
+        };
+    }
     let stats;
     try {
-        stats = await lstat(target);
+        stats = await lstat(leaf.path);
     }
     catch (error) {
         if (error.code === 'ENOENT')
@@ -352,7 +380,7 @@ async function gitlinkPathState(cwd, path) {
     if (!stats.isDirectory())
         return { state: 'file' };
     try {
-        const entries = await readdir(target);
+        const entries = await readdir(leaf.path);
         return { state: entries.length === 0 ? 'empty' : 'content' };
     }
     catch {
@@ -422,7 +450,9 @@ export function parseWorktreeList(text) {
                 break;
         }
     }
-    flush();
+    if (Object.keys(current).length > 0) {
+        throw new GitCommandError('the worktree list ended before a registration terminator', null);
+    }
     return entries;
 }
 /** Parse one `git worktree list --porcelain -z` document; NUL fields, empty field ends a block. */
@@ -477,7 +507,9 @@ export function parseWorktreeListZ(text) {
                 break;
         }
     }
-    flush();
+    if (Object.keys(current).length > 0) {
+        throw new GitCommandError('the worktree list ended before a registration terminator', null);
+    }
     return entries;
 }
 /** List every linked checkout of the repository containing `cwd`. */
@@ -492,9 +524,9 @@ export async function listCheckouts(cwd, options = {}) {
         }
         return text;
     };
+    let result;
     try {
-        const result = await git(resolved, ['worktree', 'list', '--porcelain', '-z'], cwd);
-        return parseWorktreeListZ(decode(result.stdout, result.truncated));
+        result = await git(resolved, ['worktree', 'list', '--porcelain', '-z'], cwd);
     }
     catch (error) {
         // A compatibility failure (an older git without `-z`) may fall back; a
@@ -515,6 +547,9 @@ export async function listCheckouts(cwd, options = {}) {
         }
         return parseWorktreeList(text);
     }
+    // A malformed document is refused here, not treated as a compatibility
+    // failure that silently rereads it another way.
+    return parseWorktreeListZ(decode(result.stdout, result.truncated));
 }
 /** Resolve one ref to a commit sha, or undefined only when Git says it is absent. */
 async function refCommit(options, cwd, ref) {
@@ -538,6 +573,21 @@ async function selectBase(options, primary, branch) {
         return {};
     const branchCommit = await refCommit(options, primary, `refs/heads/${branch}`);
     return branchCommit === undefined ? {} : { base: branch, baseCommit: branchCommit };
+}
+/** The primary checkout's current symbolic branch; undefined when detached. */
+async function currentBranch(options, primary, bare) {
+    if (bare)
+        return undefined;
+    try {
+        const raw = (await gitText(options, ['symbolic-ref', '--quiet', '--short', 'HEAD'], primary)).trim();
+        return raw === '' ? undefined : raw;
+    }
+    catch (error) {
+        // Exit 1 is a detached HEAD; anything else is a repository read failure.
+        if (error instanceof GitCommandError && error.exitCode === 1)
+            return undefined;
+        throw error;
+    }
 }
 /** Remove only Git's terminating line break; path whitespace is significant. */
 function stripLineEnd(text) {
@@ -569,15 +619,27 @@ export async function resolveRepositoryIdentity(workspace, options = {}, knownCh
     if (first === undefined) {
         throw new GitCommandError('the repository reports no primary checkout', null);
     }
-    const primary = await canonical(first.path);
+    // A lexical fallback would let an unreadable or replaced directory supply an
+    // identity (and a deduplication key) that was never proven.
+    let primary;
+    try {
+        primary = await realpath(first.path);
+    }
+    catch (error) {
+        throw new GitCommandError(`the primary checkout could not be resolved: ${error instanceof Error ? error.message : String(error)}`, null);
+    }
     // No `--path-format`: an older Git can echo the unknown option and still exit
     // zero, which would turn the echoed line into a bogus common directory.
     const raw = stripLineEnd(await gitText(resolved, ['rev-parse', '--git-common-dir'], cwd));
-    const commonDir = await canonical(isAbsolute(raw) ? raw : resolve(cwd, raw));
+    const commonDir = await realpath(isAbsolute(raw) ? raw : resolve(cwd, raw)).catch((error) => {
+        throw new GitCommandError(`the Git common directory could not be resolved: ${error instanceof Error ? error.message : String(error)}`, null);
+    });
+    const commonId = await fileIdentity(commonDir);
     const selected = await selectBase(resolved, primary, first.branch);
     return {
         primary,
         commonDir,
+        ...(commonId === undefined ? {} : { commonId }),
         bare: first.bare === true,
         ...(selected.base === undefined ? {} : { base: selected.base }),
         ...(selected.baseCommit === undefined ? {} : { baseCommit: selected.baseCommit }),
@@ -595,12 +657,17 @@ function parseStatus(text, truncated) {
     const entries = parts.slice(0, -1);
     const changed = [];
     for (const entry of entries) {
-        if (entry.length < 4)
-            continue;
+        // `XY <path>`: a record without a complete prefix and a nonempty path is
+        // malformed, and treating it as absent would report a clean checkout.
+        if (entry.length < 4 || entry[2] !== ' ' || entry.slice(3) === '') {
+            return {
+                changed,
+                complete: false,
+                issue: 'the status output contains a malformed record',
+            };
+        }
         const code = entry.slice(0, 2);
         const path = entry.slice(3);
-        if (path === '')
-            continue;
         changed.push({ path, code, untracked: code === '??' });
     }
     if (truncated) {
@@ -660,9 +727,26 @@ async function readIgnored(options, cwd) {
 }
 /** Read `git ls-files -v` and verify every flagged path's content against the index. */
 async function readFlagged(options, cwd) {
-    const listed = await git(options, ['ls-files', '-v', '-z'], cwd, {
-        maxBytes: 4 * 1024 * 1024,
+    const incomplete = (reason, known = new Map()) => ({
+        flagged: flaggedPaths.map((entry) => ({
+            path: entry.path,
+            tag: entry.tag,
+            differs: known.get(entry.path) ?? false,
+        })),
+        complete: false,
+        issue: reason,
     });
+    let listed;
+    try {
+        listed = await git(options, ['ls-files', '-v', '-z'], cwd, { maxBytes: 4 * 1024 * 1024 });
+    }
+    catch (error) {
+        return {
+            flagged: [],
+            complete: false,
+            issue: `the flagged-file listing could not be read: ${errorText(error)}`,
+        };
+    }
     if (listed.truncated) {
         return { flagged: [], complete: false, issue: 'the flagged-file listing was truncated' };
     }
@@ -674,9 +758,22 @@ async function readFlagged(options, cwd) {
             issue: 'the flagged-file list contains a path that is not valid UTF-8',
         };
     }
-    const tags = splitNul(text)
-        .filter((entry) => entry.length > 2)
-        .map((entry) => ({ tag: entry.slice(0, 1), path: entry.slice(2) }));
+    // `TAG <path>\0` per record; an unterminated tail is a cut-off record.
+    if (text !== '' && !text.endsWith('\u0000')) {
+        return { flagged: [], complete: false, issue: 'the flagged-file list ended mid-record' };
+    }
+    const records = text === '' ? [] : text.slice(0, -1).split('\u0000');
+    const tags = [];
+    for (const record of records) {
+        if (record.length < 3 || record[1] !== ' ' || record.slice(2) === '') {
+            return {
+                flagged: [],
+                complete: false,
+                issue: 'the flagged-file list contains a malformed record',
+            };
+        }
+        tags.push({ tag: record.slice(0, 1), path: record.slice(2) });
+    }
     const flaggedPaths = tags.filter((entry) => entry.tag === 'S' || (entry.tag >= 'a' && entry.tag <= 'z'));
     if (flaggedPaths.length === 0)
         return { flagged: [], complete: true };
@@ -687,168 +784,172 @@ async function readFlagged(options, cwd) {
             issue: `more than ${String(options.maxFlaggedFiles)} flagged files; their contents were not verified`,
         };
     }
-    const indexListing = await git(options, ['--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...flaggedPaths.map((e) => e.path)], cwd, { maxBytes: 4 * 1024 * 1024 });
+    let indexListing;
+    try {
+        indexListing = await git(options, ['--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...flaggedPaths.map((e) => e.path)], cwd, { maxBytes: 4 * 1024 * 1024 });
+    }
+    catch (error) {
+        return incomplete(`the flagged-file index listing could not be read: ${errorText(error)}`);
+    }
     if (indexListing.truncated) {
-        return {
-            flagged: flaggedPaths.map((entry) => ({ path: entry.path, tag: entry.tag, differs: false })),
-            complete: false,
-            issue: 'the flagged-file index listing was truncated',
-        };
+        return incomplete('the flagged-file index listing was truncated');
     }
     const indexText = decodeUtf8(indexListing.stdout);
     if (indexText === undefined) {
-        return {
-            flagged: flaggedPaths.map((entry) => ({ path: entry.path, tag: entry.tag, differs: false })),
-            complete: false,
-            issue: 'the index listing is not valid UTF-8',
-        };
+        return incomplete('the index listing is not valid UTF-8');
+    }
+    if (indexText !== '' && !indexText.endsWith('\u0000')) {
+        return incomplete('the index listing ended mid-record');
     }
     const indexEntries = new Map();
-    for (const entry of splitNul(indexText)) {
-        if (entry === '')
-            continue;
+    for (const entry of indexText === '' ? [] : indexText.slice(0, -1).split('\u0000')) {
         const tab = entry.indexOf('\t');
-        if (tab === -1)
-            continue;
-        const meta = entry.slice(0, tab).split(' ');
+        const meta = tab === -1 ? [] : entry.slice(0, tab).split(' ');
         const sha = meta[1];
         const mode = meta[0];
-        const path = entry.slice(tab + 1);
-        if (sha !== undefined && mode !== undefined)
-            indexEntries.set(path, { sha, mode });
+        const path = tab === -1 ? '' : entry.slice(tab + 1);
+        if (sha === undefined || mode === undefined || path === '') {
+            return incomplete('the index listing contains a malformed record');
+        }
+        indexEntries.set(path, { sha, mode });
     }
-    // hash-object follows a symlink, so link entries are hashed from their
-    // target bytes instead; everything else takes the batch.
-    const regular = flaggedPaths.filter((entry) => (indexEntries.get(entry.path)?.mode ?? '') !== '120000');
-    // Verify containment before Git hashes a flagged path: hash-object follows an
-    // intermediate junction even though the leaf itself is a plain file.
-    const symlinked = new Set();
-    for (const entry of flaggedPaths) {
-        const leaf = await containedLeaf(cwd, entry.path);
-        if (leaf === undefined) {
-            return {
-                flagged: flaggedPaths.map((item) => ({
-                    path: item.path,
-                    tag: item.tag,
-                    differs: false,
-                })),
-                complete: false,
-                issue: `flagged file "${entry.path}" resolves outside the checkout through a symlink or junction`,
-            };
-        }
-        try {
-            const stats = await lstat(leaf.path);
-            if ((indexEntries.get(entry.path)?.mode ?? '') !== '120000' && stats.isSymbolicLink()) {
-                symlinked.add(entry.path);
-            }
-        }
-        catch (error) {
-            return {
-                flagged: flaggedPaths.map((item) => ({
-                    path: item.path,
-                    tag: item.tag,
-                    differs: false,
-                })),
-                complete: false,
-                issue: `flagged file "${entry.path}" could not be inspected: ${errorText(error)}`,
-            };
-        }
-    }
-    if (symlinked.size > 0) {
-        return {
-            flagged: flaggedPaths.map((item) => ({
-                path: item.path,
-                tag: item.tag,
-                differs: symlinked.has(item.path),
-            })),
-            complete: false,
-            issue: `flagged file "${[...symlinked][0]}" changed to a symlink before hashing`,
-        };
-    }
-    let hashes = [];
-    if (regular.length > 0) {
-        try {
-            const raw = await gitText(options, ['hash-object', '--', ...regular.map((e) => e.path)], cwd);
-            hashes = raw
-                .split('\n')
-                .map((line) => line.trim())
-                .filter((line) => line !== '');
-        }
-        catch (error) {
-            return {
-                flagged: flaggedPaths.map((entry) => ({
-                    path: entry.path,
-                    tag: entry.tag,
-                    differs: false,
-                })),
-                complete: false,
-                issue: `a flagged file's content could not be hashed: ${errorText(error)}`,
-            };
-        }
-    }
-    const hashByPath = new Map(regular.map((entry, index) => [entry.path, hashes[index]]));
+    // The blob id must be computed in the repository's own object format. A
+    // failed format lookup cannot verify a symlink or a regular file, so it is an
+    // incomplete read rather than an assumed sha1 comparison.
     const format = await objectFormat(options, cwd);
+    if (format === undefined) {
+        return incomplete('the repository object format could not be read');
+    }
+    const known = new Map();
     const flagged = [];
     let complete = true;
     let issue;
+    const markIncomplete = (reason) => {
+        complete = false;
+        if (issue === undefined)
+            issue = reason;
+    };
     for (const entry of flaggedPaths) {
         const indexed = indexEntries.get(entry.path);
         if (indexed === undefined) {
-            complete = false;
-            issue = `flagged file "${entry.path}" is missing from the index`;
+            markIncomplete(`flagged file "${entry.path}" is missing from the index`);
             flagged.push({ path: entry.path, tag: entry.tag, differs: false });
             continue;
         }
-        let sameContent;
-        if (indexed.mode === '120000') {
-            try {
-                const target = await readlink(join(cwd, entry.path), { encoding: 'buffer' });
-                sameContent = blobSha(target, format) === indexed.sha;
-            }
-            catch {
-                sameContent = false;
-                complete = false;
-                issue = `flagged symlink "${entry.path}" could not be read`;
-            }
+        const leaf = await containedLeaf(cwd, entry.path);
+        if (leaf === undefined) {
+            markIncomplete(`flagged file "${entry.path}" resolves outside the checkout through a symlink or junction`);
+            flagged.push({ path: entry.path, tag: entry.tag, differs: false });
+            continue;
         }
-        else {
-            const hash = hashByPath.get(entry.path);
-            sameContent = hash === indexed.sha;
-            if (hash === undefined) {
-                complete = false;
-                issue = `flagged file "${entry.path}" could not be hashed`;
-            }
-        }
-        let differs = !sameContent;
+        let stats;
         try {
-            const stats = await lstat(join(cwd, entry.path));
-            if (indexed.mode === '120000') {
-                if (!stats.isSymbolicLink())
-                    differs = true;
+            stats = await lstat(leaf.path, { bigint: true });
+        }
+        catch (error) {
+            markIncomplete(`flagged file "${entry.path}" could not be inspected: ${errorText(error)}`);
+            flagged.push({ path: entry.path, tag: entry.tag, differs: false });
+            continue;
+        }
+        if (indexed.mode === '120000') {
+            if (!stats.isSymbolicLink()) {
+                // The index tracks a link and the worktree no longer holds one.
+                known.set(entry.path, true);
+                flagged.push({ path: entry.path, tag: entry.tag, differs: true });
+                continue;
             }
-            else {
-                if (stats.isSymbolicLink())
-                    differs = true;
+            try {
+                const target = await readlink(leaf.path, { encoding: 'buffer' });
+                const differs = blobSha(target, format) !== indexed.sha;
+                known.set(entry.path, differs);
+                flagged.push({ path: entry.path, tag: entry.tag, differs });
+            }
+            catch (error) {
+                markIncomplete(`flagged symlink "${entry.path}" could not be read: ${errorText(error)}`);
+                flagged.push({ path: entry.path, tag: entry.tag, differs: false });
+            }
+            continue;
+        }
+        if (stats.isSymbolicLink()) {
+            known.set(entry.path, true);
+            markIncomplete(`flagged file "${entry.path}" changed to a symlink before hashing`);
+            flagged.push({ path: entry.path, tag: entry.tag, differs: true });
+            continue;
+        }
+        if (!stats.isFile()) {
+            known.set(entry.path, true);
+            flagged.push({ path: entry.path, tag: entry.tag, differs: true });
+            continue;
+        }
+        try {
+            // Hash through an opened handle after proving its identity: Git never
+            // reopens the pathname, so a replacement between inspection and reading
+            // cannot redirect the hash to another location.
+            const handle = await open(leaf.path, 'r');
+            try {
+                const opened = await handle.stat({ bigint: true });
+                if (opened.dev !== stats.dev ||
+                    opened.ino !== stats.ino ||
+                    !opened.isFile() ||
+                    opened.size !== stats.size) {
+                    markIncomplete(`flagged file "${entry.path}" changed while it was hashed`);
+                    flagged.push({ path: entry.path, tag: entry.tag, differs: false });
+                    continue;
+                }
+                const hash = createHash(format);
+                hash.update(`blob ${String(opened.size)}\u0000`);
+                const buffer = Buffer.alloc(64 * 1024);
+                let total = 0n;
+                for (;;) {
+                    const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+                    if (bytesRead === 0)
+                        break;
+                    total += BigInt(bytesRead);
+                    hash.update(buffer.subarray(0, bytesRead));
+                }
+                if (total !== opened.size) {
+                    markIncomplete(`flagged file "${entry.path}" changed while it was hashed`);
+                    flagged.push({ path: entry.path, tag: entry.tag, differs: false });
+                    continue;
+                }
+                let differs = hash.digest('hex') !== indexed.sha;
                 if (process.platform !== 'win32') {
                     // Git tracks the owner executable bit.
                     const indexExecutable = (Number.parseInt(indexed.mode, 8) & 0o100) !== 0;
-                    const worktreeExecutable = (stats.mode & 0o100) !== 0;
+                    const worktreeExecutable = (stats.mode & 64n) !== 0n;
                     if (indexExecutable !== worktreeExecutable)
                         differs = true;
                 }
+                known.set(entry.path, differs);
+                flagged.push({ path: entry.path, tag: entry.tag, differs });
+            }
+            finally {
+                await handle.close();
             }
         }
-        catch {
-            complete = false;
-            issue = `flagged file "${entry.path}" could not be inspected`;
+        catch (error) {
+            markIncomplete(`flagged file "${entry.path}" could not be hashed: ${errorText(error)}`);
+            flagged.push({ path: entry.path, tag: entry.tag, differs: known.get(entry.path) ?? false });
         }
-        flagged.push({ path: entry.path, tag: entry.tag, differs });
     }
     return {
         flagged,
         complete,
         ...(issue === undefined ? {} : { issue }),
     };
+}
+/** One bounded flagged-file snapshot for a destructive final verification. */
+export async function readFlaggedSnapshot(cwd, options = {}, signal) {
+    try {
+        return await readFlagged({ ...optionsWithDefaults(options), ...(signal === undefined ? {} : { signal }) }, cwd);
+    }
+    catch (error) {
+        return {
+            flagged: [],
+            complete: false,
+            issue: `the flagged-file state could not be read: ${errorText(error)}`,
+        };
+    }
 }
 /**
  * Whether any submodule is checked out, including a populated checkout whose
@@ -1140,6 +1241,15 @@ export async function readNestedCheckouts(root, openDirectory = opendir, markerE
     }
     return { checkouts, complete: true };
 }
+/** Combine two nested-checkout scans: every path found by either, complete only when both are. */
+function mergeNested(previous, next) {
+    const issue = previous.issue ?? next.issue;
+    return {
+        checkouts: [...new Set([...previous.checkouts, ...next.checkouts])],
+        complete: previous.complete && next.complete,
+        ...(issue === undefined ? {} : { issue }),
+    };
+}
 /** The filesystem identity of a path when the platform provides one. */
 async function fileIdentity(path) {
     try {
@@ -1306,7 +1416,7 @@ export async function readWorktree(checkout, identity, options = {}, signal, inv
                 : { issue: nested.issue ?? nestedFinal.issue }),
         };
     }
-    const ignored = await readIgnored(resolved, cwd);
+    let ignored = await readIgnored(resolved, cwd);
     // The ignored inventory and final containment walk can race an invisible
     // flagged edit; take one last flagged snapshot after them.
     try {
@@ -1329,6 +1439,24 @@ export async function readWorktree(checkout, identity, options = {}, signal, inv
         flaggedComplete = false;
         flaggedIssue ??= `the flagged-file state could not be settled: ${errorText(error)}`;
     }
+    // The settled snapshot hashed flagged content after the containment and
+    // ignored scans. Re-read both after that hash: a checkout or ignored file
+    // created during it would otherwise be absent from the removal decision.
+    const [ignoredAfter, nestedAfter, submoduleAfter] = await Promise.all([
+        readIgnored(resolved, cwd),
+        readNestedCheckouts(cwd, undefined, undefined, undefined, signal),
+        readSubmodule(resolved, cwd),
+    ]);
+    ignored = {
+        files: [...new Set([...ignored.files, ...ignoredAfter.files])],
+        complete: ignored.complete && ignoredAfter.complete,
+        ...((ignored.issue ?? ignoredAfter.issue) === undefined
+            ? {}
+            : { issue: ignored.issue ?? ignoredAfter.issue }),
+    };
+    nested = mergeNested(nested, nestedAfter);
+    if (submoduleAfter.populated)
+        submodule = submoduleAfter;
     const activity = await activityMsFor(cwd, [
         ...status.changed.map((file) => file.path),
         // Only a verified differing flagged file is activity; touching an
@@ -1631,8 +1759,11 @@ function incompleteWorktreeFacts(checkout, issue) {
 /** Read every linked worktree of the workspace's repository. */
 export async function readRepository(workspace, options = {}) {
     const resolved = optionsWithDefaults(options);
-    const identity = await resolveRepositoryIdentity(workspace, options);
+    // One listing supplies both the identity and the rows: two listings can
+    // straddle a base change or a detach, so the displayed ancestry would
+    // describe a repository state that never existed for these rows.
     const checkouts = await listCheckouts(workspace, options);
+    const identity = await resolveRepositoryIdentity(workspace, options, checkouts);
     const facts = Array.from({ length: checkouts.length });
     let next = 0;
     const worker = async () => {
@@ -1677,7 +1808,10 @@ export async function readRepository(workspace, options = {}) {
             }
         }
     };
-    await Promise.all(Array.from({ length: Math.min(resolved.worktreeConcurrency, checkouts.length) }, worker));
+    await Promise.all(
+    // A nonempty inventory always gets at least one worker: zero would leave
+    // every row as an unfinished read without issuing a single Git command.
+    Array.from({ length: Math.min(Math.max(1, resolved.worktreeConcurrency), checkouts.length) }, worker));
     const completeFacts = facts.map((entry, index) => {
         if (entry !== undefined)
             return entry;
@@ -1698,23 +1832,44 @@ export async function readRepository(workspace, options = {}) {
     ]);
     if (resolutionTimer !== undefined)
         clearTimeout(resolutionTimer);
+    // Re-resolve the ancestry base after the rows: a base that moved, or a
+    // primary that detached when no `main` exists, cannot prove the ancestry
+    // recorded above. The registration listing is not repeated, so the rows and
+    // their identity stay from one snapshot.
+    let finalBase;
+    try {
+        const branch = await currentBranch(resolved, identity.primary, identity.bare);
+        finalBase = await selectBase(resolved, identity.primary, branch);
+    }
+    catch {
+        finalBase = undefined;
+    }
+    const ancestryStable = finalBase !== undefined &&
+        finalBase.base === identity.base &&
+        finalBase.baseCommit === identity.baseCommit;
     const worktrees = completeFacts.map((entry, index) => {
         const own = canonicalPaths[index] ?? entry.checkout.path;
         const contains = canonicalPaths.filter((other, otherIndex) => otherIndex !== index && isCanonicalInside(own, other));
-        return resolvedInTime
-            ? { ...entry, contains }
+        const facts = { ...entry, contains };
+        const stable = resolvedInTime
+            ? facts
             : {
-                ...entry,
-                contains,
+                ...facts,
                 nestedComplete: false,
                 nestedIssue: 'containment resolution exceeded the inventory deadline',
             };
+        return ancestryStable ? stable : withoutAncestry(stable);
     });
     return {
         primary: identity.primary,
         commonDir: identity.commonDir,
-        ...(identity.base === undefined ? {} : { base: identity.base }),
-        ...(identity.baseCommit === undefined ? {} : { baseCommit: identity.baseCommit }),
+        ...(identity.commonId === undefined ? {} : { commonId: identity.commonId }),
+        ...((finalBase?.base ?? identity.base) === undefined
+            ? {}
+            : { base: finalBase?.base ?? identity.base }),
+        ...((finalBase?.baseCommit ?? identity.baseCommit) === undefined
+            ? {}
+            : { baseCommit: finalBase?.baseCommit ?? identity.baseCommit }),
         worktrees,
     };
 }
@@ -1972,22 +2127,32 @@ function sameSafetySnapshot(left, right) {
  * a registered worktree; a registration that changed during the read is
  * returned with `changedReason` and unproven ancestry.
  */
-export async function readCandidateWorktree(workspace, wantedPath, options = {}, signal, expectedCommonDir) {
+export async function readCandidateWorktree(workspace, wantedPath, options = {}, signal, expectedCommonDir, expectedCommonId) {
     const resolved = optionsWithDefaults(options);
     const identity = await resolveRepositoryIdentity(workspace, options);
     const initialCommonId = await fileIdentity(identity.commonDir);
+    // A request bound to an enrolled repository is refused before any candidate
+    // read when the pathname now resolves to another repository or the identity
+    // cannot be re-proven.
+    if (expectedCommonDir !== undefined && identity.commonDir !== expectedCommonDir)
+        return undefined;
+    if (expectedCommonId !== undefined &&
+        (initialCommonId === undefined || initialCommonId !== expectedCommonId)) {
+        return undefined;
+    }
     const before = await listCheckouts(workspace, options);
     const beforePaths = await Promise.all(before.map(async (entry) => canonical(entry.path)));
-    const entry = before.find((_entry, index) => beforePaths[index] !== undefined && samePath(beforePaths[index], wantedPath));
-    if (entry === undefined)
+    const entryIndex = matchPathIndex(beforePaths, wantedPath);
+    if (entryIndex === -1)
         return undefined;
+    const entry = before[entryIndex];
     const facts = await readWorktree(entry, identity, options, signal);
     // Re-list registrations *after* the facts read: a child registered during
     // that read must invalidate containment, and a changed head invalidates the
     // facts we just collected.
     const after = await listCheckouts(workspace, options);
     const afterPaths = await Promise.all(after.map(async (checkout) => canonical(checkout.path)));
-    const current = afterPaths.findIndex((path) => path !== undefined && samePath(path, wantedPath));
+    const current = matchPathIndex(afterPaths, wantedPath);
     if (current === -1)
         return undefined;
     const afterEntry = after[current];
@@ -2003,7 +2168,7 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
     }
     // Reapply the base rule against the final primary registration: a primary
     // that detached during the read no longer selects the same base.
-    const primaryIndex = afterPaths.findIndex((path) => path !== undefined && samePath(path, identity.primary));
+    const primaryIndex = matchPathIndex(afterPaths, identity.primary);
     const primaryEntry = primaryIndex === -1 ? undefined : after[primaryIndex];
     const finalBase = primaryEntry === undefined
         ? {}
@@ -2011,6 +2176,7 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
     const finalIdentity = {
         primary: identity.primary,
         commonDir: identity.commonDir,
+        ...(identity.commonId === undefined ? {} : { commonId: identity.commonId }),
         bare: identity.bare,
         ...(finalBase.base === undefined ? {} : { base: finalBase.base }),
         ...(finalBase.baseCommit === undefined ? {} : { baseCommit: finalBase.baseCommit }),
@@ -2038,7 +2204,7 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
     // reuse the saved values; also bind the result to the expected repository.
     const last = await listCheckouts(workspace, options);
     const lastPaths = await Promise.all(last.map(async (checkout) => canonical(checkout.path)));
-    const lastIndex = lastPaths.findIndex((path) => path !== undefined && samePath(path, wantedPath));
+    const lastIndex = matchPathIndex(lastPaths, wantedPath);
     if (lastIndex === -1)
         return undefined;
     const lastEntry = last[lastIndex];
@@ -2047,6 +2213,7 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
     const lastIdentity = {
         primary: lastRepository.primary,
         commonDir: lastRepository.commonDir,
+        ...(lastRepository.commonId === undefined ? {} : { commonId: lastRepository.commonId }),
         bare: lastRepository.bare,
         ...(lastRepository.base === undefined ? {} : { base: lastRepository.base }),
         ...(lastRepository.baseCommit === undefined ? {} : { baseCommit: lastRepository.baseCommit }),
@@ -2059,18 +2226,42 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
         contains: lastContains,
     };
     const identityLost = initialCommonId === undefined || lastCommonId === undefined || lastCommonId !== initialCommonId;
+    const expectedLost = (expectedCommonDir !== undefined && lastRepository.commonDir !== expectedCommonDir) ||
+        (expectedCommonId !== undefined &&
+            (lastCommonId === undefined || lastCommonId !== expectedCommonId));
+    // The registration reads above happened after the full verification but can
+    // be slow: an assume-unchanged edit made during them is invisible to status.
+    // One final flagged snapshot is the last read before the caller may remove.
+    const lastFlagged = await readFlaggedSnapshot(afterEntry.path, options, signal);
+    const flaggedKey = (list) => list
+        .map((file) => `${file.path}\u0000${file.tag}\u0000${file.differs ? '1' : '0'}`)
+        .sort()
+        .join('\u0001');
+    if (!lastFlagged.complete ||
+        !lastFacts.flaggedComplete ||
+        flaggedKey(lastFlagged.flagged) !== flaggedKey(lastFacts.flagged)) {
+        return {
+            identity: lastIdentity,
+            facts: {
+                ...lastFacts,
+                flagged: lastFlagged.flagged,
+                flaggedComplete: lastFlagged.complete,
+                ...(lastFlagged.issue === undefined ? {} : { flaggedIssue: lastFlagged.issue }),
+            },
+            changedReason: 'a flagged file changed during the final verification',
+        };
+    }
     const registrationMoved = registrationChange(afterEntry, lastEntry) !== undefined ||
         lastRepository.base !== finalBase.base ||
         lastRepository.baseCommit !== finalBase.baseCommit ||
         lastRepository.commonDir !== identity.commonDir ||
         lastContains.join('\u0000') !== contains.join('\u0000') ||
         identityLost;
-    if (registrationMoved ||
-        (expectedCommonDir !== undefined && lastRepository.commonDir !== expectedCommonDir)) {
+    if (registrationMoved || expectedLost) {
         return {
             identity: lastIdentity,
             facts: withoutAncestry(lastFacts),
-            changedReason: expectedCommonDir !== undefined && lastRepository.commonDir !== expectedCommonDir
+            changedReason: expectedLost
                 ? 'the repository identity changed during the final verification'
                 : 'the checkout changed during the final verification',
         };

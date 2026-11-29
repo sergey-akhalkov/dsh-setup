@@ -1279,6 +1279,7 @@ describe('submodule refusal', () => {
     const payload = (await detail.json()) as DetailPayload
     expect(payload.worktree.status).toBe('modified')
     expect(payload.confirmation).toBeUndefined()
+    expect(payload.worktree.confirmable).toBe(false)
     expect(payload.refusal).toContain('submodule')
     const refused = await post(routes, WORKTREE_REMOVE_ROUTE, {
       session: 's1',
@@ -1605,6 +1606,199 @@ describe('review and removal binding', { timeout: 240_000 }, () => {
       expectPaths(worktreePaths(root), lane)
     } finally {
       host.dispose()
+    }
+  })
+
+  it('refuses an unconfirmed removal of a clean lane holding an ignored document', async () => {
+    const { root, lane } = await mergedLane('worktrees-ignored-doc-')
+    const notes = join(lane, '.dsh', 'notes.txt')
+    await mkdir(join(lane, '.dsh'), { recursive: true })
+    await writeFile(notes, 'owner notes\n', 'utf8')
+    const removals: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') removals.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const host = hostFor({ root }, CONFIG, { runGit: recording })
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const refused = await post(routes, WORKTREE_REMOVE_ROUTE, { session: 's1', path: lane })
+      expect(refused.status).toBe(409)
+      expect(removals).toHaveLength(0)
+      expect(await readFile(notes, 'utf8')).toBe('owner notes\n')
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('binds a session removal to the enrolled repository identity', async () => {
+    const { root, lane } = await mergedLane('worktrees-identity-bound-')
+    const host = hostFor({ root })
+    const seen: Array<string | undefined> = []
+    try {
+      const routes = createWorktreeRoutes({
+        ...host.routes,
+        readCandidate: (workspace, path, expectedDir, expectedId) => {
+          seen.push(expectedId)
+          return host.routes.readCandidate(workspace, path, expectedDir, expectedId)
+        },
+      })
+      const detail = await get(routes, WORKTREE_DETAIL_ROUTE, { session: 's1', path: lane })
+      const shown = (await detail.json()) as DetailPayload
+      // A merged and clean checkout with an open idle window is safe.
+      if (shown.confirmation === undefined) {
+        const removed = await post(routes, WORKTREE_REMOVE_ROUTE, { session: 's1', path: lane })
+        expect(removed.status).toBe(200)
+      } else {
+        const removed = await post(routes, WORKTREE_REMOVE_ROUTE, {
+          session: 's1',
+          path: lane,
+          confirm: true,
+          fingerprint: shown.confirmation.fingerprint,
+        })
+        expect(removed.status).toBe(200)
+      }
+      expect(seen.length).toBeGreaterThan(0)
+      for (const id of seen) expect(id === undefined ? '' : id).toMatch(/^\d+:\d+$/u)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('refuses a same-commit detach made before the final guard read', async () => {
+    const { root, lane } = await confirmableLane('worktrees-detach-guard-')
+    const removals: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') removals.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const base = hostFor({ root }, CONFIG, { runGit: recording })
+    let calls = 0
+    try {
+      const shown = (await (
+        await get(createWorktreeRoutes(base.routes), WORKTREE_DETAIL_ROUTE, {
+          session: 's1',
+          path: lane,
+        })
+      ).json()) as DetailPayload
+      expect(shown.confirmation).toBeDefined()
+      const routes = createWorktreeRoutes({
+        ...base.routes,
+        readCandidate: (workspace, path, expectedDir, expectedId) => {
+          calls += 1
+          // The fifth candidate read is the final guard, after the settled
+          // fingerprint; detach at the same commit before it runs.
+          if (calls === 5) {
+            execFileSync('git', ['checkout', '-q', '--detach', 'HEAD'], {
+              cwd: lane,
+              stdio: 'ignore',
+            })
+          }
+          return base.routes.readCandidate(workspace, path, expectedDir, expectedId)
+        },
+      })
+      const refused = await post(routes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: shown.confirmation?.fingerprint,
+      })
+      expect(refused.status).toBe(409)
+      expect(removals).toHaveLength(0)
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      base.dispose()
+    }
+  })
+
+  it('refuses when a turn starts after the final fingerprint', async () => {
+    const { root, lane } = await confirmableLane('worktrees-final-live-')
+    const removals: Array<readonly string[]> = []
+    const recording: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') removals.push([...args])
+      return defaultGitRunner(args, cwd, options)
+    }
+    const base = hostFor({ root }, CONFIG, { runGit: recording })
+    let liveCalls = 0
+    try {
+      const shown = (await (
+        await get(createWorktreeRoutes(base.routes), WORKTREE_DETAIL_ROUTE, {
+          session: 's1',
+          path: lane,
+        })
+      ).json()) as DetailPayload
+      expect(shown.confirmation).toBeDefined()
+      const routes = createWorktreeRoutes({
+        ...base.routes,
+        liveAgentCountNow: () => {
+          liveCalls += 1
+          // The count is sampled before the reads and again immediately before
+          // the removal; only the final sample sees the turn.
+          return liveCalls >= 3 ? 1 : 0
+        },
+      })
+      const refused = await post(routes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: shown.confirmation?.fingerprint,
+      })
+      expect(refused.status).toBe(409)
+      expect(((await refused.json()) as { error?: string }).error).toContain('running a turn')
+      expect(removals).toHaveLength(0)
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      base.dispose()
+    }
+  })
+
+  it('withholds a refreshed confirmation when a turn starts during the refusal', async () => {
+    const { root, lane } = await confirmableLane('worktrees-refresh-live-')
+    const base = hostFor({ root })
+    let liveCalls = 0
+    try {
+      const shown = (await (
+        await get(createWorktreeRoutes(base.routes), WORKTREE_DETAIL_ROUTE, {
+          session: 's1',
+          path: lane,
+        })
+      ).json()) as DetailPayload
+      expect(shown.confirmation).toBeDefined()
+      const routes = createWorktreeRoutes({
+        ...base.routes,
+        liveAgentCountNow: () => {
+          liveCalls += 1
+          return liveCalls >= 2 ? 1 : 0
+        },
+        readCandidate: async (workspace, path, expectedDir, expectedId) => {
+          const candidate = await base.routes.readCandidate(
+            workspace,
+            path,
+            expectedDir,
+            expectedId,
+          )
+          return candidate === undefined
+            ? undefined
+            : { ...candidate, changedReason: 'the checkout changed during verification' }
+        },
+      })
+      const refused = await post(routes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+        confirm: true,
+        fingerprint: shown.confirmation?.fingerprint,
+      })
+      expect(refused.status).toBe(409)
+      const body = (await refused.json()) as {
+        confirmation?: unknown
+        detail?: { confirmation?: unknown; refusal?: string }
+      }
+      expect(body.confirmation).toBeUndefined()
+      expect(body.detail?.confirmation).toBeUndefined()
+      expect(body.detail?.refusal).toContain('running a turn')
+    } finally {
+      base.dispose()
     }
   })
 })

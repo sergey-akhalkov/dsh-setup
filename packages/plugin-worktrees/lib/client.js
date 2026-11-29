@@ -206,6 +206,30 @@ window.__ModuleLoader__.load({
       }
       return { fingerprint, reason, commits, commitsComplete, files, filesComplete };
     }
+    function decodeDetail(value) {
+      if (!isRecord(value)) return void 0;
+      const worktree = decodeRow(value.worktree);
+      const commits = decodeStrings(value.commits);
+      const commitsComplete = flag(value.commitsComplete);
+      const files = decodeFiles(value.files);
+      const filesComplete = flag(value.filesComplete) ?? true;
+      if (worktree === void 0 || commits === void 0 || commitsComplete === void 0 || files === void 0) {
+        return void 0;
+      }
+      const confirmation = value.confirmation === void 0 ? void 0 : decodeConfirmation(value.confirmation);
+      if (value.confirmation !== void 0 && confirmation === void 0) return void 0;
+      const refusal = value.refusal === void 0 ? void 0 : text(value.refusal);
+      if (value.refusal !== void 0 && refusal === void 0) return void 0;
+      return {
+        worktree,
+        commits,
+        commitsComplete,
+        files,
+        filesComplete,
+        ...confirmation === void 0 ? {} : { confirmation },
+        ...refusal === void 0 ? {} : { refusal }
+      };
+    }
     function decodeReportRow(value) {
       if (!isRecord(value)) return void 0;
       const path = text(value.path);
@@ -268,6 +292,9 @@ window.__ModuleLoader__.load({
         worktrees.push(row);
       }
       return { repo, worktrees };
+    }
+    function decodeDetailBody(body) {
+      return decodeDetail(body);
     }
     function decodeReports(body) {
       if (!isRecord(body) || !Array.isArray(body.reports)) return void 0;
@@ -545,7 +572,8 @@ window.__ModuleLoader__.load({
       if (!response.ok) {
         const payload2 = await readJson(response);
         const message = payload2 === void 0 ? void 0 : text(payload2.error);
-        const confirmation2 = payload2 === void 0 ? void 0 : decodeConfirmation(payload2.confirmation);
+        const detail = payload2?.detail === void 0 ? void 0 : decodeDetailBody(payload2.detail);
+        const confirmation2 = payload2 === void 0 ? void 0 : payload2.confirmation === void 0 ? detail?.confirmation : decodeConfirmation(payload2.confirmation);
         throw new Refused(
           message ?? `The delete request failed (${String(response.status)}).`,
           confirmation2
@@ -1667,7 +1695,11 @@ window.__ModuleLoader__.load({
               t("bulk.selected")
             ] }),
             selectedSize.measured ? ` \xB7 ${formatBytes(selectedSize.bytes)}` : "",
-            selectedSize.partial ? ` \xB7 ${t("label.partial")}` : ""
+            selectedSize.partial ? ` \xB7 ${t("label.partial")}` : "",
+            selectedSize.reason === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-meta", children: [
+              " \xB7 ",
+              selectedSize.reason
+            ] })
           ] }),
           selectedReview ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-worktrees-bulk-warn", children: t("bulk.warning") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-worktrees-push" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -2465,9 +2497,9 @@ window.__ModuleLoader__.load({
       const selectedReview = selected.filter(
         (item) => cleanupBucket(item.row, item.list.repo.liveAgents) === "review"
       );
-      const measured = selected.filter((item) => item.row.size !== null && item.row.size.bytes !== null);
-      const selectedBytes = measured.reduce((sum, item) => sum + (item.row.size?.bytes ?? 0), 0);
-      const selectedPartial = selected.some((item) => item.row.size === null || item.row.size.bytes === null) || selected.some((item) => item.row.size?.partial === true);
+      const selectedTotals = measuredTotal(selected.map((item) => item.row));
+      const selectedBytes = selectedTotals.bytes;
+      const selectedPartial = selectedTotals.partial;
       const includesReview = selectedReview.length > 0;
       const includesDetached = selectedReview.some(
         (item) => props.reviews[item.key]?.detached ?? item.row.detached
@@ -2666,8 +2698,12 @@ window.__ModuleLoader__.load({
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: selected.length }),
               " ",
               t("cleanup.selected"),
-              measured.length > 0 ? ` \xB7 ${formatBytes(selectedBytes)}` : "",
-              selectedPartial ? ` \xB7 ${t("label.partial")}` : ""
+              selectedTotals.measured ? ` \xB7 ${formatBytes(selectedBytes)}` : "",
+              selectedPartial ? ` \xB7 ${t("label.partial")}` : "",
+              selectedTotals.reason === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-worktrees-meta", children: [
+                " \xB7 ",
+                selectedTotals.reason
+              ] })
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
               "button",

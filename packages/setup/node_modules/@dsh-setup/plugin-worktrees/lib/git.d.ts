@@ -135,12 +135,21 @@ export interface WorktreeFacts {
 export interface RepositoryFacts {
     readonly primary: string;
     readonly commonDir: string;
+    /** The common directory's filesystem identity, when the platform provides one. */
+    readonly commonId?: string;
     readonly base?: string;
     readonly baseCommit?: string;
     readonly worktrees: readonly WorktreeFacts[];
 }
 /** Path comparison on the host filesystem: case-insensitive on Windows. */
 export declare function samePath(left: string, right: string): boolean;
+/**
+ * The index of the candidate that matches `wanted`: an exact normalized match
+ * first, else a unique case-folded match. Two case-distinct registrations on a
+ * case-sensitive volume are distinct checkouts, so an ambiguous folded match is
+ * refused (-1) instead of selecting the first one.
+ */
+export declare function matchPathIndex(candidates: readonly string[], wanted: string): number;
 /** Whether `child` is strictly inside `parent` (never equal). */
 export declare function isInside(parent: string, child: string): boolean;
 /**
@@ -169,6 +178,11 @@ export interface RepositoryIdentity {
     readonly primary: string;
     readonly commonDir: string;
     /**
+     * The common directory's filesystem identity when the platform provides one.
+     * A pathname alone cannot prove a replacement repository is the same one.
+     */
+    readonly commonId?: string;
+    /**
      * True when the inventory has no checkout-backed primary (a bare repository):
      * `primary` is the bare Git directory, never a report-store root.
      */
@@ -185,6 +199,12 @@ export declare function resolveRepositoryIdentity(workspace: string, options?: G
 /** One bounded status-only inventory for the route's post-hash recheck. */
 export declare function readStatusSnapshot(cwd: string, options?: GitOptions): Promise<{
     changed: ChangedFile[];
+    complete: boolean;
+    issue?: string;
+}>;
+/** One bounded flagged-file snapshot for a destructive final verification. */
+export declare function readFlaggedSnapshot(cwd: string, options?: GitOptions, signal?: AbortSignal): Promise<{
+    flagged: FlaggedFile[];
     complete: boolean;
     issue?: string;
 }>;
@@ -285,4 +305,4 @@ export interface CandidateRead {
  * a registered worktree; a registration that changed during the read is
  * returned with `changedReason` and unproven ancestry.
  */
-export declare function readCandidateWorktree(workspace: string, wantedPath: string, options?: GitOptions, signal?: AbortSignal, expectedCommonDir?: string): Promise<CandidateRead | undefined>;
+export declare function readCandidateWorktree(workspace: string, wantedPath: string, options?: GitOptions, signal?: AbortSignal, expectedCommonDir?: string, expectedCommonId?: string): Promise<CandidateRead | undefined>;

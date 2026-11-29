@@ -185,4 +185,45 @@ describe('host schedule retention', () => {
       host.dispose()
     }
   })
+
+  it('retries a retained schedule after a transient identity failure', {
+    timeout: 120_000,
+  }, async () => {
+    const root = await newRepository()
+    const clock = new FakeClock(Date.now())
+    let broken = false
+    const host = createWorktreeHost({
+      config: { staleDays: 7, sweepAt: '04:00', autoRemove: 'managed', minIdleMinutes: 0 },
+      now: () => clock.now(),
+      clock,
+      catchUpDelayMs: 1_000,
+      workspaceOf: (sessionId) => (sessionId === 's1' ? root : undefined),
+      readIdentity: async (workspace) => {
+        if (broken) throw new Error('transient identity failure')
+        return resolveRepositoryIdentity(workspace)
+      },
+      readRepository: (workspace) => readRepository(workspace),
+      liveAgentCount: async () => 0,
+      liveAgentCountNow: () => 0,
+      remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
+      reportRoot: join(root, '..', basename(root) + '-reports'),
+      startSchedules: true,
+    })
+    try {
+      await host.identify(root)
+      expect(host.scheduleCount()).toBe(1)
+      host.pause()
+      broken = true
+      await host.resume()
+      // The failed verification must leave a retry armed, not a dead target.
+      expect(clock.timers).toHaveLength(1)
+      expect((clock.timers[0]?.at ?? 0) - clock.time).toBe(60_000)
+      broken = false
+      await clock.advance(60_000)
+      await waitFor(() => clock.timers.length === 1)
+      expect(host.scheduleCount()).toBe(1)
+    } finally {
+      host.dispose()
+    }
+  })
 })

@@ -859,6 +859,19 @@ describe('review-bound cleanup', () => {
     expect(buttonContaining('cleanup.forceMany', acknowledged)?.props.disabled).toBe(false)
   })
 
+  it('uses the reviewed detached state for the loss copy', () => {
+    const selected = removableKeys(sources)
+    const reviews = {
+      [reviewKey]: { ...reviewReady[reviewKey], detached: true, branch: null },
+    }
+    const text = textOf(CleanupDialog({ ...baseProps, selected, reviews, acknowledged: false }))
+    // The acknowledgement and warning follow the reviewed checkout, not the
+    // earlier inventory that still showed a branch.
+    expect(text).toContain('review.acknowledgeDetached')
+    expect(text).toContain('review.detachedWarning')
+    expect(text).not.toContain('review.branchStays')
+  })
+
   it('shows the confirmation inventory when the review is truncated', () => {
     const data = diffFixture({ truncated: true, truncatedReason: 'more than 50 files' })
     const text = textOf(
@@ -945,19 +958,28 @@ describe('review-bound cleanup', () => {
     expect(text).toContain('cleanup.inUse')
   })
 
-  it('marks a selected subtotal partial', () => {
+  it('marks a selected subtotal partial and names the scan failure', () => {
     const rows = [
       worktree({ path: '/repo/a', size: measured(100) }),
-      worktree({ path: '/repo/b', size: { bytes: 50, measuredAt: NOW, partial: true } }),
+      worktree({
+        path: '/repo/b',
+        size: { bytes: 50, measuredAt: NOW, partial: true, reason: 'permission denied' },
+      }),
+      worktree({
+        path: '/repo/c',
+        size: { bytes: null, measuredAt: NOW, partial: true, reason: 'the root disappeared' },
+      }),
     ]
     const text = textOf(
       CurrentView({
         ...viewProps,
         list: { repo: repo(), worktrees: [primaryRow(), ...rows] },
-        selection: ['/repo/a', '/repo/b'],
+        selection: ['/repo/a', '/repo/b', '/repo/c'],
       }),
     )
     expect(text).toContain('label.partial')
+    expect(text).toContain('permission denied')
+    expect(text).toContain('the root disappeared')
   })
 
   it('renders activity and the Host status for a locked unknown-base row', () => {
@@ -1162,6 +1184,26 @@ describe('delete flow', () => {
       reason: 'changed',
       confirmation: refreshed,
     })
+  })
+
+  it('decodes the refreshed detail confirmation when no top-level one is sent', async () => {
+    const refreshed: Confirmation = { ...confirmation, fingerprint: 'd'.repeat(64) }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              error: 'changed',
+              detail: { ...detailFixture(), confirmation: refreshed },
+            }),
+            { status: 409, headers: { 'content-type': 'application/json' } },
+          ),
+      ),
+    )
+    const outcome = await deleteWorktree({ session: 's' }, 'p', confirmation)
+    expect(outcome.status).toBe('refused')
+    expect(outcome.status === 'refused' ? outcome.confirmation : undefined).toEqual(refreshed)
   })
 })
 

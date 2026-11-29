@@ -23,14 +23,20 @@ export type CleanupBucket = 'safe' | 'review' | 'inUse'
 
 /**
  * Safe rows are one-click removable; review rows need an explicit
- * confirmation; in-use and permanently protected rows cannot be selected. A
- * live turn makes every row of its workspace in use.
+ * confirmation; a row the Host cannot confirm (or one that is locked,
+ * permanently protected, in use, or without ancestry) cannot be selected. The
+ * overview and the cleanup sheet use this one classification.
  */
-export function cleanupBucket(row: PlannedWorktree, liveAgents: number): CleanupBucket {
+export function cleanupBucket(
+  row: PlannedWorktree,
+  liveAgents: number,
+  confirmable = true,
+): CleanupBucket {
   if (liveAgents > 0 || row.permanent) return 'inUse'
   if (row.safe) return 'safe'
-  // A row without ancestry can never be reviewed into a force delete.
-  if (row.status === 'unknown-base') return 'inUse'
+  // A row without ancestry or without a Host-issued confirmation can never be
+  // reviewed into a force delete.
+  if (row.status === 'unknown-base' || !confirmable) return 'inUse'
   return 'review'
 }
 
@@ -60,6 +66,7 @@ export function overviewRow(
   id: string,
   currentId: string | null,
   sizeOf: (path: string) => SizeMeasurement | undefined,
+  isConfirmable: (row: PlannedWorktree) => boolean = () => true,
 ): WireWorkspace {
   const linked = plan.worktrees.filter((row) => !row.primary)
   const buckets: Record<CleanupBucket, BucketFacts> = {
@@ -69,7 +76,7 @@ export function overviewRow(
   }
   const totalSizes: Array<SizeMeasurement | undefined> = []
   for (const row of linked) {
-    const bucket = buckets[cleanupBucket(row, plan.liveAgents)]
+    const bucket = buckets[cleanupBucket(row, plan.liveAgents, isConfirmable(row))]
     bucket.count += 1
     // Every linked row contributes a slot: an unmeasured checkout makes the
     // category and workspace totals partial, never an exact smaller number.
@@ -114,11 +121,12 @@ export function overviewPayload(
     readonly id: string
     readonly plan: RepositoryPlan
     readonly sizeOf: (path: string) => SizeMeasurement | undefined
+    readonly isConfirmable?: (row: PlannedWorktree) => boolean
   }[],
   currentId: string | null,
 ): OverviewPayload {
   const rows = workspaces.map((workspace) =>
-    overviewRow(workspace.plan, workspace.id, currentId, workspace.sizeOf),
+    overviewRow(workspace.plan, workspace.id, currentId, workspace.sizeOf, workspace.isConfirmable),
   )
   return { current: currentId, workspaces: sortWorkspaces(rows) }
 }

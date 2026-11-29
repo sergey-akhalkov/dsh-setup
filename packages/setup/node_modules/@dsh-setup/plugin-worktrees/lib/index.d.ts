@@ -22,6 +22,8 @@ export interface WorktreeHostOptions {
     readonly workspaceOf: (sessionId: string) => string | undefined;
     readonly readIdentity: (workspace: string) => Promise<RepositoryIdentity>;
     readonly readRepository: (workspace: string) => Promise<RepositoryFacts>;
+    /** The repository's checkout paths; tests inject the fake repository's list. */
+    readonly readCheckouts?: (primary: string) => Promise<readonly string[]>;
     /** Agents executing a turn in the workspace right now. */
     readonly liveAgentCount: (workspace: string) => Promise<number>;
     /**
@@ -39,6 +41,8 @@ export interface WorktreeHostOptions {
     readonly reportRoot?: string;
     readonly startSchedules?: boolean;
     readonly catchUpDelayMs?: number;
+    /** Retry a retained schedule whose identity re-read failed, for the Host lifetime. */
+    readonly resumeRetryMs?: number;
     /** Timer seam for the schedules; tests inject a fake clock. */
     readonly clock?: ScheduleClock;
     readonly onError?: (error: unknown) => void;

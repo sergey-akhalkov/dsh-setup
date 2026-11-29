@@ -1526,6 +1526,9 @@ export function CurrentView(props: CurrentViewProps): ReactNode {
             </b>
             {selectedSize.measured ? ` · ${formatBytes(selectedSize.bytes)}` : ''}
             {selectedSize.partial ? ` · ${t('label.partial')}` : ''}
+            {selectedSize.reason === undefined ? null : (
+              <span className="dsh-worktrees-meta"> · {selectedSize.reason}</span>
+            )}
           </span>
           {selectedReview ? (
             <span className="dsh-worktrees-bulk-warn">{t('bulk.warning')}</span>
@@ -2512,11 +2515,9 @@ export function CleanupDialog(props: CleanupDialogProps): ReactNode {
   const selectedReview = selected.filter(
     (item) => cleanupBucket(item.row, item.list.repo.liveAgents) === 'review',
   )
-  const measured = selected.filter((item) => item.row.size !== null && item.row.size.bytes !== null)
-  const selectedBytes = measured.reduce((sum, item) => sum + (item.row.size?.bytes ?? 0), 0)
-  const selectedPartial =
-    selected.some((item) => item.row.size === null || item.row.size.bytes === null) ||
-    selected.some((item) => item.row.size?.partial === true)
+  const selectedTotals = measuredTotal(selected.map((item) => item.row))
+  const selectedBytes = selectedTotals.bytes
+  const selectedPartial = selectedTotals.partial
   const includesReview = selectedReview.length > 0
   const includesDetached = selectedReview.some(
     (item) => props.reviews[item.key]?.detached ?? item.row.detached,
@@ -2759,8 +2760,11 @@ export function CleanupDialog(props: CleanupDialogProps): ReactNode {
         <div className="dsh-worktrees-sheet-foot">
           <span className="dsh-worktrees-bulk-info">
             <b>{selected.length}</b> {t('cleanup.selected')}
-            {measured.length > 0 ? ` · ${formatBytes(selectedBytes)}` : ''}
+            {selectedTotals.measured ? ` · ${formatBytes(selectedBytes)}` : ''}
             {selectedPartial ? ` · ${t('label.partial')}` : ''}
+            {selectedTotals.reason === undefined ? null : (
+              <span className="dsh-worktrees-meta"> · {selectedTotals.reason}</span>
+            )}
           </span>
           <button
             type="button"
