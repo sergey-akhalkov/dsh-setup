@@ -78,7 +78,7 @@ package to the shipped composition without altering how the setup is installed o
 
 - **New package**: `packages/plugin-settings` (`@dsh-setup/plugin-settings`), a bundle that inserts
   row `dsh-setup-settings` and mounts its client page; vendored through `pnpm gen`.
-- **Changed packages**: `plugin-worktrees` (3 fields), `plugin-goal-continuity` (4 fields), and
+- **Changed packages**: `plugin-worktrees` (3 fields), `plugin-goal-continuity` (3 fields), and
   `plugin-workflows` (4 fields) become volatile where consumers read them per decision; each adds the
   `@deepseek-ai/schemastery` dependency where it is missing, and their consumers move to `.get()`.
 - **Setup composition**: one new fragment row and one new dependency in the setup bundle; the
