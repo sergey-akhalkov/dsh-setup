@@ -1,10 +1,10 @@
 # Telegram bridge
 
 `@dsh-setup/plugin-telegram` (row `dsh-setup-telegram`) mirrors DeepSeek Harness sessions into one
-private Telegram forum group: one topic per root session, a message when a turn completes or fails,
-inline keyboards for questions and approvals, and text typed in a topic going back to that session.
-It is Host-only and outbound-only — the bridge long-polls `getUpdates` over HTTPS and never opens a
-port or a public URL.
+private Telegram forum group: one topic per root session, one message per assistant text message plus
+error notices, inline keyboards for questions and approvals, and text typed in a topic going back to
+that session. It is Host-only and outbound-only — the bridge long-polls `getUpdates` over HTTPS and
+never opens a port or a public URL.
 
 The setup bundle ships the row **disabled**. It stays inert until the profile patch supplies the bot
 token, owner id, and group id and enables it.
@@ -65,10 +65,14 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   confirmation, and delete the unlinked duplicate. If the retry outcome is unknown again, use
   **Retry topic** in `/sessions` first, then confirm the linked topic before deleting any
   duplicates.
-- **Notifications.** A completed turn sends one new message with the final assistant text, trimmed to
-  the configured cap and marked when trimmed. An error sends one message; a paired `agent/error` and
-  turn-end error produce one. Status changes are renames; Telegram documents no notification for an
-  edit, and the member-side quiet-rename observation is still unverified (see Live verification).
+- **Notifications.** Each assistant text message is forwarded as its own new message in the session's
+  topic while the turn runs, in order and once per assistant message. Only text blocks are forwarded;
+  tool calls, tool results, and command payloads stay local. A completed turn does not repeat its
+  final text when that text was already forwarded, and a turn that produced no assistant text still
+  sends the fallback message. Every forwarded message is trimmed to the configured cap and marked
+  when trimmed. An error sends one message; a paired `agent/error` and turn-end error produce one.
+  Status changes are renames; Telegram documents no notification for an edit, and the member-side
+  quiet-rename observation is still unverified (see Live verification).
 - **Questions and approvals.** A single single-select question resolves on the option press; a custom
   reply resolves a single-question call; a multi-select or multi-question call resolves on a complete
   batch. An approval-intent question shows its scope detail before any action and refuses free text.
@@ -86,10 +90,10 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   the next uncommitted offset. The offset advances only across a contiguous prefix of settled updates
   and an entry retires only after the target session's flush resolves `true`. A vanished session or a
   permanently invalid request is consumed once and reported; a transient detach stays retryable.
-- **Rate limits and link previews.** Completion and notice sends, keyboard edits, and their retries
-  share one group queue at about twenty messages per minute with `retry_after`; a 429 delays
-  subsequent operations, and text over the cap is trimmed. A failed approval edit can leave the
-  previous keyboard visible until a later edit succeeds. Every send and edit carrying session text
+- **Rate limits and link previews.** Assistant-message, completion, and notice sends, keyboard edits,
+  and their retries share one group queue at about twenty messages per minute with `retry_after`; a
+  429 delays subsequent operations, and text over the cap is trimmed. A failed approval edit can leave
+  the previous keyboard visible until a later edit succeeds. Every send and edit carrying session text
   disables link previews, so a URL in a session result triggers no Telegram-side fetch.
 
 ## Configuration
@@ -102,7 +106,7 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
 | `chatId`         | —        | Numeric private forum group id (negative)                                                                                 |
 | `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                              |
 | `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                           |
-| `maxTextChars`   | `3500`   | Completion/notice cap, capped at 4096                                                                                     |
+| `maxTextChars`   | `3500`   | Assistant-message/notice cap, capped at 4096                                                                              |
 | `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome                                                                      |
 | `questionTtlMs`  | `900000` | How long an actionable question message stays answerable                                                                  |
 
@@ -117,6 +121,9 @@ data, and a missing or unparsable file starts from defaults.
   bot-administrator checks pass again. If someone joined while the host was offline, remove them.
 - A demoted bot stops receiving membership updates even though polling may continue. The bridge
   suspends the outbox on `my_chat_member` and requires fresh checks before resume.
+- While delivery is suspended — an extra member, a changed chat id, or a failed audience check —
+  assistant messages and completions are refused rather than queued. The bridge logs a warning and
+  does not replay them after the gate reopens; only later messages are delivered.
 - A `409 Conflict` means another process polls the same bot: stop that consumer. A `401` stops
   polling once; a `403` means the bot lost group rights. The token is never printed.
 - Telegram caps one message at 4096 characters and a topic name at 128. The bridge trims and marks

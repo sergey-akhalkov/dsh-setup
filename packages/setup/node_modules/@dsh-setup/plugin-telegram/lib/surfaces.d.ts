@@ -187,6 +187,14 @@ export interface TurnEndInfo {
 }
 /** Read a `turn/end` event, or undefined for any other event. */
 export declare function turnEndOf(event: SessionEventLike): TurnEndInfo | undefined;
+/** One assistant message's text, parsed for per-message forwarding. */
+export interface AssistantTextMessage {
+    readonly turn: number;
+    readonly messageId: string;
+    readonly text: string;
+}
+/** Read one `assistant/message` event's text, or undefined when it carries none. */
+export declare function assistantTextMessageOf(event: SessionEventLike): AssistantTextMessage | undefined;
 /** Read the assistant text of one turn, last message first. */
 export declare function assistantTextOfTurn(events: readonly SessionEventLike[], turn: number): string | undefined;
 /** The last open turn recorded in a session log, or undefined when closed. */

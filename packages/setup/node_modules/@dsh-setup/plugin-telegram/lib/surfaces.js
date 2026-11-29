@@ -30,24 +30,36 @@ export function turnEndOf(event) {
         errorCode: typeof code === 'string' ? code : undefined,
     };
 }
+/** Read one `assistant/message` event's text, or undefined when it carries none. */
+export function assistantTextMessageOf(event) {
+    if (event.type !== 'assistant/message' || !isRecord(event.data))
+        return undefined;
+    const turn = event.data.turn;
+    const message = event.data.message;
+    if (typeof turn !== 'number' || !isRecord(message))
+        return undefined;
+    if (!Array.isArray(message.content))
+        return undefined;
+    const text = message.content
+        .filter((block) => isRecord(block) && block.type === 'text')
+        .map((block) => block.text)
+        .join('\n')
+        .trim();
+    if (text === '')
+        return undefined;
+    const id = message.id;
+    const messageId = typeof id === 'string' && id !== '' ? id : `seq:${String(event.seq)}`;
+    return { turn, messageId, text };
+}
 /** Read the assistant text of one turn, last message first. */
 export function assistantTextOfTurn(events, turn) {
     for (let index = events.length - 1; index >= 0; index -= 1) {
         const event = events[index];
-        if (event === undefined || event.type !== 'assistant/message' || !isRecord(event.data))
+        if (event === undefined)
             continue;
-        if (event.data.turn !== turn || !isRecord(event.data.message))
-            continue;
-        const content = event.data.message.content;
-        if (!Array.isArray(content))
-            continue;
-        const text = content
-            .filter((block) => isRecord(block) && block.type === 'text')
-            .map((block) => block.text)
-            .join('\n')
-            .trim();
-        if (text !== '')
-            return text;
+        const message = assistantTextMessageOf(event);
+        if (message?.turn === turn)
+            return message.text;
     }
     return undefined;
 }

@@ -4,6 +4,8 @@
  */
 import type { Outbox } from './outbox.js'
 import {
+  type AssistantTextMessage,
+  assistantTextMessageOf,
   assistantTextOfTurn,
   errorMessageOf,
   isRootSession,
@@ -22,10 +24,18 @@ export interface SessionObserverOptions {
   readonly warn?: (message: string) => void
 }
 
+/** The current turn's forwarded assistant messages, keyed by session. */
+interface StreamedTurn {
+  readonly turn: number
+  readonly forwarded: Set<string>
+  lastText?: string
+}
+
 /** Observes root sessions only; subagent and fork children stay silent. */
 export class SessionObserver {
   private readonly openTurns = new Map<string, number>()
   private readonly notifiedErrorTurns = new Map<string, number>()
+  private readonly streamed = new Map<string, StreamedTurn>()
   private tail: Promise<void> = Promise.resolve()
   private stopped = false
 
@@ -115,20 +125,29 @@ export class SessionObserver {
       if (threadId !== undefined) this.options.outbox.startTyping(threadId, sessionId)
       return
     }
+    const message = assistantTextMessageOf(event)
+    if (message !== undefined) {
+      await this.forwardAssistantText(sessionId, threadId, message)
+      return
+    }
     const end = turnEndOf(event)
     if (end === undefined) return
     this.openTurns.delete(sessionId)
     this.options.outbox.stopTyping(threadId, sessionId)
     this.options.topics.rename(sessionId, 'idle')
+    const streamed = this.streamed.get(sessionId)
+    this.streamed.delete(sessionId)
     if (threadId === undefined) return
     // Resolve the topic when the queued message actually sends: a quiet edit may
-    // have replaced the thread while this completion waited in the queue.
+    // have replaced the thread while this message waited in the queue.
     const resolveThread = (): number | undefined =>
       this.options.topics.currentThreadId(sessionId) ?? threadId
     if (end.kind === 'completed') {
       const text =
         assistantTextOfTurn(session.snapshotEvents(), end.turn) ??
         '(the turn completed without assistant text)'
+      // The turn's last assistant text already reached its topic as its own message.
+      if (streamed?.turn === end.turn && streamed.lastText === text) return
       await this.options.outbox.sendResolved(resolveThread, text, {
         maxChars: this.options.maxTextChars,
       })
@@ -144,6 +163,29 @@ export class SessionObserver {
       `❌ Session error (${sessionName(sessionId, title)})${reason}`,
       { maxChars: this.options.maxTextChars },
     )
+  }
+
+  /** Forward one assistant text message, at most once per message identity. */
+  private async forwardAssistantText(
+    sessionId: string,
+    threadId: number | undefined,
+    message: AssistantTextMessage,
+  ): Promise<void> {
+    if (threadId === undefined) return
+    const current = this.streamed.get(sessionId)
+    const streamed: StreamedTurn =
+      current !== undefined && current.turn === message.turn
+        ? current
+        : { turn: message.turn, forwarded: new Set<string>() }
+    this.streamed.set(sessionId, streamed)
+    if (streamed.forwarded.has(message.messageId)) return
+    streamed.forwarded.add(message.messageId)
+    await this.options.outbox.sendResolved(
+      () => this.options.topics.currentThreadId(sessionId) ?? threadId,
+      message.text,
+      { maxChars: this.options.maxTextChars },
+    )
+    streamed.lastText = message.text
   }
 }
 

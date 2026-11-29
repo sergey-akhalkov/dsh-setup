@@ -265,10 +265,15 @@ export function turnEnd(
 }
 
 /** One assistant message with text. */
-export function assistant(turn: number, text: string, seq = turn * 10 + 5): SessionEventLike {
+export function assistant(
+  turn: number,
+  text: string,
+  seq = turn * 10 + 5,
+  id = `assistant-${String(turn)}-${String(seq)}`,
+): SessionEventLike {
   return event(
     'assistant/message',
-    { turn, step: 1, message: { role: 'assistant', content: [{ type: 'text', text }] } },
+    { turn, step: 1, message: { id, role: 'assistant', content: [{ type: 'text', text }] } },
     seq,
   )
 }

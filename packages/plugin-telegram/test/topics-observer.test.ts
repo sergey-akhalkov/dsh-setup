@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { SessionObserver } from '../src/host/session-observer.js'
 import { TelegramError } from '../src/host/telegram-client.js'
 import { TOPIC_NAME_LIMIT, topicName } from '../src/host/topics.js'
 import {
@@ -49,6 +50,7 @@ describe('session observation and topics', () => {
       .push(turnEnd(1))
     for (const event of session.events) harness.observer.observe(session, event)
     await harness.observer.idle()
+    await harness.outbox.idle()
     const sent = harness.telegram.lastTo(harness.telegram.topics[0]?.threadId)
     expect(sent?.text).toContain('[… trimmed]')
     expect([...(sent?.text ?? '')].length).toBeLessThanOrEqual(100)
@@ -464,5 +466,134 @@ describe('session observation and topics', () => {
     expect(repaired?.threadId).not.toBe(firstThread)
     expect(harness.telegram.topicEdits.at(-1)?.threadId).toBe(repaired?.threadId)
     expect(harness.telegram.topicEdits.at(-1)?.name).toBe('💤 Quiet repair')
+  })
+})
+
+describe('assistant text streaming', () => {
+  it('forwards each assistant text message once, in order, without a duplicate completion', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Streaming')
+    session.push(
+      turnStart(1),
+      assistant(1, 'first message', 15, 'message-1'),
+      assistant(1, 'first message', 16, 'message-1'),
+      assistant(1, 'second message', 25, 'message-2'),
+      turnEnd(1),
+    )
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    const threadId = harness.state.state.topics['session-a']?.threadId
+    expect(harness.telegram.sent.map((message) => [message.text, message.threadId])).toEqual([
+      ['first message', threadId],
+      ['second message', threadId],
+    ])
+    expect(harness.telegram.topicEdits.at(-1)?.name).toBe('💤 Streaming')
+  })
+
+  it('never forwards tool payloads, tool results, or commands', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    const toolOnly = event(
+      'assistant/message',
+      {
+        turn: 1,
+        step: 1,
+        message: {
+          id: 'message-tool',
+          role: 'assistant',
+          content: [
+            { type: 'tool-call', id: 'call-1', name: 'pwsh', arguments: '{"command":"secret"}' },
+          ],
+        },
+      },
+      15,
+    )
+    session.push(
+      turnStart(1),
+      toolOnly,
+      event(
+        'tool/call',
+        { turn: 1, step: 1, callId: 'call-1', name: 'pwsh', arguments: '{"command":"secret"}' },
+        16,
+      ),
+      event(
+        'tool/result',
+        {
+          turn: 1,
+          step: 1,
+          message: {
+            role: 'tool',
+            toolCallId: 'call-1',
+            content: [{ type: 'text', text: 'secret output' }],
+          },
+        },
+        17,
+      ),
+      event('command/run', { commandId: 'cmd-1', name: 'secret-command', source: 'owner' }, 18),
+    )
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+    const text = assistant(1, 'visible text only', 19)
+    session.push(text)
+    harness.observer.observe(session, text)
+    await harness.observer.idle()
+    expect(harness.telegram.sent.map((message) => message.text)).toEqual(['visible text only'])
+  })
+
+  it('keeps the fallback completion for a turn without assistant text', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    session.push(turnStart(1), turnEnd(1))
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    expect(harness.telegram.sent.map((message) => message.text)).toEqual([
+      '(the turn completed without assistant text)',
+    ])
+  })
+
+  it('warns instead of silently dropping assistant text while delivery is suspended', async () => {
+    const harness = createHarness()
+    const warnings: string[] = []
+    const observer = new SessionObserver({
+      topics: harness.topics,
+      outbox: harness.outbox,
+      maxTextChars: 4096,
+      titleFor: () => 'Suspended session',
+      warn: (message) => warnings.push(message),
+    })
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    observer.observe(session, turnStart(1))
+    await observer.idle()
+    harness.state.setAudience(false, 'suspended')
+    const dropped = assistant(1, 'dropped while suspended', 15)
+    session.push(dropped)
+    observer.observe(session, dropped)
+    await observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(warnings.some((line) => line.includes('suspended'))).toBe(true)
+    harness.state.setAudience(true)
+    const later = assistant(1, 'after resume', 25)
+    session.push(later)
+    observer.observe(session, later)
+    await observer.idle()
+    expect(harness.telegram.sent.map((message) => message.text)).toEqual(['after resume'])
+    observer.stop()
+  })
+
+  it('stops streaming after the session is archived', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Archived stream')
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    harness.observer.archive('session-a')
+    const late = assistant(1, 'after archive', 25)
+    session.push(late)
+    harness.observer.observe(session, late)
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
   })
 })
