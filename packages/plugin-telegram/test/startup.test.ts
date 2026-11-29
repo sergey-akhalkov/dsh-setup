@@ -203,7 +203,7 @@ describe('telegram plugin entry point', () => {
     await waitFor(() => sentTexts.some((text) => text.includes('boom')), 10_000)
     const errors = sentTexts.filter((text) => text.includes('boom'))
     expect(errors).toHaveLength(1)
-    expect(errors[0]).toContain('session-')
+    expect(errors[0]).toContain('Untitled')
 
     for (const disposer of host.disposers) disposer()
   })

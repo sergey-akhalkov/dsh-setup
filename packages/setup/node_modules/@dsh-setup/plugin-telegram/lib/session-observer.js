@@ -1,4 +1,5 @@
 import { assistantTextMessageOf, assistantTextOfTurn, errorMessageOf, isRootSession, turnEndOf, } from './surfaces.js';
+import { displayTitle } from './title.js';
 /** Observes root sessions only; subagent and fork children stay silent. */
 export class SessionObserver {
     options;
@@ -41,7 +42,8 @@ export class SessionObserver {
                 return;
             this.notifiedErrorTurns.set(sessionId, turn);
             const title = this.options.titleFor(sessionId);
-            const text = `❌ Session error (${sessionName(sessionId, title)}): ${errorMessageOf(error)}`;
+            const text = `❌ Session error (${sessionName(title)}): ${errorMessageOf(error)}`;
+            this.options.topics.syncTitle(sessionId, title, this.openTurns.has(sessionId) ? 'working' : 'idle');
             const threadId = this.threadFor(sessionId);
             if (threadId === undefined) {
                 this.retainCompletion(sessionId, text, title);
@@ -118,6 +120,13 @@ export class SessionObserver {
             // The unload may have happened while a cold topic lookup was in flight.
             if (this.stopped)
                 return;
+            const marker = event.type === 'turn/start' ||
+                event.type === 'step/start' ||
+                assistantTextMessageOf(event) !== undefined ||
+                this.openTurns.has(sessionId)
+                ? 'working'
+                : 'idle';
+            this.options.topics.syncTitle(sessionId, title, marker);
             const threadId = topic?.threadId ?? undefined;
             if (event.type === 'turn/start') {
                 const turn = readTurn(event);
@@ -142,6 +151,8 @@ export class SessionObserver {
         // a completion retained while the mapping is not active flushes on activation.
         this.openTurns.delete(sessionId);
         this.options.outbox.stopTyping(this.threadFor(sessionId), sessionId);
+        // A title change observed at turn end keeps the idle marker.
+        this.options.topics.syncTitle(sessionId, title, 'idle');
         this.options.topics.rename(sessionId, 'idle');
         const streamed = this.streamed.get(sessionId);
         this.streamed.delete(sessionId);
@@ -161,7 +172,7 @@ export class SessionObserver {
             return;
         this.notifiedErrorTurns.set(sessionId, end.turn);
         const reason = end.errorText === undefined ? '' : `: ${end.errorText}`;
-        await this.sendCompletion(sessionId, `❌ Session error (${sessionName(sessionId, title)})${reason}`, title);
+        await this.sendCompletion(sessionId, `❌ Session error (${sessionName(title)})${reason}`, title);
     }
     /** Send to the live thread now, or retain one completion until the topic activates. */
     async sendCompletion(sessionId, text, title, format = false) {
@@ -224,7 +235,6 @@ function isRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 /** Name a session in an error notice by its title or short id. */
-function sessionName(sessionId, title) {
-    const trimmed = title?.trim();
-    return trimmed === undefined || trimmed === '' ? `Session ${sessionId.slice(0, 8)}` : trimmed;
+function sessionName(title) {
+    return displayTitle(title);
 }

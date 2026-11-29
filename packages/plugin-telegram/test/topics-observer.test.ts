@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import { renderPanel } from '../src/host/router.js'
 import { SessionObserver } from '../src/host/session-observer.js'
 import { TelegramError } from '../src/host/telegram-client.js'
+import { displayTitle } from '../src/host/title.js'
 import { TOPIC_NAME_LIMIT, topicName } from '../src/host/topics.js'
 import {
   assistant,
@@ -22,6 +24,77 @@ describe('topic naming', () => {
     expect([...above].length).toBe(TOPIC_NAME_LIMIT)
     expect(above.startsWith('📦 ')).toBe(true)
     expect(topicName('   ', 'idle')).toBe('💤 Session')
+  })
+})
+
+describe('session titles', () => {
+  it('never exposes a raw session-id fragment as the title', () => {
+    expect(displayTitle(undefined)).toBe('Untitled')
+    expect(displayTitle('')).toBe('Untitled')
+    expect(displayTitle('   ')).toBe('Untitled')
+    expect(displayTitle('Session ')).toBe('Untitled')
+    expect(displayTitle('Session abc12345')).toBe('Untitled')
+    expect(displayTitle('Release notes')).toBe('Release notes')
+  })
+
+  it('renders an untitled panel row without the id fragment', () => {
+    const panel = renderPanel([
+      {
+        sessionId: 'session-abcdef12',
+        title: 'Untitled',
+        archived: false,
+        running: false,
+        needsTopicRetry: false,
+      },
+    ])
+    expect(panel.text).toContain('Untitled')
+    expect(panel.text).not.toContain('abcdef12')
+  })
+
+  it('renames an untitled topic when the host supplies a title on the next event', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.observer.observe(session, event('user/message', { role: 'user' }))
+    await harness.observer.idle()
+    expect(harness.telegram.topics[0]?.name).toBe('⏳ Untitled')
+    harness.titles.titles.set('session-a', 'Real title')
+    harness.observer.observe(session, event('step/start', { turn: 1 }))
+    await harness.observer.idle()
+    expect(harness.state.state.topics['session-a']?.title).toBe('Real title')
+    expect(harness.telegram.topicEdits.at(-1)?.name).toBe('⏳ Real title')
+  })
+
+  it('renames a working topic when the title changes, and never an archived one', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'First title')
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    harness.titles.titles.set('session-a', 'Second title')
+    harness.observer.observe(session, event('step/start', { turn: 1 }))
+    await harness.observer.idle()
+    expect(harness.telegram.topicEdits.at(-1)?.name).toBe('⏳ Second title')
+
+    harness.observer.archive('session-a')
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    harness.titles.titles.set('session-a', 'After archive')
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.state.state.topics['session-a']?.title).not.toBe('After archive')
+    expect(harness.telegram.topicEdits.some((edit) => edit.name.includes('After archive'))).toBe(
+      false,
+    )
+  })
+
+  it('uses Untitled in the error label for an untitled session', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.observer.observeAgentError({ session }, 1, new Error('boom'))
+    await harness.observer.idle()
+    expect(harness.telegram.sent.at(-1)?.text).toContain('Session error (Untitled)')
+    expect(harness.telegram.sent.at(-1)?.text).not.toContain('session-')
   })
 })
 

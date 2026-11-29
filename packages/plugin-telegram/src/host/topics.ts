@@ -8,6 +8,7 @@ import type { Outbox } from './outbox.js'
 import { OUTCOME } from './outcome.js'
 import type { StateStore, TopicRecord } from './state.js'
 import type { TelegramError } from './telegram-client.js'
+import { displayTitle, isFallbackTitle } from './title.js'
 
 /** A permanent topic-creation failure for an otherwise eligible session. */
 export class TopicCreationFailedError extends Error {
@@ -157,6 +158,26 @@ export class TopicManager {
       existing.updatedAt = this.now()
     })
     return await this.startCreating(sessionId, chatId, true)
+  }
+
+  /**
+   * Adopt a later host title on an existing active topic. A real host title may
+   * replace a stored fallback or an earlier real title; a missing/fallback title
+   * never overwrites a stored one.
+   */
+  syncTitle(sessionId: string, title: string | undefined, state: 'working' | 'idle'): void {
+    if (isFallbackTitle(title)) return
+    const next = displayTitle(title)
+    const topic = this.record(sessionId)
+    if (topic === undefined || topic.archived || topic.threadId === null) return
+    if (topic.status !== 'active' || topic.title === next) return
+    this.options.state.save((current) => {
+      const record = current.topics[sessionId]
+      if (record === undefined || record.archived) return
+      record.title = next
+      record.updatedAt = this.now()
+    })
+    this.options.outbox.editTopicName(topic.threadId, topicName(next, state))
   }
 
   /** Rename an active topic with the state icon on a quiet edit. */
@@ -345,12 +366,13 @@ export class TopicManager {
       record.updatedAt = this.now()
     })
     this.options.warn?.(`session ${sessionId.slice(0, 8)}: ${reason}`)
+    const label = displayTitle(this.record(sessionId)?.title)
     // Fire-and-forget: a missing thread can be detected inside an outbox job,
     // and awaiting a notice here would deadlock that same queue.
     void this.options.outbox
       .send(
         undefined,
-        `${OUTCOME.topicFailed} Topic creation for session ${sessionId.slice(0, 8)} failed: ${reason}. Retry it from /sessions.`,
+        `${OUTCOME.topicFailed} Topic creation for “${label}” failed: ${reason}. Retry it from /sessions.`,
         {
           maxChars: this.options.maxChars ?? 3500,
           replyMarkup: [
@@ -367,8 +389,6 @@ export class TopicManager {
   }
 
   private resolveTitle(sessionId: string, title?: string): string {
-    const provided = title ?? this.options.titleFor(sessionId)
-    if (provided !== undefined && provided.trim() !== '') return provided.trim()
-    return `Session ${sessionId.slice(0, 8)}`
+    return displayTitle(title ?? this.options.titleFor(sessionId))
   }
 }

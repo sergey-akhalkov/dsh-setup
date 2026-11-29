@@ -32,6 +32,7 @@ import {
   type TelegramUpdate,
   UPDATE_PAGE_LIMIT,
 } from './telegram-client.js'
+import { displayTitle } from './title.js'
 import type { TopicManager } from './topics.js'
 
 /** The client surface the bridge itself uses. */
@@ -441,7 +442,7 @@ export class Bridge {
       this.options.state.settle(entry.updateId, 'skipped', 'session missing')
       await this.deliverNotice(
         entry.threadId,
-        `Session ${entry.sessionId?.slice(0, 8) ?? ''} no longer exists; its queued prompt was skipped.`,
+        'The session no longer exists; its queued prompt was skipped.',
       )
     } else {
       this.options.state.settle(entry.updateId, 'skipped', 'session archived before admission')
@@ -1361,10 +1362,10 @@ export class Bridge {
         if (!root) continue
       }
       const topic = this.options.topics.record(item.sessionId)
-      const title =
-        (live === undefined ? undefined : this.options.sessionTitle?.get(live)?.title?.trim()) ??
-        topic?.title ??
-        `Session ${item.sessionId.slice(0, 8)}`
+      const title = displayTitle(
+        (live === undefined ? undefined : this.options.sessionTitle?.get(live)?.title) ??
+          topic?.title,
+      )
       rows.push({
         sessionId: item.sessionId,
         title,
@@ -1396,7 +1397,7 @@ export class Bridge {
         this.options.state.settle(entry.updateId, 'skipped', 'session missing')
         await this.deliverNotice(
           entry.threadId,
-          `Session ${entry.sessionId?.slice(0, 8) ?? ''} no longer exists; its queued prompt was skipped.`,
+          'The session no longer exists; its queued prompt was skipped.',
         )
         continue
       }

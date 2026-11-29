@@ -64,6 +64,12 @@ export declare class TopicManager {
      * so a live thread id is never overwritten.
      */
     explicitRetry(sessionId: string): Promise<TopicRecord | undefined>;
+    /**
+     * Adopt a later host title on an existing active topic. A real host title may
+     * replace a stored fallback or an earlier real title; a missing/fallback title
+     * never overwrites a stored one.
+     */
+    syncTitle(sessionId: string, title: string | undefined, state: 'working' | 'idle'): void;
     /** Rename an active topic with the state icon on a quiet edit. */
     rename(sessionId: string, state: 'working' | 'idle'): void;
     /** Mark one session archived: persist the marker even while delivery is gated. */
