@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   announcedCount,
   decisionDraft,
+  decisionGroup,
   defaultSelection,
+  groupedRows,
   isSelectable,
   navLabel,
   primaryLabel,
@@ -231,6 +233,38 @@ describe('deterministic plan', () => {
   it('reports no machine work when only repository rows are selected', () => {
     const plan = updatePlan(rows, new Set(['release']))
     expect(plan.text).toContain('No machine work selected.')
+  })
+})
+
+describe('decision grouping', () => {
+  const rows = [
+    RELEASE,
+    wire({ id: 'current', shape: 'release', state: 'current', target: null }),
+    wire({ id: 'installed', shape: 'presence', state: 'installed', current: null, target: null }),
+    wire({ id: 'decision', shape: 'release', state: 'decision', target: '2.0.0' }),
+    wire({ id: 'missing', shape: 'presence', state: 'not-installed', current: null, target: null }),
+    wire({ id: 'unknown', shape: 'release', state: 'could-not-check', target: null }),
+  ]
+
+  it('maps every state to exactly one decision group', () => {
+    expect(decisionGroup(RELEASE)).toBe('updates')
+    expect(decisionGroup(rows[1] as WireRow)).toBe('current')
+    expect(decisionGroup(rows[2] as WireRow)).toBe('current')
+    expect(decisionGroup(rows[3] as WireRow)).toBe('attention')
+    expect(decisionGroup(rows[4] as WireRow)).toBe('attention')
+    expect(decisionGroup(rows[5] as WireRow)).toBe('unchecked')
+  })
+
+  it('renders the groups in order and skips an empty one', () => {
+    const grouped = groupedRows(rows)
+    expect(grouped.map((entry) => entry.group)).toEqual([
+      'updates',
+      'current',
+      'attention',
+      'unchecked',
+    ])
+    expect(grouped.map((entry) => entry.rows.length)).toEqual([1, 2, 2, 1])
+    expect(groupedRows([RELEASE]).map((entry) => entry.group)).toEqual(['updates'])
   })
 })
 

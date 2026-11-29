@@ -1108,12 +1108,20 @@ lockfiles, `dsh.json`, `defaults.yml`, package manifests, the vendored copies, `
 NOTICE files, and the inventory's prerequisite coverage, and fails when a derived upstream has no row
 or a row disagrees with its owner.
 
-**What the page shows.** Rows are grouped into bundled assets and pins, runtime prerequisites, and
-engine and toolchain. Each row states its condition in words — current, update available, needs a
-decision, not pinned, installed, not installed, needs attention, or could not check — and a versioned
-row reports machine presence as a separate fact. The navigation label carries the count from the last
-completed check, or says that no check has run; the page shows the check's timestamp. An update row
-expands to its owner, refresh command, follow-ups, release link, and risk.
+**What the page shows.** One purpose line names the job, and the page installs nothing. Rows are
+grouped by the decision each one needs — **Updates ready**, **Up to date**, **Needs attention**, and
+**Could not check** — in that order, and a group with no rows is absent. Each row shows a checkbox
+only when it is selectable, its name and monospace id on one line with truncation, a right-aligned
+fixed-width status chip (current, update available, needs a decision, not pinned, installed, not
+installed, needs attention, or could not check), the installed and latest values in monospace, and a
+versioned row's machine presence as a separate fact. A disabled reason is a quiet secondary line, not
+a second status. Expanding a row shows its check result, owning document, refresh command, follow-ups,
+release link, and risk. The sticky footer states the selected count, a secondary **Select all
+eligible** action, and the one filled primary action; when the primary action is disabled because no
+live session resolves or nothing is selected, the footer states that reason beside it. The navigation
+label carries the count from the last completed check, or says that no check has run; the page shows
+the check's timestamp and a last-check banner while a recheck runs, and a partial check names how many
+rows could not be checked.
 
 **The check.** The first client registration starts one check, and a plain read shares it; **Check
 now** starts exactly one new check. Each check sends at most one request per release, fork, or range

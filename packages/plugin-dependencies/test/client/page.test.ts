@@ -54,6 +54,29 @@ vi.mock('react/jsx-dev-runtime', () => ({
   Fragment: Symbol('Fragment'),
 }))
 
+/**
+ * The house control primitives render as named elements; the modal renders its
+ * body and footer so the tree stays walkable. Escape is owned by the real
+ * `Modal` and delivered through the same `onClose` callback driven below.
+ */
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+  Button: 'Button',
+  Checkbox: 'Checkbox',
+  Pill: 'Pill',
+  Modal(props: Record<string, unknown>) {
+    if (props.open === false) return null
+    return {
+      type: 'div',
+      props: {
+        role: 'dialog',
+        'aria-label': props.title,
+        onClose: props.onClose,
+        children: [{ type: 'h2', props: { children: props.title } }, props.children, props.footer],
+      },
+    }
+  },
+}))
+
 import type { ComposerHandoff, HandoffAvailability } from '../../src/client/handoff.ts'
 import {
   DependenciesIcon,
@@ -240,10 +263,11 @@ function textOf(value: unknown): string {
   return textOf(value.props.children)
 }
 
+/** The page's buttons are the house `Button`; row disclosures stay native. */
 function button(tree: Element, label: string): Element {
   const found = findAll(
     tree,
-    (element) => element.type === 'button' && textOf(element).includes(label),
+    (element) => element.type === 'Button' && textOf(element).includes(label),
   )[0]
   if (found === undefined) throw new Error(`button ${label} not found`)
   return found
@@ -254,14 +278,48 @@ function click(tree: Element, label: string): void {
   ;(found.props.onClick as () => void)()
 }
 
+function primary(tree: Element): Element {
+  return must(
+    findAll(
+      tree,
+      (element) => element.type === 'Button' && element.props.className === 'dsh-deps-primary',
+    )[0],
+    'primary',
+  )
+}
+
 function checkbox(tree: Element, name: string): Element {
   const found = findAll(
     tree,
-    (element) =>
-      element.type === 'input' && element.props['aria-label'] === `row.select:name=${name}`,
+    (element) => element.type === 'Checkbox' && element.props.label === `row.select:name=${name}`,
   )[0]
   if (found === undefined) throw new Error(`checkbox ${name} not found`)
   return found
+}
+
+function dialog(tree: Element): Element {
+  return must(findAll(tree, (element) => element.props.role === 'dialog')[0], 'dialog')
+}
+
+function groupHead(tree: Element, label: string): Element {
+  return must(
+    findAll(tree, (element) => element.type === 'h3' && textOf(element).includes(label))[0],
+    `group ${label}`,
+  )
+}
+
+/** Every keyboard-reachable control in rendered tree order, described for comparison. */
+function controlOrder(tree: Element): string[] {
+  const order: string[] = []
+  walk(tree, (element) => {
+    if (element.type === 'Checkbox') order.push(`check:${String(element.props.label)}`)
+    else if (element.type === 'Button') order.push(`button:${textOf(element)}`)
+    else if (element.type === 'button') order.push(`row:${textOf(element).charAt(0)}`)
+    else if (element.type === 'a' && typeof element.props.href === 'string') {
+      order.push(`link:${String(element.props.href)}`)
+    }
+  })
+  return order
 }
 
 describe('page states', () => {
@@ -270,6 +328,7 @@ describe('page states', () => {
     const text = textOf(tree)
     expect(text).toContain('state.loading')
     expect(text).toContain('state.loadingNext')
+    expect(text).toContain('reason.checking')
   })
 
   it('renders the unreachable-check state with a retry action', () => {
@@ -307,34 +366,52 @@ describe('page states', () => {
     expect(text).toContain('state.couldNotCheck')
     expect(text).toContain('state.installed')
     expect(button(tree, 'action.retry')).toBeDefined()
+    expect(text).not.toContain('state.partial')
   })
 
-  it('groups rows and states every condition in words plus separate presence', () => {
-    const release = wire({
-      id: 'release',
-      shape: 'release',
-      state: 'update',
-      name: 'Library',
-      presence: { state: 'installed', path: 'bin\\library.exe' },
-    })
-    const engine = wire({
-      id: 'node',
-      shape: 'range',
-      state: 'needs-attention',
-      group: 'engine',
-      current: '25.0.0',
-      target: null,
-      name: 'Node.js',
-    })
-    const { tree } = renderView(ready([release, engine]))
-    const text = textOf(tree)
-    expect(text).toContain('group.bundled')
-    expect(text).toContain('group.engine')
-    expect(text).toContain('state.update')
-    expect(text).toContain('state.needsAttention')
-    expect(text).toContain('row.presence')
-    expect(text).toContain('presence.installedAt')
-    expect(text).toContain('row.notSelectable')
+  it('groups rows by decision with counts and skips an empty group', () => {
+    const rows = [
+      wire({ id: 'release', shape: 'release', state: 'update', name: 'Library' }),
+      wire({ id: 'current', shape: 'release', state: 'current', name: 'Current', target: null }),
+      wire({
+        id: 'installed',
+        shape: 'presence',
+        state: 'installed',
+        name: 'uv',
+        current: null,
+        target: null,
+      }),
+      wire({
+        id: 'node',
+        shape: 'range',
+        state: 'needs-attention',
+        group: 'engine',
+        current: '25.0.0',
+        target: null,
+        name: 'Node.js',
+      }),
+      wire({
+        id: 'decision',
+        shape: 'release',
+        state: 'decision',
+        name: 'Decision',
+        target: '2.0.0',
+      }),
+      wire({ id: 'unknown', shape: 'release', state: 'could-not-check', name: 'Unknown' }),
+    ]
+    const { tree } = renderView(ready(rows))
+    expect(textOf(groupHead(tree, 'group.updatesReady'))).toContain('1')
+    expect(textOf(groupHead(tree, 'group.upToDate'))).toContain('2')
+    expect(textOf(groupHead(tree, 'group.needsAttention'))).toContain('2')
+    expect(textOf(groupHead(tree, 'group.couldNotCheck'))).toContain('1')
+    expect(textOf(tree)).toContain('state.update')
+    expect(textOf(tree)).not.toContain('group.bundled')
+
+    const onlyUpdate = renderView(ready([rows[0] as WireRow]))
+    expect(textOf(groupHead(onlyUpdate.tree, 'group.updatesReady'))).toContain('1')
+    expect(textOf(onlyUpdate.tree)).not.toContain('group.upToDate')
+    expect(textOf(onlyUpdate.tree)).not.toContain('group.needsAttention')
+    expect(textOf(onlyUpdate.tree)).not.toContain('group.couldNotCheck')
   })
 
   it('shows the previous successful check timestamp after a partial attempt', () => {
@@ -349,6 +426,21 @@ describe('page states', () => {
     expect(textOf(tree)).toContain('meta.previous')
   })
 
+  it('states a partial check with its row count', () => {
+    const okay = wire({ id: 'a', shape: 'release', state: 'current', name: 'A', target: null })
+    const failed = wire({ id: 'b', shape: 'release', state: 'could-not-check', name: 'B' })
+    const other = wire({ id: 'c', shape: 'release', state: 'could-not-check', name: 'C' })
+    expect(textOf(renderView(ready([okay, failed, other])).tree)).toContain('state.partial:count=2')
+    expect(textOf(renderView(ready([okay, failed])).tree)).toContain('state.partialOne')
+  })
+
+  it('shows a last-check banner while a recheck runs over a snapshot', () => {
+    const release = wire({ id: 'a', shape: 'release', state: 'update', name: 'A' })
+    const { tree } = renderView({ ...ready([release]), checking: true })
+    expect(textOf(tree)).toContain('state.rechecking')
+    expect(textOf(tree)).toContain('meta.checkedAt')
+  })
+
   it('renders before a check has run as no timestamp and a disabled primary', () => {
     const { tree } = renderView({
       phase: 'ready',
@@ -357,13 +449,70 @@ describe('page states', () => {
       checking: false,
     })
     expect(textOf(tree)).toContain('meta.noCheck')
-    const primary = findAll(tree, (element) => element.props.className === 'dsh-deps-primary')[0]
-    expect(primary?.props.disabled).toBe(true)
+    expect(primary(tree).props.disabled).toBe(true)
   })
 })
 
-describe('row interaction and accessibility', () => {
-  it('expands a row to its owner, refresh, follow-up, release, and risk', () => {
+describe('row anatomy and interaction', () => {
+  it('puts a truncated name and monospace id beside a fixed status column', () => {
+    const release = wire({
+      id: 'dsh-setup-example-with-a-long-id',
+      shape: 'release',
+      state: 'update',
+      name: 'A long upstream name that should truncate',
+      presence: { state: 'installed', path: 'bin\\library.exe' },
+    })
+    const { tree } = renderView(ready([release]))
+    const name = must(
+      findAll(tree, (element) => element.props.className === 'dsh-deps-name')[0],
+      'name',
+    )
+    expect(name.props.title).toBe('A long upstream name that should truncate')
+    const id = must(findAll(tree, (element) => element.props.className === 'dsh-deps-id')[0], 'id')
+    expect(id.type).toBe('code')
+    expect(id.props.title).toBe('dsh-setup-example-with-a-long-id')
+    expect(textOf(tree)).toContain('1.0.0')
+    expect(textOf(tree)).toContain('1.1.0')
+    expect(textOf(tree)).toContain('presence.installedAt:path=bin\\library.exe')
+    const status = must(
+      findAll(
+        tree,
+        (element) =>
+          typeof element.props.className === 'string' &&
+          String(element.props.className).includes('dsh-deps-chip'),
+      )[0],
+      'status chip',
+    )
+    expect(textOf(status)).toBe('state.update')
+    expect(
+      findAll(tree, (element) => element.props.className === 'dsh-deps-statuscol'),
+    ).toHaveLength(1)
+  })
+
+  it('renders the disabled reason as a quiet second line outside the status chip', () => {
+    const decision = wire({
+      id: 'decision',
+      shape: 'release',
+      state: 'decision',
+      name: 'Decision',
+      target: '2.0.0',
+    })
+    const { tree } = renderView(ready([decision]))
+    const reason = must(
+      findAll(tree, (element) => element.props.className === 'dsh-deps-reason')[0],
+      'reason',
+    )
+    expect(textOf(reason)).toContain('row.notSelectable')
+    expect(textOf(reason)).toContain('reason.decision')
+    const status = must(
+      findAll(tree, (element) => element.props.className === 'dsh-deps-statuscol')[0],
+      'status column',
+    )
+    const statusText = findAll(status, (element) => textOf(element).includes('reason.decision'))
+    expect(statusText).toHaveLength(0)
+  })
+
+  it('expands a row to its result, owner, refresh, follow-up, release, and risk', () => {
     const release = wire({ id: 'release', shape: 'release', state: 'update', name: 'Library' })
     const render = renderView(ready([release]))
     const disclosureBefore = must(
@@ -375,6 +524,8 @@ describe('row interaction and accessibility', () => {
     )
     ;(disclosureBefore.props.onClick as () => void)()
     const text = textOf(render.tree)
+    expect(text).toContain('detail.result')
+    expect(text).toContain('detail for the row')
     expect(text).toContain('detail.owner')
     expect(text).toContain('docs/example.md')
     expect(text).toContain('detail.refresh')
@@ -391,53 +542,87 @@ describe('row interaction and accessibility', () => {
     expect(disclosureAfter?.props['aria-controls']).toBe('dsh-deps-expand-release')
   })
 
-  it('reaches every checkbox, disclosure, retry, primary, and dialog action in order', () => {
+  it('selects a row without opening its details', () => {
+    const rows = [
+      wire({ id: 'a', shape: 'release', state: 'update', name: 'A' }),
+      wire({ id: 'b', shape: 'release', state: 'update', name: 'B' }),
+    ]
+    const render = renderView(ready(rows))
+    const check = checkbox(render.tree, 'A')
+    expect(check.props.checked).toBe(true)
+    ;(check.props.onChange as (next: boolean) => void)(false)
+    expect(textOf(render.tree)).toContain(primaryLabel(1))
+    expect(textOf(render.tree)).not.toContain('detail.owner')
+  })
+
+  it('offers selection only for eligible rows', () => {
+    const rows = [
+      wire({ id: 'eligible', shape: 'release', state: 'update', name: 'Eligible' }),
+      wire({ id: 'current', shape: 'release', state: 'current', name: 'Current', target: null }),
+    ]
+    const { tree } = renderView(ready(rows))
+    expect(findAll(tree, (element) => element.type === 'Checkbox')).toHaveLength(1)
+    expect(() => checkbox(tree, 'Current')).toThrow()
+  })
+
+  it('reaches the header check, each row, and the footer actions in reading order', () => {
     const rows = [
       wire({ id: 'a', shape: 'release', state: 'update', name: 'A' }),
       wire({ id: 'b', shape: 'release', state: 'current', name: 'B', target: null }),
     ]
-    const render = renderView(ready(rows, { degraded: true }), {
+    const { tree } = renderView(ready(rows))
+    expect(controlOrder(tree)).toEqual([
+      'button:action.check',
+      'check:row.select:name=A',
+      'row:A',
+      'row:B',
+      'button:plan.copy',
+      'button:action.selectAll',
+      `button:${primaryLabel(1)}`,
+    ])
+  })
+
+  it('shows why the primary action is disabled for no selection and no live session', () => {
+    const current = wire({ id: 'a', shape: 'release', state: 'current', name: 'A', target: null })
+    const noSelection = renderView(ready([current]))
+    expect(primary(noSelection.tree).props.disabled).toBe(true)
+    expect(textOf(noSelection.tree)).toContain('reason.noSelection')
+    expect(button(noSelection.tree, 'action.selectAll').props.disabled).toBe(true)
+
+    const update = wire({ id: 'b', shape: 'release', state: 'update', name: 'B' })
+    const noSession = renderView(ready([update]), {
+      availability: { available: false, reason: 'Open a session first.' },
       handoff: fakeHandoff({
-        begin: vi.fn(() => ({ ok: true as const, existingDraft: '', token: TOKEN })),
+        availability: () => ({ available: false, reason: 'Open a session first.' }),
       }),
     })
-    const controls = findAll(
-      render.tree,
-      (element) =>
-        (element.type === 'input' && element.props.type === 'checkbox') ||
-        element.type === 'button' ||
-        (element.type === 'a' && typeof element.props.href === 'string'),
-    )
-    const labels = controls.map(
-      (element) => textOf(element) || String(element.props['aria-label'] ?? ''),
-    )
-    expect(labels.some((label) => label.includes('row.select:name=A'))).toBe(true)
-    expect(labels.some((label) => label.includes('row.select:name=B'))).toBe(true)
-    expect(labels.some((label) => label.includes('state.update'))).toBe(true)
-    expect(labels.some((label) => label.includes('action.selectAll'))).toBe(true)
-    expect(labels.some((label) => label.includes('action.retry'))).toBe(true)
-    expect(labels.some((label) => label.includes(primaryLabel(1)))).toBe(true)
+    expect(primary(noSession.tree).props.disabled).toBe(true)
+    expect(textOf(noSession.tree)).toContain('Open a session first.')
+  })
+
+  it('closes the confirmation through the modal close path without writing', () => {
+    const release = wire({ id: 'a', shape: 'release', state: 'update', name: 'A' })
+    const handoff = fakeHandoff()
+    const render = renderView(ready([release]), { handoff })
+    const primaryButton = primary(render.tree)
+    const focus = vi.fn()
+    ;(primaryButton.props.ref as { current: unknown }).current = { focus }
     click(render.tree, primaryLabel(1))
-    const dialog = findAll(render.tree, (element) => element.props.role === 'dialog')[0]
-    expect(dialog).toBeDefined()
-    const dialogButtons = findAll(dialog as Element, (element) => element.type === 'button')
-    expect(dialogButtons.map((element) => textOf(element))).toEqual([
-      'confirm.cancel',
-      'confirm.write',
-    ])
-    expect(textOf(dialog as Element)).toContain('This handoff installs nothing')
-    expect(textOf(dialog as Element)).toContain('confirm.empty')
+    const open = dialog(render.tree)
+    expect(open.props['aria-label']).toBe('confirm.title')
+    ;(open.props.onClose as () => void)()
+    expect(findAll(render.tree, (element) => element.props.role === 'dialog')).toHaveLength(0)
+    expect(handoff.write).not.toHaveBeenCalled()
+    expect(handoff.cancel).toHaveBeenCalledWith(TOKEN)
+    expect(focus).toHaveBeenCalled()
   })
 
   it('returns focus to the primary action after cancel and after confirm', () => {
     const release = wire({ id: 'a', shape: 'release', state: 'update', name: 'A' })
     const render = renderView(ready([release]))
-    const primary = must(
-      findAll(render.tree, (element) => element.props.className === 'dsh-deps-primary')[0],
-      'primary',
-    )
+    const primaryButton = primary(render.tree)
     const focus = vi.fn()
-    ;(primary.props.ref as { current: unknown }).current = { focus }
+    ;(primaryButton.props.ref as { current: unknown }).current = { focus }
     click(render.tree, primaryLabel(1))
     click(render.tree, 'confirm.cancel')
     expect(focus).toHaveBeenCalled()
@@ -511,11 +696,7 @@ describe('row interaction and accessibility', () => {
         availability: () => ({ available: false, reason: 'Open a session first.' }),
       }),
     })
-    const primary = findAll(
-      render.tree,
-      (element) => element.props.className === 'dsh-deps-primary',
-    )[0]
-    expect(primary?.props.disabled).toBe(true)
+    expect(primary(render.tree).props.disabled).toBe(true)
     expect(textOf(render.tree)).toContain('Open a session first.')
     const disclosure = must(
       findAll(render.tree, (element) => element.props['aria-expanded'] === false)[0],
@@ -525,7 +706,7 @@ describe('row interaction and accessibility', () => {
     const assess = must(
       findAll(
         render.tree,
-        (element) => element.type === 'button' && textOf(element).includes('row.assess'),
+        (element) => element.type === 'Button' && textOf(element).includes('row.assess'),
       )[0],
       'assess',
     )
@@ -550,7 +731,7 @@ describe('row interaction and accessibility', () => {
     const assess = must(
       findAll(
         render.tree,
-        (element) => element.type === 'button' && textOf(element).includes('row.assess'),
+        (element) => element.type === 'Button' && textOf(element).includes('row.assess'),
       )[0],
       'assess',
     )
@@ -585,11 +766,7 @@ describe('row interaction and accessibility', () => {
     })
     const handoff = fakeHandoff()
     const render = renderView(ready([decision]), { handoff })
-    const primary = findAll(
-      render.tree,
-      (element) => element.props.className === 'dsh-deps-primary',
-    )[0]
-    expect(primary?.props.disabled).toBe(true)
+    expect(primary(render.tree).props.disabled).toBe(true)
     const disclosure = must(
       findAll(render.tree, (element) => element.props['aria-expanded'] === false)[0],
       'disclosure',
@@ -598,7 +775,7 @@ describe('row interaction and accessibility', () => {
     const assess = must(
       findAll(
         render.tree,
-        (element) => element.type === 'button' && textOf(element).includes('row.assess'),
+        (element) => element.type === 'Button' && textOf(element).includes('row.assess'),
       )[0],
       'assess',
     )
@@ -666,7 +843,7 @@ describe('row interaction and accessibility', () => {
     expect(
       findAll(
         render.tree,
-        (element) => element.type === 'button' && textOf(element).includes('row.assess'),
+        (element) => element.type === 'Button' && textOf(element).includes('row.assess'),
       ),
     ).toHaveLength(0)
   })
@@ -702,11 +879,7 @@ describe('row interaction and accessibility', () => {
     expect(textOf(render.tree)).toContain('plan.preview')
     expect(textOf(render.tree)).toContain('Update plan: 1 selected update.')
     expect(button(render.tree, 'plan.copy')).toBeDefined()
-    const primary = findAll(
-      render.tree,
-      (element) => element.props.className === 'dsh-deps-primary',
-    )[0]
-    expect(primary?.props.disabled).toBe(true)
+    expect(primary(render.tree).props.disabled).toBe(true)
   })
 
   it('disables the confirmation write when the session closes while it is open', () => {
@@ -728,9 +901,7 @@ describe('row interaction and accessibility', () => {
     const render = renderView(ready(rows))
     expect(textOf(render.tree)).toContain(primaryLabel(2))
     const check = checkbox(render.tree, 'A')
-    ;(check.props.onChange as (event: { currentTarget: { checked: boolean } }) => void)({
-      currentTarget: { checked: false },
-    })
+    ;(check.props.onChange as (next: boolean) => void)(false)
     expect(textOf(render.tree)).toContain(primaryLabel(1))
   })
 
@@ -738,5 +909,8 @@ describe('row interaction and accessibility', () => {
     const icon = DependenciesIcon({ size: 16 }) as Element
     expect(icon.props['aria-hidden']).toBe('true')
     expect(PAGE_CSS).toContain(':focus-visible')
+    expect(PAGE_CSS).toContain('--dsh-deps-status-width')
+    expect(PAGE_CSS).toContain('@container (width <= 560px)')
+    expect(PAGE_CSS).not.toMatch(/#[0-9a-f]{3,6}/iu)
   })
 })

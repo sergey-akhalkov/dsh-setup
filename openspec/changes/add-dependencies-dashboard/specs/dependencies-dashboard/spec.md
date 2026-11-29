@@ -255,11 +255,12 @@ the number as live.
 
 ### Requirement: Grouped list and default selection
 
-The page SHALL group rows into bundled assets, runtime prerequisites, and engine and toolchain. Rows
-SHALL be selectable by checkbox, and the default selection SHALL be every selectable row reporting an
-available update. Release, commit, and fork rows are selectable when their check reports an update;
-range and presence rows, and any row reporting a required decision, could not check, unpinned, or not
-installed, MUST NOT be selected by the default, by select-all, or by the announced count.
+The page SHALL group rows by the decision each row needs: updates ready, up to date, needs attention,
+or could not check, in that fixed order, and SHALL skip a group with no rows. Rows SHALL be selectable
+by checkbox, and the default selection SHALL be every selectable row reporting an available update.
+Release, commit, and fork rows are selectable when their check reports an update; range and presence
+rows, and any row reporting a required decision, could not check, unpinned, or not installed, MUST NOT
+be selected by the default, by select-all, or by the announced count.
 
 #### Scenario: Default selection
 
@@ -280,6 +281,23 @@ installed, MUST NOT be selected by the default, by select-all, or by the announc
 
 - **WHEN** a release row reports that a decision is required
 - **THEN** its checkbox is unavailable and the row states why it cannot be included
+
+#### Scenario: Decision groups
+
+- **WHEN** the check reports rows in more than one decision group
+- **THEN** the page renders the non-empty group headings in the fixed order and states each group's row count
+- **AND** no heading is rendered for a group with no rows
+
+### Requirement: Visual contract
+
+The page SHALL use the house control primitives and `--dsw-*` tokens, one visible purpose line, and
+one filled primary action; it MUST NOT introduce a page-specific colour, radius, or control style.
+
+#### Scenario: Row anatomy, group headers, and footer hierarchy
+
+- **WHEN** the page renders rows with updates ready, up to date, needs attention, and could not check
+- **THEN** each group heading names its decision and row count, and each row shows a checkbox only when the row is selectable, its name and monospace id on one line with truncation and a title, a right-aligned fixed-width status chip, the installed and latest values in monospace, and any disabled reason as a quiet secondary line that is not part of the status chip
+- **AND** the sticky footer states the selected count, places **Select all eligible** as a secondary action beside the single filled primary action, and states the reason when the primary action is disabled because no live session resolves or nothing is selected
 
 ### Requirement: Row detail and next action
 
@@ -441,7 +459,7 @@ empty, loading, degraded, and handed-off states MUST each state the next action.
 #### Scenario: Keyboard operation
 
 - **WHEN** the user navigates with the keyboard alone
-- **THEN** they can select rows, expand a row, confirm the plan, and close the confirmation step, and focus returns to the primary action
+- **THEN** they can select rows, expand a row, confirm the plan, and close the confirmation step with Escape without writing, and focus returns to the primary action
 
 #### Scenario: Degraded state next action
 

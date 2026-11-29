@@ -35,7 +35,8 @@
     "@deepseek-ai/cordis": "~4.1.0"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0"
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.2"
   },
   "dsh": {
     "bundle": {
@@ -47,7 +48,9 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-settings-general"
       ],
-      "external": []
+      "external": [
+        "@deepseek-ai/dsh-client-ui-primitives"
+      ]
     }
   }
 }

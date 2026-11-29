@@ -232,15 +232,33 @@ window.__ModuleLoader__.load({
     }
 
     // packages/plugin-dependencies/src/client/page.tsx
+    var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
     var import_react = require("react");
 
     // packages/plugin-dependencies/src/client/plan.ts
-    var GROUPS = ["bundled", "runtime", "engine"];
+    var GROUPS = ["updates", "current", "attention", "unchecked"];
     var GROUP_LABEL = {
-      bundled: "group.bundled",
-      runtime: "group.runtime",
-      engine: "group.engine"
+      updates: "group.updatesReady",
+      current: "group.upToDate",
+      attention: "group.needsAttention",
+      unchecked: "group.couldNotCheck"
     };
+    function decisionGroup(row) {
+      switch (row.state) {
+        case "update":
+          return "updates";
+        case "current":
+        case "installed":
+          return "current";
+        case "decision":
+        case "needs-attention":
+        case "unpinned":
+        case "not-installed":
+          return "attention";
+        case "could-not-check":
+          return "unchecked";
+      }
+    }
     var STATE_LABEL = {
       current: "state.current",
       update: "state.update",
@@ -263,7 +281,7 @@ window.__ModuleLoader__.load({
     function groupedRows(rows) {
       return GROUPS.map((group) => ({
         group,
-        rows: rows.filter((row) => row.group === group)
+        rows: rows.filter((row) => decisionGroup(row) === group)
       })).filter((entry) => entry.rows.length > 0);
     }
     function valuesValid(row) {
@@ -563,124 +581,146 @@ window.__ModuleLoader__.load({
       const selectable = isSelectable(row);
       const command = refreshCommand(row);
       const detailsId = `dsh-deps-expand-${row.id}`;
-      const reasonId = `dsh-deps-reason-${row.id}`;
-      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-row", "data-state": row.state, "data-shape": row.shape, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-rowhead", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-            "input",
-            {
-              type: "checkbox",
-              className: "dsh-deps-check",
-              checked: props.selected,
-              disabled: !selectable,
-              "aria-label": t("row.select", { name: row.name }),
-              ...selectable ? {} : { "aria-describedby": reasonId },
-              onChange: (event) => {
-                props.onSelect(event.currentTarget.checked);
+      const current = row.shape === "presence" ? null : row.current;
+      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+        "li",
+        {
+          className: "dsh-deps-row",
+          "data-state": row.state,
+          "data-shape": row.shape,
+          "data-selected": props.selected,
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-deps-rowselect", children: selectable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              import_dsh_client_ui_primitives.Checkbox,
+              {
+                checked: props.selected,
+                className: "dsh-deps-check",
+                label: t("row.select", { name: row.name }),
+                onChange: props.onSelect
               }
-            }
-          ),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
-            "button",
-            {
-              type: "button",
-              className: "dsh-deps-disclosure",
-              "aria-expanded": props.expanded,
-              "aria-controls": detailsId,
-              onClick: props.onExpand,
-              children: [
-                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-deps-name", children: row.name }),
-                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-deps-state", "data-state": row.state, children: t(STATE_LABEL[row.state]) }),
-                /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-summary", children: [
-                  row.current === null ? t("row.unpinned") : row.current,
-                  row.target === null ? "" : ` \u2192 ${row.target}`
-                ] })
-              ]
-            }
-          )
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-detail", children: row.detail }),
-        row.presence !== null ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "dsh-deps-presence", children: [
-          t("row.presence"),
-          ": ",
-          presenceText(row.presence, t)
-        ] }) : null,
-        selectable ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "dsh-deps-reason", id: reasonId, children: [
-          t("row.notSelectable"),
-          ": ",
-          nonSelectableReason(row, t)
-        ] }),
-        props.expanded ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsh-deps-expanded", id: detailsId, "aria-label": row.name, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dl", { children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.owner") }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dd", { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: row.owner.document }),
-              row.owner.field === void 0 ? null : ` \u2014 ${row.owner.field}`
-            ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.refresh") }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dd", { children: [
-              command === void 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("detail.refreshUnavailable") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: command }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-updateclass", children: [
-                " (",
-                t(`class.${row.update.class}`),
-                ")"
-              ] })
-            ] }),
-            row.update.followUp.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.followUp") }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: row.update.followUp.map((step) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: step }, step)) }) })
-            ] }),
-            row.releaseUrl !== null && validHttpsUrl(row.releaseUrl) ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.release") }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: row.releaseUrl, target: "_blank", rel: "noreferrer noopener", children: row.releaseUrl }) })
-            ] }) : null,
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.risk") }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: row.risk })
-          ] }),
-          row.state === "decision" && row.shape === "release" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-assess", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            ) : null }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
               "button",
               {
                 type: "button",
-                disabled: !props.availability.available,
-                onClick: (event) => {
-                  props.onAssess(event.currentTarget);
-                },
-                children: t("row.assess")
+                className: "dsh-deps-rowmain",
+                "aria-expanded": props.expanded,
+                "aria-controls": detailsId,
+                onClick: props.onExpand,
+                children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-rowtext", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-nameline", children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-deps-name", title: row.name, children: row.name }),
+                      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "dsh-deps-id", title: row.id, children: row.id })
+                    ] }),
+                    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-subline", children: [
+                      current === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+                        "span",
+                        {
+                          className: "dsh-deps-versions",
+                          title: row.target === null ? current : `${current} \u2192 ${row.target}`,
+                          children: [
+                            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: current }),
+                            row.target === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+                              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-deps-arrow", "aria-hidden": "true", children: "\u2192" }),
+                              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { title: row.target, children: row.target })
+                            ] })
+                          ]
+                        }
+                      ),
+                      row.presence === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-presence", children: [
+                        t("row.presence"),
+                        ": ",
+                        presenceText(row.presence, t)
+                      ] }),
+                      selectable ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-reason", children: [
+                        t("row.notSelectable"),
+                        ": ",
+                        nonSelectableReason(row, t)
+                      ] })
+                    ] })
+                  ] }),
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-deps-statuscol", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.Pill, { className: `dsh-deps-chip dsh-deps-chip-${row.state}`, children: t(STATE_LABEL[row.state]) }) })
+                ]
               }
             ),
-            props.availability.available ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", children: props.availability.reason })
-          ] }) : null
-        ] }) : null
-      ] });
+            props.expanded ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsh-deps-expanded", id: detailsId, "aria-label": row.name, children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dl", { children: [
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.result") }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: row.detail }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.owner") }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dd", { children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: row.owner.document }),
+                  row.owner.field === void 0 ? null : ` \u2014 ${row.owner.field}`
+                ] }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.refresh") }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dd", { children: [
+                  command === void 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("detail.refreshUnavailable") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: command }),
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-updateclass", children: [
+                    " (",
+                    t(`class.${row.update.class}`),
+                    ")"
+                  ] })
+                ] }),
+                row.update.followUp.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.followUp") }),
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: row.update.followUp.map((step) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: step }, step)) }) })
+                ] }),
+                row.releaseUrl !== null && validHttpsUrl(row.releaseUrl) ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.release") }),
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: row.releaseUrl, target: "_blank", rel: "noreferrer noopener", children: row.releaseUrl }) })
+                ] }) : null,
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.risk") }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: row.risk })
+              ] }),
+              row.state === "decision" && row.shape === "release" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-assess", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                  import_dsh_client_ui_primitives.Button,
+                  {
+                    type: "button",
+                    variant: "outline",
+                    size: "sm",
+                    disabled: !props.availability.available,
+                    onClick: (event) => {
+                      props.onAssess(event.currentTarget);
+                    },
+                    children: t("row.assess")
+                  }
+                ),
+                props.availability.available ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", children: props.availability.reason })
+              ] }) : null
+            ] }) : null
+          ]
+        }
+      );
     }
     function Confirmation(props) {
       const occupied = props.existingDraft !== "";
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
-        "div",
+        import_dsh_client_ui_primitives.Modal,
         {
-          className: "dsh-deps-dialog",
-          role: "dialog",
-          "aria-modal": "false",
-          "aria-labelledby": "dsh-deps-confirm-title",
+          open: true,
+          onClose: props.onCancel,
+          title: props.title,
+          closeLabel: props.t("confirm.cancel"),
+          footer: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.Button, { type: "button", variant: "ghost", onClick: props.onCancel, children: props.t("confirm.cancel") }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              import_dsh_client_ui_primitives.Button,
+              {
+                type: "button",
+                variant: "primary",
+                className: "dsh-deps-primary",
+                disabled: !props.availability.available,
+                onClick: props.onConfirm,
+                children: props.writeLabel
+              }
+            )
+          ] }),
           children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: "dsh-deps-confirm-title", children: props.title }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "dsh-deps-plan", children: props.planText }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: occupied ? props.t("confirm.occupied") : props.t("confirm.empty") }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: props.t("confirm.effects") }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-dialog-actions", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: props.onCancel, children: props.t("confirm.cancel") }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-                "button",
-                {
-                  type: "button",
-                  className: "dsh-deps-primary",
-                  disabled: !props.availability.available,
-                  onClick: props.onConfirm,
-                  children: props.writeLabel
-                }
-              )
-            ] }),
             props.availability.available ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", children: props.availability.reason })
           ]
         }
@@ -703,6 +743,7 @@ window.__ModuleLoader__.load({
       );
       const count = announcedCount(selected);
       const eligible = rows.filter(isSelectable).length;
+      const unchecked = rows.filter((row) => row.state === "could-not-check").length;
       const returnFocus = () => {
         const target = opener.current;
         opener.current = null;
@@ -810,19 +851,19 @@ window.__ModuleLoader__.load({
       let body;
       if (snapshot.phase === "loading" && snapshot.data === null) {
         body = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-state", role: "status", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("state.loading") }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("state.loadingNext") })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-state-title", children: t("state.loading") }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-state-hint", children: t("state.loadingNext") })
         ] });
       } else if (snapshot.data === null) {
         body = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-state", role: "alert", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("state.error") }),
-          snapshot.error === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: snapshot.error }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: props.onCheck, children: t("action.retry") })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-state-title", children: t("state.error") }),
+          snapshot.error === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-state-hint", children: snapshot.error }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.Button, { type: "button", variant: "outline", size: "sm", onClick: props.onCheck, children: t("action.retry") })
         ] });
       } else if (rows.length === 0) {
         body = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-state", role: "status", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("state.empty") }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("state.emptyNext") })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-state-title", children: t("state.empty") }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-state-hint", children: t("state.emptyNext") })
         ] });
       } else {
         body = groupedRows(rows).map((group) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
@@ -831,8 +872,11 @@ window.__ModuleLoader__.load({
             className: "dsh-deps-group",
             "aria-labelledby": `dsh-deps-group-${group.group}`,
             children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: `dsh-deps-group-${group.group}`, children: t(GROUP_LABEL[group.group]) }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-deps-rows", children: group.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", { id: `dsh-deps-group-${group.group}`, className: "dsh-deps-grouphead", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t(GROUP_LABEL[group.group]) }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-deps-count", children: group.rows.length })
+              ] }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "dsh-deps-rows", children: group.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
                 RowView,
                 {
                   row,
@@ -862,31 +906,57 @@ window.__ModuleLoader__.load({
           group.group
         ));
       }
-      const footerReason = !props.availability.available ? props.availability.reason : snapshot.data === null ? t("reason.noCheck") : count === 0 ? t("reason.noSelection") : "";
+      const footerReason = !props.availability.available ? props.availability.reason : snapshot.data === null ? t(snapshot.checking ? "reason.checking" : "reason.noCheck") : count === 0 ? t("reason.noSelection") : "";
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("style", { children: PAGE_CSS }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "dsh-deps-head", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-heading", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: t("title") }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-purpose", children: t("purpose") }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-meta", role: "status", children: meta })
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", ref: checkButton, onClick: props.onCheck, disabled: checkDisabled, children: snapshot.checking ? t("action.checking") : t("action.check") })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            import_dsh_client_ui_primitives.Button,
+            {
+              type: "button",
+              variant: "outline",
+              size: "sm",
+              ref: checkButton,
+              onClick: props.onCheck,
+              disabled: checkDisabled,
+              children: snapshot.checking ? t("action.checking") : t("action.check")
+            }
+          )
         ] }),
         snapshot.data?.lastAttemptFailed === true ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-banner", role: "status", children: t("state.attemptFailed") }) : null,
         snapshot.data?.previous === null || snapshot.data?.previous === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-meta", role: "status", children: t("meta.previous", { time: timestampText(snapshot.data.previous.checkedAt) }) }),
-        snapshot.data?.degraded === true ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-banner", role: "status", children: [
+        snapshot.checking && snapshot.data !== null ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-banner dsh-deps-banner-quiet", role: "status", children: t("state.rechecking") }) : null,
+        snapshot.data?.degraded === true ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-banner dsh-deps-banner-alert", role: "status", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("state.degraded") }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: props.onCheck, disabled: checkDisabled, children: t("action.retry") })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            import_dsh_client_ui_primitives.Button,
+            {
+              type: "button",
+              variant: "outline",
+              size: "sm",
+              onClick: props.onCheck,
+              disabled: checkDisabled,
+              children: t("action.retry")
+            }
+          )
         ] }) : null,
-        snapshot.error !== null && snapshot.data !== null ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-banner", role: "alert", children: snapshot.error }) : null,
+        unchecked > 0 && snapshot.data !== null && snapshot.data.degraded === false ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-banner dsh-deps-banner-quiet", role: "status", children: t(unchecked === 1 ? "state.partialOne" : "state.partial", { count: unchecked }) }) : null,
+        snapshot.error !== null && snapshot.data !== null ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-banner dsh-deps-banner-alert", role: "alert", children: snapshot.error }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-deps-scroll", children: body }),
         preview === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsh-deps-preview", "aria-label": t("plan.preview"), children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-preview-head", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("plan.preview") }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-              "button",
+              import_dsh_client_ui_primitives.Button,
               {
                 type: "button",
+                variant: "ghost",
+                size: "sm",
                 onClick: () => {
                   copyPlan(preview.text);
                 },
@@ -898,16 +968,18 @@ window.__ModuleLoader__.load({
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", { className: "dsh-deps-footer", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-footer-meta", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("footer.selected", { count }) }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-footer-count", role: "status", children: t("footer.selected", { count }) }),
             footerReason === "" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", className: "dsh-deps-footer-reason", children: footerReason }),
             handedOff === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", className: "dsh-deps-handoff", children: t("handoff.done", { count: handedOff }) }),
             notice === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", className: "dsh-deps-notice", children: notice })
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-footer-actions", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-              "button",
+              import_dsh_client_ui_primitives.Button,
               {
                 type: "button",
+                variant: "ghost",
+                size: "sm",
                 disabled: eligible === 0,
                 onClick: () => {
                   setSelectionState(selectAll(rows));
@@ -916,9 +988,10 @@ window.__ModuleLoader__.load({
               }
             ),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-              "button",
+              import_dsh_client_ui_primitives.Button,
               {
                 type: "button",
+                variant: "primary",
                 className: "dsh-deps-primary",
                 ref: primary,
                 disabled: count === 0 || !props.availability.available || snapshot.data === null,
@@ -958,51 +1031,96 @@ window.__ModuleLoader__.load({
       );
     }
     var PAGE_CSS = `
-    .dsh-deps { display: flex; flex-direction: column; min-height: 100%; position: relative; color: var(--dsh-text-primary, #e5e7eb); }
+    .dsh-deps {
+      --dsh-deps-status-width: 148px;
+      display: flex;
+      flex-direction: column;
+      min-height: 100%;
+      position: relative;
+      container-type: inline-size;
+      color: var(--dsw-alias-label-primary);
+    }
+    .dsh-deps :is(button, a, input):focus-visible {
+      outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+      outline-offset: 2px;
+    }
     .dsh-deps-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 4px 0 12px; }
-    .dsh-deps-head h2 { margin: 0; font-size: 16px; }
-    .dsh-deps-meta { margin: 4px 0 0; color: var(--dsh-text-secondary, #94a3b8); font-size: 12px; }
-    .dsh-deps button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--dsh-border, #334155); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
-    .dsh-deps button:disabled { opacity: 0.55; cursor: not-allowed; }
-    .dsh-deps button:focus-visible, .dsh-deps input:focus-visible, .dsh-deps a:focus-visible { outline: 2px solid var(--dsh-focus, #7dd3fc); outline-offset: 2px; }
+    .dsh-deps-heading { min-width: 0; }
+    .dsh-deps-head h2 { margin: 0; font-size: 18px; line-height: 26px; }
+    .dsh-deps-purpose { margin: 4px 0 0; max-width: 72ch; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 19px; }
+    .dsh-deps-meta { margin: 6px 0 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }
     .dsh-deps-scroll { flex: 1 1 auto; overflow: auto; padding-right: 4px; }
-    .dsh-deps-group { margin: 0 0 18px; }
-    .dsh-deps-group h3 { margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--dsh-text-secondary, #94a3b8); }
-    .dsh-deps-rows { display: flex; flex-direction: column; gap: 8px; }
-    .dsh-deps-row { border: 1px solid var(--dsh-border, #334155); border-radius: 8px; padding: 8px 10px; background: var(--dsh-surface, #0b1220); }
-    .dsh-deps-rowhead { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; }
-    .dsh-deps-check { margin-top: 6px; width: 16px; height: 16px; }
-    .dsh-deps-disclosure { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; text-align: left; border: 0; padding: 2px; }
-    .dsh-deps-name { font-weight: 600; }
-    .dsh-deps-state { font-size: 12px; padding: 0 6px; border: 1px solid var(--dsh-border, #334155); border-radius: 999px; }
-    .dsh-deps-state[data-state="update"] { border-style: dashed; }
-    .dsh-deps-summary { color: var(--dsh-text-secondary, #94a3b8); font-size: 12px; }
-    .dsh-deps-detail { margin: 6px 0 0; color: var(--dsh-text-secondary, #cbd5e1); font-size: 12px; }
-    .dsh-deps-presence, .dsh-deps-reason { margin: 4px 0 0; font-size: 12px; color: var(--dsh-text-secondary, #94a3b8); }
-    .dsh-deps-expanded { margin-top: 8px; border-top: 1px solid var(--dsh-border, #334155); padding-top: 8px; }
-    .dsh-deps-expanded dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; font-size: 12px; }
-    .dsh-deps-expanded dt { color: var(--dsh-text-secondary, #94a3b8); }
-    .dsh-deps-expanded dd { margin: 0; }
-    .dsh-deps-expanded code { overflow-wrap: anywhere; }
+    .dsh-deps-group { margin: 0 0 20px; }
+    .dsh-deps-grouphead { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+    .dsh-deps-count { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 18px; padding: 0 5px; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 500; letter-spacing: 0; }
+    .dsh-deps-rows { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+    .dsh-deps-row { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: stretch; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); }
+    .dsh-deps-row[data-selected="true"] { border-color: var(--dsw-alias-brand-primary); }
+    .dsh-deps-rowselect { grid-column: 1; grid-row: 1; display: flex; align-items: center; justify-content: center; min-height: 44px; }
+    .dsh-deps-check { min-width: 44px; min-height: 44px; justify-content: center; }
+    .dsh-deps-check span { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%); }
+    .dsh-deps-rowmain { grid-column: 2; grid-row: 1; display: grid; grid-template-columns: minmax(0, 1fr) var(--dsh-deps-status-width); align-items: center; gap: 12px; min-height: 44px; padding: 9px 12px 9px 0; border: 0; border-radius: var(--dsw-radius-lg); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+    .dsh-deps-rowmain:hover { background: var(--dsw-alias-interactive-bg-hover); }
+    .dsh-deps-rowtext { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .dsh-deps-nameline { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+    .dsh-deps-name { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: 14px; font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+    .dsh-deps-id { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--dsw-alias-label-tertiary); font-family: var(--dsw-font-markdown-code-font-family, ui-monospace, SFMono-Regular, Consolas, monospace); font-size: 12px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+    .dsh-deps-subline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }
+    .dsh-deps-versions { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; color: var(--dsw-alias-label-secondary); font-family: var(--dsw-font-markdown-code-font-family, ui-monospace, SFMono-Regular, Consolas, monospace); }
+    .dsh-deps-versions code { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dsh-deps-arrow { color: var(--dsw-alias-label-tertiary); }
+    .dsh-deps-presence { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dsh-deps-reason { min-width: 0; color: var(--dsw-alias-label-tertiary); font-weight: 400; }
+    .dsh-deps-statuscol { display: flex; align-items: center; justify-content: flex-end; min-width: 0; }
+    .dsh-deps-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dsh-deps-chip-update { color: var(--dsw-alias-brand-primary); }
+    .dsh-deps-chip-current, .dsh-deps-chip-installed { color: var(--dsw-alias-label-secondary); }
+    .dsh-deps-chip-decision, .dsh-deps-chip-needs-attention, .dsh-deps-chip-unpinned, .dsh-deps-chip-not-installed { background: var(--dsw-alias-state-warn-tertiary); color: var(--dsw-alias-state-warn-label); }
+    .dsh-deps-chip-could-not-check { color: var(--dsw-alias-label-tertiary); }
+    .dsh-deps-expanded { grid-column: 1 / -1; grid-row: 2; margin: 0 12px 10px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l2); font-size: 12px; line-height: 18px; }
+    .dsh-deps-expanded dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 0; }
+    .dsh-deps-expanded dt { color: var(--dsw-alias-label-tertiary); }
+    .dsh-deps-expanded dd { margin: 0; min-width: 0; }
+    .dsh-deps-expanded code { overflow-wrap: anywhere; font-family: var(--dsw-font-markdown-code-font-family, ui-monospace, SFMono-Regular, Consolas, monospace); }
     .dsh-deps-expanded ul { margin: 0; padding-left: 18px; }
-    .dsh-deps-assess { margin-top: 8px; }
-    .dsh-deps-footer { position: sticky; bottom: 0; display: flex; justify-content: space-between; gap: 12px; align-items: flex-end; padding: 10px 0 4px; background: var(--dsh-bg, #0f172a); border-top: 1px solid var(--dsh-border, #334155); }
-    .dsh-deps-footer-meta p { margin: 0; font-size: 12px; }
-    .dsh-deps-footer-reason, .dsh-deps-notice { color: var(--dsh-text-secondary, #94a3b8); }
-    .dsh-deps-handoff { color: var(--dsh-success, #86efac); }
-    .dsh-deps-footer-actions { display: flex; gap: 8px; }
-    .dsh-deps-primary { border-color: var(--dsh-accent, #38bdf8); }
-    .dsh-deps-banner { margin: 0 0 10px; padding: 8px 10px; border: 1px dashed var(--dsh-warning, #fbbf24); border-radius: 6px; font-size: 12px; }
+    .dsh-deps-expanded a { color: var(--dsw-alias-link); overflow-wrap: anywhere; }
+    .dsh-deps-assess { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+    .dsh-deps-assess p { margin: 0; color: var(--dsw-alias-label-tertiary); }
+    .dsh-deps-state { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 32px 0; }
+    .dsh-deps-state p { margin: 0; }
+    .dsh-deps-state-title { font-size: 14px; font-weight: 600; }
+    .dsh-deps-state-hint { color: var(--dsw-alias-label-secondary); font-size: 13px; }
+    .dsh-deps-banner { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
     .dsh-deps-banner p { margin: 0 0 6px; }
-    .dsh-deps-dialog { position: fixed; inset: auto 10% 8% 10%; z-index: 20; max-height: 70vh; overflow: auto; background: var(--dsh-surface, #0b1220); border: 1px solid var(--dsh-border, #475569); border-radius: 10px; padding: 14px 16px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5); }
-    .dsh-deps-dialog h3 { margin: 0 0 8px; font-size: 14px; }
-    .dsh-deps-plan { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; background: var(--dsh-bg, #0f172a); padding: 10px; border-radius: 6px; overflow: auto; }
-    .dsh-deps-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
-    .dsh-deps-preview { margin: 8px 0; border: 1px solid var(--dsh-border, #334155); border-radius: 8px; padding: 8px 10px; }
+    .dsh-deps-banner-quiet { color: var(--dsw-alias-label-tertiary); }
+    .dsh-deps-banner-alert { border-color: var(--dsw-alias-state-warn-primary); color: var(--dsw-alias-state-warn-label); }
+    .dsh-deps-preview { margin: 8px 0 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); padding: 8px 10px; }
     .dsh-deps-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .dsh-deps-preview-head h3 { margin: 0; font-size: 13px; }
-    .dsh-deps-state { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 12px 0; }
-    .dsh-deps-state p { margin: 0; }
+    .dsh-deps-plan { margin: 8px 0 0; padding: 10px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-markdown-code-font-family, ui-monospace, SFMono-Regular, Consolas, monospace); font-size: 12px; line-height: 18px; overflow: auto; white-space: pre-wrap; }
+    .dsh-deps-footer { position: sticky; bottom: 0; z-index: 1; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 10px 0 4px; border-top: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); }
+    .dsh-deps-footer-meta { min-width: 0; }
+    .dsh-deps-footer-meta p { margin: 0; }
+    .dsh-deps-footer-count { font-size: 13px; font-weight: 600; line-height: 20px; }
+    .dsh-deps-footer-reason, .dsh-deps-notice { margin-top: 2px; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }
+    .dsh-deps-handoff { margin-top: 2px; color: var(--dsw-alias-state-success-primary); font-size: 12px; line-height: 18px; }
+    .dsh-deps-footer-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+    @container (width <= 560px) {
+      .dsh-deps-head { flex-direction: column; }
+      .dsh-deps-rowmain { grid-template-columns: minmax(0, 1fr); }
+      .dsh-deps-statuscol { grid-column: 1; grid-row: 2; justify-content: flex-start; padding-bottom: 9px; }
+      .dsh-deps-id { display: none; }
+      .dsh-deps-footer { flex-direction: column; align-items: stretch; }
+      .dsh-deps-footer-actions { justify-content: flex-end; }
+    }
+    @media (max-width: 560px) {
+      .dsh-deps-head { flex-direction: column; }
+      .dsh-deps-rowmain { grid-template-columns: minmax(0, 1fr); }
+      .dsh-deps-statuscol { grid-column: 1; grid-row: 2; justify-content: flex-start; padding-bottom: 9px; }
+      .dsh-deps-id { display: none; }
+      .dsh-deps-footer { flex-direction: column; align-items: stretch; }
+      .dsh-deps-footer-actions { justify-content: flex-end; }
+    }
     `;
 
     // packages/plugin-dependencies/src/client/store.ts
@@ -1080,6 +1198,7 @@ window.__ModuleLoader__.load({
     var NS = "dsh-setup-dependencies";
     var EN = {
       title: "Dependencies",
+      purpose: "Review the setup's upstream pins and hand one ordered update plan to the current session. Nothing is installed here.",
       "meta.noCheck": "No check has run in this application run.",
       "meta.checkedAt": "Last check: {time}",
       "meta.previous": "Previous successful check: {time}",
@@ -1087,6 +1206,10 @@ window.__ModuleLoader__.load({
       "action.checking": "Checking\u2026",
       "action.retry": "Retry check",
       "action.selectAll": "Select all eligible",
+      "group.updatesReady": "Updates ready",
+      "group.upToDate": "Up to date",
+      "group.needsAttention": "Needs attention",
+      "group.couldNotCheck": "Could not check",
       "group.bundled": "Bundled assets and pins",
       "group.runtime": "Runtime prerequisites",
       "group.engine": "Engine and toolchain",
@@ -1100,6 +1223,9 @@ window.__ModuleLoader__.load({
       "state.couldNotCheck": "Could not check",
       "state.loading": "Checking the declared source for each row.",
       "state.loadingNext": "The first check runs automatically; no action is needed.",
+      "state.rechecking": "Checking now. The rows below are from the last completed check; each row updates as the check finishes.",
+      "state.partialOne": "Could not check 1 row. Retry when its source is reachable.",
+      "state.partial": "Could not check {count} rows. Retry when their sources are reachable.",
       "state.error": "The dependency check could not run.",
       "state.empty": "No dependencies are recorded in this bundle.",
       "state.emptyNext": "The inventory is validated at release time; if this is unexpected, reinstall the bundle.",
@@ -1124,7 +1250,9 @@ window.__ModuleLoader__.load({
       "reason.needsAttention": "the running runtime is outside the supported window",
       "reason.notSelectable": "its shape or state does not enter the plan",
       "reason.noCheck": "Run the check first.",
+      "reason.checking": "Wait for the check to finish.",
       "reason.noSelection": "Select at least one update.",
+      "detail.result": "Check result",
       "detail.owner": "Owner",
       "detail.refresh": "Refresh",
       "detail.refreshUnavailable": "No concrete command: the check produced no target.",
