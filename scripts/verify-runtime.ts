@@ -236,15 +236,18 @@ export interface CliDeps {
   clock?: () => bigint
 }
 
-export /** Escape the glob metacharacters that can widen a literal path. `!` is literal mid-name. */
-function escapeGlob(value: string): string {
-  return value.replaceAll(/[\\*?[\]{}()]/gu, (character) => `[${character}]`)
+/**
+ * Whether a path can be pinned exactly in a glob. Names carrying `*`, `?`, `[`, `]`, `{`, `}`,
+ * `(`, `)`, `\` or `!` cannot be escaped portably across glob implementations, so the reporter
+ * refuses them instead of guessing and charging one suite's runtime to another.
+ */
+function isPinnable(relativePath: string): boolean {
+  return !/[*?[\]{}()\\!]/u.test(relativePath)
 }
 
 /**
- * Whether a repository-relative path is one the repository's Vitest include selects:
- * `packages/<pkg>/test/**` or `scripts/test/**`, ending in `.test.ts`. Windows compares case-
- * insensitively, so a differently cased but existing suite is accepted there.
+ * Whether the resolved path is one the repository's Vitest include selects: `packages/<pkg>/test/**`
+ * or `scripts/test/**`, ending in `.test.ts`.
  */
 export function isTestFile(relativePath: string): boolean {
   // The resolved on-disk spelling is compared case-sensitively: the configured globs are.
@@ -309,7 +312,11 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
       const relativePath = relative(rootDir, file)
       const portable =
         process.platform === 'win32' ? relativePath.replaceAll('\\', '/') : relativePath
-      const include = escapeGlob(portable)
+      if (!isPinnable(portable)) {
+        console.error(`verify-runtime: ${portable} contains characters the reporter cannot pin`)
+        return 2
+      }
+      const include = portable
       writeFileSync(
         overlay,
         [
