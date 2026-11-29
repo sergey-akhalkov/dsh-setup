@@ -76,12 +76,12 @@ Saving a listed field SHALL apply the new value to the running plugin without re
 
 ### Requirement: Value reset
 
-Resetting a row SHALL submit one revision-guarded mutation with an unset operation for every editable, non-secret path that carries an explicit value, and the Host MUST resolve each path against the current inherited configuration so the effective value becomes that inherited value, or absent when the inherited layer has none. Reset MUST NOT name a secret path and MUST NOT claim that it removes the row from the profile.
+Resetting a row SHALL submit one revision-guarded mutation with an unset operation for every editable path the Host reports as non-secret that carries an explicit value, and the Host MUST resolve each path against the current inherited configuration so the effective value becomes that inherited value, or absent when the inherited layer has none. Reset MUST NOT name a path the Host reports as secret and MUST NOT claim that it removes the row from the profile.
 
 #### Scenario: Reset restores inherited values
 
 - **WHEN** the user resets a row that has explicit values
-- **THEN** one mutation unsets the editable non-secret explicit paths and the form shows the current inherited values
+- **THEN** one mutation unsets the editable paths the Host reports as non-secret and the form shows the current inherited values
 
 #### Scenario: Changed inherited layer is adopted
 
@@ -95,8 +95,8 @@ Resetting a row SHALL submit one revision-guarded mutation with an unset operati
 
 #### Scenario: Reset preserves a secret
 
-- **WHEN** the row has a configured secret field and the user resets the row
-- **THEN** the reset unsets only the non-secret paths and the secret's effective value is unchanged; an explicit secret record equal to the inherited value may be dropped with the stored row config, so a later inherited change follows
+- **WHEN** the row has a configured secret field the Host reports and the user resets the row
+- **THEN** the reset unsets only the Host-reported non-secret paths and the secret's effective value is unchanged; an explicit secret record equal to the inherited value may be dropped with the stored row config, so a later inherited change follows
 
 #### Scenario: Explicit default is labelled
 
@@ -203,17 +203,24 @@ The page SHALL export the explicit portable values the mirror's `user` layer car
 
 ### Requirement: Apply-only import with per-row report
 
-Import SHALL validate the whole document before writing, apply only values it names as one atomic revision-guarded write each, and NEVER remove or unset a stored value. A field or row absent from the document MUST keep its effective value, re-importing an unchanged export MUST produce no write, an invalid document MUST cause no write, and a rejected row MUST NOT block the others.
+Import SHALL validate the whole document before writing, apply only values it names as one atomic revision-guarded write each, and NEVER remove or unset a stored value. A field or row absent from the document MUST keep its effective value except for the accepted Host exception below, re-importing an unchanged export MUST produce no write, an invalid document MUST cause no write, and a rejected row MUST NOT block the others.
+
+**Accepted Host exception (owner decision, issue #29):** on DSH 0.2.2-rc.5 `SettingsForms.write` rebuilds every volatile object from the projected fields, so a write can drop an unnamed sibling property of a volatile object. The page refuses nothing it cannot preserve and adds no client workaround it cannot enforce; the exception is removed when a supported Host preserves untouched sibling properties.
 
 #### Scenario: Valid document applies
 
 - **WHEN** the user imports a valid document whose rows exist in the profile
 - **THEN** each changed row is written atomically and reported as applied, and each identical row is reported as unchanged
 
+#### Scenario: Unchanged report is re-read before it is trusted
+
+- **WHEN** another writer changes a row's named values while an earlier row's import write is in flight
+- **THEN** the import re-reads that row from the current snapshot and reports a conflict instead of unchanged
+
 #### Scenario: Absent values keep their effective value
 
 - **WHEN** a configured row or field is absent from the imported document, including an empty document
-- **THEN** its effective value is unchanged
+- **THEN** its effective value is unchanged for every path the Host preserves, except an unnamed sibling property of a volatile object that DSH 0.2.2-rc.5 may drop under issue #29, and the page refuses nothing it cannot preserve
 
 ### Requirement: Import preserves effective values
 
@@ -291,22 +298,29 @@ Import SHALL preserve effective values rather than stored override records: when
 
 ### Requirement: Secrets are never portable
 
-The export MUST NOT contain a value for any schema-declared secret slot, and the import MUST NOT write a value into a secret slot. The page SHALL show only whether a secret is configured.
+The export MUST NOT contain a value for any secret slot the Host reports, and the import MUST NOT write a value into a secret slot the Host reports. The page SHALL show only whether a secret is configured and MUST treat every slot the Host reports as secret as read-only, non-portable, and not named by a reset.
+
+**Accepted Host exception (owner decision, issue #29):** on DSH 0.2.2-rc.5 the Host settings projection drops an ancestor `role: secret` when it rebuilds a non-volatile parent around volatile children, so a child under a secret-declared parent can be displayed, exported, imported, or named by a reset as a non-secret field. The page adds no client workaround it cannot enforce; the exception is removed when a supported Host preserves ancestor secret roles.
 
 #### Scenario: Export omits secrets
 
-- **WHEN** a listed setup row declares any configured secret, including inside an inherited container or array
+- **WHEN** a listed setup row declares any configured secret the Host reports, including inside an inherited container or array
 - **THEN** the exported document contains no value for it and the page shows its configured presence (including for a secret nested inside a read-only container) while counting it as an excluded value
 
 #### Scenario: Hidden root-secret row is listed read-only
 
-- **WHEN** a setup row's whole configuration is a root-level secret slot
+- **WHEN** a setup row's whole configuration is a root-level secret slot the Host reports
 - **THEN** the page lists it under `Managed in the profile file` with a `Profile file` chip and a never-shown reason, renders no control or secret-presence marker for it, while an imported child of that namespace is still rejected
 
 #### Scenario: Import refuses a secret path
 
-- **WHEN** the imported document supplies a path that the row's schema declares secret, including a child of a root-level secret slot
+- **WHEN** the imported document supplies a path the Host reports as secret, including a child of a root-level secret slot
 - **THEN** that row is rejected and no secret value is written
+
+#### Scenario: Accepted ancestor-role exception
+
+- **WHEN** the Host reports no secret role for a child whose schema declares a secret ancestor
+- **THEN** the page treats the child as the non-secret field the Host projected and may display, export, import, or reset it, and the exception stays recorded under issue #29 until a supported Host preserves ancestor secret roles
 
 ### Requirement: File-only configuration is named
 

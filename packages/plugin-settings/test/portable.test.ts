@@ -389,7 +389,17 @@ describe('apply-only import planning', () => {
     const exported = exportDocument(settingsViewOf([EXPLICIT]))
     const plans = planImport([EXPLICIT], exported.document)
     expect(plans).toEqual([
-      { id: 'dsh-setup-worktrees', row: EXPLICIT, status: 'unchanged', ops: [] },
+      {
+        id: 'dsh-setup-worktrees',
+        row: EXPLICIT,
+        status: 'unchanged',
+        ops: [],
+        named: [
+          { path: ['count'], value: 7 },
+          { path: ['group', 'limit'], value: 9 },
+          { path: ['mode'], value: 'off' },
+        ],
+      },
     ])
   })
 

@@ -111,8 +111,9 @@ name every editable, non-secret path that carries an explicit value. The Host
 resolves each path against the current inherited configuration inside the
 write, so the effective value becomes the current inherited value — including a
 base change that an active override had masked — or becomes absent when the
-inherited layer has no value. A secret path is never named, so its effective
-value is unchanged. An explicit secret record equal to the inherited value can
+inherited layer has no value. A path the Host reports as secret is never named,
+so its effective value is unchanged. An explicit secret record equal to the
+inherited value can
 still be dropped with the rest of the stored row config when the reset makes the
 row equal to its inherited config; the effective secret value then follows a
 later inherited change. A hidden root expression counts as one exclusion, not as
@@ -154,12 +155,14 @@ version-1 document:
   values are counted across every known setup row, including a disabled-only
   row that the form list intentionally hides.
 - Only the mirror's explicit (`user`-layer) values travel; a listed row with
-  only inherited values produces no entry. The file never contains a secret,
-  an unevaluated expression, an array, a map, an object union, a timestamp, or
-  a host name. Arrays, maps, object unions, expressions, disabled fields,
-  schema-hidden fields with an explicit user value, and configured secrets at
-  any depth are counted and reported as excluded values, independently of
-  whether a control renders them.
+  only inherited values produces no entry. The file never contains a secret the
+  Host reports, an unevaluated expression, an array, a map, an object union, a
+  timestamp, or a host name. Arrays, maps, object unions, expressions, disabled
+  fields, schema-hidden fields with an explicit user value, and configured
+  secrets at any depth are counted and reported as excluded values,
+  independently of whether a control renders them. The accepted ancestor-role
+  exception under issue #29 (see below) is the only case where a child the
+  schema marks secret can travel as a projected non-secret value.
 - Portable values are scalars, scalar literal choices (including a numeric or
   boolean menu choice, not only a string enum), and scalar leaves of nested
   plain-object groups.
@@ -170,32 +173,36 @@ version-1 document:
   states that no value exists along with any excluded count.
 
 The file is a personal preferences artifact, not a backup of the profile: it
-can never reproduce expressions, container values, secrets, or ordinary
-configuration.
+can never reproduce expressions, container values, secrets the Host reports, or
+ordinary configuration.
 
 ## Apply-only import
 
-**Apply settings file** validates the whole document before writing
+**Import settings** validates the whole document before writing
 (`version` exactly `1`, a `settings` object), then per named row:
 
-- Reject the row when any supplied path is not an editable, non-secret,
-  portable field of that row (Schemastery accepts extra keys, so the key check
-  is strict and segment-exact), when the whole row value is an unevaluated
-  expression, when a field is disabled, or when a value's shape fails before
-  schema validation: `null` is always rejected, booleans/numbers/strings are
-  type-checked, a number must be finite, within the schema's minimum and maximum
-  and on its step, and a literal choice must equal one of the schema's literals.
-  A setup namespace that is not listed (a root secret, or a row with no editable
-  field) is still classified and rejected rather than reported missing.
+- Reject the row when any supplied path is not an editable field the Host
+  reports as non-secret and portable (Schemastery accepts extra keys, so the
+  key check is strict and segment-exact), when the whole row value is an
+  unevaluated expression, when a field is disabled, or when a value's shape
+  fails before schema validation: `null` is always rejected,
+  booleans/numbers/strings are type-checked, a number must be finite, within the
+  schema's minimum and maximum and on its step, and a literal choice must equal
+  one of the schema's literals. A setup namespace that is not listed (a root
+  secret, or a row with no editable field) is still classified and rejected
+  rather than reported missing.
 - Compute only `set` operations for values that differ from the current
   effective value, and submit one atomic revision-fenced mutation per row.
   Import never emits `unset` and never touches a row or value the document does
   not name, so re-importing an unchanged export is a no-op and a sparse
-  document cannot erase configuration.
+  document cannot erase configuration except the accepted volatile-sibling
+  rebuild exception under issue #29 (see below).
 - Report every named row as `applied`, `unchanged`, `missing` (the profile has
   no such setup row), `rejected` (a conflict when the revision advanced, a
   refusal otherwise), or `unconfirmed` (the write raised, so the outcome is
-  unknown). A rejected row does not block the others.
+  unknown). Before reporting a row `unchanged`, re-read its named values from
+  the current snapshot and report a conflict instead when they diverged while
+  an earlier row's write was pending. A rejected row does not block the others.
 - The import always plans from the mirror snapshot current when the file read
   finishes, not the preview captured at selection. A stale snapshot must
   complete a successful refresh before any import; a failed refresh or a
@@ -211,6 +218,28 @@ Import preserves **effective values**, not stored override records. When a
 write makes a row equal to its inherited config, the Host may drop explicit
 defaults recorded equal to the default; their effective values stay the
 inherited ones and the row is reported as applied.
+
+## Accepted Host exceptions (issue #29)
+
+On the supported DSH 0.2.2-rc.5 the Host has two owner-accepted exceptions,
+restated in `design.md`, the delta spec, and `docs/plugins.md`:
+
+- **Ancestor secret role.** The settings projection drops an ancestor
+  `role: secret` when it rebuilds a non-volatile parent around volatile
+  children, so a child under a secret-declared parent can be displayed,
+  exported, imported, or named by a reset as a non-secret field. Every role the
+  Host preserves stays secret, and the page still shows only whether such a
+  secret is configured.
+- **Volatile sibling rebuild.** `SettingsForms.write` rebuilds every volatile
+  object from the projected fields, so a write can drop an unnamed sibling
+  property of a volatile object. Import still emits only `set` operations for
+  paths the document names and never an `unset`.
+
+The page refuses nothing it cannot preserve and adds no client workaround it
+cannot enforce. Both exceptions are tracked in
+https://github.com/sergey-akhalkov/dsh-setup/issues/29 and are removed when a
+supported Host preserves ancestor secret roles and untouched sibling properties
+respectively.
 
 Imported values can change destructive behavior: worktree cleanup
 (`staleDays`, `autoRemove`), review retry budgets, and checkpoint limits are
