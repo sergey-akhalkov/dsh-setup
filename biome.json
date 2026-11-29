@@ -8,6 +8,7 @@
       "!**/pnpm-lock.yaml",
       "!packages/*/lib",
       "!packages/*/client.js",
+      "!packages/*/src/host/inventory.generated.ts",
       "!packages/*/assets",
       "!packages/*/ponytail.lock.json",
       "!packages/*/openspec.lock.json",

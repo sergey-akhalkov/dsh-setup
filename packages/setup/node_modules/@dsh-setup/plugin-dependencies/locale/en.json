@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Dependencies",
+    "description": "One validated inventory of the setup's third-party pins, a bounded read-only update check with a per-row state and machine presence, and an ordered update plan handed to the current session without installing or rewriting anything"
+  }
+}

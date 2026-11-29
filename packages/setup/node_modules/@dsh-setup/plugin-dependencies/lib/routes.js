@@ -1,0 +1,163 @@
+/**
+ * The one read-only Host route: `GET /api/plugins/dsh-setup-dependencies/list`.
+ * The first plain read starts the once-per-run check and shares it; later plain
+ * reads return the completed snapshot. `?refresh=1` starts exactly one new
+ * check and returns its result. A failed check keeps the previous snapshot.
+ */
+import { runCheck } from './check.js';
+import { INVENTORY } from './inventory.generated.js';
+import { systemPresenceEnvironment } from './presence.js';
+import { CheckBudget, sourceLink } from './sources.js';
+import { validHttpsUrl, validVersionText } from './version.js';
+/** The route the Client registration starts and the page reads. */
+export const DEPENDENCIES_ROUTE = '/api/plugins/dsh-setup-dependencies/list';
+function fallbackRow(row) {
+    return {
+        id: row.id,
+        state: 'could-not-check',
+        current: row.pinned,
+        target: null,
+        detail: 'The check did not complete; retry when its source is reachable.',
+        releaseAvailable: false,
+        releaseUrl: sourceLink(row) ?? null,
+        presence: null,
+    };
+}
+function safeLink(candidate, row) {
+    if (candidate !== null && candidate !== undefined && validHttpsUrl(candidate))
+        return candidate;
+    return sourceLink(row) ?? null;
+}
+function wireRows(inventory, outcome) {
+    const results = new Map((outcome?.rows ?? []).map((row) => [row.id, row]));
+    return inventory.rows.map((row) => {
+        const result = results.get(row.id) ?? fallbackRow(row);
+        return {
+            ...result,
+            releaseUrl: safeLink(result.releaseUrl, row),
+            name: row.name,
+            group: row.group,
+            shape: row.shape,
+            range: row.range ?? null,
+            owner: row.owner,
+            update: row.update,
+            risk: row.risk,
+        };
+    });
+}
+/** Merge the bundled row detail into an evaluated outcome for the page and the acceptance test. */
+export function buildWireRows(inventory, outcome) {
+    return wireRows(inventory, outcome);
+}
+/**
+ * Build the route and its once-per-run state.
+ * @param options - injected inventory, fetcher, clock, and budget knobs.
+ * @returns the route and its read/refresh operations.
+ */
+export function createDependenciesRoute(options = {}) {
+    const inventory = options.inventory ?? INVENTORY;
+    const now = options.now ?? (() => Date.now());
+    const fetcher = options.fetcher ?? ((url, init) => fetch(url, init));
+    const presence = options.presence ?? systemPresenceEnvironment();
+    const evaluate = options.evaluate ?? runCheck;
+    let snapshot;
+    let inflight;
+    let lastAttemptAt = null;
+    let lastAttemptFailed = false;
+    const runtimes = (dsh) => {
+        const running = dsh !== undefined && validVersionText(dsh)
+            ? dsh
+            : options.runtimeVersion !== undefined
+                ? options.runtimeVersion
+                : undefined;
+        return {
+            ...(running === undefined ? {} : { dsh: running }),
+            node: options.nodeVersion ?? process.versions.node,
+        };
+    };
+    const start = (dsh) => {
+        if (inflight !== undefined)
+            return inflight;
+        lastAttemptAt = new Date(now()).toISOString();
+        const budget = new CheckBudget({
+            fetcher,
+            ...(options.inFlight === undefined ? {} : { inFlight: options.inFlight }),
+            ...(options.perRequestMs === undefined ? {} : { perRequestMs: options.perRequestMs }),
+            ...(options.totalMs === undefined ? {} : { totalMs: options.totalMs }),
+            now,
+        });
+        const attempt = evaluate({
+            inventory,
+            budget,
+            runtimes: runtimes(dsh),
+            presence,
+            now: () => new Date(now()),
+        })
+            .then((outcome) => {
+            snapshot = outcome;
+            lastAttemptFailed = false;
+            return outcome;
+        })
+            .catch((error) => {
+            lastAttemptFailed = true;
+            throw error;
+        })
+            .finally(() => {
+            inflight = undefined;
+        });
+        inflight = attempt;
+        return attempt;
+    };
+    const payload = () => ({
+        checkedAt: snapshot?.checkedAt ?? null,
+        lastAttemptAt,
+        lastAttemptFailed,
+        degraded: snapshot?.degraded ?? true,
+        rows: wireRows(inventory, snapshot),
+    });
+    const read = async (params = {}) => {
+        if (snapshot !== undefined && inflight === undefined)
+            return payload();
+        try {
+            await (inflight ?? start(params.dsh));
+        }
+        catch {
+            // The previous snapshot, when one exists, is the answer; a first failure
+            // reports every row as could not check.
+        }
+        return payload();
+    };
+    const refresh = async (params = {}) => {
+        if (inflight !== undefined) {
+            try {
+                await inflight;
+            }
+            catch {
+                // The refresh still starts its own check below.
+            }
+        }
+        try {
+            await start(params.dsh);
+        }
+        catch {
+            // Keep the previous snapshot; the payload states the attempt failed.
+        }
+        return payload();
+    };
+    const route = {
+        path: DEPENDENCIES_ROUTE,
+        methods: ['GET'],
+        requestBody: 'buffered',
+        async fetch(request) {
+            if (request.method !== 'GET') {
+                return Response.json({ error: 'Only GET is supported.' }, { status: 405 });
+            }
+            const url = new URL(request.url);
+            const dsh = url.searchParams.get('dsh') ?? undefined;
+            const params = dsh === undefined ? {} : { dsh };
+            const result = url.searchParams.get('refresh') === '1' ? await refresh(params) : await read(params);
+            return Response.json(result);
+        },
+    };
+    return { route, read, refresh };
+}

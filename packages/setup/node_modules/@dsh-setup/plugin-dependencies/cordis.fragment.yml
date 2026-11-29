@@ -1,0 +1,8 @@
+# Composition fragment for @dsh-setup/plugin-dependencies.
+#
+# One row mounts this package's Host module (inventory, update check, one
+# read-only list route) and its root-scoped Settings section. The section needs
+# no session or workspace; it is absent from a profile that does not mount the
+# row.
+rows:
+  - id: dsh-setup-dependencies
