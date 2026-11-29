@@ -68,7 +68,7 @@ export class Journal {
         if (!exists) {
             return {
                 kind: 'terminal',
-                notice: `Session ${entry.sessionId.slice(0, 8)} no longer exists; the prompt was skipped.`,
+                notice: 'The session no longer exists; the prompt was skipped.',
             };
         }
         // The archive may have landed while the existence lookup was in flight. The
@@ -104,7 +104,7 @@ export class Journal {
                 if (!stillThere) {
                     return {
                         kind: 'terminal',
-                        notice: `Session ${entry.sessionId.slice(0, 8)} is absent; the prompt was skipped.`,
+                        notice: 'The session is absent; the prompt was skipped.',
                     };
                 }
                 this.options.warn?.(`prompt admission deferred: ${messageOf(error)}`);

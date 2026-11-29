@@ -263,7 +263,7 @@ export function renderPanel(rows, offset = 0) {
     }
     const lines = shown.map((row) => {
         const icon = row.archived ? '📦' : row.running ? '▶️' : '💬';
-        return `${icon} ${row.title} · ${row.sessionId.slice(0, 8)}`;
+        return `${icon} ${row.title}`;
     });
     const keyboard = shown.map((row) => [
         {
