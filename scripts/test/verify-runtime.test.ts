@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_BUDGET_SECONDS,
+  includePattern,
   isTestFile,
   judgeRuntime,
   main,
@@ -242,6 +243,40 @@ it('selects a file whose name contains a literal exclamation mark', () => {
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
+})
+
+it('keeps two POSIX filenames distinct in the generated include', () => {
+  const backslash = '\\'
+  // `convertPathToPattern` reads the backslash as `[`'s escape, so both names would otherwise
+  // generate `a\[b\].test.ts` and one request would measure the other suite.
+  expect(includePattern('packages/plugin-x/test/a\\[b].test.ts')).toBe(
+    `packages/plugin-x/test/a${backslash.repeat(3)}[b${backslash}].test.ts`,
+  )
+  expect(includePattern('packages/plugin-x/test/a[b].test.ts')).toBe(
+    `packages/plugin-x/test/a${backslash}[b${backslash}].test.ts`,
+  )
+})
+
+describe.runIf(process.platform !== 'win32')('posix filename selection', () => {
+  it('measures only the requested suite when both names exist', () => {
+    const parent = fileURLToPath(new URL('.', import.meta.url))
+    const directory = mkdtempSync(join(parent, 'zz-backslash-'))
+    const literal = join(directory, 'a\\[b].test.ts')
+    const plain = join(directory, 'a[b].test.ts')
+    const source = "import { expect, it } from 'vitest'\nit('case', () => expect(1).toBe(1))\n"
+    try {
+      writeFileSync(literal, source)
+      writeFileSync(plain, source)
+      // A report naming another suite than the requested one is a failure, so zero proves the
+      // selection pinned exactly one of two names that used to collide.
+      expect(main([literal, '--budget', '600'])).toBe(0)
+      expect(main([plain, '--budget', '600'])).toBe(0)
+    } finally {
+      rmSync(literal, { force: true })
+      rmSync(plain, { force: true })
+      rmdirSync(directory)
+    }
+  })
 })
 
 describe('test discovery', () => {

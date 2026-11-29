@@ -88,11 +88,16 @@ change touching `packages/plugin-worktrees/test/git.test.ts`,
 `packages/plugin-goal-continuity/test/lane-gate.test.ts`.
 
 Measured on one Windows session, not a promise on other hardware: one review run ~2 min; one fix
-handoff p50 ~19 min (p90 1 h 23 min); suite runtimes `git.test.ts` 979 s, with `host-wiring.test.ts`
-and `lane-gate.test.ts` at 5-10 min each. That session is what motivated the change. The reporter's
-own pre-cut measurements — `host-wiring.test.ts` 310 s, `git.test.ts` 257 s, `lane-gate.test.ts` 41 s
-— set the budget: the 310-second maximum plus headroom gives the 360-second default, so a runtime
-regression is visible instead of being absorbed by a tool timeout.
+handoff p50 ~19 min (p90 1 h 23 min); the session that motivated the change saw `git.test.ts` at
+979 s with `host-wiring.test.ts` and `lane-gate.test.ts` at 5-10 min each.
+
+The reporter's paired pre-optimization baseline, measured twice with the same full-process clock:
+`host-wiring.test.ts` 240.0/246.0 s, `git.test.ts` 75.5/74.1 s, `lane-gate.test.ts` 27.7/27.0 s. The
+246-second maximum plus 25 % gives 308 s, rounded up to the 360-second default: 46 % headroom over
+the slowest paired run, still below the 600-second tool timeout. The optimized revision measures
+`host-wiring.test.ts` 227.8/224.3 s, `git.test.ts` 71.4/57.7 s, `lane-gate.test.ts` 14.6/16.8 s,
+also inside the documented ±25 % tolerance. An earlier session recorded 310 s, 257 s, and 41 s;
+those figures are historical observations, not the budget basis.
 
 ## Create a new plugin package (the main task)
 

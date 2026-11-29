@@ -18,7 +18,7 @@ on every earlier group because the contract asset change regenerates the vendore
 - [x] 2.2 Name the runtime reporter as the documented narrow check for a change touching `packages/plugin-worktrees/test/git.test.ts`, `packages/plugin-workflows/test/host-wiring.test.ts`, or `packages/plugin-goal-continuity/test/lane-gate.test.ts`; verify the commands reference names that command and `pnpm validate:repo` passes.
 - [x] 2.3 Record the measured baseline beside the commands reference — one review run, one fix handoff, and the three dominant suite runtimes — with the note that they come from one Windows session; verify `pnpm validate:repo` passes and no absolute machine path enters the tracked file.
 
-## 3. Bounded verification — `scripts/`, `packages/plugin-worktrees/test/git.test.ts`, `packages/plugin-workflows/test/host-wiring.test.ts`, `packages/plugin-goal-continuity/test/lane-gate.test.ts`
+## 3. Bounded verification — `scripts/`, `package.json`, `packages/plugin-worktrees/test/git.test.ts`, `packages/plugin-workflows/test/host-wiring.test.ts`, `packages/plugin-goal-continuity/test/lane-gate.test.ts`
 
 - [x] 3.1 Add the per-file runtime reporter as a script that runs explicit test-file paths (a directory is rejected rather than silently under-checked) and prints seconds per file, slowest first; verify it succeeds only when Vitest exited 0, the requested files were measured, and every file is under the configured budget, and verify a fast failing suite, an empty selection, and an over-budget passing suite each exit non-zero.
 - [x] 3.2 Measure `git.test.ts`, `host-wiring.test.ts`, and `lane-gate.test.ts` and record the baseline in the script's documentation; verify a second run reproduces each number within the documented tolerance.

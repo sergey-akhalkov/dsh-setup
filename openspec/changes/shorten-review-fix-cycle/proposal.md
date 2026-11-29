@@ -63,5 +63,5 @@ None.
 - `AGENTS.md` (first commands, CI gate) and `docs/contributing.md` (commands reference, CI gate).
 - `packages/plugin-worktrees/test/git.test.ts`, `packages/plugin-workflows/test/host-wiring.test.ts`,
   `packages/plugin-goal-continuity/test/lane-gate.test.ts`, plus the script that measures per-file
-  runtime.
-- No API, dependency, or profile change.
+  runtime and the root `package.json` development dependency (`tinyglobby`) the reporter imports.
+- No API or profile change.
