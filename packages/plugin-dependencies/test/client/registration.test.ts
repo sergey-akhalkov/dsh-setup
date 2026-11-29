@@ -14,6 +14,12 @@ vi.mock('react/jsx-dev-runtime', () => ({
   jsxDEV: (type: unknown, props: unknown) => ({ type, props }),
   Fragment: Symbol('Fragment'),
 }))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+  Button: 'Button',
+  Checkbox: 'Checkbox',
+  Pill: 'Pill',
+  Modal: () => null,
+}))
 
 import { apply, runningRuntimeVersion } from '../../src/client/index.tsx'
 import type { Translate } from '../../src/client/page.tsx'

@@ -25,6 +25,8 @@ const NS = 'dsh-setup-dependencies'
 
 const EN: Record<string, string> = {
   title: 'Dependencies',
+  purpose:
+    "Review the setup's upstream pins and hand one ordered update plan to the current session. Nothing is installed here.",
   'meta.noCheck': 'No check has run in this application run.',
   'meta.checkedAt': 'Last check: {time}',
   'meta.previous': 'Previous successful check: {time}',
@@ -32,6 +34,10 @@ const EN: Record<string, string> = {
   'action.checking': 'Checking…',
   'action.retry': 'Retry check',
   'action.selectAll': 'Select all eligible',
+  'group.updatesReady': 'Updates ready',
+  'group.upToDate': 'Up to date',
+  'group.needsAttention': 'Needs attention',
+  'group.couldNotCheck': 'Could not check',
   'group.bundled': 'Bundled assets and pins',
   'group.runtime': 'Runtime prerequisites',
   'group.engine': 'Engine and toolchain',
@@ -45,6 +51,10 @@ const EN: Record<string, string> = {
   'state.couldNotCheck': 'Could not check',
   'state.loading': 'Checking the declared source for each row.',
   'state.loadingNext': 'The first check runs automatically; no action is needed.',
+  'state.rechecking':
+    'Checking now. The rows below are from the last completed check; each row updates as the check finishes.',
+  'state.partialOne': 'Could not check 1 row. Retry when its source is reachable.',
+  'state.partial': 'Could not check {count} rows. Retry when their sources are reachable.',
   'state.error': 'The dependency check could not run.',
   'state.empty': 'No dependencies are recorded in this bundle.',
   'state.emptyNext':
@@ -72,7 +82,9 @@ const EN: Record<string, string> = {
   'reason.needsAttention': 'the running runtime is outside the supported window',
   'reason.notSelectable': 'its shape or state does not enter the plan',
   'reason.noCheck': 'Run the check first.',
+  'reason.checking': 'Wait for the check to finish.',
   'reason.noSelection': 'Select at least one update.',
+  'detail.result': 'Check result',
   'detail.owner': 'Owner',
   'detail.refresh': 'Refresh',
   'detail.refreshUnavailable': 'No concrete command: the check produced no target.',

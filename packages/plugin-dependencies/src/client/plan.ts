@@ -7,15 +7,34 @@
 import { validHttpsUrl, validVersionText } from '../host/version.ts'
 import type { WireRow, WireSnapshot } from './wire.ts'
 
-/** The page's three groups, in render order. */
-export const GROUPS = ['bundled', 'runtime', 'engine'] as const
+/** The page's four decision groups, in render order. */
+export const GROUPS = ['updates', 'current', 'attention', 'unchecked'] as const
 
 /** Locale keys for each group heading. */
 export const GROUP_LABEL = {
-  bundled: 'group.bundled',
-  runtime: 'group.runtime',
-  engine: 'group.engine',
+  updates: 'group.updatesReady',
+  current: 'group.upToDate',
+  attention: 'group.needsAttention',
+  unchecked: 'group.couldNotCheck',
 } as const
+
+/** The one decision group a row is rendered under. */
+export function decisionGroup(row: WireRow): (typeof GROUPS)[number] {
+  switch (row.state) {
+    case 'update':
+      return 'updates'
+    case 'current':
+    case 'installed':
+      return 'current'
+    case 'decision':
+    case 'needs-attention':
+    case 'unpinned':
+    case 'not-installed':
+      return 'attention'
+    case 'could-not-check':
+      return 'unchecked'
+  }
+}
 
 /** Locale keys for each row state. */
 export const STATE_LABEL = {
@@ -42,13 +61,13 @@ export function navLabel(snapshot: WireSnapshot | null): string {
   return `Dependencies · ${String(count)} ${count === 1 ? 'update' : 'updates'}`
 }
 
-/** Rows grouped for rendering, in the fixed group order. */
+/** Rows grouped by decision for rendering, in the fixed group order, without empty groups. */
 export function groupedRows(
   rows: readonly WireRow[],
 ): ReadonlyArray<{ readonly group: (typeof GROUPS)[number]; readonly rows: readonly WireRow[] }> {
   return GROUPS.map((group) => ({
     group,
-    rows: rows.filter((row) => row.group === group),
+    rows: rows.filter((row) => decisionGroup(row) === group),
   })).filter((entry) => entry.rows.length > 0)
 }
 
