@@ -37,6 +37,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -235,15 +236,21 @@ export interface CliDeps {
   clock?: () => bigint
 }
 
-export /** Glob-escape a literal path so `include` selects that file and nothing else. */
+export /** Escape the glob metacharacters that can widen a literal path. `!` is literal mid-name. */
 function escapeGlob(value: string): string {
-  return value.replaceAll(/[\\*?[\]{}()!]/gu, (character) => `[${character}]`)
+  return value.replaceAll(/[*?[\]{}()]/gu, (character) => `[${character}]`)
 }
 
-/** Whether a repository-relative path matches the test include patterns. */
+/**
+ * Whether a repository-relative path is one the repository's Vitest include selects:
+ * `packages/<pkg>/test/**` or `scripts/test/**`, ending in `.test.ts`. Windows compares case-
+ * insensitively, so a differently cased but existing suite is accepted there.
+ */
 function isTestFile(relativePath: string): boolean {
-  const trimmed = relativePath.replaceAll('\\', '/')
-  return trimmed.endsWith('.test.ts') && /(^|\/)test\//u.test(trimmed)
+  const normalized = (
+    process.platform === 'win32' ? relativePath.toLowerCase() : relativePath
+  ).replaceAll('\\', '/')
+  return /^(packages\/[^/]+\/test|scripts\/test)\/.+\.test\.ts$/u.test(normalized)
 }
 export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync }): number {
   const clock = deps.clock ?? ((): bigint => process.hrtime.bigint())
@@ -266,6 +273,8 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
     }
     return 2
   }
+  // Resolve the real casing so a differently cased Windows path selects its own file.
+  const files = requested.map((path) => realpathSync.native(path))
   // The report goes to an OS temp directory so a slow run never leaves a
   // tracked or ignored scratch file behind.
   const scratch = mkdtempSync(join(tmpdir(), 'dsh-verify-runtime-'))
@@ -277,7 +286,7 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
     const lines: string[] = []
     const measured: { seconds: number; line: string }[] = []
     let failures = 0
-    for (const [index, file] of requested.entries()) {
+    for (const [index, file] of files.entries()) {
       if (!isTestFile(relative(rootDir, file))) {
         console.error(`verify-runtime: ${file.replaceAll('\\', '/')} is not a test file`)
         return 2
