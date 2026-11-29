@@ -15,6 +15,7 @@ import {
   hasPath,
   isExpression,
   isPlainObject,
+  pathKey,
   type SettingsRow,
   type SettingsView,
   sameScalar,
@@ -90,14 +91,15 @@ function portable(field: FieldModel, value: unknown): boolean {
   return false
 }
 
-/** Count configured secret markers at any depth, independent of the user layer. */
-function countConfiguredSecrets(fields: readonly FieldModel[], excluded: { count: number }): void {
-  for (const field of fields) {
-    if (field.secret) {
-      if (field.secretConfigured) excluded.count += 1
-      continue
-    }
-    if (field.kind === 'group') countConfiguredSecrets(field.children ?? [], excluded)
+/** Count distinct configured secret paths from the mirror's presence markers. */
+function countConfiguredSecrets(row: SettingsRow, excluded: { count: number }): void {
+  const seen = new Set<string>()
+  for (const secret of row.secrets) {
+    if (!secret.set) continue
+    const key = pathKey(secret.path)
+    if (seen.has(key)) continue
+    seen.add(key)
+    excluded.count += 1
   }
 }
 
@@ -145,12 +147,14 @@ function collect(
 export function exportDocument(view: SettingsView): ExportResult {
   const excluded = { count: 0 }
   const entries: Array<[string, Record<string, unknown>]> = []
-  for (const row of view.rows) {
+  // Include known but unlisted rows (root-secret, disabled-only) so their
+  // non-portable stored values still appear in the exclusion count.
+  for (const row of view.knownRows) {
     if (isExpression(row.user)) {
       excluded.count += 1
       continue
     }
-    countConfiguredSecrets(row.model.fields, excluded)
+    countConfiguredSecrets(row, excluded)
     const values: Record<string, unknown> = {}
     for (const field of row.model.fields) collect(field, row.user, values, excluded)
     if (Object.keys(values).length > 0)
@@ -199,6 +203,30 @@ export function parseExportDocument(text: string): ParsedDocument {
   }
 }
 
+/** Shift a decimal by its fractional digits, as Schemastery validates steps. */
+function decimalShift(data: number, digits: number): number {
+  const text = data.toString()
+  if (text.includes('e')) return data * 10 ** digits
+  const dot = text.indexOf('.')
+  if (dot === -1) return data * 10 ** digits
+  const fraction = text.slice(dot + 1)
+  const integer = text.slice(0, dot)
+  if (fraction.length <= digits) return Number(`${integer}${fraction.padEnd(digits, '0')}`)
+  return Number(`${integer}${fraction.slice(0, digits)}.${fraction.slice(digits)}`)
+}
+
+/** Schemastery's decimal-safe step check (min defaults to 0). */
+function isMultipleOf(value: number, min: number, step: number): boolean {
+  const absolute = Math.abs(step)
+  if (!/^\d+\.\d+$/u.test(absolute.toString())) return (value - min) % absolute === 0
+  const digits = absolute.toString().split('.')[1]?.length ?? 0
+  return (
+    Math.abs(decimalShift(value, digits) - decimalShift(min, digits)) %
+      decimalShift(absolute, digits) ===
+    0
+  )
+}
+
 /** The specific shape refusal for one supplied leaf, if any. */
 function shapeError(field: FieldModel, value: unknown): string | undefined {
   if (value === null) return 'null is not an accepted value'
@@ -208,8 +236,9 @@ function shapeError(field: FieldModel, value: unknown): string | undefined {
     if (field.min !== undefined && value < field.min) return `must be at least ${String(field.min)}`
     if (field.max !== undefined && value > field.max) return `must be at most ${String(field.max)}`
     if (field.step !== undefined && field.step > 0) {
-      const steps = (value - (field.min ?? 0)) / field.step
-      if (!Number.isInteger(steps)) return `must be a multiple of ${String(field.step)}`
+      if (!isMultipleOf(value, field.min ?? 0, field.step)) {
+        return `must be a multiple of ${String(field.step)}`
+      }
     }
     return undefined
   }

@@ -238,7 +238,7 @@ export function FieldControl(props: {
     )
   } else if (field.kind === 'choice') {
     const choices = field.choices ?? []
-    const selected = choices.indexOf(current)
+    const selected = choices.findIndex((choice) => choice === current)
     control = (
       <span className="dsh-setup-control">
         <label htmlFor={id}>{field.label}</label>
@@ -555,8 +555,17 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       return next
     })
   }
+  /** The revision a confirmed write left behind, for retained sibling edits. */
+  const confirmedRevision = (target: SettingsRow, previous: number): number => {
+    const observed = configForms.get(target.id).getSnapshot().revision
+    return observed !== undefined && observed > previous ? observed : previous + 1
+  }
   /** Drop only the values this write submitted; newer edits stay staged. */
-  const clearSubmitted = (id: string, submitted: Readonly<Record<string, unknown>>): void => {
+  const clearSubmitted = (
+    id: string,
+    submitted: Readonly<Record<string, unknown>>,
+    confirmed?: number,
+  ): void => {
     setDrafts((previous) => {
       const current = previous[id]
       if (current === undefined) return previous
@@ -566,7 +575,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       }
       const next = { ...previous }
       if (Object.keys(remaining).length === 0) delete next[id]
-      else next[id] = { ...current, values: remaining }
+      else next[id] = { revision: confirmed ?? current.revision, values: remaining }
       return next
     })
   }
@@ -580,7 +589,9 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       const captured = { ...target, revision: draft?.revision ?? target.revision }
       const outcome = await saveRow(configForms, captured, submitted)
       setNotice(target.id, outcomeNotice(t, outcome, 'save'))
-      if (outcome.kind === 'saved') clearSubmitted(target.id, submitted)
+      if (outcome.kind === 'saved') {
+        clearSubmitted(target.id, submitted, confirmedRevision(target, captured.revision))
+      }
     } finally {
       setBusy(false)
       setPendingRow(undefined)
@@ -588,22 +599,18 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
   }
 
   const reset = async (target: SettingsRow): Promise<void> => {
-    // The reset-path drafts present at submission become stale on success; any
-    // edit made while the reset is pending, or any refused outcome, stays.
-    const submitted: Record<string, unknown> = {}
-    const draft = drafts[target.id]
-    if (draft !== undefined) {
-      for (const path of resetPaths(target)) {
-        const key = pathKey(path)
-        if (Object.hasOwn(draft.values, key)) submitted[key] = draft.values[key]
-      }
-    }
+    // Every staged value present when Reset starts is reconciled on success;
+    // later edits, refusals, and unconfirmed outcomes keep theirs.
+    const captured = { ...(drafts[target.id]?.values ?? {}) }
+    const revision = drafts[target.id]?.revision ?? target.revision
     setBusy(true)
     setPendingRow(target.id)
     try {
       const outcome = await resetRow(configForms, target)
       setNotice(target.id, outcomeNotice(t, outcome, 'reset'))
-      if (outcome.kind === 'saved') clearSubmitted(target.id, submitted)
+      if (outcome.kind === 'saved') {
+        clearSubmitted(target.id, captured, confirmedRevision(target, revision))
+      }
     } finally {
       setBusy(false)
       setPendingRow(undefined)
@@ -628,9 +635,40 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       setImportState({ ok: false, text: t('importMissingFile') })
       return
     }
+    let text: string
+    try {
+      text = await file.text()
+    } catch {
+      setImportState({ ok: false, text: t('importUnreadable') })
+      return
+    }
     setBusy(true)
     try {
-      const outcome = await importSettings(configForms, view.knownRows, await file.text())
+      let rows = view.knownRows
+      if (view.stale) {
+        // Writing revisions from a stale snapshot can overwrite a newer row;
+        // require a successful fresh read before applying the file.
+        const describe = configForms.describe()
+        const load = describe.load
+        let refreshed = false
+        if (typeof load === 'function') {
+          try {
+            await load.call(describe)
+          } catch {
+            refreshed = false
+          }
+          const snapshot = describe.getSnapshot()
+          if (snapshot.error === null && snapshot.view !== undefined) {
+            rows = settingsView(snapshot).knownRows
+            refreshed = true
+          }
+        }
+        if (!refreshed) {
+          setImportState({ ok: false, text: t('importStale') })
+          return
+        }
+      }
+      const outcome = await importSettings(configForms, rows, text)
       setImportState({ ok: true, value: outcome })
       // Import applies only the values it names; a draft is an unsubmitted edit
       // and stays visible for every row, applied or not.

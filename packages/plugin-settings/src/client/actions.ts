@@ -86,11 +86,19 @@ async function write(
       const refresh = describe.load
       if (typeof refresh === 'function') {
         await refresh.call(describe)
-        observedFrom = 'fresh'
       } else if (describe.getSnapshot().status !== 'ready') {
         await describe.ensure()
-        observedFrom = 'fresh'
+      } else {
+        // A held mirror's ensure is a no-op; there is no fresh read to claim.
+        throw new Error('no fresh read available')
       }
+      // The installed mirror resolves a failed refresh with the old view and an
+      // error, so a resolved read is only fresh when it succeeded and carries
+      // the target row.
+      const settled = describe.getSnapshot()
+      const containsRow =
+        settled.view?.namespaces.some((namespace) => namespace.ns === row.id) === true
+      if (settled.error === null && containsRow) observedFrom = 'fresh'
       observed = forms.get(row.id).getSnapshot().revision
     } catch {
       observed = form.getSnapshot().revision

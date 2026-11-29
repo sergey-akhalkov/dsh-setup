@@ -106,6 +106,7 @@ export function settingsRow(overrides: Partial<NamespaceView> = {}): SettingsRow
     value: namespace.value,
     base: namespace.base,
     user: namespace.user,
+    secrets: namespace.secrets ?? [],
     writable: true,
     model: buildFormModel(namespace),
   }

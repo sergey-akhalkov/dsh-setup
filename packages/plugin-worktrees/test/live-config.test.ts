@@ -1,9 +1,7 @@
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -16,6 +14,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Volatile } from '@deepseek-ai/cordis'
 import { Config, DEFAULT_CONFIG, resolveConfig } from '@dsh-setup/plugin-worktrees'
 import { describe, expect, it } from 'vitest'
+import { readPluginFiles } from '../../../scripts/lib/generate.ts'
+import type { WorkspacePackage } from '../../../scripts/lib/workspace.ts'
 import type { CheckoutEntry, RepositoryFacts, WorktreeFacts } from '../src/host/git.ts'
 import { planWorktree } from '../src/host/policy.ts'
 import { WorkspaceSweeper } from '../src/host/sweep.ts'
@@ -192,43 +192,32 @@ describe('standalone projection', () => {
     }
   }
 
-  /** Copy one package.json `files` entry, expanding a single `*` segment. */
-  function copyPublishable(pattern: string, targetRoot: string): void {
-    const star = pattern.indexOf('*')
-    if (star === -1) {
-      const source = join(packageDir, pattern)
-      if (!existsSync(source)) return
-      const target = join(targetRoot, pattern)
-      mkdirSync(dirname(target), { recursive: true })
-      cpSync(source, target, { recursive: true })
-      return
-    }
-    const prefix = pattern.slice(0, star)
-    const directory = /[\\/]$/u.test(prefix) ? prefix.slice(0, -1) : dirname(prefix)
-    const suffix = pattern.slice(star + 1)
-    const sourceDirectory = join(packageDir, directory)
-    if (!existsSync(sourceDirectory)) return
-    for (const name of readdirSync(sourceDirectory)) {
-      if (!name.endsWith(suffix)) continue
-      const target = join(targetRoot, directory, name)
-      mkdirSync(dirname(target), { recursive: true })
-      cpSync(join(sourceDirectory, name), target)
-    }
-  }
-
   /** Load the publishable package by name with only declared runtime deps. */
-  async function loadInstalled(): Promise<typeof import('@dsh-setup/plugin-worktrees')> {
-    const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as {
-      name: string
-      dependencies?: Record<string, string>
-      files?: readonly string[]
+  async function loadInstalled(
+    files?: readonly string[],
+  ): Promise<typeof import('@dsh-setup/plugin-worktrees')> {
+    const manifest = JSON.parse(
+      readFileSync(join(packageDir, 'package.json'), 'utf8'),
+    ) as WorkspacePackage['manifest']
+    const pkg: WorkspacePackage = {
+      dir: packageDir,
+      relativeDir: 'packages/plugin-worktrees',
+      manifest: files === undefined ? manifest : { ...manifest, files: [...files] },
     }
     const fixture = mkdtempSync(join(tmpdir(), 'worktrees-install-'))
     try {
       const installed = join(fixture, 'node_modules', ...manifest.name.split('/'))
       mkdirSync(installed, { recursive: true })
-      cpSync(join(packageDir, 'package.json'), join(installed, 'package.json'))
-      for (const pattern of manifest.files ?? []) copyPublishable(pattern, installed)
+      writeFileSync(
+        join(installed, 'package.json'),
+        `${JSON.stringify(pkg.manifest, null, 2)}\n`,
+        'utf8',
+      )
+      for (const file of readPluginFiles(pkg)) {
+        const target = join(installed, file.path)
+        mkdirSync(dirname(target), { recursive: true })
+        writeFileSync(target, file.content)
+      }
       for (const dependency of Object.keys(manifest.dependencies ?? {})) {
         const target = join(fixture, 'node_modules', ...dependency.split('/'))
         mkdirSync(dirname(target), { recursive: true })
@@ -261,6 +250,10 @@ describe('standalone projection', () => {
     expect(installed.resolveConfig({})).toMatchObject(DEFAULT_CONFIG)
   })
 
+  it('fails the isolated load when a publishable pattern is narrowed', async () => {
+    await expect(loadInstalled(['lib/index*.js'])).rejects.toThrow()
+  })
+
   it('accepts fractional thresholds and rejects negative or explicit-null profile values', () => {
     const config = Config({ staleDays: 0.5, minIdleMinutes: 0.5 })
     expect(config.staleDays.get()).toBe(0.5)
@@ -274,19 +267,21 @@ describe('standalone projection', () => {
 
   it('rejects a null root while an omitted root still takes defaults', () => {
     expect(() => Config(null as never)).toThrow(/config must not be null/u)
-    const standard = Config['~standard']
-    expect(standard.validate(null).issues).toBeDefined()
-    const omitted = standard.validate({})
+    const standard = (value: unknown): { issues?: readonly unknown[]; value?: unknown } =>
+      Config['~standard'].validate(value) as { issues?: readonly unknown[]; value?: unknown }
+    expect(standard(null).issues).toBeDefined()
+    const omitted = standard({})
     expect(omitted.issues).toBeUndefined()
     expect(omitted.value).toBeDefined()
   })
 
   it('rejects non-finite thresholds while accepting a finite fraction', () => {
-    const standard = Config['~standard']
-    expect(standard.validate({ staleDays: 0.5, minIdleMinutes: 1.5 }).issues).toBeUndefined()
+    const standard = (value: unknown): { issues?: readonly unknown[]; value?: unknown } =>
+      Config['~standard'].validate(value) as { issues?: readonly unknown[]; value?: unknown }
+    expect(standard({ staleDays: 0.5, minIdleMinutes: 1.5 }).issues).toBeUndefined()
     for (const value of [Number.POSITIVE_INFINITY, Number.NaN]) {
-      expect(standard.validate({ staleDays: value }).issues).toBeDefined()
-      expect(standard.validate({ minIdleMinutes: value }).issues).toBeDefined()
+      expect(standard({ staleDays: value }).issues).toBeDefined()
+      expect(standard({ minIdleMinutes: value }).issues).toBeDefined()
     }
     expect(() => Config({ staleDays: Number.POSITIVE_INFINITY })).toThrow(/finite number/u)
     expect(() => Config({ minIdleMinutes: Number.NaN })).toThrow(/finite number/u)

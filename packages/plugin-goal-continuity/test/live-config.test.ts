@@ -1,9 +1,7 @@
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -22,6 +20,8 @@ import {
   resolveConfig,
 } from '@dsh-setup/plugin-goal-continuity'
 import { afterEach, describe, expect, it } from 'vitest'
+import { readPluginFiles } from '../../../scripts/lib/generate.ts'
+import type { WorkspacePackage } from '../../../scripts/lib/workspace.ts'
 import { BlockReviewHarness } from './block-review-harness.js'
 import { CheckpointHarness, type CheckpointHarnessOptions } from './checkpoint-harness.js'
 import { noticeText } from './harness.js'
@@ -254,9 +254,10 @@ describe('volatile goal-continuity fields', () => {
 
   it('rejects a null root while an omitted root still takes defaults', () => {
     expect(() => Config(null as never)).toThrow(/config must not be null/u)
-    const standard = Config['~standard']
-    expect(standard.validate(null).issues).toBeDefined()
-    const omitted = standard.validate({})
+    const validate = (value: unknown): { issues?: readonly unknown[]; value?: unknown } =>
+      Config['~standard'].validate(value) as { issues?: readonly unknown[]; value?: unknown }
+    expect(validate(null).issues).toBeDefined()
+    const omitted = validate({})
     expect(omitted.issues).toBeUndefined()
     expect(omitted.value).toBeDefined()
   })
@@ -310,43 +311,30 @@ describe('standalone projection', () => {
     }
   }
 
-  /** Copy one package.json `files` entry, expanding a single `*` segment. */
-  function copyPublishable(pattern: string, targetRoot: string): void {
-    const star = pattern.indexOf('*')
-    if (star === -1) {
-      const source = join(packageDir, pattern)
-      if (!existsSync(source)) return
-      const target = join(targetRoot, pattern)
-      mkdirSync(dirname(target), { recursive: true })
-      cpSync(source, target, { recursive: true })
-      return
-    }
-    const prefix = pattern.slice(0, star)
-    const directory = /[\\/]$/u.test(prefix) ? prefix.slice(0, -1) : dirname(prefix)
-    const suffix = pattern.slice(star + 1)
-    const sourceDirectory = join(packageDir, directory)
-    if (!existsSync(sourceDirectory)) return
-    for (const name of readdirSync(sourceDirectory)) {
-      if (!name.endsWith(suffix)) continue
-      const target = join(targetRoot, directory, name)
-      mkdirSync(dirname(target), { recursive: true })
-      cpSync(join(sourceDirectory, name), target)
-    }
-  }
-
   /** Load the publishable package by name with only declared runtime deps. */
   async function loadInstalled(): Promise<typeof import('@dsh-setup/plugin-goal-continuity')> {
-    const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as {
-      name: string
-      dependencies?: Record<string, string>
-      files?: readonly string[]
+    const manifest = JSON.parse(
+      readFileSync(join(packageDir, 'package.json'), 'utf8'),
+    ) as WorkspacePackage['manifest']
+    const pkg: WorkspacePackage = {
+      dir: packageDir,
+      relativeDir: 'packages/plugin-goal-continuity',
+      manifest,
     }
     const fixture = mkdtempSync(join(tmpdir(), 'goal-continuity-install-'))
     try {
       const installed = join(fixture, 'node_modules', ...manifest.name.split('/'))
       mkdirSync(installed, { recursive: true })
-      cpSync(join(packageDir, 'package.json'), join(installed, 'package.json'))
-      for (const pattern of manifest.files ?? []) copyPublishable(pattern, installed)
+      writeFileSync(
+        join(installed, 'package.json'),
+        `${JSON.stringify(manifest, null, 2)}\n`,
+        'utf8',
+      )
+      for (const file of readPluginFiles(pkg)) {
+        const target = join(installed, file.path)
+        mkdirSync(dirname(target), { recursive: true })
+        writeFileSync(target, file.content)
+      }
       for (const dependency of Object.keys(manifest.dependencies ?? {})) {
         const target = join(fixture, 'node_modules', ...dependency.split('/'))
         mkdirSync(dirname(target), { recursive: true })

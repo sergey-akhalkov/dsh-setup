@@ -401,6 +401,62 @@ describe('settings page states', () => {
     await flush()
   })
 
+  it('reconciles a sibling draft with the revision confirmed by reset', async () => {
+    let revision = 3
+    let releaseReset: ((accepted: boolean) => void) | undefined
+    const expected: number[] = []
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision, writable: true }),
+        mutate: async (_ops, mutationRevision) => {
+          expected.push(mutationRevision ?? -1)
+          if (expected.length === 1) {
+            return new Promise<boolean>((resolve) => {
+              releaseReset = resolve
+            })
+          }
+          return true
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({ status: 'ready', error: null }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+      }),
+    }
+    const initial = mirrorOf([namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })])
+    let tree = renderPage(initial, forms)
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(initial, forms)
+    const name = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
+    )
+    if (name === undefined) throw new Error('name input missing')
+    ;(name.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'draft' },
+    })
+    tree = renderPage(initial, forms)
+    click(tree, t('formReset'))
+    tree = renderPage(initial, forms)
+    // A sibling edit lands after Reset started; it must survive the confirmed reset.
+    const late = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
+    )
+    if (late === undefined) throw new Error('name input missing')
+    ;(late.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'late' },
+    })
+    revision = 4
+    releaseReset?.(true)
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView({ revision: 4 })]), forms)
+    click(tree, t('formSave'))
+    await flush()
+    expect(expected).toEqual([3, 4])
+  })
+
   it('binds a later edit to the confirmed revision after a save advances it', async () => {
     let revision = 3
     const expected: number[] = []
@@ -470,22 +526,28 @@ describe('settings page states', () => {
     ;(count.props.onChange as (event: { target: { value: string } }) => void)({
       target: { value: '9' },
     })
+    const name = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
+    )
+    if (name === undefined) throw new Error('name input missing')
+    ;(name.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'draft' },
+    })
     tree = renderPage(
       initial,
       fakeForms(async () => true),
     )
     click(tree, t('formReset'))
     await flush()
-    // The mirror refresh after the reset shows the inherited value, not the draft.
+    // The mirror refresh after the reset shows inherited values, not the drafts.
     tree = renderPage(
       refreshed,
       fakeForms(async () => true),
     )
-    expect(
-      walk(tree).find(
-        (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
-      )?.props.value,
-    ).toBe('3')
+    const input = (id: string): unknown =>
+      walk(tree).find((el) => el.type === 'Input' && el.props.id === id)?.props.value
+    expect(input('dsh-setup-dsh-setup-worktrees-count')).toBe('3')
+    expect(input('dsh-setup-dsh-setup-worktrees-name')).toBe('dsh')
 
     tree = renderPage(
       initial,
@@ -573,6 +635,159 @@ describe('settings page states', () => {
     tree = renderPage(snapshot, forms)
     expect(textOf(tree)).toContain('secret field')
     expect(writes).toEqual([])
+  })
+
+  it('refuses a stale-snapshot import when the refresh fails', async () => {
+    const snapshot: MirrorSnapshot = {
+      status: 'ready',
+      error: 'refresh failed',
+      view: {
+        writable: true,
+        hasDocument: true,
+        namespaces: [
+          namespaceView({ revision: 3, user: { count: 7 }, value: { ...VALUE, count: 7 } }),
+        ],
+      },
+    }
+    let loads = 0
+    const writes: unknown[] = []
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision: 3, writable: true }),
+        mutate: async (ops) => {
+          writes.push(ops)
+          return true
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => snapshot,
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+        load: async () => {
+          loads += 1
+        },
+      }),
+    }
+    let tree = renderPage(snapshot, forms)
+    const file = {
+      text: async () =>
+        JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }),
+    }
+    const input = walk(tree).find((el) => el.type === 'input' && el.props.type === 'file')
+    if (input === undefined) throw new Error('file input missing')
+    ;(input.props.onChange as (event: { target: { files: unknown[]; value: string } }) => void)({
+      target: { files: [file], value: 'selected' },
+    })
+    await flush()
+    tree = renderPage(snapshot, forms)
+    expect(textOf(tree)).toContain(t('importStale'))
+    expect(loads).toBe(1)
+    expect(writes).toEqual([])
+  })
+
+  it('imports the refreshed rows after a stale snapshot is read again', async () => {
+    let revision = 3
+    let error: string | null = 'refresh failed'
+    const expected: number[] = []
+    const stale: MirrorSnapshot = {
+      status: 'ready',
+      error,
+      view: {
+        writable: true,
+        hasDocument: true,
+        namespaces: [
+          namespaceView({ revision: 3, user: { count: 7 }, value: { ...VALUE, count: 7 } }),
+        ],
+      },
+    }
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision, writable: true }),
+        mutate: async (_ops, mutationRevision) => {
+          expected.push(mutationRevision ?? -1)
+          return true
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error,
+          view: {
+            writable: true,
+            hasDocument: true,
+            namespaces: [namespaceView({ revision })],
+          },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+        load: async () => {
+          revision = 4
+          error = null
+        },
+      }),
+    }
+    let tree = renderPage(stale, forms)
+    const file = {
+      text: async () =>
+        JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }),
+    }
+    const input = walk(tree).find((el) => el.type === 'input' && el.props.type === 'file')
+    if (input === undefined) throw new Error('file input missing')
+    ;(input.props.onChange as (event: { target: { files: unknown[]; value: string } }) => void)({
+      target: { files: [file], value: 'selected' },
+    })
+    await flush()
+    tree = renderPage(stale, forms)
+    expect(textOf(tree)).toContain(t('importApplied'))
+    expect(expected).toEqual([4])
+  })
+
+  it('replaces a previous import report when the file cannot be read', async () => {
+    const writes: number[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops.length)
+      return true
+    })
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    const input = walk(tree).find((el) => el.type === 'input' && el.props.type === 'file')
+    if (input === undefined) throw new Error('file input missing')
+    const change = input.props.onChange as (event: {
+      target: { files: unknown[]; value: string }
+    }) => void
+    change({
+      target: {
+        files: [
+          {
+            text: async () =>
+              JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }),
+          },
+        ],
+        value: 'selected',
+      },
+    })
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(textOf(tree)).toContain(t('importApplied'))
+    expect(writes).toEqual([1])
+
+    const again = walk(tree).find((el) => el.type === 'input' && el.props.type === 'file')
+    if (again === undefined) throw new Error('file input missing')
+    ;(again.props.onChange as typeof change)({
+      target: {
+        files: [
+          {
+            text: async () => {
+              throw new Error('denied')
+            },
+          },
+        ],
+        value: 'selected',
+      },
+    })
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(textOf(tree)).toContain(t('importUnreadable'))
+    expect(writes).toEqual([1])
   })
 
   it('keeps drafts for rows a mixed import omits or rejects', async () => {
@@ -757,7 +972,7 @@ describe('row form states', () => {
     const tree = renderRow(row)
     for (const id of [
       'dsh-setup-dsh-setup-worktrees-count',
-      'dsh-setup-dsh-setup-worktrees-group.limit',
+      'dsh-setup-dsh-setup-worktrees-group/limit',
     ]) {
       const input = walk(tree).find((el) => el.type === 'Input' && el.props.id === id)
       expect(input?.props.disabled).toBe(true)
@@ -809,7 +1024,10 @@ describe('row form states', () => {
     )
     expect(textOf(tree)).toContain(t('formExpressions', { count: 1 }))
     expect(
-      walk(tree).find((el) => el.type === 'Input' && el.props.id.endsWith('-count')),
+      walk(tree).find(
+        (el) =>
+          el.type === 'Input' && typeof el.props.id === 'string' && el.props.id.endsWith('-count'),
+      ),
     ).toBeUndefined()
   })
 

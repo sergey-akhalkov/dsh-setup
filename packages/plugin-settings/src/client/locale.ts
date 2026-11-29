@@ -111,6 +111,8 @@ export const EN: Readonly<Record<string, string>> = {
     'Import applies only the values the file names and never removes a value; a re-import of an export is a no-op. Each row is written atomically, and a rejected row does not block the others. Import preserves effective values, not stored override records: if the write makes a row equal to its inherited config, the Host may drop the stored explicit-default records, and their effective values are unchanged.',
   importInvalid: 'The file was not applied: {reason}',
   importMissingFile: 'Choose a JSON settings file first.',
+  importUnreadable: 'The selected file could not be read; nothing was applied.',
+  importStale: 'The settings snapshot is stale and could not be refreshed; nothing was applied.',
   importReport: 'Import report',
   importApplied: 'applied',
   importUnchanged: 'unchanged',

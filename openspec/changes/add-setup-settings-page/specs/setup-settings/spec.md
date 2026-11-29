@@ -82,6 +82,11 @@ Every interactive save or reset SHALL carry the configuration revision the page 
 - **WHEN** an interactive write is in flight for a row
 - **THEN** that row's controls are disabled until the write settles, so a later edit binds to the confirmed revision
 
+#### Scenario: Reset reconciles retained sibling drafts
+
+- **WHEN** a confirmed reset leaves a sibling draft that was edited after submission
+- **THEN** that retained draft carries the revision the reset confirmed, while a later external write still produces a conflict
+
 #### Scenario: Lost response is reported as unconfirmed
 
 - **WHEN** an interactive write raises after the Host may have persisted it
@@ -113,7 +118,7 @@ The page SHALL export the explicit portable values the mirror's `user` layer car
 
 #### Scenario: Non-portable value is excluded
 
-- **WHEN** an exposed value is an unevaluated expression, an array, a container union, a schema-disabled field, or a configured secret at any depth
+- **WHEN** an exposed value is an unevaluated expression, an array, a container union, a schema-disabled field, or a configured secret at any depth, including on a known row hidden from the form list
 - **THEN** the file omits that value and the page reports how many values were excluded, including when the exported `settings` object is empty
 
 #### Scenario: Failed refresh keeps the last snapshot
@@ -189,6 +194,16 @@ Import SHALL preserve effective values rather than stored override records: when
 - **WHEN** a row's section fails validation, carries an expression or an unsupported shape, or the write is refused
 - **THEN** that row is reported as rejected with its classification and the remaining rows still apply
 
+#### Scenario: Stale snapshot refuses import without a refresh
+
+- **WHEN** the import starts from a stale snapshot and the mirror cannot complete a successful refresh
+- **THEN** the page reports the refusal, writes nothing, and a stale snapshot remains exportable
+
+#### Scenario: Unreadable file replaces the previous report
+
+- **WHEN** the selected file cannot be read
+- **THEN** the page replaces the previous import report with the file-read refusal and performs no mutation
+
 #### Scenario: Unconfirmed write is reported
 
 - **WHEN** a row's write raises instead of returning a result, including a lost response after the Host may have persisted it
@@ -200,8 +215,13 @@ The export MUST NOT contain a value for any schema-declared secret slot, and the
 
 #### Scenario: Export omits secrets
 
-- **WHEN** a setup row declares a configured secret
-- **THEN** the exported document contains no value for that field and the page shows the secret as configured
+- **WHEN** a listed setup row declares any configured secret, including inside an inherited container
+- **THEN** the exported document contains no value for it and the page counts it as an excluded value while showing only its configured presence
+
+#### Scenario: Hidden root-secret row stays out of the list
+
+- **WHEN** a setup row's whole configuration is a root-level secret slot
+- **THEN** the page does not list the row, so no secret-presence marker is shown for it, while an imported child of that namespace is still rejected
 
 #### Scenario: Import refuses a secret path
 
