@@ -211,8 +211,13 @@ function reportCovers(report: unknown, file: string): boolean {
   const named = results.every(
     (entry) => typeof entry?.name === 'string' && normalizedPath(entry.name) === wanted,
   )
+  // Todo and skipped cases are reported but never execute, so they do not count.
   const executed = results.some(
-    (entry) => Array.isArray(entry?.assertionResults) && entry.assertionResults.length > 0,
+    (entry) =>
+      Array.isArray(entry?.assertionResults) &&
+      (entry.assertionResults as { status?: unknown }[]).some(
+        (testCase) => testCase?.status === 'passed' || testCase?.status === 'failed',
+      ),
   )
   return named && executed
 }

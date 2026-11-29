@@ -18,9 +18,13 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-  await cleanup?.()
+  // One test may create several fixtures; run every registered cleanup.
+  const pending = cleanups.splice(0)
+  for (const run of pending) await run()
   cleanup = undefined
 })
+
+const cleanups: (() => Promise<void>)[] = []
 
 let template: ReturnType<typeof CheckpointHarness.create> | undefined
 
@@ -40,6 +44,7 @@ async function create(options: CheckpointHarnessOptions = {}): Promise<Checkpoin
   if (options.workspace !== undefined) {
     const created = await CheckpointHarness.create(options)
     cleanup = created.cleanup
+    cleanups.push(created.cleanup)
     return created.harness
   }
   const scratch = await mkdtemp(join(tmpdir(), 'dsh-goal-checkpoint-'))
@@ -47,6 +52,7 @@ async function create(options: CheckpointHarnessOptions = {}): Promise<Checkpoin
   cleanup = async () => {
     await rm(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   }
+  cleanups.push(cleanup)
   try {
     const workspace = join(scratch, 'repo')
     await cp(await templateWorkspace(), workspace, { recursive: true, preserveTimestamps: true })
