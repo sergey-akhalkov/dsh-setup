@@ -467,7 +467,7 @@ CI additionally writes JUnit to `.tmp/junit.xml`.
 ```sh
 pnpm test                                            # all
 pnpm exec vitest run scripts/test/market.test.ts      # one file
-pnpm exec vitest run packages/plugin-dependencies/test/host/check.test.ts -t "keeps previously listed versions"  # one test in one file
+pnpm exec vitest run scripts/test/market.test.ts -t "keeps previously listed versions"  # one test in one file
 pnpm test:watch                                      # watch
 ```
 
