@@ -82,8 +82,9 @@ A profile that requires a foreground command after a code write would otherwise 
 new cadence: `Owned verification` accepts only a foreground zero-exit result, so a successful background
 run of `pnpm check` proves nothing there. The contract therefore carries one clause — narrow per commit,
 one full gate per handoff on its revision, one launch of a long check, configured command outranks — and
-its 140 bytes are an approved addition inside the 6 300-byte ceiling, leaving the file 24 bytes under the
-derived ceiling and the section 30 bytes under the token budget. The revision clause is what stops the
+its 140 bytes are an approved addition inside the 6 300-byte ceiling; the timeout-transition sentence
+added at review consumes the remaining headroom, so the file sits at the derived 6 117-byte ceiling and
+the section 6 bytes under the token budget. The revision clause is what stops the
 repeated full gates without weakening the evidence.
 
 ## Risks / Trade-offs

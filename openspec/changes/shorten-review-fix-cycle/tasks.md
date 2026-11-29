@@ -14,7 +14,7 @@ on every earlier group because the contract asset change regenerates the vendore
 ## 2. Contributor gate documentation — `AGENTS.md`, `docs/contributing.md`
 
 
-- [x] 2.1 Have both guides state the split as the default cadence and give an explicitly required foreground command precedence; verify AGENTS.md and docs/contributing.md each name that exception.
+- [x] 2.1 Have both guides state the split as the default cadence and give an explicitly required foreground command precedence; verify AGENTS.md and docs/contributing.md each name that exception and every narrow command the guide names is scoped to the selected paths.
 - [x] 2.2 Name the runtime reporter as the documented narrow check for a change touching `packages/plugin-worktrees/test/git.test.ts`, `packages/plugin-workflows/test/host-wiring.test.ts`, or `packages/plugin-goal-continuity/test/lane-gate.test.ts`; verify the commands reference names that command and `pnpm validate:repo` passes.
 - [x] 2.3 Record the measured baseline beside the commands reference — one review run, one fix handoff, and the three dominant suite runtimes — with the note that they come from one Windows session; verify `pnpm validate:repo` passes and no absolute machine path enters the tracked file.
 
