@@ -308,7 +308,7 @@ async function recordInvolvement(
   await writeFile(
     join(directory, `${session}.json`),
     `${JSON.stringify({ changes: [change], at: Date.now() }, null, 2)}\n`,
-    "utf8",
+    'utf8',
   )
 }
 
