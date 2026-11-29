@@ -11732,6 +11732,106 @@ describe('engine-owned gates', () => {
     expect(text).not.toContain('1. Engine (lane 1')
   })
 
+  it('withholds the retro close after a pending ask and a correlated worker start', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const singleLanePlan = `# Tasks
+
+## 1. Engine (lane 1, owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+`
+    const workspace = await gitGateWorkspace(singleLanePlan)
+    const host = await engineGateHost(workspace, { taskProgress: true, laneFanout: false })
+    // A turn with no write and no worker record would not need a checkpoint; the
+    // pending ask is the last recorded tool, and only the correlated worker start
+    // makes the close applicable.
+    for (const callId of ['read-1', 'read-2']) {
+      await host.emit(
+        'tools/result',
+        { agent: host.agent, callId, name: 'read', arguments: {} },
+        { isError: false, content: [{ type: 'text', text: 'ok' }] },
+      )
+    }
+    await host.emit(
+      'tools/result',
+      { agent: host.agent, callId: 'ask-pending', name: 'ask_user_question', arguments: {} },
+      {
+        isError: false,
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({ pending: true, callId: 'ask-pending' }),
+          },
+        ],
+      },
+    )
+    // The start event carries no call id, so only the result receipt correlates
+    // the child; the successful worker start must still reach the common result
+    // bookkeeping and make the turn checkpoint-applicable.
+    const workerCallId = 'worker-receipt'
+    const workerArgs = { description: 'lane-tag: auth#1. Implement lane 1.', cwd: '../wt-auth-1' }
+    try {
+      execFileSync('git', ['worktree', 'add', '../wt-auth-1', '-b', 'wt-auth-1'], {
+        cwd: workspace,
+        stdio: 'ignore',
+      })
+    } catch {
+      // A retry reuses the sibling worktree created by the first attempt.
+    }
+    expect(await gatePreExecute(host, workerArgs, workerCallId)).toMatchObject({ kind: 'continue' })
+    host.emitAgent('subagent/start', {
+      runId: 'run-not-the-call',
+      provider: 'spawn',
+      id: 'child-receipt',
+      local: true,
+    })
+    await host.emit(
+      'tools/result',
+      { agent: host.agent, callId: workerCallId, name: 'subagent', arguments: workerArgs },
+      { isError: false, content: [{ type: 'text', text: 'started child-receipt' }] },
+    )
+    const sessionKey = createHash('sha256').update('session-1').digest('hex').slice(0, 16)
+    const checkpoint = join(workspace, '.dsh', 'work-checkpoints', sessionKey, '1.json')
+    await mkdir(dirname(checkpoint), { recursive: true })
+    await writeFile(
+      checkpoint,
+      `${JSON.stringify({
+        version: 2,
+        checkpoint: 'checkpoint-1-aaaaaaaa',
+        callId: 'checkpoint-call',
+        revision: 1,
+        turn: 1,
+        outcome: 'continue',
+        lanes: [{ id: 'engine', owner: 'lead', scope: ['src'], state: 'running' }],
+        decisions: [],
+        bottleneck: {
+          id: 'guard',
+          owner: 'lead',
+          action: 'user_decision',
+          blockingLanes: [],
+        },
+        next: 'wait for the answer',
+      })}\n`,
+      'utf8',
+    )
+    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+    const runs = await import('../src/host/runs.ts')
+    const { HostAuth } = await import('../src/host/host-auth.ts')
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    let retro: { id: string } | undefined
+    await waitFor(async () => {
+      retro = (await runs.listAuthenticatedRuns(workspace, auth)).find(
+        (entry) => entry.definition.id === 'retro',
+      )
+      return retro !== undefined
+    })
+    // The retro close is withheld: only an authenticated answer or assumption
+    // satisfies the pending decision, a dispatched question alone does not.
+    expect(steered(host)).toContain(
+      'needs the authenticated answer or assumption recorded in an amended work_checkpoint',
+    )
+  })
+
   it('accepts a lane tag that starts a new line in the worker description', async () => {
     const workspace = await gitGateWorkspace()
     await mkdir(join(workspace, 'src'), { recursive: true })
