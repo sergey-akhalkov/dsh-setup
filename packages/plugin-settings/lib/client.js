@@ -56,7 +56,7 @@ window.__ModuleLoader__.load({
       groupLive: "Live settings",
       groupLiveHint: "Changes apply to the running plugins without a reload.",
       groupFile: "Managed in the profile file",
-      groupFileHint: "No field in these rows applies live; their configuration is read during apply or by a timer.",
+      groupFileHint: "Configuration in this section stays in the profile file: it is read during apply or by a timer.",
       statusEditable: "Editable",
       statusReadOnly: "Read-only",
       statusFile: "Profile file",
@@ -151,7 +151,10 @@ window.__ModuleLoader__.load({
       statusUnsaved: "{count} row(s) with unsaved changes.",
       statusApplying: "Applying changes\u2026",
       statusApplyingRow: "Applying {name}\u2026",
-      statusApplied: "Last applied: {count} row(s)."
+      statusApplied: "Last applied: {count} row(s).",
+      statusApplyFailed: "Could not apply: {names}. Unsaved drafts are kept.",
+      showFailedRow: "Show {name}",
+      showFailedRows: "Show {count} rows"
     };
 
     // packages/plugin-settings/src/client/page.tsx
@@ -1256,6 +1259,7 @@ window.__ModuleLoader__.load({
       const [importState, setImportState] = (0, import_react.useState)(void 0);
       const [chosenFile, setChosenFile] = (0, import_react.useState)(void 0);
       const [lastApplied, setLastApplied] = (0, import_react.useState)(void 0);
+      const [failed, setFailed] = (0, import_react.useState)([]);
       const fileInput = (0, import_react.useRef)(null);
       const fileRows = view.knownRows.filter(
         (candidate) => !view.rows.some((live) => live.id === candidate.id)
@@ -1325,7 +1329,9 @@ window.__ModuleLoader__.load({
       const applyAll = async () => {
         if (busy || !view.writable || invalid.length > 0 || active.length === 0) return;
         setBusy(true);
+        setFailed([]);
         let applied = 0;
+        const failures = [];
         try {
           for (const entry of active) {
             setPendingRow(entry.row.id);
@@ -1338,12 +1344,15 @@ window.__ModuleLoader__.load({
             if (outcome.kind === "saved") {
               clearSubmitted(entry.row.id, entry.values);
               applied += 1;
+            } else if (outcome.kind !== "noop") {
+              failures.push({ id: entry.row.id, name: entry.row.name });
             }
           }
         } finally {
           setBusy(false);
           setPendingRow(void 0);
         }
+        setFailed(failures);
         if (applied > 0) setLastApplied(t("statusApplied", { count: applied }));
       };
       const reset = async (target) => {
@@ -1353,15 +1362,20 @@ window.__ModuleLoader__.load({
         try {
           const outcome = await resetRow(configForms, { ...target, revision });
           setNotice(target.id, outcomeNotice(t, outcome, "reset"));
-          if (outcome.kind === "saved") clearDrafts(target.id);
+          if (outcome.kind === "saved") {
+            clearDrafts(target.id);
+            setFailed((previous) => previous.filter((failure) => failure.id !== target.id));
+          }
         } finally {
           setBusy(false);
           setPendingRow(void 0);
         }
       };
       const discardAll = () => {
+        if (busy || !view.writable || staged.length === 0) return;
         setDrafts({});
         setNotices({});
+        setFailed([]);
       };
       const exportAll = () => {
         if (!view.canExport) return;
@@ -1514,26 +1528,31 @@ window.__ModuleLoader__.load({
               }) })
             ] }),
             view.rows.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: t("listEmpty") }) : null,
-            filteredFile.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
               "details",
               {
                 className: "dsh-setup-file-group",
-                open: query.trim() === "" ? void 0 : true,
+                open: filteredFile.length > 0 && query.trim() !== "" ? true : void 0,
                 children: [
                   /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("summary", { className: "dsh-setup-file-summary", children: [
                     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("groupFile") }),
-                    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-setup-count", children: filteredFile.length })
+                    filteredFile.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-setup-count", children: filteredFile.length })
                   ] }),
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: t("groupFileHint") }),
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-setup-cards", children: filteredFile.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileRowCard, { t, row }, row.id)) }),
-                  query.trim() === "" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileOnlyNote, { t }) : null
+                  filteredFile.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-setup-cards", children: filteredFile.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileRowCard, { t, row }, row.id)) }),
+                  filteredFile.length === 0 || query.trim() === "" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileOnlyNote, { t }) : null
                 ]
               }
             )
           ] })
         ] });
       }
-      const statusText = busy ? pendingName === void 0 ? t("statusApplying") : t("statusApplyingRow", { name: pendingName }) : dirtyCount > 0 ? t("statusUnsaved", { count: dirtyCount }) : lastApplied ?? t("statusClean");
+      const hiddenFailures = failed.filter((failure) => {
+        const row = view.rows.find((candidate) => candidate.id === failure.id);
+        return row !== void 0 && !matchesQuery(row, query);
+      });
+      const firstHiddenFailure = hiddenFailures[0];
+      const statusText = busy ? pendingName === void 0 ? t("statusApplying") : t("statusApplyingRow", { name: pendingName }) : failed.length > 0 ? t("statusApplyFailed", { names: failed.map((failure) => failure.name).join(", ") }) : dirtyCount > 0 ? t("statusUnsaved", { count: dirtyCount }) : lastApplied ?? t("statusClean");
       const footerReason = busy ? t("footerBusy") : !view.writable ? t("readOnly") : invalid.length > 0 ? t("footerInvalid", { names: invalid.map((entry) => entry.row.name).join(", ") }) : dirtyCount === 0 ? t("footerNoChanges") : "";
       const applyDisabled = busy || !view.writable || dirtyCount === 0 || invalid.length > 0;
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup", children: [
@@ -1586,7 +1605,19 @@ window.__ModuleLoader__.load({
               }
             }
           ),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-status", role: "status", children: statusText })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-status", role: "status", children: statusText }),
+          firstHiddenFailure === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+            import_dsh_client_ui_primitives.Button,
+            {
+              type: "button",
+              variant: "ghost",
+              size: "sm",
+              onClick: () => {
+                setQuery("");
+              },
+              children: hiddenFailures.length === 1 ? t("showFailedRow", { name: firstHiddenFailure.name }) : t("showFailedRows", { count: hiddenFailures.length })
+            }
+          )
         ] }),
         chosenFile === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-chosen", children: t("importChosen", { name: chosenFile }) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "dsh-setup-help", children: [
@@ -1609,7 +1640,7 @@ window.__ModuleLoader__.load({
                 type: "button",
                 variant: "ghost",
                 size: "sm",
-                disabled: busy || staged.length === 0,
+                disabled: busy || !view.writable || staged.length === 0,
                 onClick: discardAll,
                 children: t("discardAll")
               }
@@ -1667,9 +1698,9 @@ window.__ModuleLoader__.load({
     .dsh-setup-chip[data-tone="warn"] { border-color: var(--dsw-alias-state-warn-primary, #d97706); color: var(--dsw-alias-state-warn-primary, #d97706); }
     .dsh-setup-hint { margin: 4px 0 0; color: var(--dsw-alias-label-secondary, #8b93a1); font-size: 12px; line-height: 1.45; }
     .dsh-setup-notice { margin: 8px 0 0; padding: 4px 8px; border-left: 2px solid var(--dsw-alias-border-l3, #aab3c0); color: var(--dsw-alias-label-secondary, #8b93a1); font-size: 12px; }
-    .dsh-setup-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 16px; margin-top: 12px; }
+    .dsh-setup-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; margin-top: 12px; }
     .dsh-setup-field, .dsh-setup-readonly { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
-    .dsh-setup-fieldset { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; margin: 0; padding: 8px 12px 12px; border: 1px solid var(--dsw-alias-border-l2, #d6dbe4); border-radius: var(--dsw-radius-sm, 8px); }
+    .dsh-setup-fieldset { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 0; padding: 8px 12px 12px; border: 1px solid var(--dsw-alias-border-l2, #d6dbe4); border-radius: var(--dsw-radius-sm, 8px); }
     .dsh-setup-fieldset legend { grid-column: 1 / -1; padding: 0 4px; font-size: 12px; font-weight: 600; }
     .dsh-setup-fieldset > .dsh-setup-hint { grid-column: 1 / -1; }
     .dsh-setup-control { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
@@ -1702,6 +1733,9 @@ window.__ModuleLoader__.load({
     .dsh-setup-footer-reason { color: var(--dsw-alias-state-warn-primary, #d97706); }
     .dsh-setup-footer-actions { display: flex; gap: 8px; }
     .dsh-setup :is(button, input, select, textarea, summary, a):focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #38bdf8)); outline-offset: 2px; }
+    @media (max-width: 640px) {
+      .dsh-setup-fields, .dsh-setup-fieldset { grid-template-columns: minmax(0, 1fr); }
+    }
     @media (max-width: 560px) {
       .dsh-setup-toolbar { align-items: flex-start; flex-direction: column; }
       .dsh-setup-status { margin-left: 0; }
