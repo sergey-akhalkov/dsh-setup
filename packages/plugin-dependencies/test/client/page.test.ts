@@ -109,12 +109,14 @@ function ready(rows: readonly WireRow[], overrides: Partial<WireSnapshot> = {}):
   return { phase: 'ready', data: data(rows, overrides), error: null, checking: false }
 }
 
+const TOKEN = { sessionId: 's1' }
+
 function fakeHandoff(overrides: Partial<ComposerHandoff> = {}): ComposerHandoff & {
   write: ReturnType<typeof vi.fn>
   begin: ReturnType<typeof vi.fn>
 } {
   const write = vi.fn(() => ({ ok: true as const, appended: false }))
-  const begin = vi.fn(() => ({ ok: true as const, existingDraft: '' }))
+  const begin = vi.fn(() => ({ ok: true as const, existingDraft: '', token: TOKEN }))
   return {
     availability: () => ({ available: true, reason: '' }),
     begin,
@@ -131,12 +133,18 @@ function renderView(
     handoff?: ComposerHandoff & { write: ReturnType<typeof vi.fn>; begin: ReturnType<typeof vi.fn> }
     onCheck?: () => void
   } = {},
-): { tree: Element; handoff: ReturnType<typeof fakeHandoff>; rerender: () => void } {
+): {
+  tree: Element
+  handoff: ReturnType<typeof fakeHandoff>
+  rerender: () => void
+  setAvailability: (availability: HandoffAvailability) => void
+} {
   const handoff = options.handoff ?? fakeHandoff()
+  let availability = options.availability ?? { available: true, reason: '' }
   const props: DependenciesViewProps = {
     t,
     snapshot,
-    availability: options.availability ?? { available: true, reason: '' },
+    availability,
     handoff,
     onCheck: options.onCheck ?? (() => {}),
   }
@@ -146,7 +154,7 @@ function renderView(
   let tree = { type: 'empty', props: {} } as Element
   runtime.rerender = () => {
     runtime.cursor = 0
-    tree = DependenciesView(props) as Element
+    tree = DependenciesView({ ...props, availability }) as Element
   }
   runtime.rerender()
   return {
@@ -157,7 +165,16 @@ function renderView(
     rerender: () => {
       runtime.rerender()
     },
-  } as { tree: Element; handoff: ReturnType<typeof fakeHandoff>; rerender: () => void }
+    setAvailability: (next) => {
+      availability = next
+      runtime.rerender()
+    },
+  } as {
+    tree: Element
+    handoff: ReturnType<typeof fakeHandoff>
+    rerender: () => void
+    setAvailability: (availability: HandoffAvailability) => void
+  }
 }
 
 function isElement(value: unknown): value is Element {
@@ -351,7 +368,9 @@ describe('row interaction and accessibility', () => {
       wire({ id: 'b', shape: 'release', state: 'current', name: 'B', target: null }),
     ]
     const render = renderView(ready(rows, { degraded: true }), {
-      handoff: fakeHandoff({ begin: vi.fn(() => ({ ok: true as const, existingDraft: '' })) }),
+      handoff: fakeHandoff({
+        begin: vi.fn(() => ({ ok: true as const, existingDraft: '', token: TOKEN })),
+      }),
     })
     const controls = findAll(
       render.tree,
@@ -402,13 +421,17 @@ describe('row interaction and accessibility', () => {
   it('reports the occupied composer before confirming and keeps the existing text', () => {
     const release = wire({ id: 'a', shape: 'release', state: 'update', name: 'A' })
     const handoff = fakeHandoff({
-      begin: vi.fn(() => ({ ok: true as const, existingDraft: 'unsent text' })),
+      begin: vi.fn(() => ({
+        ok: true as const,
+        existingDraft: 'unsent text',
+        token: TOKEN,
+      })),
     })
     const render = renderView(ready([release]), { handoff })
     click(render.tree, primaryLabel(1))
     expect(textOf(render.tree)).toContain('confirm.occupied')
     click(render.tree, 'confirm.write')
-    expect(handoff.write).toHaveBeenCalledWith(expect.stringContaining('Update plan'))
+    expect(handoff.write).toHaveBeenCalledWith(expect.stringContaining('Update plan'), TOKEN)
   })
 
   it('cancels without writing and without changing a row state', () => {
@@ -480,7 +503,7 @@ describe('row interaction and accessibility', () => {
     expect(assess.props.disabled).toBe(true)
   })
 
-  it('writes one assessment draft for a decision row without updating it', () => {
+  it('routes an assessment through confirmation and writes it only once', () => {
     const decision = wire({
       id: 'd',
       shape: 'release',
@@ -503,11 +526,91 @@ describe('row interaction and accessibility', () => {
       'assess',
     )
     ;(assess.props.onClick as () => void)()
+    expect(handoff.write).not.toHaveBeenCalled()
+    expect(textOf(render.tree)).toContain('confirm.assessTitle')
+    click(render.tree, 'confirm.cancel')
+    expect(handoff.write).not.toHaveBeenCalled()
+
+    ;(assess.props.onClick as () => void)()
+    click(render.tree, 'confirm.assessWrite')
     expect(handoff.write).toHaveBeenCalledWith(
       expect.stringContaining('Assess the newer release 2.0.0'),
+      TOKEN,
     )
     expect(textOf(render.tree)).toContain('state.decision')
     expect(textOf(render.tree)).not.toContain('handoff.done')
+  })
+
+  it('offers no assessment for a diverged commit row', () => {
+    const diverged = wire({
+      id: 'commit',
+      shape: 'commit',
+      state: 'decision',
+      name: 'Commit',
+      current: 'a'.repeat(40),
+      target: 'v2.0.0',
+    })
+    const render = renderView(ready([{ ...diverged, group: 'bundled' }]))
+    const disclosure = must(
+      findAll(render.tree, (element) => element.props['aria-expanded'] === false)[0],
+      'disclosure',
+    )
+    ;(disclosure.props.onClick as () => void)()
+    expect(
+      findAll(
+        render.tree,
+        (element) => element.type === 'button' && textOf(element).includes('row.assess'),
+      ),
+    ).toHaveLength(0)
+  })
+
+  it('expands a row with its exact refresh command, not the template', () => {
+    const pnpm = wire({
+      id: 'pnpm',
+      shape: 'release',
+      state: 'update',
+      name: 'pnpm',
+      current: '11.28.5',
+      target: '11.28.6',
+      update: { class: 'machine', command: 'npm install --global pnpm@{target}', followUp: [] },
+    })
+    const render = renderView(ready([pnpm]))
+    const disclosure = must(
+      findAll(render.tree, (element) => element.props['aria-expanded'] === false)[0],
+      'disclosure',
+    )
+    ;(disclosure.props.onClick as () => void)()
+    expect(textOf(render.tree)).toContain('npm install --global pnpm@11.28.6')
+    expect(textOf(render.tree)).not.toContain('pnpm@{target}')
+  })
+
+  it('keeps the plan readable and copyable without a live session', () => {
+    const release = wire({ id: 'a', shape: 'release', state: 'update', name: 'A' })
+    const render = renderView(ready([release]), {
+      availability: { available: false, reason: 'Open a session first.' },
+      handoff: fakeHandoff({
+        availability: () => ({ available: false, reason: 'Open a session first.' }),
+      }),
+    })
+    expect(textOf(render.tree)).toContain('plan.preview')
+    expect(textOf(render.tree)).toContain('Update plan: 1 selected update.')
+    expect(button(render.tree, 'plan.copy')).toBeDefined()
+    const primary = findAll(
+      render.tree,
+      (element) => element.props.className === 'dsh-deps-primary',
+    )[0]
+    expect(primary?.props.disabled).toBe(true)
+  })
+
+  it('disables the confirmation write when the session closes while it is open', () => {
+    const release = wire({ id: 'a', shape: 'release', state: 'update', name: 'A' })
+    const handoff = fakeHandoff()
+    const render = renderView(ready([release]), { handoff })
+    click(render.tree, primaryLabel(1))
+    render.setAvailability({ available: false, reason: 'The session closed.' })
+    const write = button(render.tree, 'confirm.write')
+    expect(write.props.disabled).toBe(true)
+    expect(textOf(render.tree)).toContain('The session closed.')
   })
 
   it('updates the announced count when a row is unchecked', () => {

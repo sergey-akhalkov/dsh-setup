@@ -1035,7 +1035,7 @@ third-party upstream the setup relies on: each row names the upstream source, th
 its value, the shape's comparison, an update class (`script`, `edit`, or `machine`), the exact
 command or edit that refreshes it, the follow-ups, and a one-line risk. A release row compares
 against the newest admissible release (the declared range, or the pinned major series when no range
-is declared); a commit row against the newest release tag's commit by ancestry; a fork row against
+is declared); a commit row against the newest published release tag's commit by ancestry; a fork row against
 its upstream package version; a range row against the running runtime; and a presence row against
 its declared installation locations. `pnpm validate:repo` derives the required set from the
 lockfiles, `dsh.json`, `defaults.yml`, package manifests, the vendored copies, `install.ps1`, the
@@ -1055,17 +1055,20 @@ row and at most four per commit row, at most four in flight, ten seconds per req
 seconds in total. Every request refuses redirects. A failed source makes the row that depends on it
 `Could not check`, never current; a range row keeps its locally decided state and marks its release
 information unavailable; and a failed later check keeps the previous snapshot with its timestamp. An
-all-source failure renders the degraded state with a retry.
+all-source failure on the first check renders the degraded state with a retry; after a successful
+check it keeps that snapshot and marks the latest attempt failed.
 
 **Selection and handoff.** Release, commit, and fork rows reporting an update are selectable; current,
 decision, unknown, unpinned, not-installed, and needs-attention rows, and every range or presence row,
 are never selected by hand, by select-all, or by the announced count. The one primary action builds an
-ordered plan — repository work first, then machine work — and shows it with the effects it will not
-cause. Confirming writes one composer draft to the live session, appending after any text the composer
-already holds; with no live session both draft actions are disabled with the reason. The page never
-installs a package, writes a pin, restarts the app, or marks a row current: the update happens in the
-agent turn the user sends, under the existing change, review, and release flow. A decision row offers
-one secondary action that writes an assessment request, and nothing else.
+ordered plan — repository work first, then machine work — which stays visible and copyable on the
+page with or without a live session and shows the effects it will not cause. Confirming writes one
+composer draft to the live session, appending after whatever the composer already holds, including
+its reference chips; with no live session both draft actions are disabled with the reason while the
+plan stays readable. The page never installs a package, writes a pin, restarts the app, or marks a
+row current: the update happens in the agent turn the user sends, under the existing change, review,
+and release flow. A release-shaped decision row offers one secondary action that routes through the
+same confirmation and writes an assessment request, and nothing else.
 
 The page is read-only against the repository and needs no network beyond its own check. The inventory
 is validated offline; see the refresh recipe and the range, coverage, and exclusion rules in

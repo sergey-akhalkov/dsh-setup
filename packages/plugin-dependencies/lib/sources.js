@@ -4,7 +4,6 @@
  * the target. Caps: one request per release/fork/range row, four per commit
  * row, four in flight, ten seconds each, twenty seconds in total.
  */
-import { compareVersions, parseVersion } from './version.js';
 /** A failed source request with a stable, display-safe message. */
 export class SourceError extends Error {
     name = 'SourceError';
@@ -57,44 +56,45 @@ export class CheckBudget {
             next();
     }
     /**
-     * Fetch one URL inside the budget. The caller must have reserved the
-     * request against its row's cap.
+     * Consume one request inside the budget: the timer, abort signal, and
+     * concurrency slot stay active until `read` finishes with the body.
      */
-    async fetch(url) {
+    async request(url, read) {
         const remaining = this.remaining();
         if (remaining <= 0)
             throw new BudgetExceededError('the check deadline passed');
         await this.#acquire();
+        let timer;
         try {
             const timeout = Math.min(this.#perRequestMs, this.remaining());
             if (timeout <= 0)
                 throw new BudgetExceededError('the check deadline passed');
             const controller = new AbortController();
-            let timer;
-            const request = this.#fetcher(url, { redirect: 'manual', signal: controller.signal });
             const timedOut = new Promise((_, reject) => {
                 timer = setTimeout(() => {
                     controller.abort();
                     reject(new BudgetExceededError('the request timed out'));
                 }, timeout);
             });
-            let response;
-            try {
-                response = await Promise.race([request, timedOut]);
-            }
-            finally {
-                if (timer !== undefined)
-                    clearTimeout(timer);
-            }
+            const request = this.#fetcher(url, { redirect: 'manual', signal: controller.signal });
+            void request.catch(() => { });
+            const response = await Promise.race([request, timedOut]);
             if (isRedirect(response)) {
                 throw new RedirectRefusedError('a source answered with a redirect, which is refused');
             }
-            return response;
+            const consumed = read(response);
+            void consumed.catch(() => { });
+            return await Promise.race([consumed, timedOut]);
         }
         finally {
+            if (timer !== undefined)
+                clearTimeout(timer);
             this.#release();
         }
     }
+}
+function advertisesNextPage(response) {
+    return /rel="?next"?/iu.test(response.headers.get('link') ?? '');
 }
 /** A row-scoped request allowance. */
 export class RowBudget {
@@ -109,23 +109,29 @@ export class RowBudget {
     get count() {
         return this.#count;
     }
-    async json(url) {
+    async page(url) {
         this.#count += 1;
         if (this.#count > this.#max) {
             throw new BudgetExceededError('the row request cap was reached');
         }
-        const response = await this.#budget.fetch(url);
-        if (!response.ok) {
-            throw new SourceError(response.status === 403
-                ? 'the source rate-limited the check'
-                : `the source answered HTTP ${String(response.status)}`);
-        }
-        try {
-            return (await response.json());
-        }
-        catch {
-            throw new SourceError('the source answered with invalid JSON');
-        }
+        return this.#budget.request(url, async (response) => {
+            if (!response.ok) {
+                throw new SourceError(response.status === 403
+                    ? 'the source rate-limited the check'
+                    : `the source answered HTTP ${String(response.status)}`);
+            }
+            let body;
+            try {
+                body = (await response.json());
+            }
+            catch {
+                throw new SourceError('the source answered with invalid JSON');
+            }
+            return { body, hasNext: advertisesNextPage(response) };
+        });
+    }
+    async json(url) {
+        return (await this.page(url)).body;
     }
 }
 function isRecord(value) {
@@ -179,9 +185,12 @@ export async function pypiReleases(row, name) {
 }
 /** GitHub published releases, newest API order, with their tag names. */
 export async function githubReleases(row, repository) {
-    const body = await row.json(`https://api.github.com/repos/${repository}/releases?per_page=100`);
+    const { body, hasNext } = await row.page(`https://api.github.com/repos/${repository}/releases?per_page=100`);
     if (!Array.isArray(body))
         throw new SourceError('the GitHub releases response is not a list');
+    if (hasNext) {
+        throw new SourceError('the GitHub release list has more pages than the check may read');
+    }
     const releases = [];
     for (const entry of body) {
         if (!isRecord(entry))
@@ -204,6 +213,31 @@ export async function githubReleases(row, repository) {
     }
     return releases;
 }
+/**
+ * GitHub published tags in newest-publication order. A commit row compares the
+ * newest published tag, not the highest semantic version, so non-semver tags
+ * stay eligible.
+ */
+export async function githubReleaseTags(row, repository) {
+    const body = await row.json(`https://api.github.com/repos/${repository}/releases?per_page=100`);
+    if (!Array.isArray(body))
+        throw new SourceError('the GitHub releases response is not a list');
+    const tags = [];
+    for (const entry of body) {
+        if (!isRecord(entry))
+            continue;
+        if (entry.draft === true)
+            continue;
+        const tag = typeof entry.tag_name === 'string' ? entry.tag_name : undefined;
+        if (tag === undefined || !/^[A-Za-z0-9._/-]+$/u.test(tag))
+            continue;
+        tags.push({
+            tag,
+            link: `https://github.com/${repository}/releases/tag/${encodeURIComponent(tag)}`,
+        });
+    }
+    return tags;
+}
 /** Node.js release versions from the distribution index. */
 export async function nodeReleases(row) {
     const body = await row.json('https://nodejs.org/dist/index.json');
@@ -220,42 +254,31 @@ export async function nodeReleases(row) {
     }
     return releases;
 }
-/** Resolve the newest release tag to its commit, reading a tag object when annotated. */
-export async function newestTagCommit(row, repository, releases) {
-    const newest = releases.reduce((best, release) => {
-        if (release.tag === undefined)
-            return best;
-        if (best === undefined)
-            return release;
-        const bestVersion = parseVersion(best.version);
-        const releaseVersion = parseVersion(release.version);
-        if (releaseVersion === undefined)
-            return best;
-        if (bestVersion === undefined)
-            return release;
-        return compareVersions(releaseVersion, bestVersion) > 0 ? release : best;
-    }, undefined);
-    if (newest?.tag === undefined)
-        throw new SourceError('the repository publishes no release tag');
-    const refBody = await row.json(`https://api.github.com/repos/${repository}/git/ref/tags/${encodeURIComponent(newest.tag)}`);
+const COMMIT_SHA = /^[0-9a-f]{40}$/u;
+/** Resolve one release tag to its commit, reading a tag object when annotated. */
+export async function tagCommit(row, repository, tag) {
+    const refBody = await row.json(`https://api.github.com/repos/${repository}/git/ref/tags/${encodeURIComponent(tag)}`);
     if (!isRecord(refBody) || !isRecord(refBody.object))
         throw new SourceError('the tag ref response is invalid');
     const refSha = refBody.object.sha;
     const type = refBody.object.type;
-    if (typeof refSha !== 'string')
-        throw new SourceError('the tag ref has no object sha');
-    let sha = refSha;
-    if (type === 'tag') {
-        const tagBody = await row.json(`https://api.github.com/repos/${repository}/git/tags/${sha}`);
-        const object = isRecord(tagBody) ? tagBody.object : undefined;
-        if (!isRecord(object))
-            throw new SourceError('the annotated tag object is invalid');
-        const nextSha = object.sha;
-        if (typeof nextSha !== 'string')
-            throw new SourceError('the annotated tag object has no commit');
-        sha = nextSha;
+    if (typeof refSha !== 'string' || !COMMIT_SHA.test(refSha)) {
+        throw new SourceError('the tag ref does not name a full object sha');
     }
-    return { tag: newest.tag, commit: sha };
+    if (type === 'commit')
+        return { tag, commit: refSha };
+    if (type !== 'tag')
+        throw new SourceError('the tag ref does not name a commit or tag object');
+    const tagBody = await row.json(`https://api.github.com/repos/${repository}/git/tags/${refSha}`);
+    const object = isRecord(tagBody) ? tagBody.object : undefined;
+    if (!isRecord(object) || object.type !== 'commit') {
+        throw new SourceError('the annotated tag object does not point at a commit');
+    }
+    const nextSha = object.sha;
+    if (typeof nextSha !== 'string' || !COMMIT_SHA.test(nextSha)) {
+        throw new SourceError('the annotated tag object does not name a full commit sha');
+    }
+    return { tag, commit: nextSha };
 }
 /** Compare two commits by ancestry. */
 export async function compareCommits(row, repository, pinned, tagCommit) {

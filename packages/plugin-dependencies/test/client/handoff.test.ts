@@ -1,14 +1,20 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  appendDraft,
   type ComposerHandoff,
   createHandoff,
   createHandoffSource,
+  type DraftToken,
 } from '../../src/client/handoff.ts'
+
+interface Binding {
+  readonly sessionId: string
+}
 
 interface Harness {
   readonly ctx: { get(name: string): unknown }
+  readonly append: ReturnType<typeof vi.fn>
   readonly setDraft: ReturnType<typeof vi.fn>
+  readonly draft: () => string
   setDraftText(text: string): void
   closeSession(): void
   setCurrent(sessionId: string | undefined): void
@@ -19,11 +25,25 @@ function harness(initialDraft = '', sessionId: string | undefined = 's1'): Harne
   let draft = initialDraft
   let current: string | undefined = sessionId
   let live = true
+  const bindings = new Map<string, Binding>()
   const currentListeners = new Set<() => void>()
   const listListeners = new Set<() => void>()
   const setDraft = vi.fn((text: string) => {
     draft = text
   })
+  const append = vi.fn(
+    (binding: Binding, options: { readonly prompt: string; readonly whenDraftExists: string }) => {
+      if (!live || binding.sessionId !== current) return 'blocked'
+      draft = draft === '' ? options.prompt : `${draft}\n\n${options.prompt}`
+      return 'applied'
+    },
+  )
+  const binding = (id: string): Binding | undefined => {
+    if (!live || id !== current) return undefined
+    const found = bindings.get(id) ?? { sessionId: id }
+    bindings.set(id, found)
+    return found
+  }
   const scope = (id: string) => (live && id === current ? { id } : undefined)
   const ctx = {
     get(name: string): unknown {
@@ -43,6 +63,7 @@ function harness(initialDraft = '', sessionId: string | undefined = 's1'): Harne
       if (name === 'sessions') {
         return {
           scope,
+          binding,
           list: {
             getSnapshot: () => ({
               byId: current === undefined ? {} : { [current]: { retainedBy: { mainView: 1 } } },
@@ -61,6 +82,7 @@ function harness(initialDraft = '', sessionId: string | undefined = 's1'): Harne
               state: { getSnapshot: () => ({ draft }) },
               setDraft,
             }),
+            requestDraftInitialization: append,
           },
         }
       }
@@ -69,7 +91,9 @@ function harness(initialDraft = '', sessionId: string | undefined = 's1'): Harne
   }
   return {
     ctx,
+    append,
     setDraft,
+    draft: () => draft,
     currentListeners,
     setDraftText: (text) => {
       draft = text
@@ -88,6 +112,12 @@ function harness(initialDraft = '', sessionId: string | undefined = 's1'): Harne
   }
 }
 
+function begunToken(handoff: ComposerHandoff): DraftToken {
+  const begun = handoff.begin()
+  if (!begun.ok) throw new Error(begun.reason)
+  return begun.token
+}
+
 describe('composer handoff', () => {
   it('reports no live session at activation and writes nothing', () => {
     const setup = harness('', 's1')
@@ -97,7 +127,8 @@ describe('composer handoff', () => {
     const begun = handoff.begin()
     expect(begun.ok).toBe(false)
     if (!begun.ok) expect(begun.reason).toContain('No live session')
-    expect(handoff.write('plan')).toMatchObject({ ok: false })
+    expect(handoff.write('plan', { sessionId: 's1' })).toMatchObject({ ok: false })
+    expect(setup.append).not.toHaveBeenCalled()
     expect(setup.setDraft).not.toHaveBeenCalled()
   })
 
@@ -105,43 +136,75 @@ describe('composer handoff', () => {
     const setup = harness('my unsent message')
     const handoff = createHandoff(setup.ctx)
     const begun = handoff.begin()
-    expect(begun).toEqual({ ok: true, existingDraft: 'my unsent message' })
-    expect(handoff.write('THE PLAN')).toEqual({ ok: true, appended: true })
-    const written = setup.setDraft.mock.calls[0]?.[0]
-    expect(written).toBe('my unsent message\n\nTHE PLAN')
-    expect(written).toContain('my unsent message')
+    expect(begun).toMatchObject({ ok: true, existingDraft: 'my unsent message' })
+    const token = begunToken(handoff)
+    expect(handoff.write('THE PLAN', token)).toEqual({ ok: true, appended: true })
+    expect(setup.append).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1' }), {
+      prompt: 'THE PLAN',
+      whenDraftExists: 'append',
+    })
+    expect(setup.setDraft).not.toHaveBeenCalled()
+    expect(setup.draft()).toBe('my unsent message\n\nTHE PLAN')
   })
 
   it('writes the plan alone into an empty composer', () => {
     const setup = harness('')
     const handoff = createHandoff(setup.ctx)
-    expect(handoff.write('THE PLAN')).toEqual({ ok: true, appended: false })
-    expect(setup.setDraft).toHaveBeenCalledWith('THE PLAN')
+    expect(handoff.write('THE PLAN', begunToken(handoff))).toEqual({ ok: true, appended: false })
+    expect(setup.draft()).toBe('THE PLAN')
+    expect(setup.setDraft).not.toHaveBeenCalled()
+  })
+
+  it('keeps a whitespace-only draft instead of discarding it', () => {
+    const setup = harness('   ')
+    const handoff = createHandoff(setup.ctx)
+    expect(handoff.write('THE PLAN', begunToken(handoff))).toEqual({ ok: true, appended: true })
+    expect(setup.draft()).toBe('   \n\nTHE PLAN')
+  })
+
+  it('keeps a reference chip because it appends the editor document', () => {
+    const setup = harness('see @file.txt')
+    const handoff = createHandoff(setup.ctx)
+    expect(handoff.write('THE PLAN', begunToken(handoff))).toEqual({ ok: true, appended: true })
+    expect(setup.append).toHaveBeenCalledTimes(1)
+    expect(setup.setDraft).not.toHaveBeenCalled()
+    expect(setup.draft()).toContain('see @file.txt')
   })
 
   it('does not write when the session closes between confirmation and write', () => {
     const setup = harness('')
     const handoff = createHandoff(setup.ctx)
-    expect(handoff.begin().ok).toBe(true)
+    const token = begunToken(handoff)
     setup.closeSession()
-    const result = handoff.write('THE PLAN')
+    const result = handoff.write('THE PLAN', token)
     expect(result.ok).toBe(false)
+    expect(setup.append).not.toHaveBeenCalled()
+  })
+
+  it('does not write to a different session that became current', () => {
+    const setup = harness('', 'a')
+    const handoff = createHandoff(setup.ctx)
+    const token = begunToken(handoff)
+    setup.setCurrent('b')
+    const result = handoff.write('THE PLAN', token)
+    expect(result.ok).toBe(false)
+    expect(setup.append).not.toHaveBeenCalled()
     expect(setup.setDraft).not.toHaveBeenCalled()
   })
 
-  it('reports a failed write without claiming success', () => {
+  it('reports a blocked or failed append without claiming success', () => {
     const setup = harness('')
     const handoff = createHandoff(setup.ctx)
-    setup.setDraft.mockImplementation(() => {
+    setup.append.mockReturnValueOnce('blocked')
+    expect(handoff.write('THE PLAN', begunToken(handoff))).toMatchObject({ ok: false })
+    expect(setup.append).toHaveBeenCalledTimes(1)
+    setup.append.mockImplementationOnce(() => {
       throw new Error('composer unavailable')
     })
-    expect(handoff.write('THE PLAN')).toEqual({ ok: false, reason: 'composer unavailable' })
-  })
-
-  it('uses the event target for whitespace-only text', () => {
-    expect(appendDraft('   ', 'plan')).toBe('plan')
-    expect(appendDraft('text\n', 'plan')).toBe('text\n\nplan')
-    expect(appendDraft('text', 'plan')).toBe('text\n\nplan')
+    expect(handoff.write('THE PLAN', begunToken(handoff))).toEqual({
+      ok: false,
+      reason: 'composer unavailable',
+    })
   })
 
   it('publishes availability changes and stops on dispose', () => {

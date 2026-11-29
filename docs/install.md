@@ -24,8 +24,9 @@ to "fix" an install: it destroys every session;
   the `desktop` profile the installer writes to.
 - PowerShell 5.1 or newer (PowerShell 7 recommended).
 - Network access to GitHub and the plugin registry.
-- A DSH version inside the supported `enginesDsh` range (`>=0.2.2-rc.2 <0.3.0` in
-  [`dsh.json`](../dsh.json)); the installer refuses anything outside it before changing anything.
+- A DSH version inside the supported `enginesDsh` window in [`dsh.json`](../dsh.json); the
+  installer refuses anything outside it before changing anything. The **Dependencies** page reports
+  the installed version against that window.
 - `uv` on `PATH` for the local Hindsight runtime. When it is missing, the installer warns and skips
   only that phase; the setup does not install system tools.
 - A DeepSeek API key for Hindsight: `DEEPSEEK_API_KEY`, `%USERPROFILE%\.hindsight\deepseek.key`, an
@@ -340,10 +341,12 @@ sent in each request. The `@dsh-setup/plugin-serena` bundle ships the always-on 
 rule, its prompt cost and its opt-out.
 
 Prerequisite: `uv`/`uvx` must be on the PATH of the Harness process. The lazy entry runs
-`uvx --from serena-agent==1.7.0 serena start-mcp-server ...`; the first call starts the server and
-downloads that pinned release, so it can be slow. If a call fails, retry once the download finishes,
-or pre-warm it with `uvx --from serena-agent==1.7.0 serena --version`. Without `uv`, the call fails
-naming the server and the cause; the Harness and the other lazy servers keep working.
+`uvx --from "serena-agent==<pin>" serena start-mcp-server ...`, where `<pin>` is the `serena-agent`
+value in [`dependencies.yml`](../packages/plugin-dependencies/dependencies.yml) (the setup default
+lives in `packages/setup/defaults.yml`); the first call starts the server and downloads that release,
+so it can be slow. If a call fails, retry once the download finishes, or pre-warm it with
+`uvx --from "serena-agent==<pin>" serena --version`. Without `uv`, the call fails naming the server
+and the cause; the Harness and the other lazy servers keep working.
 
 Serena works with a project: the trigger directs the agent to call `get_current_config` first and
 `activate_project` on the session's working directory when no project is active. One Serena instance
@@ -403,7 +406,8 @@ PNG, and read it with `read_image`.
 Write tools confirm by default: the setup's lazy entry passes `--confirm-write`, so a machine-mutating
 tool call needs the call's explicit confirmation argument and is rejected otherwise. To relax that,
 override the lazy row in the profile's own `cordis.patch.yml` and restate the complete `servers` list —
-a patch replaces the `config` object rather than merging it:
+a patch replaces the `config` object rather than merging it. Use the current `serena-agent` pin from
+[`dependencies.yml`](../packages/plugin-dependencies/dependencies.yml) for the `--from` argument:
 
 ```yaml
 - id: dsh-setup-mcp-lazy
@@ -419,7 +423,7 @@ a patch replaces the `config` object rather than merging it:
         command: uvx
         args:
           - "--from"
-          - "serena-agent==1.7.0"
+          - "serena-agent==<pin>"
           - serena
           - start-mcp-server
           - "--context=vscode"

@@ -122,8 +122,11 @@ export interface UpdatePlan {
   readonly count: number
 }
 
-function fillPlaceholders(command: string, row: WireRow): string {
-  return command.replaceAll('{target}', row.target ?? '').replaceAll('{range}', row.range ?? '')
+/** The exact refresh command for a row, after the plan's placeholder substitution. */
+export function refreshCommand(row: WireRow): string {
+  return row.update.command
+    .replaceAll('{target}', row.target ?? '')
+    .replaceAll('{range}', row.range ?? '')
 }
 
 function lineFor(row: WireRow): PlanLine {
@@ -133,7 +136,7 @@ function lineFor(row: WireRow): PlanLine {
   return {
     id: row.id,
     group: row.update.class === 'machine' ? 'machine' : 'repository',
-    text: `- ${row.name}: ${row.current ?? ''} -> ${row.target ?? ''}\n  ${action}: ${fillPlaceholders(row.update.command, row)}\n  Owner: ${row.owner.document}${link}`,
+    text: `- ${row.name}: ${row.current ?? ''} -> ${row.target ?? ''}\n  ${action}: ${refreshCommand(row)}\n  Owner: ${row.owner.document}${link}`,
   }
 }
 

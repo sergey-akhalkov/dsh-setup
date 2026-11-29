@@ -280,19 +280,35 @@ A row has one of five shapes, and only that shape's comparison is asked for:
 - `range`: the running runtime against the declared window; this row is never selected for a plan.
 - `presence`: the declared installation locations for a command with no pin.
 
-Refresh a release row with a `script` when the repository has an update script (`pnpm
-openspec:update`, `pnpm ponytail:update`, `pnpm answer-page:update`), with `edit` when the pin lives
-in a manifest, NOTICE, defaults file, or installer, and with `machine` only for a global install.
+Refresh each shape with its row's action:
+
+- `release`: a `script` when the repository has an update script (`pnpm openspec:update --version
+  <target>`, `pnpm ponytail:update --version <target>`, `pnpm answer-page:update --version
+  <target>`), an `edit` when the pin lives in a manifest, NOTICE, defaults file, or installer, and
+  `machine` only for a global install. `<target>` is the release the check reported.
+- `commit`: edit both owners of the pin, `dsh.json` -> `installBundles.git` and the `$GitBundles`
+  entry in `install.ps1`, to the target commit.
+- `fork`: follow the fork README's rebase procedure, then update its NOTICE and the bundled
+  dependency version together.
+- `range`: there is no pin to move. Put the running runtime inside the declared window and recheck;
+  the row turns current with the bundle unchanged.
+- `presence`: install the command at one of the row's declared locations and recheck.
+
 Follow-ups that make the change effective belong on the same row. Do not add a row for a build-only
 devDependency or for a host shell requirement; name both classes in the inventory's `exclusions`
 with the reason. A package keeps its production row whenever any shipped package depends on it, even
 if the root also lists it in `devDependencies`.
 
-Ranges are normalized, not interpreted by a full semver library: the accepted forms are `>=a <b`,
-`~x.y.z`, `^x.y.z`, a major-only bound (`<25`), and a major.minor bound (`>=24.18`). Any other
-syntax fails validation rather than being evaluated; the local evaluator keeps node-semver's
-prerelease gate, and only the engine row declares the include mode. A row that needs an OR-range or an
-exclusion is the trigger to adopt `semver` and record it as a row here.
+Ranges are normalized, not interpreted by a full semver library. The accepted forms are a two-bound
+comparator range (`>=a <b`), `~x.y.z`, and `^x.y.z`. A bound inside the comparator range may omit
+parts: `>=24.18 <25` normalizes to `>=24.18.0 <25.0.0`. A standalone partial bound (`<25` or
+`>=24.18`) is not a range and is refused. `~x.y.z` normalizes to `>=x.y.z <x.y+1.0`, and a caret
+range's ceiling comes from the leftmost nonzero component (`^3.18.5` -> `>=3.18.5 <4.0.0`,
+`^0.2.2` -> `>=0.2.2 <0.3.0`, `^0.0.3` -> `>=0.0.3 <0.0.4`). Any other syntax fails validation
+rather than being evaluated; the local evaluator keeps node-semver's prerelease gate, and only the
+engine row declares the include mode. A partial or tilde/caret upper bound also excludes prereleases
+of its own filled version, like node-semver. A row that needs an OR-range or an exclusion is the
+trigger to adopt `semver` and record it as a row here.
 
 Prerequisite coverage is inventory-owned: every documented prerequisite the setup relies on has a
 coverage entry naming a row, the document that teaches its command, and the exact command text. Add a
@@ -300,10 +316,11 @@ coverage entry and a row when documenting a new prerequisite, and remove both to
 proves the row exists and the document still contains the command; it cannot detect a brand-new
 prerequisite written only into a document, so review the coverage list when the documents change.
 
-After a pin change, add or adjust the row, update the owning document, run `pnpm gen`, `pnpm build`,
-and `pnpm validate:repo`, commit the generated files, and release the version that carries the pin. A
-bundled row becomes current only after that release is installed; a range row is evaluated from the
-running runtime and needs no release.
+After a pin change, add or adjust the row, update the owning document, run `pnpm gen`, then `pnpm
+build`, then `pnpm gen` again (generation vendors the built `lib/`, so the vendored copy must be
+rebuilt first), then `pnpm gen:check` and `pnpm validate:repo`. Commit the generated files and
+release the version that carries the pin. A bundled row becomes current only after that release is
+installed; a range row is evaluated from the running runtime and needs no release.
 
 ## Review approval and the archive gate
 

@@ -16,10 +16,10 @@ export interface PresenceEnvironment {
     readonly platform: NodeJS.Platform;
     readonly env: Readonly<Record<string, string | undefined>>;
     readonly home: string;
-    /** Throws the filesystem error on absence or denial. */
-    readonly stat: (path: string) => {
+    /** Resolves a file stat, or rejects with the filesystem error. */
+    readonly stat: (path: string) => Promise<{
         isFile(): boolean;
-    };
+    }>;
 }
 /** The real machine environment. */
 export declare function systemPresenceEnvironment(): PresenceEnvironment;
@@ -32,4 +32,4 @@ export declare function candidatesFor(command: string, location: PresenceLocatio
  * @param environment - injected platform, environment, home, and guarded stat.
  * @returns the installed path, a confirmed absence, or could not check.
  */
-export declare function resolvePresence(command: string, locations: readonly PresenceLocationKind[], environment: PresenceEnvironment): PresenceResult;
+export declare function resolvePresence(command: string, locations: readonly PresenceLocationKind[], environment: PresenceEnvironment): Promise<PresenceResult>;

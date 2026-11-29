@@ -57,6 +57,11 @@ window.__ModuleLoader__.load({
       return parseVersion(text) !== void 0;
     }
     function validHttpsUrl(text) {
+      if (/\s/u.test(text)) return false;
+      for (const character of text) {
+        const code = character.codePointAt(0) ?? 0;
+        if (code < 32 || code === 127) return false;
+      }
       try {
         const url = new URL(text);
         return url.protocol === "https:" && url.hostname !== "" && url.username === "" && url.password === "";
@@ -93,22 +98,17 @@ window.__ModuleLoader__.load({
         return { reason: "The session composer is not available in this host." };
       }
       const actx = sessions.scope(id);
-      if (actx === void 0) {
+      const binding = sessions.binding?.(id);
+      if (actx === void 0 || binding === void 0) {
         return { reason: "The session is no longer live. Reopen it and retry." };
       }
       const input = conversation.input.for(actx);
       const raw = input.state?.getSnapshot().draft;
-      return { input, draft: typeof raw === "string" ? raw : "" };
-    }
-    function appendDraft(existing, plan) {
-      if (existing.trim() === "") return plan;
-      return existing.endsWith("\n") ? `${existing}
-    ${plan}` : `${existing}
-
-    ${plan}`;
+      return { conversation, binding, draft: typeof raw === "string" ? raw : "" };
     }
     function createHandoff(ctx) {
       const services = contextOf(ctx);
+      const tokens = /* @__PURE__ */ new WeakMap();
       const availability = () => {
         const resolved = resolve(services);
         return "reason" in resolved ? { available: false, reason: resolved.reason } : { available: true, reason: "" };
@@ -118,21 +118,49 @@ window.__ModuleLoader__.load({
         begin() {
           const resolved = resolve(services);
           if ("reason" in resolved) return { ok: false, reason: resolved.reason };
-          return { ok: true, existingDraft: resolved.draft };
+          const token = { sessionId: resolved.binding.sessionId };
+          tokens.set(token, resolved.binding);
+          return { ok: true, existingDraft: resolved.draft, token };
         },
-        write(text) {
+        write(text, token) {
+          const binding = tokens.get(token);
+          if (binding === void 0) {
+            return { ok: false, reason: "This confirmation is no longer bound to a session." };
+          }
           const resolved = resolve(services);
           if ("reason" in resolved) return { ok: false, reason: resolved.reason };
-          const appended = resolved.draft.trim() !== "";
+          if (resolved.binding !== binding) {
+            return {
+              ok: false,
+              reason: "The current session changed after confirmation opened; reopen it to retry."
+            };
+          }
+          const append = resolved.conversation.input.requestDraftInitialization;
+          if (append === void 0) {
+            return { ok: false, reason: "This host cannot append to the composer draft." };
+          }
           try {
-            resolved.input.setDraft(appendDraft(resolved.draft, text));
+            const outcome = append.call(resolved.conversation.input, binding, {
+              prompt: text,
+              whenDraftExists: "append"
+            });
+            if (outcome === "blocked") {
+              return {
+                ok: false,
+                reason: "The composer is busy with a submission; retry when it is idle."
+              };
+            }
+            if (outcome !== "applied") {
+              return { ok: false, reason: "The composer did not accept the plan." };
+            }
           } catch (error) {
             return {
               ok: false,
               reason: error instanceof Error ? error.message : "The draft could not be written."
             };
           }
-          return { ok: true, appended };
+          tokens.delete(token);
+          return { ok: true, appended: resolved.draft !== "" };
         }
       };
     }
@@ -231,8 +259,8 @@ window.__ModuleLoader__.load({
     function primaryLabel(count) {
       return `Review and hand off ${String(count)} ${count === 1 ? "update" : "updates"}`;
     }
-    function fillPlaceholders(command, row) {
-      return command.replaceAll("{target}", row.target ?? "").replaceAll("{range}", row.range ?? "");
+    function refreshCommand(row) {
+      return row.update.command.replaceAll("{target}", row.target ?? "").replaceAll("{range}", row.range ?? "");
     }
     function lineFor(row) {
       const action = row.update.class === "edit" ? "Edit" : "Run";
@@ -242,7 +270,7 @@ window.__ModuleLoader__.load({
         id: row.id,
         group: row.update.class === "machine" ? "machine" : "repository",
         text: `- ${row.name}: ${row.current ?? ""} -> ${row.target ?? ""}
-      ${action}: ${fillPlaceholders(row.update.command, row)}
+      ${action}: ${refreshCommand(row)}
       Owner: ${row.owner.document}${link}`
       };
     }
@@ -534,7 +562,7 @@ window.__ModuleLoader__.load({
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.refresh") }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dd", { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: row.update.command }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: refreshCommand(row) }),
               /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-updateclass", children: [
                 " (",
                 t(`class.${row.update.class}`),
@@ -552,7 +580,7 @@ window.__ModuleLoader__.load({
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.risk") }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: row.risk })
           ] }),
-          row.state === "decision" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-assess", children: [
+          row.state === "decision" && row.shape === "release" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-assess", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
               "button",
               {
@@ -568,7 +596,7 @@ window.__ModuleLoader__.load({
       ] });
     }
     function Confirmation(props) {
-      const occupied = props.existingDraft.trim() !== "";
+      const occupied = props.existingDraft !== "";
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "div",
         {
@@ -577,14 +605,24 @@ window.__ModuleLoader__.load({
           "aria-modal": "false",
           "aria-labelledby": "dsh-deps-confirm-title",
           children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: "dsh-deps-confirm-title", children: props.t("confirm.title") }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: "dsh-deps-confirm-title", children: props.title }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "dsh-deps-plan", children: props.planText }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: occupied ? props.t("confirm.occupied") : props.t("confirm.empty") }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: props.t("confirm.effects") }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-dialog-actions", children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: props.onCancel, children: props.t("confirm.cancel") }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "dsh-deps-primary", onClick: props.onConfirm, children: props.t("confirm.write") })
-            ] })
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                "button",
+                {
+                  type: "button",
+                  className: "dsh-deps-primary",
+                  disabled: !props.availability.available,
+                  onClick: props.onConfirm,
+                  children: props.writeLabel
+                }
+              )
+            ] }),
+            props.availability.available ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", children: props.availability.reason })
           ]
         }
       );
@@ -628,16 +666,27 @@ window.__ModuleLoader__.load({
         }
         const plan = updatePlan(rows, selected);
         setNotice(null);
-        setConfirmation({ planText: plan.text, existingDraft: begun.existingDraft, count: plan.count });
+        setConfirmation({
+          kind: "plan",
+          planText: plan.text,
+          existingDraft: begun.existingDraft,
+          token: begun.token,
+          count: plan.count
+        });
       };
       const confirm = () => {
         if (confirmation === null) return;
-        const result = props.handoff.write(confirmation.planText);
+        if (!props.availability.available) {
+          setNotice(props.availability.reason);
+          return;
+        }
+        const result = props.handoff.write(confirmation.planText, confirmation.token);
         if (!result.ok) {
           setNotice(result.reason);
           return;
         }
-        setHandedOff(confirmation.count);
+        if (confirmation.kind === "plan") setHandedOff(confirmation.count);
+        else setNotice(t("notice.assessWritten"));
         setConfirmation(null);
         focusPrimary();
       };
@@ -651,8 +700,36 @@ window.__ModuleLoader__.load({
           setNotice(t("notice.assessUnavailable"));
           return;
         }
-        const result = props.handoff.write(text);
-        setNotice(result.ok ? t("notice.assessWritten") : result.reason);
+        if (!props.availability.available) {
+          setNotice(props.availability.reason);
+          return;
+        }
+        const begun = props.handoff.begin();
+        if (!begun.ok) {
+          setNotice(begun.reason);
+          return;
+        }
+        setNotice(null);
+        setConfirmation({
+          kind: "assess",
+          planText: text,
+          existingDraft: begun.existingDraft,
+          token: begun.token,
+          count: 0
+        });
+      };
+      const preview = count === 0 ? null : updatePlan(rows, selected);
+      const copyPlan = (text) => {
+        const clipboard = globalThis.navigator?.clipboard;
+        if (clipboard === void 0) {
+          setNotice(t("notice.copyUnavailable"));
+          return;
+        }
+        void clipboard.writeText(text).then(() => {
+          setNotice(t("notice.copied"));
+        }).catch(() => {
+          setNotice(t("notice.copyUnavailable"));
+        });
       };
       const checkDisabled = snapshot.checking;
       const meta = snapshot.data?.checkedAt === null || snapshot.data === null ? t("meta.noCheck") : t("meta.checkedAt", { time: timestampText(snapshot.data.checkedAt) });
@@ -728,6 +805,22 @@ window.__ModuleLoader__.load({
         ] }) : null,
         snapshot.error !== null && snapshot.data !== null ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-banner", role: "alert", children: snapshot.error }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-deps-scroll", children: body }),
+        preview === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsh-deps-preview", "aria-label": t("plan.preview"), children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-preview-head", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("plan.preview") }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "button",
+              {
+                type: "button",
+                onClick: () => {
+                  copyPlan(preview.text);
+                },
+                children: t("plan.copy")
+              }
+            )
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "dsh-deps-plan", children: preview.text })
+        ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", { className: "dsh-deps-footer", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-footer-meta", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("footer.selected", { count }) }),
@@ -764,8 +857,11 @@ window.__ModuleLoader__.load({
           Confirmation,
           {
             t,
+            title: confirmation.kind === "plan" ? t("confirm.title") : t("confirm.assessTitle"),
+            writeLabel: confirmation.kind === "plan" ? t("confirm.write") : t("confirm.assessWrite"),
             planText: confirmation.planText,
             existingDraft: confirmation.existingDraft,
+            availability: props.availability,
             onConfirm: confirm,
             onCancel: cancel
           }
@@ -827,6 +923,9 @@ window.__ModuleLoader__.load({
     .dsh-deps-dialog h3 { margin: 0 0 8px; font-size: 14px; }
     .dsh-deps-plan { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; background: var(--dsh-bg, #0f172a); padding: 10px; border-radius: 6px; overflow: auto; }
     .dsh-deps-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+    .dsh-deps-preview { margin: 8px 0; border: 1px solid var(--dsh-border, #334155); border-radius: 8px; padding: 8px 10px; }
+    .dsh-deps-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .dsh-deps-preview-head h3 { margin: 0; font-size: 13px; }
     .dsh-deps-state { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 12px 0; }
     .dsh-deps-state p { margin: 0; }
     `;
@@ -958,8 +1057,12 @@ window.__ModuleLoader__.load({
       "class.script": "script",
       "class.edit": "edit",
       "class.machine": "machine",
+      "plan.preview": "Current handoff plan",
+      "plan.copy": "Copy plan",
       "confirm.title": "Confirm the update plan",
-      "confirm.occupied": "The composer already holds text; the plan will be added after it.",
+      "confirm.assessTitle": "Confirm the assessment request",
+      "confirm.assessWrite": "Add assessment request to composer",
+      "confirm.occupied": "The composer already holds text; the handoff will be added after it.",
       "confirm.empty": "The plan will be placed in the empty composer.",
       "confirm.effects": "Nothing is installed by this handoff. A global install needs an application restart after the update is installed.",
       "confirm.cancel": "Cancel",
@@ -968,7 +1071,9 @@ window.__ModuleLoader__.load({
       "handoff.done": "The plan was added to the current session as one draft ({count} updates). Nothing was installed.",
       "notice.noSelection": "Select at least one update before handing off a plan.",
       "notice.assessUnavailable": "This release cannot be assessed: its version is not display-safe.",
-      "notice.assessWritten": "The assessment request was added to the composer."
+      "notice.assessWritten": "The assessment request was added to the composer.",
+      "notice.copied": "The update plan was copied to the clipboard.",
+      "notice.copyUnavailable": "The clipboard is not available in this host; select the plan text instead."
     };
     function runningRuntimeVersion(ctx) {
       const modules = ctx.get("modules");

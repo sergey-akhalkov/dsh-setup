@@ -49,6 +49,9 @@ export function fakeFetch(responses: Responses): { fetcher: Fetcher; calls: Call
   const calls: Call[] = []
   const fetcher: Fetcher = async (url, init) => {
     calls.push({ url, init })
+    if (init.redirect !== 'manual') {
+      throw new Error(`fetch ${url} did not use redirect: 'manual'`)
+    }
     const entry = responses[url]
     if (entry === undefined) throw new Error(`unexpected fetch: ${url}`)
     if (typeof entry === 'function') return (entry as () => Response | Promise<Response>)()
@@ -65,6 +68,9 @@ export function failingFetch(): { fetcher: Fetcher; calls: Call[] } {
     calls,
     fetcher: async (url, init) => {
       calls.push({ url, init })
+      if (init.redirect !== 'manual') {
+        throw new Error(`fetch ${url} did not use redirect: 'manual'`)
+      }
       throw new Error('network unavailable')
     },
   }
@@ -84,7 +90,7 @@ export function presenceEnvironment(options: {
     platform: options.platform ?? 'win32',
     env: { PATH: 'bin', PATHEXT: '.EXE;.CMD', ...options.env },
     home: options.home ?? 'home',
-    stat(path) {
+    async stat(path) {
       if (denied.has(path)) {
         const error = new Error('access denied') as NodeJS.ErrnoException
         error.code = 'EACCES'

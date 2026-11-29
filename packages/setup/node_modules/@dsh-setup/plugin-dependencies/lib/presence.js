@@ -4,7 +4,7 @@
  * error makes the lookup indeterminate, and a confirmed executable at any later
  * location wins over an earlier denial. No process is spawned.
  */
-import { statSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 /** The real machine environment. */
 export function systemPresenceEnvironment() {
@@ -12,7 +12,8 @@ export function systemPresenceEnvironment() {
         platform: process.platform,
         env: process.env,
         home: homedir(),
-        stat: (path) => statSync(path),
+        // Async stat keeps a blocked network-share lookup off the Host event loop.
+        stat: (path) => stat(path),
     };
 }
 function isWindows(platform) {
@@ -25,8 +26,12 @@ function joinPath(platform, ...parts) {
     const sep = separator(platform);
     return parts.filter((part) => part !== '').join(sep);
 }
-/** Executable file names for one command, including PATHEXT variants on Windows. */
-function executableNames(command, environment) {
+/**
+ * Executable file names for one command. A Windows PATH lookup accepts only
+ * PATHEXT-suffixed files; `bare` adds the extensionless form for a location
+ * whose installer also probes it (the uv tool bin and venv).
+ */
+function executableNames(command, environment, bare = false) {
     if (!isWindows(environment.platform))
         return [command];
     const extensions = (environment.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
@@ -36,7 +41,7 @@ function executableNames(command, environment) {
     const lower = command.toLowerCase();
     if (extensions.some((extension) => lower.endsWith(extension)))
         return [command];
-    return ['', ...extensions].map((extension) => `${command}${extension}`);
+    return [...(bare ? [''] : []), ...extensions].map((extension) => `${command}${extension}`);
 }
 function pathDirectories(environment) {
     const value = environment.env.PATH ?? '';
@@ -47,15 +52,10 @@ function pathDirectories(environment) {
         .filter((directory) => directory !== '');
 }
 function uvToolBin(environment) {
-    const configured = environment.env.UV_TOOL_BIN;
+    const configured = environment.env.UV_TOOL_BIN_DIR;
     if (configured !== undefined && configured !== '')
         return configured;
-    if (isWindows(environment.platform)) {
-        const appData = environment.env.APPDATA;
-        return appData === undefined || appData === ''
-            ? joinPath(environment.platform, environment.home, 'uv', 'bin')
-            : joinPath(environment.platform, appData, 'uv', 'bin');
-    }
+    // uv's default executable directory is the user bin on every platform.
     return joinPath(environment.platform, environment.home, '.local', 'bin');
 }
 function uvToolRoot(environment) {
@@ -63,35 +63,36 @@ function uvToolRoot(environment) {
     if (configured !== undefined && configured !== '')
         return configured;
     if (isWindows(environment.platform)) {
-        const localAppData = environment.env.LOCALAPPDATA;
-        return localAppData === undefined || localAppData === ''
+        const appData = environment.env.APPDATA;
+        return appData === undefined || appData === ''
             ? joinPath(environment.platform, environment.home, 'uv', 'tools')
-            : joinPath(environment.platform, localAppData, 'uv', 'tools');
+            : joinPath(environment.platform, appData, 'uv', 'tools');
     }
     return joinPath(environment.platform, environment.home, '.local', 'share', 'uv', 'tools');
 }
 /** Candidate executable paths for one declared location, in precedence order. */
 export function candidatesFor(command, location, environment) {
-    const names = executableNames(command, environment);
     if (location === 'path') {
-        return pathDirectories(environment).flatMap((directory) => names.map((name) => joinPath(environment.platform, directory, name)));
+        return pathDirectories(environment).flatMap((directory) => executableNames(command, environment).map((name) => joinPath(environment.platform, directory, name)));
     }
     if (location === 'home-bin') {
         const bin = joinPath(environment.platform, environment.home, '.local', 'bin');
-        return names.map((name) => joinPath(environment.platform, bin, name));
+        return executableNames(command, environment).map((name) => joinPath(environment.platform, bin, name));
     }
     if (location === 'uv-tool-bin') {
         const bin = uvToolBin(environment);
-        return names.map((name) => joinPath(environment.platform, bin, name));
+        return executableNames(command, environment, true).map((name) => joinPath(environment.platform, bin, name));
     }
     const root = uvToolRoot(environment);
-    const venvNames = isWindows(environment.platform)
-        ? names.flatMap((name) => [
-            joinPath(environment.platform, root, command, 'Scripts', name),
-            joinPath(environment.platform, root, command, 'bin', name),
-        ])
-        : [joinPath(environment.platform, root, command, 'bin', command)];
-    return venvNames;
+    if (!isWindows(environment.platform)) {
+        return [joinPath(environment.platform, root, command, 'bin', command)];
+    }
+    // The installer probes an executable under Scripts and an extensionless
+    // script under bin; keep those explicit candidates scoped to this location.
+    return [
+        ...executableNames(command, environment).map((name) => joinPath(environment.platform, root, command, 'Scripts', name)),
+        joinPath(environment.platform, root, command, 'bin', command),
+    ];
 }
 /**
  * Resolve one command against every declared location.
@@ -100,12 +101,12 @@ export function candidatesFor(command, location, environment) {
  * @param environment - injected platform, environment, home, and guarded stat.
  * @returns the installed path, a confirmed absence, or could not check.
  */
-export function resolvePresence(command, locations, environment) {
+export async function resolvePresence(command, locations, environment) {
     let denied = false;
     for (const location of locations) {
         for (const candidate of candidatesFor(command, location, environment)) {
             try {
-                if (environment.stat(candidate).isFile())
+                if ((await environment.stat(candidate)).isFile())
                     return { state: 'installed', path: candidate };
             }
             catch (error) {

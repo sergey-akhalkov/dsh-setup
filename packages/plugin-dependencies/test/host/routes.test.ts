@@ -17,6 +17,25 @@ function library(): InventoryRow {
   })
 }
 
+function degradedOutcome(checkedAt: string): CheckOutcome {
+  return {
+    checkedAt,
+    degraded: true,
+    rows: [
+      {
+        id: 'library',
+        state: 'could-not-check',
+        current: '1.15.0',
+        target: null,
+        detail: 'Could not check.',
+        releaseAvailable: false,
+        releaseUrl: null,
+        presence: null,
+      },
+    ],
+  }
+}
+
 function outcome(checkedAt: string): CheckOutcome {
   return {
     checkedAt,
@@ -186,6 +205,63 @@ describe('dependencies list route', () => {
     expect(second.rows).toEqual(first.rows)
   })
 
+  it('keeps the previous successful snapshot through a source outage', async () => {
+    let checks = 0
+    const host = createDependenciesRoute({
+      inventory: inventory([library()]),
+      now: () => NOW.getTime(),
+      evaluate: async () => {
+        checks += 1
+        return checks === 1
+          ? outcome('2026-11-28T00:00:00.000Z')
+          : degradedOutcome('2026-11-28T00:01:00.000Z')
+      },
+    })
+    const first = await host.read()
+    const second = await host.refresh()
+    expect(second.checkedAt).toBe(first.checkedAt)
+    expect(second.rows).toEqual(first.rows)
+    expect(second.lastAttemptFailed).toBe(true)
+  })
+
+  it('retains the previous snapshot when a refresh loses its network', async () => {
+    const network = fakeFetch(releaseResponses())
+    let offline = false
+    const host = createDependenciesRoute({
+      inventory: inventory([library()]),
+      now: () => NOW.getTime(),
+      fetcher: async (url, init) => {
+        if (offline) throw new Error('network unavailable')
+        return network.fetcher(url, init)
+      },
+    })
+    const first = await host.read()
+    offline = true
+    const second = await host.refresh()
+    expect(second.checkedAt).toBe(first.checkedAt)
+    expect(second.rows).toEqual(first.rows)
+    expect(second.lastAttemptFailed).toBe(true)
+  })
+
+  it('shares a failed first attempt across plain reads and retries only on refresh', async () => {
+    let checks = 0
+    const host = createDependenciesRoute({
+      inventory: inventory([library()]),
+      now: () => NOW.getTime(),
+      evaluate: async () => {
+        checks += 1
+        throw new Error('the check failed')
+      },
+    })
+    const first = await host.read()
+    const second = await host.read()
+    expect(checks).toBe(1)
+    expect(first.lastAttemptFailed).toBe(true)
+    expect(second.lastAttemptFailed).toBe(true)
+    await host.refresh()
+    expect(checks).toBe(2)
+  })
+
   it('reports every source-backed row as unknown when all sources fail', async () => {
     const cli = row({
       id: 'openspec-cli',
@@ -226,6 +302,31 @@ describe('dependencies list route', () => {
     expect(body.checkedAt).not.toBeNull()
   })
 
+  it('runs the refresh operation through the public HTTP route', async () => {
+    let checks = 0
+    const host = createDependenciesRoute({
+      inventory: inventory([library()]),
+      now: () => NOW.getTime(),
+      evaluate: async () => {
+        checks += 1
+        return outcome(`2026-11-28T00:00:0${String(checks)}.000Z`)
+      },
+    })
+    const first = await host.route.fetch(new Request(`http://local.test${DEPENDENCIES_ROUTE}`))
+    const second = await host.route.fetch(new Request(`http://local.test${DEPENDENCIES_ROUTE}`))
+    expect(checks).toBe(1)
+    expect(((await second.json()) as { checkedAt: string }).checkedAt).toBe(
+      ((await first.json()) as { checkedAt: string }).checkedAt,
+    )
+    const refreshed = await host.route.fetch(
+      new Request(`http://local.test${DEPENDENCIES_ROUTE}?refresh=1`),
+    )
+    expect(checks).toBe(2)
+    expect(((await refreshed.json()) as { checkedAt: string }).checkedAt).toBe(
+      '2026-11-28T00:00:02.000Z',
+    )
+  })
+
   it('starts one new check for a refresh even while a plain read is in flight', async () => {
     let checks = 0
     let release: (() => void) | undefined
@@ -248,5 +349,31 @@ describe('dependencies list route', () => {
     const payload = await refreshed
     expect(checks).toBe(2)
     expect(payload.checkedAt).toBe('2026-11-28T00:00:02.000Z')
+  })
+
+  it('queues one evaluation per refresh issued while the initial read is pending', async () => {
+    let checks = 0
+    let release: (() => void) | undefined
+    const first = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createDependenciesRoute({
+      inventory: inventory([library()]),
+      now: () => NOW.getTime(),
+      evaluate: async () => {
+        checks += 1
+        if (checks === 1) await first
+        return outcome(`2026-11-28T00:00:0${String(checks)}.000Z`)
+      },
+    })
+    const read = host.read()
+    const one = host.refresh()
+    const two = host.refresh()
+    release?.()
+    await read
+    const [firstRefresh, secondRefresh] = await Promise.all([one, two])
+    expect(checks).toBe(3)
+    expect(firstRefresh.checkedAt).toBe('2026-11-28T00:00:02.000Z')
+    expect(secondRefresh.checkedAt).toBe('2026-11-28T00:00:03.000Z')
   })
 })

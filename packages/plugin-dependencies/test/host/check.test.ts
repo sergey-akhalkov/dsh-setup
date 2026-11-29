@@ -124,6 +124,34 @@ describe('release rows', () => {
     })
     expect(resultFor(outcome, 'library').state).toBe('current')
   })
+
+  it('treats a response with no usable version as a source failure', async () => {
+    const npmRow = row({ id: 'npm-row', shape: 'release', pinned: '1.0.0' })
+    const { outcome } = await check([npmRow], {
+      'https://registry.npmjs.org/npm-row': { versions: { 'not-a-version': {} } },
+    })
+    const result = resultFor(outcome, 'npm-row')
+    expect(result.state).toBe('could-not-check')
+    expect(result.releaseAvailable).toBe(false)
+  })
+
+  it('refuses an incomplete GitHub release list instead of reversing precedence', async () => {
+    const { outcome } = await check([library], {
+      [GITHUB_RELEASES]: new Response(
+        JSON.stringify([
+          { tag_name: 'v2.0.0', html_url: 'https://github.com/o/r/releases/tag/v2.0.0' },
+        ]),
+        {
+          headers: {
+            link: '<https://api.github.com/repos/o/r/releases?per_page=100&page=2>; rel="next"',
+          },
+        },
+      ),
+    })
+    const result = resultFor(outcome, 'library')
+    expect(result.state).toBe('could-not-check')
+    expect(result.detail).toContain('more pages')
+  })
 })
 
 describe('commit rows', () => {
@@ -232,6 +260,48 @@ describe('commit rows', () => {
     expect(result.state).toBe('could-not-check')
     expect(result.detail).toContain('rate-limited')
   })
+
+  it('refuses a tag ref that does not name a full commit object', async () => {
+    const { outcome, calls } = await check([design], {
+      [GITHUB_RELEASES]: [
+        { tag_name: 'v2.0.0', html_url: 'https://github.com/o/r/releases/tag/v2.0.0' },
+      ],
+      [ref]: { object: { type: 'commit', sha: 'main' } },
+    })
+    expect(resultFor(outcome, 'design').state).toBe('could-not-check')
+    expect(calls.map((call) => call.url)).toEqual([GITHUB_RELEASES, ref])
+  })
+
+  it('resolves a non-semver release tag for a commit row', async () => {
+    const tag = 'release-2026-11'
+    const { outcome, calls } = await check([design], {
+      [GITHUB_RELEASES]: [{ tag_name: tag, html_url: 'https://github.com/o/r/releases/tag/x' }],
+      [`https://api.github.com/repos/o/r/git/ref/tags/${tag}`]: {
+        object: { type: 'commit', sha: COMMIT },
+      },
+      [compare]: { status: 'ahead' },
+    })
+    const result = resultFor(outcome, 'design')
+    expect(result.state).toBe('update')
+    expect(result.tag).toBe(tag)
+    expect(calls).toHaveLength(3)
+  })
+
+  it('compares the newest published tag even when its version is lower', async () => {
+    const { outcome } = await check([design], {
+      [GITHUB_RELEASES]: [
+        { tag_name: 'v1.0.0', html_url: 'https://github.com/o/r/releases/tag/v1.0.0' },
+        { tag_name: 'v9.0.0', html_url: 'https://github.com/o/r/releases/tag/v9.0.0' },
+      ],
+      'https://api.github.com/repos/o/r/git/ref/tags/v1.0.0': {
+        object: { type: 'commit', sha: COMMIT },
+      },
+      [`https://api.github.com/repos/o/r/compare/${PIN}...${COMMIT}`]: { status: 'ahead' },
+    })
+    const result = resultFor(outcome, 'design')
+    expect(result.state).toBe('update')
+    expect(result.tag).toBe('v1.0.0')
+  })
 })
 
 describe('fork rows', () => {
@@ -272,6 +342,11 @@ describe('fork rows', () => {
     const result = resultFor(outcome, 'fork')
     expect(result.state).toBe('current')
     expect(result.detail).toContain('ahead')
+  })
+
+  it('treats unusable upstream metadata as a source failure', async () => {
+    const { outcome } = await check([fork], { [npmUrl]: { versions: { bad: {} } } })
+    expect(resultFor(outcome, 'fork').state).toBe('could-not-check')
   })
 })
 
@@ -355,6 +430,27 @@ describe('range rows', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('marks release information unavailable when no version is usable', async () => {
+    const { outcome } = await check(
+      [nodeRow],
+      { [NODE_INDEX]: [{ version: 'nope' }] },
+      { runtimes: { node: '24.18.0' } },
+    )
+    const result = resultFor(outcome, 'node')
+    expect(result.state).toBe('current')
+    expect(result.releaseAvailable).toBe(false)
+    expect(result.detail).toContain('unavailable')
+  })
+
+  it('reports needs attention below the floor and returns to current with the same bundle', async () => {
+    const below = await check([nodeRow], { __fail: true }, { runtimes: { node: '24.17.0' } })
+    const low = resultFor(below.outcome, 'node')
+    expect(low.state).toBe('needs-attention')
+    expect(low.releaseAvailable).toBe(false)
+    const inside = await check([nodeRow], { __fail: true }, { runtimes: { node: '24.18.0' } })
+    expect(resultFor(inside.outcome, 'node').state).toBe('current')
+  })
+
   it('reports could not check when the running runtime cannot be read', async () => {
     const { outcome } = await check([nodeRow], { [NODE_INDEX]: [] }, { runtimes: { node: '' } })
     expect(resultFor(outcome, 'node').state).toBe('could-not-check')
@@ -368,6 +464,105 @@ describe('request and time budgets', () => {
     }
     const { outcome } = await check([library], never, { totalMs: 25, perRequestMs: 1_000 })
     expect(resultFor(outcome, 'library').state).toBe('could-not-check')
+  })
+
+  it('keeps the request timeout active through a stalled response body', async () => {
+    const stalled = (): Response => new Response(new ReadableStream({ start() {} }))
+    const rows = Array.from({ length: 6 }, (_, index) =>
+      row({
+        id: `library-${String(index)}`,
+        shape: 'release',
+        pinned: '1.0.0',
+        source: { kind: 'npm', package: `library-${String(index)}` },
+      }),
+    )
+    const responses: Record<string, () => Response> = {}
+    for (const entry of rows) {
+      if (entry.source.kind === 'npm') {
+        responses[`https://registry.npmjs.org/${entry.source.package}`] = stalled
+      }
+    }
+    const { outcome } = await check(rows, responses, { totalMs: 200, perRequestMs: 25 })
+    expect(outcome.rows.every((entry) => entry.state === 'could-not-check')).toBe(true)
+    expect(outcome.rows.every((entry) => entry.releaseAvailable === false)).toBe(true)
+  })
+
+  it('keeps a range row local while a stalled body cannot answer', async () => {
+    const nodeRow = row({
+      id: 'node',
+      shape: 'range',
+      runtime: 'node',
+      range: '>=24.18.0 <25',
+      source: { kind: 'nodejs' },
+    })
+    const stalled = (): Response => new Response(new ReadableStream({ start() {} }))
+    const { outcome } = await check(
+      [nodeRow],
+      { 'https://nodejs.org/dist/index.json': stalled },
+      { totalMs: 60, perRequestMs: 20, runtimes: { node: '24.18.0' } },
+    )
+    const result = resultFor(outcome, 'node')
+    expect(result.state).toBe('current')
+    expect(result.releaseAvailable).toBe(false)
+    expect(result.detail).toContain('unavailable')
+  })
+
+  it('bounds a stalled presence lookup by the shared deadline', async () => {
+    const stalledPresence = row({
+      id: 'uv',
+      shape: 'presence',
+      source: { kind: 'github', repository: 'o/uv' },
+      presence: { command: 'uv', locations: ['path'] },
+    })
+    const budget = new CheckBudget({
+      fetcher: failingFetch().fetcher,
+      totalMs: 25,
+      perRequestMs: 1_000,
+      now: () => NOW.getTime(),
+    })
+    const outcome = await runCheck({
+      inventory: inventory([stalledPresence]),
+      budget,
+      runtimes: RUNNERS,
+      presence: {
+        platform: 'win32',
+        env: { PATH: 'bin', PATHEXT: '.EXE' },
+        home: 'home',
+        stat: () => new Promise(() => {}),
+      },
+      now: () => NOW,
+    })
+    expect(resultFor(outcome, 'uv').state).toBe('could-not-check')
+  })
+
+  it('carries a confirmed presence fact into a deadline row', async () => {
+    const cli = row({
+      id: 'openspec-cli',
+      shape: 'release',
+      pinned: '1.15.0',
+      source: { kind: 'npm', package: '@fission-ai/openspec' },
+      presence: { command: 'openspec', locations: ['path'] },
+    })
+    const network = fakeFetch({
+      'https://registry.npmjs.org/@fission-ai%2Fopenspec': () => new Promise<Response>(() => {}),
+    })
+    const budget = new CheckBudget({
+      fetcher: network.fetcher,
+      totalMs: 30,
+      perRequestMs: 1_000,
+      now: () => NOW.getTime(),
+    })
+    const outcome = await runCheck({
+      inventory: inventory([cli]),
+      budget,
+      runtimes: RUNNERS,
+      presence: presenceEnvironment({ files: ['bin\\openspec.exe'] }),
+      now: () => NOW,
+    })
+    const result = resultFor(outcome, 'openspec-cli')
+    expect(result.state).toBe('could-not-check')
+    expect(result.presence?.state).toBe('installed')
+    expect(network.calls).toHaveLength(1)
   })
 
   it('caps a commit row at four requests', async () => {

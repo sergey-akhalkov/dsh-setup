@@ -5,7 +5,7 @@
  * location wins over an earlier denial. No process is spawned.
  */
 
-import { statSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import type { PresenceLocationKind } from './inventory.js'
 
@@ -21,8 +21,8 @@ export interface PresenceEnvironment {
   readonly platform: NodeJS.Platform
   readonly env: Readonly<Record<string, string | undefined>>
   readonly home: string
-  /** Throws the filesystem error on absence or denial. */
-  readonly stat: (path: string) => { isFile(): boolean }
+  /** Resolves a file stat, or rejects with the filesystem error. */
+  readonly stat: (path: string) => Promise<{ isFile(): boolean }>
 }
 
 /** The real machine environment. */
@@ -31,7 +31,8 @@ export function systemPresenceEnvironment(): PresenceEnvironment {
     platform: process.platform,
     env: process.env,
     home: homedir(),
-    stat: (path) => statSync(path),
+    // Async stat keeps a blocked network-share lookup off the Host event loop.
+    stat: (path) => stat(path),
   }
 }
 
@@ -48,8 +49,16 @@ function joinPath(platform: NodeJS.Platform, ...parts: readonly string[]): strin
   return parts.filter((part) => part !== '').join(sep)
 }
 
-/** Executable file names for one command, including PATHEXT variants on Windows. */
-function executableNames(command: string, environment: PresenceEnvironment): string[] {
+/**
+ * Executable file names for one command. A Windows PATH lookup accepts only
+ * PATHEXT-suffixed files; `bare` adds the extensionless form for a location
+ * whose installer also probes it (the uv tool bin and venv).
+ */
+function executableNames(
+  command: string,
+  environment: PresenceEnvironment,
+  bare = false,
+): string[] {
   if (!isWindows(environment.platform)) return [command]
   const extensions = (environment.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
     .split(';')
@@ -57,7 +66,7 @@ function executableNames(command: string, environment: PresenceEnvironment): str
     .map((extension) => extension.toLowerCase())
   const lower = command.toLowerCase()
   if (extensions.some((extension) => lower.endsWith(extension))) return [command]
-  return ['', ...extensions].map((extension) => `${command}${extension}`)
+  return [...(bare ? [''] : []), ...extensions].map((extension) => `${command}${extension}`)
 }
 
 function pathDirectories(environment: PresenceEnvironment): string[] {
@@ -70,14 +79,9 @@ function pathDirectories(environment: PresenceEnvironment): string[] {
 }
 
 function uvToolBin(environment: PresenceEnvironment): string {
-  const configured = environment.env.UV_TOOL_BIN
+  const configured = environment.env.UV_TOOL_BIN_DIR
   if (configured !== undefined && configured !== '') return configured
-  if (isWindows(environment.platform)) {
-    const appData = environment.env.APPDATA
-    return appData === undefined || appData === ''
-      ? joinPath(environment.platform, environment.home, 'uv', 'bin')
-      : joinPath(environment.platform, appData, 'uv', 'bin')
-  }
+  // uv's default executable directory is the user bin on every platform.
   return joinPath(environment.platform, environment.home, '.local', 'bin')
 }
 
@@ -85,10 +89,10 @@ function uvToolRoot(environment: PresenceEnvironment): string {
   const configured = environment.env.UV_TOOL_DIR
   if (configured !== undefined && configured !== '') return configured
   if (isWindows(environment.platform)) {
-    const localAppData = environment.env.LOCALAPPDATA
-    return localAppData === undefined || localAppData === ''
+    const appData = environment.env.APPDATA
+    return appData === undefined || appData === ''
       ? joinPath(environment.platform, environment.home, 'uv', 'tools')
-      : joinPath(environment.platform, localAppData, 'uv', 'tools')
+      : joinPath(environment.platform, appData, 'uv', 'tools')
   }
   return joinPath(environment.platform, environment.home, '.local', 'share', 'uv', 'tools')
 }
@@ -99,28 +103,37 @@ export function candidatesFor(
   location: PresenceLocationKind,
   environment: PresenceEnvironment,
 ): string[] {
-  const names = executableNames(command, environment)
   if (location === 'path') {
     return pathDirectories(environment).flatMap((directory) =>
-      names.map((name) => joinPath(environment.platform, directory, name)),
+      executableNames(command, environment).map((name) =>
+        joinPath(environment.platform, directory, name),
+      ),
     )
   }
   if (location === 'home-bin') {
     const bin = joinPath(environment.platform, environment.home, '.local', 'bin')
-    return names.map((name) => joinPath(environment.platform, bin, name))
+    return executableNames(command, environment).map((name) =>
+      joinPath(environment.platform, bin, name),
+    )
   }
   if (location === 'uv-tool-bin') {
     const bin = uvToolBin(environment)
-    return names.map((name) => joinPath(environment.platform, bin, name))
+    return executableNames(command, environment, true).map((name) =>
+      joinPath(environment.platform, bin, name),
+    )
   }
   const root = uvToolRoot(environment)
-  const venvNames = isWindows(environment.platform)
-    ? names.flatMap((name) => [
-        joinPath(environment.platform, root, command, 'Scripts', name),
-        joinPath(environment.platform, root, command, 'bin', name),
-      ])
-    : [joinPath(environment.platform, root, command, 'bin', command)]
-  return venvNames
+  if (!isWindows(environment.platform)) {
+    return [joinPath(environment.platform, root, command, 'bin', command)]
+  }
+  // The installer probes an executable under Scripts and an extensionless
+  // script under bin; keep those explicit candidates scoped to this location.
+  return [
+    ...executableNames(command, environment).map((name) =>
+      joinPath(environment.platform, root, command, 'Scripts', name),
+    ),
+    joinPath(environment.platform, root, command, 'bin', command),
+  ]
 }
 
 /**
@@ -130,16 +143,17 @@ export function candidatesFor(
  * @param environment - injected platform, environment, home, and guarded stat.
  * @returns the installed path, a confirmed absence, or could not check.
  */
-export function resolvePresence(
+export async function resolvePresence(
   command: string,
   locations: readonly PresenceLocationKind[],
   environment: PresenceEnvironment,
-): PresenceResult {
+): Promise<PresenceResult> {
   let denied = false
   for (const location of locations) {
     for (const candidate of candidatesFor(command, location, environment)) {
       try {
-        if (environment.stat(candidate).isFile()) return { state: 'installed', path: candidate }
+        if ((await environment.stat(candidate)).isFile())
+          return { state: 'installed', path: candidate }
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         if (code === 'ENOENT' || code === 'ENOTDIR') continue

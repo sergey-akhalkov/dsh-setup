@@ -17,6 +17,11 @@ export interface Version {
 export interface Bound {
     readonly operator: '>=' | '>' | '<';
     readonly version: Version;
+    /**
+     * True for a partial bound (`<25`, `<25.0`) and a tilde/caret ceiling: its
+     * filled tuple excludes prereleases of that tuple, like semver's `-0` form.
+     */
+    readonly partial?: boolean;
 }
 /** A normalized `>=a <b` window; the ceiling is always exclusive. */
 export interface NormalizedRange {
@@ -50,7 +55,7 @@ export declare function satisfiesRange(version: Version, range: NormalizedRange,
 export type RangePosition = 'below' | 'inside' | 'outside' | 'at-or-above' | 'invalid';
 /** Classify a running version against the declared range text. */
 export declare function rangePosition(running: string, rangeText: string, includePrerelease?: boolean): RangePosition;
-/** True only for an `https` URL without credentials. */
+/** True only for an `https` URL without credentials or whitespace/control text. */
 export declare function validHttpsUrl(text: string): boolean;
 /** The highest version in a list, or undefined for an empty/invalid list. */
 export declare function newestVersion(versions: readonly string[]): Version | undefined;

@@ -34,10 +34,15 @@ export declare class CheckBudget {
     /** Remaining total budget in milliseconds. */
     remaining(): number;
     /**
-     * Fetch one URL inside the budget. The caller must have reserved the
-     * request against its row's cap.
+     * Consume one request inside the budget: the timer, abort signal, and
+     * concurrency slot stay active until `read` finishes with the body.
      */
-    fetch(url: string): Promise<Response>;
+    request<T>(url: string, read: (response: Response) => Promise<T>): Promise<T>;
+}
+/** One parsed JSON page and whether the source advertises another page. */
+export interface JsonPage {
+    readonly body: unknown;
+    readonly hasNext: boolean;
 }
 /** A row-scoped request allowance. */
 export declare class RowBudget {
@@ -45,6 +50,7 @@ export declare class RowBudget {
     constructor(budget: CheckBudget, max: number);
     /** Requests this row made so far. */
     get count(): number;
+    page(url: string): Promise<JsonPage>;
     json(url: string): Promise<unknown>;
 }
 /** One published release: a comparable version and its page. */
@@ -63,6 +69,17 @@ export declare function npmReleases(row: RowBudget, name: string): Promise<Relea
 export declare function pypiReleases(row: RowBudget, name: string): Promise<Release[]>;
 /** GitHub published releases, newest API order, with their tag names. */
 export declare function githubReleases(row: RowBudget, repository: string): Promise<Release[]>;
+/** One released tag, in GitHub's newest-publication order. */
+export interface ReleaseTag {
+    readonly tag: string;
+    readonly link: string;
+}
+/**
+ * GitHub published tags in newest-publication order. A commit row compares the
+ * newest published tag, not the highest semantic version, so non-semver tags
+ * stay eligible.
+ */
+export declare function githubReleaseTags(row: RowBudget, repository: string): Promise<ReleaseTag[]>;
 /** Node.js release versions from the distribution index. */
 export declare function nodeReleases(row: RowBudget): Promise<Release[]>;
 /** The newest release tag's commit for a commit row. */
@@ -70,8 +87,8 @@ export interface TagCommit {
     readonly tag: string;
     readonly commit: string;
 }
-/** Resolve the newest release tag to its commit, reading a tag object when annotated. */
-export declare function newestTagCommit(row: RowBudget, repository: string, releases: readonly Release[]): Promise<TagCommit>;
+/** Resolve one release tag to its commit, reading a tag object when annotated. */
+export declare function tagCommit(row: RowBudget, repository: string, tag: string): Promise<TagCommit>;
 /** The compare status of pinned...tagCommit. */
 export type CompareStatus = 'ahead' | 'behind' | 'identical' | 'diverged';
 /** Compare two commits by ancestry. */

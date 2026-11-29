@@ -13,6 +13,7 @@ interface AcceptanceFixture {
   readonly runtimes: { readonly dsh: string; readonly node: string }
   readonly rowIds: readonly string[]
   readonly presence: { readonly files: readonly string[]; readonly denied: readonly string[] }
+  readonly planLines: readonly string[]
   readonly responses: Readonly<Record<string, unknown>>
 }
 
@@ -93,14 +94,7 @@ describe('dated acceptance replay', () => {
 
     const plan = updatePlan(rows, selection)
     expect(plan.count).toBe(4)
-    expect(plan.text).toContain('- OpenSpec assets: 1.15.0 -> 1.17.0')
-    expect(plan.text).toContain('Run: pnpm openspec:update --version 1.17.0')
-    expect(plan.text).toContain(
-      '- huashu-design bundle: 937113133ae446a69ea19d4ceed6cbd2ed3c7735 -> cccccccccccccccccccccccccccccccccccccccc',
-    )
-    expect(plan.text).toContain('- subagent-codex fork: 0.2.1-rc.3 -> 0.3.0')
-    expect(plan.text).toContain('- pnpm: 11.28.5 -> 11.28.6')
-    expect(plan.text).toContain('Run: npm install --global pnpm@11.28.6')
+    expect(plan.lines.map((line) => line.text)).toEqual(fixture.planLines)
     expect(plan.text.indexOf('Machine work')).toBeLessThan(plan.text.indexOf('- pnpm'))
     expect(network.calls).toHaveLength(9)
   })
