@@ -148,7 +148,7 @@ export function taskLanes(markdown) {
     // Only the actual final level-2 heading can be the plan tail; a serial
     // heading in the middle stays ordinary gated work.
     const last = lanes.at(-1);
-    if (last !== undefined && last.serial && last.resources.length > 0) {
+    if (last?.serial && last.resources.length > 0) {
         lanes[last.n - 1] = { ...last, tail: true };
     }
     return lanes;

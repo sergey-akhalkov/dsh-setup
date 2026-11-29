@@ -220,6 +220,34 @@ function embedCommand(): string {
   return existsSync(local) ? local : 'hindsight-embed'
 }
 
+/**
+ * The command that starts the installed local daemon: the installer's start
+ * script when it exists on Windows (it selects the default profile and the TLS
+ * bundle even when the uv tool is off PATH), otherwise the tool itself.
+ */
+export function daemonStartCommand(
+  platform: NodeJS.Platform,
+  startScript: string,
+  scriptExists: boolean,
+): { command: string; args: string[] } {
+  if (platform === 'win32' && scriptExists) {
+    return {
+      command: 'powershell.exe',
+      args: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        startScript,
+      ],
+    }
+  }
+  return { command: embedCommand(), args: ['daemon', 'start'] }
+}
+
 function resolvedApiUrl(config: HindsightConfig, machine: MachineConfig): string {
   return (
     machine.harnesses?.dsh?.apiUrl ??
@@ -254,7 +282,9 @@ async function startLocalDaemon(config: HindsightConfig): Promise<void> {
       env.SSL_CERT_FILE = cert
       env.REQUESTS_CA_BUNDLE = cert
     }
-    const child = spawn(embedCommand(), ['daemon', 'start'], {
+    const startScript = join(homedir(), '.hindsight', 'start-hindsight.ps1')
+    const start = daemonStartCommand(process.platform, startScript, existsSync(startScript))
+    const child = spawn(start.command, start.args, {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,

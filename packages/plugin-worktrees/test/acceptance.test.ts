@@ -191,16 +191,6 @@ async function reportFiles(root: string): Promise<string[]> {
 /** The catch-up delay plus a full repository read under a loaded runner. */
 const REPORT_WAIT_MS = 120_000
 
-/** Wait for the discovery catch-up's report instead of assuming a fixed sleep. */
-async function waitForReportFiles(root: string): Promise<string[]> {
-  const started = Date.now()
-  for (;;) {
-    const reports = await reportFiles(root)
-    if (reports.length > 0 || Date.now() - started > REPORT_WAIT_MS) return reports
-    await sleep(500)
-  }
-}
-
 function reportRows(
   rows: readonly { path: string; status: string; reason: string; error?: string }[],
   container: string,
@@ -555,7 +545,7 @@ describe('acceptance: worktree cleanup', { retry: 0 }, () => {
   })
 
   it('schedules a sweep for a workspace an agent identifies after mount', {
-    timeout: 120_000,
+    timeout: 180_000,
   }, async () => {
     const first = await createFixture('worktrees-acceptance-mount-')
     const harness = await applyHarness(first.root)
@@ -564,16 +554,22 @@ describe('acceptance: worktree cleanup', { retry: 0 }, () => {
     const lateRoot = join(container, 'repo')
     await initRepo(lateRoot)
     try {
+      // The harness pins one report root for the whole mount, so the late sweep writes there.
+      const reportsRoot = join(first.root, '..', basename(first.root) + '-reports')
+      const seen = await reportFiles(first.root)
       // No route is called for the late workspace: only agent/created identifies it.
       const before = worktreePaths(lateRoot)
       harness.emitAgent('session-2', lateRoot)
-      const reports = await waitForReportFiles(lateRoot)
+      const started = Date.now()
+      let reports: string[] = []
+      for (;;) {
+        reports = (await reportFiles(first.root)).filter((name) => !seen.includes(name))
+        if (reports.length > 0 || Date.now() - started > REPORT_WAIT_MS) break
+        await sleep(500)
+      }
       expect(reports.length).toBeGreaterThanOrEqual(1)
       const payload = JSON.parse(
-        await readFile(
-          join(lateRoot, '..', basename(lateRoot) + '-reports', reports[0] as string),
-          'utf8',
-        ),
+        await readFile(join(reportsRoot, reports[0] as string), 'utf8'),
       ) as { trigger?: string }
       expect(payload.trigger).toBe('startup')
       const after = worktreePaths(lateRoot)

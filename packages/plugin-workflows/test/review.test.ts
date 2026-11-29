@@ -3002,6 +3002,207 @@ describe('stored verdict settlement', () => {
     ).toBe(blocked)
   })
 
+  it('refreshes the class summary when the record changes at the same digest', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const definition = taskDefinition()
+    const step = definition.steps[0]
+    if (step === undefined) throw new Error('test step missing')
+    const context = { workspace: root, values: { name: 'auth', taskId: TASK_ID } }
+    const settled = (className: ReviewFinding['class']) => ({
+      record: settledTaskRecord({
+        findings: [testFinding({ class: className }), testFinding({ class: className })],
+      }),
+      verdict: 'FINDINGS' as const,
+      digest: TASK_DIGEST,
+      recordPath: taskRecordPath(),
+      covered: [TASK_ID],
+    })
+    const first = await settleStoredReviewRound({
+      run: baseRun(definition),
+      definition,
+      step,
+      context,
+      settled: settled('missing-test'),
+      now: 2_000,
+    })
+    expect(first.steps.find((entry) => entry.id === 'review')?.reason).toContain('missing-test (2)')
+    const replacement = settled('api-contract')
+    const refreshed = await settleStoredReviewRound({
+      run: first,
+      definition,
+      step,
+      context,
+      settled: replacement,
+      now: 3_000,
+    })
+    const reason = refreshed.steps.find((entry) => entry.id === 'review')?.reason ?? ''
+    expect(reason).toContain('api-contract (2)')
+    expect(reason).not.toContain('missing-test (2)')
+    // The refreshed step is now the current settlement: an unchanged repeat
+    // writes nothing.
+    expect(
+      await settleStoredReviewRound({
+        run: refreshed,
+        definition,
+        step,
+        context,
+        settled: replacement,
+        now: 4_000,
+      }),
+    ).toBe(refreshed)
+  })
+
+  it('preserves an unchanged step whose reason came from another formatter', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const definition = taskDefinition()
+    const step = definition.steps[0]
+    if (step === undefined) throw new Error('test step missing')
+    const context = { workspace: root, values: { name: 'auth', taskId: TASK_ID } }
+    const findings = [
+      testFinding({ class: 'missing-test' }),
+      testFinding({ class: 'missing-test' }),
+    ]
+    const findingsSettled = {
+      record: settledTaskRecord({ findings }),
+      verdict: 'FINDINGS' as const,
+      digest: TASK_DIGEST,
+      recordPath: taskRecordPath(),
+      covered: [TASK_ID],
+    }
+    const blocked = await settleStoredReviewRound({
+      run: baseRun(definition),
+      definition,
+      step,
+      context,
+      settled: findingsSettled,
+      now: 2_000,
+    })
+    const originalReason = blocked.steps.find((entry) => entry.id === step.id)?.reason ?? ''
+    const suffixStart = originalReason.indexOf('; concentrated classes:')
+    const classSuffix = suffixStart === -1 ? '' : originalReason.slice(suffixStart)
+    const reformatted = {
+      ...blocked,
+      steps: blocked.steps.map((entry) =>
+        entry.id === step.id
+          ? {
+              ...entry,
+              reason: `the recovered review is blocked on FINDINGS${classSuffix}`,
+            }
+          : entry,
+      ),
+    }
+    expect(
+      await settleStoredReviewRound({
+        run: reformatted,
+        definition,
+        step,
+        context,
+        settled: findingsSettled,
+        now: 3_000,
+      }),
+    ).toBe(reformatted)
+    const errorSettled = {
+      record: settledTaskRecord({
+        verdict: 'ERROR',
+        failureClass: 'invalid-output',
+        findings,
+      }),
+      verdict: 'ERROR' as const,
+      digest: TASK_DIGEST,
+      recordPath: taskRecordPath(),
+      covered: [TASK_ID],
+    }
+    const failed = await settleStoredReviewRound({
+      run: baseRun(definition),
+      definition,
+      step,
+      context,
+      settled: errorSettled,
+      now: 2_000,
+    })
+    const failedReason = failed.steps.find((entry) => entry.id === step.id)?.reason ?? ''
+    const failedSuffixStart = failedReason.indexOf('; concentrated classes:')
+    const failedSuffix = failedSuffixStart === -1 ? '' : failedReason.slice(failedSuffixStart)
+    const recovered = {
+      ...failed,
+      steps: failed.steps.map((entry) =>
+        entry.id === step.id
+          ? {
+              ...entry,
+              state: 'blocked' as const,
+              reason: `the recovered review is blocked on ERROR${failedSuffix}`,
+            }
+          : entry,
+      ),
+    }
+    expect(
+      await settleStoredReviewRound({
+        run: recovered,
+        definition,
+        step,
+        context,
+        settled: errorSettled,
+        now: 3_000,
+      }),
+    ).toBe(recovered)
+  })
+
+  it('refreshes a replacement by structured verdict and distinct classes, not free text', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const definition = taskDefinition()
+    const step = definition.steps[0]
+    if (step === undefined) throw new Error('test step missing')
+    const context = { workspace: root, values: { name: 'auth', taskId: TASK_ID } }
+    const failed = await settleStoredReviewRound({
+      run: baseRun(definition),
+      definition,
+      step,
+      context,
+      settled: {
+        record: settledTaskRecord({
+          verdict: 'ERROR',
+          failureClass: 'invalid-output',
+          error: 'the reviewer mentioned FINDINGS in its prose',
+          findings: [
+            testFinding({ class: 'missing-test' }),
+            testFinding({ class: 'missing-test' }),
+          ],
+        }),
+        verdict: 'ERROR' as const,
+        digest: TASK_DIGEST,
+        recordPath: taskRecordPath(),
+        covered: [TASK_ID],
+      },
+      now: 2_000,
+    })
+    const refreshed = await settleStoredReviewRound({
+      run: failed,
+      definition,
+      step,
+      context,
+      settled: {
+        record: settledTaskRecord({
+          findings: [
+            testFinding({ class: 'missing-test' }),
+            testFinding({ class: 'api-contract' }),
+          ],
+        }),
+        verdict: 'FINDINGS' as const,
+        digest: TASK_DIGEST,
+        recordPath: taskRecordPath(),
+        covered: [TASK_ID],
+      },
+      now: 3_000,
+    })
+    const reason = refreshed.steps.find((entry) => entry.id === 'review')?.reason ?? ''
+    expect(reason).toContain('FINDINGS')
+    expect(reason).not.toContain('the reviewer mentioned FINDINGS')
+    expect(reason).not.toContain('concentrated classes:')
+  })
+
   it('settles a terminal ERROR with its class and keeps an empty-findings text', async () => {
     const root = await workspace()
     roots.push(root)

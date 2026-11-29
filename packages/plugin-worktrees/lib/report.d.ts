@@ -51,6 +51,8 @@ export interface ReportStoreOptions {
     readonly repositoryId?: string;
     /** Refuse every write and read because the repository identity is unknown. */
     readonly unavailable?: boolean;
+    /** Every checkout of the repository; the store must be outside all of them. */
+    readonly checkouts?: readonly string[];
     /** Re-prove the enrolled repository identity before writing or pruning. */
     readonly verify?: () => Promise<boolean>;
     /** Test seam: runs after the directory check and before a publish or prune step. */

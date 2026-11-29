@@ -280,7 +280,7 @@ async function migrateLegacyStore(workspace, root) {
             continue;
         const legacy = await readReservations(worktree);
         merged ??= await readReservations(root);
-        let changed = false;
+        let added = false;
         for (const entry of legacy) {
             if (merged.some((current) => current.root === entry.root &&
                 current.callId === entry.callId &&
@@ -288,9 +288,12 @@ async function migrateLegacyStore(workspace, root) {
                 continue;
             }
             merged.push(entry);
-            changed = true;
+            added = true;
         }
-        if (changed)
+        // Remove only a legacy file whose entries were all already present; a file
+        // that contributed new entries stays retryable until the next pass sees only
+        // duplicates.
+        if (!added)
             legacyFiles.push(legacyPath);
     }
     if (merged !== undefined) {
@@ -324,7 +327,7 @@ export async function reserveLaneRoot(workspace, input, options = {}) {
             entry.callId === input.callId &&
             entry.session === input.session);
         if (same !== undefined)
-            return { ok: true };
+            return { ok: true, store: root };
         const existing = reservations.find((entry) => entry.root === input.root &&
             !(entry.callId === input.callId && entry.session === input.session));
         if (existing !== undefined) {
@@ -343,7 +346,7 @@ export async function reserveLaneRoot(workspace, input, options = {}) {
                 updatedAt: now,
             },
         ]);
-        return { ok: true };
+        return { ok: true, store: root };
     }, options.ownerWriter);
 }
 /** Bind the reserved root to the live child handle once the start is observed. */

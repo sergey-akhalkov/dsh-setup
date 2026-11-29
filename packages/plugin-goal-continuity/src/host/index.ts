@@ -6994,12 +6994,8 @@ function laneStartOf(
   const tag = tags[0] as LaneStartTag
   const workspace = workspaceFor(ctx, agent)
   const recordRoot = stateWorkspaceFor(ctx, agent)
-  const cwd =
-    typeof args.cwd === 'string'
-      ? args.cwd
-      : typeof args.workdir === 'string'
-        ? args.workdir
-        : undefined
+  // The installed subagent tool forwards only cwd; workdir is a shell field.
+  const cwd = typeof args.cwd === 'string' ? args.cwd : undefined
   if (tag.kind === 'plan') {
     const change = tag.change ?? ''
     const heading = planHeadings(workspace, change)?.find((entry) => entry.n === tag.n)
@@ -7207,6 +7203,9 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
           if (receipt !== handle && !tokens.has(handle) && !tokens.has(runId)) continue
           releasePending(state, pending)
         }
+        // A reloaded host has no in-memory map: the durable store still owns the
+        // reservation, so always release by the scoped child identity.
+        void releaseLaneRootByChild(workspace(), handle, session()).catch(() => undefined)
         const reserved = state.laneRootChildren.get(handle)
         if (reserved !== undefined) {
           state.laneRootChildren.delete(handle)
@@ -7332,8 +7331,16 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         const subagents = optionalService<SubagentRuntime>(ctx, 'subagents')
         let resolved: string | undefined
         if (subagents !== undefined) {
+          const valueName =
+            typeof result.value === 'object' && result.value !== null
+              ? (result.value as { name?: unknown }).name
+              : undefined
           const receipt =
-            /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(
+            (typeof valueName === 'string' &&
+            /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*$/u.test(valueName)
+              ? valueName
+              : undefined) ??
+            /started\s+(?:subagent\s+)?([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(
               text,
             )?.[1] ??
             /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(text)?.[1]
@@ -7446,7 +7453,7 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
         ...target,
         callId,
         root: checked.root,
-        store: checked.root,
+        store: reserved.store,
       })
       return next()
     } catch (error) {

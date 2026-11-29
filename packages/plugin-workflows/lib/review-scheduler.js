@@ -3,7 +3,7 @@ import { readFile, unlink } from 'node:fs/promises';
 import { reviewDigest } from './evidence.js';
 import { beginReviewAttempt, containedRecordTarget, publishReviewOutcome, readReviewRecordFingerprint, recordReviewFailure, sectionReviewDigest, } from './review.js';
 import { ReviewQueue, retryDelayMs, } from './review-queue.js';
-import { readReviewThreadEntry } from './review-snapshot.js';
+import { readReviewThreadEntry, readReviewThreadSequence, } from './review-snapshot.js';
 import { settleStep } from './runs.js';
 function liveIdentity(input) {
     return `${input.workspace}\u0000${input.rule}\u0000${input.change}\u0000${input.taskId ?? ''}\u0000${input.phase ?? ''}\u0000${input.digest ?? ''}\u0000${input.reviewer ?? ''}`;
@@ -513,12 +513,40 @@ export class ReviewScheduler {
         // A retry of the same run is a distinct settlement even when it resumes the
         // same provider thread: the run id alone is not an attempt identity.
         const settlement = entry.settlementId ?? randomUUID();
+        let committed;
         try {
-            await this.host.preserveThreads(entry.workspace, entry.snapshotKey, reviewCwdOf(entry), sequence, settlement);
+            const preserved = await this.host.preserveThreads(entry.workspace, entry.snapshotKey, reviewCwdOf(entry), sequence, settlement);
+            committed = typeof preserved === 'number' ? preserved : undefined;
         }
         catch {
             // A failed or synchronously throwing preservation never blocks the
             // verdict settlement; the map is best effort.
+            committed = undefined;
+        }
+        // The serialized merge returns the sequence it committed; a retry of this
+        // admission prepares from that baseline, never from a post-commit re-read.
+        if (typeof committed === 'number' && committed > sequence) {
+            entry.request = {
+                ...entry.request,
+                prepared: { ...entry.request.prepared, threadSequence: committed },
+            };
+        }
+        else if (typeof committed !== 'number') {
+            // No provider entry means the merge had nothing to return; the durable
+            // map may still have advanced (a failed preparation read supplied 0).
+            // Refresh before the retry so it prepares at the committed baseline.
+            try {
+                const durable = await readReviewThreadSequence(entry.workspace, entry.snapshotKey);
+                if (durable > sequence) {
+                    entry.request = {
+                        ...entry.request,
+                        prepared: { ...entry.request.prepared, threadSequence: durable },
+                    };
+                }
+            }
+            catch {
+                // A transient read leaves the prepared sequence as it was.
+            }
         }
     }
     /** Publish the settled attempt, then release or quarantine the key. */
@@ -546,6 +574,7 @@ export class ReviewScheduler {
                     ...this.attemptRequest(entry),
                     error: 'the reviewer teardown could not be confirmed, so its verdict is not published; the review slot stays held until teardown completes',
                     failureClass: 'timeout',
+                    thread: outcome.thread,
                 }).catch(() => undefined);
                 if (failure !== undefined) {
                     await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
@@ -569,6 +598,7 @@ export class ReviewScheduler {
                     ...this.attemptRequest(entry),
                     error: `reviewed inputs changed after the reviewer finished: ${reason}`,
                     failureClass: 'reviewed-inputs-changed',
+                    thread: outcome.thread,
                 }).catch(() => undefined);
                 if (failure !== undefined) {
                     await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);

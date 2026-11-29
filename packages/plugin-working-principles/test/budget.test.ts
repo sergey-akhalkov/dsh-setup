@@ -14,13 +14,20 @@ import { alwaysOnFooter } from '../lib/index.js'
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
 const contractPath = join(packageDir, 'assets', 'working-principles', 'contract.md')
 const contract = readFileSync(contractPath, 'utf8')
-// The longest effective policy value is the rendered worst case for the budget.
-const renderedContract = contract.replace('{{goal_default_on_pending}}', 'disabled')
-const sectionBytes = Buffer.byteLength(`${renderedContract}${alwaysOnFooter()}`, 'utf8')
+// Every supported policy value is measured; the largest rendering is the worst case.
+const POLICY_VALUES = ['disabled', 'enabled (reversible)', 'enabled (operational)']
+const sectionBytes = Math.max(
+  ...POLICY_VALUES.map((value) =>
+    Buffer.byteLength(
+      `${contract.replace('{{goal_default_on_pending}}', value)}${alwaysOnFooter()}`,
+      'utf8',
+    ),
+  ),
+)
 const contractBytes = Buffer.byteLength(contract, 'utf8')
 const estimatedTokens = sectionBytes / 4
 
-const BUDGET_TOKENS = 1500
+const BUDGET_TOKENS = 1575
 const MINIMUM_BYTES = 3200
 // Derived from the same two inputs the token check uses, so the caps cannot drift.
 const MAXIMUM_BYTES = BUDGET_TOKENS * 4 - Buffer.byteLength(alwaysOnFooter(), 'utf8')
@@ -197,5 +204,14 @@ describe('always-on contract budget', () => {
     )
     expect(section).toContain('`bottleneck`')
     expect(section).toContain('blocking lanes, remedy')
+  })
+  it('bounds the cost of a verification round', () => {
+    const claims = (contract.split('## Claims are evidence or they are nothing')[1] ?? '').replace(
+      /\s+/gu,
+      ' ',
+    )
+    expect(claims).toContain('Check cost: a narrow check per commit')
+    expect(claims).toContain('one full gate at the first handoff')
+    expect(claims).toContain('a configured command outranks')
   })
 })

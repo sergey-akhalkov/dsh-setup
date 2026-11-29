@@ -488,9 +488,9 @@ export function reviewUnitSummary(
     const task = unit.missing[0]
     if (task === undefined) return `change "${change}" has no outstanding review unit`
     if (settledNote !== undefined) {
-      return `change "${change}" task "${clipped(task.number + ' ' + task.text, 40)}" (${task.id}): ${settledNote}`
+      return `change "${change}" task "${clipped(`${task.number} ${task.text}`, 40)}" (${task.id}): ${settledNote}`
     }
-    return `change "${change}" task "${clipped(task.number + ' ' + task.text, 40)}" (${task.id}): no ${rule} PASS${live}`
+    return `change "${change}" task "${clipped(`${task.number} ${task.text}`, 40)}" (${task.id}): no ${rule} PASS${live}`
   }
   if (settledNote !== undefined) {
     return `change "${change}" section "${clipped(section.key, 40)}": covered ${boundedNumbers(unit.covered)}; ${settledNote}`
@@ -671,7 +671,7 @@ function laneWorkerCall(
   const worktree = `wt-${change}-${lane.n}`
   const branch = `lane-${change}-${lane.n}`
   const owned = lane.owned.length === 0 ? 'the heading' : lane.owned.join(', ')
-  const sibling = options.leadRoot.replace(/[\\/]+$/u, '') + '/../' + worktree
+  const sibling = `${options.leadRoot.replace(/[\\/]+$/u, '')}/../${worktree}`
   const relativeCheckout = relative(options.sessionCwd, sibling).replaceAll('\\', '/')
   const leadRelative = relative(options.sessionCwd, options.leadRoot).replaceAll('\\', '/') || '.'
   const cwd = lane.mode === 'write' ? relativeCheckout : leadRelative
@@ -964,11 +964,7 @@ export async function lanePlanEvidence(
     const heading = headings.find((entry) => entry.title === note.lane)
     const resourceEntry = resource === undefined ? undefined : `resource:${resource}`
     const heldTail = heldSerialTail(headings, unfinishedPreambleTasks(plan))
-    if (
-      resourceEntry !== undefined &&
-      heading !== undefined &&
-      heading.resources.includes(resourceEntry)
-    ) {
+    if (resourceEntry && heading?.resources.includes(resourceEntry)) {
       // The note decides its lane only when another *runnable* peer owns the
       // same resource: a blocked peer or the held tail is not a serial group.
       const peer = headings.some(

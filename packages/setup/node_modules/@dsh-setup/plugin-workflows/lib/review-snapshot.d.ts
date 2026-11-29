@@ -21,7 +21,7 @@ export declare function readReviewThreadEntry(cwd: string, key: string): Promise
  * stale checkout cannot overwrite it. Best effort: a missing provider map is a
  * no-op and a write fault never throws.
  */
-export declare function mergeReviewThread(workspace: string, key: string, reviewCwd: string, sequence: number, settlement?: string): Promise<void>;
+export declare function mergeReviewThread(workspace: string, key: string, reviewCwd: string, sequence: number, settlement?: string): Promise<number | undefined>;
 /**
  * Move one unit's snapshot lease baseline to the durable settlement sequence a
  * merge just established, keeping its key, owner, and renewing expiry. Only the

@@ -969,6 +969,7 @@ async function readFlagged(
   )
   // Verify containment before Git hashes a flagged path: hash-object follows an
   // intermediate junction even though the leaf itself is a plain file.
+  const symlinked = new Set<string>()
   for (const entry of flaggedPaths) {
     const leaf = await containedLeaf(cwd, entry.path)
     if (leaf === undefined) {
@@ -985,15 +986,7 @@ async function readFlagged(
     try {
       const stats = await lstat(leaf.path)
       if ((indexEntries.get(entry.path)?.mode ?? '') !== '120000' && stats.isSymbolicLink()) {
-        return {
-          flagged: flaggedPaths.map((item) => ({
-            path: item.path,
-            tag: item.tag,
-            differs: true,
-          })),
-          complete: false,
-          issue: `flagged file "${entry.path}" changed to a symlink before hashing`,
-        }
+        symlinked.add(entry.path)
       }
     } catch (error) {
       return {
@@ -1005,6 +998,17 @@ async function readFlagged(
         complete: false,
         issue: `flagged file "${entry.path}" could not be inspected: ${errorText(error)}`,
       }
+    }
+  }
+  if (symlinked.size > 0) {
+    return {
+      flagged: flaggedPaths.map((item) => ({
+        path: item.path,
+        tag: item.tag,
+        differs: symlinked.has(item.path),
+      })),
+      complete: false,
+      issue: `flagged file "${[...symlinked][0] as string}" changed to a symlink before hashing`,
     }
   }
   let hashes: string[] = []
@@ -1554,6 +1558,26 @@ export async function readWorktree(
     }
   }
   const ignored = await readIgnored(resolved, cwd)
+  // The ignored inventory and final containment walk can race an invisible
+  // flagged edit; take one last flagged snapshot after them.
+  try {
+    const settled = await readFlagged(resolved, cwd)
+    const key = (list: readonly FlaggedFile[]): string =>
+      list
+        .map((file) => `${file.path}\u0000${file.tag}\u0000${file.differs ? '1' : '0'}`)
+        .sort()
+        .join('\u0001')
+    if (key(settled.flagged) !== key(flagged)) {
+      flaggedComplete = false
+      flaggedIssue = 'a flagged file changed during the final inventory read'
+    }
+    flagged = settled.flagged
+    if (!settled.complete) flaggedComplete = false
+    if (flaggedIssue === undefined && settled.issue !== undefined) flaggedIssue = settled.issue
+  } catch (error) {
+    flaggedComplete = false
+    flaggedIssue ??= `the flagged-file state could not be settled: ${errorText(error)}`
+  }
   const activity = await activityMsFor(cwd, [
     ...status.changed.map((file) => file.path),
     // Only a verified differing flagged file is activity; touching an
@@ -1879,67 +1903,80 @@ export async function readRepository(
   const resolved = optionsWithDefaults(options)
   const identity = await resolveRepositoryIdentity(workspace, options)
   const checkouts = await listCheckouts(workspace, options)
-  let stalled = false
-  const facts = await mapLimit(checkouts, resolved.worktreeConcurrency, async (checkout) => {
-    if (stalled) {
-      return incompleteWorktreeFacts(
-        checkout,
-        'a previous worktree read did not stop after its deadline',
-      )
-    }
-    const controller = new AbortController()
-    let expired = false
-    let releaseBound: (() => void) | undefined
-    let shutdown: ReturnType<typeof setTimeout> | undefined
-    const bound = new Promise<undefined>((settle) => {
-      releaseBound = () => settle(undefined)
-    })
-    const timer = setTimeout(() => {
-      expired = true
-      controller.abort(new Error('the worktree read exceeded its deadline'))
-      // A filesystem call can ignore the abort. Bound the caller's wait, but
-      // stop starting rows once no slot can make progress.
-      shutdown = setTimeout(() => releaseBound?.(), 2_000)
-    }, resolved.worktreeTimeoutMs)
-    try {
-      // The slot stays reserved until the aborted read actually settles; the
-      // cancellation starts at the configured deadline, not a fixed shim.
-      const read = readWorktree(checkout, identity, options, controller.signal, true)
-      const result = await Promise.race([read, bound])
-      if (result === undefined) {
-        stalled = true
-        return incompleteWorktreeFacts(
-          checkout,
-          `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms and did not stop`,
-        )
-      }
-      return expired
-        ? incompleteWorktreeFacts(
+  const facts: Array<WorktreeFacts | undefined> = Array.from({ length: checkouts.length })
+  let next = 0
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const index = next
+      next += 1
+      const checkout = checkouts[index]
+      if (checkout === undefined) return
+      const controller = new AbortController()
+      let expired = false
+      let releaseBound: (() => void) | undefined
+      let shutdown: ReturnType<typeof setTimeout> | undefined
+      const bound = new Promise<undefined>((settle) => {
+        releaseBound = () => settle(undefined)
+      })
+      const timer = setTimeout(() => {
+        expired = true
+        controller.abort(new Error('the worktree read exceeded its deadline'))
+        // A filesystem call can ignore the abort. This worker retires after the
+        // caller bound; the other workers keep draining the queue.
+        shutdown = setTimeout(() => releaseBound?.(), 2_000)
+      }, resolved.worktreeTimeoutMs)
+      try {
+        const read = readWorktree(checkout, identity, options, controller.signal, true)
+        const result = await Promise.race([read, bound])
+        if (result === undefined) {
+          facts[index] = incompleteWorktreeFacts(
             checkout,
-            `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms`,
+            `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms and did not stop`,
           )
-        : result
-    } catch (error) {
-      return incompleteWorktreeFacts(checkout, `the worktree read failed: ${errorText(error)}`)
-    } finally {
-      clearTimeout(timer)
-      if (shutdown !== undefined) clearTimeout(shutdown)
+          return
+        }
+        facts[index] = expired
+          ? incompleteWorktreeFacts(
+              checkout,
+              `the worktree read exceeded ${String(resolved.worktreeTimeoutMs)} ms`,
+            )
+          : result
+      } catch (error) {
+        facts[index] = incompleteWorktreeFacts(
+          checkout,
+          `the worktree read failed: ${errorText(error)}`,
+        )
+      } finally {
+        clearTimeout(timer)
+        if (shutdown !== undefined) clearTimeout(shutdown)
+      }
     }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(resolved.worktreeConcurrency, checkouts.length) }, worker),
+  )
+  const completeFacts = facts.map((entry, index) => {
+    if (entry !== undefined) return entry
+    const checkout = checkouts[index] as CheckoutEntry
+    return incompleteWorktreeFacts(
+      checkout,
+      'no inventory slot could make progress for this checkout',
+    )
   })
   let resolvedInTime = true
   let resolutionTimer: ReturnType<typeof setTimeout> | undefined
   const fallbackPaths = new Promise<string[]>((settle) => {
     resolutionTimer = setTimeout(() => {
       resolvedInTime = false
-      settle(facts.map((entry) => entry.checkout.path))
+      settle(completeFacts.map((entry) => entry.checkout.path))
     }, resolved.worktreeTimeoutMs)
   })
   const canonicalPaths = await Promise.race([
-    Promise.all(facts.map(async (entry) => canonical(entry.checkout.path))),
+    Promise.all(completeFacts.map(async (entry) => canonical(entry.checkout.path))),
     fallbackPaths,
   ])
   if (resolutionTimer !== undefined) clearTimeout(resolutionTimer)
-  const worktrees = facts.map((entry, index) => {
+  const worktrees = completeFacts.map((entry, index) => {
     const own = canonicalPaths[index] ?? entry.checkout.path
     const contains = canonicalPaths.filter(
       (other, otherIndex) => otherIndex !== index && isCanonicalInside(own, other),

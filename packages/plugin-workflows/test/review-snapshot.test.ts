@@ -873,6 +873,58 @@ describe('snapshot lifecycle', () => {
     expect(map.threads.some((entry) => entry.threadId === 'thread-b')).toBe(false)
   })
 
+  it('defers cleanup when the lease sequence cannot be read, then merges after recovery', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-lease-unreadable')
+    const key = 'run-lease-unreadable'
+    const live = join(dir, 'live-x')
+    await mkdir(join(live, '.dsh', 'delegation'), { recursive: true })
+    await writeFile(
+      join(live, '.dsh', 'delegation', 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key, threadId: 'thread-X', cwd: live, sandbox: 'read-only' }],
+      }),
+    )
+    await mergeReviewThread(dir, key, live, 0, 'settle-x')
+    await syncSnapshotLeaseSequence(dir, key, 1, snapshot.worktree)
+    const delegation = join(snapshot.worktree, '.dsh', 'delegation')
+    await mkdir(delegation, { recursive: true })
+    await writeFile(
+      join(delegation, 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key, threadId: 'thread-Y', cwd: snapshot.worktree, sandbox: 'read-only' }],
+      }),
+    )
+    const leasePath = `${snapshot.worktree}.lease`
+    await rm(leasePath, { force: true })
+    await mkdir(leasePath, { recursive: true })
+    await discardReviewSnapshot(dir, key, defaultGit)
+    // The unreadable baseline defers removal instead of erasing Y.
+    expect(await readdir(snapshot.worktree).catch(() => undefined)).toBeDefined()
+    await rm(leasePath, { recursive: true, force: true })
+    await writeFile(
+      leasePath,
+      JSON.stringify({
+        key,
+        owner: 'run-lease-unreadable',
+        sequence: 1,
+        expiresAt: Date.now() + 3_600_000,
+        worktree: snapshot.worktree,
+      }),
+      'utf8',
+    )
+    await discardReviewSnapshot(dir, key, defaultGit)
+    expect(await readdir(snapshot.worktree).catch(() => undefined)).toBeUndefined()
+    const durable = JSON.parse(
+      await readFile(join(dir, '.dsh', 'workflows', 'review-threads.json'), 'utf8'),
+    ) as { threads: Array<{ key: string; threadId: string; sequence?: number }> }
+    expect(durable.threads.find((entry) => entry.key === key)).toMatchObject({
+      threadId: 'thread-Y',
+      sequence: 2,
+    })
+  })
+
   it('a pre-upgrade lease cannot overwrite a newer live settlement', async () => {
     const { dir, snapshot } = await lifecycleFixture('run-preupgrade')
     const key = 'run-preupgrade'
@@ -1213,12 +1265,33 @@ describe('reviewed input signature', () => {
     await writeFile(join(changeDir, 'reviews', '0123456789abcdef.json'), '{}\n')
     await mkdir(join(dir, '.dsh', 'workflows'), { recursive: true })
     await writeFile(join(dir, '.dsh', 'workflows', 'scratch.json'), '{}\n')
-    const signature = await reviewedInputs(dir, changeDir, defaultGit)
-    const paths = [...signature.entries.keys()].map((path) => path.replaceAll('\\', '/'))
+    // A nested session's thread map is tracked source-tree state, not review
+    // input, and the change copy must not carry it either.
+    const nestedMap = join(dir, 'src', '.dsh', 'delegation', 'codex-review-threads.json')
+    await mkdir(join(dir, 'src', '.dsh', 'delegation'), { recursive: true })
+    await writeFile(nestedMap, '{"version":1,"threads":[]}\n')
+    git(dir, ['add', '-f', 'src/.dsh/delegation/codex-review-threads.json'])
+    git(dir, ['commit', '-qm', 'nested map'])
+    await mkdir(join(changeDir, '.dsh', 'delegation'), { recursive: true })
+    await writeFile(join(changeDir, '.dsh', 'delegation', 'map.json'), '{}\n')
+    const before = await reviewedInputs(dir, changeDir, defaultGit)
+    const paths = [...before.entries.keys()].map((path) => path.replaceAll('\\', '/'))
     expect(paths.some((path) => path.endsWith('/src/engine.ts'))).toBe(true)
     expect(paths.some((path) => path.endsWith('/openspec/changes/change-a/tasks.md'))).toBe(true)
     expect(paths.some((path) => path.includes('/reviews/'))).toBe(false)
     expect(paths.some((path) => path.includes('/.dsh/'))).toBe(false)
+    await writeFile(nestedMap, '{"version":1,"threads":[{"key":"other","threadId":"thread-x"}]}\n')
+    const after = await reviewedInputs(dir, changeDir, defaultGit)
+    expect(changedInputPaths(before, after)).toEqual([])
+    const snapshot = await createReviewSnapshot(
+      dir,
+      change('change-a', changeDir),
+      'run-nested-map',
+      defaultGit,
+      new AbortController().signal,
+    )
+    if (snapshot === undefined) throw new Error('expected a review snapshot')
+    expect(await readdir(join(snapshot.changeDir, '.dsh')).catch(() => undefined)).toBeUndefined()
   })
 
   it('rejects an edit-read-restore that a content digest hides', async () => {

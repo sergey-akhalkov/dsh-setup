@@ -113,4 +113,18 @@ describe('effective defaultOnPending in the working contract', () => {
     expect(normalized).toContain('a worker start alone is not enough')
     expect(normalized).toContain('Stopped, done, one-line, and single-turn requests adopt nothing')
   })
+
+  it('carries the verification-cost rule into the assembled prompt', () => {
+    const { ctx, prompt } = fakeContext(true, 'operational')
+    apply(ctx)
+    const assembled = assemble(prompt, 'enabled').replace(/\s+/gu, ' ')
+    expect(assembled).toContain('Check cost:')
+    expect(assembled).toContain('a narrow check per commit')
+    expect(assembled).toContain('one full gate at the first handoff')
+    expect(assembled).toContain('reused for a verdict-only round')
+    expect(assembled).toContain('rerun after code or an asset changes')
+    expect(assembled).toContain('launch an expected overrun in the background once')
+    expect(assembled).toContain('recheck that handle past a timeout')
+    expect(assembled).toContain('a configured command outranks')
+  })
 })

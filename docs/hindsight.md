@@ -545,10 +545,11 @@ commands.
 
 The Hindsight row defaults to `autostart: true`. When Harness loads the plugin and the effective
 connection is self-hosted at the managed default-profile endpoint `http://127.0.0.1:8888`, the
-wrapper checks `/health`. If the daemon is unhealthy, it spawns the installed
-`hindsight-embed daemon start` detached with the default profile and the machine-local TLS bundle.
-It does not wait, block startup, install the tool, or fail the session. The logon task from the
-Hindsight phase is the primary reboot path; autostart is the self-healing fallback when the
+wrapper checks `/health`. If the daemon is unhealthy, it runs the installer's `start-hindsight.ps1`
+detached when that file exists (the script selects the default profile and the machine-local TLS
+bundle), and otherwise spawns the installed `hindsight-embed daemon start` detached with those
+settings. It does not wait, block startup, install the tool, or fail the session. The logon task from
+the Hindsight phase is the primary reboot path; autostart is the self-healing fallback when the
 daemon crashed, was stopped, or missed its start.
 
 Turn it off in the profile patch (a row configuration replaces the whole object, so restate all

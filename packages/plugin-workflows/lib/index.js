@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { adoptChange } from './adoption.js';
@@ -30,7 +30,7 @@ import { registerActiveRunsContext } from './prompt.js';
 import { issueCompletionReceipt, listReceipts } from './receipts.js';
 import { definitionsRegistry } from './registry.js';
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js';
-import { concentratedClassSuffix, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
+import { concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
 import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler } from './review-scheduler.js';
@@ -1313,7 +1313,7 @@ export function apply(ctx, config = {}) {
                 ? setRunStatus(run, 'interrupted', journal.time(), 'the session ended before the run started')
                 : run, auth, cancelled === undefined ? {} : { cancelled });
             storeRevision += 1;
-            lifecycleEpoch += 1;
+            _lifecycleEpoch += 1;
             void refreshPromptRuns(workspace);
             return { ok: true, runId: run.id };
         }
@@ -1503,9 +1503,37 @@ export function apply(ctx, config = {}) {
                     stored.evidence?.kind === 'record' &&
                     stored.evidence.path === recordPath &&
                     stored.evidence.digest === digest) {
-                    // Recovery already classified this record; keep the blocked run so a
-                    // later restart does not interrupt it.
-                    return run;
+                    // Recovery already classified this record; keep the blocked run and
+                    // populate the structured settlement an older run predates, so the
+                    // next unchanged close reuses it instead of demoting it to failed.
+                    const recordFindings = Array.isArray(record.findings)
+                        ? record.findings
+                        : [];
+                    const settlement = {
+                        verdict: verdict === 'FINDINGS'
+                            ? 'FINDINGS'
+                            : verdict === 'ERROR'
+                                ? 'ERROR'
+                                : 'PASS',
+                        findings: recordFindings.length,
+                        classes: concentratedClassText(concentratedFindingClasses(recordFindings)) ?? '',
+                    };
+                    const current = stored.settlement;
+                    if (current?.verdict === settlement.verdict &&
+                        current.findings === settlement.findings &&
+                        current.classes === settlement.classes) {
+                        return run;
+                    }
+                    const settled = settleStep(run, reviewStep.id, 'blocked', {
+                        at: journal.time(),
+                        reason: stored.reason,
+                        evidence: stored.evidence,
+                        settlement,
+                        ...(typeof record.failureClass === 'string'
+                            ? { failureClass: record.failureClass }
+                            : {}),
+                    });
+                    return setRunStatus(settled, 'blocked', journal.time(), stored.reason);
                 }
                 const evidence = { kind: 'record', path: recordPath, digest: digest ?? '' };
                 if (verdict === 'PASS' && digest !== undefined) {
@@ -1521,9 +1549,15 @@ export function apply(ctx, config = {}) {
                             evidence: check.evidence,
                         }), 'running', journal.time());
                         // A gated flow settles only its owned review here; subsequent
-                        // steps belong to normal advancement.
-                        if (definition.settings.gate !== 'review')
-                            return reviewedRun;
+                        // steps belong to normal advancement. A final required review that
+                        // leaves every step done completes the run instead of leaving a
+                        // running run for the next restart to interrupt.
+                        if (definition.settings.gate !== 'review') {
+                            const incomplete = definition.steps.some((step) => reviewedRun.steps.find((entry) => entry.id === step.id)?.state !== 'done');
+                            return incomplete
+                                ? reviewedRun
+                                : setRunStatus(reviewedRun, 'completed', journal.time());
+                        }
                         const reviewed = await settleRemaining(reviewedRun);
                         if (reviewed === undefined)
                             return undefined;
@@ -1544,7 +1578,7 @@ export function apply(ctx, config = {}) {
                         ? record.findings
                         : [];
                     const findings = recordFindings.length;
-                    const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix them and start a fresh round`;
+                    const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`;
                     return setRunStatus(settleStep(run, reviewStep.id, 'blocked', {
                         at: journal.time(),
                         reason,
@@ -1556,7 +1590,7 @@ export function apply(ctx, config = {}) {
                         ? record.findings
                         : [];
                     const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : '';
-                    const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix it and start a fresh round`;
+                    const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}")`;
                     return setRunStatus(settleStep(run, reviewStep.id, 'blocked', {
                         at: journal.time(),
                         reason,
@@ -1991,19 +2025,19 @@ export function apply(ctx, config = {}) {
     const knownRunsById = new Map();
     const disposalFenced = new Set();
     /** Global lifecycle epoch, bumped by every generation bump. */
-    let lifecycleEpoch = 0;
+    let _lifecycleEpoch = 0;
     /** The run-store revision: every committed write bumps it. */
     let storeRevision = 0;
     /** Per-session lifecycle generations; a disposal invalidates in-flight advances. */
     const sessionGenerations = new Map();
     const sessionGeneration = (session) => sessionGenerations.get(session) ?? 0;
     const bumpSessionGeneration = (session) => {
-        lifecycleEpoch += 1;
+        _lifecycleEpoch += 1;
         sessionGenerations.set(session, sessionGeneration(session) + 1);
     };
     const runGeneration = (runId) => runGenerations.get(runId) ?? 0;
     const bumpRunGeneration = (runId) => {
-        lifecycleEpoch += 1;
+        _lifecycleEpoch += 1;
         runGenerations.set(runId, runGeneration(runId) + 1);
     };
     /**
@@ -2873,7 +2907,7 @@ export function apply(ctx, config = {}) {
                                             ? setRunStatus(run, 'interrupted', journal.time(), 'the session ended before the run started')
                                             : run, auth);
                                         storeRevision += 1;
-                                        lifecycleEpoch += 1;
+                                        _lifecycleEpoch += 1;
                                         intentStarted += 1;
                                         return { ok: true, runId: run.id };
                                     }
@@ -3103,7 +3137,14 @@ export function apply(ctx, config = {}) {
                         const subagents = optionalService('subagents');
                         let resolved;
                         if (subagents !== undefined) {
-                            const receipt = /(?:^|[^A-Za-z0-9_])started\s+([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(resultText)?.[1] ??
+                            const valueName = typeof result.value === 'object' && result.value !== null
+                                ? result.value.name
+                                : undefined;
+                            const receipt = (typeof valueName === 'string' &&
+                                /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*$/u.test(valueName)
+                                ? valueName
+                                : undefined) ??
+                                /started\s+(?:subagent\s+)?([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)(?![A-Za-z0-9_-])/u.exec(resultText)?.[1] ??
                                 /"name"\s*:\s*"([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})*)"/u.exec(resultText)?.[1];
                             if (receipt !== undefined && receipt !== 'lead') {
                                 try {
@@ -3818,7 +3859,7 @@ export function apply(ctx, config = {}) {
     const writeCommit = async (workspace, run, auth, cancelled) => {
         const published = await writeRun(workspace, run, auth, cancelled === undefined ? {} : { cancelled });
         storeRevision += 1;
-        lifecycleEpoch += 1;
+        _lifecycleEpoch += 1;
         return published;
     };
     /** Persist an advance unless the run's snapshot, session or state moved. */
@@ -5546,7 +5587,12 @@ export function apply(ctx, config = {}) {
                 return await next();
             // Capture the session lifecycle before any await: a disposal during the
             // receipt/change reads must invalidate this call's gate.
-            const sessionGenerationAtEntry = sessionGeneration(String(agent.session.id));
+            const sessionId = String(agent.session.id);
+            const sessionGenerationAtEntry = sessionGeneration(sessionId);
+            // Capture the originating turn before any await: a later turn's
+            // cancellation state must not decide this start.
+            const entryTurn = turns.get(sessionId);
+            const cancelled = () => turnCancelled(sessionId, entryTurn);
             // Invocation order: a call that started before a checkpoint amendment
             // but returned after it must not count as a later remedy call.
             if (workspaceFor(services, agent.session) !== undefined) {
@@ -5565,13 +5611,7 @@ export function apply(ctx, config = {}) {
                 }
             }
             const command = shellCommandOf(exec);
-            const sessionId = String(agent.session.id);
-            // Capture the originating turn before any await: a later turn's
-            // cancellation state must not decide this start.
-            const entryTurn = turns.get(sessionId);
-            const cancelled = () => turnCancelled(sessionId, entryTurn);
             const definitions = await definitionsFor(workspace);
-            await recoverIfNeeded(workspace);
             await seedTriggerIdentities(workspace, sessionId).catch(() => undefined);
             const releaseAdmission = await acquireAdmission(workspace);
             try {
@@ -6079,7 +6119,7 @@ export function apply(ctx, config = {}) {
                     reason: `lane root guard: lane "${target.laneKey}" cannot start in that root: ${reserved.reason}. Nothing was started.`,
                 };
             }
-            remember(checked.root, checked.root);
+            remember(checked.root, reserved.store);
             return await next();
         }
         catch (error) {
@@ -6835,13 +6875,9 @@ export function apply(ctx, config = {}) {
                 // above kept its stored state, and the close owes it nothing.
                 if (archivedReviewRun(current, definition))
                     continue;
-                // A command-started intake has no change directory yet during its
-                // requirements step; only an existing change can be foreign to the
-                // watcher, so an absent directory keeps the gate active.
-                const foreignChange = typeof current.context.name === 'string' &&
-                    existsSync(join(workspace, 'openspec', 'changes', current.context.name)) &&
-                    !involved.has(current.context.name);
-                if (definition.steps.some((step) => step.executor === 'review') && foreignChange) {
+                if (definition.steps.some((step) => step.executor === 'review') &&
+                    typeof current.context.name === 'string' &&
+                    !involved.has(current.context.name)) {
                     if (owner !== undefined && run.id === owner.id)
                         mainStepOwners.delete(sessionId);
                     continue;
@@ -7283,12 +7319,12 @@ export function apply(ctx, config = {}) {
                 return readAuthenticatedRun(workspace, runId, auth);
             },
             startRun: async (definition, _at, selection) => {
-                await recoverIfNeeded(workspace);
                 const sessionId = String(agent.session.id);
-                // Bind the start to the turn that entered it: a queued start must not
-                // observe a later turn's cancellation state.
+                // Bind the start to the turn that entered it before any await: a queued
+                // start must not observe a later turn's cancellation state.
                 const entryTurn = turnMetrics.get(sessionId)?.turn ?? turns.get(sessionId);
                 const cancelled = () => turnCancelled(sessionId, entryTurn);
+                await recoverIfNeeded(workspace);
                 const reviewStep = definition.steps.find((step) => step.executor === 'review');
                 let context = {};
                 if (reviewStep === undefined) {

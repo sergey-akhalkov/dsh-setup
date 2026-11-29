@@ -11,7 +11,7 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { checkCli, cliSpawnLine, resolveDshCli } from './lib/cli.ts'
+import { checkCli, cliSpawnLine, quoteShellArgument, resolveDshCli } from './lib/cli.ts'
 import {
   classifyArtifacts,
   cliDisplay,
@@ -78,6 +78,57 @@ export interface DevRunOptions {
   watcherCommand?: string
   log?: (line: string) => void
   signal?: AbortSignal
+  /** Set false in tests: a real run runs the installer's Hindsight phase before the host. */
+  hindsight?: boolean
+}
+
+/** The inputs of the installer's Hindsight phase; every process seam is injectable. */
+export interface HindsightSetupOptions {
+  scriptPath: string
+  home: string
+  platform?: NodeJS.Platform
+  interactive?: boolean
+  shell?: string
+  run?: (command: string, args: readonly string[]) => number | null
+  log: (line: string) => void
+}
+
+/**
+ * Run the installer's Hindsight-only phase, so the development host gets the
+ * same memory setup prompt as `install.ps1`: a healthy runtime is skipped
+ * without a prompt, and anything missing is asked for by the installer. A
+ * piped run prints the command instead, because the secure key prompt needs a
+ * terminal. The host starts either way; memory is optional.
+ */
+export function runHindsightSetup(options: HindsightSetupOptions): void {
+  if ((options.platform ?? process.platform) !== 'win32') return
+  const shell = options.shell ?? 'powershell.exe'
+  const args = [
+    '-NoProfile',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    options.scriptPath,
+    '-HindsightOnly',
+    '-DshHome',
+    options.home,
+  ]
+  const commandLine = [shell, ...args].map(quoteShellArgument).join(' ')
+  const interactive =
+    options.interactive ?? (Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY))
+  if (!interactive) {
+    options.log(`Hindsight setup needs an interactive terminal; run: ${commandLine}`)
+    return
+  }
+  options.log('running the Hindsight phase from install.ps1 before the host starts')
+  const run =
+    options.run ??
+    ((command: string, argv: readonly string[]) =>
+      spawnSync(command, [...argv], { stdio: 'inherit' }).status)
+  const status = run(shell, args)
+  if (status !== 0) {
+    options.log(`Hindsight phase exited with ${String(status)}; the host starts without memory`)
+  }
 }
 
 interface CommandResult {
@@ -296,6 +347,10 @@ export async function runDev(options: DevRunOptions): Promise<number> {
       log(`pnpm gen failed: ${detail(gen)}`)
       return 1
     }
+  }
+
+  if (options.hindsight !== false) {
+    runHindsightSetup({ scriptPath: join(rootDir, 'install.ps1'), home, log })
   }
 
   const children: OwnedChild[] = []

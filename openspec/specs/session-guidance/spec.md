@@ -33,7 +33,7 @@ Installing a guidance bundle that declares an always-on contribution SHALL regis
 
 ### Requirement: Bounded prompt cost
 
-Each always-on contribution SHALL NOT exceed the estimated-token budget documented for it: the working-principles contract is bounded at 1500 estimated tokens, the RTK rule at 300, and the Serena rule at 200. One estimated token is one quarter of the packaged text's UTF-8 byte count. Repository validation MUST fail when a contribution exceeds its budget, reporting the owning plugin and the measured size, so a later edit cannot silently raise the cost of every session.
+Each always-on contribution SHALL NOT exceed the estimated-token budget documented for it: the working-principles contract is bounded at 1575 estimated tokens, the RTK rule at 300, and the Serena rule at 200. One estimated token is one quarter of the packaged text's UTF-8 byte count. Repository validation MUST fail when a contribution exceeds its budget, reporting the owning plugin and the measured size, so a later edit cannot silently raise the cost of every session.
 
 #### Scenario: Within budget
 
@@ -360,7 +360,7 @@ user explicitly asked for a round limit, so the deployment default governs the b
 ### Requirement: Goal guidance stays in the bounded contract
 
 The goal guidance SHALL be part of the existing working-principles always-on section, not a second
-section, and the contract MUST remain within its documented 1500 estimated-token budget.
+section, and the contract MUST remain within its documented 1575 estimated-token budget.
 
 #### Scenario: Single bounded section
 
@@ -456,7 +456,7 @@ The always-on working contract SHALL state that a request which touches more tha
 #### Scenario: Budget preserved
 
 - **WHEN** repository validation measures the working contract
-- **THEN** the measured size stays within the documented 1,500 estimated-token budget
+- **THEN** the measured size stays within the documented 1,575 estimated-token budget
 
 ### Requirement: Second-mistake rule
 
@@ -589,7 +589,7 @@ as verbatim upstream content or carry a provenance pin.
 
 ### Requirement: Goal as the work unit
 
-The always-on working contract SHALL state that a multi-step task runs under an active goal: the agent creates a goal before the first step and treats each pause as a goal round. A single-turn, one-line, or purely informational request MUST NOT create a goal. The clause MUST stay in the existing working-principles section and within its documented 1500 estimated-token budget.
+The always-on working contract SHALL state that a multi-step task runs under an active goal: the agent creates a goal before the first step and treats each pause as a goal round. A single-turn, one-line, or purely informational request MUST NOT create a goal. The clause MUST stay in the existing working-principles section and within its documented 1575 estimated-token budget.
 
 #### Scenario: Multi-step task
 
@@ -609,7 +609,7 @@ The always-on working contract SHALL state that a multi-step task runs under an 
 #### Scenario: Budget preserved
 
 - **WHEN** repository validation measures the working contract
-- **THEN** the measured size stays within the documented 1500 estimated-token budget
+- **THEN** the measured size stays within the documented 1575 estimated-token budget
 
 ### Requirement: Work checkpoint guidance
 
@@ -617,7 +617,7 @@ The always-on working contract SHALL state that a substantial pause and each ste
 a `work_checkpoint` call carrying the lane plan, the current bottleneck, and the action that removes
 it. It SHALL state that computed independent lanes start a worker before the turn closes and that a
 shared scope or a single owner is the serial form. The clause MUST stay in the existing section and
-within the 1500 estimated-token budget.
+within the 1575 estimated-token budget.
 
 #### Scenario: Pause checkpoint
 
@@ -645,7 +645,7 @@ within the 1500 estimated-token budget.
 #### Scenario: Budget preserved
 
 - **WHEN** repository validation measures the working contract
-- **THEN** the measured size stays within the documented 1500 estimated-token budget
+- **THEN** the measured size stays within the documented 1575 estimated-token budget
 
 ### Requirement: Plan work streams
 
@@ -653,7 +653,7 @@ The always-on working contract SHALL state that a multi-file or multi-step task 
 independent lanes with owners and scopes in the plan before the first edit, and refreshes that plan
 at each work checkpoint. It SHALL direct a worker per independent lane, or one stated serial form: a
 shared scope or a single owner. A single localized fix MUST NOT require this, and the clause MUST
-keep the contract within its documented 1500 estimated-token budget.
+keep the contract within its documented 1575 estimated-token budget.
 
 #### Scenario: Independent streams in the plan
 
@@ -680,14 +680,14 @@ keep the contract within its documented 1500 estimated-token budget.
 #### Scenario: Budget preserved
 
 - **WHEN** repository validation measures the working contract
-- **THEN** the measured size stays within the documented 1500 estimated-token budget
+- **THEN** the measured size stays within the documented 1575 estimated-token budget
 
 ### Requirement: Bottleneck reflection guidance
 
 The always-on working contract SHALL state that the checkpoint names the current bottleneck and that
 its remedy must be executed before the turn closes, and that a bottleneck surviving a second
 checkpoint requires a route change: a new owner, a changed blocking lane, or a user decision. It
-MUST keep the contract within its documented 1500 estimated-token budget.
+MUST keep the contract within its documented 1575 estimated-token budget.
 
 #### Scenario: Bottleneck named
 
@@ -713,7 +713,7 @@ MUST keep the contract within its documented 1500 estimated-token budget.
 #### Scenario: Budget preserved
 
 - **WHEN** repository validation measures the working contract
-- **THEN** the measured size stays within the documented 1500 estimated-token budget
+- **THEN** the measured size stays within the documented 1575 estimated-token budget
 
 ### Requirement: Pending question policy
 
@@ -741,7 +741,7 @@ The always-on working contract SHALL state that a timed `ask_user_question` resu
 
 ### Requirement: A question never ends a turn
 
-The always-on working contract SHALL state that a question is not a way to end a turn and that the agent never asks whether to continue. The policy MUST remain in the existing working-principles section and within its documented 1 500 estimated-token budget.
+The always-on working contract SHALL state that a question is not a way to end a turn and that the agent never asks whether to continue. The policy MUST remain in the existing working-principles section and within its documented 1 575 estimated-token budget.
 
 #### Scenario: Continue-or-pause question is refused by the contract
 
@@ -751,7 +751,7 @@ The always-on working contract SHALL state that a question is not a way to end a
 #### Scenario: Policy stays in the bounded contract
 
 - **WHEN** the assembled always-on contract is measured
-- **THEN** the pending policy is part of the working-principles section and the section stays within 1 500 estimated tokens
+- **THEN** the pending policy is part of the working-principles section and the section stays within 1 575 estimated tokens
 
 ### Requirement: Configurable question wait
 
@@ -795,4 +795,4 @@ default instead of a hard-coded constant, while unrelated behavior is not made c
 #### Scenario: Rule stays bounded
 
 - **WHEN** the assembled working contract is measured
-- **THEN** the configurability rule is part of the existing section and the section stays within 1 500 estimated tokens
+- **THEN** the configurability rule is part of the existing section and the section stays within 1 575 estimated tokens

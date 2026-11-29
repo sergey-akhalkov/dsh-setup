@@ -2,7 +2,7 @@
 
 This page carries the repository detail that [AGENTS.md](../AGENTS.md) summarizes. The fast path is
 capped at 16,000 bytes by `scripts/lib/workspace.ts` and enforced by `pnpm validate:repo`;
-`AGENTS.md` currently measures 15,904 bytes. Put new repository-wide detail here (or in an
+`AGENTS.md` currently measures 15,944 bytes. Put new repository-wide detail here (or in an
 existing page) rather than in `AGENTS.md`.
 
 ## Repository map: handwritten vs generated
@@ -49,9 +49,11 @@ rebuild (`git diff --exit-code` after `pnpm build`, plus `pnpm gen:check`).
 | `pnpm dev`                                    | Run the development host: a `dev` profile plus the build watcher and the Web host it owns (`--plugin <name>` links one package)       | plugin development loop                                                         |
 | `pnpm typecheck`                              | `tsc -p tsconfig.check.json` (packages src+test, scripts, DOM/react libs)                                                             | any TS change                                                                   |
 | `pnpm lint` / `pnpm lint:fix` / `pnpm format` | Biome check / autofix / format                                                                                                        | before commit                                                                   |
-| `pnpm test`                                   | Vitest (all `packages/*/test/**` and `scripts/test/**`)                                                                               | any change                                                                      |
+| `pnpm test`                                   | Vitest (all `packages/*/test/**` and `scripts/test/**`)                                                                               | lane handoff, inside `pnpm check`                                               |
 | `pnpm exec vitest run <file>`                 | One test file                                                                                                                         | focused work                                                                    |
 | `pnpm exec vitest run -t "<name>"`            | One test by name                                                                                                                      | focused work                                                                    |
+| `pnpm check`                                  | The full local gate: `typecheck` -> `lint` -> `build` -> `test`                                                                       | one per lane handoff                                                            |
+| `pnpm test:runtime <file>`                    | Per-file Vitest runtime, slowest first, against the configured budget (the package script lands with this change)                     | a change touching a dominant suite                                              |
 | `pnpm validate:repo`                          | Static manifests, fragments, defaults, installer metadata copy, machine-path/secret scan, `AGENTS.md` budget                          | before commit                                                                   |
 | `pnpm validate:composition`                   | Installs `packages/setup` into a throwaway `ci` profile with the published DSH CLI and checks the composed `--dump-config`            | setup/plugin composition change                                                 |
 | `pnpm validate:installer`                     | Runs `install.ps1` against a throwaway profile (Windows only; skipped elsewhere)                                                      | installer or composition change                                                 |
@@ -66,6 +68,31 @@ Useful environment variables: `DSH_CLI` (CLI command to use instead of `pnpm dlx
 `DSH_KEEP=1` (keep throwaway Harness homes), `DSH_VERSION` (`validate:installer` DSH version),
 `DSH_HOME`/`DSH_PROFILE` (owner profile `pnpm dogfood` copies), `PWSH` (PowerShell executable for
 `validate:installer` and `dogfood`), `MARKET_INDEX_URL` (`fetch-previous-index.ts`).
+
+### Verification cadence and measured baseline
+
+An intermediate commit runs a narrow check for its touched paths: `pnpm typecheck`, `pnpm lint:fix`,
+`pnpm exec vitest run <file>`, or `pnpm test:runtime <file>`. One full `pnpm check` runs at a lane handoff
+on the revision it covers. A code or shipped-asset change after a passing gate needs a fresh gate; a
+verdict-only round changes neither and runs nothing.
+
+`.github/workflows/validate.yml` runs only on a push to `main`, a pull request, or manual dispatch, so
+a lane branch without a pull request gets no run and the local handoff gate is its authority; a
+command the profile requires in the foreground wins over this cadence.
+
+`pnpm test:runtime <file>` is the per-file Vitest runtime reporter: it prints seconds per file, slowest
+first, and succeeds only when Vitest exited 0, every requested file was measured, and every file is
+under the configured budget (the package script lands with this change). It is the narrow check for a
+change touching `packages/plugin-worktrees/test/git.test.ts`,
+`packages/plugin-workflows/test/host-wiring.test.ts`, or
+`packages/plugin-goal-continuity/test/lane-gate.test.ts`.
+
+Measured on one Windows session, not a promise on other hardware: one review run ~2 min; one fix
+handoff p50 ~19 min (p90 1 h 23 min); suite runtimes `git.test.ts` 979 s, with `host-wiring.test.ts`
+and `lane-gate.test.ts` at 5-10 min each. That session is what motivated the change. The reporter's
+own pre-cut measurements — `host-wiring.test.ts` 310 s, `git.test.ts` 257 s, `lane-gate.test.ts` 41 s
+— set the budget: the 310-second maximum plus headroom gives the 360-second default, so a runtime
+regression is visible instead of being absorbed by a tool timeout.
 
 ## Create a new plugin package (the main task)
 
@@ -183,7 +210,9 @@ pnpm dev --plugin plugin-openspec   # one workspace plugin, linked from its pack
 
 The command owns the `dev` profile, the build watcher, and the Web host; it prints the resolved Harness
 CLI line and the page URL, reconciles a reused profile, and writes only its own `hmr` entry and
-recomposition trigger. Observed on DSH 0.2.2-rc.5 (live verification, documented in
+recomposition trigger. On Windows it also runs the installer's Hindsight-only phase before the host
+starts, so local memory gets the same setup prompts as `install.ps1`; a healthy runtime is skipped and
+a non-interactive run prints the command. Observed on DSH 0.2.2-rc.5 (live verification, documented in
 [plugins.md](plugins.md)): a Client edit swaps the page through `/plugins/events` without a reload (0.23 s
 plugin mode, 2.31 s setup mode), and a Host edit applies in place through a profile recomposition
 (3.67 s, 5.90 s in setup mode) with the session alive. The restart path is only the fallback when the
@@ -404,6 +433,11 @@ Any failing step fails the job (the merge gate when branch protection requires t
 `release.yml` reruns the same gate on `v*` tags before publishing; its `publish` job does not repeat
 the checks, so the gate must stay green. Locally, reproduce the sequence above (the last two need
 network; the installer exercise needs Windows with PowerShell 7 as `pwsh`, or set `PWSH`).
+
+Those triggers are complete: a lane branch without a pull request gets no CI run, so its local
+handoff gate is the authority. The local cadence is one narrow check per intermediate commit and one
+full `pnpm check` per handoff on the revision it covers: see
+[Verification cadence](#verification-cadence-and-measured-baseline).
 
 ## Hard rules and gotchas
 
