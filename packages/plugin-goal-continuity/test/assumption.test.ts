@@ -936,6 +936,76 @@ describe('restart re-review', () => {
     }
   })
 
+  it('applies resumeAfterRestart: false after a successful re-review', async () => {
+    const base = await basePendingAsk({ direct: false })
+    try {
+      const harness = restartHarness(base, { resumeAfterRestart: false })
+      await settle(harness)
+      expect(assumptionExists(base.workspace, base.sessionId, base.callId)).toBe(true)
+      expect(countCalls(harness, 'resume')).toBe(0)
+      expect(harness.goals.goal?.activation).toBe('disarmed')
+    } finally {
+      await base.cleanup()
+    }
+  })
+
+  async function baseTwoAsks(): Promise<BaseReview & { secondCallId: string }> {
+    const created = await BlockReviewHarness.create({ respond: () => operational() })
+    const { harness } = created
+    harness.turnStart(1)
+    const goal = harness.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    harness.goalRound(goal, 1)
+    const first = await harness.question({ questions: QUESTIONS })
+    harness.dispatchQuestion(first.callId, { pending: true, callId: first.callId })
+    const second = await harness.question({
+      questions: [
+        {
+          id: 'second',
+          question: 'Second?',
+          options: [
+            { label: 'a', description: 'a' },
+            { label: 'b', description: 'b' },
+          ],
+        },
+      ],
+    })
+    harness.dispatchQuestion(second.callId, { pending: true, callId: second.callId })
+    return {
+      workspace: harness.workspace,
+      sessionId: harness.session.id,
+      events: [...harness.events],
+      callId: first.callId,
+      secondCallId: second.callId,
+      direct: false,
+      cleanup: created.cleanup,
+    }
+  }
+
+  it('keeps the goal withheld when only one of two restored asks is admissible', async () => {
+    const base = await baseTwoAsks()
+    try {
+      const harness = restartHarness(base)
+      // Two sequential restored-ask reviews settle asynchronously.
+      await harness.flush()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await harness.flush()
+      expect(assumptionExists(base.workspace, base.sessionId, base.callId)).toBe(true)
+      expect(assumptionExists(base.workspace, base.sessionId, base.secondCallId)).toBe(false)
+      expect(countCalls(harness, 'resume')).toBe(0)
+      expect(harness.goals.goal?.activation).toBe('disarmed')
+      const withholding = JSON.parse(
+        readFileSync(
+          join(goalContinuityStateDirectory(base.workspace, base.sessionId), 'withholding.json'),
+          'utf8',
+        ),
+      ) as { reason?: string }
+      expect(withholding.reason).toBe('pending-decision')
+    } finally {
+      await base.cleanup()
+    }
+  })
+
   it('keeps the goal disarmed and withheld when the restart re-review fails', async () => {
     const base = await basePendingAsk({ direct: false })
     try {

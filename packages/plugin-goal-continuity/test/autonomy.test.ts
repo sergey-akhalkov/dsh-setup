@@ -891,6 +891,66 @@ describe('goal adoption', () => {
     expect(countCalls(harness, 'create')).toBe(1)
   })
 
+  it('holds adoption until every pending ask is settled', async () => {
+    const harness = createHarness()
+    const askOf = (id: string) => ({
+      questions: [
+        {
+          id,
+          question: `${id}?`,
+          options: [
+            { label: 'a', description: 'a' },
+            { label: 'b', description: 'b' },
+          ],
+        },
+      ],
+    })
+    turnStart(harness, 1)
+    directMessage(harness)
+    const first = askCall(harness, askOf('first'), { pending: true }, { turn: 1 })
+    const second = askCall(harness, askOf('second'), { pending: true }, { turn: 1 })
+    checkpointCall(harness, CONTINUE_CHECKPOINT, { turn: 1 })
+    turnEnd(harness, COMPLETED, 1)
+    harness.emitStatus('idle')
+    await harness.flush()
+    expect(countCalls(harness, 'create')).toBe(0)
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({
+      reason: 'pending-decision',
+    })
+
+    // Settling the first decision must not adopt while the second stays pending.
+    turnStart(harness, 2)
+    lateAnswer(harness, first, JSON.stringify({ answers: [{ id: 'first', selected: ['a'] }] }))
+    checkpointCall(
+      harness,
+      {
+        ...CONTINUE_CHECKPOINT,
+        decisions: [{ id: 'first', askCallId: first, kind: 'answered', option: 'a' }],
+      },
+      { turn: 2 },
+    )
+    turnEnd(harness, COMPLETED, 2)
+    await harness.flush()
+    expect(countCalls(harness, 'create')).toBe(0)
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({
+      reason: 'pending-decision',
+    })
+
+    turnStart(harness, 3)
+    lateAnswer(harness, second, JSON.stringify({ answers: [{ id: 'second', selected: ['a'] }] }))
+    checkpointCall(
+      harness,
+      {
+        ...CONTINUE_CHECKPOINT,
+        decisions: [{ id: 'second', askCallId: second, kind: 'answered', option: 'a' }],
+      },
+      { turn: 3 },
+    )
+    turnEnd(harness, COMPLETED, 3)
+    await harness.flush()
+    expect(countCalls(harness, 'create')).toBe(1)
+  })
+
   it('requires two path groups exactly at the configured call threshold', async () => {
     const below = createHarness({ config: { autoGoalMinToolCalls: 20 } })
     await completedTurn(below, (turn) => {
@@ -1436,6 +1496,39 @@ describe('withholding release', () => {
     expect(cleared).toBe(true)
   })
 
+  it('keeps a done wait when a failed Stop marker records a subjectless fault', async () => {
+    const harness = createHarness()
+    setGoal(harness, { activation: 'disarmed', roundsStarted: 2 })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    checkpointCall(harness, { outcome: 'done', next: 'finished' })
+    turnEnd(harness, COMPLETED, 1)
+    await harness.flush()
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'done' })
+
+    // The marker write fails, so the Stop path records an independent fault.
+    mkdirSync(join(stateDir(harness), 'stop-marker.json'), { recursive: true })
+    turnStart(harness, 2)
+    goalMessage(harness, goal, 2)
+    turnEnd(harness, USER_ABORT, 2)
+    await harness.flush()
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'done' })
+
+    // The fault is gone with the failed write; a continue checkpoint still cannot
+    // release the terminal done wait without a new goal.
+    rmSync(join(stateDir(harness), 'stop-marker.json'), { recursive: true, force: true })
+    turnStart(harness, 3)
+    directMessage(harness)
+    checkpointCall(harness, CONTINUE_CHECKPOINT, { turn: 3 })
+    turnEnd(harness, COMPLETED, 3)
+    harness.emitStatus('idle')
+    await harness.flush()
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'done' })
+    expect(countCalls(harness, 'resume')).toBe(0)
+  })
+
   it('releases no-effect on a resumable checkpoint', async () => {
     const harness = createHarness()
     setGoal(harness, { activation: 'disarmed' })
@@ -1558,5 +1651,104 @@ describe('restart state', () => {
     await again.flush()
     expect(countCalls(again, 'resume')).toBe(0)
     expect(again.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+
+  it('ignores a pending ask from before the goal was created on restart', async () => {
+    const sessionId = 'restart-pre-goal-ask'
+    const first = createHarness({ sessionId, knownClear: true })
+    await first.flush()
+    turnStart(first, 1)
+    directMessage(first)
+    askCall(
+      first,
+      { questions: [{ id: 'pre', question: 'Before?' }] },
+      { pending: true },
+      { turn: 1 },
+    )
+    turnEnd(first, COMPLETED, 1)
+    await first.flush()
+    const created = first.goals.create(first.agent, { objective: 'Manual goal' })
+    first.emitSession({
+      type: 'goal/change',
+      time: Date.now(),
+      data: { operation: 'create', goal: created },
+    })
+    await first.flush()
+    // The goal-less turn's record is not the new goal's decision; the ask alone
+    // survives in the session log.
+    rmSync(join(stateDir(first), 'withholding.json'), { force: true })
+
+    const second = createHarness({
+      sessionId,
+      workspace: first.workspace,
+      restart: true,
+      knownClear: true,
+      events: first.session.snapshotEvents().slice(),
+      config: { watchdogSeconds: 0 },
+      initialGoal: { id: String(created.id), revision: created.revision, activation: 'disarmed' },
+    })
+    await second.flush()
+    expect(countCalls(second, 'resume')).toBe(1)
+  })
+
+  it('keeps a pending ask held in memory when a restart cannot write its withholding', async () => {
+    vi.useFakeTimers()
+    const first = createHarness({
+      sessionId: 'restart-pending-hold',
+      knownClear: true,
+      initialGoal: { id: 'goal-1', roundsStarted: 2, activation: 'disarmed' },
+    })
+    await first.flush()
+    const goal = first.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(first, 1)
+    directMessage(first)
+    const callId = askCall(
+      first,
+      { questions: [{ id: 'pick', question: 'Which?' }] },
+      { pending: true },
+      { turn: 1 },
+    )
+    turnEnd(first, COMPLETED, 1)
+    await first.flush()
+
+    // The crash left the state directory unable to accept or remove records.
+    const directory = stateDir(first)
+    rmSync(join(directory, 'withholding.json'), { force: true })
+    mkdirSync(join(directory, 'withholding.json'), { recursive: true })
+    const second = createHarness({
+      sessionId: first.agent.session.id,
+      workspace: first.workspace,
+      restart: true,
+      knownClear: true,
+      events: first.session.snapshotEvents().slice(),
+      config: { watchdogSeconds: 5, watchdogGraceSeconds: 0 },
+      initialGoal: { id: goal.id, roundsStarted: 2, activation: 'disarmed' },
+    })
+    await second.flush()
+    // The failed write removed known-clear; restore what a failed removal leaves.
+    writeFileSync(join(directory, 'known-clear.json'), JSON.stringify({ version: 1, at: 'seeded' }))
+    rmSync(join(directory, 'withholding.json'), { recursive: true, force: true })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await second.flush()
+    expect(countCalls(second, 'resume')).toBe(0)
+
+    // The answer settles the wait; its amended checkpoint lets the goal resume.
+    const restarted = second.goals.goal
+    if (restarted === undefined) throw new Error('restarted goal missing')
+    lateAnswer(second, callId, JSON.stringify({ answers: [{ id: 'pick', selected: ['a'] }] }))
+    turnStart(second, 2)
+    goalMessage(second, restarted, 2)
+    checkpointCall(
+      second,
+      {
+        ...CONTINUE_CHECKPOINT,
+        decisions: [{ id: 'pick', askCallId: callId, kind: 'answered', option: 'a' }],
+      },
+      { turn: 2 },
+    )
+    turnEnd(second, COMPLETED, 2)
+    await second.flush()
+    expect(countCalls(second, 'resume')).toBe(1)
   })
 })
