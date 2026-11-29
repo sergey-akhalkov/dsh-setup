@@ -541,7 +541,7 @@ export function createHarness(
     minIntervalMs: options.minIntervalMs ?? 0,
     typingIntervalMs: 0,
     now: clock.now,
-    sleep: clock.sleep,
+    sleep: options.sleep ?? clock.sleep,
     isEnabled: () => state.isDeliveryEnabled(),
     onForbidden: () => bridgeRef?.onForbidden(),
     onThreadMissing: async (threadId) => {
@@ -587,6 +587,7 @@ export function createHarness(
     maxTextChars,
     titleFor,
     warn: (message) => warnings.push(message),
+    suspension: () => state.deliveryEpoch(),
   })
   observerRef = observer
   const harness = {

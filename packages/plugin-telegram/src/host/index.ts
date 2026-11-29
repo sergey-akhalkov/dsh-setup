@@ -136,6 +136,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     maxTextChars: resolvedConfig.maxTextChars,
     titleFor,
     warn: (message) => logger.warn(message),
+    suspension: () => state.deliveryEpoch(),
   })
   observerRef = observer
   const eligible = (): boolean =>

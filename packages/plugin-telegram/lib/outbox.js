@@ -449,16 +449,14 @@ export class Outbox {
             }
         }
     }
-    /** Reserve one send slot for the group budget, rechecking a moved deadline. */
+    /** Reserve one send slot for the group budget, rechecking after every wake. */
     async gate() {
         for (;;) {
-            const deadline = this.nextAllowedAt;
-            const wait = deadline - this.now();
-            if (wait > 0)
-                await this.sleep(wait);
-            // Another job can publish retry_after while this one sleeps.
-            if (this.nextAllowedAt <= deadline)
+            const wait = this.nextAllowedAt - this.now();
+            if (wait <= 0)
                 break;
+            // A sleep can wake early or a retry_after can move the deadline; recompute.
+            await this.sleep(wait);
         }
         this.nextAllowedAt = this.now() + this.minIntervalMs;
     }

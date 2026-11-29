@@ -58,6 +58,8 @@ export declare class TopicManager {
     record(sessionId: string): TopicRecord | undefined;
     /** Every stored mapping. */
     records(): readonly TopicRecord[];
+    /** Whether the session is known archived, from its record or the workspace registry. */
+    isArchived(sessionId: string): boolean;
     /** Read or create the topic for one session; an archived or failed one is not recreated. */
     ensure(sessionId: string, title?: string): Promise<TopicRecord | undefined>;
     /** Run the one recorded automatic retry at startup or after connectivity recovers. */

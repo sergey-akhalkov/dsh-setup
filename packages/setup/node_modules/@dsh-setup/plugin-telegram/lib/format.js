@@ -5,15 +5,20 @@
  */
 const FENCE = /```[^\n`]*\n?([\s\S]*?)```/g;
 const INLINE_CODE = /`([^`\n]+)`/g;
-// Matched delimiters only (a mismatched pair stays literal), and no emphasis
-// inside a word, so names like MAX_TEXT_CHARS stay intact.
-const BOLD = /(?<![\w*_])(\*\*|__)(?=\S)([\s\S]*?\S)\1(?![\w*_])/g;
-const STRIKE = /(?<![\w~])~~(?=\S)([\s\S]*?\S)~~(?![\w~])/g;
-const ITALIC = /(?<![\w*_])([*_])(?=\S)([\s\S]*?\S)\1(?![\w*_])/g;
-// Private-use sentinels cannot collide with ordinary assistant text.
+// Unicode-aware word boundaries: Cyrillic (and other letters, marks, numbers)
+// count as word characters, so an intraword underscore never starts emphasis.
+const WORD = '\\p{L}\\p{M}\\p{N}_';
+// Only complete runs of equal width match; a group never ends on a delimiter or
+// on an already-emitted tag, so a closer cannot cross an entity boundary.
+const BOLD_STAR = new RegExp(`(?<![${WORD}*])\\*\\*(?=[^\\s*<])([^<>]*?[^\\s*<>])\\*\\*(?![${WORD}*])`, 'gu');
+const BOLD_UNDER = new RegExp(`(?<![${WORD}])__(?=[^\\s_<])([^<>]*?[^\\s_<>])__(?![${WORD}])`, 'gu');
+const STRIKE = new RegExp(`(?<![${WORD}~])~~(?=[^\\s~<])([^<>]*?[^\\s~<>])~~(?![${WORD}~])`, 'gu');
+const ITALIC_STAR = new RegExp(`(?<![${WORD}*])\\*(?=[^\\s*<])([^<>]*?[^\\s*<>])\\*(?![${WORD}*])`, 'gu');
+const ITALIC_UNDER = new RegExp(`(?<![${WORD}])(_)(?=[^\\s_<])([^<>]*?[^\\s_<>])\\1(?![${WORD}])`, 'gu');
+// Private-use sentinels cannot collide with ordinary assistant text; the opener
+// grows until it is absent from the source.
 const PLACEHOLDER_OPEN = '\uE000';
 const PLACEHOLDER_CLOSE = '\uE001';
-const PLACEHOLDER = /\uE000(\d+)\uE001/g;
 const CLOSEABLE_TAGS = new Set(['b', 'i', 's', 'code', 'pre', 'a']);
 function escapeHtml(text) {
     return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -21,78 +26,110 @@ function escapeHtml(text) {
 function escapeAttribute(text) {
     return escapeHtml(text).replaceAll('"', '&quot;');
 }
+/** Find the closing parenthesis of a `(url)` span, allowing balanced parens. */
+function findUrlEnd(text, start) {
+    let depth = 0;
+    for (let cursor = start; cursor < text.length; cursor += 1) {
+        const char = text[cursor];
+        if (char === '(')
+            depth += 1;
+        else if (char === ')') {
+            if (depth === 0)
+                return cursor;
+            depth -= 1;
+        }
+    }
+    return -1;
+}
 /**
- * Protect HTTP(S) `[label](url)` links, allowing balanced parentheses in the URL
- * and leaving image syntax literal. Returns the text with protected placeholders.
+ * Protect whole image spans from the original source, escaping them as literal
+ * text before any code or emphasis processing, so markers inside stay literal.
  */
-function protectLinks(text, protect, resolve) {
+function protectImages(text, protect) {
     let out = '';
     let index = 0;
     while (index < text.length) {
-        const open = text.indexOf('[', index);
-        if (open === -1) {
+        const start = text.indexOf('![', index);
+        if (start === -1) {
             out += text.slice(index);
             break;
         }
-        const image = open > 0 && text[open - 1] === '!';
-        const close = text.indexOf(']', open + 1);
-        if (close === -1) {
-            out += text.slice(index);
-            break;
-        }
-        if (text[close + 1] !== '(') {
-            out += text.slice(index, close + 1);
-            index = close + 1;
+        const close = text.indexOf(']', start + 2);
+        if (close === -1 || text[close + 1] !== '(') {
+            out += text.slice(index, start + 2);
+            index = start + 2;
             continue;
         }
-        let depth = 0;
-        let cursor = close + 2;
-        for (; cursor < text.length; cursor += 1) {
-            const char = text[cursor];
-            if (char === '(')
-                depth += 1;
-            else if (char === ')') {
-                if (depth === 0)
-                    break;
-                depth -= 1;
+        const end = findUrlEnd(text, close + 2);
+        if (end === -1) {
+            out += text.slice(index, start + 2);
+            index = start + 2;
+            continue;
+        }
+        out += text.slice(index, start);
+        out += protect(escapeHtml(text.slice(start, end + 1)));
+        index = end + 1;
+    }
+    return out;
+}
+/**
+ * Protect HTTP(S) `[label](url)` links. The latest unmatched opener owns the
+ * label, so an earlier stray `[` stays literal and the valid inner link wins.
+ * A code label becomes plain anchor text (Telegram forbids nesting entities in
+ * a link).
+ */
+function protectLinks(text, protect, resolve) {
+    let out = '';
+    let literalStart = 0;
+    let index = 0;
+    let opener = -1;
+    while (index < text.length) {
+        const char = text[index];
+        if (char === '[')
+            opener = index;
+        if (char === ']' && text[index + 1] === '(' && opener >= 0) {
+            const end = findUrlEnd(text, index + 2);
+            if (end !== -1) {
+                const label = text.slice(opener + 1, index);
+                const url = text.slice(index + 2, end);
+                if (label !== '' && /^https?:\/\//i.test(url)) {
+                    out += text.slice(literalStart, opener);
+                    const labelText = stripTelegramHtml(resolve(escapeHtml(label)));
+                    out += protect(`<a href="${escapeAttribute(url)}">${escapeHtml(labelText)}</a>`);
+                    literalStart = end + 1;
+                    index = end + 1;
+                    opener = -1;
+                    continue;
+                }
             }
         }
-        const label = text.slice(open + 1, close);
-        const url = text.slice(close + 2, cursor);
-        const supported = /^https?:\/\//i.test(url);
-        if (cursor >= text.length || image || label === '' || !supported) {
-            // Keep the whole construct literal and skip past it so its brackets are
-            // not retried as a separate link.
-            const end = cursor < text.length ? cursor + 1 : text.length;
-            out += text.slice(index, end);
-            index = end;
-            continue;
-        }
-        out += text.slice(index, open);
-        // A code label is already a placeholder: resolve it inside the anchor first so
-        // the anchor's own placeholder never nests another unresolved placeholder.
-        const anchor = `<a href="${escapeAttribute(url)}">${escapeHtml(label)}</a>`;
-        out += protect(resolve(anchor));
-        index = cursor + 1;
+        index += 1;
     }
+    out += text.slice(literalStart);
     return out;
 }
 /** Convert the supported Markdown subset to Telegram HTML. */
 export function formatTelegramHtml(text) {
+    let placeholderOpen = PLACEHOLDER_OPEN;
+    while (text.includes(placeholderOpen))
+        placeholderOpen += PLACEHOLDER_OPEN;
+    const placeholder = new RegExp(`${placeholderOpen}(\\d+)${PLACEHOLDER_CLOSE}`, 'gu');
     const protectedParts = [];
     const protect = (html) => {
         protectedParts.push(html);
-        return `${PLACEHOLDER_OPEN}${String(protectedParts.length - 1)}${PLACEHOLDER_CLOSE}`;
+        return `${placeholderOpen}${String(protectedParts.length - 1)}${PLACEHOLDER_CLOSE}`;
     };
-    const resolve = (html) => html.replace(PLACEHOLDER, (_match, index) => protectedParts[Number(index)] ?? '');
-    let rendered = text
-        .replace(FENCE, (_match, body) => protect(`<pre>${escapeHtml(body)}</pre>`))
-        .replace(INLINE_CODE, (_match, body) => protect(`<code>${escapeHtml(body)}</code>`));
+    const resolve = (html) => html.replace(placeholder, (_match, index) => protectedParts[Number(index)] ?? '');
+    let rendered = text.replace(FENCE, (_match, body) => protect(`<pre>${escapeHtml(body)}</pre>`));
+    rendered = protectImages(rendered, protect);
+    rendered = rendered.replace(INLINE_CODE, (_match, body) => protect(`<code>${escapeHtml(body)}</code>`));
     rendered = protectLinks(rendered, protect, resolve);
     rendered = escapeHtml(rendered)
-        .replace(BOLD, '<b>$2</b>')
+        .replace(BOLD_STAR, '<b>$1</b>')
+        .replace(BOLD_UNDER, '<b>$1</b>')
         .replace(STRIKE, '<s>$1</s>')
-        .replace(ITALIC, '<i>$2</i>');
+        .replace(ITALIC_STAR, '<i>$1</i>')
+        .replace(ITALIC_UNDER, '<i>$2</i>');
     return resolve(rendered);
 }
 /**
