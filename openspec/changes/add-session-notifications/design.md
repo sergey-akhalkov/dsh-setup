@@ -59,7 +59,8 @@ one origin.
 - **Accepted P1 budget:** one sound suppressed inside a burst; a summary that opens no session; a
   finished signal for a goal resumed after the watchdog; a finished signal for a seeded fork; a
   duplicate signal while two clients are open; a Desktop window that stays in the tray after
-  activation.
+  activation; an owner-dismissed operating-system notification while its approval is still pending,
+  because the in-app notice and the title trace remain.
 
 ## Decisions
 
@@ -105,7 +106,8 @@ One matrix, so the spec's scenarios and the implementation cannot disagree:
 
 1. root sessions by lineage (`parentId === undefined` and `origin !== 'subagent'`); a seeded fork is
    treated as root (D7);
-2. every signal leaves a page-title trace until its session is viewed;
+2. every signal leaves a page-title trace: an unseen finished trace is cleared by viewing its session,
+   while a waiting trace survives viewing and clears only when its interaction is answered or gone;
 3. the client stays silent when it is focused, its active main panel is the conversation, and it
    retains the session;
 4. a focused client showing another session or another panel: notice and sound, no OS notification;
@@ -115,7 +117,12 @@ One matrix, so the spec's scenarios and the implementation cannot disagree:
 6. no OS delivery and no sound delivery: the title trace alone carries the signal;
 7. finished signals coalesce within 5 s into one summary; waiting signals never coalesce; the burst
    plays one sound when at least one member qualifies (waiting always qualifies; finished qualifies
-   under rule 5) and the 5 s rate limit permits it, otherwise none.
+   under rule 5) and the 5 s rate limit permits it, otherwise none;
+8. a queued finish is removed the moment its session is observed viewed, so opening and leaving again
+   before the burst cannot resurrect it; before a coalesced burst is emitted, the master switch and
+   the visible conversation are rechecked, sessions now viewed are dropped, the count is recomputed,
+   and an empty batch emits nothing. The same recheck runs before any queued signal, so a decision
+   made at enqueue time cannot surface after the owner opened the answer or disabled notifications.
 
 ### D5. Consent, audio, and activation
 
@@ -127,14 +134,22 @@ and the notice, title, and OS channels carry the signal.
 Activation selects the session through `uiWorkspace.openSession(sessionId)` with the id captured in
 the handler, never rendered, and calls `window.focus()` for the browser case. On the Desktop, the
 native window is owned by the main process and a hidden window is restored by the tray, not by the
-page, so activation guarantees selection and not restoration; the documentation states it.
+page, so activation guarantees selection and not restoration; a summary changes nothing while the
+window is hidden. The documentation states it.
+
+A waiting notification is created with `requireInteraction` where the platform supports it, but the
+owner can always dismiss a notification. Dismissal clears neither the pending state, the title trace,
+nor the in-app notice; only answering the interaction or observing it gone clears them.
 
 ### D6. Preferences in the page, defaults on
 
 `localStorage` key `dsh-setup-notifications` stores `{ enabled, sound, system }`, all default true, so
 a new machine works before Settings is visited. A malformed value resets; a failed write keeps the
-in-memory value for the session. Preferences are per origin, not per profile; moving them to a Host
-config would add a schema, a Host half, and setup-settings wiring for three booleans.
+in-memory value for the session. Acquisition itself is guarded: a `SecurityError` from the storage
+getter or a `null` store falls back to the three in-memory defaults, so a client with blocked storage
+still delivers and still applies a change for the current page. Preferences are per origin, not per
+profile; moving them to a Host config would add a schema, a Host half, and setup-settings wiring for
+three booleans.
 
 ### D7. Declared limits
 
@@ -143,8 +158,8 @@ config would add a schema, a Host half, and setup-settings wiring for three bool
   election, leases, and handover produced more failure modes than the duplicate they prevent, for a
   case the owner avoids by keeping one client open.
 - **Seeded fork:** the projection carries no lineage for it, so it is treated as a root session.
-- **Tray restoration:** outside the renderer; activation selects the session for when the window
-  returns.
+- **Tray restoration:** outside the renderer; activating a session notification selects the session
+  for when the window returns, and activating a summary changes nothing while the window is hidden.
 - **`uiSession` drift:** `engines.dsh` pins the range, a shape test locks the snapshot, and the
   `sessions.list` fallback keeps finished signals.
 
@@ -175,13 +190,19 @@ config would add a schema, a Host half, and setup-settings wiring for three bool
   count, an answer clearing a notice, the lineage predicate with a projected child row, a seeded fork
   treated as root, the precedence matrix including the panel condition, the unknown-start rule, the
   15 s rule in both OS states, the title-only fallback, the burst sound eligibility for an all-short
-  burst and a burst with one long turn, the mixed burst, and the rate limit.
+  burst and a burst with one long turn, the mixed burst, the rate limit, the delivery-time recheck
+  after a session is viewed and after the master switch is disabled, a queued finish dropped by a
+  brief view that leaves again, and the two trace lifetimes.
 - Client tests: the notice click selecting the session, the summary click fronting only, the fixed-text
   OS payload with a summary count and an intentionally sensitive title, the title trace surviving a
-  host rewrite and clearing on view, Escape on a finished notice and on a waiting notice, the audio
-  unlock path, and granted, denied, and missing `Notification` interfaces.
+  host rewrite, clearing an unseen finish on view while an unanswered approval keeps counting and
+  clears when answered, Escape on a finished notice and on a waiting notice, an owner-dismissed
+  notification leaving the pending state and the other cues intact, the audio unlock path, the
+  storage acquisition throwing with the in-memory defaults still delivering, and granted, denied, and
+  missing `Notification` interfaces.
 - Manual acceptance in a throwaway Harness home with a fresh browser profile whose unset permission
   is verified: first run before permission, after granting, unfocused window, five-second turn with
-  permission unset, a session whose title contains a path, the Settings panel open while a retained
-  session finishes, an approval answered in a second tab, the OS click opening the session, and the
-  summary click opening nothing. Desktop cases are the owner's.
+  permission unset, clearing a dismissed notification's remaining cue, a session whose title contains
+  a path, the Settings panel open while a retained session finishes, an approval answered in a second
+  tab, the OS click opening the session, and the summary click opening nothing. Desktop cases are the
+  owner's.

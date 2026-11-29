@@ -84,7 +84,15 @@ one open client.
 
 The system SHALL provide four channels, each with one job: an in-application notice, a sound, an
 operating-system notification, and a page-title trace. A waiting signal SHALL persist in the notice
-and the notification; a finished signal MAY expire.
+and the title trace until answered; the notification adapter SHALL request persistence where
+supported, and an owner-dismissed notification MUST NOT clear the pending state. A finished signal MAY
+expire.
+
+#### Scenario: Owner dismisses the operating-system notification
+
+- **WHEN** the owner dismisses a waiting notification while the interaction is still pending
+- **THEN** the in-application notice and the title trace remain, and answering the interaction clears
+  them
 
 #### Scenario: Signal expires
 
@@ -116,10 +124,9 @@ A turn already running when the client first observed it SHALL count as long.
 
 ### Requirement: A signal is never invisible
 
-A signal SHALL leave a page-title trace until the session is viewed, and SHALL reach a cue channel
-when one is enabled and can deliver. The trace SHALL survive the host rewriting the document title:
-after a rewrite it SHALL be reapplied while the signal is unviewed, and viewing the session SHALL
-remove it while preserving the latest host title.
+A signal SHALL leave a page-title trace and SHALL reach a cue channel when one is enabled and can
+deliver. The trace SHALL survive a host rewrite of the document title: after a rewrite it SHALL be
+reapplied while it remains, and clearing it SHALL preserve the host's latest title.
 
 #### Scenario: Audio locked and permission unset
 
@@ -131,6 +138,21 @@ remove it while preserving the latest host title.
 
 - **WHEN** the host rewrites the document title while an unseen finished session remains
 - **THEN** the trace is reapplied, and viewing the session removes it and keeps the host's latest title
+
+### Requirement: Trace lifetimes
+
+Viewing a session SHALL clear its unseen finished trace and MUST NOT clear a waiting trace. A waiting
+trace SHALL persist until its interaction is answered or gone from a fresh snapshot.
+
+#### Scenario: Approval opened but not answered
+
+- **WHEN** the owner opens a session with a pending approval and does not answer it
+- **THEN** the waiting trace and its notice remain
+
+#### Scenario: Approval answered after viewing
+
+- **WHEN** the owner answers that approval
+- **THEN** the waiting trace and its notice clear and no new signal is raised
 
 ### Requirement: Operating-system notification content
 
@@ -171,12 +193,35 @@ the sound channel and the rate limit permits it, and otherwise no sound.
 - **WHEN** one session finishes and two approvals arrive within the same window
 - **THEN** one finished summary and two separate waiting notices are shown, and one sound is played
 
+### Requirement: Delivery-time recheck
+
+A session observed as viewed SHALL be removed from a queued burst immediately, in addition to the
+final check. Before a coalesced burst is delivered, the system SHALL recheck the master switch and the
+visible conversation, drop sessions now viewed, recompute the count, and deliver nothing when the
+batch is empty.
+
+#### Scenario: Session viewed before the burst fires
+
+- **WHEN** a session finishes and the owner opens it before the coalescing window closes
+- **THEN** the burst omits that session, and it delivers nothing when that session was the only member
+
+#### Scenario: Session opened and left again
+
+- **WHEN** a session finishes, the owner opens it, and the owner switches to another session before
+  the burst fires
+- **THEN** the burst still omits the opened session
+
+#### Scenario: Notifications disabled before the burst fires
+
+- **WHEN** the owner turns the master switch off before a queued burst is delivered
+- **THEN** the burst delivers nothing
+
 ### Requirement: Opening the signalled session
 
-Activating a notice or a notification that names one session SHALL select that session and SHALL
-front the window when the platform lets the page do so. Activating a multi-session summary SHALL front
-the window and open no session. On the Desktop, a window hidden in the tray is restored by the tray,
-not by the page; activation SHALL still select the session so it is ready when the window returns.
+Activating a notice or a notification that names one session SHALL select that session and open no
+other. Activating a multi-session summary SHALL open no session. Either activation SHALL front the
+window when the platform lets the page do so; on the Desktop, a window hidden in the tray is restored
+by the tray, not by the page, so activation SHALL only change what the window shows when it returns.
 
 #### Scenario: Click on a waiting notification in the browser
 
@@ -188,10 +233,15 @@ not by the page; activation SHALL still select the session so it is ready when t
 - **WHEN** the owner activates the notification while the native window is hidden
 - **THEN** the session is selected and the window is restored only by the tray
 
-#### Scenario: Click on a burst summary
+#### Scenario: Click on a burst summary in the browser
 
 - **WHEN** the owner activates the summary notification of three settled sessions
 - **THEN** the window comes to the front and no session is opened
+
+#### Scenario: Click on a burst summary while the Desktop window is in the tray
+
+- **WHEN** the owner activates a summary while the native window is hidden
+- **THEN** the window stays hidden, no session is opened, and the current selection is unchanged
 
 ### Requirement: Preferences and defaults
 
@@ -209,6 +259,18 @@ SHALL persist across a reload of the same origin.
 
 - **WHEN** the owner turns the master switch off and a turn finishes
 - **THEN** no channel delivers a signal
+
+### Requirement: Storage unavailability
+
+The system SHALL guard acquisition of its preference store. When access throws or returns no store, it
+SHALL use the three in-memory defaults and SHALL keep delivery and preference changes working for the
+current page.
+
+#### Scenario: Preference store access throws
+
+- **WHEN** acquiring the preference store throws during startup
+- **THEN** the three defaults apply, delivery works, and a preference change applies for the current
+  page
 
 ### Requirement: Permission and degradation
 

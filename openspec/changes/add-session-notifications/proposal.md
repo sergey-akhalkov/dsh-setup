@@ -25,8 +25,9 @@ window is usually hidden to the tray.
   one-click permission control, stored in the page; defaults are on, so a new machine works without a
   visit to Settings.
 - Noise policy: root sessions only, no notification for a session the owner is looking at, no
-  notification for a continuing goal turn, sticky delivery for a waiting interaction, coalescing of
-  bursts, and one delivering tab when two tabs share the origin.
+  notification for a continuing goal turn, sticky delivery for a waiting interaction, and coalescing
+  of bursts. Clients of one origin are not coordinated: each delivers independently, so two open tabs
+  may each notify, and the documentation states the limit.
 - Degradation by capability probe, not by surface: a browser without notification permission keeps
   the toast, sound, and title channels and offers the permission control; a surface without the
   Notification API or WebAudio drops only that channel.
