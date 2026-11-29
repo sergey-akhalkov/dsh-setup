@@ -1101,14 +1101,16 @@ describe('runDev (fake CLI, no Harness installation)', () => {
 describe('runHindsightSetup', () => {
   it('runs the installer Hindsight phase on Windows when interactive', () => {
     const calls: Array<{ command: string; args: readonly string[] }> = []
+    const envs: NodeJS.ProcessEnv[] = []
     const logs: string[] = []
     runHindsightSetup({
       platform: 'win32',
       interactive: true,
       scriptPath: '/repo/install.ps1',
       home: '/state/dsh-home',
-      run: (command, args) => {
+      run: (command, args, env) => {
         calls.push({ command, args })
+        envs.push(env)
         return 0
       },
       log: (line) => logs.push(line),
@@ -1125,6 +1127,9 @@ describe('runHindsightSetup', () => {
       '-DshHome',
       '/state/dsh-home',
     ])
+    // Windows PowerShell 5.1 would auto-load PowerShell 7's Security module.
+    expect(envs[0]).toBeDefined()
+    expect(envs[0]).not.toHaveProperty('PSModulePath')
     expect(logs).toContain('running the Hindsight phase from install.ps1 before the host starts')
   })
 

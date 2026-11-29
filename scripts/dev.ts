@@ -89,7 +89,7 @@ export interface HindsightSetupOptions {
   platform?: NodeJS.Platform
   interactive?: boolean
   shell?: string
-  run?: (command: string, args: readonly string[]) => number | null
+  run?: (command: string, args: readonly string[], env: NodeJS.ProcessEnv) => number | null
   log: (line: string) => void
 }
 
@@ -121,11 +121,15 @@ export function runHindsightSetup(options: HindsightSetupOptions): void {
     return
   }
   options.log('running the Hindsight phase from install.ps1 before the host starts')
+  // PowerShell 7's module path must not reach Windows PowerShell 5.1: 5.1 then
+  // auto-loads the incompatible PowerShell 7 Security module and Get-Acl fails.
+  const childEnv: NodeJS.ProcessEnv = { ...process.env }
+  delete childEnv.PSModulePath
   const run =
     options.run ??
-    ((command: string, argv: readonly string[]) =>
-      spawnSync(command, [...argv], { stdio: 'inherit' }).status)
-  const status = run(shell, args)
+    ((command: string, argv: readonly string[], env: NodeJS.ProcessEnv) =>
+      spawnSync(command, [...argv], { stdio: 'inherit', env }).status)
+  const status = run(shell, args, childEnv)
   if (status !== 0) {
     options.log(`Hindsight phase exited with ${String(status)}; the host starts without memory`)
   }
