@@ -27,6 +27,7 @@ import {
   matchesQuery,
   pathKey,
   resetPaths,
+  type SecretView,
   type SettingsRow,
   type SettingsView,
   sameScalar,
@@ -324,6 +325,19 @@ export function FileOnlyNote(props: { readonly t: Translate }): ReactNode {
   )
 }
 
+/** Configured secret paths inside read-only containers that no control renders. */
+function hiddenConfiguredSecrets(row: SettingsRow): readonly SecretView[] {
+  const rendered = new Set<string>()
+  const collect = (fields: readonly FieldModel[]): void => {
+    for (const field of fields) {
+      if (field.secret) rendered.add(pathKey(field.path))
+      else collect(field.children ?? [])
+    }
+  }
+  collect(row.model.fields)
+  return row.secrets.filter((secret) => secret.set && !rendered.has(pathKey(secret.path)))
+}
+
 /** One row's generated form, its value-reset semantics, and its actions. */
 export function RowForm(props: {
   readonly t: Translate
@@ -354,6 +368,7 @@ export function RowForm(props: {
     if (!sameScalar(field, value)) dirty = true
   }
   const resettable = resetPaths(row).length > 0
+  const hiddenSecrets = hiddenConfiguredSecrets(row)
   return (
     <section className="dsh-setup-form" aria-labelledby={`dsh-setup-row-${row.id}`}>
       <header>
@@ -388,6 +403,19 @@ export function RowForm(props: {
           onEdit={props.onEdit}
         />
       ))}
+      {hiddenSecrets.length === 0 ? null : (
+        <div className="dsh-setup-readonly" data-kind="secret">
+          <span className="dsh-setup-label">{t('formNestedSecrets')}</span>
+          <ul>
+            {hiddenSecrets.map((secret) => (
+              <li key={pathKey(secret.path)}>
+                <code>{secret.path.join('.')}</code> {t('formSecretConfigured')}
+              </li>
+            ))}
+          </ul>
+          <p className="dsh-setup-hint">{t('formSecretHint')}</p>
+        </div>
+      )}
       <p className="dsh-setup-reset-note">{t('formResetNote')}</p>
       <p className="dsh-setup-reset-note">{t('formResetDefaultNote')}</p>
       <div className="dsh-setup-actions">
@@ -555,10 +583,14 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       return next
     })
   }
-  /** The revision a confirmed write left behind, for retained sibling edits. */
-  const confirmedRevision = (target: SettingsRow, previous: number): number => {
+  /**
+   * The revision this write actually confirmed, for retained sibling edits.
+   * A newer mirrored revision means another writer advanced past our commit, so
+   * the original fence stays. An unavailable confirmation also keeps it.
+   */
+  const confirmedRevision = (target: SettingsRow, previous: number): number | undefined => {
     const observed = configForms.get(target.id).getSnapshot().revision
-    return observed !== undefined && observed > previous ? observed : previous + 1
+    return observed === previous || observed === previous + 1 ? observed : undefined
   }
   /** Drop only the values this write submitted; newer edits stay staged. */
   const clearSubmitted = (
@@ -599,17 +631,25 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
   }
 
   const reset = async (target: SettingsRow): Promise<void> => {
-    // Every staged value present when Reset starts is reconciled on success;
-    // later edits, refusals, and unconfirmed outcomes keep theirs.
-    const captured = { ...(drafts[target.id]?.values ?? {}) }
-    const revision = drafts[target.id]?.revision ?? target.revision
+    // Reset clears the reset-path drafts present when it starts; every sibling
+    // draft stays and is rebound to the revision the reset confirmed.
+    const draft = drafts[target.id]
+    const submitted: Record<string, unknown> = {}
+    if (draft !== undefined) {
+      for (const path of resetPaths(target)) {
+        const key = pathKey(path)
+        if (Object.hasOwn(draft.values, key)) submitted[key] = draft.values[key]
+      }
+    }
+    // Reset must not use a newer mirrored row while a draft predates that write.
+    const revision = draft?.revision ?? target.revision
     setBusy(true)
     setPendingRow(target.id)
     try {
-      const outcome = await resetRow(configForms, target)
+      const outcome = await resetRow(configForms, { ...target, revision })
       setNotice(target.id, outcomeNotice(t, outcome, 'reset'))
       if (outcome.kind === 'saved') {
-        clearSubmitted(target.id, captured, confirmedRevision(target, revision))
+        clearSubmitted(target.id, submitted, confirmedRevision(target, revision))
       }
     } finally {
       setBusy(false)
@@ -635,20 +675,30 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       setImportState({ ok: false, text: t('importMissingFile') })
       return
     }
-    let text: string
-    try {
-      text = await file.text()
-    } catch {
-      setImportState({ ok: false, text: t('importUnreadable') })
-      return
-    }
     setBusy(true)
     try {
-      let rows = view.knownRows
-      if (view.stale) {
+      let text: string
+      try {
+        text = await file.text()
+      } catch {
+        setImportState({ ok: false, text: t('importUnreadable') })
+        return
+      }
+      // The preview may have aged while the file was read. Always import from
+      // the mirror's current snapshot, never the one captured at selection.
+      const describe = configForms.describe()
+      let snapshot = describe.getSnapshot()
+      if (snapshot.view !== undefined && !snapshot.view.writable) {
+        setImportState({ ok: false, text: t('importReadOnly') })
+        return
+      }
+      if (snapshot.view === undefined) {
+        setImportState({ ok: false, text: t('importStale') })
+        return
+      }
+      if (snapshot.error !== null) {
         // Writing revisions from a stale snapshot can overwrite a newer row;
         // require a successful fresh read before applying the file.
-        const describe = configForms.describe()
         const load = describe.load
         let refreshed = false
         if (typeof load === 'function') {
@@ -657,18 +707,23 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
           } catch {
             refreshed = false
           }
-          const snapshot = describe.getSnapshot()
-          if (snapshot.error === null && snapshot.view !== undefined) {
-            rows = settingsView(snapshot).knownRows
-            refreshed = true
-          }
+          snapshot = describe.getSnapshot()
+          refreshed = snapshot.error === null && snapshot.view !== undefined
         }
         if (!refreshed) {
           setImportState({ ok: false, text: t('importStale') })
           return
         }
       }
-      const outcome = await importSettings(configForms, rows, text)
+      if (snapshot.view === undefined) {
+        setImportState({ ok: false, text: t('importStale') })
+        return
+      }
+      if (!snapshot.view.writable) {
+        setImportState({ ok: false, text: t('importReadOnly') })
+        return
+      }
+      const outcome = await importSettings(configForms, settingsView(snapshot).knownRows, text)
       setImportState({ ok: true, value: outcome })
       // Import applies only the values it names; a draft is an unsubmitted edit
       // and stays visible for every row, applied or not.

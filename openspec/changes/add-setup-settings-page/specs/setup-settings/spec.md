@@ -82,10 +82,15 @@ Every interactive save or reset SHALL carry the configuration revision the page 
 - **WHEN** an interactive write is in flight for a row
 - **THEN** that row's controls are disabled until the write settles, so a later edit binds to the confirmed revision
 
+#### Scenario: Reset uses the draft revision as its fence
+
+- **WHEN** a draft is open and another writer advances the row before the user resets
+- **THEN** the reset carries the draft's revision, is refused as a conflict, and both the other writer's value and the draft survive
+
 #### Scenario: Reset reconciles retained sibling drafts
 
-- **WHEN** a confirmed reset leaves a sibling draft that was edited after submission
-- **THEN** that retained draft carries the revision the reset confirmed, while a later external write still produces a conflict
+- **WHEN** a confirmed reset leaves a sibling draft
+- **THEN** that draft carries the revision the write actually confirmed, including an unchanged revision, while a newer external revision keeps the original fence and still produces a conflict
 
 #### Scenario: Lost response is reported as unconfirmed
 
@@ -118,8 +123,8 @@ The page SHALL export the explicit portable values the mirror's `user` layer car
 
 #### Scenario: Non-portable value is excluded
 
-- **WHEN** an exposed value is an unevaluated expression, an array, a container union, a schema-disabled field, or a configured secret at any depth, including on a known row hidden from the form list
-- **THEN** the file omits that value and the page reports how many values were excluded, including when the exported `settings` object is empty
+- **WHEN** an exposed value is an unevaluated expression, an array, a container union, a schema-disabled field, or a configured secret at any depth, including on a known row hidden from the form list, and a row-root expression carries a configured secret
+- **THEN** the file omits both values and the page reports how many values were excluded, including when the exported `settings` object is empty
 
 #### Scenario: Failed refresh keeps the last snapshot
 
@@ -199,6 +204,16 @@ Import SHALL preserve effective values rather than stored override records: when
 - **WHEN** the import starts from a stale snapshot and the mirror cannot complete a successful refresh
 - **THEN** the page reports the refusal, writes nothing, and a stale snapshot remains exportable
 
+#### Scenario: Refreshed read-only profile refuses import
+
+- **WHEN** the snapshot used after reopening the mirror reports a read-only profile
+- **THEN** the page refuses the import before planning and performs no mutation
+
+#### Scenario: Pending file read locks the selection
+
+- **WHEN** a selected file's text is still being read
+- **THEN** another file selection is disabled until the read, refresh, and apply stages finish
+
 #### Scenario: Unreadable file replaces the previous report
 
 - **WHEN** the selected file cannot be read
@@ -215,8 +230,8 @@ The export MUST NOT contain a value for any schema-declared secret slot, and the
 
 #### Scenario: Export omits secrets
 
-- **WHEN** a listed setup row declares any configured secret, including inside an inherited container
-- **THEN** the exported document contains no value for it and the page counts it as an excluded value while showing only its configured presence
+- **WHEN** a listed setup row declares any configured secret, including inside an inherited container or array
+- **THEN** the exported document contains no value for it and the page shows its configured presence (including for a secret nested inside a read-only container) while counting it as an excluded value
 
 #### Scenario: Hidden root-secret row stays out of the list
 

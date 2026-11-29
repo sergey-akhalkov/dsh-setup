@@ -70,6 +70,7 @@ window.__ModuleLoader__.load({
       formDisabled: "This field is disabled in its schema and cannot be edited.",
       formUnsupported: "{count} value(s) are read-only because their shape cannot be edited here.",
       formExpressions: "{count} unevaluated expression(s) are read-only and excluded from export.",
+      formNestedSecrets: "Configured secrets inside read-only values",
       formSecretConfigured: "Configured",
       formSecretMissing: "Not configured",
       formSecretHint: "Secret values are never shown, edited, exported, or imported.",
@@ -108,6 +109,7 @@ window.__ModuleLoader__.load({
       importMissingFile: "Choose a JSON settings file first.",
       importUnreadable: "The selected file could not be read; nothing was applied.",
       importStale: "The settings snapshot is stale and could not be refreshed; nothing was applied.",
+      importReadOnly: "The profile became read-only; nothing was applied.",
       importReport: "Import report",
       importApplied: "applied",
       importUnchanged: "unchanged",
@@ -473,11 +475,11 @@ window.__ModuleLoader__.load({
       const excluded = { count: 0 };
       const entries = [];
       for (const row of view.knownRows) {
+        countConfiguredSecrets(row, excluded);
         if (isExpression(row.user)) {
           excluded.count += 1;
           continue;
         }
-        countConfiguredSecrets(row, excluded);
         const values = {};
         for (const field of row.model.fields) collect(field, row.user, values, excluded);
         if (Object.keys(values).length > 0)
@@ -958,6 +960,17 @@ window.__ModuleLoader__.load({
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: FILE_ONLY_KEYS.map((key) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: props.t(key) }, key)) })
       ] });
     }
+    function hiddenConfiguredSecrets(row) {
+      const rendered = /* @__PURE__ */ new Set();
+      const collect2 = (fields) => {
+        for (const field of fields) {
+          if (field.secret) rendered.add(pathKey(field.path));
+          else collect2(field.children ?? []);
+        }
+      };
+      collect2(row.model.fields);
+      return row.secrets.filter((secret) => secret.set && !rendered.has(pathKey(secret.path)));
+    }
     function RowForm(props) {
       const { t, row, draft, notice, busy, readOnly } = props;
       const controlsReadOnly = readOnly || props.editingDisabled === true;
@@ -974,6 +987,7 @@ window.__ModuleLoader__.load({
         if (!sameScalar(field, value)) dirty = true;
       }
       const resettable = resetPaths(row).length > 0;
+      const hiddenSecrets = hiddenConfiguredSecrets(row);
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "dsh-setup-form", "aria-labelledby": `dsh-setup-row-${row.id}`, children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: `dsh-setup-row-${row.id}`, children: row.name }),
@@ -994,6 +1008,15 @@ window.__ModuleLoader__.load({
           },
           pathKey(field.path)
         )),
+        hiddenSecrets.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup-readonly", "data-kind": "secret", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-setup-label", children: t("formNestedSecrets") }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: hiddenSecrets.map((secret) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: secret.path.join(".") }),
+            " ",
+            t("formSecretConfigured")
+          ] }, pathKey(secret.path))) }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: t("formSecretHint") })
+        ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-reset-note", children: t("formResetNote") }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-reset-note", children: t("formResetDefaultNote") }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup-actions", children: [
@@ -1126,7 +1149,7 @@ window.__ModuleLoader__.load({
       };
       const confirmedRevision = (target, previous) => {
         const observed = configForms.get(target.id).getSnapshot().revision;
-        return observed !== void 0 && observed > previous ? observed : previous + 1;
+        return observed === previous || observed === previous + 1 ? observed : void 0;
       };
       const clearSubmitted = (id, submitted, confirmed) => {
         setDrafts((previous) => {
@@ -1160,15 +1183,22 @@ window.__ModuleLoader__.load({
         }
       };
       const reset = async (target) => {
-        const captured = { ...drafts[target.id]?.values ?? {} };
-        const revision = drafts[target.id]?.revision ?? target.revision;
+        const draft = drafts[target.id];
+        const submitted = {};
+        if (draft !== void 0) {
+          for (const path of resetPaths(target)) {
+            const key = pathKey(path);
+            if (Object.hasOwn(draft.values, key)) submitted[key] = draft.values[key];
+          }
+        }
+        const revision = draft?.revision ?? target.revision;
         setBusy(true);
         setPendingRow(target.id);
         try {
-          const outcome = await resetRow(configForms, target);
+          const outcome = await resetRow(configForms, { ...target, revision });
           setNotice(target.id, outcomeNotice(t, outcome, "reset"));
           if (outcome.kind === "saved") {
-            clearSubmitted(target.id, captured, confirmedRevision(target, revision));
+            clearSubmitted(target.id, submitted, confirmedRevision(target, revision));
           }
         } finally {
           setBusy(false);
@@ -1188,18 +1218,26 @@ window.__ModuleLoader__.load({
           setImportState({ ok: false, text: t("importMissingFile") });
           return;
         }
-        let text;
-        try {
-          text = await file.text();
-        } catch {
-          setImportState({ ok: false, text: t("importUnreadable") });
-          return;
-        }
         setBusy(true);
         try {
-          let rows2 = view.knownRows;
-          if (view.stale) {
-            const describe = configForms.describe();
+          let text;
+          try {
+            text = await file.text();
+          } catch {
+            setImportState({ ok: false, text: t("importUnreadable") });
+            return;
+          }
+          const describe = configForms.describe();
+          let snapshot2 = describe.getSnapshot();
+          if (snapshot2.view !== void 0 && !snapshot2.view.writable) {
+            setImportState({ ok: false, text: t("importReadOnly") });
+            return;
+          }
+          if (snapshot2.view === void 0) {
+            setImportState({ ok: false, text: t("importStale") });
+            return;
+          }
+          if (snapshot2.error !== null) {
             const load = describe.load;
             let refreshed = false;
             if (typeof load === "function") {
@@ -1208,18 +1246,23 @@ window.__ModuleLoader__.load({
               } catch {
                 refreshed = false;
               }
-              const snapshot2 = describe.getSnapshot();
-              if (snapshot2.error === null && snapshot2.view !== void 0) {
-                rows2 = settingsView(snapshot2).knownRows;
-                refreshed = true;
-              }
+              snapshot2 = describe.getSnapshot();
+              refreshed = snapshot2.error === null && snapshot2.view !== void 0;
             }
             if (!refreshed) {
               setImportState({ ok: false, text: t("importStale") });
               return;
             }
           }
-          const outcome = await importSettings(configForms, rows2, text);
+          if (snapshot2.view === void 0) {
+            setImportState({ ok: false, text: t("importStale") });
+            return;
+          }
+          if (!snapshot2.view.writable) {
+            setImportState({ ok: false, text: t("importReadOnly") });
+            return;
+          }
+          const outcome = await importSettings(configForms, settingsView(snapshot2).knownRows, text);
           setImportState({ ok: true, value: outcome });
         } finally {
           setBusy(false);

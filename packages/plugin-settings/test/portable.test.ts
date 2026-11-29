@@ -98,6 +98,17 @@ describe('deterministic export', () => {
     expect(result.excluded).toBe(1)
   })
 
+  it('counts a configured secret on a root-expression row', () => {
+    const expression = row({
+      user: { __jsExpr: 'loadSettings()' },
+      secrets: [{ path: ['auth', 'token'], set: true }],
+    })
+    const result = exportDocument(settingsViewOf([expression]))
+    expect(result.document.settings).toEqual({})
+    expect(result.empty).toBe(true)
+    expect(result.excluded).toBe(2)
+  })
+
   it('counts a configured secret inside an inherited container', () => {
     const view = settingsView(
       mirrorOf([

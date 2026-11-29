@@ -150,11 +150,11 @@ export function exportDocument(view: SettingsView): ExportResult {
   // Include known but unlisted rows (root-secret, disabled-only) so their
   // non-portable stored values still appear in the exclusion count.
   for (const row of view.knownRows) {
+    countConfiguredSecrets(row, excluded)
     if (isExpression(row.user)) {
       excluded.count += 1
       continue
     }
-    countConfiguredSecrets(row, excluded)
     const values: Record<string, unknown> = {}
     for (const field of row.model.fields) collect(field, row.user, values, excluded)
     if (Object.keys(values).length > 0)

@@ -88,6 +88,13 @@ effective values are unchanged. A field still recorded equal to its inherited
 value is labelled `Explicit default (same as inherited)` instead of pretending
 the record is gone.
 
+An open draft supplies the reset's revision fence, so a concurrent write is
+reported as a conflict instead of being overwritten. Sibling drafts retained
+across a reset carry only the revision that write actually confirmed; a newer
+external revision keeps their original fence and still conflicts. A configured
+secret nested inside a read-only container is shown as a path-level configured
+marker, never as a value.
+
 ## Export
 
 **Export settings** downloads `dsh-setup-settings.json`, a deterministic
@@ -149,8 +156,11 @@ configuration.
   no such setup row), `rejected` (a conflict when the revision advanced, a
   refusal otherwise), or `unconfirmed` (the write raised, so the outcome is
   unknown). A rejected row does not block the others.
-- A stale snapshot must complete a successful refresh before any import; if the
-  refresh fails, the page reports the refusal and writes nothing. An unreadable
+- The import always plans from the mirror snapshot current when the file read
+  finishes, not the preview captured at selection. A stale snapshot must
+  complete a successful refresh before any import; a failed refresh or a
+  refreshed read-only profile refuses without writing. The file control is
+  locked from selection through read, refresh, and apply, and an unreadable
   file replaces the previous report with a file-read refusal and writes nothing.
 
 Import preserves **effective values**, not stored override records. When a

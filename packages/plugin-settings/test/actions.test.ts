@@ -44,6 +44,7 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
     ensured: 0,
     loaded: 0,
     reloaded: false,
+    viewed: (behaviour.initialStatus ?? 'ready') === 'ready',
     status: behaviour.initialStatus ?? ('ready' as 'idle' | 'ready'),
     error: null as string | null,
   }
@@ -71,7 +72,7 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
         getSnapshot: () => ({
           status: state.status,
           error: state.error,
-          view: state.reloaded
+          view: state.viewed
             ? {
                 writable: true,
                 hasDocument: true,
@@ -93,6 +94,7 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
           if (state.status === 'ready') return
           await behaviour.ensure?.()
           state.status = 'ready'
+          state.viewed = true
           state.error = behaviour.afterLoadError ?? null
           state.reloaded = state.error === null
         },
@@ -103,6 +105,7 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
                 state.loaded += 1
                 await behaviour.load?.()
                 state.status = 'ready'
+                state.viewed = true
                 state.error = behaviour.afterLoadError ?? null
                 state.reloaded = state.error === null
               },
@@ -311,6 +314,12 @@ describe('interactive writes', () => {
       observed: 'cached',
     })
     expect(fake.loaded).toBe(1)
+    expect(
+      fake.forms
+        .describe()
+        .getSnapshot()
+        .view?.namespaces.map((namespace) => namespace.ns),
+    ).toEqual(['dsh-setup-worktrees'])
   })
 
   it('keeps the last observed revision when the fresh read fails', async () => {
