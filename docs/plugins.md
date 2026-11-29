@@ -292,7 +292,7 @@ later direct message clears, and the supervisor otherwise reads the session's la
 The durable local state sits under `.dsh/goal-continuity/state/<hashed-session>/`: the versioned
 `known-clear` record, the user-stop marker, the per-reason withholding, the consumed resume and
 extension counters, the recovery claim, and the bounded `status.json` lines. The
-`.dsh/goal-continuity/<hashed-session>/assumptions/<ask-call-id>.json` records the host writes for
+`.dsh/goal-continuity/<hashed-session>/assumptions/<safe-ask-id>.json` records the host writes for
 confirmed defaults sit beside that `state/` directory, not inside it. A restored session
 with missing state withholds rather than resuming. `resumeAfterRestart` is `false`, `true`, or
 `unattended` (the shipped default); origin does not affect it.
@@ -309,7 +309,7 @@ The same row makes one bounded, read-only review call and delivers the work-chec
   goal, not only a goal round; a direct-user turn, a subagent call, and an ask before the first
   adoption are not reviewed. An allowed operational question carries the reviewer's `classification`
   (the declared default and its `resource`, `workspace` or `granted`), persisted under
-  `.dsh/goal-continuity/block-review/<goal-id>/questions/<ask-call-id>.json` for the checkpoint
+  `.dsh/goal-continuity/block-review/<goal-id>/questions/<safe-ask-id>.json` for the checkpoint
   tool's write-time authentication; the block and the question share the digest-bound record (which
   keeps the `block` or `question` subject), the per-goal review bound, and the error, unavailable,
   and exhausted policies. A question review that allowed the question unverified never authorizes an

@@ -100,7 +100,7 @@ An armed goal that restarts with an unresolved pending ask is disarmed before th
 written; the supervisor runs one fresh review for the restored agent-initiated ask (charged to the
 per-goal review bound, never restored from the cached file alone) and re-arms only after it succeeds.
 A restored direct-user ask consumes no review and stays withheld for the user's answer. A pending ask
-that is the final tool result skips the `retro` close: the turn closes as a withheld close without a
+that is the final tool result skips the `retro` close in every outcome: the turn closes without a
 checkpoint request. That ask withholds the next round only while it lacks a trusted outcome; a host
 assumption for it continues normally. When a later applicable checkpoint names an
 unresolved `user_decision`, the turn's independent lane continues and the close ends withheld with
