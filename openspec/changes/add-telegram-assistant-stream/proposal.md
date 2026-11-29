@@ -23,6 +23,12 @@ turn completes. The owner asked to see each assistant text message as it happens
   suppress the completion when this turn already delivered or refused that message identity.
 - Send streamed text through the existing outbox queue, audience gate, group rate budget, and
   `maxTextChars` trimming. No new configuration or durable state.
+- Render streamed and completed assistant text as Telegram HTML through one formatter: only the
+  supported Markdown subset becomes entities, every other character stays literal, and a rejected
+  entity parse is retried once as stripped plain text. Approval, question, and notice sends stay
+  unformatted.
+- Adopt the live host title on an existing active topic without losing its working/idle marker, and
+  render missing, empty, and legacy `Session ...` titles as `Untitled`.
 - Update the user documentation, including the mid-turn reload limit and the rate-budget cost.
 
 ## Capabilities

@@ -14,7 +14,8 @@ restoring a stored session does not replay `session/event`.
 
 **Goals:** each assistant text message reaches its topic exactly once, in order; tool and command
 payloads stay out; a completion never repeats a message this turn already delivered or refused;
-existing gates, topic eligibility, and limits keep applying.
+assistant text renders as the supported Telegram HTML subset; the topic title tracks the live host
+title with an `Untitled` fallback; existing gates, topic eligibility, and limits keep applying.
 
 **Non-Goals:** token-by-token streaming, a new Telegram message for reasoning blocks, new
 configuration, and durable replay of messages dropped during suspension or after a reload.
@@ -36,6 +37,13 @@ configuration, and durable replay of messages dropped during suspension or after
 - **Mis-delivery:** topic resolution at dispatch requires an active, unarchived mapping, so a queued
   message or retry is cancelled instead of reaching an archived thread or the group's General topic.
   The audience gate is unchanged.
+- **Markup:** Telegram's HTML parser is the formatting trust boundary. Every plain character is
+  escaped before any supported marker becomes an entity, unsupported Markdown and literal HTML stay
+  literal, and an entity rejection falls back once to stripped plain text. Actionable messages never
+  carry `parse_mode`.
+- **Titles:** a later real host title replaces a stored fallback or an earlier real title; a missing,
+  empty, or legacy `Session ...` title never overwrites a real one, and an archived topic is never
+  renamed.
 
 ## Decisions
 
@@ -80,3 +88,19 @@ The observer's per-session event queue and the outbox FIFO both preserve order: 
 rename and typing precede the assistant messages, and the idle rename is queued after the last
 assistant message of the turn. A test asserts the message order and that the idle rename lands after
 them.
+
+### 6. Formatted delivery
+
+Assistant text and turn completions are rendered through one formatter (`format.ts`): plain text is
+escaped first and only the documented Markdown subset becomes Telegram entities, so literal HTML
+stays literal. `maxTextChars` trims the visible source before tags are added. A parse-entities
+rejection resends the stripped visible text once, under the same group gate. Approval, question, and
+notice sends pass no format and remain plain.
+
+### 7. Title adoption
+
+Every observed event resolves the current host title and calls `TopicManager.syncTitle`, which updates
+an existing active topic through the quiet rename path and keeps its working/idle marker; a missing,
+empty, or legacy `Session ...` title never overwrites a real stored title. One helper (`title.ts`)
+renders those fallbacks as `Untitled` for creation, sync, notices, and error labels, so a raw
+session-id fragment never reaches the group.

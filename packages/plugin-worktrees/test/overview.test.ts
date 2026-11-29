@@ -290,6 +290,57 @@ describe('workspaces overview', { timeout: 120_000 }, () => {
     }
   })
 
+  it('excludes a nested checkout enrolled after the parent was measured', async () => {
+    const container = await mkdtemp(join(tmpdir(), 'worktrees-nested-order-'))
+    temporary.push(container)
+    const parentRoot = join(container, 'parent')
+    await initRepo(parentRoot)
+    await writeFile(join(parentRoot, 'own.txt'), 'a'.repeat(100), 'utf8')
+    git(parentRoot, ['add', 'own.txt'])
+    git(parentRoot, ['commit', '-qm', 'own work'])
+    const childRoot = join(container, 'child')
+    await initRepo(childRoot)
+    const nested = join(parentRoot, 'checkouts', 'nested')
+    await mkdir(join(parentRoot, 'checkouts'), { recursive: true })
+    git(childRoot, ['worktree', 'add', '-q', '-b', 'lane-nested', nested])
+    await writeFile(join(nested, 'nested.txt'), 'b'.repeat(700), 'utf8')
+    const host = hostFor({ root: parentRoot })
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const measuredFirst = (await (
+        await post(routes, WORKTREE_SIZES_ROUTE, { session: 's1', rescan: true })
+      ).json()) as { sizes: { path: string; size: { bytes: number } | null }[] }
+      const parentFirst = measuredFirst.sizes.find((entry) =>
+        sameCanonicalPath(entry.path, parentRoot),
+      )?.size?.bytes
+      // The child workspace is enrolled only after the parent scan: the next
+      // scan must treat its checkout as an ownership boundary.
+      await host.enroll(childRoot)
+      const measuredSecond = (await (
+        await post(routes, WORKTREE_SIZES_ROUTE, { session: 's1', rescan: true })
+      ).json()) as { sizes: { path: string; size: { bytes: number } | null }[] }
+      const parentSecond = measuredSecond.sizes.find((entry) =>
+        sameCanonicalPath(entry.path, parentRoot),
+      )?.size?.bytes
+      const wanted = await measureCheckout({ root: parentRoot, excludeRoots: [nested] })
+      expect(parentSecond).toBe(wanted.bytes)
+      expect(parentFirst).toBeGreaterThan(parentSecond ?? 0)
+      // The nested checkout itself belongs to the child workspace's scan.
+      const overview = (await (
+        await get(routes, WORKTREE_OVERVIEW_ROUTE, { session: 's1' })
+      ).json()) as OverviewPayload
+      const childRow = overview.workspaces.find((row) => sameCanonicalPath(row.primary, childRoot))
+      expect(childRow).toBeDefined()
+      const childSizes = (await (
+        await post(routes, WORKTREE_SIZES_ROUTE, { workspace: childRow?.id ?? '', rescan: true })
+      ).json()) as { sizes: { path: string; size: { bytes: number } | null }[] }
+      const nestedSize = childSizes.sizes.find((entry) => sameCanonicalPath(entry.path, nested))
+      expect(nestedSize?.size?.bytes).toBe((await measureCheckout({ root: nested })).bytes)
+    } finally {
+      host.dispose()
+    }
+  })
+
   it('measures the linked total, keeps the primary out of it, and rescan retains the cache', async () => {
     const paths = await fixture()
     const host = hostFor(paths)
@@ -325,6 +376,40 @@ describe('workspaces overview', { timeout: 120_000 }, () => {
       // The primary checkout carries its own size but is not part of the linked total.
       expect(primaryRow?.size?.bytes).toBeGreaterThan(0)
       expect(row?.total?.bytes).toBe(wanted.bytes)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('sums the safe, review, and in-use sizes to the linked total', async () => {
+    const paths = await fixture()
+    const review = join(paths.container, 'wt-manual')
+    git(paths.root, ['worktree', 'add', '-q', '-b', 'feature/manual', review])
+    const locked = join(paths.container, 'lane-locked')
+    git(paths.root, ['worktree', 'add', '-q', '-b', 'lane-locked', locked])
+    git(paths.root, ['worktree', 'lock', locked])
+    const host = hostFor(paths)
+    try {
+      await host.identify(paths.root)
+      const routes = createWorktreeRoutes(host.routes)
+      expect(
+        (await post(routes, WORKTREE_SIZES_ROUTE, { session: 's1', rescan: true })).status,
+      ).toBe(200)
+      const payload = (await (
+        await get(routes, WORKTREE_OVERVIEW_ROUTE, { session: 's1' })
+      ).json()) as OverviewPayload
+      const row = payload.workspaces[0]
+      expect(row?.safe.count).toBe(1)
+      expect(row?.review.count).toBe(1)
+      expect(row?.inUse.count).toBe(1)
+      const sum =
+        (row?.safe.size?.bytes ?? 0) +
+        (row?.review.size?.bytes ?? 0) +
+        (row?.inUse.size?.bytes ?? 0)
+      // The categories partition the linked rows, so the bar and the total
+      // describe the same bytes before any display rounding.
+      expect(row?.total?.bytes).toBe(sum)
+      expect(row?.total?.partial).toBe(false)
     } finally {
       host.dispose()
     }

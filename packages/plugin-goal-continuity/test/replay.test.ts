@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import {
+  type CheckpointGoalEpoch,
+  checkpointCloseIssue,
+} from '../../plugin-workflows/src/host/parity.ts'
 import { goalContinuityStateDirectory } from '../lib/index.js'
 import { BlockReviewHarness } from './block-review-harness.js'
 import {
@@ -77,7 +81,7 @@ const WALL_ASK = {
       options: [
         { label: WALL_DEFAULT },
         { label: 'Switch to a fresh worker route' },
-        { label: 'Stop and report' },
+        { label: 'Stop and report the remaining work' },
       ],
     },
   ],
@@ -637,6 +641,53 @@ describe('session 1950ab52 replay', () => {
     }
   })
 
+  it('settles a withdrawn-grant turn withheld under reversible', async () => {
+    const harness = createHarness({
+      reviewVerdict: GRANTED_VERDICT,
+      config: { assumptionPolicy: 'reversible' },
+      initialGoal: {},
+    })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    const grants = join(harness.workspace, '.dsh', 'goal-continuity', 'grants.json')
+    mkdirSync(join(harness.workspace, '.dsh', 'goal-continuity'), { recursive: true })
+    writeFileSync(
+      grants,
+      `${JSON.stringify([{ date: '2026-01-01', scope: 'the stand fixture', action: 'restore' }])}\n`,
+      'utf8',
+    )
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    const callId = 'call-withdrawn'
+    await reviewedAsk(harness, ASK, callId)
+    // The review saw the covering grant; the owner withdraws it during the wait.
+    writeFileSync(grants, '[]\n', 'utf8')
+    toolCall(harness, 'ask_user_question', ASK, {
+      callId,
+      turn: 1,
+      result: JSON.stringify({ pending: true, callId }),
+    })
+    await expect(
+      harness.executeCheckpoint({
+        ...continuePlan('continue after the withdrawn grant'),
+        decisions: [
+          {
+            id: DECISION_ID,
+            askCallId: callId,
+            kind: 'assumed',
+            option: DEFAULT_LABEL,
+            reversible: true,
+          },
+        ],
+      }),
+    ).rejects.toThrow(/no matching trusted host assumption|no longer authenticated/u)
+    expect(assumptionExists(harness.workspace, harness.session.id, callId)).toBe(false)
+    turnEnd(harness, COMPLETED, 1)
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(withholdingReason(harness.workspace, harness.session.id)).toBe('pending-decision')
+  })
+
   it('retries one terminal stop without a manual resume', async () => {
     const harness = createHarness({
       config: { recovery: { maxContinuityStops: 1 } },
@@ -683,7 +734,7 @@ describe('session 1950ab52 replay', () => {
     for (const entry of history) {
       askCall(
         harness,
-        askOf(entry.id),
+        entry.id === DECISION_ID ? ASK : askOf(entry.id),
         entry.pending
           ? { pending: true }
           : { answers: [{ id: entry.id, selected: ['Use the session context'] }] },
@@ -794,7 +845,7 @@ describe('session 1950ab52 replay', () => {
     // An edit and revert still advances the material counter: the old checkpoint
     // epoch no longer matches, so its assumption cannot be re-authenticated.
     const status = harness.ctx.get('goalContinuityStatus') as {
-      epochFor(agent: unknown): { materialCounter: number } | undefined
+      epochFor(agent: unknown): CheckpointGoalEpoch | undefined
     }
     harness.ctx.emit('goal/changed', {
       agent: harness.agent,
@@ -813,6 +864,39 @@ describe('session 1950ab52 replay', () => {
       },
     } as never)
     expect(status.epochFor(harness.agent)?.materialCounter).toBe(2)
+    // The saved turn-4 checkpoint still carries the pre-revert epoch; the close
+    // verifier must accept it with its own receipt and refuse the reverted epoch.
+    const saved = JSON.parse(readFileSync(checkpointPath(harness, 4), 'utf8')) as Record<
+      string,
+      unknown
+    >
+    const savedCallId = String(saved.callId)
+    const savedDigest = String(saved.digest)
+    const savedEpoch = saved.epoch as CheckpointGoalEpoch
+    const closeWith = (epoch: CheckpointGoalEpoch | undefined): unknown =>
+      checkpointCloseIssue({
+        record: saved as never,
+        checkpointId: String(saved.checkpoint),
+        observations: [
+          {
+            toolName: 'work_checkpoint',
+            arguments: {},
+            ok: true,
+            seq: 1,
+            callId: savedCallId,
+            detail: `Decision digest ${savedDigest}; call ${savedCallId}.`,
+          },
+        ],
+        bottleneckAge: 2,
+        fresh: true,
+        defaultOnPending: true,
+        enforceParallel: false,
+        workerVisible: false,
+        checkpointOrder: 2,
+        epoch,
+      })
+    expect(closeWith(savedEpoch)).toBeUndefined()
+    expect(closeWith(status.epochFor(harness.agent))).toContain('goal epoch no longer matches')
     await expect(
       harness.executeCheckpoint(
         { ...continuePlan('continue after the revert'), decisions: [assumedDecision] },
@@ -849,7 +933,7 @@ describe('session 1950ab52 replay', () => {
     expect(duplicate.allowed).toBe(false)
     await harness.executeCheckpoint(
       {
-        ...continuePlan('continue on the narrowed route'),
+        ...continuePlan(WALL_DEFAULT),
         bottleneck: {
           id: 'wall-route',
           owner: 'lead',
@@ -860,15 +944,55 @@ describe('session 1950ab52 replay', () => {
       },
       { turn: 3 },
     )
+    const wallRecord = JSON.parse(readFileSync(checkpointPath(harness, 3), 'utf8')) as {
+      decisions?: Array<{ kind?: string; askCallId?: string; option?: string }>
+      next?: string
+    }
+    expect(wallRecord.decisions).toContainEqual(
+      expect.objectContaining({
+        kind: 'assumed',
+        askCallId: gate.callId,
+        option: WALL_DEFAULT,
+      }),
+    )
     turnEnd(harness, COMPLETED, 3)
     await settle(harness)
     expect(countCalls(harness, 'resume')).toBe(2)
     expect(harness.goals.goal?.activation).toBe('armed')
     expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    // The resumed round receives the confirmed route, not another option.
+    expect(wallRecord.next).toBe(WALL_DEFAULT)
+    expect(noticeText(harness.injected.at(-1) as never)).toContain(WALL_DEFAULT)
     // The supervisor issued exactly one wall steer and never reissued it.
     expect(harness.followups).toHaveLength(1)
   })
 })
+
+async function reviewedAsk(
+  harness: ReturnType<typeof createHarness>,
+  args: Record<string, unknown>,
+  callId: string,
+): Promise<void> {
+  const next = vi.fn(async () => ({ kind: 'allow' }))
+  const waterfall = harness.ctx.waterfall as unknown as (
+    name: string,
+    exec: unknown,
+    next: unknown,
+  ) => Promise<unknown>
+  const decision = await waterfall(
+    'tools/pre-execute',
+    {
+      agent: harness.agent,
+      name: 'ask_user_question',
+      arguments: args,
+      signal: new AbortController().signal,
+      callId,
+      rootCallId: callId,
+    },
+    next,
+  )
+  expect(decision).toEqual({ kind: 'allow' })
+}
 
 async function reachWallQuestion(): Promise<ReturnType<typeof createHarness>> {
   const harness = createHarness({

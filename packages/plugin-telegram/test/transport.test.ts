@@ -423,8 +423,18 @@ describe('production poller and outbox against a local Telegram server', () => {
     expect(marker).toBeDefined()
     await questions.handleCallback('cb', marker?.callRef ?? '', marker?.copyId ?? '', 0, 0)
     await pending
+    // The settlement edit is queued after the answer; wait for the server copy.
+    await new Promise<void>((resolve) => {
+      const timer = setInterval(() => {
+        if (server.calls.some((call) => call.method === 'editMessageText')) {
+          clearInterval(timer)
+          resolve()
+        }
+      }, 5)
+    })
     const edited = server.calls.find((call) => call.method === 'editMessageText')
     expect(edited?.body.link_preview_options).toEqual({ is_disabled: true })
+    expect(edited?.body.text).toContain('https://example.com')
     expect(edited?.body.text).toContain('Answered')
   })
 })

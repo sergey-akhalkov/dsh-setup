@@ -24,8 +24,16 @@ describe('setup goal-continuity defaults', () => {
     expect(() => assertGoalContinuityDefaults(wrong, 'defaults.yml')).toThrow(/assumptionPolicy/u)
   })
 
+  it('rejects the 0 immediate-block override as the shipped default', () => {
+    const override = row.replace('maxContinuityStops: 3', 'maxContinuityStops: 0')
+    expect(override).not.toBe(row)
+    expect(() => assertGoalContinuityDefaults(override, 'defaults.yml')).toThrow(
+      /maxContinuityStops/u,
+    )
+  })
+
   it('rejects a maxContinuityStops outside the recovery block', () => {
-    const misplaced = row.replace(/^ {6}maxContinuityStops: 0$/mu, '    maxContinuityStops: 0')
+    const misplaced = row.replace(/^ {6}maxContinuityStops: 3$/mu, '    maxContinuityStops: 0')
     expect(misplaced).not.toBe(row)
     expect(() => assertGoalContinuityDefaults(misplaced, 'defaults.yml')).toThrow(
       /maxContinuityStops/u,

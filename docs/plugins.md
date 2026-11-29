@@ -335,7 +335,7 @@ The row ships enabled with `resumeAfterRestart: unattended`, `resumeAfterUserSto
 `autoGoal: substantial`, `autoGoalMinToolCalls: 20`, `watchdogSeconds: 30`,
 `watchdogGraceSeconds: 60`, `defaultOnPending: true`, `assumptionPolicy: reversible` in the setup
 bundle (the standalone plugin default is `operational`), `recovery.enabled: true`,
-`recovery.maxContinuityStops: 0`, `maxSessionResumes: 20`, `roundExtension: 1000`,
+`recovery.maxContinuityStops: 3`, `maxSessionResumes: 20`, `roundExtension: 1000`,
 `maxRoundExtensions: 2`, `hardMaxGoalRounds: 5000`, `blockReview.enabled: true`,
 `blockReview.reviewQuestions: true`, and `checkpoint.enabled: true`. The
 checkpoint defaults to `minToolCalls: 4`, `requireWrite: true`, `maxBlocks: 3`, `enforceParallel:
@@ -344,8 +344,8 @@ true`, `stepInterval: 40`, `maxMessageChars: 1200`, and `periodic: false`. The s
 close, and the plugin keeps the bounded mid-turn request. Set `resumeAfterRestart: false` to keep a
 restored goal disarmed, `autoGoal: off` to supervise only user-created goals, `defaultOnPending:
 false` to forbid assumptions, `assumptionPolicy: operational` to admit only workspace defaults,
-`recovery.maxContinuityStops` to a positive bound (up to 10) to retry with a changed-route directive
-instead of the shipped immediate block, or `recovery.enabled: false` to block terminal stops instead
+`recovery.maxContinuityStops` to `0` for the immediate block instead of the shipped changed-route
+ladder, or `recovery.enabled: false` to block terminal stops instead
 of compacting. Set `blockReview.reviewQuestions: false` to review
 only blocks and leave questions unexamined, set `checkpoint.periodic: false` to silence only the
 mid-turn request, set `checkpoint.enabled: false` to keep continuity and the review while disabling
@@ -359,6 +359,63 @@ once, and runs nothing. The row `dsh-setup-goal-continuity` and the accepted req
 `goal-continuity` and `work-checkpoints` specs describe the behavior. The shipped observability map
 attributes the checkpoint request through the `goal-continuity` source kind and the tool call through
 a `tool: work_checkpoint` match.
+
+## Session notifications
+
+[`packages/plugin-notifications`](../packages/plugin-notifications) is a client-only bundle mounted as
+row `dsh-setup-notifications`; it adds no Host service, no network call, and no stored session text.
+It reads the client `uiSession` status that already drives the sidebar state dot (the `sessions.list`
+catalog is the fallback for a finished turn) and delivers on both the Web GUI and the Desktop app.
+
+**Two triggers.** A root session that goes from running to not running signals after a 2 s debounce.
+Every observed restart cancels the pending signal and the next stop gets a new full window, so a turn
+continued inside the window stays quiet; a goal resumed only after the 60 s `goal-continuity` watchdog
+can signal again, which bounds the finished guarantee. A pending approval, question, or plan review
+signals immediately, keyed by the session and the interaction key; replacing one interaction with
+another keeps one actionable notice, and answering it in another tab or client closes the notice and
+its title contribution without a new signal. Only catalog roots signal: a session with a parent or a
+subagent origin is ignored, while a seeded fork carries no lineage and is therefore treated as a
+root.
+
+**Four channels with one job each.** An in-app notice in the frame-wide overlay, a synthesized
+two-tone sound, a system notification, and an `(n)` page-title counter. A focused client that shows
+the affected session's conversation stays silent. A focused client showing another session or another
+panel (Settings, for example) uses the in-app notice and the sound, never the system notification. An
+unfocused or hidden window uses the system notification when the browser permission allows it; the
+sound plays only when enabled, unlocked, and either the system channel did not deliver or the turn
+ran longer than 15 s (a turn already running when the page loaded counts as long). With no system or
+sound delivery the title trace alone carries the signal. Waiting notices are sticky and survive
+viewing until the interaction is answered or gone; finished notices expire, while the title trace
+remains until the session is viewed. Escape dismisses a finished notice and is ignored on a waiting
+one. A waiting notification requests persistence where the platform supports it; dismissing it
+clears neither the pending state, nor the in-app notice, nor the title trace.
+
+**Fixed text only.** The system notification names the event kind — approval, question, plan review,
+turn finished — and a summary adds only an integer count. It never carries a session title, message
+text, tool output, a path, or a credential: titles are generated from prompts and can repeat private
+values. The session id travels in the activation handler, not in the visible payload. A click on the
+single-session notice or notification selects that session; a summary click only fronts the window
+and opens nothing. On the Desktop, a window hidden in the tray is restored by the tray, not by the
+page, so activation changes what the window shows when it returns.
+
+**Coalescing and rechecks.** Finished signals inside 5 s coalesce into one summary; waiting signals
+never coalesce. One sound plays per 5 s rate-limit window when at least one member qualifies, and a
+mixed burst shows one finished summary plus separate waiting notices. A session observed as viewed is
+removed from a queued burst immediately, and before any coalesced burst is emitted the master switch
+and the visible conversation are rechecked, sessions now viewed are dropped, the count is recomputed,
+and an empty batch delivers nothing.
+
+**Preferences.** Settings → General gets one row with the master, sound, and system switches, plus
+one control that requests the browser permission while it is unset and the denied reason when it is
+blocked. All three default on and persist in the page under `dsh-setup-notifications`; a malformed
+value resets, and a blocked or missing page store falls back to the three in-memory defaults so
+delivery and changes keep working for the current page. The sound stays silent until the first click
+or key press unlocks the audio context.
+
+**Limits.** Clients of one origin are not coordinated: each open tab decides and delivers
+independently, so two tabs may notify for the same event; keep one client open. A closed page
+delivers nothing, and remote or phone delivery belongs to the [Telegram bridge](telegram.md). The row
+is enabled by default and needs no configuration; disabling it is the rollback.
 
 ## Observability view
 
@@ -1086,9 +1143,24 @@ is validated offline; see the refresh recipe and the range, coverage, and exclus
 ## DSH setup settings page
 
 [`packages/plugin-settings`](../packages/plugin-settings) contributes one Settings section (id
-`dsh-setup`) that lists every active `dsh-setup-*` row whose configuration exposes a live field. It is
-the setup's own surface: rows outside the id prefix are never listed, exported, or written, and a
-profile without the Harness settings stack never shows the section.
+`dsh-setup`) that lists every `dsh-setup-*` row the settings mirror exposes, grouped as live settings
+and profile-file rows. It is the setup's own surface: rows outside the id prefix are never listed,
+exported, or written, and a profile without the Harness settings stack never shows the section.
+
+**Page anatomy.** Live rows are cards under `Live settings`: the display name in bold, the monospace
+row id truncated with the full id on hover, an `Editable` or `Read-only` status chip, a short
+description, and the schema fields as labeled controls in a grid capped at two columns on wide
+layouts and one column at narrow width. Every other known setup row is a card under the collapsed
+`Managed in the profile file` section with a `Profile file` chip and a one-line reason; that section
+also names the file-only categories and opens itself when a search matches a row in it, and it keeps
+the category guidance when the profile exposes no profile-file row at all. A toolbar holds Export,
+Import (a labeled button over a hidden file input that shows the chosen filename), and a live status
+naming the staged rows, the failed rows, or the last applied result; a failed row hidden by the
+current search gets a one-click Show action that clears the filter. Search shows `Showing X of Y
+rows`, and an empty match offers Clear search. A sticky footer holds the one primary action, `Apply
+changes`, plus `Discard`, and names why either is disabled. `How import and export work` is a
+collapsed help disclosure. Loading, an initial-read failure with Retry, a read-only profile, and a
+per-row conflict all render as visible text.
 
 **Visible-layer limit.** The settings seam projects only the volatile subtrees of a row; ordinary
 configuration never reaches the browser. The page therefore edits, resets, and exports only the
@@ -1104,7 +1176,8 @@ Three rows expose live fields:
 - workflows: `reviewQueue.maxAttempts`, `baseDelayMs`, `maxDelayMs`, `timeouts.review` (read per
   admission, retry, and review attempt).
 
-Everything else stays in the profile file, and the page names the categories: the question timeout
+Everything else stays in the profile file, and the page lists every such row the mirror exposes with
+a `Profile file` chip and a one-line reason, then names the categories: the question timeout
 and its preset switch; the Hindsight server address, server mode, autostart, and export timers; the
 goal-continuity checkpoint enable, automation, and periodic switches; the goal-continuity watchdog
 timers; the mirrored checkpoint thresholds (`checkpoint.minToolCalls`, `requireWrite`,
@@ -1112,10 +1185,13 @@ timers; the mirrored checkpoint thresholds (`checkpoint.minToolCalls`, `requireW
 copies); the workflow checkpoint mirror and verify commands and reviewers; the worktree sweep time;
 the MCP server fleet; and the observability rows and hypotheses.
 
-**Saving and the value reset.** Save writes only the changed leaf paths as one revision-fenced
-mutation. A refused write is a conflict when the revision advanced and a generic refusal otherwise; a
-request that raises is reported as unconfirmed. The draft stays visible in every failure case, and a
-read-only profile disables save, reset, and import while export remains available.
+**Saving and the value reset.** `Apply changes` writes every staged row as one revision-fenced
+mutation per row, only for the changed leaf paths. A refused write is a conflict when the revision
+advanced and a generic refusal otherwise; a request that raises is reported as unconfirmed. The draft
+stays visible in every failure case, the status names every row that failed even when the search
+hides its card, and a read-only profile disables `Apply changes`, `Discard`, reset, and import while
+export remains available; a staged draft survives that transition and stays visible until the
+profile is writable again.
 
 `Reset values` submits one mutation whose `unset` operations name every editable, non-secret path
 that carries an explicit value. The Host resolves each path against the current inherited
@@ -1153,8 +1229,9 @@ write. Only `set` operations for values that differ from the current effective v
 one atomic revision-fenced mutation per row. Import never emits `unset` and never touches a row or
 value the document does not name, so re-importing an export is a no-op and a sparse document cannot
 erase configuration. Each named row is reported as applied, unchanged, missing, rejected (a conflict
-when the revision advanced, a refusal otherwise), or unconfirmed; a rejected row does not block the
-others.
+when the revision advanced, a refusal otherwise), or unconfirmed; the page renders one compact result
+with a count per status and a line for every missing, rejected, or unconfirmed row, and a rejected
+row does not block the others.
 
 Import preserves **effective values**, not stored override records. When a write makes a row equal to
 its inherited config, the Host may drop explicit defaults recorded equal to the default; their

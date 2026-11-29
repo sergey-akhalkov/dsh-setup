@@ -65,6 +65,7 @@ export type {
 } from './export-git.js'
 export {
   bootstrapRepository,
+  clearStaleIndexLock,
   commitSnapshot,
   currentBranch,
   EXPORT_GIT_IDENTITY,
@@ -76,6 +77,8 @@ export {
   MAX_PUSHABLE_BLOB_BYTES,
   packLooseObjects,
   pushSnapshot,
+  rememberedExportRemote,
+  STALE_INDEX_LOCK_MS,
 } from './export-git.js'
 export type { ExportScheduler, SchedulerOptions } from './export-scheduler.js'
 export { createExportScheduler } from './export-scheduler.js'

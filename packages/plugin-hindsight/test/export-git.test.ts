@@ -1,16 +1,27 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   bootstrapRepository,
+  clearStaleIndexLock,
   commitSnapshot,
   currentBranch,
   EXPORT_GIT_IDENTITY,
   ExportError,
   hasCommits,
   packLooseObjects,
+  rememberedExportRemote,
+  STALE_INDEX_LOCK_MS,
 } from '../lib/index.js'
 import { looseObjectCount, seedLooseBacklog } from './loose-backlog.js'
 
@@ -144,6 +155,75 @@ describe('export repository bootstrap', () => {
     const expected = `${EXPORT_GIT_IDENTITY.name} <${EXPORT_GIT_IDENTITY.email}>`
     expect(git(dir, ['log', '-1', '--format=%an <%ae>'])).toBe(expected)
     expect(git(dir, ['log', '-1', '--format=%cn <%ce>'])).toBe(expected)
+  })
+})
+
+describe('interrupted commit recovery', () => {
+  it('removes a stale index lock and commits', async () => {
+    const dir = join(tempDir(), 'repo')
+    await bootstrapRepository({ dir })
+    writeFileSync(join(dir, 'index.json'), '{}\n')
+    const lock = join(dir, '.git', 'index.lock')
+    writeFileSync(lock, '')
+    const old = new Date(Date.now() - STALE_INDEX_LOCK_MS - 60_000)
+    utimesSync(lock, old, old)
+
+    expect(clearStaleIndexLock(dir)).toBe(true)
+    expect(existsSync(lock)).toBe(false)
+    expect((await commitSnapshot(dir, { message: 'snapshot: recovered' })).committed).toBe(true)
+  })
+
+  it('keeps a fresh index lock and fails instead of deleting a live one', async () => {
+    const dir = join(tempDir(), 'repo')
+    await bootstrapRepository({ dir })
+    writeFileSync(join(dir, 'index.json'), '{}\n')
+    const lock = join(dir, '.git', 'index.lock')
+    writeFileSync(lock, '')
+
+    expect(clearStaleIndexLock(dir)).toBe(false)
+    await expect(commitSnapshot(dir, { message: 'blocked' })).rejects.toBeInstanceOf(ExportError)
+    expect(existsSync(lock)).toBe(true)
+  })
+})
+
+describe('export remote recovery', () => {
+  it('takes the remote from an export repository origin', async () => {
+    const root = tempDir()
+    const bare = join(root, 'remote.git')
+    mkdirSync(bare)
+    git(bare, ['init', '--bare', '--initial-branch=main'])
+    const dir = join(root, 'repo')
+    await bootstrapRepository({ dir, remote: bare })
+    writeFileSync(join(dir, 'index.json'), '{}\n')
+    await commitSnapshot(dir, { message: 'snapshot: 1 bank(s)' })
+
+    expect(await rememberedExportRemote(dir)).toBe(bare)
+  })
+
+  it('ignores an origin whose last commit is not the exporter', async () => {
+    const root = tempDir()
+    const bare = join(root, 'remote.git')
+    mkdirSync(bare)
+    git(bare, ['init', '--bare', '--initial-branch=main'])
+    const dir = join(root, 'repo')
+    await bootstrapRepository({ dir, remote: bare })
+    writeFileSync(join(dir, 'index.json'), '{}\n')
+    git(dir, ['add', '--all'])
+    git(dir, ['-c', 'user.name=Writer', '-c', 'user.email=w@localhost', 'commit', '-m', 'mine'])
+
+    expect(await rememberedExportRemote(dir)).toBeUndefined()
+  })
+
+  it('ignores a repository without commits', async () => {
+    const dir = join(tempDir(), 'repo')
+    await bootstrapRepository({ dir })
+    git(dir, ['remote', 'add', 'origin', 'https://git.example.invalid/x.git'])
+
+    expect(await rememberedExportRemote(dir)).toBeUndefined()
+  })
+
+  it('ignores a target that is not a repository yet', async () => {
+    expect(await rememberedExportRemote(join(tempDir(), 'not-created'))).toBeUndefined()
   })
 })
 

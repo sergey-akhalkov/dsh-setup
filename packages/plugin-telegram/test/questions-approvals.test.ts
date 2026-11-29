@@ -696,6 +696,17 @@ describe('approvals from Telegram', () => {
     await expect(pending).resolves.toBe('allowed-once')
   })
 
+  it('applies the admission deadline when the cap cannot carry the marker', async () => {
+    const harness = createHarness({ maxTextChars: 25, approvalWaitMs: 15 })
+    harness.gateway.live = true
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    const pending = harness.approvals.onRequest(
+      { agent: { id: 'session-a', session }, toolName: 'pwsh', reason: 'too long' },
+      () => new Promise((resolve) => setTimeout(() => resolve('allowed-once'), 35)),
+    )
+    await expect(pending).resolves.toBe('unavailable')
+  })
+
   it('keeps the whole approval scope under a small text cap', async () => {
     const harness = createHarness({ maxTextChars: 80 })
     const session = harness.sessions.add(new FakeSession('session-a'))
@@ -1419,6 +1430,26 @@ describe('section 4 question contracts', () => {
     })
   })
 
+  it('keeps question and approval notices unformatted', async () => {
+    const harness = createHarness()
+    void harness.questions.onRequest(
+      questionRequest(harness, [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }] }]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 0)
+    expect(harness.telegram.sent[0]?.parseMode).toBeUndefined()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.approvals
+      .onRequest(
+        { agent: { id: 'session-a', session }, toolName: 'pwsh', reason: '**scope**' },
+        () => new Promise(() => undefined),
+      )
+      .catch(() => undefined)
+    await waitFor(() => harness.telegram.sent.length > 1)
+    expect(harness.telegram.sent.at(-1)?.parseMode).toBeUndefined()
+    expect(harness.telegram.sent.at(-1)?.text).toContain('**scope**')
+  })
+
   it('keeps option buttons for a short question at a small cap', async () => {
     const harness = createHarness({ maxTextChars: 100 })
     const pending = harness.questions.onRequest(
@@ -1496,10 +1527,12 @@ describe('section 4 question contracts', () => {
         }
       }
     })
-    void harness.questions.onRequest(
-      questionRequest(harness, [{ id: 'q1', question: 'New?', options: [{ label: 'A' }] }]),
-      () => new Promise(() => undefined),
-    )
+    void harness.questions
+      .onRequest(
+        questionRequest(harness, [{ id: 'q1', question: 'New?', options: [{ label: 'A' }] }]),
+        () => new Promise(() => undefined),
+      )
+      .catch(() => undefined)
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(harness.telegram.sent).toHaveLength(0)
     expect(Object.keys(harness.state.state.questions)).toHaveLength(MAX_QUESTIONS)

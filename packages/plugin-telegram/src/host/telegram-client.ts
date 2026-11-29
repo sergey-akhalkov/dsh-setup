@@ -128,6 +128,8 @@ export interface SendOptions {
   readonly threadId?: number
   readonly replyMarkup?: InlineKeyboard | null
   readonly replyToMessageId?: number
+  /** Parse the text as Telegram HTML entities. */
+  readonly parseMode?: 'HTML'
 }
 
 interface TelegramEnvelope {
@@ -230,27 +232,52 @@ export class TelegramClient {
   }
 
   /** Confirm the bot identity; the id keys the stored state. */
-  getMe(): Promise<{ readonly id: number; readonly is_bot: boolean; readonly username?: string }> {
-    return this.call('getMe', {})
+  async getMe(): Promise<{
+    readonly id: number
+    readonly is_bot: boolean
+    readonly username?: string
+  }> {
+    const result = await this.call<unknown>('getMe', {})
+    if (
+      !isRecord(result) ||
+      result.is_bot !== true ||
+      typeof result.id !== 'number' ||
+      !Number.isSafeInteger(result.id) ||
+      result.id <= 0
+    ) {
+      throw new TelegramError('bad-request', 'getMe: malformed bot identity')
+    }
+    return result as { readonly id: number; readonly is_bot: boolean; readonly username?: string }
   }
 
   /** Count the humans and bots in the served group. */
-  getChatMemberCount(chatId: number): Promise<number> {
-    return this.call<number>('getChatMemberCount', { chat_id: chatId })
+  async getChatMemberCount(chatId: number): Promise<number> {
+    const result = await this.call<unknown>('getChatMemberCount', { chat_id: chatId })
+    if (typeof result !== 'number' || !Number.isFinite(result) || result < 0) {
+      throw new TelegramError('bad-request', 'getChatMemberCount: malformed result')
+    }
+    return result
   }
 
   /** Read one member, including the bot itself. */
-  getChatMember(chatId: number, userId: number): Promise<TelegramChatMember> {
-    return this.call<TelegramChatMember>('getChatMember', { chat_id: chatId, user_id: userId })
+  async getChatMember(chatId: number, userId: number): Promise<TelegramChatMember> {
+    const result = await this.call<unknown>('getChatMember', {
+      chat_id: chatId,
+      user_id: userId,
+    })
+    if (!isRecord(result) || typeof result.status !== 'string') {
+      throw new TelegramError('bad-request', 'getChatMember: malformed member')
+    }
+    return result as unknown as TelegramChatMember
   }
 
   /** Long-poll one update page with the stored offset. */
-  getUpdates(
+  async getUpdates(
     offset: number | undefined,
     timeoutSec: number,
     signal?: AbortSignal,
   ): Promise<TelegramUpdate[]> {
-    return this.call<TelegramUpdate[]>(
+    const result = await this.call<unknown>(
       'getUpdates',
       {
         ...(offset === undefined ? {} : { offset }),
@@ -261,6 +288,19 @@ export class TelegramClient {
       signal,
       (timeoutSec + 15) * 1000,
     )
+    if (
+      !Array.isArray(result) ||
+      !result.every(
+        (update) =>
+          isRecord(update) &&
+          typeof update.update_id === 'number' &&
+          Number.isSafeInteger(update.update_id) &&
+          update.update_id > 0,
+      )
+    ) {
+      throw new TelegramError('bad-request', 'getUpdates: malformed update array')
+    }
+    return result as TelegramUpdate[]
   }
 
   /** Send one new message; session-derived text always disables link previews. */
@@ -269,6 +309,7 @@ export class TelegramClient {
       chat_id: chatId,
       text,
       link_preview_options: LINK_PREVIEW_DISABLED,
+      ...(options.parseMode === undefined ? {} : { parse_mode: options.parseMode }),
       ...(options.threadId === undefined ? {} : { message_thread_id: options.threadId }),
       ...(options.replyToMessageId === undefined
         ? {}

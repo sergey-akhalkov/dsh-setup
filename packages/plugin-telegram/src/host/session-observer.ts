@@ -14,6 +14,7 @@ import {
   turnEndOf,
 } from './surfaces.js'
 import { TelegramError } from './telegram-client.js'
+import { displayTitle } from './title.js'
 import type { TopicManager } from './topics.js'
 
 /** Observer seams. */
@@ -86,7 +87,12 @@ export class SessionObserver {
         if (this.notifiedErrorTurns.get(sessionId) === turn) return
         this.notifiedErrorTurns.set(sessionId, turn)
         const title = this.options.titleFor(sessionId)
-        const text = `❌ Session error (${sessionName(sessionId, title)}): ${errorMessageOf(error)}`
+        const text = `❌ Session error (${sessionName(title)}): ${errorMessageOf(error)}`
+        this.options.topics.syncTitle(
+          sessionId,
+          title,
+          this.openTurns.has(sessionId) ? 'working' : 'idle',
+        )
         const threadId = this.threadFor(sessionId)
         if (threadId === undefined) {
           this.retainCompletion(sessionId, text, title)
@@ -129,6 +135,7 @@ export class SessionObserver {
     void this.options.outbox
       .sendResolved(() => this.options.topics.currentThreadId(sessionId), text, {
         maxChars: this.options.maxTextChars,
+        format: 'html',
       })
       .catch((error: unknown) => {
         this.options.warn?.(`completion delivery failed: ${errorMessageOf(error)}`)
@@ -163,6 +170,14 @@ export class SessionObserver {
       const topic = await this.options.topics.ensure(sessionId, title)
       // The unload may have happened while a cold topic lookup was in flight.
       if (this.stopped) return
+      const marker =
+        event.type === 'turn/start' ||
+        event.type === 'step/start' ||
+        assistantTextMessageOf(event) !== undefined ||
+        this.openTurns.has(sessionId)
+          ? 'working'
+          : 'idle'
+      this.options.topics.syncTitle(sessionId, title, marker)
       const threadId = topic?.threadId ?? undefined
       if (event.type === 'turn/start') {
         const turn = readTurn(event)
@@ -185,6 +200,8 @@ export class SessionObserver {
     // a completion retained while the mapping is not active flushes on activation.
     this.openTurns.delete(sessionId)
     this.options.outbox.stopTyping(this.threadFor(sessionId), sessionId)
+    // A title change observed at turn end keeps the idle marker.
+    this.options.topics.syncTitle(sessionId, title, 'idle')
     this.options.topics.rename(sessionId, 'idle')
     const streamed = this.streamed.get(sessionId)
     this.streamed.delete(sessionId)
@@ -199,7 +216,7 @@ export class SessionObserver {
       ) {
         return
       }
-      await this.sendCompletion(sessionId, text, title)
+      await this.sendCompletion(sessionId, text, title, true)
       return
     }
     if (end.kind !== 'error') return
@@ -207,11 +224,7 @@ export class SessionObserver {
     if (this.notifiedErrorTurns.get(sessionId) === end.turn) return
     this.notifiedErrorTurns.set(sessionId, end.turn)
     const reason = end.errorText === undefined ? '' : `: ${end.errorText}`
-    await this.sendCompletion(
-      sessionId,
-      `❌ Session error (${sessionName(sessionId, title)})${reason}`,
-      title,
-    )
+    await this.sendCompletion(sessionId, `❌ Session error (${sessionName(title)})${reason}`, title)
   }
 
   /** Send to the live thread now, or retain one completion until the topic activates. */
@@ -219,6 +232,7 @@ export class SessionObserver {
     sessionId: string,
     text: string,
     title: string | undefined,
+    format = false,
   ): Promise<void> {
     const threadId = this.threadFor(sessionId)
     if (threadId === undefined) {
@@ -228,7 +242,7 @@ export class SessionObserver {
     await this.options.outbox.sendResolved(
       () => this.options.topics.currentThreadId(sessionId),
       text,
-      { maxChars: this.options.maxTextChars },
+      { maxChars: this.options.maxTextChars, ...(format ? { format: 'html' as const } : {}) },
     )
   }
 
@@ -245,7 +259,7 @@ export class SessionObserver {
       const sent = await this.options.outbox.sendResolved(
         () => this.options.topics.currentThreadId(sessionId),
         message.text,
-        { maxChars: this.options.maxTextChars },
+        { maxChars: this.options.maxTextChars, format: 'html' },
       )
       if (sent) streamed.delivered.add(message.messageId)
     } catch (error) {
@@ -319,7 +333,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Name a session in an error notice by its title or short id. */
-function sessionName(sessionId: string, title: string | undefined): string {
-  const trimmed = title?.trim()
-  return trimmed === undefined || trimmed === '' ? `Session ${sessionId.slice(0, 8)}` : trimmed
+function sessionName(title: string | undefined): string {
+  return displayTitle(title)
 }

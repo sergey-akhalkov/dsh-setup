@@ -1,3 +1,9 @@
+/**
+ * One FIFO outbound queue per group: about twenty messages per minute, the
+ * short-term per-chat spacing, `retry_after`, coalesced topic-name edits,
+ * typing actions, and text trimming.
+ */
+import { formatTelegramHtml, isParseEntitiesError, stripTelegramHtml } from './format.js';
 import { TelegramError } from './telegram-client.js';
 /** The marker appended when a message is trimmed to the configured cap. */
 export const TRIM_MARKER = '\n\n[… trimmed]';
@@ -94,17 +100,24 @@ export class Outbox {
     get deliveryEnabled() {
         return !this.closed && this.isEnabled();
     }
+    /** Publish a Telegram retry_after deadline to the shared group queue. */
+    deferGroup(retryAfterMs) {
+        this.nextAllowedAt = Math.max(this.nextAllowedAt, this.now() + retryAfterMs);
+    }
     /** Send one new message, trimming it to the configured cap. */
     send(threadId, text, options = {}) {
         return this.sendMessage(threadId, text, options).then(() => undefined);
     }
     /** Send one new message and return Telegram's message identity. */
     sendMessage(threadId, text, options = {}) {
+        const parseHtml = options.format === 'html';
+        // Trim the visible source first; HTML tags must never consume the visible cap.
         const trimmed = trimText(text, options.maxChars ?? 3500);
+        const prepared = parseHtml ? formatTelegramHtml(trimmed) : trimmed;
         const generation = this.generation;
         const force = options.force === true;
         return this.enqueue(async () => {
-            const sent = await this.sendWithRetry(threadId, trimmed, options.replyMarkup, generation, force);
+            const sent = await this.sendWithRetry(threadId, prepared, options.replyMarkup, generation, force, parseHtml);
             if (sent === undefined) {
                 throw new TelegramError('suspended', 'the topic is no longer eligible; the send was cancelled');
             }
@@ -118,14 +131,16 @@ export class Outbox {
      * the group's General topic or to an archived mapping.
      */
     sendResolved(resolveThread, text, options = {}) {
+        const parseHtml = options.format === 'html';
         const trimmed = trimText(text, options.maxChars ?? 3500);
+        const prepared = parseHtml ? formatTelegramHtml(trimmed) : trimmed;
         const generation = this.generation;
         const force = options.force === true;
         return this.enqueue(async () => {
             const threadId = resolveThread();
             if (threadId === undefined)
                 return false;
-            const sent = await this.sendWithRetry(threadId, trimmed, options.replyMarkup, generation, force, resolveThread);
+            const sent = await this.sendWithRetry(threadId, prepared, options.replyMarkup, generation, force, parseHtml, resolveThread);
             return sent !== undefined;
         }, force);
     }
@@ -455,10 +470,11 @@ export class Outbox {
         if (error.code === 'forbidden')
             this.onForbidden?.(error);
     }
-    async sendWithRetry(requestedThreadId, text, markup, generation, force, revalidate) {
+    async sendWithRetry(requestedThreadId, text, markup, generation, force, parseHtml = false, revalidate) {
         let threadId = requestedThreadId;
         let replaced = false;
         let attempts = 0;
+        let parseFallback = false;
         for (;;) {
             if (attempts > 0)
                 await this.gate();
@@ -480,9 +496,18 @@ export class Outbox {
                 return await this.client.sendMessage(this.chatId, text, {
                     ...(threadId === undefined ? {} : { threadId }),
                     ...(markup === undefined ? {} : { replyMarkup: markup }),
+                    ...(parseHtml ? { parseMode: 'HTML' } : {}),
                 });
             }
             catch (error) {
+                if (parseHtml && !parseFallback && isParseEntitiesError(error)) {
+                    // Telegram rejected the entity markup: resend the visible text once.
+                    parseHtml = false;
+                    parseFallback = true;
+                    attempts = 0;
+                    text = stripTelegramHtml(text);
+                    continue;
+                }
                 if (error instanceof TelegramError && error.code === 'rate-limited') {
                     this.applyFailurePolicy(error);
                     continue;

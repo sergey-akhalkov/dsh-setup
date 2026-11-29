@@ -115,6 +115,8 @@
       name: "@dsh-setup/plugin-mcp-lazy"
       config:
         servers: []
+    - id: dsh-setup-notifications
+      name: "@dsh-setup/plugin-notifications"
     - id: dsh-setup-nuphus-guidance
       name: "@dsh-setup/plugin-nuphus-mcp"
     - id: dsh-setup-observability
@@ -405,7 +407,7 @@
     assumptionPolicy: reversible
     recovery:
       enabled: true
-      maxContinuityStops: 0
+      maxContinuityStops: 3
     maxSessionResumes: 20
     roundExtension: 1000
     maxRoundExtensions: 2

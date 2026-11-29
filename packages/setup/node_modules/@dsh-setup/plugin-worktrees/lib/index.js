@@ -62,15 +62,16 @@ export function createWorktreeHost(options) {
         partial: measurement.partial,
         ...(measurement.reason === undefined ? {} : { reason: measurement.reason }),
     });
-    const filesystemId = async (path) => {
-        try {
-            const stats = await lstat(path, { bigint: true });
-            return stats.ino === 0n ? undefined : `${String(stats.dev)}:${String(stats.ino)}`;
-        }
-        catch {
-            return undefined;
-        }
-    };
+    const filesystemId = options.filesystemId ??
+        (async (path) => {
+            try {
+                const stats = await lstat(path, { bigint: true });
+                return stats.ino === 0n ? undefined : `${String(stats.dev)}:${String(stats.ino)}`;
+            }
+            catch {
+                return undefined;
+            }
+        });
     const targetById = (id) => {
         for (const target of targets.values())
             if (target.id === id)

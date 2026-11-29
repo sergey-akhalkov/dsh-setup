@@ -531,6 +531,9 @@ export class QuestionBroker {
     record: QuestionRecord,
     finalState: 'settled' | 'expired' = 'settled',
   ): void {
+    // A retired store cannot persist the settlement; never release an answer
+    // while the durable record would stay open.
+    if (this.options.state.isRevoked()) throw new Error('question state store revoked')
     record.state = finalState
     record.updatedAt = this.now()
     this.options.state.save((state) => {
@@ -618,9 +621,10 @@ export class QuestionBroker {
   private async resolve(record: QuestionRecord, answer: AskUserQuestionAnswerLike): Promise<void> {
     const pending = this.pending.get(record.callRef)
     if (pending !== undefined) {
-      // Claim the first answer; commit the winner before releasing the caller.
-      pending.claim ??= { seq: ++this.claimSeq, answer }
+      // Commit the winner before publishing the claim or releasing the caller;
+      // a failed write leaves the offer retryable.
       this.commitSettlement(record)
+      pending.claim ??= { seq: ++this.claimSeq, answer }
       this.pending.delete(record.callRef)
       if (pending.timer !== undefined) clearTimeout(pending.timer)
       pending.resolve(answer)
@@ -746,7 +750,8 @@ export class QuestionBroker {
     ).length
     if (openCount >= MAX_QUESTIONS) {
       request.signal?.removeEventListener('abort', onEarlyAbort)
-      return downstream
+      // Capacity prevents a Telegram copy; still apply no-answer handling.
+      return await this.settleWithoutOffer(gui, guiResult, guiSeq)
     }
     const callRef = this.generateId(8)
     const copyId = this.generateId(6)
@@ -966,7 +971,7 @@ export class QuestionBroker {
       }, this.options.livenessPollMs ?? 1000)
     })
     const expired = new Promise<'timeout'>((resolve) => {
-      const timer: unknown = setTimeout(resolve, this.options.questionTtlMs)
+      const timer: unknown = setTimeout(() => resolve('timeout'), this.options.questionTtlMs)
       timeout = timer as ReturnType<typeof setTimeout>
       if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
         ;(timer as { unref: () => void }).unref()
@@ -1111,7 +1116,13 @@ export class QuestionBroker {
     keyboardId: number | null,
   ): Promise<void> {
     const target = keyboardId ?? firstId
-    if (target === null) return
+    if (target === null) {
+      // Delivery ended with no usable message id; no future edit can land.
+      if (this.pending.get(record.callRef) === undefined) {
+        this.deferredSettlements.delete(record.callRef)
+      }
+      return
+    }
     record.messageId = target
     record.updatedAt = this.now()
     this.options.state.save((state) => {

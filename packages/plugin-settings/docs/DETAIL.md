@@ -1,21 +1,31 @@
 # DSH setup settings page
 
 The `@dsh-setup/plugin-settings` bundle adds one `DSH setup` section to
-**Settings**. The section lists every active profile row whose id starts with
-`dsh-setup-` and whose configuration exposes at least one live (volatile) field,
-and renders one form per selected row from the Host's projected form schema.
-Rows outside that prefix are never listed, exported, or written.
+**Settings**. The section lists every profile row whose id starts with `dsh-setup-` and that the
+settings mirror exposes: rows with at least one live (volatile) field render their fields in a card
+under **Live settings**, and every other known setup row is a card under the collapsed **Managed in
+the profile file** section. Rows outside that prefix are never listed, exported, or written.
 
 The page is generated, not hand-built per plugin: a setup row that later
 declares a live field appears without new page code. Rows whose fields cannot
-apply live stay out of the forms and are named in the file-only note.
+apply live stay visible in the profile-file group with a one-line reason, and
+the file-only note names their categories.
 
 ## What the page shows
 
-- The row display name (derived from the row id), the exact row id, and an
-  `Explicit value` marker when the profile layer carries at least one field.
+- The page title and one-line purpose, then a toolbar with **Export settings**, **Import settings**
+  (a labeled button over a hidden file input that shows the chosen filename), and a live status
+  naming the rows with unsaved changes, the rows that failed to apply, or the last applied result.
+  A failed row hidden by the current search gets a one-click **Show** action that clears the filter.
+- A search field with a `Showing X of Y rows` count; a search that matches nothing shows
+  `No setup rows match` with a **Clear search** action.
+- One card per live row under the `Live settings` group header: the row display name in bold, the
+  exact row id (monospace, truncated with the full id in a title), an `Editable` or `Read-only`
+  status chip, a short description, an `Explicit value` marker when the profile layer carries at
+  least one field, and an `Unsaved` marker while a draft differs.
 - A form with boolean, bounded-number, string, and scalar-literal-choice
-  controls, plus one nested plain-object group. A field control shows its
+  controls, plus one nested plain-object group, laid out as labeled controls in a grid capped at two
+  columns on wide layouts that becomes one column at narrow width. A field control shows its
   inherited value and whether the profile records an explicit value. An absent
   optional string renders as an empty input with the absence in a placeholder,
   and an absent literal choice shows an empty placeholder option; typing or
@@ -27,25 +37,34 @@ apply live stay out of the forms and are named in the file-only note.
   unsupported schema shapes, secret slots, schema-disabled fields, and
   unevaluated `!!js` expressions. The page counts the expressions and
   unsupported values it had to leave out. A row whose schema declares an
-  editable field stays listed when a current expression makes that field
-  read-only. A hidden schema root exposes no child control; its stored value is
-  counted as an exclusion, and a child import is refused.
-- Saving writes only the changed leaf paths through the shared
-  `configForms.get(id).mutate` service, in one revision-fenced mutation that
-  carries the revision the edit started from. The submitted row's controls are
-  disabled until the write settles, and a later edit binds to the confirmed
+  editable field stays in the live group when a current expression makes that
+  field read-only. A hidden schema root exposes no child control; its stored
+  value is counted as an exclusion, and a child import is refused.
+- The collapsed **Managed in the profile file** section always renders its file-only category
+  guidance, even when the profile exposes no profile-file row card; it lists one card per such row
+  otherwise.
+- A sticky footer with the one primary action, **Apply changes**, and **Discard**. Both name the
+  reason they are disabled; a read-only profile disables both, reset, and import, and a staged draft
+  survives that transition. Per-row **Reset values** stays in the card.
+- A compact **Import result** with one count per status and one line for every missing, rejected, or
+  unconfirmed row.
+- A collapsed **How import and export work** disclosure with the import and export semantics.
+- Saving applies every staged row through the shared
+  `configForms.get(id).mutate` service, in one revision-fenced mutation per row that
+  carries the revision the edit started from. The staged controls are
+  disabled until the writes settle, and a later edit binds to the confirmed
   revision. A refusal is reported as a conflict when the revision advanced and
   as a generic refusal otherwise; a request that raises is reported as
   unconfirmed, with a fresh read when the mirror exposes one and otherwise the
   last observed revision. The draft stays visible in every failure case.
   Returning a path to its current effective value removes that path from the
   draft and deletes an empty row draft, so the next edit captures the revision
-  current at that edit. Save and the form both skip an unchanged value before
+  current at that edit. Apply and the row both skip an unchanged value before
   numeric validation: a cleared number that the refreshed row also reports
   absent cannot block a sibling write, which still carries the draft's original
   revision and surfaces the Host conflict.
-- When the profile is read-only the form disables save, reset, and import and
-  says so; export remains available.
+- When the profile is read-only the footer, the reset buttons, and the import control are disabled
+  with a visible notice and reason; export remains available.
 
 ## The visible layer is the limit
 
@@ -55,8 +74,9 @@ edit, reset, or export it. This is intentional: a field whose live change
 cannot be honored is not rendered, and the page states which configuration
 stays in the profile file.
 
-Configuration that stays in the profile file (the same list rendered on the
-page):
+Configuration that stays in the profile file (the same list rendered inside the
+**Managed in the profile file** section, whose row cards carry the `Profile
+file` chip and a one-line reason):
 
 1. The question timeout and its preset switch: the timeout is derived into the
    preset rows during apply.

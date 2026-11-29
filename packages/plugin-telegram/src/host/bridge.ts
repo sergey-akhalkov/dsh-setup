@@ -32,6 +32,7 @@ import {
   type TelegramUpdate,
   UPDATE_PAGE_LIMIT,
 } from './telegram-client.js'
+import { displayTitle } from './title.js'
 import type { TopicManager } from './topics.js'
 
 /** The client surface the bridge itself uses. */
@@ -109,9 +110,11 @@ export class Bridge {
   /** Orders concurrent audience results; a newer result wins. */
   private audienceCheckSeq = 0
   private audienceAppliedSeq = 0
+  private audienceRetryAfterAt = 0
   private prepassRunning = false
   private reportSending = false
   private noticeSeq = 0
+  private startupArchiveReconciled = false
   /** Binding-mismatch prompts deferred for durable reconciliation this drain. */
   private readonly deferredThisDrain = new Set<number>()
 
@@ -194,7 +197,6 @@ export class Bridge {
       const verified = await this.verifyAudience()
       if (this.stopped) return
       if (verified) {
-        await this.reconcileArchives()
         if (this.stopped) return
         this.options.topics.retryPendingArchiveRenames()
         await this.options.topics.runRecordedRetries()
@@ -239,16 +241,16 @@ export class Bridge {
     const now = this.now()
     const firstUpdateId = updates[0]?.update_id
     const previousUpdateAt = this.options.state.state.lastUpdateAt
-    if (
+    const reset =
       firstUpdateId !== undefined &&
       this.options.state.state.offset > 0 &&
       previousUpdateAt !== undefined &&
       now - previousUpdateAt > UPDATE_CURSOR_RESET_MS
-    ) {
-      // Telegram may abandon sequential ids after a week without updates.
+    if (reset && firstUpdateId !== undefined) {
+      // Telegram may abandon sequential ids after a week without updates. Keep
+      // the journal offset and any staged actions; move only the read cursor.
       this.options.state.resetUpdateCursor(firstUpdateId, now)
       this.options.state.closeGate('update cursor reset after a quiet week')
-      await this.verifyAudience(false)
     }
     const offsetBefore = this.options.state.state.offset
     const entries: InboxEntry[] = []
@@ -256,11 +258,13 @@ export class Bridge {
     // Close the in-memory gate immediately upon recognizing a restriction; a
     // failed staging write must not leave delivery open.
     this.closeGateForRestrictivePage(entries)
+    this.options.state.stage(entries)
     this.options.state.save((state) => {
       state.lastUpdateAt = now
     })
-    this.options.state.stage(entries)
     await this.applyMembershipPrepass()
+    // Verify only after the page and its restrictions are durable.
+    if (reset) await this.verifyAudience(false)
     await this.drain()
     if (this.stopped) return
     // A full page that makes no committed progress is re-read forever; membership
@@ -308,7 +312,10 @@ export class Bridge {
       if (first === undefined) return
       // A deferred old-group prompt stays durable but does not block the drain.
       if (this.deferredThisDrain.has(first.updateId)) return
-      if (first.updateId < state.offset) {
+      if (
+        first.updateId < state.offset &&
+        (state.resetFloor === undefined || first.updateId < state.resetFloor)
+      ) {
         // A restored action below the committed cursor already ran.
         this.options.state.save((current) => {
           current.inbox = current.inbox.filter((entry) => entry.updateId >= current.offset)
@@ -426,11 +433,16 @@ export class Bridge {
     }
     if (admission === 'delivered') {
       this.options.state.settle(entry.updateId, 'delivered')
+      // A recovered flush still owes the owner one visible outcome.
+      await this.deliverNotice(
+        entry.threadId,
+        'This prompt was already delivered before the session was archived; no duplicate was sent.',
+      )
     } else if (admission === 'missing') {
       this.options.state.settle(entry.updateId, 'skipped', 'session missing')
       await this.deliverNotice(
         entry.threadId,
-        `Session ${entry.sessionId?.slice(0, 8) ?? ''} no longer exists; its queued prompt was skipped.`,
+        'The session no longer exists; its queued prompt was skipped.',
       )
     } else {
       this.options.state.settle(entry.updateId, 'skipped', 'session archived before admission')
@@ -581,6 +593,11 @@ export class Bridge {
   private closeGateForRestrictivePage(entries: readonly InboxEntry[]): void {
     for (const entry of entries) {
       if (entry.kind !== 'command' || entry.command !== 'membership') continue
+      // A replayed, already-processed membership update must not re-close the gate.
+      const known =
+        this.options.state.entry(entry.updateId) !== undefined ||
+        this.options.state.state.receipts.some((item) => item.updateId === entry.updateId)
+      if (known) continue
       const decision = this.membershipDecision(entry)
       if (decision.suspension === undefined) continue
       // An older check that started before this page must not reopen delivery.
@@ -621,7 +638,7 @@ export class Bridge {
   }
 
   /** One fresh audience read; distinguishes transient failure from a real result. */
-  private async checkAudience(): Promise<'verified' | 'restricted' | 'transient'> {
+  private async checkAudience(quiet = false): Promise<'verified' | 'restricted' | 'transient'> {
     const bound = this.options.state.state.boundChatId
     if (bound === undefined || this.botId === undefined) {
       this.options.state.setAudience(false, 'not bound')
@@ -631,6 +648,8 @@ export class Bridge {
       this.options.state.setAudience(false, 'configured chat id changed; rebind required')
       return 'restricted'
     }
+    // Telegram's retry_after applies to every new audience check.
+    if (this.now() < this.audienceRetryAfterAt) return 'transient'
     const epoch = this.audienceEpoch
     const seq = ++this.audienceCheckSeq
     let count: number
@@ -643,6 +662,14 @@ export class Bridge {
     } catch (error) {
       if (this.stopped) return 'transient'
       if (epoch !== this.audienceEpoch) return 'transient'
+      if (seq < this.audienceAppliedSeq) return 'transient'
+      // A failed check is an applied closed result; an older success must not
+      // reopen delivery after it.
+      this.audienceAppliedSeq = seq
+      const retryAfter = (error as { readonly retryAfterMs?: unknown }).retryAfterMs
+      if (typeof retryAfter === 'number' && Number.isFinite(retryAfter)) {
+        this.audienceRetryAfterAt = Math.max(this.audienceRetryAfterAt, this.now() + retryAfter)
+      }
       this.options.logger.warn(`audience check failed: ${messageOf(error)}`)
       await this.suspend(OUTCOME.audienceFailed)
       return 'transient'
@@ -666,8 +693,12 @@ export class Bridge {
       this.options.state.setAudience(true)
       this.lastSuspensionNotice = undefined
       this.stalledFullPageOffset = undefined
-      if (wasSuspended) await this.notice(undefined, OUTCOME.audienceRestored)
+      if (wasSuspended && !quiet) await this.notice(undefined, OUTCOME.audienceRestored)
       // Archive renames and deferred notices that waited for the gate go out now.
+      if (!this.startupArchiveReconciled) {
+        this.startupArchiveReconciled = true
+        await this.reconcileArchives()
+      }
       this.options.topics.retryPendingArchiveRenames()
       await this.flushPendingNotices()
       const report = this.options.state.state.pendingRebindReport
@@ -701,7 +732,9 @@ export class Bridge {
       try {
         let attempt = 1
         while (!this.stopped && epoch === this.audienceEpoch) {
-          await this.sleep(Math.min(60_000, 1000 * 2 ** Math.min(6, attempt - 1)))
+          const backoff = Math.min(60_000, 1000 * 2 ** Math.min(6, attempt - 1))
+          const wait = Math.max(backoff, this.audienceRetryAfterAt - this.now())
+          await this.sleep(wait)
           attempt += 1
           if (this.stopped || epoch !== this.audienceEpoch) return
           const result = await this.checkAudience()
@@ -715,9 +748,14 @@ export class Bridge {
           }
           return
         }
+      } catch (error) {
+        // A background persistence failure must not escape the poller.
+        this.options.logger.warn(`audience retry failed: ${messageOf(error)}`)
+        this.options.state.closeGate('audience retry failed')
       } finally {
         if (epoch === this.audienceEpoch) this.audienceRetryStarted = false
       }
+      if (!this.stopped && epoch === this.audienceEpoch) this.scheduleAudienceRetry()
     })()
   }
 
@@ -735,7 +773,10 @@ export class Bridge {
 
   /** Quiet membership recheck for a stalled full page; no toggle, no false notice. */
   private async refreshStalledMonitoring(): Promise<void> {
-    const result = await this.checkAudience()
+    // A stalled page can hide a membership change; stop session content while
+    // the fresh check runs, then reopen quietly if membership is unchanged.
+    this.options.state.closeGate('audience monitoring stalled on a full page')
+    const result = await this.checkAudience(true)
     if (result === 'transient') this.scheduleAudienceRetry()
   }
 
@@ -751,7 +792,12 @@ export class Bridge {
         })
         continue
       }
-      if (!(await this.sendNotice(notice.threadId, notice.text))) return
+      if (!(await this.sendNotice(notice.threadId, notice.text))) {
+        // A confirmed-missing archived thread still owes its report in General.
+        if (notice.threadId === undefined || !(await this.sendNotice(undefined, notice.text))) {
+          return
+        }
+      }
       this.options.state.save((state) => {
         state.pendingNotices = state.pendingNotices.filter((item) => item.id !== notice.id)
       })
@@ -760,8 +806,7 @@ export class Bridge {
 
   /** Send a notice now, or retain it durably until verification reopens delivery. */
   private async deliverNotice(threadId: number | undefined, text: string): Promise<void> {
-    if (this.options.state.isDeliveryEnabled()) {
-      await this.notice(threadId, text)
+    if (this.options.state.isDeliveryEnabled() && (await this.sendNotice(threadId, text))) {
       return
     }
     const chatId = this.options.state.state.boundChatId
@@ -796,7 +841,16 @@ export class Bridge {
     this.poll = new PollLoop({
       getUpdates: (offset, timeoutSec, signal) =>
         this.options.client.getUpdates(offset, timeoutSec, signal),
-      currentOffset: () => this.options.state.state.offset,
+      currentOffset: () =>
+        this.options.state.state.telegramCursor ?? this.options.state.state.offset,
+      shouldResetCursor: () => {
+        const state = this.options.state.state
+        return (
+          state.offset > 0 &&
+          state.lastUpdateAt !== undefined &&
+          this.now() - state.lastUpdateAt > UPDATE_CURSOR_RESET_MS
+        )
+      },
       handlePage: async (updates) => {
         await this.handleUpdates(updates)
       },
@@ -806,7 +860,9 @@ export class Bridge {
       pollTimeoutSec: this.options.config.pollTimeoutSec,
       onUnauthorized: (error) => {
         this.options.logger.warn(`telegram bridge: polling stopped: ${error.message}`)
-        this.options.state.setAudience(false, 'unauthorized')
+        // Authorization failure is terminal for this instance; a retry must not
+        // reopen delivery while the poller is stopped.
+        this.stop()
       },
       onConflict: (attempt) => {
         this.options.logger.warn(
@@ -838,7 +894,10 @@ export class Bridge {
         }
         this.options.state.refreshAudienceDeadline(fetchedAt)
         // Empty polls still apply restored membership changes.
-        void this.applyMembershipPrepass()
+        void this.applyMembershipPrepass().catch((error: unknown) => {
+          this.options.logger.warn(`membership prepass failed: ${messageOf(error)}`)
+          this.options.state.closeGate('membership prepass failed')
+        })
         void this.options.topics.runRecordedRetries()
       },
       ...(this.options.now === undefined ? {} : { now: this.options.now }),
@@ -1303,10 +1362,10 @@ export class Bridge {
         if (!root) continue
       }
       const topic = this.options.topics.record(item.sessionId)
-      const title =
-        (live === undefined ? undefined : this.options.sessionTitle?.get(live)?.title?.trim()) ??
-        topic?.title ??
-        `Session ${item.sessionId.slice(0, 8)}`
+      const title = displayTitle(
+        (live === undefined ? undefined : this.options.sessionTitle?.get(live)?.title) ??
+          topic?.title,
+      )
       rows.push({
         sessionId: item.sessionId,
         title,
@@ -1338,7 +1397,7 @@ export class Bridge {
         this.options.state.settle(entry.updateId, 'skipped', 'session missing')
         await this.deliverNotice(
           entry.threadId,
-          `Session ${entry.sessionId?.slice(0, 8) ?? ''} no longer exists; its queued prompt was skipped.`,
+          'The session no longer exists; its queued prompt was skipped.',
         )
         continue
       }

@@ -24,7 +24,7 @@ These are the setup defaults in `packages/setup/defaults.yml`; a profile patch r
 | `watchdogSeconds` / `watchdogGraceSeconds`                    | `30` / `60`                                                       |
 | `defaultOnPending`                                            | `true`                                                            |
 | `assumptionPolicy` (`operational` / `reversible`)             | setup `reversible`; standalone plugin `operational`               |
-| `recovery.enabled` / `recovery.maxContinuityStops`            | `true` / `0` (a positive bound enables the changed-route ladder)  |
+| `recovery.enabled` / `recovery.maxContinuityStops`            | `true` / `3` (`0` restores the immediate block)                   |
 | `maxSessionResumes` / `roundExtension` / `maxRoundExtensions` | `20` / `1000` / `2`                                               |
 | `hardMaxGoalRounds`                                           | `5000`                                                            |
 | `blockReview`                                                 | enabled, `reviewQuestions: true`, reviewer preset `goal-reviewer` |

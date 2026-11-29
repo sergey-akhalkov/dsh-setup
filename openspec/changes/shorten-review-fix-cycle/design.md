@@ -83,9 +83,9 @@ new cadence: `Owned verification` accepts only a foreground zero-exit result, so
 run of `pnpm check` proves nothing there. The contract therefore carries one clause — narrow per commit,
 one full gate per handoff on its revision, one launch of a long check, configured command outranks — and
 its 140 bytes are an approved addition inside the 6 300-byte ceiling; the timeout-transition sentence
-added at review consumes the remaining headroom, so the file sits at the derived 6 117-byte ceiling and
-the section 6 bytes under the token budget. The revision clause is what stops the
-repeated full gates without weakening the evidence.
+added at review still leaves the final rendered contract at 5 949 bytes, 351 bytes under the ceiling
+and well under the 1 575-token budget. The revision clause is what stops the repeated full gates
+without weakening the evidence.
 
 ## Risks / Trade-offs
 
@@ -100,8 +100,8 @@ repeated full gates without weakening the evidence.
   configured default rather than a constant baked into a test.
 ## Probe identity limit (second spec review)
 
-A suite whose filename contains a literal POSIX backslash is measured through a safe-name hardlink or
-copy, because Vitest's discovery rewrites that filename. The measured module content is unchanged; a suite
-that asserts on its own basename or an adjacent snapshot file is outside this tool's contract, as the
-`shortcut:` comment beside `prepareProbe` records. The overlay config lives in the run's private
-scratch directory and is created exclusively, so cleanup can never remove a file the run did not create.
+A suite whose filename contains a literal POSIX backslash cannot be measured under its own name:
+Vitest's discovery rewrites that filename, and a renamed copy would report a verdict for a different path
+(its basename and adjacent snapshots differ). The reporter therefore refuses such a selector with
+exit code 2 and a clear error instead of certifying it; the overlay config lives in the run's private
+scratch directory and is created exclusively, so cleanup cannot remove a file the run did not create.

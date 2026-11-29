@@ -1,8 +1,3 @@
-/**
- * One FIFO outbound queue per group: about twenty messages per minute, the
- * short-term per-chat spacing, `retry_after`, coalesced topic-name edits,
- * typing actions, and text trimming.
- */
 import type { InlineKeyboard, TelegramMessage } from './telegram-client.js';
 import { TelegramError } from './telegram-client.js';
 /** The client subset the outbox needs. */
@@ -11,6 +6,7 @@ export interface OutboxClient {
         threadId?: number;
         replyMarkup?: InlineKeyboard | null;
         replyToMessageId?: number;
+        parseMode?: 'HTML';
     }): Promise<TelegramMessage>;
     editMessageText(chatId: number, messageId: number, text: string, options?: {
         replyMarkup?: InlineKeyboard | null;
@@ -78,17 +74,21 @@ export declare class Outbox {
     get groupId(): number;
     /** Whether the delivery gate is open; a message refused here must not be queued. */
     get deliveryEnabled(): boolean;
+    /** Publish a Telegram retry_after deadline to the shared group queue. */
+    deferGroup(retryAfterMs: number): void;
     /** Send one new message, trimming it to the configured cap. */
     send(threadId: number | undefined, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;
         readonly maxChars?: number;
         readonly force?: boolean;
+        readonly format?: 'html';
     }): Promise<void>;
     /** Send one new message and return Telegram's message identity. */
     sendMessage(threadId: number | undefined, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;
         readonly maxChars?: number;
         readonly force?: boolean;
+        readonly format?: 'html';
     }): Promise<TelegramMessage>;
     /**
      * Send one new message whose topic is resolved when the job actually runs, so
@@ -100,6 +100,7 @@ export declare class Outbox {
         readonly replyMarkup?: InlineKeyboard | null;
         readonly maxChars?: number;
         readonly force?: boolean;
+        readonly format?: 'html';
     }): Promise<boolean>;
     /** Edit one message through the same gate, group budget, and trimming rule. */
     editMessage(messageId: number, text: string, options?: {

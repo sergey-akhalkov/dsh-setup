@@ -64,8 +64,6 @@ export class ApprovalBroker {
             downstreamSettled ??= result;
             return result;
         });
-        if (request.signal?.aborted)
-            return Promise.reject(request.signal.reason);
         let offer;
         let expired = false;
         let aborted = false;
@@ -102,11 +100,18 @@ export class ApprovalBroker {
         const cleanup = () => clearTimeout(timer);
         const onAbort = () => {
             aborted = true;
-            if (offer !== undefined)
-                this.finish(offer, 'cancelled');
+            // Cancellation claims even before an offer exists; a later GUI grant cannot
+            // override it.
+            claim('cancelled');
         };
         request.signal?.addEventListener('abort', onAbort, { once: true });
         try {
+            // Checked after the claim initialization so an already-resolved downstream
+            // cannot observe an uninitialized claim.
+            if (request.signal?.aborted) {
+                claim('cancelled');
+                return Promise.reject(request.signal.reason);
+            }
             if (!this.options.isEligible() || this.options.chatId() === undefined)
                 return downstream;
             const topicLookup = this.options.ensureTopic(request.agent.session.id).then((topic) => ({ kind: 'topic', topic }), (error) => ({ kind: 'error', error }));
@@ -134,13 +139,15 @@ export class ApprovalBroker {
                 return downstream;
             }
             if (topic === undefined || topic.threadId === null) {
-                // A missing topic for an eligible session is an outage, not a GUI request.
-                return await this.settleWithoutMessage(downstream, downstreamSettled, 'unavailable', claimWait, claim, () => claimed);
+                // An excluded/archived destination keeps the GUI/provider result; only a
+                // thrown creation failure below is an outage.
+                return downstream;
             }
             const callRef = this.generateId(8);
             const copyId = this.generateId(6);
             if (!actionableBudgetFits(actionMarker(callRef, copyId), this.options.maxTextChars)) {
-                return downstream;
+                // No usable Telegram copy: still bound by the admission deadline.
+                return await this.settleWithoutMessage(downstream, downstreamSettled, 'unavailable', claimWait, claim, () => claimed);
             }
             let resolvePromise;
             let rejectPromise;
@@ -152,6 +159,7 @@ export class ApprovalBroker {
                 callRef,
                 copyId,
                 messageId: null,
+                keyboardMessageId: null,
                 sessionId: request.agent.session.id,
                 threadId: topic.threadId,
                 toolName: request.toolName,
@@ -272,8 +280,11 @@ export class ApprovalBroker {
             return;
         }
         // A press can quote the delivered copy even when its send response was lost.
-        if (offer.messageId === null && sourceMessageId !== undefined) {
-            offer.messageId = sourceMessageId;
+        if (offer.keyboardMessageId === null && sourceMessageId !== undefined) {
+            // The keyboard send response was lost; the verified press identifies it.
+            offer.keyboardMessageId = sourceMessageId;
+            if (offer.messageId === null)
+                offer.messageId = sourceMessageId;
         }
         // Claim the decision before the acknowledgement can be held open.
         this.finish(offer, decision === 'allow' ? 'allowed-once' : 'rejected');
@@ -314,7 +325,18 @@ export class ApprovalBroker {
             }, this.options.livenessPollMs ?? 1000);
         });
         try {
-            const first = await Promise.race([claimWait.then(() => 'claimed'), disconnected]);
+            const downstreamResult = _downstream.then((outcome) => {
+                claim(outcome);
+                return 'claimed';
+            }, () => {
+                claim(failClosed);
+                return 'claimed';
+            });
+            const first = await Promise.race([
+                claimWait.then(() => 'claimed'),
+                disconnected,
+                downstreamResult,
+            ]);
             if (first === 'closed') {
                 claim(failClosed);
                 return failClosed;
@@ -356,6 +378,8 @@ export class ApprovalBroker {
                     });
                     accepted += 1;
                     offer.messageId = message.message_id;
+                    if (last)
+                        offer.keyboardMessageId = message.message_id;
                 }
                 await this.reconcileLateCopy(offer);
                 return true;
@@ -388,14 +412,15 @@ export class ApprovalBroker {
         }
     }
     async editNotice(offer, notice) {
-        if (offer.messageId === null)
+        const target = offer.keyboardMessageId ?? offer.messageId;
+        if (target === null)
             return;
         const marker = actionMarker(offer.callRef, offer.copyId);
         const edited = fitSettlementText(renderApprovalText(offer), notice, marker, this.options.maxTextChars);
         if (edited === undefined)
             return;
         try {
-            await this.options.outbox.editMessage(offer.messageId, edited, {
+            await this.options.outbox.editMessage(target, edited, {
                 maxChars: this.options.maxTextChars,
                 replyMarkup: null,
             });

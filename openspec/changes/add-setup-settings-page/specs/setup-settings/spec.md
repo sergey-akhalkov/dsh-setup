@@ -8,27 +8,62 @@ Gives the setup's plugin rows one in-app settings surface with live editing and 
 
 ### Requirement: Settings section for setup rows
 
-The Harness SHALL present a `DSH setup` section in Settings that lists every active profile row whose id starts with `dsh-setup-` and whose configuration declares at least one editable field. The section MUST NOT list rows outside that id prefix.
+The Harness SHALL present a `DSH setup` section in Settings that lists every active profile row whose id starts with `dsh-setup-` and whose configuration the settings mirror exposes. Rows that declare at least one editable field appear under `Live settings`; every other exposed setup row appears under `Managed in the profile file`. The section MUST NOT list rows outside that id prefix.
 
 #### Scenario: Editable setup rows are listed
 
 - **WHEN** the profile has active `dsh-setup-*` rows that declare editable fields
-- **THEN** the section lists each one by display name and row id, with a marker when the field carries an explicit value in the profile
+- **THEN** the Live settings group lists each one by display name and row id, with an `Editable` status chip, a marker when a field carries an explicit value in the profile, and its fields as labeled controls
 
 #### Scenario: Hidden schema root exposes no child
 
 - **WHEN** a setup namespace's schema root is hidden while the user layer stores a child value
 - **THEN** no child control is rendered, export omits the child and counts one exclusion, and an import naming that child is rejected while the namespace stays known for classification
 
-#### Scenario: Rows without editable fields are omitted
+#### Scenario: Rows without editable fields stay in the profile-file group
 
 - **WHEN** a setup row declares no editable field, or every declared field is disabled by its schema
-- **THEN** the section does not list it, while a row whose declared field currently holds an expression stays listed read-only
+- **THEN** the section lists it under `Managed in the profile file` with a `Profile file` status chip and a one-line reason, and renders no field control for it, while a row whose declared field currently holds an expression stays in Live settings read-only
 
 #### Scenario: Foreign rows are omitted
 
 - **WHEN** an active row outside the `dsh-setup-` prefix declares editable fields
 - **THEN** the section does not list it
+
+### Requirement: Page anatomy and visible states
+
+The section SHALL present, in order: a title with a one-line purpose, a toolbar with Export, Import, and a live status, a search field with a result count, the grouped row cards, and a sticky footer whose primary action is Apply changes. It MUST reuse the shipped primitives, locale service, and `--dsw-*` tokens and MUST NOT introduce a new visual language.
+
+#### Scenario: Visual contract
+
+- **WHEN** the user opens the section with a successful settings read
+- **THEN** the page shows its title and one-line purpose, and a toolbar with Export, a labeled Import control over a hidden file input, and a live status that names either the staged rows or the last applied result
+- **AND** the search field shows its placeholder and a `Showing X of Y rows` count
+- **AND** each live row is a card showing the display name in bold, the monospace row id truncated with the full id as its title, a status chip (`Editable` or `Read-only`), a short description, and its fields as labeled controls in a grid capped at two columns on wide layouts and one column at narrow width
+- **AND** every remaining setup row is a card under the collapsed `Managed in the profile file` section with a `Profile file` chip and its reason, and that section keeps its file-only category guidance even when no profile-file row card exists
+- **AND** the sticky footer holds Apply changes as the primary action and Discard beside it, disables both when nothing is staged, and shows the disabled reason in words
+- **AND** every control has an accessible name and a visible focus ring, and the row actions stay keyboard reachable
+
+#### Scenario: No search match offers the next action
+
+- **WHEN** the search text matches no live or profile-file row
+- **THEN** the page shows `No setup rows match` with a Clear search action that restores the full list and its count
+
+#### Scenario: Loading, error, and read-only states are visible
+
+- **WHEN** the first read is loading, fails, or the profile is read-only
+- **THEN** the page names the state in text, the failed read offers Retry, and a read-only profile keeps Export available while disabling Apply changes, Discard, Import, and every reset with the reason, so a staged draft survives the read-only transition
+
+#### Scenario: A row conflict stays visible beside its card
+
+- **WHEN** an apply is refused because another writer advanced a row
+- **THEN** that row's card shows the conflict message, its draft stays in the controls, the global status names the failed row, and the footer does not claim success
+
+#### Scenario: A filtered-out failure stays reachable
+
+- **WHEN** an apply fails for a row the current search hides
+- **THEN** the global status names the row and a one-click Show action clears the search filter and reveals the conflicted card with its draft
+
 
 ### Requirement: Live editing without reload
 
@@ -125,7 +160,7 @@ Every interactive save or reset SHALL carry the configuration revision the page 
 #### Scenario: Read-only profile disables writes
 
 - **WHEN** the profile reports that it does not accept writes
-- **THEN** the form disables save and reset with a notice, and export remains available
+- **THEN** the footer disables Apply changes and Discard with the reason, every row reset and the import control are disabled, and export remains available
 
 ### Requirement: Deterministic export
 
@@ -263,10 +298,10 @@ The export MUST NOT contain a value for any schema-declared secret slot, and the
 - **WHEN** a listed setup row declares any configured secret, including inside an inherited container or array
 - **THEN** the exported document contains no value for it and the page shows its configured presence (including for a secret nested inside a read-only container) while counting it as an excluded value
 
-#### Scenario: Hidden root-secret row stays out of the list
+#### Scenario: Hidden root-secret row is listed read-only
 
 - **WHEN** a setup row's whole configuration is a root-level secret slot
-- **THEN** the page does not list the row, so no secret-presence marker is shown for it, while an imported child of that namespace is still rejected
+- **THEN** the page lists it under `Managed in the profile file` with a `Profile file` chip and a never-shown reason, renders no control or secret-presence marker for it, while an imported child of that namespace is still rejected
 
 #### Scenario: Import refuses a secret path
 
@@ -275,12 +310,22 @@ The export MUST NOT contain a value for any schema-declared secret slot, and the
 
 ### Requirement: File-only configuration is named
 
-The section SHALL state which configuration stays in the profile layer and SHALL NOT render those fields as editable.
+The section SHALL state which configuration stays in the profile layer and SHALL NOT render those fields as editable. The `Managed in the profile file` section SHALL be collapsible and collapsed until its summary or a matching search opens it.
 
 #### Scenario: File-only categories are named
 
 - **WHEN** the user opens the section
-- **THEN** it names the question timeout and its preset switch, the Hindsight server address and export timers, the goal-continuity checkpoint enable, automation, and periodic switches, the mirrored checkpoint thresholds, and the watchdog timers, the workflow checkpoint mirror, verify commands and reviewers, the worktree sweep time, the MCP server fleet, and observability rows
+- **THEN** the `Managed in the profile file` group names the question timeout and its preset switch, the Hindsight server address and export timers, the goal-continuity checkpoint enable, automation, and periodic switches, the mirrored checkpoint thresholds, and the watchdog timers, the workflow checkpoint mirror, verify commands and reviewers, the worktree sweep time, the MCP server fleet, and observability rows
+
+#### Scenario: A profile-file row states why it is not editable
+
+- **WHEN** a known setup row has no editable field
+- **THEN** its card states a one-line reason and carries the `Profile file` chip instead of a control
+
+#### Scenario: Guidance remains without profile-file cards
+
+- **WHEN** every exposed setup row has live fields, so no profile-file row card exists
+- **THEN** the `Managed in the profile file` section still renders with the file-only category guidance, including the worktree sweep-time explanation, and invents no row card
 
 ### Requirement: Setup scope isolation
 

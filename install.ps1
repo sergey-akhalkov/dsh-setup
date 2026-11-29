@@ -1812,7 +1812,7 @@ function Invoke-HindsightSetup {
         }
       }
       else {
-        Write-Skip 'No export remote configured; exports stay local'
+        Write-Warn 'No export remote configured: snapshots stay on this machine and are never pushed. Pass -ExportRemote <url>, or set "remote" in the machine-local hindsight-export.json.'
       }
       Write-ExportConfig $ExportConfigPath $exportDirectory $exportRemote
       Write-Ok "Export directory: $exportDirectory"

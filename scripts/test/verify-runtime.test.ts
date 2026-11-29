@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
@@ -269,82 +269,51 @@ describe.runIf(process.platform !== 'win32')('posix filename selection', () => {
   const parent = fileURLToPath(new URL('.', import.meta.url))
   const source = "import { expect, it } from 'vitest'\nit('case', () => expect(1).toBe(1))\n"
 
-  it('measures only the requested suite when both names exist', () => {
+  it('refuses a literal-backslash filename instead of measuring a renamed copy', () => {
     const directory = mkdtempSync(join(parent, 'zz-backslash-'))
     const literal = join(directory, 'a\\[b].test.ts')
     const plain = join(directory, 'a[b].test.ts')
-    const logged: string[] = []
-    const log = vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
-      logged.push(String(line))
+    const errors: string[] = []
+    const error = vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      errors.push(String(line))
     })
     try {
       writeFileSync(literal, source)
       writeFileSync(plain, source)
-      // Vitest slashes a literal backslash during discovery, so the reporter measures a safe
-      // hardlink and maps the report back; zero proves it pinned exactly one of the two names.
-      expect(main([literal, '--budget', '600'])).toBe(0)
+      // Vitest slashes a literal backslash during discovery; measuring a copy would certify a
+      // different suite, so the selector is refused while the plain name still runs.
+      expect(main([literal, '--budget', '600'])).toBe(2)
       expect(main([plain, '--budget', '600'])).toBe(0)
     } finally {
-      log.mockRestore()
+      error.mockRestore()
       rmSync(literal, { force: true })
       rmSync(plain, { force: true })
       rmdirSync(directory)
     }
-    expect(logged.some((line) => line.includes('a\\[b].test.ts'))).toBe(true)
-    expect(logged.some((line) => line.includes('runtime-probe'))).toBe(false)
+    expect(errors.some((line) => line.includes('selector is refused'))).toBe(true)
   })
 
-  it('measures a pipe-and-backslash name without selecting the decoy', () => {
+  it('refuses a pipe-and-backslash name without selecting the decoy', () => {
     const directory = mkdtempSync(join(parent, 'zz-pipe-'))
     const decoy = join(directory, 'decoy.test.ts')
     const target = join(directory, 'decoy.test.ts|a\\b.test.ts')
-    const logged: string[] = []
-    const log = vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
-      logged.push(String(line))
+    const errors: string[] = []
+    const error = vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      errors.push(String(line))
     })
     try {
       writeFileSync(decoy, source)
       writeFileSync(target, source)
-      // With both files present, an unescaped pipe would select the decoy and fail the report
-      // check; the probe must measure only the requested name.
-      expect(main([target, '--budget', '600'])).toBe(0)
+      expect(main([target, '--budget', '600'])).toBe(2)
     } finally {
-      log.mockRestore()
+      error.mockRestore()
       rmSync(decoy, { force: true })
       rmSync(target, { force: true })
       rmdirSync(directory)
     }
-    expect(logged.some((line) => line.includes('decoy.test.ts|a\\b.test.ts'))).toBe(true)
-    expect(logged.some((line) => line.includes('runtime-probe'))).toBe(false)
+    expect(errors.some((line) => line.includes('selector is refused'))).toBe(true)
   })
 })
-
-it('maps a safe-name probe report back to the requested file', () => {
-  const parent = fileURLToPath(new URL('.', import.meta.url))
-  const directory = mkdtempSync(join(parent, 'zz-probe-'))
-  const fixture = join(directory, 'a.test.ts')
-  const logged: string[] = []
-  const log = vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
-    logged.push(String(line))
-  })
-  try {
-    writeFileSync(
-      fixture,
-      "import { expect, it } from 'vitest'\nit('case', () => expect(1).toBe(1))\n",
-    )
-    // Force the probe path on every platform: the file must be measured under a safe name, mapped
-    // back to the requested path, and the probe removed.
-    expect(main([fixture, '--budget', '600'], { spawn: spawnSync, needsProbe: () => true })).toBe(0)
-    expect(readdirSync(directory)).toEqual(['a.test.ts'])
-  } finally {
-    log.mockRestore()
-    rmSync(fixture, { force: true })
-    rmdirSync(directory)
-  }
-  expect(logged.some((line) => line.includes('a.test.ts'))).toBe(true)
-  expect(logged.some((line) => line.includes('runtime-probe'))).toBe(false)
-})
-
 describe('test discovery', () => {
   it('mirrors the configured vitest patterns', () => {
     expect(isTestFile('scripts/test/a.test.ts')).toBe(true)

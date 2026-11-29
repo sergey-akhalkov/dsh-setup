@@ -22,6 +22,8 @@ interface ApprovalOffer {
   readonly callRef: string
   copyId: string
   messageId: number | null
+  /** The part that actually carried the Allow/Reject keyboard. */
+  keyboardMessageId: number | null
   readonly sessionId: string
   readonly threadId: number
   readonly toolName: string
@@ -125,7 +127,6 @@ export class ApprovalBroker {
         return result
       },
     )
-    if (request.signal?.aborted) return Promise.reject(request.signal.reason)
     let offer: ApprovalOffer | undefined
     let expired = false
     let aborted = false
@@ -160,10 +161,18 @@ export class ApprovalBroker {
     const cleanup = (): void => clearTimeout(timer)
     const onAbort = (): void => {
       aborted = true
-      if (offer !== undefined) this.finish(offer, 'cancelled')
+      // Cancellation claims even before an offer exists; a later GUI grant cannot
+      // override it.
+      claim('cancelled')
     }
     request.signal?.addEventListener('abort', onAbort, { once: true })
     try {
+      // Checked after the claim initialization so an already-resolved downstream
+      // cannot observe an uninitialized claim.
+      if (request.signal?.aborted) {
+        claim('cancelled')
+        return Promise.reject(request.signal.reason)
+      }
       if (!this.options.isEligible() || this.options.chatId() === undefined) return downstream
       const topicLookup = this.options.ensureTopic(request.agent.session.id).then(
         (topic) => ({ kind: 'topic' as const, topic }),
@@ -196,7 +205,14 @@ export class ApprovalBroker {
         return downstream
       }
       if (topic === undefined || topic.threadId === null) {
-        // A missing topic for an eligible session is an outage, not a GUI request.
+        // An excluded/archived destination keeps the GUI/provider result; only a
+        // thrown creation failure below is an outage.
+        return downstream
+      }
+      const callRef = this.generateId(8)
+      const copyId = this.generateId(6)
+      if (!actionableBudgetFits(actionMarker(callRef, copyId), this.options.maxTextChars)) {
+        // No usable Telegram copy: still bound by the admission deadline.
         return await this.settleWithoutMessage(
           downstream,
           downstreamSettled,
@@ -205,11 +221,6 @@ export class ApprovalBroker {
           claim,
           () => claimed,
         )
-      }
-      const callRef = this.generateId(8)
-      const copyId = this.generateId(6)
-      if (!actionableBudgetFits(actionMarker(callRef, copyId), this.options.maxTextChars)) {
-        return downstream
       }
       let resolvePromise: ((outcome: ApprovalOutcomeLike) => void) | undefined
       let rejectPromise: ((error: unknown) => void) | undefined
@@ -221,6 +232,7 @@ export class ApprovalBroker {
         callRef,
         copyId,
         messageId: null,
+        keyboardMessageId: null,
         sessionId: request.agent.session.id,
         threadId: topic.threadId,
         toolName: request.toolName,
@@ -359,8 +371,10 @@ export class ApprovalBroker {
       return
     }
     // A press can quote the delivered copy even when its send response was lost.
-    if (offer.messageId === null && sourceMessageId !== undefined) {
-      offer.messageId = sourceMessageId
+    if (offer.keyboardMessageId === null && sourceMessageId !== undefined) {
+      // The keyboard send response was lost; the verified press identifies it.
+      offer.keyboardMessageId = sourceMessageId
+      if (offer.messageId === null) offer.messageId = sourceMessageId
     }
     // Claim the decision before the acknowledgement can be held open.
     this.finish(offer, decision === 'allow' ? 'allowed-once' : 'rejected')
@@ -409,7 +423,21 @@ export class ApprovalBroker {
       }, this.options.livenessPollMs ?? 1000)
     })
     try {
-      const first = await Promise.race([claimWait.then(() => 'claimed' as const), disconnected])
+      const downstreamResult = _downstream.then(
+        (outcome) => {
+          claim(outcome)
+          return 'claimed' as const
+        },
+        () => {
+          claim(failClosed)
+          return 'claimed' as const
+        },
+      )
+      const first = await Promise.race([
+        claimWait.then(() => 'claimed' as const),
+        disconnected,
+        downstreamResult,
+      ])
       if (first === 'closed') {
         claim(failClosed)
         return failClosed
@@ -452,6 +480,7 @@ export class ApprovalBroker {
           )
           accepted += 1
           offer.messageId = message.message_id
+          if (last) offer.keyboardMessageId = message.message_id
         }
         await this.reconcileLateCopy(offer)
         return true
@@ -487,7 +516,8 @@ export class ApprovalBroker {
   }
 
   private async editNotice(offer: ApprovalOffer, notice: string): Promise<void> {
-    if (offer.messageId === null) return
+    const target = offer.keyboardMessageId ?? offer.messageId
+    if (target === null) return
     const marker = actionMarker(offer.callRef, offer.copyId)
     const edited = fitSettlementText(
       renderApprovalText(offer),
@@ -497,7 +527,7 @@ export class ApprovalBroker {
     )
     if (edited === undefined) return
     try {
-      await this.options.outbox.editMessage(offer.messageId, edited, {
+      await this.options.outbox.editMessage(target, edited, {
         maxChars: this.options.maxTextChars,
         replyMarkup: null,
       })

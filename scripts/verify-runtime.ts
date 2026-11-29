@@ -47,10 +47,7 @@
 
 import { spawnSync } from 'node:child_process'
 import {
-  copyFileSync,
   existsSync,
-  constants as fsConstants,
-  linkSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -59,7 +56,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { convertPathToPattern } from 'tinyglobby'
 import { rootDir } from './lib/workspace.ts'
@@ -269,38 +266,6 @@ export function includePattern(portablePath: string): string {
 }
 
 /**
- * A safe-name hardlink (or copy) of one file. It stays in the same directory so the suite's
- * relative imports resolve; the caller maps the report back to the requested path.
- *
- * shortcut: a probe keeps the directory but not the filename, so a test that reads its own
- * basename or an adjacent snapshot file is unsupported; upgrade to a filename-preserving runner
- * if a suite does that.
- */
-function prepareProbe(file: string, index: number, probes: string[]): string {
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const probe = join(
-      dirname(file),
-      `runtime-probe-${String(process.pid)}-${String(Date.now())}-${String(index)}-${String(attempt)}.ts`,
-    )
-    try {
-      linkSync(file, probe)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
-      try {
-        // Exclusive creation: a name collision must never overwrite an existing file.
-        copyFileSync(file, probe, fsConstants.COPYFILE_EXCL)
-      } catch (copyError) {
-        if ((copyError as NodeJS.ErrnoException).code === 'EEXIST') continue
-        throw copyError
-      }
-    }
-    probes.push(probe)
-    return probe
-  }
-  throw new Error(`could not create a runtime probe beside ${file}`)
-}
-
-/**
  * Whether a repository-relative path is one the repository's Vitest include selects:
  * `packages/<pkg>/test/**` or `scripts/test/**`, ending in `.test.ts`. Windows compares case-
  * insensitively, so a differently cased but existing suite is accepted there.
@@ -340,7 +305,6 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
   // tracked or ignored scratch file behind.
   const scratch = mkdtempSync(join(tmpdir(), 'dsh-verify-runtime-'))
   const overlays: string[] = []
-  const probes: string[] = []
   const vitest = fileURLToPath(new URL('../node_modules/vitest/vitest.mjs', import.meta.url))
   try {
     // One Vitest process per file: its wall clock includes the module's afterAll hooks, which a
@@ -371,23 +335,15 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
       const relativePath = relative(rootDir, file)
       const portable =
         process.platform === 'win32' ? relativePath.replaceAll('\\', '/') : relativePath
-      let measuredFile = file
+      const measuredFile = file
       if (needsProbe(portable)) {
-        const shown = shownPath(file)
-        if (dirname(portable).includes('\\')) {
-          console.error(
-            `verify-runtime: "${shown}" has a literal backslash in a directory; Vitest's discovery cannot preserve it`,
-          )
-          return 2
-        }
-        try {
-          measuredFile = prepareProbe(file, index, probes)
-        } catch (error) {
-          console.error(
-            `verify-runtime: cannot prepare a measurable copy of "${shown}": ${error instanceof Error ? error.message : String(error)}`,
-          )
-          return 2
-        }
+        // Vitest slashes a literal POSIX filename during discovery. Measuring a copy under a
+        // different name cannot certify the requested suite (its basename and snapshots differ),
+        // and a passing report for the copy must not be attributed to this path.
+        console.error(
+          `verify-runtime: "${shownPath(file)}" contains a literal backslash that Vitest's discovery rewrites; the selector is refused because the suite cannot be measured under its own filename`,
+        )
+        return 2
       }
       const measuredRelative = relative(rootDir, measuredFile)
       const measuredPortable =
@@ -450,7 +406,6 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
     // A concurrent run must never reuse this invocation's selection file.
     for (const overlay of overlays) rmSync(overlay, { force: true })
     // Unlinking a hardlink leaves the requested file in place; a copy is ours to remove.
-    for (const probe of probes) rmSync(probe, { force: true })
   }
 }
 

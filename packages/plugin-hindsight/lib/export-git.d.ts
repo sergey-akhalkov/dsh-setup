@@ -75,6 +75,22 @@ export declare function hasCommits(dir: string): Promise<boolean>;
  * whether a push would do anything. A never-pushed repository counts as ahead.
  */
 export declare function hasUnpushedCommits(dir: string): Promise<boolean>;
+/** An index lock older than this cannot belong to a live Git command. */
+export declare const STALE_INDEX_LOCK_MS: number;
+/** Remove an `index.lock` a killed Git left behind, so commits resume. */
+export declare function clearStaleIndexLock(dir: string, options?: {
+    olderThanMs?: number;
+    now?: number;
+}): boolean;
+/**
+ * The origin of a repository the exporter itself wrote, for when the
+ * machine-local configuration lost its remote. A foreign repository is never
+ * adopted: the last commit must carry the export identity.
+ */
+export declare function rememberedExportRemote(dir: string, options?: {
+    timeoutMs?: number;
+    env?: NodeJS.ProcessEnv;
+}): Promise<string | undefined>;
 export interface PushOptions {
     timeoutMs?: number;
     env?: NodeJS.ProcessEnv;

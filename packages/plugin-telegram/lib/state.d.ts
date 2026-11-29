@@ -105,6 +105,10 @@ export interface BridgeState {
     };
     /** When a non-empty update page last arrived (Telegram cursor reset detection). */
     lastUpdateAt?: number;
+    /** Telegram read cursor after a quiet-week id reset; offset stays journal order. */
+    telegramCursor?: number;
+    /** Lowest staged update id that predates a cursor reset and must still drain. */
+    resetFloor?: number;
     /** Recent question callback ids, persisted with their selection change. */
     callbackReceipts: string[];
     deliverySuspended: boolean;
@@ -161,9 +165,11 @@ export declare class StateStore {
     };
     /** Revoke this instance's authority to persist bridge state. */
     revoke(): void;
+    /** Whether this instance has been retired (writes are no longer durable). */
+    isRevoked(): boolean;
     /** Close the in-memory delivery gate without requiring a disk write. */
     closeGate(reason: string): void;
-    /** Re-establish the Telegram cursor after the documented id-reset interval. */
+    /** Re-establish the Telegram read cursor without discarding staged actions. */
     resetUpdateCursor(firstUpdateId: number, now: number): void;
     /** Retire old-group notices on rebind or identity change. */
     private clearTransitionState;

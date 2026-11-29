@@ -50,6 +50,7 @@ export interface SentMessage {
   readonly text: string
   readonly threadId?: number
   readonly keyboard?: InlineKeyboard
+  readonly parseMode?: 'HTML'
   readonly messageId: number
   readonly at: number
 }
@@ -128,7 +129,7 @@ export class FakeTelegram {
   sendMessage(
     chatId: number,
     text: string,
-    options: { threadId?: number; replyMarkup?: InlineKeyboard | null },
+    options: { threadId?: number; replyMarkup?: InlineKeyboard | null; parseMode?: 'HTML' },
   ): Promise<TelegramMessage> {
     this.sendAttempts += 1
     const error = this.sendErrors.shift()
@@ -137,6 +138,7 @@ export class FakeTelegram {
       chatId,
       text,
       ...(options.threadId === undefined ? {} : { threadId: options.threadId }),
+      ...(options.parseMode === undefined ? {} : { parseMode: options.parseMode }),
       ...(options.replyMarkup === undefined || options.replyMarkup === null
         ? {}
         : { keyboard: options.replyMarkup }),

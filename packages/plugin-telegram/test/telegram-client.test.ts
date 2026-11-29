@@ -189,4 +189,40 @@ describe('Telegram client over a local fake server', () => {
     })
     await expect(client.getMe()).rejects.toMatchObject({ code: 'network' })
   })
+
+  it('rejects malformed getMe, update, and membership results at the boundary', async () => {
+    const server = await startServer((method, _body, response) => {
+      if (method === 'getMe') {
+        reply(response, 200, { ok: true, result: { id: '900', is_bot: true } })
+        return
+      }
+      if (method === 'getUpdates') {
+        reply(response, 200, { ok: true, result: {} })
+        return
+      }
+      if (method === 'getChatMember') {
+        reply(response, 200, { ok: true, result: null })
+        return
+      }
+      reply(response, 200, { ok: true, result: true })
+    })
+    servers.push(server)
+    const client = new TelegramClient({ token: 'token', baseUrl: server.url })
+    await expect(client.getMe()).rejects.toMatchObject({ code: 'bad-request' })
+    await expect(client.getUpdates(undefined, 1)).rejects.toMatchObject({ code: 'bad-request' })
+    await expect(client.getChatMember(-100, 42)).rejects.toMatchObject({ code: 'bad-request' })
+  })
+
+  it('deletes messages through the local fake server', async () => {
+    const server = await startServer((_method, _body, response) =>
+      reply(response, 200, { ok: true, result: true }),
+    )
+    servers.push(server)
+    const client = new TelegramClient({ token: 'token', baseUrl: server.url })
+    await expect(client.deleteMessage(-100, 77)).resolves.toBe(true)
+    expect(server.calls.at(-1)).toMatchObject({
+      method: 'deleteMessage',
+      body: { chat_id: -100, message_id: 77 },
+    })
+  })
 })
