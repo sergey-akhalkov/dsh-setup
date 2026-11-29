@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Настройки DSH setup",
+    "description": "Один раздел Settings для всех строк плагинов DSH setup: живые поля сгруппированы как Editable, доступные только для чтения и profile-file строки — в разделе Managed in the profile file; сброс значений по строке и один экспорт или apply-only импорт переносимых видимых значений"
+  }
+}
