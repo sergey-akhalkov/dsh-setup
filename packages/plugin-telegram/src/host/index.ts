@@ -7,7 +7,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ApprovalBroker } from './approvals.js'
 import { Bridge } from './bridge.js'
 import { type Config, defaultStatePath, resolveConfig } from './config.js'
-import { Journal } from './journal.js'
+import { isAbsentSessionError, Journal } from './journal.js'
 import { Outbox } from './outbox.js'
 import { QuestionBroker } from './questions.js'
 import { SessionObserver } from './session-observer.js'
@@ -32,7 +32,7 @@ import type {
 } from './surfaces.js'
 import { isRootSession, questionStateFrom } from './surfaces.js'
 import { TelegramClient } from './telegram-client.js'
-import { TopicManager } from './topics.js'
+import { TopicCreationFailedError, TopicManager } from './topics.js'
 
 /** Cordis plugin name, equal to the package name. */
 export const name = '@dsh-setup/plugin-telegram'
@@ -134,7 +134,15 @@ export function apply(ctx: Context, config: Config = {}): void {
   })
   const eligible = (): boolean =>
     state.isDeliveryEnabled() && state.state.boundChatId === resolvedConfig.chatId
-  const ensureTopic = async (sessionId: string) => topics.ensure(sessionId, titleFor(sessionId))
+  const ensureTopic = async (sessionId: string) => {
+    const topic = await topics.ensure(sessionId, titleFor(sessionId))
+    // A failed creation for a root session is an outage, not an ineligible
+    // destination; the broker must apply no-answer/disconnect handling.
+    if (topic === undefined && topics.record(sessionId)?.status === 'failed') {
+      throw new TopicCreationFailedError(`topic creation failed for ${sessionId}`)
+    }
+    return topic
+  }
   /**
    * Read the durable user-questions projection for one exact call, including a
    * cold session's cached list projection. No positive record means "closed".
@@ -142,18 +150,20 @@ export function apply(ctx: Context, config: Config = {}): void {
   const readQuestionState = async (
     sessionId: string,
     callId: string,
-  ): Promise<'open' | 'closed' | 'indeterminate'> => {
-    let projection: unknown
-    try {
-      const listed = await controller.list({})
-      projection = listed.items.find((item) => item.sessionId === sessionId)?.projections?.values
-        ?.userQuestions
-    } catch {
-      return 'indeterminate'
+  ): Promise<'open' | 'continued' | 'closed' | 'indeterminate'> => {
+    // The exact service projection is fresher than the cached list page.
+    let projection: unknown = userQuestions.pending?.(sessionId, callId)
+    if (projection === undefined) {
+      try {
+        const listed = await controller.list({})
+        projection = listed.items.find((item) => item.sessionId === sessionId)?.projections?.values
+          ?.userQuestions
+      } catch {
+        return 'indeterminate'
+      }
     }
-    const serviceProjection = userQuestions.pending?.(sessionId, callId)
-    if (projection === undefined && serviceProjection !== undefined) {
-      projection = { ...serviceProjection, callId }
+    if (projection !== undefined) {
+      projection = { ...(projection as Record<string, unknown>), callId }
     }
     const live = sessions.get(sessionId)
     const state = questionStateFrom(projection, live?.snapshotEvents() ?? [], callId)
@@ -170,12 +180,23 @@ export function apply(ctx: Context, config: Config = {}): void {
     // unreadable lookup is retryable instead of closing.
     const before = await readQuestionState(sessionId, callId)
     if (before === 'closed') return 'closed'
-    if (before === 'indeterminate') return 'error'
-    const found = await controller.resolveAgent(sessionId)
-    if (!('agent' in found)) return 'closed'
+    // Only a continued call can accept a late answer; a foreground open call or an
+    // unreadable projection must never be closed by this path.
+    if (before !== 'continued') return 'error'
+    let found: Awaited<ReturnType<typeof controller.resolveAgent>>
+    try {
+      found = await controller.resolveAgent(sessionId)
+    } catch {
+      return 'error'
+    }
+    if (!('agent' in found)) {
+      // Recoverable attachment/writer errors stay retryable; only a confirmed
+      // missing session closes the call.
+      return isAbsentSessionError(found.error) ? 'closed' : 'error'
+    }
     const after = await readQuestionState(sessionId, callId)
     if (after === 'closed') return 'closed'
-    if (after === 'indeterminate') return 'error'
+    if (after !== 'continued') return 'error'
     try {
       return userQuestions.answer(found.agent, callId, answer) ? 'answered' : 'closed'
     } catch {

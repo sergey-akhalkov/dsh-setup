@@ -6,6 +6,10 @@ export declare const MAX_ARCHIVED_TOPICS = 50;
 export declare const MAX_SETTLED_RECEIPTS = 100;
 /** Pending or settled question records kept. */
 export declare const MAX_QUESTIONS = 50;
+/** Question callback ids kept for replay deduplication. */
+export declare const MAX_CALLBACK_RECEIPTS = 200;
+/** Telegram may abandon sequential update ids after a week without updates. */
+export declare const UPDATE_CURSOR_RESET_MS: number;
 /** One forum topic mapped to one root session. */
 export interface TopicRecord {
     readonly sessionId: string;
@@ -91,11 +95,26 @@ export interface BridgeState {
     audienceExpiresAt?: number;
     /** Notices deferred while delivery was gated, flushed after verification. */
     pendingNotices: PendingNotice[];
+    /** Prompt outcomes since the current binding, independent of receipt retention. */
+    deliveredSinceBind: number;
+    skippedSinceBind: number;
+    /** A completed rebind report awaiting acknowledgement in the verified group. */
+    pendingRebindReport?: {
+        readonly delivered: number;
+        readonly skipped: number;
+    };
+    /** When a non-empty update page last arrived (Telegram cursor reset detection). */
+    lastUpdateAt?: number;
+    /** Recent question callback ids, persisted with their selection change. */
+    callbackReceipts: string[];
     deliverySuspended: boolean;
     suspensionReason?: string;
 }
 /** One owner notice waiting for delivery to reopen. */
 export interface PendingNotice {
+    readonly id: string;
+    /** The group this notice must be delivered in; never crosses a rebind. */
+    readonly chatId?: number;
     readonly threadId?: number;
     readonly text: string;
     readonly createdAt: number;
@@ -119,6 +138,8 @@ export declare class StateStore {
      * this host verified the audience. Only a fresh `setAudience(true)` opens it.
      */
     private audienceActive;
+    /** A retiring plugin instance may no longer write bridge state. */
+    private revoked;
     constructor(path: string, now?: () => number);
     /** The current in-memory state. Mutate through the store only. */
     get state(): BridgeState;
@@ -138,6 +159,14 @@ export declare class StateStore {
         readonly reset: boolean;
         readonly reason?: string;
     };
+    /** Revoke this instance's authority to persist bridge state. */
+    revoke(): void;
+    /** Close the in-memory delivery gate without requiring a disk write. */
+    closeGate(reason: string): void;
+    /** Re-establish the Telegram cursor after the documented id-reset interval. */
+    resetUpdateCursor(firstUpdateId: number, now: number): void;
+    /** Retire old-group notices on rebind or identity change. */
+    private clearTransitionState;
     /** Persist the binding before any session content is served. */
     bind(chatId: number): void;
     /** Persist the audience verification result and delivery gate. */
@@ -187,6 +216,8 @@ export declare class StateStore {
         readonly delivered: number;
         readonly skipped: number;
     };
+    /** Clear a completed rebind report after its notice is acknowledged. */
+    clearRebindReport(): void;
     /** Record the explicit archive marker for one session and return its mapping. */
     archiveTopic(sessionId: string): TopicRecord | undefined;
 }

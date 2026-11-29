@@ -104,6 +104,7 @@ export type CallbackAction = {
     readonly sessionId: string;
 } | {
     readonly kind: 'panel';
+    readonly offset?: number;
 } | {
     readonly kind: 'unknown';
 };
@@ -119,8 +120,8 @@ export interface PanelRow {
     readonly running: boolean;
     readonly needsTopicRetry: boolean;
 }
-/** Render the picker text and its inline keyboard. */
-export declare function renderPanel(rows: readonly PanelRow[]): {
+/** Render one page of the picker; navigation makes every root reachable. */
+export declare function renderPanel(rows: readonly PanelRow[], offset?: number): {
     readonly text: string;
     readonly keyboard: InlineKeyboard;
 };

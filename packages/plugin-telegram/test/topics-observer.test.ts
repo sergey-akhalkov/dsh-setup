@@ -274,6 +274,8 @@ describe('session observation and topics', () => {
           text: 'late',
           message_thread_id: threadId,
           reply_to_message: {
+            from: { id: 900, is_bot: true },
+            message_thread_id: threadId,
             message_id: 5,
             chat: { id: harness.chatId },
             text: 'Pick [#abcdef12.abcdef]',

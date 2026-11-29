@@ -6,8 +6,10 @@
  */
 import { OUTCOME } from './outcome.js';
 import { actionableBudgetFits, actionMarker, fitActionableText, fitSettlementText, parseNumberedReply, } from './router.js';
+import { MAX_QUESTIONS, } from './state.js';
 import { isAskTimedOut, NO_PROVIDER } from './surfaces.js';
 import { TelegramError } from './telegram-client.js';
+import { TopicCreationFailedError } from './topics.js';
 const MAX_FORM_CHARS = 3600;
 const MAX_FORM_OPTIONS = 30;
 /** Internal expiry signal: settle with NO_PROVIDER or a settled GUI result. */
@@ -31,12 +33,6 @@ export function serializeQuestion(question) {
         ...(intent === undefined ? {} : { intentKind: intent.kind }),
     };
 }
-function formCharCount(record) {
-    return record.questions.reduce((total, question) => total +
-        question.question.length +
-        (question.detail?.length ?? 0) +
-        question.options.reduce((sum, option) => sum + option.label.length, 0), 0);
-}
 function optionCount(record) {
     return record.questions.reduce((total, question) => total + question.options.length, 0);
 }
@@ -47,8 +43,12 @@ function formTextBudget(maxChars) {
 /** Whether the form must use the numbered reply instead of inline buttons. */
 export function formNeedsSplit(record, maxChars = MAX_FORM_CHARS) {
     const cap = Math.min(MAX_FORM_CHARS, maxChars);
-    const lineOverhead = record.questions.length * 20 + 80;
-    return formCharCount(record) + lineOverhead > cap || optionCount(record) > MAX_FORM_OPTIONS;
+    if (optionCount(record) > MAX_FORM_OPTIONS)
+        return true;
+    // Measure the serialized button form (including its marker) instead of a
+    // character estimate, so a short single question keeps its option buttons.
+    const buttonForm = renderButtonForm(record);
+    return [...buttonForm.text].length > cap;
 }
 function markerLine(record) {
     return actionMarker(record.callRef, record.copyId);
@@ -197,6 +197,8 @@ export class QuestionBroker {
      */
     onRequest(request, next) {
         const downstream = next();
+        // Observe immediately: an early abort must not leave next()'s rejection unhandled.
+        void downstream.catch(() => undefined);
         if (!this.options.isEligible() || request.agent === undefined)
             return downstream;
         return this.offer(request, downstream);
@@ -227,6 +229,11 @@ export class QuestionBroker {
         if (record.copyId !== copyId) {
             await acknowledge();
             await this.notice(record.threadId, OUTCOME.questionSuperseded);
+            return;
+        }
+        if (this.options.state.state.callbackReceipts.includes(callbackQueryId)) {
+            // A replayed callback must not toggle a saved selection a second time.
+            await acknowledge();
             return;
         }
         if (record.state !== 'open') {
@@ -271,7 +278,9 @@ export class QuestionBroker {
                 return;
             }
             record.updatedAt = this.now();
-            this.options.state.save();
+            this.options.state.save((state) => {
+                state.callbackReceipts.push(callbackQueryId);
+            });
             await acknowledge();
             await this.editForm(record);
             return;
@@ -287,7 +296,10 @@ export class QuestionBroker {
                 ? toggle(record.selections[questionIndex] ?? [], option.label)
                 : [option.label];
         record.updatedAt = this.now();
-        this.options.state.save();
+        this.options.state.save((state) => {
+            // Persist the processed callback with its selection change atomically.
+            state.callbackReceipts.push(callbackQueryId);
+        });
         await acknowledge();
         await this.editForm(record);
     }
@@ -306,6 +318,11 @@ export class QuestionBroker {
         if (record.copyId !== copyId) {
             await acknowledge();
             await this.notice(record.threadId, OUTCOME.questionSuperseded);
+            return;
+        }
+        if (this.options.state.state.callbackReceipts.includes(callbackQueryId)) {
+            // A replayed callback must not toggle a saved selection a second time.
+            await acknowledge();
             return;
         }
         if (record.state !== 'open') {
@@ -397,20 +414,25 @@ export class QuestionBroker {
         });
         await this.resolve(record, { answers });
     }
-    /** Record the terminal state and edit the part that carries the keyboard. */
-    async settleMessage(record, text, finalState = 'settled') {
+    /** Commit the terminal state before any caller can observe its answer. */
+    commitSettlement(record, finalState = 'settled') {
         record.state = finalState;
         record.updatedAt = this.now();
         this.options.state.save((state) => {
             const target = state.questions[record.callRef];
-            if (target === undefined)
+            if (target === undefined || target.copyId !== record.copyId)
                 return;
             target.state = finalState;
             target.updatedAt = this.now();
         });
+    }
+    /** Record the terminal state and edit the part that carries the keyboard. */
+    async settleMessage(record, text, finalState = 'settled', deferIfUnsent = true) {
+        this.commitSettlement(record, finalState);
         if (record.messageId === null) {
-            // The keyboard part may still be sending; reconcile it when its id lands.
-            this.deferredSettlements.set(record.callRef, text);
+            // Only defer while a send can still return a message id.
+            if (deferIfUnsent)
+                this.deferredSettlements.set(record.callRef, text);
             return;
         }
         await this.editSettlement(record.callRef, record.messageId, text);
@@ -454,6 +476,10 @@ export class QuestionBroker {
     async editForm(record) {
         if (record.messageId === null)
             return;
+        const current = this.options.state.state.questions[record.callRef];
+        if (current === undefined || current.state !== 'open' || current.copyId !== record.copyId) {
+            return;
+        }
         const part = renderQuestionParts(record, this.options.maxTextChars)[0];
         if (part === undefined || part.keyboard === undefined)
             return;
@@ -464,6 +490,11 @@ export class QuestionBroker {
             await this.options.outbox.editMessage(record.messageId, text, {
                 maxChars: this.options.maxTextChars,
                 replyMarkup: part.keyboard,
+                // A GUI settlement that queued its edit first must win.
+                shouldRun: () => {
+                    const latest = this.options.state.state.questions[record.callRef];
+                    return latest?.state === 'open' && latest.copyId === record.copyId;
+                },
             });
         }
         catch {
@@ -473,30 +504,40 @@ export class QuestionBroker {
     async resolve(record, answer) {
         const pending = this.pending.get(record.callRef);
         if (pending !== undefined) {
-            // Claim the first answer and release the caller before the settlement edit.
+            // Claim the first answer; commit the winner before releasing the caller.
             pending.claim ??= { seq: ++this.claimSeq, answer };
+            this.commitSettlement(record);
             this.pending.delete(record.callRef);
             if (pending.timer !== undefined)
                 clearTimeout(pending.timer);
             pending.resolve(answer);
-            await this.settleMessage(record, `Answered: ${describeAnswer(answer)}`);
+            const text = `Answered: ${describeAnswer(answer)}`;
+            if (record.messageId === null) {
+                this.deferredSettlements.set(record.callRef, text);
+            }
+            else {
+                void this.editSettlement(record.callRef, record.messageId, text).catch(() => undefined);
+            }
             return;
         }
         const outcome = await this.options.answerLate(record.sessionId, record.callId, answer);
         if (outcome === 'answered') {
-            await this.settleMessage(record, `Answered: ${describeAnswer(answer)}`);
+            const text = `Answered: ${describeAnswer(answer)}`;
+            try {
+                this.commitSettlement(record);
+            }
+            catch {
+                await this.notice(record.threadId, OUTCOME.promptDeferred);
+                return;
+            }
+            if (record.messageId === null)
+                this.deferredSettlements.set(record.callRef, text);
+            else
+                void this.editSettlement(record.callRef, record.messageId, text).catch(() => undefined);
             return;
         }
         if (outcome === 'closed') {
-            record.state = 'expired';
-            record.updatedAt = this.now();
-            this.options.state.save((state) => {
-                const target = state.questions[record.callRef];
-                if (target === undefined)
-                    return;
-                target.state = 'expired';
-                target.updatedAt = this.now();
-            });
+            this.commitSettlement(record, 'expired');
             await this.settleMessage(record, OUTCOME.questionClosed, 'expired');
             await this.notice(record.threadId, OUTCOME.questionClosed);
             return;
@@ -528,18 +569,81 @@ export class QuestionBroker {
             }
             return result;
         });
-        const topic = await this.options.ensureTopic(agent.session.id);
-        if (topic === undefined || topic.threadId === null)
+        // Observe the abort before the first await; an ASK_TIMED_OUT during topic
+        // lookup must release the foreground caller instead of leaving it attached.
+        let earlyAbort;
+        let releaseAbort;
+        const abortWait = new Promise((resolve) => {
+            releaseAbort = resolve;
+        });
+        const onEarlyAbort = () => {
+            earlyAbort = request.signal?.reason;
+            releaseAbort?.();
+        };
+        request.signal?.addEventListener('abort', onEarlyAbort, { once: true });
+        const topicLookup = this.options.ensureTopic(agent.session.id).then((topic) => ({ kind: 'topic', topic }), (error) => ({ kind: 'error', error }));
+        // The GUI result and an abort must release the caller even while topic lookup
+        // is held open; Telegram I/O can finish later without blocking the answer.
+        const first = await Promise.race([
+            topicLookup,
+            gui.then((result) => ({ kind: 'gui', result })),
+            abortWait.then(() => ({ kind: 'abort' })),
+        ]);
+        if (first.kind === 'abort') {
+            request.signal?.removeEventListener('abort', onEarlyAbort);
+            return Promise.reject(earlyAbort);
+        }
+        if (first.kind === 'gui' && first.result.kind === 'value') {
+            request.signal?.removeEventListener('abort', onEarlyAbort);
+            // A GUI answer that won before any Telegram offer needs no record or edit.
+            return first.result.value;
+        }
+        let topic;
+        if (first.kind === 'topic') {
+            topic = first.topic;
+        }
+        else if (first.kind === 'error') {
+            request.signal?.removeEventListener('abort', onEarlyAbort);
+            if (first.error instanceof TopicCreationFailedError) {
+                return await this.settleWithoutOffer(gui, guiResult, guiSeq);
+            }
             return downstream;
+        }
+        else {
+            // The GUI failed (not an answer); finish the lookup, then keep waiting.
+            try {
+                topic = await this.options.ensureTopic(agent.session.id);
+            }
+            catch (error) {
+                request.signal?.removeEventListener('abort', onEarlyAbort);
+                if (error instanceof TopicCreationFailedError) {
+                    return await this.settleWithoutOffer(gui, guiResult, guiSeq);
+                }
+                return downstream;
+            }
+        }
+        if (topic === undefined || topic.threadId === null) {
+            request.signal?.removeEventListener('abort', onEarlyAbort);
+            return downstream;
+        }
+        // Decline the offer before the state cap would displace a live waiter.
+        const openCount = Object.values(this.options.state.state.questions).filter((question) => question.state === 'open').length;
+        if (openCount >= MAX_QUESTIONS) {
+            request.signal?.removeEventListener('abort', onEarlyAbort);
+            return downstream;
+        }
         const callRef = this.generateId(8);
         const copyId = this.generateId(6);
         // A cap that cannot carry the complete marker must not produce an actionable message.
         if (!actionableBudgetFits(actionMarker(callRef, copyId), this.options.maxTextChars)) {
+            request.signal?.removeEventListener('abort', onEarlyAbort);
             return downstream;
         }
         const chatId = this.options.chatId();
-        if (chatId === undefined)
+        if (chatId === undefined) {
+            request.signal?.removeEventListener('abort', onEarlyAbort);
             return downstream;
+        }
         const record = {
             callRef,
             callId: this.callIdOf(request) ?? `telegram-question-${callRef}`,
@@ -578,6 +682,7 @@ export class QuestionBroker {
         if (typeof offer.timer === 'object' && 'unref' in offer.timer)
             offer.timer.unref?.();
         this.pending.set(callRef, offer);
+        request.signal?.removeEventListener('abort', onEarlyAbort);
         if (request.signal !== undefined) {
             request.signal.addEventListener('abort', () => {
                 const pending = this.pending.get(callRef);
@@ -640,14 +745,25 @@ export class QuestionBroker {
             return await this.settleAfterDeliveryFailure(offer, guiResult, guiSeq);
         }
     }
-    async settleGui(record, value) {
+    async settleGui(record, value, allowDefer = true) {
         const pending = this.pending.get(record.callRef);
         if (pending !== undefined) {
             this.pending.delete(record.callRef);
             if (pending.timer !== undefined)
                 clearTimeout(pending.timer);
         }
-        await this.settleMessage(record, `Answered in the Web GUI: ${describeAnswer(value)}`);
+        // Commit before returning; the Telegram edit is reconciled independently.
+        this.commitSettlement(record);
+        const text = `Answered in the Web GUI: ${describeAnswer(value)}`;
+        if (record.messageId === null) {
+            if (allowDefer)
+                this.deferredSettlements.set(record.callRef, text);
+            else
+                this.deferredSettlements.delete(record.callRef);
+        }
+        else {
+            void this.editSettlement(record.callRef, record.messageId, text).catch(() => undefined);
+        }
         return value;
     }
     /** Expiry: preserve a settled GUI result or produce NO_PROVIDER; never hang. */
@@ -671,8 +787,7 @@ export class QuestionBroker {
             throw this.noProvider();
         if (outcome.kind === 'error')
             throw outcome.error;
-        await this.settleMessage(offer.record, `Answered in the Web GUI: ${describeAnswer(outcome.value)}`);
-        return outcome.value;
+        return await this.settleGui(offer.record, outcome.value);
     }
     /** No Telegram copy reached the topic: wait for a live GUI or produce NO_PROVIDER. */
     async settleAfterDeliveryFailure(offer, guiResult, guiSeq) {
@@ -683,9 +798,10 @@ export class QuestionBroker {
                 clearTimeout(pending.timer);
         }
         this.retireRecord(offer.record);
+        this.deferredSettlements.delete(offer.record.callRef);
         if (guiResult?.kind === 'value' &&
             (offer.claim === undefined || (guiSeq ?? 0) < offer.claim.seq)) {
-            return await this.settleGui(offer.record, guiResult.value);
+            return await this.settleGui(offer.record, guiResult.value, false);
         }
         if (guiResult?.kind === 'error')
             throw guiResult.error;
@@ -696,8 +812,47 @@ export class QuestionBroker {
             throw this.noProvider();
         if (outcome.kind === 'error')
             throw outcome.error;
-        await this.settleMessage(offer.record, `Answered in the Web GUI: ${describeAnswer(outcome.value)}`);
-        return outcome.value;
+        return await this.settleGui(offer.record, outcome.value, false);
+    }
+    /** Terminal handling when no Telegram question can exist (failed creation). */
+    async settleWithoutOffer(gui, guiResult, guiSeq) {
+        void guiSeq;
+        if (guiResult?.kind === 'value')
+            return guiResult.value;
+        if (guiResult?.kind === 'error')
+            throw guiResult.error;
+        if (!this.options.hasLiveClient())
+            throw this.noProvider();
+        let interval;
+        let timeout;
+        const disconnected = new Promise((resolve) => {
+            interval = setInterval(() => {
+                if (!this.options.hasLiveClient())
+                    resolve('disconnected');
+            }, this.options.livenessPollMs ?? 1000);
+        });
+        const expired = new Promise((resolve) => {
+            const timer = setTimeout(resolve, this.options.questionTtlMs);
+            timeout = timer;
+            if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+                ;
+                timer.unref();
+            }
+        });
+        try {
+            const first = await Promise.race([gui, disconnected, expired]);
+            if (first === 'disconnected' || first === 'timeout')
+                throw this.noProvider();
+            if (first.kind === 'error')
+                throw first.error;
+            return first.value;
+        }
+        finally {
+            if (interval !== undefined)
+                clearInterval(interval);
+            if (timeout !== undefined)
+                clearTimeout(timeout);
+        }
     }
     /** Race the GUI result against the last-client disconnect signal. */
     async waitForGui(offer) {

@@ -204,14 +204,14 @@ export declare function requestInEvents(events: readonly SessionEventLike[], req
  * list projection `{active, settled}` and the single-call `{pending}` shape;
  * unrelated tool calls with the same id are never evidence.
  */
-export declare function questionProjectionState(projection: unknown, callId: string): 'open' | 'closed' | undefined;
+export declare function questionProjectionState(projection: unknown, callId: string): 'open' | 'continued' | 'closed' | undefined;
 /** A recorded question answer for the exact call (not an unrelated same-id tool). */
 export declare function questionSettledInLog(events: readonly SessionEventLike[], callId: string): boolean;
 /**
  * Resolve one question's durable state: an exact answer closes, the projection
  * is authoritative, and no positive record means unknown (never open).
  */
-export declare function questionStateFrom(projection: unknown, events: readonly SessionEventLike[], callId: string): 'open' | 'closed' | 'unknown';
+export declare function questionStateFrom(projection: unknown, events: readonly SessionEventLike[], callId: string): 'open' | 'continued' | 'closed' | 'unknown';
 /** DSH's terminal no-answerer sentinel for the question waterfall. */
 export declare const NO_PROVIDER: Error & {
     readonly code: 'NO_PROVIDER';

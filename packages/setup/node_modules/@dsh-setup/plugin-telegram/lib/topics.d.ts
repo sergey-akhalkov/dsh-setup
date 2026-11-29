@@ -6,6 +6,10 @@
  */
 import type { Outbox } from './outbox.js';
 import type { StateStore, TopicRecord } from './state.js';
+/** A permanent topic-creation failure for an otherwise eligible session. */
+export declare class TopicCreationFailedError extends Error {
+    readonly name = "TopicCreationFailedError";
+}
 /** Telegram's topic-name limit. */
 export declare const TOPIC_NAME_LIMIT = 128;
 /** The three topic states shown by the name marker. */

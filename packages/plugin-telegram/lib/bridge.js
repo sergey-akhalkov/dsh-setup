@@ -7,6 +7,7 @@ import { isValidPromptText } from './journal.js';
 import { OUTCOME } from './outcome.js';
 import { PollLoop } from './poll.js';
 import { classifyCallback, classifyMessage, parseCallbackCallRef, renderPanel } from './router.js';
+import { UPDATE_CURSOR_RESET_MS } from './state.js';
 import { isRootSession, openTurnOf, requestInEvents } from './surfaces.js';
 import { TelegramError, UPDATE_PAGE_LIMIT, } from './telegram-client.js';
 /** One bridge instance owns one bot and one private group. */
@@ -28,6 +29,14 @@ export class Bridge {
     /** Invalidates audience checks that started before a restrictive event. */
     audienceEpoch = 0;
     audienceRetryStarted = false;
+    /** Orders concurrent audience results; a newer result wins. */
+    audienceCheckSeq = 0;
+    audienceAppliedSeq = 0;
+    prepassRunning = false;
+    reportSending = false;
+    noticeSeq = 0;
+    /** Binding-mismatch prompts deferred for durable reconciliation this drain. */
+    deferredThisDrain = new Set();
     constructor(options) {
         this.options = options;
         this.now = options.now ?? Date.now;
@@ -98,6 +107,8 @@ export class Bridge {
         if (bound === this.options.config.chatId) {
             this.outboxGroup(bound);
             this.mode = 'active';
+            // Apply restored restrictions with delivery closed before the fresh check.
+            await this.applyMembershipPrepass();
             const verified = await this.verifyAudience();
             if (this.stopped)
                 return;
@@ -136,6 +147,8 @@ export class Bridge {
         // new group while this instance still has queued sends or retries.
         this.options.outbox.dispose();
         this.options.journal.stop();
+        // A retiring instance must not overwrite a completed rebind with late writes.
+        this.options.state.revoke();
     }
     /**
      * Stage every update of one fetched page durably, apply any restrictive
@@ -144,13 +157,29 @@ export class Bridge {
     async handleUpdates(updates) {
         if (this.stopped || updates.length === 0)
             return;
+        const now = this.now();
+        const firstUpdateId = updates[0]?.update_id;
+        const previousUpdateAt = this.options.state.state.lastUpdateAt;
+        if (firstUpdateId !== undefined &&
+            this.options.state.state.offset > 0 &&
+            previousUpdateAt !== undefined &&
+            now - previousUpdateAt > UPDATE_CURSOR_RESET_MS) {
+            // Telegram may abandon sequential ids after a week without updates.
+            this.options.state.resetUpdateCursor(firstUpdateId, now);
+            this.options.state.closeGate('update cursor reset after a quiet week');
+            await this.verifyAudience(false);
+        }
         const offsetBefore = this.options.state.state.offset;
         const entries = [];
         for (const update of updates)
             entries.push(this.stage(update));
+        // Close the in-memory gate immediately upon recognizing a restriction; a
+        // failed staging write must not leave delivery open.
+        this.closeGateForRestrictivePage(entries);
+        this.options.state.save((state) => {
+            state.lastUpdateAt = now;
+        });
         this.options.state.stage(entries);
-        // Close the gate synchronously before any membership verification can run.
-        this.closeGateForRestrictivePage();
         await this.applyMembershipPrepass();
         await this.drain();
         if (this.stopped)
@@ -177,6 +206,7 @@ export class Bridge {
             return;
         }
         this.draining = true;
+        this.deferredThisDrain.clear();
         try {
             do {
                 this.drainAgain = false;
@@ -194,6 +224,9 @@ export class Bridge {
             const state = this.options.state.state;
             const first = state.inbox[0];
             if (first === undefined)
+                return;
+            // A deferred old-group prompt stays durable but does not block the drain.
+            if (this.deferredThisDrain.has(first.updateId))
                 return;
             if (first.updateId < state.offset) {
                 // A restored action below the committed cursor already ran.
@@ -255,6 +288,19 @@ export class Bridge {
                 // The configured group changed: resolve the old prompt from durable
                 // evidence and retire it, so a full old page cannot deadlock /start.
                 const admission = await this.verifyDurableAdmission(entry);
+                if (admission === 'unverified') {
+                    // Keep the prompt for durable reconciliation but let /start behind it run.
+                    this.deferredThisDrain.add(entry.updateId);
+                    this.options.state.save((state) => {
+                        const index = state.inbox.findIndex((item) => item.updateId === entry.updateId);
+                        if (index < 0)
+                            return;
+                        const [deferred] = state.inbox.splice(index, 1);
+                        if (deferred !== undefined)
+                            state.inbox.push(deferred);
+                    });
+                    return true;
+                }
                 if (admission === 'delivered') {
                     this.options.state.settle(entry.updateId, 'delivered');
                 }
@@ -412,6 +458,17 @@ export class Bridge {
      * earlier prompt to settle.
      */
     async applyMembershipPrepass() {
+        if (this.prepassRunning || this.stopped)
+            return;
+        this.prepassRunning = true;
+        try {
+            await this.runMembershipPrepass();
+        }
+        finally {
+            this.prepassRunning = false;
+        }
+    }
+    async runMembershipPrepass() {
         for (const entry of [...this.options.state.state.inbox]) {
             if (entry.status !== 'staged' || entry.kind !== 'command' || entry.command !== 'membership') {
                 continue;
@@ -435,17 +492,16 @@ export class Bridge {
         }
     }
     /** Close the gate synchronously when this page carries a restriction. */
-    closeGateForRestrictivePage() {
-        for (const entry of [...this.options.state.state.inbox]) {
-            if (entry.status !== 'staged' || entry.kind !== 'command' || entry.command !== 'membership') {
+    closeGateForRestrictivePage(entries) {
+        for (const entry of entries) {
+            if (entry.kind !== 'command' || entry.command !== 'membership')
                 continue;
-            }
             const decision = this.membershipDecision(entry);
             if (decision.suspension === undefined)
                 continue;
             // An older check that started before this page must not reopen delivery.
             this.invalidateAudienceChecks();
-            this.options.state.setAudience(false, decision.suspension);
+            this.options.state.closeGate(decision.suspension);
             return;
         }
     }
@@ -491,6 +547,7 @@ export class Bridge {
             return 'restricted';
         }
         const epoch = this.audienceEpoch;
+        const seq = ++this.audienceCheckSeq;
         let count;
         let owner;
         let bot;
@@ -510,8 +567,9 @@ export class Bridge {
         }
         if (this.stopped)
             return 'transient';
-        // A restrictive membership event landed while this check was in flight.
-        if (epoch !== this.audienceEpoch)
+        // A restrictive membership event landed while this check was in flight, or
+        // a newer check has already applied its result.
+        if (epoch !== this.audienceEpoch || seq < this.audienceAppliedSeq)
             return 'transient';
         // A staged restriction that has not been applied yet must not be reopened.
         const stagedRestriction = this.stagedRestrictionReason();
@@ -519,9 +577,12 @@ export class Bridge {
             this.options.state.setAudience(false, stagedRestriction);
             return 'restricted';
         }
-        const ownerPresent = isMemberActive(owner.status, owner.is_member !== false);
+        const ownerPresent = isMemberActive(owner.status, owner.is_member === true);
         const botAdmin = ['administrator', 'creator'].includes(bot.status);
         if (count === 2 && ownerPresent && botAdmin) {
+            if (seq < this.audienceAppliedSeq)
+                return 'transient';
+            this.audienceAppliedSeq = seq;
             const wasSuspended = this.options.state.state.deliverySuspended;
             this.options.state.setAudience(true);
             this.lastSuspensionNotice = undefined;
@@ -531,9 +592,26 @@ export class Bridge {
             // Archive renames and deferred notices that waited for the gate go out now.
             this.options.topics.retryPendingArchiveRenames();
             await this.flushPendingNotices();
+            const report = this.options.state.state.pendingRebindReport;
+            if (report !== undefined && !this.reportSending) {
+                this.reportSending = true;
+                try {
+                    const text = `${OUTCOME.rebindReport} Delivered: ${String(report.delivered)}, skipped: ${String(report.skipped)}.`;
+                    if (await this.sendNotice(undefined, text))
+                        this.options.state.clearRebindReport();
+                }
+                finally {
+                    this.reportSending = false;
+                }
+            }
             return 'verified';
         }
+        if (seq < this.audienceAppliedSeq)
+            return 'transient';
+        this.audienceAppliedSeq = seq;
         const reason = count !== 2 ? OUTCOME.extraMember : !ownerPresent ? OUTCOME.ownerMissing : OUTCOME.demoted;
+        // A newer restriction invalidates any older check still in flight.
+        this.invalidateAudienceChecks();
         await this.suspend(reason);
         return 'restricted';
     }
@@ -587,16 +665,25 @@ export class Bridge {
         if (result === 'transient')
             this.scheduleAudienceRetry();
     }
-    /** Deliver notices that were deferred while delivery was gated. */
+    /** Deliver notices deferred while delivery was gated; retire only after an ack. */
     async flushPendingNotices() {
-        const notices = [...this.options.state.state.pendingNotices];
-        if (notices.length === 0)
+        const chatId = this.options.state.state.boundChatId;
+        if (chatId === undefined)
             return;
-        this.options.state.save((state) => {
-            state.pendingNotices = [];
-        });
-        for (const notice of notices)
-            await this.notice(notice.threadId, notice.text);
+        for (const notice of [...this.options.state.state.pendingNotices]) {
+            if (notice.chatId !== undefined && notice.chatId !== chatId) {
+                // Old-group notices never cross a rebind.
+                this.options.state.save((state) => {
+                    state.pendingNotices = state.pendingNotices.filter((item) => item.id !== notice.id);
+                });
+                continue;
+            }
+            if (!(await this.sendNotice(notice.threadId, notice.text)))
+                return;
+            this.options.state.save((state) => {
+                state.pendingNotices = state.pendingNotices.filter((item) => item.id !== notice.id);
+            });
+        }
     }
     /** Send a notice now, or retain it durably until verification reopens delivery. */
     async deliverNotice(threadId, text) {
@@ -604,8 +691,12 @@ export class Bridge {
             await this.notice(threadId, text);
             return;
         }
+        const chatId = this.options.state.state.boundChatId;
+        this.noticeSeq += 1;
         this.options.state.save((state) => {
             state.pendingNotices.push({
+                id: `${String(this.now())}-${String(this.noticeSeq)}`,
+                ...(chatId === undefined ? {} : { chatId }),
                 ...(threadId === undefined ? {} : { threadId }),
                 text,
                 createdAt: this.now(),
@@ -666,6 +757,8 @@ export class Bridge {
                     return;
                 }
                 this.options.state.refreshAudienceDeadline(fetchedAt);
+                // Empty polls still apply restored membership changes.
+                void this.applyMembershipPrepass();
                 void this.options.topics.runRecordedRetries();
             },
             ...(this.options.now === undefined ? {} : { now: this.options.now }),
@@ -714,7 +807,7 @@ export class Bridge {
                 ...(threadId === undefined ? {} : { threadId }),
                 ...(sessionId === undefined ? {} : { sessionId }),
                 ...(query.data === undefined ? {} : { callbackData: query.data }),
-                args: { callbackQueryId: query.id },
+                args: { callbackQueryId: query.id, messageId: query.message.message_id },
             };
         }
         if (update.chat_member !== undefined) {
@@ -829,7 +922,11 @@ export class Bridge {
                 membership: kind,
                 status: update.new_chat_member.status,
                 userId: update.new_chat_member.user.id,
-                isMember: update.new_chat_member.is_member === false ? 0 : 1,
+                isMember: update.new_chat_member.is_member === true
+                    ? 1
+                    : update.new_chat_member.is_member === false
+                        ? 0
+                        : -1,
             },
         };
     }
@@ -898,7 +995,7 @@ export class Bridge {
                 await this.options.questions.handleDone(callbackQueryId, action.callRef, action.copyId);
                 return;
             case 'approval':
-                await this.options.approvals.handleCallback(callbackQueryId, action.callRef, action.copyId, action.decision);
+                await this.options.approvals.handleCallback(callbackQueryId, action.callRef, action.copyId, action.decision, typeof entry.args?.messageId === 'number' ? entry.args.messageId : undefined);
                 return;
             case 'retry-topic': {
                 await this.options.client.answerCallbackQuery(callbackQueryId).catch(() => false);
@@ -915,7 +1012,7 @@ export class Bridge {
             }
             case 'panel':
                 await this.options.client.answerCallbackQuery(callbackQueryId).catch(() => false);
-                await this.sendPanel(entry.threadId);
+                await this.sendPanel(entry.threadId, action.offset);
                 return;
             case 'unknown':
                 await this.options.client.answerCallbackQuery(callbackQueryId).catch(() => false);
@@ -989,7 +1086,8 @@ export class Bridge {
         const userId = entry.args?.userId;
         if (typeof status !== 'string' || typeof userId !== 'number')
             return {};
-        const active = isMemberActive(status, entry.args?.isMember !== 0);
+        // Only an explicit true flag proves a restricted member is present.
+        const active = isMemberActive(status, entry.args?.isMember === 1);
         if (kind === 'my_chat_member') {
             // Telegram stops chat_member delivery once the bot is no longer an administrator.
             return status === 'administrator' || status === 'creator'
@@ -1049,13 +1147,13 @@ export class Bridge {
         }
         await this.notice(topic.threadId, OUTCOME.selectionLinked);
     }
-    async sendPanel(threadId) {
+    async sendPanel(threadId, offset = 0) {
         if (this.options.controller === undefined) {
             await this.notice(threadId, 'The session service is unavailable.');
             return;
         }
         const rows = await this.rootSessions();
-        const panel = renderPanel(rows);
+        const panel = renderPanel(rows, offset);
         await this.options.outbox.send(threadId, panel.text, {
             replyMarkup: panel.keyboard,
             maxChars: this.options.config.maxTextChars,
@@ -1155,18 +1253,23 @@ export class Bridge {
         this.options.outbox.setChatId(chatId);
     }
     async notice(threadId, text, force = false) {
+        await this.sendNotice(threadId, text, force);
+    }
+    async sendNotice(threadId, text, force = false) {
         const bound = this.options.state.state.boundChatId;
         // During a binding-only phase neither group receives bridge notices.
         if (bound === undefined || bound !== this.options.config.chatId)
-            return;
+            return false;
         try {
             await this.options.outbox.send(threadId, text, {
                 maxChars: this.options.config.maxTextChars,
                 force,
             });
+            return true;
         }
         catch (error) {
             this.options.logger.warn(`telegram notice failed: ${messageOf(error)}`);
+            return false;
         }
     }
 }

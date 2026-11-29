@@ -17,6 +17,10 @@ export const MAX_ARCHIVED_TOPICS = 50
 export const MAX_SETTLED_RECEIPTS = 100
 /** Pending or settled question records kept. */
 export const MAX_QUESTIONS = 50
+/** Question callback ids kept for replay deduplication. */
+export const MAX_CALLBACK_RECEIPTS = 200
+/** Telegram may abandon sequential update ids after a week without updates. */
+export const UPDATE_CURSOR_RESET_MS = 7 * 24 * 60 * 60 * 1000
 
 /** One forum topic mapped to one root session. */
 export interface TopicRecord {
@@ -104,12 +108,24 @@ export interface BridgeState {
   audienceExpiresAt?: number
   /** Notices deferred while delivery was gated, flushed after verification. */
   pendingNotices: PendingNotice[]
+  /** Prompt outcomes since the current binding, independent of receipt retention. */
+  deliveredSinceBind: number
+  skippedSinceBind: number
+  /** A completed rebind report awaiting acknowledgement in the verified group. */
+  pendingRebindReport?: { readonly delivered: number; readonly skipped: number }
+  /** When a non-empty update page last arrived (Telegram cursor reset detection). */
+  lastUpdateAt?: number
+  /** Recent question callback ids, persisted with their selection change. */
+  callbackReceipts: string[]
   deliverySuspended: boolean
   suspensionReason?: string
 }
 
 /** One owner notice waiting for delivery to reopen. */
 export interface PendingNotice {
+  readonly id: string
+  /** The group this notice must be delivered in; never crosses a rebind. */
+  readonly chatId?: number
   readonly threadId?: number
   readonly text: string
   readonly createdAt: number
@@ -126,6 +142,9 @@ export function defaultState(): BridgeState {
     inbox: [],
     receipts: [],
     pendingNotices: [],
+    deliveredSinceBind: 0,
+    skippedSinceBind: 0,
+    callbackReceipts: [],
     deliverySuspended: true,
     suspensionReason: 'not bound',
   }
@@ -346,16 +365,40 @@ export function parseState(raw: unknown): BridgeState {
       .sort((left, right) => left.updateId - right.updateId)
   }
   if (Array.isArray(raw.pendingNotices)) {
-    state.pendingNotices = raw.pendingNotices.flatMap((value) => {
+    state.pendingNotices = raw.pendingNotices.flatMap((value, index) => {
       if (!isRecord(value) || typeof value.text !== 'string') return []
       return [
         {
+          id: typeof value.id === 'string' ? value.id : `notice-${String(index)}`,
+          ...(isFiniteNumber(value.chatId) ? { chatId: value.chatId } : {}),
           ...(isFiniteNumber(value.threadId) ? { threadId: value.threadId } : {}),
           text: value.text,
           createdAt: isFiniteNumber(value.createdAt) ? value.createdAt : 0,
         },
       ]
     })
+  }
+  if (isFiniteNumber(raw.deliveredSinceBind) && raw.deliveredSinceBind >= 0) {
+    state.deliveredSinceBind = raw.deliveredSinceBind
+  }
+  if (isFiniteNumber(raw.skippedSinceBind) && raw.skippedSinceBind >= 0) {
+    state.skippedSinceBind = raw.skippedSinceBind
+  }
+  if (
+    isRecord(raw.pendingRebindReport) &&
+    isFiniteNumber(raw.pendingRebindReport.delivered) &&
+    isFiniteNumber(raw.pendingRebindReport.skipped)
+  ) {
+    state.pendingRebindReport = {
+      delivered: raw.pendingRebindReport.delivered,
+      skipped: raw.pendingRebindReport.skipped,
+    }
+  }
+  if (isFiniteNumber(raw.lastUpdateAt)) state.lastUpdateAt = raw.lastUpdateAt
+  if (Array.isArray(raw.callbackReceipts)) {
+    state.callbackReceipts = raw.callbackReceipts
+      .filter((value): value is string => typeof value === 'string')
+      .slice(-MAX_CALLBACK_RECEIPTS)
   }
   if (Array.isArray(raw.receipts)) {
     state.receipts = raw.receipts.flatMap((entry) => {
@@ -379,6 +422,8 @@ export class StateStore {
    * this host verified the audience. Only a fresh `setAudience(true)` opens it.
    */
   private audienceActive = false
+  /** A retiring plugin instance may no longer write bridge state. */
+  private revoked = false
 
   constructor(
     readonly path: string,
@@ -407,6 +452,8 @@ export class StateStore {
    * persisted therefore never becomes replay-eligible in this process.
    */
   save(mutator?: (state: BridgeState) => void): BridgeState {
+    // A retired instance's asynchronous completion must not resurrect old routing.
+    if (this.revoked) return this.current
     if (mutator !== undefined) mutator(this.current)
     this.applyCaps(this.current)
     try {
@@ -450,6 +497,9 @@ export class StateStore {
     }
     if (state.receipts.length > MAX_SETTLED_RECEIPTS) {
       state.receipts = state.receipts.slice(-MAX_SETTLED_RECEIPTS)
+    }
+    if (state.callbackReceipts.length > MAX_CALLBACK_RECEIPTS) {
+      state.callbackReceipts = state.callbackReceipts.slice(-MAX_CALLBACK_RECEIPTS)
     }
     const questions = Object.values(state.questions)
     if (questions.length > MAX_QUESTIONS) {
@@ -509,10 +559,42 @@ export class StateStore {
         state.audienceExpiresAt = undefined
         state.deliverySuspended = true
         state.suspensionReason = 'owner changed'
+        state.pendingNotices = []
+        this.clearTransitionState(state)
+        state.pendingRebindReport = undefined
       })
       this.audienceActive = false
     }
     return { reset: true, reason: botChanged ? 'bot identity changed' : 'owner changed' }
+  }
+
+  /** Revoke this instance's authority to persist bridge state. */
+  revoke(): void {
+    this.revoked = true
+    this.audienceActive = false
+  }
+
+  /** Close the in-memory delivery gate without requiring a disk write. */
+  closeGate(reason: string): void {
+    this.audienceActive = false
+    this.current.deliverySuspended = true
+    this.current.suspensionReason = reason
+  }
+
+  /** Re-establish the Telegram cursor after the documented id-reset interval. */
+  resetUpdateCursor(firstUpdateId: number, now: number): void {
+    if (this.revoked) return
+    this.current.offset = firstUpdateId
+    this.current.uncommittedOffset = firstUpdateId
+    this.current.lastUpdateAt = now
+  }
+
+  /** Retire old-group notices on rebind or identity change. */
+  private clearTransitionState(state: BridgeState): void {
+    state.deliveredSinceBind = 0
+    state.skippedSinceBind = 0
+    state.pendingRebindReport = undefined
+    state.lastUpdateAt = undefined
   }
 
   /** Persist the binding before any session content is served. */
@@ -525,6 +607,8 @@ export class StateStore {
       state.suspensionReason = 'audience not verified'
       state.audienceVerifiedAt = undefined
       state.audienceExpiresAt = undefined
+      state.pendingNotices = []
+      this.clearTransitionState(state)
     })
   }
 
@@ -614,9 +698,15 @@ export class StateStore {
     this.save((state) => {
       const entry = state.inbox.find((item) => item.updateId === updateId)
       if (entry === undefined) return
+      const firstSettlement = entry.status !== 'settled'
       entry.status = 'settled'
       entry.outcome = outcome
       if (notice !== undefined) entry.notice = notice
+      // Transition totals survive the rolling receipt history.
+      if (firstSettlement && entry.kind === 'prompt') {
+        if (outcome === 'delivered') state.deliveredSinceBind += 1
+        else if (outcome === 'skipped') state.skippedSinceBind += 1
+      }
     })
   }
 
@@ -664,26 +754,32 @@ export class StateStore {
     let report = { delivered: 0, skipped: 0 }
     this.audienceActive = false
     this.save((state) => {
-      let delivered = 0
-      let skipped = 0
-      for (const entry of state.inbox) {
-        if (entry.kind !== 'prompt') continue
-        if (entry.status === 'settled' && entry.outcome === 'delivered') delivered += 1
-        else skipped += 1
-      }
+      let receiptDelivered = 0
+      let receiptSkipped = 0
       for (const receipt of state.receipts) {
         if (receipt.kind !== 'prompt') continue
-        if (receipt.outcome === 'delivered') delivered += 1
-        else if (receipt.outcome === 'skipped') skipped += 1
+        if (receipt.outcome === 'delivered') receiptDelivered += 1
+        else if (receipt.outcome === 'skipped') receiptSkipped += 1
+      }
+      // Totals cover evicted receipts; receipts cover files written before them.
+      const delivered = Math.max(state.deliveredSinceBind, receiptDelivered)
+      let skipped = Math.max(state.skippedSinceBind, receiptSkipped)
+      for (const entry of state.inbox) {
+        if (entry.kind !== 'prompt') continue
+        if (entry.status === 'settled') continue
+        skipped += 1
       }
       state.inbox = []
       state.receipts = []
       state.topics = {}
       state.questions = {}
+      state.pendingNotices = []
       state.audienceVerifiedAt = undefined
       state.audienceExpiresAt = undefined
       state.deliverySuspended = true
       state.suspensionReason = 'audience not verified'
+      this.clearTransitionState(state)
+      state.pendingRebindReport = { delivered, skipped }
       report = { delivered, skipped }
     })
     return report
@@ -703,24 +799,27 @@ export class StateStore {
     let report = { delivered: 0, skipped: 0 }
     this.audienceActive = false
     this.save((state) => {
-      let delivered = 0
-      let skipped = 0
-      for (const entry of state.inbox) {
-        if (entry.kind !== 'prompt') continue
-        const outcome =
-          outcomes.get(entry.updateId) ?? (entry.status === 'settled' ? entry.outcome : undefined)
-        if (outcome === 'delivered') delivered += 1
-        else skipped += 1
-      }
+      let receiptDelivered = 0
+      let receiptSkipped = 0
       for (const receipt of state.receipts) {
         if (receipt.kind !== 'prompt') continue
-        if (receipt.outcome === 'delivered') delivered += 1
-        else if (receipt.outcome === 'skipped') skipped += 1
+        if (receipt.outcome === 'delivered') receiptDelivered += 1
+        else if (receipt.outcome === 'skipped') receiptSkipped += 1
+      }
+      let delivered = Math.max(state.deliveredSinceBind, receiptDelivered)
+      let skipped = Math.max(state.skippedSinceBind, receiptSkipped)
+      for (const entry of state.inbox) {
+        if (entry.kind !== 'prompt') continue
+        if (entry.status === 'settled') continue
+        const outcome = outcomes.get(entry.updateId)
+        if (outcome === 'delivered') delivered += 1
+        else skipped += 1
       }
       state.inbox = []
       state.receipts = []
       state.topics = {}
       state.questions = {}
+      state.pendingNotices = []
       state.audienceVerifiedAt = undefined
       state.audienceExpiresAt = undefined
       state.deliverySuspended = true
@@ -729,9 +828,18 @@ export class StateStore {
       state.boundAt = this.now()
       state.offset = Math.max(state.offset, authorizingOffset)
       state.uncommittedOffset = Math.max(state.uncommittedOffset, authorizingOffset)
+      this.clearTransitionState(state)
+      state.pendingRebindReport = { delivered, skipped }
       report = { delivered, skipped }
     })
     return report
+  }
+
+  /** Clear a completed rebind report after its notice is acknowledged. */
+  clearRebindReport(): void {
+    this.save((state) => {
+      state.pendingRebindReport = undefined
+    })
   }
 
   /** Record the explicit archive marker for one session and return its mapping. */

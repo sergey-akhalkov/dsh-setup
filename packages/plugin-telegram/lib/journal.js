@@ -1,6 +1,7 @@
 /** Prompt text validation used before journaling and again before admission. */
 export function isValidPromptText(text) {
-    return text !== undefined && text.trim() !== '' && text.length <= 4096;
+    // Count Unicode code points, matching Telegram's character accounting.
+    return text !== undefined && text.trim() !== '' && [...text].length <= 4096;
 }
 /** Whether an admission rejection means the persisted session is gone. */
 export function isAbsentSessionError(error) {
@@ -18,7 +19,8 @@ export function isInvalidRequestError(error) {
         return false;
     const record = error;
     if (typeof record.code === 'string' &&
-        /^(request|validation)\/(invalid|bad|rejected)/.test(record.code)) {
+        (/^(request|validation)\/(invalid|bad|rejected)/.test(record.code) ||
+            record.code === 'gateway/bad-request')) {
         return true;
     }
     return (typeof record.message === 'string' &&

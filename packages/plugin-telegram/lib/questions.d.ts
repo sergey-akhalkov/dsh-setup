@@ -5,7 +5,7 @@
  * superseded replies inert.
  */
 import type { Outbox } from './outbox.js';
-import type { QuestionRecord, QuestionRecordItem, StateStore } from './state.js';
+import { type QuestionRecord, type QuestionRecordItem, type StateStore } from './state.js';
 import type { AskUserQuestionAnswerLike, AskUserQuestionRequestLike, BridgeLogger, QuestionLike } from './surfaces.js';
 import type { InlineKeyboard } from './telegram-client.js';
 /** The client subset the question broker needs. */
@@ -77,6 +77,8 @@ export declare class QuestionBroker {
     handleDone(callbackQueryId: string, callRef: string, copyId: string): Promise<void>;
     /** Handle a text reply to an actionable message; never returns an ordinary prompt. */
     handleReply(callRef: string, copyId: string, text: string): Promise<void>;
+    /** Commit the terminal state before any caller can observe its answer. */
+    private commitSettlement;
     /** Record the terminal state and edit the part that carries the keyboard. */
     private settleMessage;
     /** Edit one already-sent part with a settlement outcome, outcome space reserved. */
@@ -91,6 +93,8 @@ export declare class QuestionBroker {
     private expireOutcome;
     /** No Telegram copy reached the topic: wait for a live GUI or produce NO_PROVIDER. */
     private settleAfterDeliveryFailure;
+    /** Terminal handling when no Telegram question can exist (failed creation). */
+    private settleWithoutOffer;
     /** Race the GUI result against the last-client disconnect signal. */
     private waitForGui;
     /** Retire the current persisted record, respecting its copy identity. */

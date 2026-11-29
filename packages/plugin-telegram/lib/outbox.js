@@ -122,6 +122,8 @@ export class Outbox {
         return this.enqueue(async () => {
             if (this.closed || generation !== this.generation)
                 return false;
+            if (options.shouldRun !== undefined && !options.shouldRun())
+                return false;
             if (!force && !this.isEnabled()) {
                 throw new TelegramError('suspended', 'delivery is suspended');
             }

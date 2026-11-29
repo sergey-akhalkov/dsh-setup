@@ -102,6 +102,8 @@ export declare class Outbox {
         readonly replyMarkup?: InlineKeyboard | null;
         readonly maxChars?: number;
         readonly force?: boolean;
+        /** Rechecked at dispatch so a queued render cannot follow a terminal edit. */
+        readonly shouldRun?: () => boolean;
     }): Promise<boolean>;
     /**
      * Queue a quiet topic-name edit; only the latest name per topic is sent.

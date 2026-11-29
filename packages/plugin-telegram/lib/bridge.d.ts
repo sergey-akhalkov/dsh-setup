@@ -8,7 +8,7 @@ import { type Journal } from './journal.js';
 import type { Outbox } from './outbox.js';
 import type { QuestionBroker } from './questions.js';
 import type { SessionObserver } from './session-observer.js';
-import type { StateStore } from './state.js';
+import { type StateStore } from './state.js';
 import type { AgentsLike, BridgeLogger, SessionControllerLike, SessionQueryLike, SessionsLike, SessionTitleLike, TypertGatewayLike, WorkspaceRegistryLike } from './surfaces.js';
 import { type TelegramUpdate } from './telegram-client.js';
 import type { TopicManager } from './topics.js';
@@ -80,6 +80,14 @@ export declare class Bridge {
     /** Invalidates audience checks that started before a restrictive event. */
     private audienceEpoch;
     private audienceRetryStarted;
+    /** Orders concurrent audience results; a newer result wins. */
+    private audienceCheckSeq;
+    private audienceAppliedSeq;
+    private prepassRunning;
+    private reportSending;
+    private noticeSeq;
+    /** Binding-mismatch prompts deferred for durable reconciliation this drain. */
+    private readonly deferredThisDrain;
     constructor(options: BridgeOptions);
     /** `active` once bound and verified, `binding-only` while waiting to bind. */
     get stateMode(): string;
@@ -128,6 +136,7 @@ export declare class Bridge {
      * earlier prompt to settle.
      */
     private applyMembershipPrepass;
+    private runMembershipPrepass;
     /** Close the gate synchronously when this page carries a restriction. */
     private closeGateForRestrictivePage;
     private invalidateAudienceChecks;
@@ -145,7 +154,7 @@ export declare class Bridge {
     private settleRestorationEntries;
     /** Quiet membership recheck for a stalled full page; no toggle, no false notice. */
     private refreshStalledMonitoring;
-    /** Deliver notices that were deferred while delivery was gated. */
+    /** Deliver notices deferred while delivery was gated; retire only after an ack. */
     private flushPendingNotices;
     /** Send a notice now, or retain it durably until verification reopens delivery. */
     private deliverNotice;
@@ -171,4 +180,5 @@ export declare class Bridge {
     private reconcileArchives;
     private outboxGroup;
     private notice;
+    private sendNotice;
 }

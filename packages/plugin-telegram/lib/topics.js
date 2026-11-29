@@ -1,4 +1,8 @@
 import { OUTCOME } from './outcome.js';
+/** A permanent topic-creation failure for an otherwise eligible session. */
+export class TopicCreationFailedError extends Error {
+    name = 'TopicCreationFailedError';
+}
 /** Telegram's topic-name limit. */
 export const TOPIC_NAME_LIMIT = 128;
 const STATE_ICONS = {

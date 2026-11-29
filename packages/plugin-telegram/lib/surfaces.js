@@ -129,9 +129,11 @@ export function questionProjectionState(projection, callId) {
     if (!isRecord(projection))
         return undefined;
     if (Array.isArray(projection.active)) {
-        const active = projection.active.some((entry) => isRecord(entry) && entry.callId === callId && entry.state !== 'settled');
-        if (active)
-            return 'open';
+        const active = projection.active.find((entry) => isRecord(entry) && entry.callId === callId);
+        if (isRecord(active)) {
+            // DSH `answer` accepts only a call that has continued past its foreground ask.
+            return active.state === 'continued' ? 'continued' : 'open';
+        }
         // The projection lists every answerable call, so absence is terminal.
         return 'closed';
     }
@@ -142,10 +144,12 @@ export function questionProjectionState(projection, callId) {
     if (typeof projection.pending === 'boolean') {
         if (projection.callId !== undefined && projection.callId !== callId)
             return undefined;
-        return projection.pending ? 'open' : 'closed';
+        return projection.pending ? 'continued' : 'closed';
     }
     if (projection.callId === callId) {
-        if (projection.state === 'open' || projection.state === 'continued')
+        if (projection.state === 'continued')
+            return 'continued';
+        if (projection.state === 'open')
             return 'open';
         if (projection.state === 'settled' || projection.state === 'closed')
             return 'closed';
@@ -174,7 +178,9 @@ export function questionStateFrom(projection, events, callId) {
     return 'unknown';
 }
 /** DSH's terminal no-answerer sentinel for the question waterfall. */
-export const NO_PROVIDER = Object.assign(new Error('no question answerer remains'), { code: 'NO_PROVIDER' });
+export const NO_PROVIDER = Object.assign(new Error('no question answerer remains'), 
+// DSH restores waterfall failures only when the name and code are both present.
+{ name: 'UserQuestionError', code: 'NO_PROVIDER' });
 /** Whether a waterfall abort reason is the foreground timeout, not a cancel. */
 export function isAskTimedOut(reason) {
     if (reason === 'ASK_TIMED_OUT')

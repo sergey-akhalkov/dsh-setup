@@ -50,7 +50,7 @@ export declare class ApprovalBroker {
      */
     onRequest(request: ApprovalRequestLike, next: () => Promise<ApprovalOutcomeLike>): Promise<ApprovalOutcomeLike>;
     /** Handle an Allow or Reject press; only the current copy can decide once. */
-    handleCallback(callbackQueryId: string, callRef: string, copyId: string, decision: 'allow' | 'reject'): Promise<void>;
+    handleCallback(callbackQueryId: string, callRef: string, copyId: string, decision: 'allow' | 'reject', sourceMessageId?: number): Promise<void>;
     private finish;
     private settleWithoutMessage;
     private deliver;
