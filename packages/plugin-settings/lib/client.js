@@ -628,6 +628,7 @@ window.__ModuleLoader__.load({
     }
     function planSection(row, section) {
       const ops = [];
+      const named = [];
       const walk = (fields, values, prefix) => {
         for (const [key, value] of Object.entries(values)) {
           const path = [...prefix, key];
@@ -663,12 +664,13 @@ window.__ModuleLoader__.load({
           }
           const shape = shapeError(field, value);
           if (shape !== void 0) return `"${path.join(".")}" ${shape}`;
+          named.push({ path: [...field.path], value });
           if (!sameScalar(field, value)) ops.push({ op: "set", path: [...field.path], value });
         }
         return void 0;
       };
       const reason = walk(row.model.fields, section, []);
-      return reason === void 0 ? { ops } : { reason };
+      return reason === void 0 ? { ops, named } : { reason };
     }
     function planImport(rows, document2) {
       const plans = [];
@@ -700,16 +702,16 @@ window.__ModuleLoader__.load({
           continue;
         }
         if (Object.keys(section).length === 0) {
-          plans.push({ id, row, status: "unchanged", ops: [] });
+          plans.push({ id, row, status: "unchanged", ops: [], named: [] });
           continue;
         }
         const plan = planSection(row, section);
         if ("reason" in plan) {
           plans.push({ id, row, status: "rejected", reason: plan.reason, ops: [] });
         } else if (plan.ops.length === 0) {
-          plans.push({ id, row, status: "unchanged", ops: [] });
+          plans.push({ id, row, status: "unchanged", ops: [], named: plan.named });
         } else {
-          plans.push({ id, row, ops: plan.ops });
+          plans.push({ id, row, ops: plan.ops, named: plan.named });
         }
       }
       return plans;
@@ -776,6 +778,19 @@ window.__ModuleLoader__.load({
         paths.map((path) => ({ op: "unset", path: [...path] }))
       );
     }
+    function currentRowValue(forms, row) {
+      const snapshot = forms.get(row.id).getSnapshot();
+      if (snapshot.value !== void 0) return snapshot.value;
+      return forms.describe().getSnapshot().view?.namespaces.find((namespace) => namespace.ns === row.id)?.value;
+    }
+    function namedValuesMatch(forms, plan) {
+      const named = plan.named ?? [];
+      if (named.length === 0) return true;
+      if (plan.row === void 0) return false;
+      const current = currentRowValue(forms, plan.row);
+      if (current === void 0) return false;
+      return named.every(({ path, value }) => Object.is(getPath(current, path), value));
+    }
     async function importSettings(forms, rows, text) {
       const parsed = parseExportDocument(text);
       if (!parsed.ok) return parsed;
@@ -805,6 +820,15 @@ window.__ModuleLoader__.load({
           continue;
         }
         if (plan.status === "unchanged" || plan.row === void 0) {
+          if (!namedValuesMatch(forms, plan)) {
+            results.push({
+              id: plan.id,
+              status: "rejected",
+              classification: "conflict",
+              reason: "the row changed after the page read it"
+            });
+            continue;
+          }
           results.push({ id: plan.id, status: "unchanged" });
           continue;
         }
