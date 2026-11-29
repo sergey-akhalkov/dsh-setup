@@ -7,27 +7,23 @@
  * measured file stayed under the per-file budget. A fast failing suite and an empty
  * selection are refusals, not cheap rounds.
  *
- * Baseline measured on one Windows session of this repository, 2026-11-28,
- * before the fixture cut in this change:
+ * Pre-optimization baseline, measured twice on the fork revision with this same
+ * full-process clock: host-wiring 240.0 s and 246.0 s, git 75.5 s and 74.1 s,
+ * lane-gate 27.7 s and 27.0 s. Both pairs sit inside the documented ±25 %
+ * tolerance (2.5 %, 1.9 %, 2.6 %). host-wiring exits non-zero on that revision;
+ * it was already red before the fixture cut, so its timing is comparable but its
+ * verdict is not.
  *
- * | test file                                                    | seconds |
- * | ------------------------------------------------------------ | ------- |
- * | `packages/plugin-workflows/test/host-wiring.test.ts`          | 310     |
- * | `packages/plugin-worktrees/test/git.test.ts`                  | 257     |
- * | `packages/plugin-goal-continuity/test/lane-gate.test.ts`      | 41      |
- *
- * Before the fixture cut in this change the same three files measured 310 s,
- * 257 s, and 41 s in one run each; those figures are history, not the basis of
- * the budget. The budget comes from the paired full-process runs after the cut:
- * host-wiring 227.8 s and 224.3 s, git 71.4 s and 57.7 s, lane-gate 14.6 s and
- * 16.8 s, every pair inside the documented ±25 % tolerance. The slowest observed
- * value (227.8 s) plus 25 % gives 285 s, rounded up to 360 s for a busy host; that
- * keeps 58 % headroom over the slowest paired run and sits below the 979 s
- * `git.test.ts` measurement that motivated the change, so a regression is visible
- * before the 600 s tool timeout absorbs it. A busy host inflates these numbers
- * several times over (one concurrent run measured host-wiring at 728 s), so a file
- * over budget is a slow round to investigate, not by itself proof of a code
- * regression.
+ * The budget comes from those pairs: the slowest observed value (246 s) plus 25 %
+ * gives 308 s, rounded up to 360 s for a busy host. That keeps 46 % headroom over
+ * the slowest paired baseline run and sits below the 600 s tool timeout, so a
+ * regression is visible before the timeout absorbs it. The optimized revision
+ * measures host-wiring 227.8 s and 224.3 s, git 71.4 s and 57.7 s, lane-gate
+ * 14.6 s and 16.8 s, also inside the tolerance. An earlier session on a loaded
+ * host recorded 310 s, 257 s, and 41 s; those figures are history, not the basis.
+ * A busy host inflates these numbers several times over (one concurrent run
+ * measured host-wiring at 728 s), so a file over budget is a slow round to
+ * investigate, not by itself proof of a code regression.
  * Override the budget with `--budget <seconds>` or `DSH_RUNTIME_BUDGET=<seconds>`
  * on a machine whose measurement differs; the override records another
  * machine's baseline, not a way to silence a regression.
