@@ -32,4 +32,4 @@ export declare function candidatesFor(command: string, location: PresenceLocatio
  * @param environment - injected platform, environment, home, and guarded stat.
  * @returns the installed path, a confirmed absence, or could not check.
  */
-export declare function resolvePresence(command: string, locations: readonly PresenceLocationKind[], environment: PresenceEnvironment): Promise<PresenceResult>;
+export declare function resolvePresence(command: string, locations: readonly PresenceLocationKind[], environment: PresenceEnvironment, deadline?: () => number): Promise<PresenceResult>;

@@ -60,7 +60,8 @@ export function createDependenciesRoute(options = {}) {
     const fetcher = options.fetcher ?? ((url, init) => fetch(url, init));
     const presence = options.presence ?? systemPresenceEnvironment();
     const evaluate = options.evaluate ?? runCheck;
-    let snapshot;
+    let latest;
+    let successful;
     let inflight;
     let hasAttempt = false;
     let lastAttemptAt = null;
@@ -96,14 +97,10 @@ export function createDependenciesRoute(options = {}) {
         })
             .then((outcome) => {
             hasAttempt = true;
-            if (outcome.degraded && snapshot !== undefined) {
-                // An outage keeps the previous successful snapshot and its timestamp.
-                lastAttemptFailed = true;
-            }
-            else {
-                snapshot = outcome;
-                lastAttemptFailed = false;
-            }
+            latest = outcome;
+            lastAttemptFailed = !outcome.complete;
+            if (outcome.complete)
+                successful = outcome;
             return outcome;
         })
             .catch((error) => {
@@ -118,11 +115,14 @@ export function createDependenciesRoute(options = {}) {
         return attempt;
     };
     const payload = () => ({
-        checkedAt: snapshot?.checkedAt ?? null,
+        checkedAt: latest?.checkedAt ?? null,
         lastAttemptAt,
         lastAttemptFailed,
-        degraded: snapshot?.degraded ?? true,
-        rows: wireRows(inventory, snapshot),
+        degraded: latest?.degraded ?? true,
+        rows: wireRows(inventory, latest),
+        previous: successful !== undefined && successful !== latest
+            ? { checkedAt: successful.checkedAt, rows: wireRows(inventory, successful) }
+            : null,
     });
     const read = async (params = {}) => {
         // A failed first attempt is still the completed attempt: plain reads share

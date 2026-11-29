@@ -27,6 +27,7 @@ const EN: Record<string, string> = {
   title: 'Dependencies',
   'meta.noCheck': 'No check has run in this application run.',
   'meta.checkedAt': 'Last check: {time}',
+  'meta.previous': 'Previous successful check: {time}',
   'action.check': 'Check now',
   'action.checking': 'Checking…',
   'action.retry': 'Retry check',
@@ -50,7 +51,8 @@ const EN: Record<string, string> = {
     'The inventory is validated at release time; if this is unexpected, reinstall the bundle.',
   'state.degraded':
     'Every source could not be reached. The affected rows are unknown; retry the check.',
-  'state.attemptFailed': 'The latest attempt failed; the previous check result is shown.',
+  'state.attemptFailed':
+    'The latest attempt did not complete; affected rows report could not check.',
   'row.select': 'Select {name} for the update plan',
   'row.unpinned': 'Not pinned',
   'row.presence': 'Machine',
@@ -73,6 +75,7 @@ const EN: Record<string, string> = {
   'reason.noSelection': 'Select at least one update.',
   'detail.owner': 'Owner',
   'detail.refresh': 'Refresh',
+  'detail.refreshUnavailable': 'No concrete command: the check produced no target.',
   'detail.followUp': 'Then',
   'detail.release': 'Release',
   'detail.risk': 'Risk',

@@ -238,6 +238,11 @@ export function rangePosition(
   return satisfiesRange(version, range, includePrerelease) ? 'inside' : 'outside'
 }
 
+/** True for a display-safe Git tag: slash and plus allowed, bounded length. */
+export function validTagText(text: string): boolean {
+  return text.length > 0 && text.length <= 100 && /^[A-Za-z0-9._+/-]+$/u.test(text)
+}
+
 /** True only for an `https` URL without credentials or whitespace/control text. */
 export function validHttpsUrl(text: string): boolean {
   // URL parsing strips embedded line breaks; reject the original text so a

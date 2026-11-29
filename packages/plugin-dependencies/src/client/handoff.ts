@@ -29,6 +29,10 @@ export interface ComposerHandoff {
     | { readonly ok: false; readonly reason: string }
   /** Resolve the same session generation, append the plan, and write it once. */
   write(text: string, token: DraftToken): DraftResult
+  /** Leave the confirmation without writing, releasing its binding check. */
+  cancel(token: DraftToken): void
+  /** Observe binding changes that alter availability. */
+  subscribe?(listener: () => void): () => void
 }
 
 /** A stable observable source for the availability fact. */
@@ -132,15 +136,33 @@ function resolve(services: ReturnType<typeof contextOf>):
   return { conversation, binding, draft: typeof raw === 'string' ? raw : '' }
 }
 
+/**
+ * The prompt to append through DSH's paragraph API: an occupied draft needs
+ * one leading newline to become the blank line between its text and the plan.
+ */
+export function appendPrompt(existing: string, plan: string): string {
+  return existing !== '' && !existing.endsWith('\n') ? `\n${plan}` : plan
+}
+
 /** Build the composer handoff over the root client services. */
 export function createHandoff(ctx: ClientContext): ComposerHandoff {
   const services = contextOf(ctx)
   const tokens = new WeakMap<DraftToken, SessionBinding>()
+  const listeners = new Set<() => void>()
+  let pending: DraftToken | undefined
+  const notify = (): void => {
+    for (const listener of listeners) listener()
+  }
   const availability = (): HandoffAvailability => {
     const resolved = resolve(services)
-    return 'reason' in resolved
-      ? { available: false, reason: resolved.reason }
-      : { available: true, reason: '' }
+    if ('reason' in resolved) return { available: false, reason: resolved.reason }
+    if (pending !== undefined && tokens.get(pending) !== resolved.binding) {
+      return {
+        available: false,
+        reason: 'The current session changed after confirmation opened; reopen it to retry.',
+      }
+    }
+    return { available: true, reason: '' }
   }
   return {
     availability,
@@ -149,7 +171,20 @@ export function createHandoff(ctx: ClientContext): ComposerHandoff {
       if ('reason' in resolved) return { ok: false, reason: resolved.reason }
       const token: DraftToken = { sessionId: resolved.binding.sessionId }
       tokens.set(token, resolved.binding)
+      pending = token
+      notify()
       return { ok: true, existingDraft: resolved.draft, token }
+    },
+    cancel(token) {
+      if (pending !== token) return
+      pending = undefined
+      notify()
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
     },
     write(text, token) {
       const binding = tokens.get(token)
@@ -170,7 +205,7 @@ export function createHandoff(ctx: ClientContext): ComposerHandoff {
       }
       try {
         const outcome = append.call(resolved.conversation.input, binding, {
-          prompt: text,
+          prompt: appendPrompt(resolved.draft, text),
           whenDraftExists: 'append',
         })
         if (outcome === 'blocked') {
@@ -189,6 +224,10 @@ export function createHandoff(ctx: ClientContext): ComposerHandoff {
         }
       }
       tokens.delete(token)
+      if (pending === token) {
+        pending = undefined
+        notify()
+      }
       return { ok: true, appended: resolved.draft !== '' }
     },
   }
@@ -209,6 +248,7 @@ export function createHandoffSource(ctx: ClientContext, handoff: ComposerHandoff
   const currentSource = services.uiSession?.adapter?.current
   if (currentSource !== undefined) unsubscribers.push(currentSource.subscribe(publish))
   if (services.sessions !== undefined) unsubscribers.push(services.sessions.list.subscribe(publish))
+  if (handoff.subscribe !== undefined) unsubscribers.push(handoff.subscribe(publish))
   return {
     getSnapshot: () => current,
     subscribe(listener) {

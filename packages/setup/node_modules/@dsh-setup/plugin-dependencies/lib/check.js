@@ -6,7 +6,7 @@
  */
 import { resolvePresence } from './presence.js';
 import { compareCommits, githubReleases, githubReleaseTags, nodeReleases, npmReleases, pypiReleases, RowBudget, releaseLink, SourceError, sourceLink, tagCommit, } from './sources.js';
-import { compareVersions, normalizeRange, parseVersion, rangePosition, satisfiesRange, } from './version.js';
+import { compareVersions, normalizeRange, parseVersion, rangePosition, satisfiesRange, validTagText, } from './version.js';
 function sameMajorWindow(pinned) {
     return {
         floor: { operator: '>=', version: pinned },
@@ -63,11 +63,11 @@ function failureRow(row, error, presence = null) {
         presence,
     };
 }
-async function presenceOf(row, environment) {
+async function presenceOf(row, environment, deadline) {
     if (row.presence === undefined)
         return null;
     try {
-        return await resolvePresence(row.presence.command, row.presence.locations, environment);
+        return await resolvePresence(row.presence.command, row.presence.locations, environment, deadline);
     }
     catch {
         return { state: 'could-not-check' };
@@ -263,6 +263,9 @@ async function evaluateCommit(row, budget, presence) {
     const newest = tags[0];
     if (newest === undefined)
         throw new SourceError('the repository publishes no release tag');
+    if (!validTagText(newest.tag)) {
+        throw new SourceError('the newest release tag is not a display-safe Git tag');
+    }
     const resolved = await tagCommit(rowBudget, repository, newest.tag);
     const status = await compareCommits(rowBudget, repository, row.pinned, resolved.commit);
     const base = {
@@ -298,11 +301,11 @@ async function evaluateCommit(row, budget, presence) {
             : `The pin is a descendant of release ${resolved.tag}; the branch head alone is never an update.`,
     };
 }
-async function evaluatePresence(row, environment) {
+async function evaluatePresence(row, environment, deadline) {
     const spec = row.presence;
     if (spec === undefined)
         throw new Error('a presence row needs declared locations');
-    const result = await resolvePresence(spec.command, spec.locations, environment);
+    const result = await resolvePresence(spec.command, spec.locations, environment, deadline);
     if (result.state === 'installed') {
         return {
             id: row.id,
@@ -340,8 +343,9 @@ async function evaluatePresence(row, environment) {
 }
 async function evaluateRow(row, options, presence) {
     try {
-        if (row.shape === 'presence')
-            return await evaluatePresence(row, options.presence);
+        if (row.shape === 'presence') {
+            return await evaluatePresence(row, options.presence, () => options.budget.remaining());
+        }
         if (row.shape === 'range')
             return await evaluateRange(row, options.budget, options.runtimes, presence);
         if (row.shape === 'fork')
@@ -354,14 +358,34 @@ async function evaluateRow(row, options, presence) {
         return failureRow(row, error, presence);
     }
 }
+/** The local range decision when the shared deadline stops its release read. */
+function rangeDeadlineRow(row, runtimes, presence) {
+    const running = row.runtime === 'node' ? runtimes.node : runtimes.dsh;
+    const range = row.range;
+    if (running === undefined || range === undefined || range === null)
+        return undefined;
+    const position = rangePosition(running, range, row.includePrerelease ?? false);
+    if (position === 'invalid')
+        return undefined;
+    return {
+        id: row.id,
+        state: position === 'inside' ? 'current' : 'needs-attention',
+        current: running,
+        target: null,
+        detail: `Running ${running} is ${position === 'inside' ? 'inside' : 'outside'} ${range}. The release source is unavailable.`,
+        releaseAvailable: false,
+        releaseUrl: sourceLink(row) ?? null,
+        presence,
+    };
+}
 /** Race one row against the shared deadline; unresolved means could not check. */
-function deadlineRow(row, promise, remaining, presence) {
+function deadlineRow(promise, remaining, fallback) {
     if (remaining <= 0)
-        return Promise.resolve(failureRow(row, new Error('the check deadline passed'), presence()));
+        return Promise.resolve(fallback());
     let timer;
     const deadline = new Promise((resolve) => {
         timer = setTimeout(() => {
-            resolve(failureRow(row, new Error('the check deadline passed'), presence()));
+            resolve(fallback());
         }, remaining);
     });
     return Promise.race([promise, deadline]).finally(() => {
@@ -378,18 +402,27 @@ export async function runCheck(options) {
     const rows = await Promise.all(options.inventory.rows.map(async (row) => {
         let presence = null;
         const evaluation = (async () => {
-            if (row.shape !== 'presence')
-                presence = await presenceOf(row, options.presence);
+            if (row.shape !== 'presence') {
+                presence = await presenceOf(row, options.presence, () => options.budget.remaining());
+            }
             return evaluateRow(row, options, presence);
         })();
         // A slow source or filesystem lookup must not hold the snapshot past the
-        // shared deadline; a presence fact confirmed before the stall survives.
-        return deadlineRow(row, evaluation, options.budget.remaining(), () => presence);
+        // shared deadline; a local decision or confirmed presence survives it.
+        return deadlineRow(evaluation, options.budget.remaining(), () => {
+            if (row.shape === 'range') {
+                const local = rangeDeadlineRow(row, options.runtimes, presence);
+                if (local !== undefined)
+                    return local;
+            }
+            return failureRow(row, new Error('the check deadline passed'), presence);
+        });
     }));
     const sourceRows = rows.filter((row) => {
         const inventoryRow = options.inventory.rows.find((candidate) => candidate.id === row.id);
         return inventoryRow?.shape !== 'presence';
     });
     const degraded = sourceRows.length > 0 && sourceRows.every((row) => row.releaseAvailable === false);
-    return { checkedAt: now().toISOString(), rows, degraded };
+    const complete = sourceRows.every((row) => row.releaseAvailable);
+    return { checkedAt: now().toISOString(), rows, degraded, complete };
 }

@@ -44,6 +44,7 @@ function snapshot(
     lastAttemptFailed: false,
     degraded: false,
     rows,
+    previous: null,
   }
 }
 
@@ -205,6 +206,26 @@ describe('deterministic plan', () => {
         }),
       ),
     ).toBe('Install Node inside >=24.18 <25')
+  })
+
+  it('withholds a command that needs a target the check did not produce', () => {
+    const current = wire({
+      id: 'pnpm',
+      shape: 'release',
+      state: 'current',
+      target: null,
+      update: { class: 'machine', command: 'npm install --global pnpm@{target}', followUp: [] },
+    })
+    const failed = wire({
+      id: 'failed',
+      shape: 'release',
+      state: 'could-not-check',
+      target: null,
+      update: { class: 'edit', command: 'Edit yaml to {target}', followUp: [] },
+    })
+    expect(refreshCommand(current)).toBeUndefined()
+    expect(refreshCommand(failed)).toBeUndefined()
+    expect(refreshCommand(MACHINE)).toBeDefined()
   })
 
   it('reports no machine work when only repository rows are selected', () => {

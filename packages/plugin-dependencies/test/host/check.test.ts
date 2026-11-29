@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { decodeSnapshot } from '../../src/client/wire.ts'
 import { runCheck } from '../../src/host/check.ts'
 import type { InventoryRow } from '../../src/host/inventory.ts'
+import { buildWireRows } from '../../src/host/routes.ts'
 import { CheckBudget } from '../../src/host/sources.ts'
 import {
   failingFetch,
@@ -250,6 +252,7 @@ describe('commit rows', () => {
     expect(resultFor(outcome, 'design').state).toBe('could-not-check')
     expect(calls.map((call) => call.url)).toEqual([GITHUB_RELEASES])
     expect(calls.some((call) => call.url.includes('evil.example'))).toBe(false)
+    expect(calls.every((call) => call.init.redirect === 'manual')).toBe(true)
   })
 
   it('reports a rate-limited source as could not check', async () => {
@@ -301,6 +304,55 @@ describe('commit rows', () => {
     const result = resultFor(outcome, 'design')
     expect(result.state).toBe('update')
     expect(result.tag).toBe('v1.0.0')
+  })
+
+  it('resolves the newest published tag even when it contains a plus', async () => {
+    const tag = 'v1.0.0+build.1'
+    const { outcome, calls } = await check([design], {
+      [GITHUB_RELEASES]: [
+        { tag_name: tag, html_url: 'https://github.com/o/r/releases/tag/v1.0.0%2Bbuild.1' },
+        { tag_name: 'v0.8.0', html_url: 'https://github.com/o/r/releases/tag/v0.8.0' },
+      ],
+      'https://api.github.com/repos/o/r/git/ref/tags/v1.0.0%2Bbuild.1': {
+        object: { type: 'commit', sha: COMMIT },
+      },
+      [`https://api.github.com/repos/o/r/compare/${PIN}...${COMMIT}`]: { status: 'ahead' },
+    })
+    const result = resultFor(outcome, 'design')
+    expect(result.state).toBe('update')
+    expect(result.tag).toBe(tag)
+    expect(calls.map((call) => call.url)).not.toContain(
+      'https://api.github.com/repos/o/r/git/ref/tags/v0.8.0',
+    )
+  })
+
+  it('keeps a slash-containing diverged tag decodable with a healthy row', async () => {
+    const healthy = row({
+      id: 'healthy',
+      shape: 'release',
+      pinned: '1.0.0',
+      source: { kind: 'npm', package: 'healthy' },
+    })
+    const { outcome } = await check([design, healthy], {
+      [GITHUB_RELEASES]: [{ tag_name: 'release/november' }],
+      'https://api.github.com/repos/o/r/git/ref/tags/release%2Fnovember': {
+        object: { type: 'commit', sha: COMMIT },
+      },
+      [`https://api.github.com/repos/o/r/compare/${PIN}...${COMMIT}`]: { status: 'diverged' },
+      'https://registry.npmjs.org/healthy': { versions: { '1.0.0': {}, '1.1.0': {} } },
+    })
+    const rows = buildWireRows(inventory([design, healthy]), outcome)
+    const decoded = decodeSnapshot({
+      checkedAt: outcome.checkedAt,
+      lastAttemptAt: outcome.checkedAt,
+      lastAttemptFailed: false,
+      degraded: false,
+      rows,
+      previous: null,
+    })
+    expect(decoded?.rows).toHaveLength(2)
+    expect(decoded?.rows.find((entry) => entry.id === 'design')?.target).toBe('release/november')
+    expect(decoded?.rows.find((entry) => entry.id === 'healthy')?.state).toBe('update')
   })
 })
 
@@ -485,6 +537,133 @@ describe('request and time budgets', () => {
     const { outcome } = await check(rows, responses, { totalMs: 200, perRequestMs: 25 })
     expect(outcome.rows.every((entry) => entry.state === 'could-not-check')).toBe(true)
     expect(outcome.rows.every((entry) => entry.releaseAvailable === false)).toBe(true)
+  })
+
+  it('cancels unread error and redirect bodies before releasing the slot', async () => {
+    let open = 0
+    let peak = 0
+    const streaming = (status: number) => (): Response =>
+      new Response(
+        new ReadableStream({
+          start() {
+            open += 1
+            peak = Math.max(peak, open)
+          },
+          cancel() {
+            open -= 1
+          },
+          pull() {
+            return new Promise(() => {})
+          },
+        }),
+        { status },
+      )
+    const rows = Array.from({ length: 6 }, (_, index) =>
+      row({
+        id: `error-row-${String(index)}`,
+        shape: 'release',
+        pinned: '1.0.0',
+        source: { kind: 'npm', package: `error-row-${String(index)}` },
+      }),
+    )
+    const redirectRow = row({
+      id: 'redirect-row',
+      shape: 'release',
+      pinned: '1.0.0',
+      source: { kind: 'npm', package: 'redirect-row' },
+    })
+    const responses: Record<string, () => Response> = {
+      'https://registry.npmjs.org/redirect-row': streaming(302),
+    }
+    for (const entry of rows) {
+      if (entry.source.kind === 'npm') {
+        responses[`https://registry.npmjs.org/${entry.source.package}`] = streaming(503)
+      }
+    }
+    const { outcome } = await check([...rows, redirectRow], responses)
+    expect(outcome.rows.every((entry) => entry.state === 'could-not-check')).toBe(true)
+    expect(peak).toBeLessThanOrEqual(4)
+    expect(open).toBe(0)
+  })
+
+  it('preserves a locally decided range when its release read reaches the deadline', async () => {
+    const stalled = (): Response => new Response(new ReadableStream({ start() {} }))
+    const slow = Array.from({ length: 12 }, (_, index) =>
+      row({
+        id: `slow-${String(index)}`,
+        shape: 'release',
+        pinned: '1.0.0',
+        source: { kind: 'npm', package: `slow-${String(index)}` },
+      }),
+    )
+    const nodeRow = row({
+      id: 'node',
+      shape: 'range',
+      runtime: 'node',
+      range: '>=24.18.0 <25',
+      source: { kind: 'nodejs' },
+    })
+    const responses: Record<string, () => Response> = {
+      'https://nodejs.org/dist/index.json': stalled,
+    }
+    for (const entry of slow) {
+      if (entry.source.kind === 'npm') {
+        responses[`https://registry.npmjs.org/${entry.source.package}`] = stalled
+      }
+    }
+    const { outcome } = await check([...slow, nodeRow], responses, {
+      totalMs: 40,
+      perRequestMs: 1_000,
+      runtimes: { node: '25.0.0' },
+    })
+    const result = resultFor(outcome, 'node')
+    expect(result.state).toBe('needs-attention')
+    expect(result.current).toBe('25.0.0')
+    expect(result.releaseAvailable).toBe(false)
+    expect(result.detail).toContain('unavailable')
+  })
+
+  it('stops scheduling filesystem probes after the shared deadline', async () => {
+    let probes = 0
+    const uv = row({
+      id: 'uv',
+      shape: 'presence',
+      source: { kind: 'github', repository: 'o/uv' },
+      presence: { command: 'uv', locations: ['path', 'home-bin'] },
+    })
+    const budget = new CheckBudget({
+      fetcher: failingFetch().fetcher,
+      totalMs: 25,
+      perRequestMs: 1_000,
+    })
+    const outcome = await runCheck({
+      inventory: inventory([uv]),
+      budget,
+      runtimes: RUNNERS,
+      presence: {
+        platform: 'win32',
+        env: { PATH: 'a;b;c', PATHEXT: '.EXE' },
+        home: 'home',
+        async stat() {
+          probes += 1
+          await new Promise((resolve) => {
+            setTimeout(resolve, 10)
+          })
+          return { isFile: () => false }
+        },
+      },
+      now: () => NOW,
+    })
+    expect(resultFor(outcome, 'uv').state).toBe('could-not-check')
+    await new Promise((resolve) => {
+      setTimeout(resolve, 120)
+    })
+    const settled = probes
+    await new Promise((resolve) => {
+      setTimeout(resolve, 60)
+    })
+    expect(probes).toBe(settled)
+    expect(settled).toBeLessThan(5)
   })
 
   it('keeps a range row local while a stalled body cannot answer', async () => {

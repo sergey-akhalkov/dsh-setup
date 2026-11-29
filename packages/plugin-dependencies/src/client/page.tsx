@@ -113,12 +113,13 @@ interface RowViewProps {
   readonly t: Translate
   readonly onSelect: (checked: boolean) => void
   readonly onExpand: () => void
-  readonly onAssess: () => void
+  readonly onAssess: (opener: HTMLButtonElement) => void
 }
 
 function RowView(props: RowViewProps): ReactNode {
   const { row, t } = props
   const selectable = isSelectable(row)
+  const command = refreshCommand(row)
   const detailsId = `dsh-deps-expand-${row.id}`
   const reasonId = `dsh-deps-reason-${row.id}`
   return (
@@ -173,7 +174,11 @@ function RowView(props: RowViewProps): ReactNode {
             </dd>
             <dt>{t('detail.refresh')}</dt>
             <dd>
-              <code>{refreshCommand(row)}</code>
+              {command === undefined ? (
+                <span>{t('detail.refreshUnavailable')}</span>
+              ) : (
+                <code>{command}</code>
+              )}
               <span className="dsh-deps-updateclass"> ({t(`class.${row.update.class}`)})</span>
             </dd>
             {row.update.followUp.length === 0 ? null : (
@@ -206,7 +211,9 @@ function RowView(props: RowViewProps): ReactNode {
               <button
                 type="button"
                 disabled={!props.availability.available}
-                onClick={props.onAssess}
+                onClick={(event) => {
+                  props.onAssess(event.currentTarget)
+                }}
               >
                 {t('row.assess')}
               </button>
@@ -282,6 +289,8 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
   const [handedOff, setHandedOff] = useState<number | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const primary = useRef<HTMLButtonElement | null>(null)
+  const checkButton = useRef<HTMLButtonElement | null>(null)
+  const opener = useRef<HTMLButtonElement | null>(null)
 
   const chosen = selectionState ?? defaultSelection(rows)
   const selected = new Set(
@@ -290,8 +299,20 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
   const count = announcedCount(selected)
   const eligible = rows.filter(isSelectable).length
 
-  const focusPrimary = (): void => {
-    primary.current?.focus()
+  // Return focus to an enabled control: the opener when it survived, then the
+  // primary action, then the always-present check action.
+  const returnFocus = (): void => {
+    const target = opener.current
+    opener.current = null
+    if (target !== null && target.isConnected !== false && !target.disabled) {
+      target.focus()
+      return
+    }
+    if (primary.current !== null && !primary.current.disabled) {
+      primary.current.focus()
+      return
+    }
+    checkButton.current?.focus()
   }
 
   const changeSelection = (id: string, checked: boolean): void => {
@@ -315,6 +336,7 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
       return
     }
     const plan = updatePlan(rows, selected)
+    opener.current = primary.current
     setNotice(null)
     setConfirmation({
       kind: 'plan',
@@ -339,15 +361,16 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
     if (confirmation.kind === 'plan') setHandedOff(confirmation.count)
     else setNotice(t('notice.assessWritten'))
     setConfirmation(null)
-    focusPrimary()
+    returnFocus()
   }
 
   const cancel = (): void => {
+    if (confirmation !== null) props.handoff.cancel(confirmation.token)
     setConfirmation(null)
-    focusPrimary()
+    returnFocus()
   }
 
-  const assess = (row: WireRow): void => {
+  const assess = (row: WireRow, assessButton: HTMLButtonElement): void => {
     const text = decisionDraft(row)
     if (text === undefined) {
       setNotice(t('notice.assessUnavailable'))
@@ -362,6 +385,7 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
       setNotice(begun.reason)
       return
     }
+    opener.current = assessButton
     setNotice(null)
     setConfirmation({
       kind: 'assess',
@@ -448,8 +472,8 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
                   return next
                 })
               }}
-              onAssess={() => {
-                assess(row)
+              onAssess={(assessButton) => {
+                assess(row, assessButton)
               }}
             />
           ))}
@@ -476,7 +500,7 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
             {meta}
           </p>
         </div>
-        <button type="button" onClick={props.onCheck} disabled={checkDisabled}>
+        <button type="button" ref={checkButton} onClick={props.onCheck} disabled={checkDisabled}>
           {snapshot.checking ? t('action.checking') : t('action.check')}
         </button>
       </header>
@@ -485,6 +509,11 @@ export function DependenciesView(props: DependenciesViewProps): ReactNode {
           {t('state.attemptFailed')}
         </p>
       ) : null}
+      {snapshot.data?.previous === null || snapshot.data?.previous === undefined ? null : (
+        <p className="dsh-deps-meta" role="status">
+          {t('meta.previous', { time: timestampText(snapshot.data.previous.checkedAt) })}
+        </p>
+      )}
       {snapshot.data?.degraded === true ? (
         <div className="dsh-deps-banner" role="status">
           <p>{t('state.degraded')}</p>

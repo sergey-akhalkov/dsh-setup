@@ -56,6 +56,9 @@ window.__ModuleLoader__.load({
     function validVersionText(text) {
       return parseVersion(text) !== void 0;
     }
+    function validTagText(text) {
+      return text.length > 0 && text.length <= 100 && /^[A-Za-z0-9._+/-]+$/u.test(text);
+    }
     function validHttpsUrl(text) {
       if (/\s/u.test(text)) return false;
       for (const character of text) {
@@ -106,12 +109,28 @@ window.__ModuleLoader__.load({
       const raw = input.state?.getSnapshot().draft;
       return { conversation, binding, draft: typeof raw === "string" ? raw : "" };
     }
+    function appendPrompt(existing, plan) {
+      return existing !== "" && !existing.endsWith("\n") ? `
+    ${plan}` : plan;
+    }
     function createHandoff(ctx) {
       const services = contextOf(ctx);
       const tokens = /* @__PURE__ */ new WeakMap();
+      const listeners = /* @__PURE__ */ new Set();
+      let pending;
+      const notify = () => {
+        for (const listener of listeners) listener();
+      };
       const availability = () => {
         const resolved = resolve(services);
-        return "reason" in resolved ? { available: false, reason: resolved.reason } : { available: true, reason: "" };
+        if ("reason" in resolved) return { available: false, reason: resolved.reason };
+        if (pending !== void 0 && tokens.get(pending) !== resolved.binding) {
+          return {
+            available: false,
+            reason: "The current session changed after confirmation opened; reopen it to retry."
+          };
+        }
+        return { available: true, reason: "" };
       };
       return {
         availability,
@@ -120,7 +139,20 @@ window.__ModuleLoader__.load({
           if ("reason" in resolved) return { ok: false, reason: resolved.reason };
           const token = { sessionId: resolved.binding.sessionId };
           tokens.set(token, resolved.binding);
+          pending = token;
+          notify();
           return { ok: true, existingDraft: resolved.draft, token };
+        },
+        cancel(token) {
+          if (pending !== token) return;
+          pending = void 0;
+          notify();
+        },
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
         },
         write(text, token) {
           const binding = tokens.get(token);
@@ -141,7 +173,7 @@ window.__ModuleLoader__.load({
           }
           try {
             const outcome = append.call(resolved.conversation.input, binding, {
-              prompt: text,
+              prompt: appendPrompt(resolved.draft, text),
               whenDraftExists: "append"
             });
             if (outcome === "blocked") {
@@ -160,6 +192,10 @@ window.__ModuleLoader__.load({
             };
           }
           tokens.delete(token);
+          if (pending === token) {
+            pending = void 0;
+            notify();
+          }
           return { ok: true, appended: resolved.draft !== "" };
         }
       };
@@ -178,6 +214,7 @@ window.__ModuleLoader__.load({
       const currentSource = services.uiSession?.adapter?.current;
       if (currentSource !== void 0) unsubscribers.push(currentSource.subscribe(publish));
       if (services.sessions !== void 0) unsubscribers.push(services.sessions.list.subscribe(publish));
+      if (handoff.subscribe !== void 0) unsubscribers.push(handoff.subscribe(publish));
       return {
         getSnapshot: () => current,
         subscribe(listener) {
@@ -260,17 +297,20 @@ window.__ModuleLoader__.load({
       return `Review and hand off ${String(count)} ${count === 1 ? "update" : "updates"}`;
     }
     function refreshCommand(row) {
+      if (row.update.command.includes("{target}") && row.target === null) return void 0;
+      if (row.update.command.includes("{range}") && row.range === null) return void 0;
       return row.update.command.replaceAll("{target}", row.target ?? "").replaceAll("{range}", row.range ?? "");
     }
     function lineFor(row) {
       const action = row.update.class === "edit" ? "Edit" : "Run";
       const link = row.releaseUrl !== null && validHttpsUrl(row.releaseUrl) ? `
       Release: ${row.releaseUrl}` : "";
+      const command = refreshCommand(row) ?? "No concrete command: the check produced no target.";
       return {
         id: row.id,
         group: row.update.class === "machine" ? "machine" : "repository",
         text: `- ${row.name}: ${row.current ?? ""} -> ${row.target ?? ""}
-      ${action}: ${refreshCommand(row)}
+      ${action}: ${command}
       Owner: ${row.owner.document}${link}`
       };
     }
@@ -338,7 +378,7 @@ window.__ModuleLoader__.load({
       if (typeof value !== "string" || value.length > 100) return void 0;
       if (shape === "commit") {
         if (COMMIT.test(value)) return value;
-        return field === "target" && /^[A-Za-z0-9._-]+$/u.test(value) ? value : void 0;
+        return field === "target" && validTagText(value) ? value : void 0;
       }
       if (shape === "presence") return void 0;
       return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(value) ? value : void 0;
@@ -411,6 +451,19 @@ window.__ModuleLoader__.load({
         risk
       };
     }
+    function decodePrevious(value) {
+      if (value === null || value === void 0) return null;
+      if (!isRecord(value) || typeof value.checkedAt !== "string" || !Array.isArray(value.rows)) {
+        return void 0;
+      }
+      const rows = [];
+      for (const entry of value.rows) {
+        const row = decodeRow(entry);
+        if (row === void 0) return void 0;
+        rows.push(row);
+      }
+      return { checkedAt: value.checkedAt, rows };
+    }
     function decodeSnapshot(value) {
       if (!isRecord(value)) return void 0;
       const checkedAt = nullableString(value.checkedAt);
@@ -425,12 +478,15 @@ window.__ModuleLoader__.load({
         if (row === void 0) return void 0;
         rows.push(row);
       }
+      const previous = decodePrevious(value.previous);
+      if (previous === void 0) return void 0;
       return {
         checkedAt,
         lastAttemptAt,
         lastAttemptFailed: value.lastAttemptFailed,
         degraded: value.degraded,
-        rows
+        rows,
+        previous
       };
     }
     function timestampText(iso) {
@@ -505,6 +561,7 @@ window.__ModuleLoader__.load({
     function RowView(props) {
       const { row, t } = props;
       const selectable = isSelectable(row);
+      const command = refreshCommand(row);
       const detailsId = `dsh-deps-expand-${row.id}`;
       const reasonId = `dsh-deps-reason-${row.id}`;
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-row", "data-state": row.state, "data-shape": row.shape, children: [
@@ -562,7 +619,7 @@ window.__ModuleLoader__.load({
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.refresh") }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dd", { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: refreshCommand(row) }),
+              command === void 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("detail.refreshUnavailable") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: command }),
               /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-updateclass", children: [
                 " (",
                 t(`class.${row.update.class}`),
@@ -586,7 +643,9 @@ window.__ModuleLoader__.load({
               {
                 type: "button",
                 disabled: !props.availability.available,
-                onClick: props.onAssess,
+                onClick: (event) => {
+                  props.onAssess(event.currentTarget);
+                },
                 children: t("row.assess")
               }
             ),
@@ -636,14 +695,26 @@ window.__ModuleLoader__.load({
       const [handedOff, setHandedOff] = (0, import_react.useState)(null);
       const [notice, setNotice] = (0, import_react.useState)(null);
       const primary = (0, import_react.useRef)(null);
+      const checkButton = (0, import_react.useRef)(null);
+      const opener = (0, import_react.useRef)(null);
       const chosen = selectionState ?? defaultSelection(rows);
       const selected = new Set(
         [...chosen].filter((id) => rows.some((row) => row.id === id && isSelectable(row)))
       );
       const count = announcedCount(selected);
       const eligible = rows.filter(isSelectable).length;
-      const focusPrimary = () => {
-        primary.current?.focus();
+      const returnFocus = () => {
+        const target = opener.current;
+        opener.current = null;
+        if (target !== null && target.isConnected !== false && !target.disabled) {
+          target.focus();
+          return;
+        }
+        if (primary.current !== null && !primary.current.disabled) {
+          primary.current.focus();
+          return;
+        }
+        checkButton.current?.focus();
       };
       const changeSelection = (id, checked) => {
         setSelectionState(
@@ -665,6 +736,7 @@ window.__ModuleLoader__.load({
           return;
         }
         const plan = updatePlan(rows, selected);
+        opener.current = primary.current;
         setNotice(null);
         setConfirmation({
           kind: "plan",
@@ -688,13 +760,14 @@ window.__ModuleLoader__.load({
         if (confirmation.kind === "plan") setHandedOff(confirmation.count);
         else setNotice(t("notice.assessWritten"));
         setConfirmation(null);
-        focusPrimary();
+        returnFocus();
       };
       const cancel = () => {
+        if (confirmation !== null) props.handoff.cancel(confirmation.token);
         setConfirmation(null);
-        focusPrimary();
+        returnFocus();
       };
-      const assess = (row) => {
+      const assess = (row, assessButton) => {
         const text = decisionDraft(row);
         if (text === void 0) {
           setNotice(t("notice.assessUnavailable"));
@@ -709,6 +782,7 @@ window.__ModuleLoader__.load({
           setNotice(begun.reason);
           return;
         }
+        opener.current = assessButton;
         setNotice(null);
         setConfirmation({
           kind: "assess",
@@ -777,8 +851,8 @@ window.__ModuleLoader__.load({
                       return next;
                     });
                   },
-                  onAssess: () => {
-                    assess(row);
+                  onAssess: (assessButton) => {
+                    assess(row, assessButton);
                   }
                 },
                 row.id
@@ -796,9 +870,10 @@ window.__ModuleLoader__.load({
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: t("title") }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-meta", role: "status", children: meta })
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: props.onCheck, disabled: checkDisabled, children: snapshot.checking ? t("action.checking") : t("action.check") })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", ref: checkButton, onClick: props.onCheck, disabled: checkDisabled, children: snapshot.checking ? t("action.checking") : t("action.check") })
         ] }),
         snapshot.data?.lastAttemptFailed === true ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-banner", role: "status", children: t("state.attemptFailed") }) : null,
+        snapshot.data?.previous === null || snapshot.data?.previous === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-deps-meta", role: "status", children: t("meta.previous", { time: timestampText(snapshot.data.previous.checkedAt) }) }),
         snapshot.data?.degraded === true ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-deps-banner", role: "status", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("state.degraded") }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: props.onCheck, disabled: checkDisabled, children: t("action.retry") })
@@ -1007,6 +1082,7 @@ window.__ModuleLoader__.load({
       title: "Dependencies",
       "meta.noCheck": "No check has run in this application run.",
       "meta.checkedAt": "Last check: {time}",
+      "meta.previous": "Previous successful check: {time}",
       "action.check": "Check now",
       "action.checking": "Checking\u2026",
       "action.retry": "Retry check",
@@ -1028,7 +1104,7 @@ window.__ModuleLoader__.load({
       "state.empty": "No dependencies are recorded in this bundle.",
       "state.emptyNext": "The inventory is validated at release time; if this is unexpected, reinstall the bundle.",
       "state.degraded": "Every source could not be reached. The affected rows are unknown; retry the check.",
-      "state.attemptFailed": "The latest attempt failed; the previous check result is shown.",
+      "state.attemptFailed": "The latest attempt did not complete; affected rows report could not check.",
       "row.select": "Select {name} for the update plan",
       "row.unpinned": "Not pinned",
       "row.presence": "Machine",
@@ -1051,6 +1127,7 @@ window.__ModuleLoader__.load({
       "reason.noSelection": "Select at least one update.",
       "detail.owner": "Owner",
       "detail.refresh": "Refresh",
+      "detail.refreshUnavailable": "No concrete command: the check produced no target.",
       "detail.followUp": "Then",
       "detail.release": "Release",
       "detail.risk": "Risk",

@@ -34,7 +34,12 @@ function harness(initialDraft = '', sessionId: string | undefined = 's1'): Harne
   const append = vi.fn(
     (binding: Binding, options: { readonly prompt: string; readonly whenDraftExists: string }) => {
       if (!live || binding.sessionId !== current) return 'blocked'
-      draft = draft === '' ? options.prompt : `${draft}\n\n${options.prompt}`
+      // DSH appends one paragraph per line and the projection joins paragraphs
+      // with a single newline; model that instead of inserting our own gaps.
+      draft =
+        draft === ''
+          ? options.prompt
+          : [...draft.split('\n'), ...options.prompt.split('\n')].join('\n')
       return 'applied'
     },
   )
@@ -140,7 +145,7 @@ describe('composer handoff', () => {
     const token = begunToken(handoff)
     expect(handoff.write('THE PLAN', token)).toEqual({ ok: true, appended: true })
     expect(setup.append).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1' }), {
-      prompt: 'THE PLAN',
+      prompt: '\nTHE PLAN',
       whenDraftExists: 'append',
     })
     expect(setup.setDraft).not.toHaveBeenCalled()
@@ -160,6 +165,13 @@ describe('composer handoff', () => {
     const handoff = createHandoff(setup.ctx)
     expect(handoff.write('THE PLAN', begunToken(handoff))).toEqual({ ok: true, appended: true })
     expect(setup.draft()).toBe('   \n\nTHE PLAN')
+  })
+
+  it('lands directly after an existing trailing newline without a second blank line', () => {
+    const setup = harness('text\n')
+    const handoff = createHandoff(setup.ctx)
+    expect(handoff.write('THE PLAN', begunToken(handoff))).toEqual({ ok: true, appended: true })
+    expect(setup.draft()).toBe('text\n\nTHE PLAN')
   })
 
   it('keeps a reference chip because it appends the editor document', () => {
@@ -205,6 +217,23 @@ describe('composer handoff', () => {
       ok: false,
       reason: 'composer unavailable',
     })
+  })
+
+  it('reports the opening binding lost when another session becomes current', () => {
+    const setup = harness('', 'a')
+    const handoff = createHandoff(setup.ctx)
+    const source = createHandoffSource(setup.ctx, handoff)
+    const listener = vi.fn()
+    const unsubscribe = source.subscribe(listener)
+    expect(source.getSnapshot().available).toBe(true)
+    const token = begunToken(handoff)
+    setup.setCurrent('b')
+    expect(source.getSnapshot().available).toBe(false)
+    expect(listener).toHaveBeenCalled()
+    expect(handoff.write('THE PLAN', token).ok).toBe(false)
+    handoff.cancel(token)
+    expect(source.getSnapshot().available).toBe(true)
+    unsubscribe()
   })
 
   it('publishes availability changes and stops on dispose', () => {

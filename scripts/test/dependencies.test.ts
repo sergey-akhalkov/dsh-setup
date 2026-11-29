@@ -22,6 +22,7 @@ import {
   createFileRepo,
   INVENTORY_PATH,
   loadInventory,
+  overlayRepo,
   type RepoSource,
 } from '../lib/dependencies.ts'
 import { rootDir } from '../lib/workspace.ts'
@@ -436,8 +437,109 @@ describe('dependency inventory agreement', () => {
       ),
     }
     expect(problems(baseFiles(), inventory).join('\n')).toContain(
-      'documented OpenSpec CLI command names 1.0.0-rc.1',
+      'documented OpenSpec CLI command names 1.0.0, the coverage entry names 1.0.0-rc.1',
     )
+  })
+
+  it('fails when only the document names the new CLI version', () => {
+    const files = {
+      ...baseFiles(),
+      'docs/install.md': (baseFiles()['docs/install.md'] ?? '').replace(
+        'openspec@1.0.0',
+        'openspec@1.0.0-rc.1',
+      ),
+    }
+    expect(problems(files).join('\n')).toContain(
+      'documented OpenSpec CLI command names 1.0.0-rc.1, the coverage entry names 1.0.0',
+    )
+  })
+
+  it('identifies the Schemastery baseline by package name, not row id', () => {
+    const files = baseFiles()
+    const { 'packages/setup/node_modules/@deepseek-ai/schemastery/package.json': _, ...missing } =
+      files
+    const inventory = replaceRow(baseInventory(), 'schemastery', {
+      id: 'deepseek-schemastery',
+    })
+    expect(problems(missing, inventory).join('\n')).toContain(
+      'vendored package @deepseek-ai/schemastery is missing',
+    )
+  })
+
+  it('fails when the installer argument drops its version', () => {
+    const files = {
+      ...baseFiles(),
+      'install.ps1': [
+        "$ToolVersion = '1.1.0'",
+        "Invoke-NativeCapture $UvPath @('tool', 'install', 'hindsight-embed==')",
+      ].join('\n'),
+    }
+    expect(problems(files).join('\n')).toContain(
+      'the tool install argument pins no version and does not use $ToolVersion',
+    )
+  })
+
+  it('does not accept a pin that survives only in a YAML comment', () => {
+    const files = {
+      ...baseFiles(),
+      'packages/setup/defaults.yml': [
+        '- id: x',
+        '  config:',
+        '    args:',
+        '      - serena-agent # previously serena-agent==1.7.0',
+      ].join('\n'),
+    }
+    expect(problems(files).join('\n')).toContain(
+      'row "serena-agent" claims serena-agent 1.7.0 but the document has no such pin',
+    )
+  })
+
+  it('compares the prerelease semantics of a partial upper bound', () => {
+    const files = {
+      ...baseFiles(),
+      'packages/plugin-codex/package.json': JSON.stringify({
+        name: '@dsh-setup/plugin-codex',
+        dependencies: {
+          '@deepseek-ai/dsh-brand': '0.2.2-rc.2',
+          '@deepseek-ai/schemastery': '>=3.19.0-rc.1 <3.19.0',
+          '@openai/codex': CODEX,
+        },
+      }),
+    }
+    const inventory = replaceRow(baseInventory(), 'schemastery', {
+      range: '>=3.19.0-rc.1 <3.19',
+    })
+    expect(problems(files, inventory).join('\n')).toContain(
+      'production dependency @deepseek-ai/schemastery declares range >=3.19.0-rc.1 <3.19.0, row "schemastery" declares >=3.19.0-rc.1 <3.19',
+    )
+  })
+
+  it('validates a pin bump against the proposed generated bundle', () => {
+    const bumpFiles = baseFiles()
+    bumpFiles['packages/plugin-hindsight/package.json'] = JSON.stringify({
+      name: '@dsh-setup/plugin-hindsight',
+      dependencies: { fflate: '0.8.4' },
+    })
+    bumpFiles['packages/setup/package.json'] = JSON.stringify({
+      name: '@dsh-setup/setup',
+      dependencies: { fflate: '0.8.3' },
+    })
+    const inventory = replaceRow(baseInventory(), 'fflate', { pinned: '0.8.4' })
+    const baseRepo = repoSource(bumpFiles)
+    expect(checkDependencies(inventory, baseRepo).join('\n')).toContain(
+      'production dependency fflate',
+    )
+    const proposed = new Map([
+      [
+        'packages/setup/package.json',
+        JSON.stringify({ name: '@dsh-setup/setup', dependencies: { fflate: '0.8.4' } }),
+      ],
+      [
+        'packages/setup/node_modules/fflate/package.json',
+        JSON.stringify({ name: 'fflate', version: '0.8.4' }),
+      ],
+    ])
+    expect(checkDependencies(inventory, overlayRepo(baseRepo, proposed))).toEqual([])
   })
 
   it('fails when only the OpenSpec CLI row pin moves', () => {
