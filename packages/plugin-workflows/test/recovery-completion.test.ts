@@ -362,7 +362,7 @@ describe('review recovery classes', () => {
     expect(review).toMatchObject({ state: 'blocked', evidence: { kind: 'record' } })
     expect(review?.reason).toContain('FINDINGS')
     expect(settled.reason).toContain('state-persistence (2)')
-    expect(settled.reason).toContain('fix them and start a fresh round')
+    expect(settled.reason).toContain('fix the findings so the reviewed digest moves')
     // The run belongs to the crashed session; its owning-session close must
     // exercise the ordinary advance branch, not a foreign-session refusal.
     const ownerAgent = {
@@ -456,7 +456,7 @@ describe('review recovery classes', () => {
     })
     expect(settled.reason).toContain('invalid-output')
     expect(settled.reason).toContain('state-persistence (2)')
-    expect(settled.reason).toContain('fix it and start a fresh round')
+    expect(settled.reason).toContain('fix the findings so the reviewed digest moves')
     // The run belongs to the crashed session; its owning-session close must
     // exercise the ordinary advance branch, not a foreign-session refusal.
     const ownerAgent = {

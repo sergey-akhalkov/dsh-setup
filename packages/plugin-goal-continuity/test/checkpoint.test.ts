@@ -519,6 +519,7 @@ describe('work checkpoint record', () => {
       lanes: [
         {
           id: 'guard',
+          idDigest: createHash('sha256').update('guard').digest('hex').slice(0, 16),
           owner: 'lead',
           scope: ['src/parser.ts'],
           state: 'done',
@@ -527,6 +528,7 @@ describe('work checkpoint record', () => {
         },
         {
           id: 'test',
+          idDigest: createHash('sha256').update('test').digest('hex').slice(0, 16),
           owner: 'lead',
           scope: ['test/parser.test.ts'],
           state: 'running',

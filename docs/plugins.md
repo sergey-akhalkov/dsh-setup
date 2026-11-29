@@ -75,8 +75,8 @@ Rules:
   the package itself.
 - Optional `config` on a row maps to the Loader row configuration.
 - Optional `disabled: true` ships the row mounted but inactive; a profile patch enables it with
-  `disabled: false`. The setup currently ships no disabled row; the field remains for standalone
-  bundles that must stay installable without paying a per-step cost.
+  `disabled: false`. The Telegram bridge row ships disabled from the setup's owner defaults; the
+  field remains for standalone bundles that must stay installable without paying a per-step cost.
 
 `pnpm gen` writes both this package's `cordis.patch.yml` and the aggregated
 `packages/setup/cordis.patch.yml` from every fragment. Run it after changing a fragment.
@@ -148,6 +148,31 @@ no prompt section. [`packages/plugin-loop-guard`](../packages/plugin-loop-guard)
 observes `llm/stream` and `session/event`, delivers recovery through agent steering and cancellation,
 and carries its documented defaults in the fragment row. Its behavior is documented in
 [loop-guard.md](loop-guard.md).
+
+## Telegram bridge
+
+[`packages/plugin-telegram`](../packages/plugin-telegram) is a Host-only external-transport bundle:
+one private Telegram forum group with a topic per root session, completion/error notices, actionable
+question and approval messages, remote prompts and `/stop`. It long-polls the Bot API over HTTPS and
+opens no inbound listener. Its `apply` registers the session observer, the `session/event`,
+`agent/error`, and `workspace/session-archived` listeners, and both answerer waterfalls with
+`{ prepend: true }`; no Client half or prompt section ships. The setup bundle mounts
+`dsh-setup-telegram` with `disabled: true`, and a profile patch enables it with the machine-local
+token, owner id, and group id. The served group must contain only the owner and the bot, and the
+owner binds it with `/start`. The full security model, setup, limits, and the pending live transport
+spike are in [telegram.md](telegram.md).
+
+| Key              | Default  | Meaning                                                  |
+| ---------------- | -------- | -------------------------------------------------------- |
+| `enabled`        | `false`  | Row switch; the setup ships the row disabled             |
+| `token`          | —        | Bot token from @BotFather; never committed or logged     |
+| `ownerId`        | —        | Numeric Telegram user id of the only human member        |
+| `chatId`         | —        | Numeric private forum group id (negative)                |
+| `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60             |
+| `debounceMs`     | `400`    | Quiet window before typed text is admitted               |
+| `maxTextChars`   | `3500`   | Completion/notice cap, capped at 4096                    |
+| `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome     |
+| `questionTtlMs`  | `900000` | How long an actionable question message stays answerable |
 
 ## Answer pages
 

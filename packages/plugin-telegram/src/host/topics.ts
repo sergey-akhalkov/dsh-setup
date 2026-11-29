@@ -1,0 +1,301 @@
+/**
+ * One forum topic per root session: the single name formatter, create with a
+ * durable in-progress state, the recorded one-shot automatic retry, explicit
+ * panel retry, quiet state renames, archive markers, and one missing-thread
+ * replacement.
+ */
+import type { Outbox } from './outbox.js'
+import { OUTCOME } from './outcome.js'
+import type { StateStore, TopicRecord } from './state.js'
+import type { TelegramError } from './telegram-client.js'
+
+/** Telegram's topic-name limit. */
+export const TOPIC_NAME_LIMIT = 128
+
+/** The three topic states shown by the name marker. */
+export type TopicState = 'working' | 'idle' | 'archived'
+
+const STATE_ICONS: Readonly<Record<TopicState, string>> = {
+  working: '⏳',
+  idle: '💤',
+  archived: '📦',
+}
+
+/** One formatter owns every topic name: room for the state icon, then the title. */
+export function topicName(title: string, state: TopicState): string {
+  const icon = STATE_ICONS[state]
+  const characters = [...(title.trim() === '' ? 'Session' : title.trim())]
+  const room = TOPIC_NAME_LIMIT - [...icon].length - 1
+  return `${icon} ${characters.slice(0, room).join('')}`
+}
+
+/** The subset of the client a topic needs. */
+export interface TopicClient {
+  createForumTopic(
+    chatId: number,
+    name: string,
+  ): Promise<{ readonly message_thread_id: number; readonly name: string }>
+}
+
+/** Topic manager seams. */
+export interface TopicManagerOptions {
+  readonly state: StateStore
+  readonly client: TopicClient
+  readonly outbox: Outbox
+  /** The bound group, or undefined before binding. */
+  readonly chatId: () => number | undefined
+  readonly titleFor: (sessionId: string) => string | undefined
+  readonly now?: () => number
+  readonly warn?: (message: string) => void
+  /** Whether topic edits and creation are allowed right now (audience gate). */
+  readonly canAct?: () => boolean
+}
+
+/** The topic manager. */
+export class TopicManager {
+  private readonly now: () => number
+  private readonly creating = new Map<string, Promise<TopicRecord | undefined>>()
+
+  constructor(private readonly options: TopicManagerOptions) {
+    this.now = options.now ?? Date.now
+  }
+
+  /** The stored mapping for one session. */
+  record(sessionId: string): TopicRecord | undefined {
+    return this.options.state.state.topics[sessionId]
+  }
+
+  /** Every stored mapping. */
+  records(): readonly TopicRecord[] {
+    return Object.values(this.options.state.state.topics)
+  }
+
+  /** Read or create the topic for one session; an archived or failed one is not recreated. */
+  async ensure(sessionId: string, title?: string): Promise<TopicRecord | undefined> {
+    if (this.options.canAct?.() === false) return undefined
+    const existing = this.record(sessionId)
+    if (existing !== undefined) {
+      if (existing.status === 'active' && !existing.archived) return existing
+      if (existing.archived) return undefined
+      if (existing.status === 'creating') {
+        const pending = this.creating.get(sessionId)
+        if (pending !== undefined) return await pending
+        if (existing.retryConsumed) {
+          await this.markFailed(sessionId, 'topic creation retry crashed')
+        }
+        return undefined
+      }
+      return undefined
+    }
+    const chatId = this.options.chatId()
+    if (chatId === undefined) return undefined
+    const resolvedTitle = this.resolveTitle(sessionId, title)
+    this.rememberCreating(sessionId, resolvedTitle)
+    return await this.startCreating(sessionId, chatId, false)
+  }
+
+  /** Run the one recorded automatic retry at startup or after connectivity recovers. */
+  async runRecordedRetries(): Promise<void> {
+    const chatId = this.options.chatId()
+    if (chatId === undefined) return
+    for (const topic of this.records()) {
+      if (topic.status !== 'creating' || topic.archived) continue
+      if (topic.retryConsumed) {
+        await this.markFailed(topic.sessionId, 'topic creation retry outcome unknown')
+        continue
+      }
+      this.options.state.save((state) => {
+        const record = state.topics[topic.sessionId]
+        if (record === undefined) return
+        record.retryConsumed = true
+        record.updatedAt = this.now()
+      })
+      await this.startCreating(topic.sessionId, chatId, true)
+    }
+  }
+
+  /** An explicit owner retry from the panel; it starts a fresh, owner-driven attempt. */
+  async explicitRetry(sessionId: string): Promise<TopicRecord | undefined> {
+    const chatId = this.options.chatId()
+    if (chatId === undefined) return undefined
+    const topic = this.record(sessionId)
+    const title = topic?.title ?? this.resolveTitle(sessionId)
+    this.options.state.save((state) => {
+      const existing = state.topics[sessionId]
+      if (existing === undefined) {
+        state.topics[sessionId] = {
+          sessionId,
+          threadId: null,
+          title,
+          status: 'creating',
+          retryConsumed: true,
+          replacements: 0,
+          archived: false,
+          messageId: null,
+          createdAt: this.now(),
+          updatedAt: this.now(),
+        }
+        return
+      }
+      existing.status = 'creating'
+      existing.retryConsumed = true
+      existing.lastError = undefined
+      existing.updatedAt = this.now()
+    })
+    return await this.startCreating(sessionId, chatId, true)
+  }
+
+  /** Rename an active topic with the state icon on a quiet edit. */
+  rename(sessionId: string, state: 'working' | 'idle'): void {
+    if (this.options.canAct?.() === false) return
+    const topic = this.record(sessionId)
+    if (topic === undefined || topic.archived || topic.threadId === null) return
+    this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, state))
+  }
+
+  /** Mark one session archived: rename with the marker and stop routing. */
+  archive(sessionId: string): TopicRecord | undefined {
+    if (this.options.canAct?.() === false) return undefined
+    const topic = this.options.state.archiveTopic(sessionId)
+    if (topic !== undefined && topic.threadId !== null) {
+      this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, 'archived'))
+    }
+    return topic
+  }
+
+  /** Refresh the raw session title used by later names. */
+  setTitle(sessionId: string, title: string): void {
+    const topic = this.record(sessionId)
+    if (topic === undefined || topic.archived) return
+    topic.title = title
+    this.options.state.save()
+  }
+
+  /**
+   * Replace a thread Telegram reports as missing, at most once per mapping.
+   * A second missing thread marks the topic failed instead of looping.
+   */
+  async replaceMissingThread(sessionId: string): Promise<TopicRecord | undefined> {
+    const topic = this.record(sessionId)
+    if (topic === undefined || topic.archived) return undefined
+    if (topic.replacements >= 1) {
+      await this.markFailed(sessionId, 'replacement thread is missing too')
+      return undefined
+    }
+    const chatId = this.options.chatId()
+    if (chatId === undefined) return undefined
+    this.options.state.save((state) => {
+      const record = state.topics[sessionId]
+      if (record === undefined) return
+      record.replacements += 1
+      record.status = 'creating'
+      record.threadId = null
+      record.updatedAt = this.now()
+    })
+    return await this.startCreating(sessionId, chatId, true)
+  }
+
+  private async startCreating(
+    sessionId: string,
+    chatId: number,
+    explicit: boolean,
+  ): Promise<TopicRecord | undefined> {
+    const pending = this.creating.get(sessionId)
+    if (pending !== undefined) return await pending
+    const promise = this.create(sessionId, chatId, explicit)
+    this.creating.set(sessionId, promise)
+    try {
+      return await promise
+    } finally {
+      if (this.creating.get(sessionId) === promise) this.creating.delete(sessionId)
+    }
+  }
+
+  private async create(
+    sessionId: string,
+    chatId: number,
+    explicit: boolean,
+  ): Promise<TopicRecord | undefined> {
+    const record = this.record(sessionId)
+    if (record === undefined) return undefined
+    try {
+      const created = await this.options.client.createForumTopic(
+        chatId,
+        topicName(record.title, 'working'),
+      )
+      let updated: TopicRecord | undefined
+      this.options.state.save((state) => {
+        const target = state.topics[sessionId]
+        if (target === undefined) return
+        target.threadId = created.message_thread_id
+        target.status = 'active'
+        target.lastError = undefined
+        target.updatedAt = this.now()
+        updated = target
+      })
+      return updated
+    } catch (error) {
+      const code = (error as TelegramError).code
+      if (code === 'unknown-creation' && !explicit) {
+        // Leave `creating`; the recorded retry runs at the next start or recovery.
+        return undefined
+      }
+      const reason =
+        code === 'unknown-creation' ? 'creation outcome unknown again' : 'creation failed'
+      await this.markFailed(sessionId, reason)
+      return undefined
+    }
+  }
+
+  private rememberCreating(sessionId: string, title: string): void {
+    this.options.state.save((state) => {
+      state.topics[sessionId] = {
+        sessionId,
+        threadId: null,
+        title,
+        status: 'creating',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: this.now(),
+        updatedAt: this.now(),
+      }
+    })
+  }
+
+  private async markFailed(sessionId: string, reason: string): Promise<void> {
+    this.options.state.save((state) => {
+      const record = state.topics[sessionId]
+      if (record === undefined) return
+      record.status = 'failed'
+      record.lastError = reason
+      record.updatedAt = this.now()
+    })
+    this.options.warn?.(`session ${sessionId.slice(0, 8)}: ${reason}`)
+    // Fire-and-forget: a missing thread can be detected inside an outbox job,
+    // and awaiting a notice here would deadlock that same queue.
+    void this.options.outbox
+      .send(
+        undefined,
+        `${OUTCOME.topicFailed} Topic creation for session ${sessionId.slice(0, 8)} failed: ${reason}. Retry it from /sessions.`,
+        {
+          replyMarkup: [
+            [
+              {
+                text: 'Retry topic',
+                callback_data: `retry:${sessionId}`,
+              },
+            ],
+          ],
+        },
+      )
+      .catch(() => undefined)
+  }
+
+  private resolveTitle(sessionId: string, title?: string): string {
+    const provided = title ?? this.options.titleFor(sessionId)
+    if (provided !== undefined && provided.trim() !== '') return provided.trim()
+    return `Session ${sessionId.slice(0, 8)}`
+  }
+}

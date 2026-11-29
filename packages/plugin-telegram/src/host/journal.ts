@@ -1,0 +1,123 @@
+/**
+ * Journaled prompt admission: validate before journaling, resolve the thread to
+ * a DSH session id, admit through the controller, require a true flush, and
+ * classify terminal versus retryable refusals.
+ */
+import type { InboxEntry } from './state.js'
+import type { SessionControllerLike, SessionsLike } from './surfaces.js'
+
+/** The result of trying one journaled prompt. */
+export type AdmissionResult =
+  | { readonly kind: 'delivered' }
+  | { readonly kind: 'terminal'; readonly notice: string }
+  | { readonly kind: 'retryable'; readonly notice: string }
+
+/** Journal seams. */
+export interface JournalOptions {
+  readonly controller: SessionControllerLike | undefined
+  readonly sessions: SessionsLike | undefined
+  readonly sessionExists: (sessionId: string) => Promise<boolean>
+  readonly warn?: (message: string) => void
+}
+
+/** Prompt text validation used before journaling and again before admission. */
+export function isValidPromptText(text: string | undefined): text is string {
+  return text !== undefined && text.trim() !== '' && text.length <= 4096
+}
+
+/** Whether an admission rejection means the persisted session is gone. */
+export function isAbsentSessionError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const record = error as { readonly code?: unknown; readonly message?: unknown }
+  if (record.code === 'session/not-found') return true
+  return (
+    typeof record.message === 'string' &&
+    /session .*not found|no such session|does not exist/i.test(record.message)
+  )
+}
+
+/** Prompt admission for the durable journal. */
+export class Journal {
+  constructor(private readonly options: JournalOptions) {}
+
+  /** Try one staged prompt. It never mutates state; the caller settles the entry. */
+  async admit(entry: InboxEntry): Promise<AdmissionResult> {
+    if (
+      entry.kind !== 'prompt' ||
+      entry.sessionId === undefined ||
+      entry.requestId === undefined ||
+      !isValidPromptText(entry.text)
+    ) {
+      return { kind: 'terminal', notice: 'The queued prompt is invalid and was skipped.' }
+    }
+    const controller = this.options.controller
+    const sessions = this.options.sessions
+    if (controller === undefined || sessions === undefined) {
+      return {
+        kind: 'retryable',
+        notice: 'The session service is not ready; the prompt stays queued.',
+      }
+    }
+    let exists: boolean
+    try {
+      exists = await this.options.sessionExists(entry.sessionId)
+    } catch (error) {
+      this.options.warn?.(`session existence check failed: ${messageOf(error)}`)
+      return {
+        kind: 'retryable',
+        notice: 'The session could not be checked; the prompt stays queued.',
+      }
+    }
+    if (!exists) {
+      return {
+        kind: 'terminal',
+        notice: `Session ${entry.sessionId.slice(0, 8)} no longer exists; the prompt was skipped.`,
+      }
+    }
+    try {
+      await controller.prompt({
+        requestId: entry.requestId,
+        sessionId: entry.sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: entry.text }],
+      })
+    } catch (error) {
+      if (isAbsentSessionError(error)) {
+        return {
+          kind: 'terminal',
+          notice: `Session ${entry.sessionId.slice(0, 8)} is absent; the prompt was skipped.`,
+        }
+      }
+      this.options.warn?.(`prompt admission deferred: ${messageOf(error)}`)
+      return {
+        kind: 'retryable',
+        notice: 'The session is not ready; the prompt stays queued and will be retried.',
+      }
+    }
+    const session = sessions.get(entry.sessionId)
+    if (session === undefined) {
+      return {
+        kind: 'retryable',
+        notice: 'The admitted session detached before its flush; the prompt stays queued.',
+      }
+    }
+    let flushed: boolean
+    try {
+      flushed = await sessions.flush(session)
+    } catch (error) {
+      this.options.warn?.(`session flush deferred: ${messageOf(error)}`)
+      return { kind: 'retryable', notice: 'The session flush failed; the prompt stays queued.' }
+    }
+    if (!flushed) {
+      return {
+        kind: 'retryable',
+        notice: 'The session flush did not commit; the prompt stays queued.',
+      }
+    }
+    return { kind: 'delivered' }
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : 'unknown error'
+}

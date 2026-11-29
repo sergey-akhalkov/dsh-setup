@@ -1,0 +1,660 @@
+/** Shared fakes for the Telegram bridge tests: no network, no real DSH process. */
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ApprovalBroker } from '../../src/host/approvals.js'
+import { Bridge } from '../../src/host/bridge.js'
+import { Journal } from '../../src/host/journal.js'
+import { Outbox } from '../../src/host/outbox.js'
+import { QuestionBroker } from '../../src/host/questions.js'
+import { SessionObserver } from '../../src/host/session-observer.js'
+import { StateStore } from '../../src/host/state.js'
+import type {
+  AgentLike,
+  AskUserQuestionAnswerLike,
+  BridgeLogger,
+  SessionControllerLike,
+  SessionEventLike,
+  SessionLike,
+  SessionSummaryLike,
+  SessionsLike,
+  SessionTitleLike,
+  TypertGatewayLike,
+  UserQuestionsLike,
+  WorkspaceRegistryLike,
+} from '../../src/host/surfaces.js'
+import type {
+  InlineKeyboard,
+  TelegramCallbackQuery,
+  TelegramChatMemberUpdated,
+  TelegramMessage,
+  TelegramUpdate,
+} from '../../src/host/telegram-client.js'
+import { TelegramError } from '../../src/host/telegram-client.js'
+import { TopicManager } from '../../src/host/topics.js'
+
+/** Auto-advancing clock used by the queue and poll tests. */
+export class FakeClock {
+  time = 0
+  now = (): number => this.time
+  sleep = async (ms: number): Promise<void> => {
+    this.time += ms
+  }
+}
+
+/** One captured outgoing message. */
+export interface SentMessage {
+  readonly chatId: number
+  readonly text: string
+  readonly threadId?: number
+  readonly keyboard?: InlineKeyboard
+  readonly messageId: number
+  readonly at: number
+}
+
+/** One captured message edit. */
+export interface EditedMessage {
+  readonly chatId: number
+  readonly messageId: number
+  readonly text: string
+  readonly keyboard?: InlineKeyboard | null
+}
+
+/** In-memory Telegram API with injectable failures. */
+export class FakeTelegram {
+  botId = 900
+  memberCount = 2
+  readonly members = new Map<number, string>()
+  readonly sent: SentMessage[] = []
+  readonly edited: EditedMessage[] = []
+  readonly actions: { chatId: number; threadId?: number }[] = []
+  readonly answered: string[] = []
+  readonly topics: { chatId: number; threadId: number; name: string }[] = []
+  readonly topicEdits: { chatId: number; threadId: number; name: string }[] = []
+  sendErrors: Error[] = []
+  editErrors: Error[] = []
+  createErrors: Error[] = []
+  createAttempts = 0
+  getMeError: Error | undefined
+  memberCountError: Error | undefined
+  updates: TelegramUpdate[] = []
+  lastPollOffset: number | undefined
+  now: () => number = () => 0
+  private nextMessageId = 100
+  private nextThreadId = 10
+
+  constructor() {
+    this.members.set(42, 'member')
+    this.members.set(900, 'administrator')
+  }
+
+  getMe(): Promise<{ readonly id: number }> {
+    if (this.getMeError !== undefined) return Promise.reject(this.getMeError)
+    return Promise.resolve({ id: this.botId })
+  }
+
+  getChatMemberCount(): Promise<number> {
+    if (this.memberCountError !== undefined) return Promise.reject(this.memberCountError)
+    return Promise.resolve(this.memberCount)
+  }
+
+  getChatMember(_chatId: number, userId: number): Promise<{ readonly status: string }> {
+    return Promise.resolve({ status: this.members.get(userId) ?? 'left' })
+  }
+
+  getUpdates(offset: number | undefined): Promise<TelegramUpdate[]> {
+    this.lastPollOffset = offset
+    const updates = this.updates
+    this.updates = []
+    return Promise.resolve(updates)
+  }
+
+  sendMessage(
+    chatId: number,
+    text: string,
+    options: { threadId?: number; replyMarkup?: InlineKeyboard | null } = {},
+  ): Promise<TelegramMessage> {
+    const error = this.sendErrors.shift()
+    if (error !== undefined) return Promise.reject(error)
+    const message: SentMessage = {
+      chatId,
+      text,
+      ...(options.threadId === undefined ? {} : { threadId: options.threadId }),
+      ...(options.replyMarkup === undefined || options.replyMarkup === null
+        ? {}
+        : { keyboard: options.replyMarkup }),
+      messageId: this.nextMessageId++,
+      at: this.now(),
+    }
+    this.sent.push(message)
+    return Promise.resolve({
+      message_id: message.messageId,
+      chat: { id: chatId },
+      text,
+      ...(options.threadId === undefined ? {} : { message_thread_id: options.threadId }),
+    })
+  }
+
+  editMessageText(
+    chatId: number,
+    messageId: number,
+    text: string,
+    options: { replyMarkup?: InlineKeyboard | null } = {},
+  ): Promise<boolean> {
+    const error = this.editErrors.shift()
+    if (error !== undefined) return Promise.reject(error)
+    this.edited.push({
+      chatId,
+      messageId,
+      text,
+      ...(options.replyMarkup === undefined ? {} : { keyboard: options.replyMarkup }),
+    })
+    return Promise.resolve(true)
+  }
+
+  answerCallbackQuery(id: string): Promise<boolean> {
+    this.answered.push(id)
+    return Promise.resolve(true)
+  }
+
+  sendChatAction(chatId: number, threadId?: number): Promise<boolean> {
+    this.actions.push({ chatId, ...(threadId === undefined ? {} : { threadId }) })
+    return Promise.resolve(true)
+  }
+
+  createForumTopic(
+    chatId: number,
+    name: string,
+  ): Promise<{ message_thread_id: number; name: string }> {
+    this.createAttempts += 1
+    const error = this.createErrors.shift()
+    if (error !== undefined) return Promise.reject(error)
+    const threadId = this.nextThreadId++
+    this.topics.push({ chatId, threadId, name })
+    return Promise.resolve({ message_thread_id: threadId, name })
+  }
+
+  editForumTopic(chatId: number, threadId: number, name: string): Promise<boolean> {
+    this.topicEdits.push({ chatId, threadId, name })
+    return Promise.resolve(true)
+  }
+
+  /** The last message sent to one topic. */
+  lastTo(threadId: number | undefined): SentMessage | undefined {
+    return [...this.sent].reverse().find((message) => message.threadId === threadId)
+  }
+}
+
+/** A session log with the event helpers the observer reads. */
+export class FakeSession implements SessionLike {
+  readonly events: SessionEventLike[] = []
+  header: { origin?: 'subagent'; isSeeded?: boolean; parentSession?: string }
+
+  constructor(
+    readonly id: string,
+    options: {
+      origin?: 'subagent'
+      isSeeded?: boolean
+      parentSession?: string
+      events?: SessionEventLike[]
+    } = {},
+  ) {
+    this.header = {
+      ...(options.origin === undefined ? {} : { origin: options.origin }),
+      ...(options.isSeeded === undefined ? {} : { isSeeded: options.isSeeded }),
+      ...(options.parentSession === undefined ? {} : { parentSession: options.parentSession }),
+    }
+    if (options.events !== undefined) this.events.push(...options.events)
+  }
+
+  snapshotEvents(): readonly SessionEventLike[] {
+    return [...this.events]
+  }
+
+  push(...events: SessionEventLike[]): this {
+    this.events.push(...events)
+    return this
+  }
+}
+
+/** Build one event. */
+export function event(type: string, data: unknown, seq = 0): SessionEventLike {
+  return { type, seq, time: seq, data }
+}
+
+/** `turn/start` for one turn. */
+export function turnStart(turn: number, seq = turn * 10): SessionEventLike {
+  return event('turn/start', { turn }, seq)
+}
+
+/** `turn/end` with a completed or error reason. */
+export function turnEnd(
+  turn: number,
+  kind: 'completed' | 'error' = 'completed',
+  error?: { message: string },
+  seq = turn * 10 + 1,
+): SessionEventLike {
+  return event(
+    'turn/end',
+    { turn, reason: kind === 'error' ? { kind, error: error ?? { message: 'boom' } } : { kind } },
+    seq,
+  )
+}
+
+/** One assistant message with text. */
+export function assistant(turn: number, text: string, seq = turn * 10 + 5): SessionEventLike {
+  return event(
+    'assistant/message',
+    { turn, step: 1, message: { role: 'assistant', content: [{ type: 'text', text }] } },
+    seq,
+  )
+}
+
+/** One question-reply user message that settles a call. */
+export function questionReply(callId: string, seq = 99): SessionEventLike {
+  return event(
+    'user/message',
+    {
+      role: 'user',
+      source: { kind: 'user-question-reply', callId, outcome: 'answered' },
+      content: [{ type: 'text', text: 'answer' }],
+    },
+    seq,
+  )
+}
+
+/** Sessions store with a configurable flush. */
+export class FakeSessions implements SessionsLike {
+  readonly map = new Map<string, FakeSession>()
+  flushResult: boolean | ((session: SessionLike) => boolean) = true
+  flushError: Error | undefined
+  flushes = 0
+
+  add(session: FakeSession): FakeSession {
+    this.map.set(session.id, session)
+    return session
+  }
+
+  get(id: string): FakeSession | undefined {
+    return this.map.get(id)
+  }
+
+  flush(session: SessionLike): Promise<boolean> {
+    this.flushes += 1
+    if (this.flushError !== undefined) return Promise.reject(this.flushError)
+    const result =
+      typeof this.flushResult === 'function' ? this.flushResult(session) : this.flushResult
+    return Promise.resolve(result)
+  }
+}
+
+/** Controller double; prompts are recorded with their stable request id. */
+export class FakeController implements SessionControllerLike {
+  items: SessionSummaryLike[] = []
+  readonly prompts: { requestId: string; sessionId: string; text: string }[] = []
+  promptErrors: unknown[] = []
+  readonly cancelled: string[] = []
+  readonly agents = new Map<string, AgentLike>()
+
+  async list(): Promise<{ readonly items: readonly SessionSummaryLike[] }> {
+    return { items: this.items }
+  }
+
+  async prompt(request: {
+    requestId: string
+    sessionId: string
+    content: readonly { type: 'text'; text: string }[]
+  }): Promise<{ readonly accepted: true }> {
+    const error = this.promptErrors.shift()
+    if (error !== undefined) throw error
+    this.prompts.push({
+      requestId: request.requestId,
+      sessionId: request.sessionId,
+      text: request.content.map((part) => part.text).join('\n'),
+    })
+    return { accepted: true }
+  }
+
+  cancel(request: { sessionId: string }): { readonly accepted: true } {
+    this.cancelled.push(request.sessionId)
+    return { accepted: true }
+  }
+
+  async resolveAgent(sessionId: string): Promise<{ agent: AgentLike } | { error: unknown }> {
+    const agent = this.agents.get(sessionId)
+    return agent === undefined ? { error: { code: 'session/not-found' } } : { agent }
+  }
+}
+
+/** One user-questions service double. */
+export class FakeUserQuestions implements UserQuestionsLike {
+  readonly answers: { callId: string; answer: AskUserQuestionAnswerLike }[] = []
+  result = true
+  error: Error | undefined
+
+  answer(_agent: AgentLike, callId: string, answer: AskUserQuestionAnswerLike): boolean {
+    if (this.error !== undefined) throw this.error
+    this.answers.push({ callId, answer })
+    return this.result
+  }
+}
+
+/** Gateway double with a settable live-client flag. */
+export class FakeGateway implements TypertGatewayLike {
+  live = false
+
+  hasLiveClient(): boolean {
+    return this.live
+  }
+}
+
+/** Workspace archive registry double. */
+export class FakeWorkspace implements WorkspaceRegistryLike {
+  archivedSessionIds: string[] = []
+}
+
+/** Title service double. */
+export class FakeTitles implements SessionTitleLike {
+  readonly titles = new Map<string, string>()
+
+  get(session: SessionLike): { title: string } | undefined {
+    const title = this.titles.get(session.id)
+    return title === undefined ? undefined : { title }
+  }
+}
+
+/** Logger that keeps content-free test output quiet. */
+export const quietLogger: BridgeLogger = {
+  info: () => undefined,
+  warn: () => undefined,
+  debug: () => undefined,
+  error: () => undefined,
+}
+
+/** Everything one bridge test can drive. */
+export interface Harness {
+  readonly ownerId: number
+  readonly botId: number
+  readonly chatId: number
+  readonly path: string
+  readonly clock: FakeClock
+  readonly state: StateStore
+  readonly telegram: FakeTelegram
+  readonly outbox: Outbox
+  readonly topics: TopicManager
+  readonly observer: SessionObserver
+  readonly questions: QuestionBroker
+  readonly approvals: ApprovalBroker
+  readonly journal: Journal
+  readonly bridge: Bridge
+  readonly sessions: FakeSessions
+  readonly controller: FakeController
+  readonly userQuestions: FakeUserQuestions
+  readonly gateway: FakeGateway
+  readonly workspace: FakeWorkspace
+  readonly titles: FakeTitles
+  lateAnswer: (
+    sessionId: string,
+    callId: string,
+    answer: AskUserQuestionAnswerLike,
+  ) => Promise<'answered' | 'closed' | 'error'>
+}
+
+/** Build a fully bound harness; pass `bind: false` for first-binding tests. */
+export function createHarness(
+  options: {
+    readonly ownerId?: number
+    readonly chatId?: number
+    readonly boundChatId?: number
+    readonly botId?: number
+    readonly bind?: boolean
+    readonly questionTtlMs?: number
+    readonly approvalWaitMs?: number
+    readonly maxTextChars?: number
+  } = {},
+): Harness {
+  const ownerId = options.ownerId ?? 42
+  const botId = options.botId ?? 900
+  const chatId = options.chatId ?? -100
+  const boundChatId = options.boundChatId ?? chatId
+  const maxTextChars = options.maxTextChars ?? 4096
+  const clock = new FakeClock()
+  const path = join(mkdtempSync(join(tmpdir(), 'dsh-telegram-')), 'state.json')
+  const state = new StateStore(path, clock.now)
+  const telegram = new FakeTelegram()
+  telegram.now = clock.now
+  telegram.botId = botId
+  telegram.members.clear()
+  telegram.members.set(ownerId, 'member')
+  telegram.members.set(botId, 'administrator')
+  if (options.bind !== false) {
+    state.bind(boundChatId)
+    state.setAudience(true)
+  }
+  let topicsRef: TopicManager | undefined
+  const outbox = new Outbox({
+    client: telegram,
+    chatId,
+    minIntervalMs: 0,
+    typingIntervalMs: 0,
+    now: clock.now,
+    sleep: clock.sleep,
+    isEnabled: () => state.isDeliveryEnabled(),
+    onThreadMissing: async (threadId) => {
+      const record = topicsRef?.records().find((item) => item.threadId === threadId)
+      if (record === undefined || topicsRef === undefined) return undefined
+      const replacement = await topicsRef.replaceMissingThread(record.sessionId)
+      return replacement?.threadId ?? undefined
+    },
+  })
+  const sessions = new FakeSessions()
+  const controller = new FakeController()
+  const userQuestions = new FakeUserQuestions()
+  const gateway = new FakeGateway()
+  const workspace = new FakeWorkspace()
+  const titles = new FakeTitles()
+  const titleFor = (sessionId: string): string | undefined => {
+    const session = sessions.get(sessionId)
+    return session === undefined ? undefined : titles.titles.get(session.id)
+  }
+  const topics = new TopicManager({
+    state,
+    client: telegram,
+    outbox,
+    chatId: () => state.state.boundChatId,
+    titleFor,
+    now: clock.now,
+    canAct: () => state.isDeliveryEnabled(),
+  })
+  topicsRef = topics
+  const observer = new SessionObserver({
+    topics,
+    outbox,
+    maxTextChars,
+    titleFor,
+  })
+  const harness = {
+    ownerId,
+    botId,
+    chatId,
+    path,
+    clock,
+    state,
+    telegram,
+    outbox,
+    topics,
+    observer,
+    sessions,
+    controller,
+    userQuestions,
+    gateway,
+    workspace,
+    titles,
+  } as Omit<Harness, 'questions' | 'approvals' | 'journal' | 'bridge' | 'lateAnswer'> & {
+    questions: QuestionBroker
+    approvals: ApprovalBroker
+    journal: Journal
+    bridge: Bridge
+    lateAnswer: Harness['lateAnswer']
+  }
+  harness.lateAnswer = async (sessionId, callId, answer) => {
+    const agent = controller.agents.get(sessionId)
+    if (agent === undefined) return 'closed'
+    return userQuestions.answer(agent, callId, answer) ? 'answered' : 'closed'
+  }
+  const eligible = (): boolean => state.isDeliveryEnabled() && state.state.boundChatId === chatId
+  const ensureTopic = async (sessionId: string) => topics.ensure(sessionId, titleFor(sessionId))
+  harness.questions = new QuestionBroker({
+    state,
+    client: telegram,
+    outbox,
+    chatId: () => state.state.boundChatId,
+    isEligible: eligible,
+    hasLiveClient: () => gateway.live,
+    ensureTopic,
+    answerLate: (sessionId, callId, answer) => harness.lateAnswer(sessionId, callId, answer),
+    questionTtlMs: options.questionTtlMs ?? 60_000,
+    maxTextChars,
+    actionableRetryMs: 0,
+    sleep: clock.sleep,
+    now: clock.now,
+    logger: quietLogger,
+  })
+  harness.approvals = new ApprovalBroker({
+    state,
+    client: telegram,
+    outbox,
+    chatId: () => state.state.boundChatId,
+    isEligible: eligible,
+    hasLiveClient: () => gateway.live,
+    ensureTopic,
+    approvalWaitMs: options.approvalWaitMs ?? 60_000,
+    maxTextChars,
+    actionableRetryMs: 0,
+    livenessPollMs: 5,
+    sleep: clock.sleep,
+    now: clock.now,
+    logger: quietLogger,
+  })
+  harness.journal = new Journal({
+    controller,
+    sessions,
+    sessionExists: async (sessionId) =>
+      sessions.get(sessionId) !== undefined ||
+      controller.items.some((item) => item.sessionId === sessionId),
+  })
+  harness.bridge = new Bridge({
+    config: {
+      ownerId,
+      chatId,
+      pollTimeoutSec: 1,
+      maxTextChars,
+    },
+    state,
+    client: telegram,
+    outbox,
+    topics,
+    observer,
+    questions: harness.questions,
+    approvals: harness.approvals,
+    journal: harness.journal,
+    controller,
+    sessions,
+    agents: { get: (id: string) => controller.agents.get(id) },
+    sessionTitle: titles,
+    typertGateway: gateway,
+    workspaceRegistry: workspace,
+    logger: quietLogger,
+    now: clock.now,
+    startPolling: false,
+  })
+  return harness as Harness
+}
+
+/** Build a message update for the routing tests. */
+export function messageUpdate(
+  updateId: number,
+  options: {
+    readonly text?: string
+    readonly threadId?: number
+    readonly fromId?: number
+    readonly chatId?: number
+    readonly replyTo?: { text: string; threadId?: number }
+  },
+): TelegramUpdate {
+  const chatId = options.chatId ?? -100
+  const fromId = options.fromId ?? 42
+  const message: TelegramMessage = {
+    message_id: updateId,
+    chat: { id: chatId, type: 'supergroup', is_forum: true },
+    from: { id: fromId, first_name: 'Owner' },
+    ...(options.text === undefined ? {} : { text: options.text }),
+    ...(options.threadId === undefined ? {} : { message_thread_id: options.threadId }),
+    ...(options.replyTo === undefined
+      ? {}
+      : {
+          reply_to_message: {
+            message_id: 1,
+            chat: { id: chatId },
+            ...(options.replyTo.threadId === undefined
+              ? {}
+              : { message_thread_id: options.replyTo.threadId }),
+            text: options.replyTo.text,
+          },
+        }),
+  }
+  return { update_id: updateId, message }
+}
+
+/** Build a callback query update. */
+export function callbackUpdate(
+  updateId: number,
+  data: string,
+  options: { readonly threadId?: number; readonly fromId?: number; readonly chatId?: number } = {},
+): TelegramUpdate {
+  const chatId = options.chatId ?? -100
+  const query: TelegramCallbackQuery = {
+    id: `cb-${String(updateId)}`,
+    from: { id: options.fromId ?? 42, first_name: 'Owner' },
+    message: {
+      message_id: 1,
+      chat: { id: chatId },
+      ...(options.threadId === undefined ? {} : { message_thread_id: options.threadId }),
+    },
+    data,
+  }
+  return { update_id: updateId, callback_query: query }
+}
+
+/** Build a membership update. */
+export function memberUpdate(
+  updateId: number,
+  options: {
+    readonly kind?: 'chat_member' | 'my_chat_member'
+    readonly userId: number
+    readonly status: string
+    readonly chatId?: number
+  },
+): TelegramUpdate {
+  const chatId = options.chatId ?? -100
+  const update: TelegramChatMemberUpdated = {
+    chat: { id: chatId, type: 'supergroup', is_forum: true },
+    from: { id: options.userId },
+    date: 0,
+    old_chat_member: { status: 'member', user: { id: options.userId } },
+    new_chat_member: { status: options.status, user: { id: options.userId } },
+  }
+  return options.kind === 'my_chat_member'
+    ? { update_id: updateId, my_chat_member: update }
+    : { update_id: updateId, chat_member: update }
+}
+
+/** A network error for retry tests. */
+export function networkError(): TelegramError {
+  return new TelegramError('network', 'sendMessage: request failed')
+}
+
+/** A Telegram failure for a thread that no longer exists. */
+export function threadMissingError(): TelegramError {
+  return new TelegramError('thread-not-found', 'sendMessage: message thread not found')
+}
