@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
@@ -229,16 +229,15 @@ it('orders the printed timings slowest first and refuses a foreign report', () =
 })
 
 it('selects a file whose name contains a literal exclamation mark', () => {
-  // A private directory: this fixture must never overwrite or delete a real suite.
-  const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
-  const directory = join(repoRoot, 'scripts', 'test', 'zz-bang-fixture')
+  // mkdtemp allocates a private directory: cleanup can never touch a real suite.
+  const parent = fileURLToPath(new URL('.', import.meta.url))
+  const directory = mkdtempSync(join(parent, 'zz-bang-'))
   const fixture = join(directory, 'a!x.test.ts')
-  mkdirSync(directory, { recursive: true })
-  writeFileSync(
-    fixture,
-    "import { expect, it } from 'vitest'\nit('bang', () => expect(1).toBe(1))\n",
-  )
   try {
+    writeFileSync(
+      fixture,
+      "import { expect, it } from 'vitest'\nit('bang', () => expect(1).toBe(1))\n",
+    )
     // Real Vitest: the generated include must match `!` literally, not as a negated class.
     expect(main([fixture, '--budget', '600'])).toBe(0)
   } finally {
