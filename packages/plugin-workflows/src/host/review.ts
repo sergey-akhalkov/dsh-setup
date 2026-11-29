@@ -1909,6 +1909,8 @@ export interface ReviewAttemptHandle {
   /** The attempt result; it never rejects. */
   readonly result: Promise<ReviewAttemptOutcome>
   readonly now: number
+  /** The prepared prompt when the attempt reached rendering; absent for a pre-start failure. */
+  readonly prompt?: string
 }
 
 function failureOutcome(
@@ -2422,7 +2424,7 @@ export async function beginReviewAttempt(input: ReviewRunInput): Promise<ReviewA
   // The scheduler awaits this to classify a start failure; direct callers only
   // await the result, so an unobserved rejection must not be unhandled.
   started.catch(() => undefined)
-  return { started, result, now }
+  return { started, result, now, prompt: prepared.prompt }
 }
 
 /**

@@ -542,6 +542,8 @@ export interface ReviewAttemptHandle {
     /** The attempt result; it never rejects. */
     readonly result: Promise<ReviewAttemptOutcome>;
     readonly now: number;
+    /** The prepared prompt when the attempt reached rendering; absent for a pre-start failure. */
+    readonly prompt?: string;
 }
 /**
  * The reviewed-unit label one forwarded notice names. A section unit uses its

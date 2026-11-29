@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, unlink } from 'node:fs/promises';
 import { reviewDigest } from './evidence.js';
-import { beginReviewAttempt, containedRecordTarget, publishReviewOutcome, readReviewRecordFingerprint, recordReviewFailure, sectionReviewDigest, } from './review.js';
+import { beginReviewAttempt, concentratedFindingClasses, containedRecordTarget, publishReviewOutcome, readReviewRecordFingerprint, recordReviewFailure, sectionReviewDigest, } from './review.js';
 import { ReviewQueue, retryDelayMs, } from './review-queue.js';
 import { readReviewThreadEntry, readReviewThreadSequenceStrict, reviewThreadSettlementSequence, } from './review-snapshot.js';
 import { settleStep } from './runs.js';
@@ -80,6 +80,8 @@ export class ReviewScheduler {
     disposed = false;
     /** The last settled result per run id, for a status read. */
     lastSettled = new Map();
+    /** The current attempt's rendered prompt per run id, for the live panel. */
+    prompts = new Map();
     /** Live reviews by complete identity, so the host admits before a snapshot. */
     liveRuns = new Map();
     liveKeys = new Map();
@@ -180,6 +182,10 @@ export class ReviewScheduler {
     /** The live review of this workflow run, regardless of current input changes. */
     liveRunById(runId) {
         return this.liveByRun.get(runId);
+    }
+    /** The current attempt's rendered prompt, for the live panel. */
+    promptFor(runId) {
+        return this.prompts.get(runId);
     }
     /** The run already covering this review, before any snapshot is prepared. */
     liveRun(input) {
@@ -301,6 +307,8 @@ export class ReviewScheduler {
                     state: 'failed',
                     ...(failure.recordPath === undefined ? {} : { recordPath: failure.recordPath }),
                     ...(failure.record?.verdict === undefined ? {} : { verdict: failure.record.verdict }),
+                    findings: failure.record?.findings.length ?? 0,
+                    classes: concentratedFindingClasses(failure.record?.findings ?? []).classes,
                 });
             },
             settled: (entry, state, info) => {
@@ -321,11 +329,19 @@ export class ReviewScheduler {
                         this.admitted.delete(entry.run.id);
                     });
                 }
+                const prompt = this.prompts.get(entry.run.id);
+                this.prompts.delete(entry.run.id);
                 this.host.onSettled?.({
-                    runId: entry.run.id,
+                    workspace: entry.workspace,
+                    run: entry.run,
                     state,
+                    attempt: Math.max(1, entry.request.attempts ?? 1),
+                    settledAt: Date.now(),
+                    findings: settled?.findings ?? 0,
+                    classes: settled?.classes ?? [],
                     ...(settled?.recordPath === undefined ? {} : { recordPath: settled.recordPath }),
                     ...(settled?.verdict === undefined ? {} : { verdict: settled.verdict }),
+                    ...(prompt === undefined ? {} : { prompt }),
                 });
             },
             now: () => new Date(),
@@ -363,6 +379,9 @@ export class ReviewScheduler {
         entry.request = { ...entry.request, timeoutMs };
         // The attempt's own record carries the transport attempt it settled.
         const attempt = await beginReviewAttempt(this.attemptRequest(entry));
+        // The panel reads the running attempt's prompt; a retry replaces it.
+        if (attempt.prompt !== undefined)
+            this.prompts.set(entry.run.id, attempt.prompt);
         // Disposal can land while the asynchronous preparation reads its inputs.
         if (this.disposed || !this.queue.owns(entry.file.id)) {
             void attempt.result.catch(() => undefined);
@@ -712,6 +731,10 @@ export class ReviewScheduler {
                     : 'failed',
             ...(result.recordPath === undefined ? {} : { recordPath: result.recordPath }),
             ...(result.record?.verdict === undefined ? {} : { verdict: result.record.verdict }),
+            findings: result.record?.findings.length ?? 0,
+            classes: result.record === undefined
+                ? []
+                : concentratedFindingClasses(result.record.findings).classes,
         });
         return result;
     }
@@ -799,6 +822,7 @@ export class ReviewScheduler {
         this.liveRuns.clear();
         this.liveKeys.clear();
         this.liveByRun.clear();
+        this.prompts.clear();
         for (const entry of admitted) {
             if (!entry.started) {
                 // No child ever read this checkout: release it and its lease now.

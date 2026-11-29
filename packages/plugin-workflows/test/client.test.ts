@@ -30,6 +30,8 @@ const iconStubs = Object.fromEntries(
     'IconCheckCircleOutlineRegular',
     'IconTrashOutlineRegular',
     'IconListPenOutlineRegular',
+    'IconChecklistOutlineRegular',
+    'IconCopyOutlineRegular',
   ].map((name) => [
     name,
     (props: Record<string, unknown>) => ({ type: 'icon', props: { name, ...props } }),
@@ -106,7 +108,7 @@ interface LoadedModule {
   DesignPage?: (props: Record<string, unknown>) => unknown
   DesignPageBody?: (props: Record<string, unknown>) => unknown
   ReviewHeader?: (props: Record<string, unknown>) => unknown
-  ReviewHeaderView?: (props: Record<string, unknown>) => unknown
+  ReviewsControl?: (props: Record<string, unknown>) => unknown
   closeWithGuard?: (state: { dirty: boolean }, ask: () => boolean) => void
   designTabKey?: (sessionId: string, tabId: string) => string
   setDesignDirty?: (key: string, dirty: boolean) => void
@@ -286,6 +288,8 @@ ${output.text}
         Button: (props: Record<string, unknown>) => ({ type: 'button', props }),
         Checkbox: (props: Record<string, unknown>) => ({ type: 'checkbox', props }),
         Tooltip: (props: Record<string, unknown>) => ({ type: 'span', props }),
+        MenuSurface: (props: Record<string, unknown>) => ({ type: 'div', props }),
+        useDismissOnOutsidePointer: () => {},
         PathLabel: (props: Record<string, unknown>) => ({
           type: 'span',
           props: { children: props.path },
@@ -500,7 +504,7 @@ describe('Workflows Client half', () => {
     expect(module.ENTRY_LIMITATION).toContain('tab is the entry')
   })
 
-  it('renders the header review seat with the dot, count, accessible name, and tooltip', () => {
+  it('renders the review panel trigger with the count and the shared spinner', () => {
     const module = loadModule()
     const entries = [
       {
@@ -525,28 +529,44 @@ describe('Workflows Client half', () => {
         since: '2026-11-28T10:01:00.000Z',
       },
     ]
-    const rendered = renderTree(module.ReviewHeaderView?.({ entries, t: translate }))
-    const seat = elements(rendered).find(
-      (element) => element.props['data-workflows-review-header'] !== undefined,
-    )
-    expect(seat?.props.role).toBe('status')
-    const count = elements(rendered).find(
-      (element) => element.props.className === 'dsh-wf-review-header-count',
-    )
-    expect(childText(count)).toBe('header.reviews · 2')
-    expect(String(seat?.props['aria-label'])).toContain('header.reviews · 2')
-    expect(String(seat?.props['aria-label'])).toContain('1 header.ongoing')
-    expect(String(seat?.props['aria-label'])).toContain('1 header.waiting')
-    expect(String(seat?.props.title)).toContain('task-review')
-    expect(String(seat?.props.title)).toContain('spec-review')
+    const triggerOf = (rendered: unknown): Element | undefined =>
+      elements(rendered).find((element) => element.props.className === 'dsh-wf-reviews-trigger')
+    const rendered = renderTree(module.ReviewsControl?.({ entries, t: translate }))
+    const trigger = triggerOf(rendered)
+    expect(trigger?.props['aria-haspopup']).toBe('dialog')
+    expect(trigger?.props['aria-expanded']).toBe(false)
+    expect(childText(trigger)).toBe('2 panel.reviews')
+    expect(String(trigger?.props['aria-label'])).toContain('1 panel.status.running')
+    expect(String(trigger?.props['aria-label'])).toContain('1 panel.status.waiting')
     expect(elements(rendered).some((element) => element.props.state === 'ongoing')).toBe(true)
-    // No live entry renders no element and occupies no space.
-    expect(module.ReviewHeaderView?.({ entries: [], t: translate })).toBeNull()
-    // The seat reuses the shared read and starts no review or poll of its own.
+    // Closed until the owner presses the trigger; no empty panel is mounted.
+    expect(
+      elements(rendered).some(
+        (element) => element.props['data-workflows-reviews-panel'] !== undefined,
+      ),
+    ).toBe(false)
+    // Singular, plural, and the empty state all keep the header item visible.
+    expect(
+      childText(
+        triggerOf(renderTree(module.ReviewsControl?.({ entries: [entries[0]], t: translate }))),
+      ),
+    ).toBe('1 panel.review')
+    const empty = renderTree(module.ReviewsControl?.({ entries: [], t: translate }))
+    expect(childText(triggerOf(empty))).toBe('0 panel.reviews')
+    expect(elements(empty).some((element) => element.props.state === 'ongoing')).toBe(false)
+    // The panel reuses the shared feed and starts no review or poll of its own.
     const source = readFileSync(join(packageDir, 'src', 'client', 'review-header.tsx'), 'utf8')
-    expect(source).toContain('useLiveReviews')
+    expect(source).toContain('useReviewFeed')
     expect(source).not.toContain('createLiveReviewStore')
     expect(source).not.toContain('fetch(')
+    // The trigger copies the subagent/background-job control geometry.
+    expect(source).toContain('min-height: 28px')
+    expect(source).toContain('font-size: 12px')
+    expect(source).toContain('line-height: 18px')
+    expect(source).toContain('width: 14px')
+    expect(source).toContain('height: 14px')
+    expect(source).toContain('<StateDot state="ongoing"')
+    expect(source).toContain('prefers-reduced-motion')
   })
 
   it('stays inert with one bounded diagnostic when the conversation services are absent', () => {

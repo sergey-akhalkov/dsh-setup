@@ -3,7 +3,7 @@ import type { WorkflowHealth } from './health.js';
 import type { Journal } from './journal.js';
 import type { WorkflowReceipt } from './receipts.js';
 import type { InstalledDefinition, InstalledTrigger } from './registry.js';
-import type { ReviewLiveEntry } from './review-status.js';
+import type { ReviewFeed } from './review-status.js';
 import type { Trigger } from './triggers.js';
 /**
  * The read-only Workflows API. Routes are registered through the carrier-neutral
@@ -78,8 +78,8 @@ export interface WorkflowApiServices {
     } | undefined>;
     /** The authenticated receipts of one workspace. */
     readonly receiptsFor?: (workspace: string) => Promise<readonly WorkflowReceipt[]>;
-    /** The live or waiting reviews of one workspace. */
-    readonly liveReviewsFor?: (workspace: string) => Promise<readonly ReviewLiveEntry[]>;
+    /** The live/waiting reviews and the settled tail of one workspace. */
+    readonly reviewFeedFor?: (workspace: string) => Promise<ReviewFeed>;
 }
 /** Build the read-only routes. */
 export declare function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[];

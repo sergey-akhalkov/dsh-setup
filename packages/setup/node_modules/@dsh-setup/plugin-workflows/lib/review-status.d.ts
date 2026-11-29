@@ -46,6 +46,44 @@ export interface ReviewLiveEntry {
     readonly attempt: number;
     /** ISO timestamp of when the current attempt started (or began waiting). */
     readonly since: string;
+    /** The installed definition's display name, when the workspace has it. */
+    readonly title?: string;
+    /** The bounded, path-redacted input prompt of the running attempt. */
+    readonly prompt?: string;
+}
+/** One repeated finding class and its count on a settled record. */
+export interface ReviewFindingClassCount {
+    readonly class: string;
+    readonly count: number;
+}
+/** One settled review the header panel keeps until the owner clears it. */
+export interface ReviewSettledEntry extends Omit<ReviewLiveEntry, 'state'> {
+    readonly state: 'settled';
+    /** The installed definition's display name; the definition id when unknown. */
+    readonly title: string;
+    readonly verdict: 'PASS' | 'FINDINGS' | 'ERROR';
+    /** The verdict record's finding count. */
+    readonly findings: number;
+    /** The bounded repeated finding classes, highest count first. */
+    readonly classes: readonly ReviewFindingClassCount[];
+    /** ISO timestamp of the settlement. */
+    readonly settledAt: string;
+}
+/** The review-liveness route's two arrays: open reviews and retained settlements. */
+export interface ReviewFeed {
+    readonly live: readonly ReviewLiveEntry[];
+    readonly settled: readonly ReviewSettledEntry[];
+}
+/** The settlement facts the scheduler hands the host for the retained panel. */
+export interface ReviewSettlementFacts {
+    readonly run: WorkflowRun;
+    readonly verdict: 'PASS' | 'FINDINGS' | 'ERROR';
+    readonly findings: number;
+    readonly classes: readonly ReviewFindingClassCount[];
+    readonly attempt: number;
+    /** Epoch milliseconds when the settlement was observed. */
+    readonly settledAt: number;
+    readonly prompt?: string;
 }
 /** One pending review the host's #7 liveness projection still reports. */
 export interface ReviewLiveCandidate {
@@ -60,12 +98,14 @@ export interface ReviewLiveSource {
     candidatesFor(workspace: string): readonly ReviewLiveCandidate[];
     /** The installed definitions of one workspace, for the review step's scope. */
     definitionsFor(workspace: string): readonly Definition[];
+    /** The current attempt's rendered prompt for a running review, if any. */
+    promptFor?(runId: string): string | undefined;
 }
 /** The host service a feature plugin reads as `workflowsReviewStatus`. */
 export interface WorkflowsReviewStatusService {
     summaries(workspace: string, changes: readonly string[]): Promise<Record<string, ChangeReviewSummary>>;
     /** Live entries for one workspace; an orphaned run is not returned. */
-    live(workspace: string): Promise<ReviewLiveEntry[]>;
+    live(workspace: string): Promise<readonly ReviewLiveEntry[]>;
 }
 /** One change's static review state; an unknown or unreadable change is undefined. */
 export declare function reviewSummary(workspace: string, change: string, 
@@ -85,3 +125,9 @@ export declare function redactReviewLabel(text: string, workspace: string): stri
  * orphaned run with no executor is never reported.
  */
 export declare function live(workspace: string, source: ReviewLiveSource): ReviewLiveEntry[];
+/**
+ * One settled review for the retained header panel. A run without its definition
+ * or review step builds no entry; the prompt is bounded and path-redacted here
+ * because the scheduler hands over the raw rendered text.
+ */
+export declare function settled(workspace: string, facts: ReviewSettlementFacts, definitions: readonly Definition[]): ReviewSettledEntry | undefined;

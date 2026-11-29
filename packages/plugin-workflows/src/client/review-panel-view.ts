@@ -1,0 +1,194 @@
+import type { ReviewEntry, ReviewFindingClassCount, SettledReviewEntry } from './review-store.ts'
+
+/**
+ * The review panel's pure part: the trigger count, the newest-first order, the
+ * two-line row and detail wording, dismissal identity, and the keyboard index
+ * maths. No React and no storage here, so the client tests can drive it without
+ * a DOM.
+ */
+
+/** The singular/plural trigger text: `1 review`, `4 reviews`. */
+export function reviewTriggerText(count: number, t: (key: string) => string): string {
+  return `${String(count)} ${t(count === 1 ? 'panel.review' : 'panel.reviews')}`
+}
+
+/** The trigger and its accessible name; only a live review animates. */
+export interface ReviewTriggerView {
+  readonly text: string
+  readonly label: string
+  readonly spinner: boolean
+  readonly count: number
+  readonly running: number
+  readonly waiting: number
+}
+
+/** The newest-first order; a new review is always the first row. */
+export function orderReviews(entries: readonly ReviewEntry[]): ReviewEntry[] {
+  const time = (entry: ReviewEntry): number => {
+    const parsed = Date.parse(entry.since)
+    return Number.isFinite(parsed) ? parsed : 0
+  }
+  return [...entries].sort((left, right) => {
+    const delta = time(right) - time(left)
+    if (delta !== 0) return delta
+    return (left.runId ?? '').localeCompare(right.runId ?? '')
+  })
+}
+
+/** Dismissal is bound to the row's status, so a settled successor reappears. */
+export function reviewSignature(entry: ReviewEntry): string {
+  return entry.state === 'settled'
+    ? `${entry.runId ?? ''}|settled|${entry.verdict}|${entry.settledAt}`
+    : `${entry.runId ?? ''}|${entry.state}|${String(entry.attempt)}`
+}
+
+/** Most dismissed signatures remembered; older ones fall off the front. */
+export const MAX_DISMISSED = 200
+
+/** Parse the persisted dismissal list; a malformed or blocked value reads empty. */
+export function parseDismissed(raw: string | null | undefined): string[] {
+  if (raw === null || raw === undefined) return []
+  try {
+    const value: unknown = JSON.parse(raw)
+    if (!Array.isArray(value)) return []
+    const dismissed: string[] = []
+    for (const item of value.slice(0, MAX_DISMISSED)) {
+      if (typeof item === 'string' && item !== '') dismissed.push(item)
+    }
+    return dismissed
+  } catch {
+    return []
+  }
+}
+
+/** The persisted form of a dismissal set, bounded newest-first. */
+export function serializeDismissed(dismissed: ReadonlySet<string>): string {
+  return JSON.stringify([...dismissed].slice(-MAX_DISMISSED))
+}
+
+/** The visible rows: dismissed status signatures stay hidden. */
+export function visibleReviews(
+  entries: readonly ReviewEntry[],
+  dismissed: ReadonlySet<string>,
+): ReviewEntry[] {
+  return entries.filter((entry) => !dismissed.has(reviewSignature(entry)))
+}
+
+/** The trigger's visible count and state summary. */
+export function reviewTriggerView(
+  entries: readonly ReviewEntry[],
+  dismissed: ReadonlySet<string>,
+  t: (key: string) => string,
+): ReviewTriggerView {
+  const visible = visibleReviews(entries, dismissed)
+  const live = visible.filter((entry) => entry.state !== 'settled')
+  const waiting = live.filter((entry) => entry.state === 'waiting').length
+  const running = live.length - waiting
+  const text = reviewTriggerText(visible.length, t)
+  return {
+    text,
+    label: [
+      text,
+      ...(running > 0 ? [`${String(running)} ${t('panel.status.running')}`] : []),
+      ...(waiting > 0 ? [`${String(waiting)} ${t('panel.status.waiting')}`] : []),
+    ].join('; '),
+    spinner: running > 0,
+    count: visible.length,
+    running,
+    waiting,
+  }
+}
+
+/** The status a row's chip shows: live state while open, the verdict once settled. */
+export type ReviewRowStatus = 'running' | 'waiting' | 'PASS' | 'FINDINGS' | 'ERROR'
+
+/** One row's rendered text and expansion detail. */
+export interface ReviewRowView {
+  readonly title: string
+  readonly secondary: string
+  readonly status: ReviewRowStatus
+  readonly statusLabel: string
+  /** The chip renders the shell's ongoing spinner (running only). */
+  readonly spinner: boolean
+  /** The settled verdict summary: no findings, the count, or the failure. */
+  readonly summary?: string
+  /** The bounded repeated finding classes, `class count · class count`. */
+  readonly classes?: string
+  /** The input prompt the running attempt rendered. */
+  readonly prompt?: string
+}
+
+/** The unit detail on a row's second line; the change name always leads it. */
+function secondaryLine(entry: ReviewEntry): string {
+  return entry.label === undefined ? entry.change : `${entry.change} · ${entry.label}`
+}
+
+/** The bounded finding-class summary for a settled row. */
+export function reviewClassText(classes: readonly ReviewFindingClassCount[]): string {
+  return classes.map((row) => `${row.class} ${String(row.count)}`).join(' · ')
+}
+
+/** One settled row's verdict summary and class line. */
+function settledDetail(
+  entry: SettledReviewEntry,
+  t: (key: string) => string,
+): Pick<ReviewRowView, 'summary' | 'classes'> {
+  const findings =
+    entry.findings === 1
+      ? `1 ${t('panel.finding')}`
+      : `${String(entry.findings)} ${t('panel.findings')}`
+  const summary =
+    entry.verdict === 'PASS'
+      ? t('panel.verdict.pass')
+      : entry.verdict === 'FINDINGS'
+        ? findings
+        : t('panel.verdict.error')
+  const classes = reviewClassText(entry.classes)
+  return { summary, ...(classes === '' ? {} : { classes }) }
+}
+
+/** One row: title, the change it reviews, the status chip, and the detail. */
+export function reviewRowView(entry: ReviewEntry, t: (key: string) => string): ReviewRowView {
+  const title = entry.title ?? entry.definition
+  const secondary = secondaryLine(entry)
+  if (entry.state === 'settled') {
+    return {
+      title,
+      secondary,
+      status: entry.verdict,
+      statusLabel: entry.verdict,
+      spinner: false,
+      ...settledDetail(entry, t),
+    }
+  }
+  const waiting = entry.state === 'waiting'
+  return {
+    title,
+    secondary,
+    status: waiting ? 'waiting' : 'running',
+    statusLabel: waiting ? t('panel.status.waiting') : t('panel.status.running'),
+    spinner: !waiting,
+    ...(entry.prompt === undefined ? {} : { prompt: entry.prompt }),
+  }
+}
+
+/** Arrow and Home/End movement over the row buttons; undefined keeps focus. */
+export function reviewFocusIndex(key: string, current: number, length: number): number | undefined {
+  if (length === 0) return undefined
+  if (key === 'ArrowDown') return current < 0 ? 0 : (current + 1) % length
+  if (key === 'ArrowUp') return current <= 0 ? length - 1 : current - 1
+  if (key === 'Home') return 0
+  if (key === 'End') return length - 1
+  return undefined
+}
+
+/** The focus-trap wrap: the index to jump to at either end, or undefined. */
+export function reviewTabIndex(
+  shiftKey: boolean,
+  current: number,
+  length: number,
+): number | undefined {
+  if (length === 0) return undefined
+  if (shiftKey) return current <= 0 ? length - 1 : undefined
+  return current < 0 || current >= length - 1 ? 0 : undefined
+}

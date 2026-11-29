@@ -1,21 +1,68 @@
-import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ReactNode } from 'react'
-import { useLiveReviews } from './review-mark.tsx'
-import { reviewHeaderView } from './review-mark-view.ts'
-import type { LiveReviewEntry } from './review-store.ts'
+import {
+  Button,
+  IconChecklistOutlineRegular,
+  IconChevronDownOutlineRegular,
+  IconCloseOutlineRegular,
+  MenuSurface,
+  StateDot,
+  Tooltip,
+  useDismissOnOutsidePointer,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react'
+import { createPortal } from 'react-dom'
+import { useReviewFeed } from './review-mark.tsx'
+import {
+  MAX_DISMISSED,
+  orderReviews,
+  parseDismissed,
+  reviewFocusIndex,
+  reviewRowView,
+  reviewSignature,
+  reviewTabIndex,
+  reviewTriggerView,
+  serializeDismissed,
+  visibleReviews,
+} from './review-panel-view.ts'
+import type { ReviewEntry } from './review-store.ts'
 
 /**
- * The session header's read-only review status seat: the shell's ongoing dot
- * plus `Reviews · N` while at least one review this session owns is starting,
- * live, or waiting. It is not a button (the host exposes no command that opens
- * the Workflows view from the header) and it renders nothing without a live
- * entry, so it occupies no space.
+ * The session header's review panel, patterned on the shell's subagent count
+ * and background-job list: one 28px text-only trigger (the shell's ongoing
+ * spinner while a review runs, otherwise a static review glyph) opens a portaled
+ * panel. Rows are newest-first and two lines tall, a status chip names the
+ * running/waiting state or the settled verdict, the chevron expands the verdict
+ * summary or the running input prompt, and the owner can dismiss one row or
+ * clear the finished tail. Dismissals are remembered by run id plus status, so
+ * a review that settles again after being cleared reappears.
  */
 
-const HEADER_CSS = `
-.dsh-wf-review-header { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
-.dsh-wf-review-header-count { font-variant-numeric: tabular-nums; }
-`
+const STORAGE_KEY = 'dsh-setup-workflows-reviews-dismissed'
+
+function readDismissed(): string[] {
+  try {
+    if (typeof window === 'undefined') return []
+    return parseDismissed(window.localStorage.getItem(STORAGE_KEY))
+  } catch {
+    return []
+  }
+}
+
+function writeDismissed(dismissed: ReadonlySet<string>): void {
+  try {
+    if (typeof window === 'undefined') return
+    window.localStorage.setItem(STORAGE_KEY, serializeDismissed(dismissed))
+  } catch {
+    // Remembering the panel's dismissed rows is optional; the page still hides them.
+  }
+}
 
 /** The `conversation.session.header.actions` occupant. */
 export function ReviewHeader(props: {
@@ -24,28 +71,550 @@ export function ReviewHeader(props: {
 }): ReactNode {
   // The header marks its session active, so the shared bounded read reserves
   // its place even when a sidebar row already subscribed the same session.
-  const entries = useLiveReviews(props.sessionId, { active: true })
-  return <ReviewHeaderView entries={entries} t={props.t} />
+  const entries = useReviewFeed(props.sessionId, { active: true })
+  return <ReviewsControl entries={entries} t={props.t} />
 }
 
-/** The seat's pure presenter: no element and no space without a live entry. */
-export function ReviewHeaderView(props: {
-  readonly entries: readonly LiveReviewEntry[]
+/** The panel's pure-ish shell: explicit entries keep it testable without a poll. */
+export function ReviewsControl(props: {
+  readonly entries: readonly ReviewEntry[]
   readonly t: (key: string) => string
 }): ReactNode {
-  if (props.entries.length === 0) return null
-  const view = reviewHeaderView(props.entries, props.t)
+  const { t } = props
+  const [open, setOpen] = useState(false)
+  const [expandedKey, setExpandedKey] = useState<string | undefined>(undefined)
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(
+    () => new Set(readDismissed().slice(0, MAX_DISMISSED)),
+  )
+  const [copiedKey, setCopiedKey] = useState<string | undefined>(undefined)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const activityId = useId()
+  const panelId = `${activityId}-panel`
+  const anchorName = `--dsh-wf-reviews-${activityId.replaceAll(':', '')}`
+
+  const view = reviewTriggerView(props.entries, dismissed, t)
+  const rows = orderReviews(visibleReviews(props.entries, dismissed))
+  const finished = rows.filter((entry) => entry.state === 'settled')
+
+  const changeOpen = useCallback((next: boolean): void => {
+    setOpen(next)
+    if (!next) setExpandedKey(undefined)
+  }, [])
+
+  useDismissOnOutsidePointer(rootRef, open, changeOpen, menuRef)
+
+  // Escape works from the whole page (a click-opened panel keeps focus in the
+  // header) and returns focus to the trigger; the panel's Tab cycle stays inside.
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return undefined
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      changeOpen(false)
+      queueMicrotask(() => triggerRef.current?.focus())
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [open, changeOpen])
+
+  // An expanded row that left the list (dismissed or cleared) folds its detail.
+  useEffect(() => {
+    if (expandedKey !== undefined && !rows.some((entry) => entryKey(entry) === expandedKey)) {
+      setExpandedKey(undefined)
+    }
+  }, [rows, expandedKey])
+
+  const dismiss = (entry: ReviewEntry): void => {
+    const next = new Set(dismissed)
+    next.add(reviewSignature(entry))
+    setDismissed(next)
+    writeDismissed(next)
+  }
+
+  const clearFinished = (): void => {
+    const next = new Set(dismissed)
+    for (const entry of finished) next.add(reviewSignature(entry))
+    setDismissed(next)
+    writeDismissed(next)
+  }
+
+  const focusFirstRow = (): void => {
+    queueMicrotask(() => menuRef.current?.querySelector<HTMLElement>('[data-review-row]')?.focus())
+  }
+
+  const copyPrompt = (text: string, key: string): void => {
+    try {
+      const clipboard =
+        typeof navigator === 'undefined'
+          ? undefined
+          : (navigator.clipboard as Clipboard | undefined)
+      if (clipboard === undefined) return
+      void clipboard.writeText(text).then(
+        () => setCopiedKey(key),
+        () => undefined,
+      )
+    } catch {
+      // The copy action is optional; the prompt stays readable and selectable.
+    }
+  }
+
+  const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      changeOpen(false)
+      triggerRef.current?.focus()
+      return
+    }
+    const menu = menuRef.current
+    if (menu === null || typeof document === 'undefined') return
+    const focusables = [...menu.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+    if (event.key === 'Tab') {
+      const current = focusables.indexOf(document.activeElement as HTMLElement)
+      const next = reviewTabIndex(event.shiftKey, current, focusables.length)
+      if (next !== undefined) {
+        event.preventDefault()
+        focusables[next]?.focus()
+      }
+      return
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const rowButtons = [...menu.querySelectorAll<HTMLElement>('[data-review-row]')]
+    const current = rowButtons.indexOf(document.activeElement as HTMLElement)
+    const next = reviewFocusIndex(event.key, current, rowButtons.length)
+    if (next === undefined) return
+    event.preventDefault()
+    rowButtons[next]?.focus()
+  }
+
+  const statusChip = (entry: ReviewEntry): ReactNode => {
+    const row = reviewRowView(entry, t)
+    return (
+      <span className="dsh-wf-reviews-chip" data-status={row.status}>
+        {row.spinner ? <StateDot state="ongoing" size={12} /> : null}
+        {row.status === 'waiting' ? (
+          <span className="dsh-wf-reviews-ring" aria-hidden="true" />
+        ) : null}
+        <span>{row.statusLabel}</span>
+      </span>
+    )
+  }
+
   return (
-    <span
-      className="dsh-wf-review-header"
-      data-workflows-review-header=""
-      role="status"
-      aria-label={view.label}
-      title={view.tooltip}
-    >
-      <style>{HEADER_CSS}</style>
-      <StateDot state="ongoing" size={12} />
-      <span className="dsh-wf-review-header-count">{view.text}</span>
-    </span>
+    <div className="dsh-wf-reviews" ref={rootRef} style={{ anchorName }}>
+      <style>{PANEL_CSS}</style>
+      <Tooltip label={view.label} disabled={open} delayMs={500} portal side="bottom">
+        <Button
+          ref={triggerRef}
+          type="button"
+          className="dsh-wf-reviews-trigger"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-controls={open ? panelId : undefined}
+          aria-label={view.label}
+          aria-describedby={view.spinner ? activityId : undefined}
+          onClick={() => changeOpen(!open)}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              changeOpen(true)
+              focusFirstRow()
+              return
+            }
+            if (event.key !== 'Tab' || event.shiftKey || !open) return
+            const first = menuRef.current?.querySelector<HTMLElement>('button:not(:disabled)')
+            if (first === undefined) return
+            event.preventDefault()
+            first.focus()
+          }}
+        >
+          <span className="dsh-wf-reviews-activity" aria-hidden="true">
+            <IconChecklistOutlineRegular
+              size={14}
+              className={view.spinner ? 'dsh-wf-reviews-compact-icon' : undefined}
+            />
+            {view.spinner ? <StateDot state="ongoing" className="dsh-wf-reviews-live-dot" /> : null}
+          </span>
+          <span className="dsh-wf-reviews-count">{view.text}</span>
+        </Button>
+      </Tooltip>
+      {view.spinner ? (
+        <span id={activityId} hidden>
+          {t('panel.status.running')}
+        </span>
+      ) : null}
+      {open && typeof document !== 'undefined'
+        ? createPortal(
+            <MenuSurface
+              ref={menuRef}
+              className="dsh-wf-reviews-menu"
+              style={{ positionAnchor: anchorName }}
+              role="dialog"
+              tabIndex={-1}
+              aria-label={t('panel.aria')}
+              onKeyDown={onMenuKeyDown}
+              data-workflows-reviews-panel=""
+            >
+              <ul id={panelId} className="dsh-wf-reviews-body" aria-label={t('panel.listAria')}>
+                {rows.length === 0 ? (
+                  <li className="dsh-wf-reviews-empty">{t('panel.empty')}</li>
+                ) : (
+                  rows.map((entry, index) => {
+                    const key = entryKey(entry)
+                    const row = reviewRowView(entry, t)
+                    const expanded = expandedKey === key
+                    const detailId = `${panelId}-${String(index)}`
+                    return (
+                      <li className="dsh-wf-reviews-item" key={key}>
+                        <div className="dsh-wf-reviews-row-line">
+                          <Button
+                            type="button"
+                            className="dsh-wf-reviews-row"
+                            data-review-row=""
+                            aria-expanded={expanded}
+                            aria-controls={detailId}
+                            onClick={() => setExpandedKey(expanded ? undefined : key)}
+                          >
+                            <span className="dsh-wf-reviews-main">
+                              <span className="dsh-wf-reviews-title" title={row.title}>
+                                {row.title}
+                              </span>
+                              <span className="dsh-wf-reviews-secondary" title={row.secondary}>
+                                {row.secondary}
+                              </span>
+                            </span>
+                            {statusChip(entry)}
+                            <IconChevronDownOutlineRegular
+                              size={12}
+                              className={
+                                expanded
+                                  ? 'dsh-wf-reviews-chevron dsh-wf-reviews-chevron-open'
+                                  : 'dsh-wf-reviews-chevron'
+                              }
+                            />
+                          </Button>
+                          <Button
+                            type="button"
+                            className="dsh-wf-reviews-dismiss"
+                            aria-label={`${t('panel.dismiss')}: ${row.title}`}
+                            title={t('panel.dismiss')}
+                            onClick={() => dismiss(entry)}
+                          >
+                            <IconCloseOutlineRegular size={12} />
+                          </Button>
+                        </div>
+                        <section
+                          id={detailId}
+                          className="dsh-wf-reviews-detail"
+                          aria-label={row.title}
+                          hidden={!expanded}
+                        >
+                          {row.summary === undefined ? null : (
+                            <p className="dsh-wf-reviews-summary">{row.summary}</p>
+                          )}
+                          {row.classes === undefined ? null : (
+                            <p className="dsh-wf-reviews-classes">{row.classes}</p>
+                          )}
+                          {entry.state === 'settled' ? null : (
+                            <>
+                              <div className="dsh-wf-reviews-prompt-head">
+                                <span>{t('panel.prompt')}</span>
+                                {row.prompt === undefined ? null : (
+                                  <Button
+                                    type="button"
+                                    className="dsh-wf-reviews-copy"
+                                    onClick={() => copyPrompt(row.prompt ?? '', key)}
+                                  >
+                                    {copiedKey === key ? t('panel.copied') : t('panel.copy')}
+                                  </Button>
+                                )}
+                              </div>
+                              <pre className="dsh-wf-reviews-prompt">
+                                {row.prompt ?? t('panel.promptPending')}
+                              </pre>
+                            </>
+                          )}
+                        </section>
+                      </li>
+                    )
+                  })
+                )}
+              </ul>
+              {finished.length === 0 ? null : (
+                <div className="dsh-wf-reviews-footer">
+                  <Button type="button" className="dsh-wf-reviews-clear" onClick={clearFinished}>
+                    {t('panel.clear')}
+                  </Button>
+                </div>
+              )}
+            </MenuSurface>,
+            document.body,
+          )
+        : null}
+    </div>
   )
 }
+
+function entryKey(entry: ReviewEntry): string {
+  return (
+    entry.runId ?? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}`
+  )
+}
+
+const PANEL_CSS = `
+.dsh-wf-reviews { position: relative; display: inline-flex; align-items: center; }
+.dsh-wf-reviews-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 2px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.dsh-wf-reviews-trigger:focus-visible { color: var(--dsw-alias-label-secondary); background: transparent; }
+@media (hover: hover) {
+  .dsh-wf-reviews-trigger:hover { color: var(--dsw-alias-label-secondary); background: transparent; }
+}
+.dsh-wf-reviews-activity {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+.dsh-wf-reviews-trigger .dsh-wf-reviews-compact-icon { display: none; }
+.dsh-wf-reviews-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
+@container (max-width: 460px) {
+  .dsh-wf-reviews-trigger .dsh-wf-reviews-compact-icon { display: block; }
+  .dsh-wf-reviews-trigger .dsh-wf-reviews-live-dot { display: none; }
+  .dsh-wf-reviews-trigger .dsh-wf-reviews-count { display: none; }
+  .dsh-wf-reviews-trigger {
+    box-sizing: border-box;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    justify-content: center;
+    color: var(--dsw-alias-label-secondary);
+  }
+  .dsh-wf-reviews-trigger .dsh-wf-reviews-activity,
+  .dsh-wf-reviews-trigger .dsh-wf-reviews-activity > svg { width: 15px; height: 15px; }
+  .dsh-wf-reviews-trigger:active { background: var(--dsw-alias-interactive-bg-active); }
+  @media (hover: hover) {
+    .dsh-wf-reviews-trigger:hover {
+      color: var(--dsw-alias-label-secondary);
+      background: var(--dsw-alias-interactive-bg-hover);
+    }
+  }
+}
+.dsh-wf-reviews-menu {
+  position: fixed;
+  z-index: 100;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 460px;
+  max-width: min(520px, calc(100vw - 32px));
+  max-height: min(480px, calc(100dvh - 140px));
+  overflow: hidden;
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+  position-area: none;
+  top: max(12px, calc(anchor(bottom) + 5px));
+  bottom: 12px;
+  left: max(12px, anchor(left));
+  right: 12px;
+  position-try-fallbacks: --dsh-wf-reviews-window, --dsh-wf-reviews-opposite, --dsh-wf-reviews-viewport;
+  height: fit-content;
+  min-height: 0;
+  margin: 0;
+}
+.dsh-wf-reviews-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  list-style: none;
+}
+.dsh-wf-reviews-empty { padding: 16px 10px; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+.dsh-wf-reviews-item { display: flex; flex-direction: column; }
+.dsh-wf-reviews-row-line { display: flex; align-items: stretch; gap: 2px; }
+.dsh-wf-reviews-row {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 17px;
+  text-align: left;
+  cursor: pointer;
+}
+.dsh-wf-reviews-row:focus-visible { background: var(--dsw-alias-fill-l1); }
+@media (hover: hover) { .dsh-wf-reviews-row:hover { background: var(--dsw-alias-fill-l1); } }
+.dsh-wf-reviews-main { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
+.dsh-wf-reviews-title {
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-wf-reviews-secondary {
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-wf-reviews-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-fill-l2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.dsh-wf-reviews-chip[data-status='PASS'] { color: var(--dsw-alias-state-success-primary); }
+.dsh-wf-reviews-chip[data-status='FINDINGS'] { color: var(--dsw-alias-state-warn-primary); }
+.dsh-wf-reviews-chip[data-status='ERROR'] { color: var(--dsw-alias-state-error-primary); }
+.dsh-wf-reviews-ring {
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 1.5px dashed currentColor;
+  border-radius: 50%;
+}
+.dsh-wf-reviews-chevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  transform: rotate(-90deg);
+  transition: transform 120ms ease;
+}
+.dsh-wf-reviews-chevron-open { transform: none; }
+.dsh-wf-reviews-dismiss {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.dsh-wf-reviews-dismiss:focus-visible { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-primary); }
+@media (hover: hover) { .dsh-wf-reviews-dismiss:hover { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-primary); } }
+.dsh-wf-reviews-detail { margin: 0 8px 8px; }
+.dsh-wf-reviews-summary { margin: 0 0 4px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+.dsh-wf-reviews-classes { margin: 0 0 4px; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
+.dsh-wf-reviews-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+}
+.dsh-wf-reviews-copy {
+  padding: 2px 5px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.dsh-wf-reviews-copy:focus-visible { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-secondary); }
+@media (hover: hover) { .dsh-wf-reviews-copy:hover { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-secondary); } }
+.dsh-wf-reviews-prompt {
+  max-height: 200px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-fill-l1);
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dsh-wf-reviews-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 6px 2px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
+}
+.dsh-wf-reviews-clear {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.dsh-wf-reviews-clear:focus-visible { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-secondary); }
+@media (hover: hover) { .dsh-wf-reviews-clear:hover { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-secondary); } }
+@media (prefers-reduced-motion: reduce) {
+  .dsh-wf-reviews-chevron { transition: none; }
+}
+@position-try --dsh-wf-reviews-opposite {
+  top: auto;
+  bottom: calc(anchor(top) + 5px);
+}
+@position-try --dsh-wf-reviews-window {
+  position-area: none;
+  top: max(12px, calc(anchor(bottom) + 5px));
+  bottom: 12px;
+  left: 12px;
+  right: 12px;
+  margin: 0;
+  align-self: safe start;
+  justify-self: safe end;
+}
+@position-try --dsh-wf-reviews-viewport {
+  position-area: none;
+  inset: max(12px, var(--dsh-frame-overlay-top, 12px)) 12px 12px;
+  margin: 0;
+  align-self: safe start;
+  justify-self: safe end;
+}
+`

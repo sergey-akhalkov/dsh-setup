@@ -126,8 +126,8 @@ export function apply(ctx: ClientContext): void {
         ),
       ),
     )
-    // The session header's read-only review status seat: the ongoing dot and
-    // `Reviews · N` while this session owns a live or waiting review.
+    // The session header's review panel: `N reviews` with the shell's ongoing
+    // spinner while a review runs; the panel lists open and retained settled rows.
     ctx.effect(() =>
       slots.inject('conversation.session.header.actions', () =>
         slots.register(

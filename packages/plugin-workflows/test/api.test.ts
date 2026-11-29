@@ -24,7 +24,7 @@ import { WorkflowHealth } from '../src/host/health.ts'
 import { Journal, type JournalInput } from '../src/host/journal.ts'
 import { hashSession } from '../src/host/projection.ts'
 import type { InstalledDefinition } from '../src/host/registry.ts'
-import type { ReviewLiveEntry } from '../src/host/review-status.ts'
+import type { ReviewFeed, ReviewLiveEntry, ReviewSettledEntry } from '../src/host/review-status.ts'
 import { loadCatalog } from '../src/host/triggers.ts'
 
 interface Setup {
@@ -50,7 +50,7 @@ async function setup(
   options: {
     definitions?: readonly unknown[]
     installed?: readonly InstalledDefinition[]
-    liveReviews?: (workspace: string) => Promise<readonly ReviewLiveEntry[]>
+    feed?: (workspace: string) => Promise<ReviewFeed>
     entries?: readonly {
       readonly id: string
       readonly name: string
@@ -115,7 +115,7 @@ async function setup(
     ...(options.entries === undefined
       ? {}
       : { definitionEntriesFor: async () => ({ definitions: options.entries as never }) }),
-    ...(options.liveReviews === undefined ? {} : { liveReviewsFor: options.liveReviews }),
+    ...(options.feed === undefined ? {} : { reviewFeedFor: options.feed }),
   }
   return {
     routes: createWorkflowRoutes(services),
@@ -986,37 +986,60 @@ describe('live review route', () => {
     }
   }
 
-  /** A route setup whose live read is served from a workspace-keyed map. */
+  function settledEntry(
+    session: string,
+    overrides: Partial<ReviewSettledEntry> = {},
+  ): ReviewSettledEntry {
+    return {
+      session,
+      runId: `settled-${session}`,
+      change: 'show-review-status',
+      definition: 'spec-review',
+      unit: 'spec',
+      state: 'settled',
+      attempt: 1,
+      since: '2026-11-18T20:55:00.000Z',
+      title: 'Whole-spec review',
+      verdict: 'PASS',
+      findings: 0,
+      classes: [],
+      settledAt: '2026-11-18T20:56:00.000Z',
+      ...overrides,
+    }
+  }
+
+  /** A route setup whose review feed is served from a workspace-keyed map. */
   async function liveSetup(): Promise<{
     value: Setup
-    entries: Map<string, ReviewLiveEntry[]>
+    feeds: Map<string, ReviewFeed>
     calls: string[]
   }> {
-    const entries = new Map<string, ReviewLiveEntry[]>()
+    const feeds = new Map<string, ReviewFeed>()
     const calls: string[] = []
     const value = await setup({
-      liveReviews: async (workspace) => {
+      feed: async (workspace) => {
         calls.push(workspace)
-        return entries.get(workspace) ?? []
+        return feeds.get(workspace) ?? { live: [], settled: [] }
       },
     })
-    return { value, entries, calls }
+    return { value, feeds, calls }
   }
 
   it('serves the workspace form across sessions and the session-attributed list form', async () => {
-    const { value, entries, calls } = await liveSetup()
-    entries.set(value.workspaceOne, [
-      entry('s1'),
-      entry('s2', { change: 'another-change', unit: 'tasks', label: '1.2' }),
-    ])
-    entries.set(value.workspaceTwo, [entry('s3')])
+    const { value, feeds, calls } = await liveSetup()
+    feeds.set(value.workspaceOne, {
+      live: [entry('s1'), entry('s2', { change: 'another-change', unit: 'tasks', label: '1.2' })],
+      settled: [settledEntry('s2')],
+    })
+    feeds.set(value.workspaceTwo, { live: [entry('s3')], settled: [] })
 
     // An idle session A reads session B's live review in the same workspace.
     const workspaceForm = await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=s1' })
     expect(workspaceForm.status).toBe(200)
-    const workspaceLive = (workspaceForm.body as { live: ReviewLiveEntry[] }).live
-    expect(workspaceLive.map((row) => row.session)).toEqual(['s1', 's2'])
-    expect(workspaceLive[1]).toEqual({
+    const workspaceBody = workspaceForm.body as ReviewFeed
+    expect(workspaceBody.live.map((row) => row.session)).toEqual(['s1', 's2'])
+    expect(workspaceBody.settled.map((row) => row.session)).toEqual(['s2'])
+    expect(workspaceBody.live[1]).toEqual({
       session: 's2',
       runId: 'run-s2',
       change: 'another-change',
@@ -1028,7 +1051,7 @@ describe('live review route', () => {
       since: '2026-11-18T20:55:00.000Z',
     })
     // Only the review fields leave the host; no prompt, finding, run, or path.
-    expect(Object.keys(workspaceLive[0] ?? {}).sort()).toEqual([
+    expect(Object.keys(workspaceBody.live[0] ?? {}).sort()).toEqual([
       'attempt',
       'change',
       'definition',
@@ -1038,6 +1061,13 @@ describe('live review route', () => {
       'state',
       'unit',
     ])
+    expect(workspaceBody.settled[0]).toMatchObject({
+      title: 'Whole-spec review',
+      verdict: 'PASS',
+      findings: 0,
+      classes: [],
+      settledAt: '2026-11-18T20:56:00.000Z',
+    })
     expect(JSON.stringify(workspaceForm.body)).not.toContain(value.workspaceOne)
     expect(calls).toEqual([value.workspaceOne])
 
@@ -1045,9 +1075,9 @@ describe('live review route', () => {
     calls.length = 0
     const listForm = await request(value, LIVE_REVIEWS_ROUTE, { query: 'sessions=s1,s1' })
     expect(listForm.status).toBe(200)
-    expect((listForm.body as { live: ReviewLiveEntry[] }).live.map((row) => row.session)).toEqual([
-      's1',
-    ])
+    const listBody = listForm.body as ReviewFeed
+    expect(listBody.live.map((row) => row.session)).toEqual(['s1'])
+    expect(listBody.settled).toEqual([])
     expect(calls).toEqual([value.workspaceOne])
 
     // One read per distinct workspace, in request order.
@@ -1055,20 +1085,20 @@ describe('live review route', () => {
     const twoWorkspaces = await request(value, LIVE_REVIEWS_ROUTE, {
       query: 'sessions=s1,s2,s3',
     })
-    expect(
-      (twoWorkspaces.body as { live: ReviewLiveEntry[] }).live.map((row) => row.session),
-    ).toEqual(['s1', 's2', 's3'])
+    expect((twoWorkspaces.body as ReviewFeed).live.map((row) => row.session)).toEqual([
+      's1',
+      's2',
+      's3',
+    ])
     expect(calls).toEqual([value.workspaceOne, value.workspaceTwo])
 
     // An unknown or closed id is skipped, not an error.
     calls.length = 0
     const skipped = await request(value, LIVE_REVIEWS_ROUTE, { query: 'sessions=s1,ghost' })
     expect(skipped.status).toBe(200)
-    expect((skipped.body as { live: ReviewLiveEntry[] }).live.map((row) => row.session)).toEqual([
-      's1',
-    ])
+    expect((skipped.body as ReviewFeed).live.map((row) => row.session)).toEqual(['s1'])
     const unknown = await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=ghost' })
-    expect(unknown).toEqual({ status: 200, body: { live: [] } })
+    expect(unknown).toEqual({ status: 200, body: { live: [], settled: [] } })
   })
 
   it('refuses an ambiguous request, the session cap, and a non-GET method', async () => {
@@ -1097,7 +1127,7 @@ describe('live review route', () => {
     // Exactly the cap is allowed; the three live setup ids resolve normally.
     expect(await refuse(`sessions=${ids(MAX_LIVE_SESSIONS)}`)).toEqual({
       status: 200,
-      body: { live: [] },
+      body: { live: [], settled: [] },
     })
     expect(calls).toEqual([value.workspaceOne, value.workspaceTwo])
     const beforePost = calls.length
@@ -1111,22 +1141,48 @@ describe('live review route', () => {
     expect(calls).toHaveLength(beforePost)
   })
 
-  it('redacts a workspace path from a label at the route boundary', async () => {
-    const { value, entries } = await liveSetup()
-    entries.set(value.workspaceOne, [entry('s1', { label: `2. ${value.workspaceOne} section` })])
+  it('redacts a workspace path from a label and prompt at the route boundary', async () => {
+    const { value, feeds } = await liveSetup()
+    feeds.set(value.workspaceOne, {
+      live: [
+        entry('s1', {
+          label: `2. ${value.workspaceOne} section`,
+          prompt: `Review the change at ${value.workspaceOne}\\openspec\\changes\\x`,
+        }),
+      ],
+      settled: [
+        settledEntry('s1', {
+          prompt: `Review the change at ${value.workspaceOne}\\openspec\\changes\\x`,
+        }),
+      ],
+    })
     const response = await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=s1' })
     expect(response.status).toBe(200)
-    const live = (response.body as { live: ReviewLiveEntry[] }).live
-    expect(live[0]?.label).toContain('[path]')
-    expect(live[0]?.label).not.toContain(value.workspaceOne)
+    const body = response.body as ReviewFeed
+    expect(body.live[0]?.label).toContain('[path]')
+    expect(body.live[0]?.label).not.toContain(value.workspaceOne)
+    expect(body.live[0]?.prompt).toContain('[path]')
+    expect(body.settled[0]?.prompt).toContain('[path]')
     expect(JSON.stringify(response.body)).not.toContain(value.workspaceOne)
   })
 
-  it('returns an empty list when nothing is live', async () => {
-    const value = await setup({ liveReviews: async () => [] })
+  it('keeps one row when a run is both live and settled during a poll', async () => {
+    const { value, feeds } = await liveSetup()
+    feeds.set(value.workspaceOne, {
+      live: [entry('s1')],
+      settled: [settledEntry('s1', { runId: 'run-s1' })],
+    })
+    const response = await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=s1' })
+    const body = response.body as ReviewFeed
+    expect(body.live).toHaveLength(1)
+    expect(body.settled).toEqual([])
+  })
+
+  it('returns empty lists when nothing is live or settled', async () => {
+    const value = await setup()
     expect(await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=s1' })).toEqual({
       status: 200,
-      body: { live: [] },
+      body: { live: [], settled: [] },
     })
   })
 })

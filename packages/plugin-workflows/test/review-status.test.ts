@@ -11,6 +11,7 @@ import {
   type ReviewLiveEntry,
   type ReviewLiveSource,
   reviewSummary,
+  settled,
   summaries,
 } from '../src/host/review-status.ts'
 import { createRun, type RunStep, type WorkflowRun } from '../src/host/runs.ts'
@@ -315,8 +316,13 @@ function candidate(
 function source(
   candidates: ReviewLiveCandidate[],
   definitions: readonly Definition[] = shipped,
+  promptFor?: (runId: string) => string | undefined,
 ): ReviewLiveSource {
-  return { candidatesFor: () => candidates, definitionsFor: () => definitions }
+  return {
+    candidatesFor: () => candidates,
+    definitionsFor: () => definitions,
+    ...(promptFor === undefined ? {} : { promptFor }),
+  }
 }
 
 describe('live reviews', () => {
@@ -355,6 +361,7 @@ describe('live reviews', () => {
       change: CHANGE,
       definition: 'spec-review',
       unit: 'spec',
+      title: 'Whole-spec review',
       state: 'live',
       attempt: 2,
       since: new Date(1_762_500_000_000).toISOString(),
@@ -470,5 +477,90 @@ describe('live reviews', () => {
     const redacted = live(workspace, source([candidate(leaky, { state: 'live', attempt: 1 })]))
     expect(redacted[0]?.label).not.toContain(workspace)
     expect(redacted[0]?.label).toContain('[path]')
+  })
+
+  it('carries the running attempt prompt bounded and redacted', () => {
+    const run = reviewRun({ definition: 'spec-review' })
+    const prompt = `${'x'.repeat(2_500)} ${'/workspace'} authorization: secret`
+    const [entry] = live(
+      '/workspace',
+      source([candidate(run, { state: 'live', attempt: 1 })], shipped, () => prompt),
+    )
+    expect(entry?.prompt).toBeDefined()
+    expect(entry?.prompt?.length).toBeLessThanOrEqual(2_000)
+    expect(entry?.prompt).not.toContain('/workspace')
+    expect(entry?.prompt).not.toContain('authorization: secret')
+  })
+})
+
+describe('settled reviews', () => {
+  it('builds the retained row from the settlement facts and redacts the prompt', () => {
+    const run = reviewRun({ definition: 'task-review', context: { taskId: taskId('First task') } })
+    const entry = settled(
+      '/workspace',
+      {
+        run,
+        verdict: 'FINDINGS',
+        findings: 2,
+        classes: [
+          { class: 'state-persistence', count: 2 },
+          { class: 'api-contract', count: 1 },
+        ],
+        attempt: 2,
+        settledAt: 1_762_500_100_000,
+        prompt: `Review the change at ${'/workspace'}/openspec/changes/${CHANGE}`,
+      },
+      shipped,
+    )
+    expect(entry).toMatchObject({
+      session: 'session-1',
+      runId: run.id,
+      change: CHANGE,
+      definition: 'task-review',
+      unit: 'tasks',
+      title: 'Task review',
+      state: 'settled',
+      verdict: 'FINDINGS',
+      findings: 2,
+      attempt: 2,
+      since: new Date(1_762_500_000_000).toISOString(),
+      settledAt: new Date(1_762_500_100_000).toISOString(),
+    })
+    expect(entry?.classes).toHaveLength(2)
+    expect(entry?.prompt).not.toContain('/workspace')
+    expect(entry?.prompt).toContain('[path]')
+  })
+
+  it('omits a run without a change context or review definition', () => {
+    const outside = reviewRun({ definition: 'spec-review', change: '../outside', context: {} })
+    expect(
+      settled(
+        '/workspace',
+        {
+          run: outside,
+          verdict: 'PASS',
+          findings: 0,
+          classes: [],
+          attempt: 1,
+          settledAt: 1_762_500_100_000,
+        },
+        shipped,
+      ),
+    ).toBeUndefined()
+    const inProcess = reviewRun({ definition: 'spec-review' })
+    expect(
+      settled(
+        '/workspace',
+        {
+          run: inProcess,
+          verdict: 'PASS',
+          findings: 0,
+          classes: [],
+          attempt: 1,
+          settledAt: 1_762_500_100_000,
+        },
+        [],
+      ),
+    ).toBeUndefined()
   })
 })
