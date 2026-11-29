@@ -115,6 +115,8 @@
       name: "@dsh-setup/plugin-mcp-lazy"
       config:
         servers: []
+    - id: dsh-setup-notifications
+      name: "@dsh-setup/plugin-notifications"
     - id: dsh-setup-nuphus-guidance
       name: "@dsh-setup/plugin-nuphus-mcp"
     - id: dsh-setup-observability
