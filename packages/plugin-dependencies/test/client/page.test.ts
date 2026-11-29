@@ -628,6 +628,29 @@ describe('row anatomy and interaction', () => {
     expect(disclosureAfter?.props['aria-controls']).toBe('dsh-deps-expand-release')
   })
 
+  it('substitutes the target in the expanded follow-up steps', () => {
+    const release = wire({
+      id: 'release',
+      shape: 'release',
+      state: 'update',
+      name: 'Library',
+      update: {
+        class: 'edit',
+        command: 'Edit docs/example.md to {target}',
+        followUp: ['Set the `release` inventory entry to `{target}` before regenerating.'],
+      },
+    })
+    const render = renderView(ready([release]))
+    const disclosure = must(
+      findAll(render.tree, (element) => element.props['aria-expanded'] === false)[0],
+      'disclosure',
+    )
+    ;(disclosure.props.onClick as () => void)()
+    const text = textOf(render.tree)
+    expect(text).toContain('Set the `release` inventory entry to `1.1.0` before regenerating.')
+    expect(text).not.toContain('{target}')
+  })
+
   it('selects a row without opening its details', () => {
     const rows = [
       wire({ id: 'a', shape: 'release', state: 'update', name: 'A' }),

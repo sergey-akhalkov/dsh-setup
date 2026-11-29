@@ -89,6 +89,10 @@ describe('dated acceptance replay', () => {
       presence: { state: 'installed' },
     })
     expect(byId.get('uv')).toMatchObject({ shape: 'presence', state: 'installed' })
+    const hindsight = inventory.rows.find((entry) => entry.id === 'hindsight-embed')
+    expect(hindsight?.update.command).toContain('$ToolVersion')
+    expect(hindsight?.update.command).toContain('$ApiVersion')
+    expect(hindsight?.owner.field).toContain('$ApiVersion')
 
     const snapshot = {
       checkedAt: outcome.checkedAt,
