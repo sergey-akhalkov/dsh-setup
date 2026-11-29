@@ -4215,7 +4215,9 @@ describe('turn-close lane dispatch', () => {
     const section = taskSections(plan).find((entry) => entry.key === '1')
     if (section === undefined) throw new Error('the lane section is missing')
     const recordId = sectionRecordId(section.key)
-    const recordDigest = 'c'.repeat(64)
+    const { digest: recordDigest, scopeDigest } = await settledRecordDigests(workspace, plan, {
+      sectionKey: section.key,
+    })
     const recordPath = `.dsh/workflows/records/task-review/auth/tasks/${recordId}.json`
     await writeFile(
       join(recordsDir, `${recordId}.json`),
@@ -4229,6 +4231,7 @@ describe('turn-close lane dispatch', () => {
         sectionTitle: section.title,
         taskIds: section.covered.map((task) => task.id),
         digest: recordDigest,
+        ...(scopeDigest === undefined ? {} : { scopeDigest }),
         verdict: 'FINDINGS',
         findings: [
           {
@@ -4414,6 +4417,11 @@ describe('turn-close lane dispatch', () => {
     await gateWrite(host, 'openspec/changes/auth/proposal.md')
     const { taskIdOf } = await import('../src/host/tasks.ts')
     const taskId = taskIdOf('Lane error task')
+    const { digest, scopeDigest } = await settledRecordDigests(
+      workspace,
+      '# Tasks\n\n- [x] 1.1 Lane error task\n- [ ] 1.2 Later task\n',
+      { taskId },
+    )
     const recordPath = `.dsh/workflows/records/task-review/auth/tasks/${taskId}.json`
     await mkdir(join(workspace, '.dsh', 'workflows', 'records', 'task-review', 'auth', 'tasks'), {
       recursive: true,
@@ -4426,7 +4434,8 @@ describe('turn-close lane dispatch', () => {
         phase: 'task',
         scope: 'task',
         taskId,
-        digest: 'e'.repeat(64),
+        digest,
+        ...(scopeDigest === undefined ? {} : { scopeDigest }),
         verdict: 'ERROR',
         findings: [],
         failureClass: 'invalid-output',
@@ -4493,6 +4502,11 @@ describe('turn-close lane dispatch', () => {
     await gateWrite(host, 'openspec/changes/auth/proposal.md')
     const { taskIdOf } = await import('../src/host/tasks.ts')
     const taskId = taskIdOf('Lane findings task')
+    const { digest, scopeDigest } = await settledRecordDigests(
+      workspace,
+      '# Tasks\n\n- [x] 0.1 Lane findings task\n- [ ] 0.2 Later task\n',
+      { taskId },
+    )
     const recordPath = `.dsh/workflows/records/task-review/auth/tasks/${taskId}.json`
     await mkdir(join(workspace, '.dsh', 'workflows', 'records', 'task-review', 'auth', 'tasks'), {
       recursive: true,
@@ -4505,7 +4519,8 @@ describe('turn-close lane dispatch', () => {
         phase: 'task',
         scope: 'task',
         taskId,
-        digest: 'f'.repeat(64),
+        digest,
+        ...(scopeDigest === undefined ? {} : { scopeDigest }),
         verdict: 'FINDINGS',
         findings: [
           {
@@ -11567,6 +11582,53 @@ async function seedSpecPass(workspace: string, change = 'auth'): Promise<void> {
     `${JSON.stringify({ rule: 'spec-review', change, phase: 'spec', scope: 'whole', verdict: 'PASS', digest: reviewDigest({ scope: 'whole', specDigest }), findings: [], time: '2026-11-08T00:00:00.000Z', target: { provider: 'codex-subagent' } })}\n`,
     'utf8',
   )
+}
+
+/** The full and scoped digests a settled task/section record must carry now. */
+async function settledRecordDigests(
+  workspace: string,
+  plan: string,
+  unit: { readonly sectionKey?: string; readonly taskId?: string },
+): Promise<{ digest: string; scopeDigest?: string }> {
+  const { currentSpecDigest, reviewDigest } = await import('../src/host/evidence.ts')
+  const { reviewInputTree, scopedReviewTree } = await import('../src/host/review-snapshot.ts')
+  const { defaultGit } = await import('../src/host/git.ts')
+  const { reviewOwnedPaths, sectionRecordId, taskSections } = await import('../src/host/tasks.ts')
+  const { sectionReviewDigest } = await import('../src/host/review.ts')
+  const { resolveSectionReview } = await import('../src/host/index.ts')
+  const changeDir = join(workspace, 'openspec', 'changes', 'auth')
+  const specDigest = await currentSpecDigest(workspace, 'auth')
+  if (specDigest === undefined) throw new Error('the fixture change digest is missing')
+  let section: Awaited<ReturnType<typeof resolveSectionReview>> | undefined
+  if (unit.sectionKey !== undefined) {
+    const parsed = taskSections(plan).find((entry) => entry.key === unit.sectionKey)
+    if (parsed === undefined) throw new Error('the fixture section is missing')
+    section = resolveSectionReview(
+      plan,
+      {
+        key: unit.sectionKey,
+        taskIds: parsed.covered.map((task) => task.id),
+        recordId: sectionRecordId(unit.sectionKey),
+      },
+      'auth',
+      false,
+    )
+  }
+  const signal = AbortSignal.timeout(30_000)
+  const tree = await reviewInputTree(workspace, { dir: changeDir }, defaultGit, signal)
+  const digest =
+    section === undefined
+      ? reviewDigest({ scope: 'task', specDigest, tree, artifactDigest: specDigest })
+      : sectionReviewDigest(section, specDigest, tree)
+  const owned = reviewOwnedPaths(plan, unit)
+  if (owned.length === 0) return { digest }
+  const scopeTree = await scopedReviewTree(workspace, changeDir, owned, defaultGit, signal)
+  if (scopeTree === undefined) return { digest }
+  const scopeDigest =
+    section === undefined
+      ? reviewDigest({ scope: 'task', specDigest, tree: scopeTree, artifactDigest: specDigest })
+      : sectionReviewDigest(section, specDigest, scopeTree)
+  return { digest, scopeDigest }
 }
 
 async function engineGateHost(
