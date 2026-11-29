@@ -1,0 +1,273 @@
+# Spec Delta
+
+## Purpose
+
+Defines when a running DSH GUI gets the owner's attention: which session events raise a signal, which
+channels deliver it on the Web GUI and the Desktop app, when it stays silent, and how it degrades when
+a channel is unavailable. It closes the gap between "the state dot changed" and "the owner, who is in
+another application, learns about it".
+
+## ADDED Requirements
+
+### Requirement: Finished-turn signal
+
+The system SHALL raise one finished signal for a root session's stop after a quiet debounce. Every
+observed restart SHALL invalidate a pending signal, and the next stop SHALL get its own full window; a
+stop superseded by a restart MUST NOT signal. A resumption after the debounce MAY signal, because the
+goal watchdog continues a goal after a longer idle period.
+
+#### Scenario: Turn finishes while another application is in front
+
+- **WHEN** a root session stops running and the client is not focused on it
+- **THEN** one finished signal is delivered for that session
+
+#### Scenario: Restart inside the window
+
+- **WHEN** a session stops, restarts inside the debounce window, and stops again
+- **THEN** exactly one signal is delivered, after the second stop's full window, and the superseded
+  stop never signals
+
+### Requirement: Pending-interaction signal
+
+The system SHALL raise a waiting signal when a session gains a pending interaction — approval,
+question, or plan review — without the finished debounce, identified by the session and the
+interaction key. A replacement interaction in the same session SHALL keep one actionable notice. The
+notice SHALL close when its interaction is answered or gone from a fresh snapshot.
+
+#### Scenario: Approval appears while the owner is away
+
+- **WHEN** a session acquires a pending approval and the client is not focused on it
+- **THEN** a waiting signal is delivered and stays until the approval is answered
+
+#### Scenario: One interaction replaces another
+
+- **WHEN** a snapshot replaces approval A with question B without an empty snapshot between
+- **THEN** one notice for B stays actionable and the page title counts the session once
+
+#### Scenario: Interaction answered elsewhere
+
+- **WHEN** a pending interaction of a signalled session disappears in a fresh snapshot because it was
+  answered through another client or another tab
+- **THEN** the waiting notice closes, its title contribution disappears, and no new signal is raised
+
+### Requirement: Suppression while the owner is looking
+
+The client SHALL stay silent when it has focus, its main panel shows the conversation, and it retains
+the affected session. When the client has focus but shows another session, or shows a panel other
+than the conversation, only channels inside the application window MAY be used.
+
+#### Scenario: Answer visible on screen
+
+- **WHEN** a noticed turn finishes in the session a focused client retains while its conversation
+  panel is showing
+- **THEN** no channel delivers a signal
+
+#### Scenario: Settings panel is open
+
+- **WHEN** a session finishes while the focused client retains it but displays the Settings panel
+- **THEN** an in-application notice and the sound are used, and no operating-system notification is
+  raised
+
+### Requirement: Multiple clients of one origin
+
+The system SHALL NOT coordinate between clients of the same origin. Each open client SHALL decide and
+deliver independently, so more than one client open at once MAY deliver the same signal. The system
+MUST NOT claim origin-wide single delivery, and the documentation SHALL state the limit and recommend
+one open client.
+
+#### Scenario: Two tabs open
+
+- **WHEN** two tabs of one origin observe the same session finish
+- **THEN** each may deliver its own signal and neither is required to suppress for the other
+
+### Requirement: Notification channels
+
+The system SHALL provide four channels, each with one job: an in-application notice, a sound, an
+operating-system notification, and a page-title trace. A waiting signal SHALL persist in the notice
+and the notification; a finished signal MAY expire.
+
+#### Scenario: Signal expires
+
+- **WHEN** a finished notice has been shown for its display duration and the session stays unviewed
+- **THEN** the notice disappears, the title trace keeps naming that session, and the session state is
+  unchanged
+
+### Requirement: Finished-signal precedence
+
+A finished signal SHALL leave a page-title trace until viewed, SHALL raise the operating-system
+notification when that channel can deliver, and SHALL play the sound only when enabled and unlocked
+and either the operating-system channel did not deliver or the turn ran longer than a short threshold.
+A turn already running when the client first observed it SHALL count as long.
+
+#### Scenario: Short turn with the operating-system channel available
+
+- **WHEN** a five-second turn finishes unfocused, the permission is granted, and the window is hidden
+- **THEN** the operating-system notification and the title trace carry it and no sound is played
+
+#### Scenario: Short turn without operating-system permission
+
+- **WHEN** a five-second turn finishes unfocused, the permission is unset, and audio is unlocked
+- **THEN** the sound is played and the title trace names the session
+
+#### Scenario: Turn started before the page loaded
+
+- **WHEN** the client first observes a session that is already running, and it stops two seconds later
+- **THEN** the turn counts as long and the sound may be played
+
+### Requirement: A signal is never invisible
+
+A signal SHALL leave a page-title trace until the session is viewed, and SHALL reach a cue channel
+when one is enabled and can deliver. The trace SHALL survive the host rewriting the document title:
+after a rewrite it SHALL be reapplied while the signal is unviewed, and viewing the session SHALL
+remove it while preserving the latest host title.
+
+#### Scenario: Audio locked and permission unset
+
+- **WHEN** a turn finishes unfocused before any user gesture and the operating-system permission is
+  unset
+- **THEN** the title trace carries the finished session and no channel throws
+
+#### Scenario: Host rewrites the title
+
+- **WHEN** the host rewrites the document title while an unseen finished session remains
+- **THEN** the trace is reapplied, and viewing the session removes it and keeps the host's latest title
+
+### Requirement: Operating-system notification content
+
+The operating-system notification MUST use fixed text naming the event kind. An integer count of
+settled sessions SHALL be the only variable a summary may add. The notification MUST NOT contain a
+session title, message text, tool output, a path, or a credential. The session identity SHALL travel
+only in the activation handler.
+
+#### Scenario: Summary of three sessions
+
+- **WHEN** three sessions finish within the coalescing window
+- **THEN** the operating-system notification reports the count of three and names no session
+
+#### Scenario: Title contains a path or a secret-like value
+
+- **WHEN** a session whose generated title contains a path or a secret-like value finishes unfocused
+- **THEN** the operating-system notification shows fixed text and the title appears only inside the
+  application
+
+### Requirement: Burst coalescing
+
+The system SHALL combine finished signals that occur within a short window into one summary. Waiting
+signals MUST NOT be combined. The burst SHALL play one sound when at least one member qualifies for
+the sound channel and the rate limit permits it, and otherwise no sound.
+
+#### Scenario: Several short sessions finish together
+
+- **WHEN** three five-second turns finish within the window with the operating-system channel granted
+- **THEN** one summary is delivered and no sound is played
+
+#### Scenario: Burst with one long turn
+
+- **WHEN** a burst contains a turn longer than the threshold
+- **THEN** one summary is delivered and one sound is played
+
+#### Scenario: Mixed burst
+
+- **WHEN** one session finishes and two approvals arrive within the same window
+- **THEN** one finished summary and two separate waiting notices are shown, and one sound is played
+
+### Requirement: Opening the signalled session
+
+Activating a notice or a notification that names one session SHALL select that session and SHALL
+front the window when the platform lets the page do so. Activating a multi-session summary SHALL front
+the window and open no session. On the Desktop, a window hidden in the tray is restored by the tray,
+not by the page; activation SHALL still select the session so it is ready when the window returns.
+
+#### Scenario: Click on a waiting notification in the browser
+
+- **WHEN** the owner activates the operating-system notification of a waiting session
+- **THEN** the window comes to the front and that session becomes the retained session
+
+#### Scenario: Click on a notification while the Desktop window is in the tray
+
+- **WHEN** the owner activates the notification while the native window is hidden
+- **THEN** the session is selected and the window is restored only by the tray
+
+#### Scenario: Click on a burst summary
+
+- **WHEN** the owner activates the summary notification of three settled sessions
+- **THEN** the window comes to the front and no session is opened
+
+### Requirement: Preferences and defaults
+
+The system SHALL offer one preference row in Settings → General with a master switch, a sound switch,
+and an operating-system switch, and the three SHALL default to enabled so a new machine delivers
+signals without visiting Settings. A disabled master switch SHALL suppress every channel. Preferences
+SHALL persist across a reload of the same origin.
+
+#### Scenario: Fresh installation
+
+- **WHEN** the plugin loads for the first time on a machine with no stored preferences
+- **THEN** all three switches are enabled
+
+#### Scenario: Notifications disabled
+
+- **WHEN** the owner turns the master switch off and a turn finishes
+- **THEN** no channel delivers a signal
+
+### Requirement: Permission and degradation
+
+When the browser has not granted notification permission, the system SHALL keep the notice, sound,
+and title channels and SHALL offer one control that requests the permission. A denied permission SHALL
+disable only the operating-system channel. The sound channel SHALL be released by the first user
+gesture and SHALL stay silent until then. A surface without the Notification interface or without
+audio support SHALL drop only the affected channel.
+
+#### Scenario: Permission not yet asked
+
+- **WHEN** a signal needs the operating-system channel and the browser permission is unset
+- **THEN** the other channels deliver, and one actionable control requests the permission
+
+#### Scenario: Notification interface unavailable
+
+- **WHEN** the page runs without the Notification interface
+- **THEN** the notice, sound, and title channels still deliver and no error is surfaced to the owner
+
+### Requirement: Dismissal
+
+A finished notice SHALL be dismissible and SHALL stay dismissed. A waiting notice SHALL NOT be
+dismissible while its interaction is pending, so an unanswered request cannot lose its only cue.
+
+#### Scenario: Escape on a finished notice
+
+- **WHEN** the owner presses Escape while a finished notice is shown
+- **THEN** the notice closes and does not return for that signal
+
+#### Scenario: Escape on a waiting notice
+
+- **WHEN** the owner presses Escape while a waiting notice is shown
+- **THEN** the notice stays until its interaction is answered or gone
+
+### Requirement: Root sessions only
+
+The system SHALL signal sessions the client catalog identifies as roots: a session with a parent, or
+with a subagent origin, is not a root and MUST NOT signal. A seeded fork carries no lineage in the
+catalog and SHALL be treated as a root session; the system does not claim to distinguish it from a
+fresh session.
+
+#### Scenario: Subagent row present in the catalog
+
+- **WHEN** a subagent child listed in the client catalog settles while its parent continues running
+- **THEN** no attention signal is raised for that child
+
+#### Scenario: Seeded fork settles
+
+- **WHEN** a seeded fork with no parent and no subagent origin settles
+- **THEN** it is treated as a root session and may raise a finished signal
+
+### Requirement: Surface parity
+
+The browser Web GUI and the Desktop app SHALL signal the same events with the same channels. The two
+surfaces MUST differ only in channel availability and permission state, never in which session events
+raise a signal.
+
+#### Scenario: Desktop window hidden in the tray
+
+- **WHEN** a turn finishes while the Desktop window is hidden in the tray and the renderer is alive
+- **THEN** the operating-system notification and the sound are delivered exactly as for an unfocused
+  browser window
