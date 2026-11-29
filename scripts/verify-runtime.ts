@@ -51,7 +51,6 @@ import {
   existsSync,
   constants as fsConstants,
   linkSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -308,7 +307,8 @@ function prepareProbe(file: string, index: number, probes: string[]): string {
  */
 export function isTestFile(relativePath: string): boolean {
   // The resolved on-disk spelling is compared case-sensitively: the configured globs are.
-  const normalized = relativePath.replaceAll('\\', '/')
+  // Windows separators normalize; elsewhere a literal backslash is a filename character, so only a real test path is accepted.
+  const normalized = shownPath(relativePath)
   return /^(packages\/[^/]+\/test|scripts\/test)\/.*\.test\.ts$/u.test(normalized)
 }
 export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync }): number {

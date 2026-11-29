@@ -354,6 +354,14 @@ describe('test discovery', () => {
     expect(isTestFile('scratch/test/a.test.ts')).toBe(false)
     expect(isTestFile('scripts/lib/a.test.ts')).toBe(false)
   })
+
+  it.runIf(process.platform !== 'win32')(
+    'rejects a POSIX filename that only looks like a test path',
+    () => {
+      // On POSIX a backslash is a filename character, so this file sits in `scripts`, not `scripts/test`.
+      expect(isTestFile('scripts/test\\rogue.test.ts')).toBe(false)
+    },
+  )
 })
 
 describe.runIf(process.platform === 'win32')('windows casing', () => {
