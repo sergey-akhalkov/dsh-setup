@@ -1165,9 +1165,9 @@ the category guidance when the profile exposes no profile-file row at all. A too
 Import (a labeled button over a hidden file input that shows the chosen filename), and a live status
 naming the staged rows, the failed rows, or the last applied result; a failed row hidden by the
 current search gets a one-click Show action that clears the filter. Search shows `Showing X of Y
-rows`, and an empty match offers Clear search. A sticky footer holds the one primary action, `Apply
-changes`, plus `Discard`, and names why either is disabled. `How import and export work` is a
-collapsed help disclosure. Loading, an initial-read failure with Retry, a read-only profile, and a
+rows`, and an empty match offers Clear search. A sticky footer holds one status line, the one primary
+action `Apply changes`, and `Discard`, aligned on 32px controls; the status names the ready count, the
+failed rows, or why the actions are disabled. `How import and export work` is a collapsed help disclosure. Loading, an initial-read failure with Retry, a read-only profile, and a
 per-row conflict all render as visible text.
 
 **Visible-layer limit.** The settings seam projects only the volatile subtrees of a row; ordinary

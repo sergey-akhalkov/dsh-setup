@@ -41,7 +41,7 @@ The section SHALL present, in order: a title with a one-line purpose, a toolbar 
 - **AND** the search field shows its placeholder and a `Showing X of Y rows` count
 - **AND** each live row is a card showing the display name in bold, the monospace row id truncated with the full id as its title, a status chip (`Editable` or `Read-only`), a short description, and its fields as labeled controls in a grid capped at two columns on wide layouts and one column at narrow width
 - **AND** every remaining setup row is a card under the collapsed `Managed in the profile file` section with a `Profile file` chip and its reason, and that section keeps its file-only category guidance on a successful empty read and whenever the search reaches it
-- **AND** the sticky footer holds Apply changes as the primary action and Discard beside it, disables both when nothing is staged, and shows the disabled reason in words
+- **AND** the sticky footer holds one status line plus Apply changes as the primary action and Discard beside it; both controls share a 32px height and an 8px gap and are disabled when nothing is staged, and the status line names the ready count, the failed rows, or the disabled reason in words
 - **AND** the `How import and export work` disclosure qualifies both accepted Host exceptions (issue #29)
 - **AND** every control has an accessible name and a visible focus ring, and the row actions stay keyboard reachable
 

@@ -43,8 +43,9 @@ the file-only note names their categories.
 - The collapsed **Managed in the profile file** section always renders its file-only category
   guidance, even when the profile exposes no profile-file row card; it lists one card per such row
   otherwise.
-- A sticky footer with the one primary action, **Apply changes**, and **Discard**. Both name the
-  reason they are disabled; a read-only profile disables both, reset, and import, and a staged draft
+- A sticky footer with one status line, the primary **Apply changes**, and **Discard**, aligned on
+  32px controls with an 8px gap. The status line names the ready count, the failed rows, or the
+  disabled reason; a read-only profile disables both actions, reset, and import, and a staged draft
   survives that transition. Per-row **Reset values** stays in the card.
 - A compact **Import result** with one count per status and one line for every missing, rejected, or
   unconfirmed row.
