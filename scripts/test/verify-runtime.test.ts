@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -225,4 +225,18 @@ it('orders the printed timings slowest first and refuses a foreign report', () =
 
   foreign = true
   expect(main([fast, '--budget', '600'], { spawn: spawn as never })).toBe(1)
+})
+
+it('selects a file whose name contains a literal exclamation mark', () => {
+  const fixture = fileURLToPath(new URL('./zz-bang.test.ts', import.meta.url))
+  writeFileSync(
+    fixture,
+    "import { expect, it } from 'vitest'\nit('bang', () => expect(1).toBe(1))\n",
+  )
+  try {
+    // Real Vitest: the generated include must match this exact name, not a negated class.
+    expect(main([fixture, '--budget', '600'])).toBe(0)
+  } finally {
+    rmSync(fixture, { force: true })
+  }
 })
