@@ -95,9 +95,13 @@ permission:
   choices never take a default.
 
 An armed goal that restarts with an unresolved pending ask is disarmed before the withholding is
-written; the supervisor runs one fresh review for the restored ask (charged to the per-goal review
-bound, never restored from the cached file alone) and re-arms only after it succeeds. A restored
-direct-user ask consumes no review and stays withheld.
+written; the supervisor runs one fresh review for the restored agent-initiated ask (charged to the
+per-goal review bound, never restored from the cached file alone) and re-arms only after it succeeds.
+A restored direct-user ask consumes no review and stays withheld for the user's answer. A pending ask
+that is the final tool result skips the `retro` close: the turn closes as a withheld close without a
+checkpoint request, while the next round stays withheld. When a later applicable checkpoint names an
+unresolved `user_decision`, the turn's independent lane continues and the close ends withheld with
+the visible UNCHECKED notice after the bounded refusals.
 
 The effective policy is rendered into the always-on contract before the call as
 `enabled (operational)`, `enabled (reversible)`, or `disabled`: enabled only when the row allows it,

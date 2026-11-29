@@ -1633,6 +1633,23 @@ export function checkpointCloseIssue(input: {
   if (latestAttempt !== undefined && !latestAttempt.ok) {
     return 'the latest work_checkpoint failed to record; retry it before the close'
   }
+  // Every assumed decision is bound to the goal epoch it was authenticated
+  // under, whatever the outcome or remedy shape of the checkpoint.
+  const assumedDecisions = persistedDecisions(record).filter(
+    (decision) => decision.kind === 'assumed',
+  )
+  if (assumedDecisions.length > 0) {
+    const recordedEpoch = record.epoch
+    if (
+      input.epoch === undefined ||
+      recordedEpoch === undefined ||
+      recordedEpoch.goalId !== input.epoch.goalId ||
+      recordedEpoch.objectiveDigest !== input.epoch.objectiveDigest ||
+      recordedEpoch.materialCounter !== input.epoch.materialCounter
+    ) {
+      return 'the checkpoint records an assumed decision whose goal epoch no longer matches; write an amended work_checkpoint before the close'
+    }
+  }
   // The producer can fail to overwrite an older done record; the latest
   // validated arguments are the authoritative attempted outcome.
   const outcome =
@@ -1745,18 +1762,6 @@ export function checkpointCloseIssue(input: {
       }
       if (input.defaultOnPending !== true) {
         return `bottleneck "${id}" records an assumed decision while the effective defaultOnPending policy is not enabled; record the authenticated answer instead`
-      }
-      // The decision is bound to the goal epoch it was authenticated under; a
-      // material goal change (including an edit and revert) makes it stale.
-      const recordedEpoch = record.epoch
-      if (
-        input.epoch === undefined ||
-        recordedEpoch === undefined ||
-        recordedEpoch.goalId !== input.epoch.goalId ||
-        recordedEpoch.objectiveDigest !== input.epoch.objectiveDigest ||
-        recordedEpoch.materialCounter !== input.epoch.materialCounter
-      ) {
-        return `bottleneck "${id}" records an assumed decision whose goal epoch no longer matches; write an amended work_checkpoint before the close`
       }
     }
     // The record must be the latest host-observed write, not an older file a failed overwrite left behind.

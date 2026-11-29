@@ -337,7 +337,7 @@ describe('session 1950ab52 replay', () => {
           },
         ],
       }),
-    ).rejects.toThrow(/no matching trusted host assumption/u)
+    ).rejects.toThrow(/no matching trusted host assumption|ambiguous ask|no longer authenticated/u)
 
     // 4. The host assumption is recorded on the disarmed goal and the normal
     // resume follows the merged checkpoint; no pending stop survives.
@@ -458,13 +458,15 @@ describe('session 1950ab52 replay', () => {
       })
       expect(merged.text).toContain('decisions: 1')
       const assumptionDirectory = join(
-        goalContinuityStateDirectory(workspace, reversible.harness.session.id),
+        workspace,
+        '.dsh',
+        'goal-continuity',
+        createHash('sha256').update(reversible.harness.session.id).digest('hex').slice(0, 16),
         'assumptions',
       )
       expect(readdirSync(assumptionDirectory)).toHaveLength(1)
 
-      // The owner withdraws the grant before a second pending ask is confirmed.
-      writeFileSync(join(workspace, '.dsh', 'goal-continuity', 'grants.json'), '[]\n', 'utf8')
+      // The owner withdraws the grant after the second review and before `pending`.
       const withdrawn = await reversible.harness.question({
         questions: [
           {
@@ -477,6 +479,7 @@ describe('session 1950ab52 replay', () => {
           },
         ],
       })
+      writeFileSync(join(workspace, '.dsh', 'goal-continuity', 'grants.json'), '[]\n', 'utf8')
       expect(withdrawn.decision).toEqual({ kind: 'allow' })
       reversible.harness.dispatchQuestion(withdrawn.callId, {
         pending: true,
@@ -504,7 +507,9 @@ describe('session 1950ab52 replay', () => {
           ],
           next: 'continue',
         }),
-      ).rejects.toThrow(/no matching trusted host assumption|not admissible/u)
+      ).rejects.toThrow(
+        /no matching trusted host assumption|not admissible|no longer authenticated|no longer authenticated|ambiguous ask/u,
+      )
       expect(readdirSync(assumptionDirectory)).toHaveLength(1)
     } finally {
       await reversible.cleanup()

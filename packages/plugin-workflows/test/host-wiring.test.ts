@@ -243,6 +243,8 @@ function fakeHost(
     readonly workflowOwned?: boolean
     readonly delegateBarrier?: Promise<void>
     readonly subagents?: unknown
+    /** The current goal epoch the goal-continuity status exposes to the close. */
+    readonly goalEpoch?: unknown
   } = {},
 ): {
   readonly ctx: Record<string, unknown>
@@ -427,7 +429,13 @@ function fakeHost(
           laneFanout: options.laneFanout ?? true,
         }
       }
-      if (name === 'goalContinuityStatus') return { automation: options.automation ?? false }
+      if (name === 'goalContinuityStatus') {
+        return {
+          automation: options.automation ?? false,
+          defaultOnPending: true,
+          epochFor: () => options.goalEpoch,
+        }
+      }
       if (name === 'verificationGateStatus') return { steering: false }
       if (name === 'userQuestions' && options.userQuestions === true) {
         return {
@@ -749,6 +757,125 @@ describe('retro applicability through the journal path', () => {
     })
     const terminal = await runs.readAuthenticatedRun(workspace, runId, auth)
     expect(terminal?.reason).toBe('not-applicable')
+  })
+})
+
+describe('retro goal epoch through the host wiring', () => {
+  it('passes a matching assumed epoch and refuses a stale one through checkpointOptions', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    for (const stale of [false, true]) {
+      const workspace = await tempWorkspace()
+      const recordEpoch = {
+        goalId: 'goal-1',
+        objectiveDigest: 'a'.repeat(32),
+        materialCounter: 0,
+      }
+      const currentEpoch = stale ? { ...recordEpoch, materialCounter: 1 } : recordEpoch
+      const host = fakeHost(workspace, { goalEpoch: currentEpoch })
+      apply(host.ctx as never)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      const { createHash } = await import('node:crypto')
+      const sessionKey = createHash('sha256').update('session-1').digest('hex').slice(0, 16)
+      const directory = join(workspace, '.dsh', 'work-checkpoints', sessionKey)
+      await mkdir(directory, { recursive: true })
+      const checkpointId = 'checkpoint-2-abcdefgh'
+      const decisions = [
+        {
+          id: 'guard',
+          askCallId: 'ask-1',
+          kind: 'assumed',
+          option: 'continue',
+          reversible: true,
+          at: '2026-01-01T00:00:00.000Z',
+        },
+      ]
+      const digest = createHash('sha256')
+        .update(JSON.stringify({ checkpointId, revision: 1, decisions, epoch: recordEpoch }))
+        .digest('hex')
+      await writeFile(
+        join(directory, '2.json'),
+        `${JSON.stringify({
+          version: 2,
+          checkpoint: checkpointId,
+          callId: 'cp-call',
+          digest,
+          revision: 1,
+          turn: 2,
+          outcome: 'continue',
+          lanes: [],
+          decisions,
+          epoch: recordEpoch,
+          bottleneck: {
+            id: 'guard',
+            owner: 'lead',
+            action: 'user_decision',
+            blockingLanes: [],
+          },
+          next: 'continue',
+        })}\n`,
+        'utf8',
+      )
+      await host.emit(
+        'agent/pre-step',
+        {
+          agent: host.agent,
+          turn: 2,
+          step: 1,
+          messages: [],
+          signal: new AbortController().signal,
+          modelSelection: { provider: 'p', model: 'm' },
+        },
+        async () => ({ kind: 'continue' }),
+      )
+      for (const [index, name] of ['read', 'read', 'read', 'read', 'write'].entries()) {
+        await host.emit(
+          'tools/result',
+          {
+            agent: host.agent,
+            callId: `call-${String(index)}`,
+            name,
+            arguments: name === 'write' ? { file_path: 'src/app.ts' } : {},
+          },
+          { isError: false, content: [{ type: 'text', text: 'ok' }] },
+        )
+      }
+      await host.emit(
+        'tools/result',
+        {
+          agent: host.agent,
+          callId: 'cp-call',
+          name: 'work_checkpoint',
+          arguments: {},
+        },
+        {
+          isError: false,
+          content: [{ type: 'text', text: `Decision digest ${digest}; call cp-call.` }],
+        },
+      )
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+      const runs = await import('../src/host/runs.ts')
+      const { HostAuth } = await import('../src/host/host-auth.ts')
+      const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      let retro: { id: string } | undefined
+      await waitFor(async () => {
+        retro = (await runs.listAuthenticatedRuns(workspace, auth)).find(
+          (entry) => entry.definition.id === 'retro',
+        )
+        return retro !== undefined
+      })
+      let status = ''
+      if (stale) {
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        status = (await runs.readAuthenticatedRun(workspace, retro?.id ?? '', auth))?.status ?? ''
+        expect(status).not.toBe('completed')
+      } else {
+        await waitFor(async () => {
+          status = (await runs.readAuthenticatedRun(workspace, retro?.id ?? '', auth))?.status ?? ''
+          return status === 'completed'
+        })
+        expect(status).toBe('completed')
+      }
+    }
   })
 })
 

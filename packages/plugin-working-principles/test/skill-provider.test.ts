@@ -191,7 +191,7 @@ describe('working-principles plugin', () => {
     const text = sections[0]?.text ?? ''
     expect(text).toContain('`job_output(wait: true)`')
     expect(text).toContain('max_goal_rounds')
-    expect(text).toContain('three consecutive rounds')
+    expect(text).toContain('three rounds')
   })
 
   it('skips only the always-on section when asked to via configuration', async () => {

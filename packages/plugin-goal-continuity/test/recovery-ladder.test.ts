@@ -206,6 +206,113 @@ describe('bounded recovery ladder', () => {
     expect(stateExists(cancelled, 'stop-marker.json')).toBe(true)
   })
 
+  it('charges each changed-route retry against the durable session budget', async () => {
+    const harness = createHarness({ config: { maxSessionResumes: 1 } })
+    setGoal(harness, { roundsStarted: 2 })
+    await abortTurn(harness, 1)
+    expect(countCalls(harness, 'resume')).toBe(1)
+    expect(readState(harness, 'consumed.json').resumes).toBe(1)
+    await abortTurn(harness, 2)
+    expect(countCalls(harness, 'resume')).toBe(1)
+    expect(readState(harness, 'withholding.json').reason).toBe('budget')
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+
+  it('does not let one retry disable the no-effect rule for ordinary rounds', async () => {
+    const harness = createHarness()
+    setGoal(harness, { roundsStarted: 2 })
+    await abortTurn(harness, 1)
+    expect(countCalls(harness, 'resume')).toBe(1)
+    for (const turn of [2, 3]) {
+      const goal = harness.goals.goal
+      if (goal === undefined) throw new Error('test goal missing')
+      turnStart(harness, turn)
+      goalMessage(harness, goal, turn)
+      turnEnd(harness, COMPLETED, turn)
+      await settle(harness)
+    }
+    expect(readState(harness, 'withholding.json').reason).toBe('no-effect')
+  })
+
+  it('does not treat an unrelated ask as the wall question', async () => {
+    const harness = createHarness()
+    setGoal(harness, { roundsStarted: 2 })
+    for (const turn of [1, 2, 3, 4]) await abortTurn(harness, turn)
+    expect(harness.followups).toHaveLength(1)
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 5)
+    goalMessage(harness, goal, 5)
+    const unrelated = await harness.questionGate(
+      {
+        questions: [
+          {
+            id: 'some-other-decision',
+            question: 'Unrelated?',
+            options: [{ label: 'Yes (Recommended)' }, { label: 'No' }],
+          },
+        ],
+      },
+      { pending: true },
+    )
+    expect(unrelated.allowed).toBe(true)
+    turnEnd(harness, COMPLETED, 5)
+    await settle(harness)
+    expect(harness.goals.goal?.blockedReason?.message).toContain('wall-question steer failed')
+  })
+
+  it('lets a user Stop before the wall dispatch win over the failed-steer block', async () => {
+    const harness = createHarness()
+    setGoal(harness, { roundsStarted: 2 })
+    for (const turn of [1, 2, 3, 4]) await abortTurn(harness, turn)
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 5)
+    goalMessage(harness, goal, 5)
+    turnEnd(harness, { kind: 'aborted', reason: { kind: 'user' } }, 5)
+    await settle(harness)
+    expect(harness.goals.goal?.blockedReason?.code).not.toBe('continuity-stopped')
+    expect(stateExists(harness, 'stop-marker.json')).toBe(true)
+  })
+
+  it('blocks a recurring terminal stop after the wall question even with compaction available', async () => {
+    const compactNow = vi.fn(async () => {
+      throw new Error('compaction unavailable during the ladder')
+    })
+    const harness = createHarness({
+      reviewVerdict: OPERATIONAL_VERDICT,
+      compaction: { compactNow },
+    })
+    setGoal(harness, { roundsStarted: 2 })
+    for (const turn of [1, 2, 3, 4]) await abortTurn(harness, turn)
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 5)
+    goalMessage(harness, goal, 5)
+    await harness.questionGate(ASK, { pending: true })
+    turnEnd(harness, COMPLETED, 5)
+    await settle(harness)
+    expect(harness.goals.goal?.activation).toBe('armed')
+    const calls = compactNow.mock.calls.length
+    await abortTurn(harness, 6)
+    expect(compactNow.mock.calls.length).toBe(calls)
+    expect(harness.goals.goal?.blockedReason?.message).toContain('wall question')
+  })
+
+  it('revalidates the claim identity before retrying a compaction error', async () => {
+    let harness: Harness | undefined
+    const compactNow = vi.fn(async () => {
+      if (harness?.goals.goal !== undefined) harness.goals.goal.revision += 1
+      throw new Error('summary failed')
+    })
+    harness = createHarness({ compaction: { compactNow } })
+    setGoal(harness, { roundsStarted: 2 })
+    await abortTurn(harness, 1)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(readState(harness, 'withholding.json').reason).toBe('fault')
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+
   it('retries with the watchdog disabled and never double-resumes with it enabled', async () => {
     const disabled = createHarness({
       config: { watchdogSeconds: 0 },
