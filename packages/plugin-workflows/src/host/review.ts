@@ -1206,6 +1206,8 @@ export interface ReviewRunInput {
   readonly timeoutMs: number
   readonly session: string
   readonly now?: number
+  /** The effective display this start resolved; absent keeps parent delivery. */
+  readonly delivery?: 'parent' | 'caller'
   /** The transport attempt this verdict/error settled, for the durable record. */
   readonly attempts?: number
   readonly signal?: AbortSignal
@@ -2164,6 +2166,15 @@ async function executeAttempt(
   // A frozen snapshot runs in its checkout; a live fallback runs where the
   // session works, not implicitly in the parent's directory.
   const attemptCwd = input.prepared.reviewCwd ?? input.prepared.liveCwd
+  const delivery = input.delivery ?? 'parent'
+  // The forwarded notice names the rule, change, and reviewed unit; the runner
+  // delivers it only for a caller-delivered external activation.
+  const noticeUnit =
+    input.prepared.section !== undefined
+      ? `section ${input.prepared.section.title || input.prepared.section.key}`
+      : input.task !== undefined
+        ? `task ${input.task.number ?? input.task.id}`
+        : `phase ${record.phase}`
   try {
     child = await Promise.race([
       input.runner.run(
@@ -2172,7 +2183,10 @@ async function executeAttempt(
           prompt,
           reviewer: input.reviewer.id,
           label: `delegation:${record.rule}`,
-          delivery: 'parent',
+          delivery,
+          ...(delivery === 'caller'
+            ? { notice: { rule: record.rule, change: record.change, unit: noticeUnit } }
+            : {}),
           ...(attemptCwd === undefined ? {} : { cwd: attemptCwd }),
           ...(input.reviewer.model === undefined ? {} : { model: input.reviewer.model }),
           ...(input.reviewer.reasoningEffort === undefined

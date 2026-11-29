@@ -201,6 +201,15 @@ export interface SubagentRunner {
         readonly cwd?: string;
         /** `parent` makes the child visible with a settlement notice. */
         readonly delivery?: 'parent' | 'caller';
+        /**
+         * A review settlement notice identity: when present on a caller-delivered
+         * activation, the runner forwards one notice per published activation.
+         */
+        readonly notice?: {
+            readonly rule: string;
+            readonly change: string;
+            readonly unit: string;
+        };
         readonly agentOptions?: Readonly<Record<string, unknown>>;
     }, signal?: AbortSignal): Promise<SubagentRunResult>;
     /** Await every started child's teardown before releasing the review slot. */

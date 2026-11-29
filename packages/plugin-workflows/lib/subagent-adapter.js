@@ -1,4 +1,5 @@
 import { ConfigError, ProviderStartError } from './review.js';
+import { buildReviewNotice, deliverReviewNotice } from './review-notice.js';
 /**
  * The provider's trusted thread evidence. The runtime seam is schema-agnostic,
  * so a provider that reuses review threads carries these extra result fields;
@@ -179,13 +180,36 @@ export function hostSubagentRunner(runtime, agent) {
                 stop();
             else
                 controller.addEventListener('abort', stop, { once: true });
+            // Caller delivery has no service notice; the engine forwards one per
+            // published activation. Other caller deliveries (a subagent step) carry
+            // no notice identity and stay silent.
+            const noticeIdentity = request.delivery === 'caller' ? request.notice : undefined;
+            let result;
             try {
-                const result = await activation.result;
+                result = await activation.result;
+            }
+            catch (error) {
+                // A rejected activation still notifies its activation, but the notice
+                // never carries the raw exception: the workflow classifier owns that.
+                if (noticeIdentity !== undefined) {
+                    deliverReviewNotice(agent, buildReviewNotice(String(activation.childId), noticeIdentity, undefined), String(activation.childId));
+                }
+                throw error;
+            }
+            try {
                 const text = result.output
                     .filter((block) => block.type === 'text')
                     .map((block) => block.text)
                     .join('\n')
                     .trim();
+                if (noticeIdentity !== undefined) {
+                    deliverReviewNotice(agent, buildReviewNotice(String(activation.childId), noticeIdentity, {
+                        ...noticeIdentity,
+                        stopReason: result.stopReason,
+                        ...(text === '' ? {} : { text }),
+                        ...(result.diagnostic === undefined ? {} : { diagnostic: result.diagnostic }),
+                    }), String(activation.childId));
+                }
                 return {
                     childId: String(activation.childId),
                     completed: result.stopReason === 'completed',

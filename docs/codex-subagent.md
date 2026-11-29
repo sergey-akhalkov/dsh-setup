@@ -107,10 +107,18 @@ diagnostic carries the same login command as the next action.
 ## Visible subagent tool
 
 `codex_subagent` starts a Codex delegation that appears in the delegating
-Session's subagent list as an **external** entry. Rule-driven reviews on the
-same external provider also appear there (`delegation:<rule>`) and deliver their
-verdict as a settlement notice; the manual tool remains the explicit-run path for
-work outside a workflow review definition.
+Session's subagent list as an **external** entry; that explicit manual run keeps
+its catalog row. Rule-driven reviews on the same external provider follow the
+workflows row's `reviewDisplay`: under `parent` (the shipped default) they are
+cataloged (`delegation:<rule>`) and the subagent service delivers their verdict;
+under the effective `quiet` display they use caller delivery, add no list entry,
+and the workflows engine forwards one settlement notice per published
+activation (the verdict, a non-completed result's partial text and stop reason,
+or a generic error). The recorded DSH 0.2.2-rc.5 probe failed its drain case, so
+shipped setups stay on parent delivery until a later host passes a new probe.
+Rows recorded before a display change, and historical review rows in older
+sessions, stay in the list and are never rewritten. The manual tool remains the
+explicit-run path for work outside a workflow review definition.
 
 The tool accepts `prompt` (required), `description` (required, the task label in
 the list), `name` (optional child name), and `cwd` (optional). It returns the

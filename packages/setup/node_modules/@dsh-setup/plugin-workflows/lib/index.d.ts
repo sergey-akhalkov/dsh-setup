@@ -72,6 +72,8 @@ export interface WorkflowsConfig {
     readonly reviewers?: Readonly<Record<string, unknown>>;
     /** The review admission queue's validated settings. */
     readonly reviewQueue?: Readonly<Record<string, unknown>>;
+    /** The review display: quiet removes new external catalog rows; parent keeps them. */
+    readonly reviewDisplay?: unknown;
     /** The review executor's timeout settings. */
     readonly timeouts?: Readonly<Record<string, unknown>>;
 }

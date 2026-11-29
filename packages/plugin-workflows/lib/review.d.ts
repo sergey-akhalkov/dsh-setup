@@ -347,6 +347,8 @@ export interface ReviewRunInput {
     readonly timeoutMs: number;
     readonly session: string;
     readonly now?: number;
+    /** The effective display this start resolved; absent keeps parent delivery. */
+    readonly delivery?: 'parent' | 'caller';
     /** The transport attempt this verdict/error settled, for the durable record. */
     readonly attempts?: number;
     readonly signal?: AbortSignal;

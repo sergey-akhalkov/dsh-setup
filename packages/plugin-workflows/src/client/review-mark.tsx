@@ -22,14 +22,22 @@ const store = createLiveReviewStore(
 )
 
 /** One mount's subscription to the shared poll for its session. */
-export function useLiveReviews(sessionId: string | undefined): readonly LiveReviewEntry[] {
+export function useLiveReviews(
+  sessionId: string | undefined,
+  options?: { readonly active?: boolean },
+): readonly LiveReviewEntry[] {
+  const active = options?.active === true
   const [entries, setEntries] = useState<readonly LiveReviewEntry[]>([])
   useEffect(() => {
     if (sessionId === undefined) return undefined
-    return store.subscribe(sessionId, (next) => {
-      setEntries((previous) => (sameEntries(previous, next) ? previous : next))
-    })
-  }, [sessionId])
+    return store.subscribe(
+      sessionId,
+      (next) => {
+        setEntries((previous) => (sameEntries(previous, next) ? previous : next))
+      },
+      { active },
+    )
+  }, [sessionId, active])
   return entries
 }
 

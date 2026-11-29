@@ -264,6 +264,9 @@ export const EN: Record<string, string> = {
   'mark.running': 'running',
   'mark.attempt': 'attempt',
   'mark.waitingTooltip': 'Waiting for the live review run',
+  'header.reviews': 'Reviews',
+  'header.ongoing': 'ongoing',
+  'header.waiting': 'waiting',
 }
 
 /** The English fallback for a surface rendered without the locale service. */

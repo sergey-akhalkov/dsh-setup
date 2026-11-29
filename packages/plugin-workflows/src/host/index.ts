@@ -158,6 +158,7 @@ import {
   settleStoredReviewRound,
   TASK_ID_PATTERN,
 } from './review.js'
+import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js'
 import {
   publishedReviewRunId,
   readUnitReviewRecord,
@@ -1352,6 +1353,8 @@ export interface WorkflowsConfig {
   readonly reviewers?: Readonly<Record<string, unknown>>
   /** The review admission queue's validated settings. */
   readonly reviewQueue?: Readonly<Record<string, unknown>>
+  /** The review display: quiet removes new external catalog rows; parent keeps them. */
+  readonly reviewDisplay?: unknown
   /** The review executor's timeout settings. */
   readonly timeouts?: Readonly<Record<string, unknown>>
 }
@@ -1384,6 +1387,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   }
   const reviewers: ReviewerMap = resolveReviewers(config.reviewers, providerOptionsSupport)
   const reviewTimeoutMs = resolveReviewTimeout(config.timeouts)
+  // A bad display value fails the load before any listener registers.
+  const requestedReviewDisplay = resolveReviewDisplay(config.reviewDisplay)
   // Resolve the queue now so an invalid range fails the load; admission is
   // wired after the guarded run writer exists. The retired concurrency,
   // maxQueued, and waitTimeoutMs values are accepted and ignored.
@@ -5826,6 +5831,21 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               ...(nextTask === undefined ? {} : { task: nextTask }),
             }
           }
+          // The effective display is resolved per start and bound to the
+          // running host: only a proven drain-safe DSH build may use caller
+          // delivery, and only for an external provider.
+          const provider = optionalService<SubagentRuntime>('subagents')?.getProvider(
+            resolved.reviewer.provider,
+          )
+          const profileContext = optionalService<{ readonly installAnchor?: unknown }>(
+            'profileContext',
+          )
+          const quiet =
+            startReviewDisplay({
+              requested: requestedReviewDisplay,
+              inProcess: typeof provider?.prepareContinuable === 'function',
+              ...(profileContext === undefined ? {} : { profile: profileContext }),
+            }) === 'quiet'
           const request: ReviewRunInput = {
             run: reviewRun,
             definition: reviewDefinition,
@@ -5834,6 +5854,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             runner: reviewRunner,
             context,
             change,
+            delivery: quiet ? 'caller' : 'parent',
             ...(task === undefined ? {} : { task }),
             prepared: current.prepared,
             timeoutMs: reviewTimeoutMs,

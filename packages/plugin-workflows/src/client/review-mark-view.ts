@@ -50,3 +50,35 @@ export function reviewMarkView(entry: LiveReviewEntry, t: (key: string) => strin
     waiting: false,
   }
 }
+
+export interface ReviewHeaderView {
+  /** The visible `Reviews · N`. */
+  readonly text: string
+  /** The accessible name: count plus the ongoing and waiting states. */
+  readonly label: string
+  /** One line per live review, for the seat's tooltip. */
+  readonly tooltip: string
+}
+
+/**
+ * The header status seat's wording: `Reviews · N`, an accessible name naming
+ * the count and both states, and a tooltip listing every live review.
+ */
+export function reviewHeaderView(
+  entries: readonly LiveReviewEntry[],
+  t: (key: string) => string,
+): ReviewHeaderView {
+  const waiting = entries.filter((entry) => entry.state === 'waiting').length
+  const ongoing = entries.length - waiting
+  const text = `${t('header.reviews')} · ${String(entries.length)}`
+  return {
+    text,
+    label: `${text}; ${String(ongoing)} ${t('header.ongoing')}, ${String(waiting)} ${t('header.waiting')}`,
+    tooltip: entries
+      .map((entry) => {
+        const detail = entry.label === undefined ? entry.unit : `${entry.unit} · ${entry.label}`
+        return `${entry.definition} · ${detail} · ${t('mark.attempt')} ${String(entry.attempt)}`
+      })
+      .join('\n'),
+  }
+}

@@ -31,6 +31,7 @@ import { issueCompletionReceipt, listReceipts } from './receipts.js';
 import { definitionsRegistry } from './registry.js';
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js';
 import { concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, provisionalReviewSteps, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeout, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
+import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, readReviewThreadSequence, reviewedInputs, reviewInputTree, signatureHash, specInputs, } from './review-snapshot.js';
@@ -954,6 +955,8 @@ export function apply(ctx, config = {}) {
     };
     const reviewers = resolveReviewers(config.reviewers, providerOptionsSupport);
     const reviewTimeoutMs = resolveReviewTimeout(config.timeouts);
+    // A bad display value fails the load before any listener registers.
+    const requestedReviewDisplay = resolveReviewDisplay(config.reviewDisplay);
     // Resolve the queue now so an invalid range fails the load; admission is
     // wired after the guarded run writer exists. The retired concurrency,
     // maxQueued, and waitTimeoutMs values are accepted and ignored.
@@ -4851,6 +4854,16 @@ export function apply(ctx, config = {}) {
                             ...(nextTask === undefined ? {} : { task: nextTask }),
                         };
                     };
+                    // The effective display is resolved per start and bound to the
+                    // running host: only a proven drain-safe DSH build may use caller
+                    // delivery, and only for an external provider.
+                    const provider = optionalService('subagents')?.getProvider(resolved.reviewer.provider);
+                    const profileContext = optionalService('profileContext');
+                    const quiet = startReviewDisplay({
+                        requested: requestedReviewDisplay,
+                        inProcess: typeof provider?.prepareContinuable === 'function',
+                        ...(profileContext === undefined ? {} : { profile: profileContext }),
+                    }) === 'quiet';
                     const request = {
                         run: reviewRun,
                         definition: reviewDefinition,
@@ -4859,6 +4872,7 @@ export function apply(ctx, config = {}) {
                         runner: reviewRunner,
                         context,
                         change,
+                        delivery: quiet ? 'caller' : 'parent',
                         ...(task === undefined ? {} : { task }),
                         prepared: current.prepared,
                         timeoutMs: reviewTimeoutMs,

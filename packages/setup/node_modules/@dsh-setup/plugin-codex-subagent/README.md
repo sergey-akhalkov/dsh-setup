@@ -98,9 +98,16 @@ To turn the providers and tool off, disable the row or remove the bundle.
 ## Visible subagent tool
 
 `codex_subagent` starts a Codex run that is cataloged in the delegating
-Session's subagent list as an **external** child. It is the explicit-request
-path; a rule-driven review on the same external provider is also cataloged
-(`delegation:<rule>`) and delivers its verdict as a settlement notice.
+Session's subagent list as an **external** child; that explicit manual run keeps
+its row. Rule-driven reviews on the same external provider follow the workflows
+row's `reviewDisplay`: under `parent` (the shipped default) they are cataloged
+(`delegation:<rule>`) and the subagent service delivers the verdict; under the
+effective `quiet` display they use caller delivery, add no row, and the
+workflows engine forwards one settlement notice per published activation (the
+verdict, a non-completed result's partial text and stop reason, or a generic
+error). The recorded DSH 0.2.2-rc.5 drain probe failed, so shipped setups stay
+on parent delivery until a later host passes a new probe; list rows recorded
+before a display change stay.
 
 Parameters: `prompt` (required, the complete self-contained task),
 `description` (required, the short task label shown in the list), `name`

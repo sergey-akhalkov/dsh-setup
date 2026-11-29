@@ -6,6 +6,7 @@ import {
   designTabKey,
 } from './design-page.tsx'
 import { EN } from './panel.tsx'
+import { ReviewHeader } from './review-header.tsx'
 import { SidebarReviewMark } from './review-mark.tsx'
 import { WorkflowsView } from './view.tsx'
 
@@ -121,6 +122,23 @@ export function apply(ctx: ClientContext): void {
           },
           (props: { readonly sessionId?: string }) => (
             <SidebarReviewMark sessionId={props.sessionId} t={t} />
+          ),
+        ),
+      ),
+    )
+    // The session header's read-only review status seat: the ongoing dot and
+    // `Reviews · N` while this session owns a live or waiting review.
+    ctx.effect(() =>
+      slots.inject('conversation.session.header.actions', () =>
+        slots.register(
+          {
+            name: 'conversation.session.header.actions',
+            id: 'dsh-setup-workflows-reviews',
+            order: 15,
+            locale: NS,
+          },
+          (props: { readonly sessionId?: string }) => (
+            <ReviewHeader sessionId={props.sessionId} t={t} />
           ),
         ),
       ),

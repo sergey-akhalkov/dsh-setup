@@ -86,6 +86,20 @@ describe('live review wire', () => {
     expect(liveSessions(many)).toHaveLength(MAX_LIVE_SESSIONS)
   })
 
+  it('reserves the active session and rotates the remaining places', () => {
+    const sidebar = Array.from({ length: MAX_LIVE_SESSIONS }, (_, index) => `s-${index}`)
+    const first = liveSessions([...sidebar, 'header'], 'header', 0)
+    expect(first[0]).toBe('header')
+    expect(first).toHaveLength(MAX_LIVE_SESSIONS)
+    expect(new Set(first).size).toBe(MAX_LIVE_SESSIONS)
+    // The next batch starts at the first subscriber the reserved place displaced.
+    const second = liveSessions([...sidebar, 'header'], 'header', MAX_LIVE_SESSIONS - 1)
+    expect(second[0]).toBe('header')
+    expect(second[1]).toBe(`s-${MAX_LIVE_SESSIONS - 1}`)
+    // A session that is only a sidebar subscriber is rotated in, not reserved.
+    expect(liveSessions(['a', 'b', 'c'], undefined, 1)).toEqual(['b', 'c', 'a'])
+  })
+
   it('builds the batch URL under the liveness route', () => {
     expect(liveReviewsUrl(['a b', 'c'])).toBe(`${LIVE_REVIEWS_PATH}?sessions=a%20b,c`)
   })
@@ -113,6 +127,58 @@ describe('live review store', () => {
     expect(seenA.at(-1)?.map((value) => value.session)).toEqual(['session-a'])
     expect(seenB.at(-1)?.map((value) => value.session)).toEqual(['session-b'])
     store.dispose()
+  })
+
+  it('keeps the header session in the next batch and never starves a sidebar subscriber', async () => {
+    const batchOf = (url: string): string[] =>
+      (new URL(url, 'http://localhost').searchParams.get('sessions') ?? '').split(',')
+    const sidebar = Array.from({ length: 100 }, (_, index) => `s-${index}`)
+
+    // The header mounts last: its session is already subscribed by a sidebar row.
+    const after = clock()
+    const afterUrls: string[] = []
+    const afterStore = createLiveReviewStore({
+      fetch: async (url) => {
+        afterUrls.push(url)
+        return { live: [] }
+      },
+      setTimer: after.setTimer,
+      clearTimer: after.clearTimer,
+    })
+    for (const session of sidebar) afterStore.subscribe(session, () => undefined)
+    // A sidebar row for the header's session exists before the header itself.
+    afterStore.subscribe('header', () => undefined)
+    afterStore.subscribe('header', () => undefined, { active: true })
+    await flush()
+    const batches = [batchOf(afterUrls[0] as string)]
+    await after.tick()
+    batches.push(batchOf(afterUrls[1] as string))
+    await after.tick()
+    batches.push(batchOf(afterUrls[2] as string))
+    for (const batch of batches) {
+      expect(batch[0]).toBe('header')
+      expect(batch).toHaveLength(MAX_LIVE_SESSIONS)
+    }
+    // Three bounded batches cover every subscribed session at least once.
+    expect(new Set(batches.flat()).size).toBe(101)
+    afterStore.dispose()
+
+    // The header mounts first: its session is reserved in the first batch too.
+    const before = clock()
+    const beforeUrls: string[] = []
+    const beforeStore = createLiveReviewStore({
+      fetch: async (url) => {
+        beforeUrls.push(url)
+        return { live: [] }
+      },
+      setTimer: before.setTimer,
+      clearTimer: before.clearTimer,
+    })
+    beforeStore.subscribe('header', () => undefined, { active: true })
+    for (const session of sidebar) beforeStore.subscribe(session, () => undefined)
+    await flush()
+    expect(batchOf(beforeUrls[0] as string)).toContain('header')
+    beforeStore.dispose()
   })
 
   it('keeps the last state on a failed read and stops after dispose', async () => {

@@ -14,6 +14,27 @@ export const LIVE_POLL_MS = 4000
 /** The route's bounded session list. */
 export const MAX_LIVE_SESSIONS = 100
 
+/**
+ * The bounded batch: the active session is reserved in every batch and the
+ * remaining places rotate from `start`, so more subscribers than places are
+ * all read within a few polls instead of the tail being starved.
+ */
+export function liveSessions(ids: Iterable<string>, active?: string, start = 0): string[] {
+  const all: string[] = []
+  for (const id of new Set(ids)) {
+    if (id !== '') all.push(id)
+  }
+  const reserved = active !== undefined && all.includes(active) ? active : undefined
+  const rest = all.filter((id) => id !== reserved)
+  const batch = reserved === undefined ? [] : [reserved]
+  if (rest.length === 0) return batch
+  const offset = ((start % rest.length) + rest.length) % rest.length
+  for (let index = 0; index < rest.length && batch.length < MAX_LIVE_SESSIONS; index += 1) {
+    batch.push(rest[(offset + index) % rest.length] as string)
+  }
+  return batch
+}
+
 export type LiveReviewState = 'starting' | 'live' | 'waiting'
 
 /** One live or waiting review as the route reports it. */
@@ -88,15 +109,6 @@ export function decodeLiveReviews(body: unknown): LiveReviewEntry[] {
   return entries
 }
 
-/** The deduped, capped id list the batch form sends. */
-export function liveSessions(ids: Iterable<string>): string[] {
-  const unique: string[] = []
-  for (const id of new Set(ids)) {
-    if (id !== '' && unique.length < MAX_LIVE_SESSIONS) unique.push(id)
-  }
-  return unique
-}
-
 /** The batch read URL for the given sessions. */
 export function liveReviewsUrl(sessions: readonly string[]): string {
   return `${LIVE_REVIEWS_PATH}?sessions=${sessions.map(encodeURIComponent).join(',')}`
@@ -104,7 +116,15 @@ export function liveReviewsUrl(sessions: readonly string[]): string {
 
 /** One shared polling store; row occupants subscribe with their session id. */
 export interface LiveReviewStore {
-  subscribe(session: string, listener: (entries: readonly LiveReviewEntry[]) => void): () => void
+  /**
+   * Subscribe one surface. `active` marks the header's session: its place is
+   * reserved in the next batch even when a sidebar row already subscribes it.
+   */
+  subscribe(
+    session: string,
+    listener: (entries: readonly LiveReviewEntry[]) => void,
+    options?: { readonly active?: boolean },
+  ): () => void
   dispose(): void
 }
 
@@ -143,6 +163,10 @@ export function createLiveReviewStore(options: LiveReviewStoreOptions = {}): Liv
   let disposed = false
   /** One read at a time: an older response never overwrites a newer state. */
   let inFlight = false
+  /** The header's session: reserved in every batch and never rotated out. */
+  let activeSession: string | undefined
+  /** Where the next batch starts inside the rotating non-active list. */
+  let rotation = 0
 
   const visible = (): boolean => (documentLike?.visibilityState ?? 'visible') === 'visible'
 
@@ -160,8 +184,15 @@ export function createLiveReviewStore(options: LiveReviewStoreOptions = {}): Liv
       void poll()
     }, intervalMs)
     if (inFlight || !visible()) return
-    const sessions = liveSessions(listeners.keys())
+    const sessions = liveSessions(listeners.keys(), activeSession, rotation)
     if (sessions.length === 0) return
+    // Advance past the non-active places this batch read; the next batch starts
+    // with the following subscriber. A reserved active place does not consume it.
+    const rotating = sessions.filter((session) => session !== activeSession).length
+    if (rotating > 0) {
+      const restCount = [...listeners.keys()].filter((id) => id !== activeSession).length
+      rotation = (rotation + rotating) % Math.max(1, restCount)
+    }
     inFlight = true
     try {
       const body = await fetchLive(liveReviewsUrl(sessions))
@@ -186,8 +217,9 @@ export function createLiveReviewStore(options: LiveReviewStoreOptions = {}): Liv
   documentLike?.addEventListener?.('visibilitychange', onVisibility)
 
   return {
-    subscribe(session, listener) {
+    subscribe(session, listener, subscribeOptions) {
       if (disposed) return () => undefined
+      if (subscribeOptions?.active === true) activeSession = session
       const first = listeners.size === 0
       const sessionListeners = listeners.get(session) ?? new Set()
       sessionListeners.add(listener)
@@ -206,12 +238,14 @@ export function createLiveReviewStore(options: LiveReviewStoreOptions = {}): Liv
           listeners.delete(session)
           last.delete(session)
         }
+        if (activeSession === session) activeSession = undefined
       }
     },
     dispose() {
       disposed = true
       listeners.clear()
       last.clear()
+      activeSession = undefined
       if (timer !== undefined) clearTimer(timer)
       timer = undefined
       documentLike?.removeEventListener?.('visibilitychange', onVisibility)
