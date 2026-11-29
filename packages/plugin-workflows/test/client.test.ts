@@ -559,6 +559,10 @@ describe('Workflows Client half', () => {
     expect(source).toContain('useReviewFeed')
     expect(source).not.toContain('createLiveReviewStore')
     expect(source).not.toContain('fetch(')
+    // The client package has no react-dom dependency; the popover is an inline
+    // fixed-position MenuSurface anchored to the trigger.
+    expect(source).not.toContain("from 'react-dom'")
+    expect(source).not.toContain('createPortal')
     // The trigger copies the subagent/background-job control geometry.
     expect(source).toContain('min-height: 28px')
     expect(source).toContain('font-size: 12px')

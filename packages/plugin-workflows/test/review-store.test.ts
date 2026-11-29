@@ -8,6 +8,7 @@ import {
   liveReviewsUrl,
   liveSessions,
   MAX_LIVE_SESSIONS,
+  type ReviewEntry,
 } from '../src/client/review-store.ts'
 
 /**
@@ -167,8 +168,8 @@ describe('live review store', () => {
       setTimer: manual.setTimer,
       clearTimer: manual.clearTimer,
     })
-    const seenA: LiveReviewEntry[][] = []
-    const seenB: LiveReviewEntry[][] = []
+    const seenA: ReviewEntry[][] = []
+    const seenB: ReviewEntry[][] = []
     store.subscribe('session-a', (entries) => seenA.push([...entries]))
     store.subscribe('session-b', (entries) => seenB.push([...entries]))
     await flush()
@@ -344,7 +345,7 @@ describe('live review store', () => {
       setTimer: manual.setTimer,
       clearTimer: manual.clearTimer,
     })
-    const seen: LiveReviewEntry[][] = []
+    const seen: ReviewEntry[][] = []
     store.subscribe('session-a', (entries) => seen.push([...entries]))
     await flush()
     expect(seen).toHaveLength(1)
@@ -379,7 +380,7 @@ describe('live review store', () => {
       setTimer: manual.setTimer,
       clearTimer: manual.clearTimer,
     })
-    const seen: LiveReviewEntry[][] = []
+    const seen: ReviewEntry[][] = []
     store.subscribe('session-a', (entries) => seen.push([...entries]))
     await flush()
     expect(calls).toBe(1)

@@ -6,9 +6,11 @@ The review seat lives in `conversation.session.header.actions` beside the engine
 `conversation.session.header.actions` occupants. The engine's `SubagentCatalogAction` and
 `JobListAction` are the house pattern: a `Button`/trigger with `min-height: 28px`, `font-size: 12px`,
 `line-height: 18px`, a 14px activity slot (the `StateDot` ongoing spinner while work runs, a static
-glyph otherwise), a compact 28px square under a 460px container query, and a `MenuSurface` portaled
-to the body with anchor-positioned `top/left` and position-try fallbacks. The review seat currently
-uses its own 12px dot and `Reviews · N` text with no button. The host's live review read is
+glyph otherwise), a compact 28px square under a 460px container query, and a
+`MenuSurface` fixed-positioned against the trigger's CSS anchor (the engine portals its copy, but
+the workflows client package has no `react-dom` dependency, so this panel stays an inline
+fixed-position surface). The review seat currently uses its own 12px dot and `Reviews · N` text
+with no button. The host's live review read is
 `GET /api/workflows/reviews/live`, one shared poll for every mounted surface, and the scheduler
 already owns review liveness and settlement.
 
@@ -51,8 +53,9 @@ exposed.
 
 `review-panel-view.ts` owns the trigger wording (singular/plural), newest-first order, two-line row
 text, verdict/prompt summary, dismissal signatures, persistence bounds, and the arrow/Tab index
-maths. `review-header.tsx` owns only state, refs, the portal, and handlers. This keeps the component
-tests possible without a DOM renderer and matches the repository's existing pure-view pattern.
+maths. `review-header.tsx` owns only state, refs, the fixed-position surface, and handlers. This
+keeps the component tests possible without a DOM renderer and matches the repository's existing
+pure-view pattern.
 
 ## Risk posture
 

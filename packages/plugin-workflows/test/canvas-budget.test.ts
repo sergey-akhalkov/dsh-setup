@@ -85,9 +85,9 @@ describe('React Flow dependency', () => {
     // Recorded with the resizable three-pane workbench, the card inspector, the
     // review and engine-gate contract cards, the session-row review mark, the
     // live-review header seat, the interactive review panel, and the settings
-    // page: esbuild bundle 716,731 bytes, the shipped lib/client.js 782,933 bytes
-    // (the loader wrapper indents every line), minified 379,202 bytes, gzip
-    // 109,727 bytes. The workbench added React Flow's Background/Controls, the
+    // page: esbuild bundle 716,411 bytes, the shipped lib/client.js 782,597 bytes
+    // (the loader wrapper indents every line), minified 379,117 bytes, gzip
+    // 109,686 bytes. The workbench added React Flow's Background/Controls, the
     // shipped brick icons, the splitter and the run menu to the one static client
     // artifact; the review panel added the retained rows, verdict/prompt detail,
     // dismissal storage, and its stylesheet to the same artifact. The shared

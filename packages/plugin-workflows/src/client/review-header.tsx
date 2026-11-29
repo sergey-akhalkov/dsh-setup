@@ -17,7 +17,6 @@ import {
   useRef,
   useState,
 } from 'react'
-import { createPortal } from 'react-dom'
 import { useReviewFeed } from './review-mark.tsx'
 import {
   MAX_DISMISSED,
@@ -36,8 +35,8 @@ import type { ReviewEntry } from './review-store.ts'
 /**
  * The session header's review panel, patterned on the shell's subagent count
  * and background-job list: one 28px text-only trigger (the shell's ongoing
- * spinner while a review runs, otherwise a static review glyph) opens a portaled
- * panel. Rows are newest-first and two lines tall, a status chip names the
+ * spinner while a review runs, otherwise a static review glyph) opens a
+ * fixed-position panel. Rows are newest-first and two lines tall, a status chip names the
  * running/waiting state or the settled verdict, the chevron expands the verdict
  * summary or the running input prompt, and the owner can dismiss one row or
  * clear the finished tail. Dismissals are remembered by run id plus status, so
@@ -103,7 +102,7 @@ export function ReviewsControl(props: {
     if (!next) setExpandedKey(undefined)
   }, [])
 
-  useDismissOnOutsidePointer(rootRef, open, changeOpen, menuRef)
+  useDismissOnOutsidePointer(rootRef, open, changeOpen)
 
   // Escape works from the whole page (a click-opened panel keeps focus in the
   // header) and returns focus to the trigger; the panel's Tab cycle stays inside.
@@ -224,7 +223,7 @@ export function ReviewsControl(props: {
             }
             if (event.key !== 'Tab' || event.shiftKey || !open) return
             const first = menuRef.current?.querySelector<HTMLElement>('button:not(:disabled)')
-            if (first === undefined) return
+            if (first === null || first === undefined) return
             event.preventDefault()
             first.focus()
           }}
@@ -244,114 +243,111 @@ export function ReviewsControl(props: {
           {t('panel.status.running')}
         </span>
       ) : null}
-      {open && typeof document !== 'undefined'
-        ? createPortal(
-            <MenuSurface
-              ref={menuRef}
-              className="dsh-wf-reviews-menu"
-              style={{ positionAnchor: anchorName }}
-              role="dialog"
-              tabIndex={-1}
-              aria-label={t('panel.aria')}
-              onKeyDown={onMenuKeyDown}
-              data-workflows-reviews-panel=""
-            >
-              <ul id={panelId} className="dsh-wf-reviews-body" aria-label={t('panel.listAria')}>
-                {rows.length === 0 ? (
-                  <li className="dsh-wf-reviews-empty">{t('panel.empty')}</li>
-                ) : (
-                  rows.map((entry, index) => {
-                    const key = entryKey(entry)
-                    const row = reviewRowView(entry, t)
-                    const expanded = expandedKey === key
-                    const detailId = `${panelId}-${String(index)}`
-                    return (
-                      <li className="dsh-wf-reviews-item" key={key}>
-                        <div className="dsh-wf-reviews-row-line">
-                          <Button
-                            type="button"
-                            className="dsh-wf-reviews-row"
-                            data-review-row=""
-                            aria-expanded={expanded}
-                            aria-controls={detailId}
-                            onClick={() => setExpandedKey(expanded ? undefined : key)}
-                          >
-                            <span className="dsh-wf-reviews-main">
-                              <span className="dsh-wf-reviews-title" title={row.title}>
-                                {row.title}
-                              </span>
-                              <span className="dsh-wf-reviews-secondary" title={row.secondary}>
-                                {row.secondary}
-                              </span>
-                            </span>
-                            {statusChip(entry)}
-                            <IconChevronDownOutlineRegular
-                              size={12}
-                              className={
-                                expanded
-                                  ? 'dsh-wf-reviews-chevron dsh-wf-reviews-chevron-open'
-                                  : 'dsh-wf-reviews-chevron'
-                              }
-                            />
-                          </Button>
-                          <Button
-                            type="button"
-                            className="dsh-wf-reviews-dismiss"
-                            aria-label={`${t('panel.dismiss')}: ${row.title}`}
-                            title={t('panel.dismiss')}
-                            onClick={() => dismiss(entry)}
-                          >
-                            <IconCloseOutlineRegular size={12} />
-                          </Button>
-                        </div>
-                        <section
-                          id={detailId}
-                          className="dsh-wf-reviews-detail"
-                          aria-label={row.title}
-                          hidden={!expanded}
-                        >
-                          {row.summary === undefined ? null : (
-                            <p className="dsh-wf-reviews-summary">{row.summary}</p>
-                          )}
-                          {row.classes === undefined ? null : (
-                            <p className="dsh-wf-reviews-classes">{row.classes}</p>
-                          )}
-                          {entry.state === 'settled' ? null : (
-                            <>
-                              <div className="dsh-wf-reviews-prompt-head">
-                                <span>{t('panel.prompt')}</span>
-                                {row.prompt === undefined ? null : (
-                                  <Button
-                                    type="button"
-                                    className="dsh-wf-reviews-copy"
-                                    onClick={() => copyPrompt(row.prompt ?? '', key)}
-                                  >
-                                    {copiedKey === key ? t('panel.copied') : t('panel.copy')}
-                                  </Button>
-                                )}
-                              </div>
-                              <pre className="dsh-wf-reviews-prompt">
-                                {row.prompt ?? t('panel.promptPending')}
-                              </pre>
-                            </>
-                          )}
-                        </section>
-                      </li>
-                    )
-                  })
-                )}
-              </ul>
-              {finished.length === 0 ? null : (
-                <div className="dsh-wf-reviews-footer">
-                  <Button type="button" className="dsh-wf-reviews-clear" onClick={clearFinished}>
-                    {t('panel.clear')}
-                  </Button>
-                </div>
-              )}
-            </MenuSurface>,
-            document.body,
-          )
-        : null}
+      {open ? (
+        <MenuSurface
+          ref={menuRef}
+          className="dsh-wf-reviews-menu"
+          style={{ positionAnchor: anchorName }}
+          role="dialog"
+          tabIndex={-1}
+          aria-label={t('panel.aria')}
+          onKeyDown={onMenuKeyDown}
+          data-workflows-reviews-panel=""
+        >
+          <ul id={panelId} className="dsh-wf-reviews-body" aria-label={t('panel.listAria')}>
+            {rows.length === 0 ? (
+              <li className="dsh-wf-reviews-empty">{t('panel.empty')}</li>
+            ) : (
+              rows.map((entry, index) => {
+                const key = entryKey(entry)
+                const row = reviewRowView(entry, t)
+                const expanded = expandedKey === key
+                const detailId = `${panelId}-${String(index)}`
+                return (
+                  <li className="dsh-wf-reviews-item" key={key}>
+                    <div className="dsh-wf-reviews-row-line">
+                      <Button
+                        type="button"
+                        className="dsh-wf-reviews-row"
+                        data-review-row=""
+                        aria-expanded={expanded}
+                        aria-controls={detailId}
+                        onClick={() => setExpandedKey(expanded ? undefined : key)}
+                      >
+                        <span className="dsh-wf-reviews-main">
+                          <span className="dsh-wf-reviews-title" title={row.title}>
+                            {row.title}
+                          </span>
+                          <span className="dsh-wf-reviews-secondary" title={row.secondary}>
+                            {row.secondary}
+                          </span>
+                        </span>
+                        {statusChip(entry)}
+                        <IconChevronDownOutlineRegular
+                          size={12}
+                          className={
+                            expanded
+                              ? 'dsh-wf-reviews-chevron dsh-wf-reviews-chevron-open'
+                              : 'dsh-wf-reviews-chevron'
+                          }
+                        />
+                      </Button>
+                      <Button
+                        type="button"
+                        className="dsh-wf-reviews-dismiss"
+                        aria-label={`${t('panel.dismiss')}: ${row.title}`}
+                        title={t('panel.dismiss')}
+                        onClick={() => dismiss(entry)}
+                      >
+                        <IconCloseOutlineRegular size={12} />
+                      </Button>
+                    </div>
+                    <section
+                      id={detailId}
+                      className="dsh-wf-reviews-detail"
+                      aria-label={row.title}
+                      hidden={!expanded}
+                    >
+                      {row.summary === undefined ? null : (
+                        <p className="dsh-wf-reviews-summary">{row.summary}</p>
+                      )}
+                      {row.classes === undefined ? null : (
+                        <p className="dsh-wf-reviews-classes">{row.classes}</p>
+                      )}
+                      {entry.state === 'settled' ? null : (
+                        <>
+                          <div className="dsh-wf-reviews-prompt-head">
+                            <span>{t('panel.prompt')}</span>
+                            {row.prompt === undefined ? null : (
+                              <Button
+                                type="button"
+                                className="dsh-wf-reviews-copy"
+                                onClick={() => copyPrompt(row.prompt ?? '', key)}
+                              >
+                                {copiedKey === key ? t('panel.copied') : t('panel.copy')}
+                              </Button>
+                            )}
+                          </div>
+                          <pre className="dsh-wf-reviews-prompt">
+                            {row.prompt ?? t('panel.promptPending')}
+                          </pre>
+                        </>
+                      )}
+                    </section>
+                  </li>
+                )
+              })
+            )}
+          </ul>
+          {finished.length === 0 ? null : (
+            <div className="dsh-wf-reviews-footer">
+              <Button type="button" className="dsh-wf-reviews-clear" onClick={clearFinished}>
+                {t('panel.clear')}
+              </Button>
+            </div>
+          )}
+        </MenuSurface>
+      ) : null}
     </div>
   )
 }
