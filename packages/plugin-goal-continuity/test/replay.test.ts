@@ -5,12 +5,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { goalContinuityStateDirectory } from '../lib/index.js'
 import { BlockReviewHarness } from './block-review-harness.js'
 import {
+  askCall,
   checkpointCall,
   countCalls,
   createHarness,
   directMessage,
   goalMessage,
   noticeText,
+  setGoal,
   toolCall,
   turnEnd,
   turnStart,
@@ -66,6 +68,35 @@ const GRANTED_VERDICT = [
   '```',
 ].join('\n')
 
+const WALL_DEFAULT = 'Continue on the narrowed route (Recommended)'
+const WALL_ASK = {
+  questions: [
+    {
+      id: 'wall-route',
+      question: 'Which route?',
+      options: [
+        { label: WALL_DEFAULT },
+        { label: 'Switch to a fresh worker route' },
+        { label: 'Stop and report' },
+      ],
+    },
+  ],
+}
+const WALL_VERDICT = [
+  '```json',
+  JSON.stringify({
+    verdict: 'blocker',
+    classification: {
+      kind: 'operational',
+      default: WALL_DEFAULT,
+      reversible: true,
+      resource: 'workspace',
+    },
+    evidence: [],
+  }),
+  '```',
+].join('\n')
+
 const ASK = {
   questions: [
     {
@@ -113,6 +144,47 @@ function resumablePlan(next = 'continue'): Record<string, unknown> {
 function checkpointPath(harness: ReturnType<typeof createHarness>, turn: number): string {
   const session = createHash('sha256').update(harness.agent.session.id).digest('hex').slice(0, 16)
   return join(harness.workspace, '.dsh', 'work-checkpoints', session, `${turn}.json`)
+}
+
+function assumptionPath(workspace: string, sessionId: string, callId: string): string {
+  return join(
+    workspace,
+    '.dsh',
+    'goal-continuity',
+    createHash('sha256').update(sessionId).digest('hex').slice(0, 16),
+    'assumptions',
+    `${callId}.json`,
+  )
+}
+
+function assumptionExists(workspace: string, sessionId: string, callId: string): boolean {
+  try {
+    readFileSync(assumptionPath(workspace, sessionId, callId))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function withholdingReason(workspace: string, sessionId: string): string | undefined {
+  try {
+    return (
+      JSON.parse(
+        readFileSync(
+          join(goalContinuityStateDirectory(workspace, sessionId), 'withholding.json'),
+          'utf8',
+        ),
+      ) as { reason?: string }
+    ).reason
+  } catch {
+    return undefined
+  }
+}
+
+async function settle(harness: ReturnType<typeof createHarness>): Promise<void> {
+  await harness.flush()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await harness.flush()
 }
 
 describe('session 1950ab52 replay', () => {
@@ -368,8 +440,10 @@ describe('session 1950ab52 replay', () => {
     expect(record.decisions?.some((decision) => decision.kind === 'assumed')).toBe(true)
     expect(record.epoch?.goalId).toBe(goal.id)
 
-    // 5. A late contradictory answer applies the selected route next.
+    // 5. A late contradictory answer records the actual answer and overrides the
+    // obsolete route: the next round receives the selected choice, not a repeat.
     turnStart(harness, 2)
+    goalMessage(harness, goal, goal.roundsStarted)
     harness.emitSession({
       type: 'user/message',
       seq: 1,
@@ -388,11 +462,31 @@ describe('session 1950ab52 replay', () => {
         source: { kind: 'user-question-reply', callId: first.callId, outcome: 'answered' },
       },
     })
-    await harness.executeCheckpoint({
-      ...continuePlan('apply the selected session context'),
-      decisions: [],
-    })
+    const amended = await harness.executeCheckpoint(
+      {
+        ...continuePlan('repeat the already-restored standalone fixture step'),
+        decisions: [],
+      },
+      { turn: 2 },
+    )
+    expect(amended.text).toContain('do not repeat')
+    const amendedRecord = JSON.parse(
+      readFileSync(join(harness.workspace, '.dsh', 'work-checkpoints', session, '2.json'), 'utf8'),
+    ) as { decisions?: Array<{ kind?: string; selected?: string[] }>; next?: string }
+    expect(amendedRecord.decisions).toContainEqual(
+      expect.objectContaining({ kind: 'answered', selected: ['Use the session context'] }),
+    )
+    expect(amendedRecord.next).toContain('Use the session context')
+    expect(amendedRecord.next).not.toContain('repeat the already-restored')
     expect(noticeText(harness.injected.at(-1) as never)).toContain('new action')
+    // The corrected route reaches the resumed next round.
+    turnEnd(harness, FINAL, 2)
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(2)
+    expect(noticeText(harness.injected.at(-1) as never)).toContain('Use the session context')
+    expect(noticeText(harness.injected.at(-1) as never)).not.toContain(
+      'repeat the already-restored standalone fixture step',
+    )
   })
 
   it('replays the grant-backed fixture under both policies and the withdrawn grant', async () => {
@@ -425,6 +519,22 @@ describe('session 1950ab52 replay', () => {
         ],
       }),
     ).rejects.toThrow(/not admissible under assumptionPolicy "operational"/u)
+
+    // The operational policy records no default for the grant-backed ask, and the
+    // outstanding decision vetoes recovery: no resume, pending-decision withholding.
+    expect(
+      assumptionExists(
+        operationalHarness.workspace,
+        operationalHarness.session.id,
+        operationalAsk.callId,
+      ),
+    ).toBe(false)
+    turnEnd(operationalHarness, FINAL, 1)
+    await settle(operationalHarness)
+    expect(countCalls(operationalHarness, 'resume')).toBe(0)
+    expect(withholdingReason(operationalHarness.workspace, operationalHarness.session.id)).toBe(
+      'pending-decision',
+    )
 
     const reversible = await BlockReviewHarness.create(
       { respond: () => GRANTED_VERDICT },
@@ -533,4 +643,237 @@ describe('session 1950ab52 replay', () => {
     expect(harness.goals.goal?.blockedReason).toBeUndefined()
     expect(harness.goals.goal?.activation).toBe('armed')
   })
+
+  it('replays the seven historical asks and the guard that suppresses only later repeats', async () => {
+    const harness = createHarness({ reviewVerdict: OPERATIONAL_VERDICT })
+    const history = [
+      { id: DECISION_ID, pending: true },
+      { id: DECISION_ID, pending: true },
+      { id: DECISION_ID, pending: true },
+      { id: DECISION_ID, pending: true },
+      { id: 'log-decision', pending: true },
+      { id: 'db-decision', pending: false },
+      { id: 'cache-decision', pending: false },
+    ] as const
+    const askOf = (id: string): Record<string, unknown> => ({
+      questions: [
+        {
+          id,
+          question: `Which ${id}?`,
+          options: [
+            { label: DEFAULT_LABEL, description: 'keeps the fast path' },
+            { label: 'Use the session context' },
+          ],
+        },
+      ],
+    })
+    turnStart(harness, 1)
+    directMessage(harness)
+    for (const entry of history) {
+      askCall(
+        harness,
+        askOf(entry.id),
+        entry.pending
+          ? { pending: true }
+          : { answers: [{ id: entry.id, selected: ['Use the session context'] }] },
+        { turn: 1 },
+      )
+    }
+    // The session genuinely carries the history: seven asks, five pending, and
+    // the same stand-mode decision four times.
+    const events = harness.session.snapshotEvents() as Array<{
+      type?: string
+      data?: { name?: string; arguments?: string; message?: { content?: Array<{ text?: string }> } }
+    }>
+    const calls = events.filter(
+      (event) => event.type === 'tool/call' && event.data?.name === 'ask_user_question',
+    )
+    expect(calls).toHaveLength(7)
+    const repeated = calls.filter(
+      (event) => JSON.parse(event.data?.arguments ?? '{}').questions[0]?.id === DECISION_ID,
+    )
+    expect(repeated).toHaveLength(4)
+    const pendingResults = events.filter((event) => {
+      if (event.type !== 'tool/result') return false
+      const text = event.data?.message?.content?.[0]?.text ?? ''
+      try {
+        return JSON.parse(text).pending === true
+      } catch {
+        return false
+      }
+    })
+    expect(pendingResults).toHaveLength(5)
+
+    // Adopt a goal, then repeat the decision: only the post-adoption dispatch
+    // reaches the guard's ledger, so only the second such attempt is refused.
+    const goal = setGoal(harness, { objective: 'Ship the migration.' })
+    turnStart(harness, 2)
+    goalMessage(harness, goal, 1)
+    const firstRepeat = await harness.questionGate(ASK, { pending: true })
+    expect(firstRepeat.allowed).toBe(true)
+    const suppressed = await harness.questionGate(ASK, { pending: true })
+    expect(suppressed.allowed).toBe(false)
+    expect(JSON.stringify(suppressed.decision)).toContain('GOAL_DECISION_ALREADY_ASKED')
+  })
+
+  it('adopts without an epoch, preserves it across resume and extension, and stales it on revert', async () => {
+    const harness = createHarness({ reviewVerdict: OPERATIONAL_VERDICT })
+    turnStart(harness, 1)
+    directMessage(harness)
+    toolCall(harness, 'write', { file_path: 'src/a.ts', content: 'x' })
+    await harness.executeCheckpoint(resumablePlan('keep the first step'))
+    turnEnd(harness, COMPLETED, 1)
+    await settle(harness)
+    expect(countCalls(harness, 'create')).toBe(1)
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    const adoption = JSON.parse(readFileSync(checkpointPath(harness, 1), 'utf8')) as {
+      epoch?: unknown
+    }
+    expect(adoption.epoch).toBeUndefined()
+
+    turnStart(harness, 2)
+    goalMessage(harness, goal, goal.roundsStarted)
+    const first = await harness.questionGate(ASK, { pending: true })
+    expect(first.allowed).toBe(true)
+    await harness.executeCheckpoint(
+      { ...continuePlan('continue after the assumption'), decisions: [] },
+      { turn: 2 },
+    )
+    const firstRecord = JSON.parse(readFileSync(checkpointPath(harness, 2), 'utf8')) as {
+      epoch?: { goalId?: string; objectiveDigest?: string; materialCounter?: number }
+    }
+    expect(firstRecord.epoch).toMatchObject({ goalId: goal.id, materialCounter: 0 })
+    const epoch = firstRecord.epoch
+    turnEnd(harness, COMPLETED, 2)
+    await settle(harness)
+
+    // An ordinary resume preserves the epoch.
+    turnStart(harness, 3)
+    goalMessage(harness, goal, goal.roundsStarted)
+    turnEnd(harness, FINAL, 3)
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(1)
+    // A round-cap extension edits only the cap, so the epoch is unchanged.
+    const current = harness.goals.goal
+    if (current === undefined) throw new Error('test goal missing')
+    harness.goals.edit(
+      harness.agent,
+      { id: current.id as never, revision: current.revision },
+      { maxGoalRounds: 512 },
+    )
+    turnStart(harness, 4)
+    goalMessage(harness, harness.goals.goal as never, current.roundsStarted)
+    const assumedDecision = {
+      id: DECISION_ID,
+      askCallId: first.callId,
+      kind: 'assumed',
+      option: DEFAULT_LABEL,
+      reversible: true,
+    }
+    await harness.executeCheckpoint(
+      { ...continuePlan('continue after the extension'), decisions: [assumedDecision] },
+      { turn: 4 },
+    )
+    const extended = JSON.parse(readFileSync(checkpointPath(harness, 4), 'utf8')) as {
+      epoch?: unknown
+    }
+    expect(extended.epoch).toEqual(epoch)
+
+    // An edit and revert still advances the material counter: the old checkpoint
+    // epoch no longer matches, so its assumption cannot be re-authenticated.
+    const status = harness.ctx.get('goalContinuityStatus') as {
+      epochFor(agent: unknown): { materialCounter: number } | undefined
+    }
+    harness.ctx.emit('goal/changed', {
+      agent: harness.agent,
+      change: {
+        operation: 'edit',
+        ref: { id: goal.id as never, revision: goal.revision + 1 },
+        goal: { ...goal, objective: 'Ship a different migration.' },
+      },
+    } as never)
+    harness.ctx.emit('goal/changed', {
+      agent: harness.agent,
+      change: {
+        operation: 'edit',
+        ref: { id: goal.id as never, revision: goal.revision + 2 },
+        goal: { ...goal, objective: goal.objective },
+      },
+    } as never)
+    expect(status.epochFor(harness.agent)?.materialCounter).toBe(2)
+    await expect(
+      harness.executeCheckpoint(
+        { ...continuePlan('continue after the revert'), decisions: [assumedDecision] },
+        { turn: 5 },
+      ),
+    ).rejects.toThrow(
+      /no matching trusted host assumption|no longer authenticated|epoch|persisted question review is missing/u,
+    )
+  })
+
+  it('blocks once when the steered wall-question turn ends without a dispatched ask', async () => {
+    const harness = await reachWallQuestion()
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 3)
+    goalMessage(harness, goal, goal.roundsStarted)
+    turnEnd(harness, COMPLETED, 3)
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(1)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(harness.goals.goal?.blockedReason?.message).toContain('wall-question steer failed')
+  })
+
+  it('resumes on the confirmed wall-question route without a duplicate ask', async () => {
+    const harness = await reachWallQuestion()
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 3)
+    goalMessage(harness, goal, goal.roundsStarted)
+    const gate = await harness.questionGate(WALL_ASK, { pending: true })
+    expect(gate.allowed).toBe(true)
+    // While the wall question is outstanding the same decision is refused.
+    const duplicate = await harness.questionGate(WALL_ASK, { pending: true })
+    expect(duplicate.allowed).toBe(false)
+    await harness.executeCheckpoint(
+      {
+        ...continuePlan('continue on the narrowed route'),
+        bottleneck: {
+          id: 'wall-route',
+          owner: 'lead',
+          action: 'user_decision',
+          blockingLanes: [],
+        },
+        decisions: [],
+      },
+      { turn: 3 },
+    )
+    turnEnd(harness, COMPLETED, 3)
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(2)
+    expect(harness.goals.goal?.activation).toBe('armed')
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    // The supervisor issued exactly one wall steer and never reissued it.
+    expect(harness.followups).toHaveLength(1)
+  })
 })
+
+async function reachWallQuestion(): Promise<ReturnType<typeof createHarness>> {
+  const harness = createHarness({
+    reviewVerdict: WALL_VERDICT,
+    config: { recovery: { maxContinuityStops: 1 } },
+    initialGoal: {},
+  })
+  for (const turn of [1, 2]) {
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, turn)
+    goalMessage(harness, goal, goal.roundsStarted)
+    turnEnd(harness, FINAL, turn)
+    await settle(harness)
+  }
+  expect(harness.followups).toHaveLength(1)
+  expect(harness.goals.goal?.activation).toBe('disarmed')
+  return harness
+}

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { type Config, goalContinuityStateDirectory } from '../lib/index.js'
 import {
@@ -198,6 +199,12 @@ describe('host assumption record', () => {
       ).toBe(
         `.dsh/goal-continuity/${createHash('sha256').update(harness.session.id).digest('hex').slice(0, 16)}/assumptions/${gate.callId}.json`,
       )
+      // The record's root is the repository's ignored local-state directory.
+      const ignore = readFileSync(
+        fileURLToPath(new URL('../../../.gitignore', import.meta.url)),
+        'utf8',
+      )
+      expect(ignore.split('\n').map((line) => line.trim())).toContain('.dsh/')
     } finally {
       await cleanup()
     }

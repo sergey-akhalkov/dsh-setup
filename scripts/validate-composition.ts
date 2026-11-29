@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join, relative } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
 import { HINDSIGHT_PACKAGE } from './lib/hindsight.ts'
 import { type RepositoryFile, scanMachinePaths } from './lib/scan.ts'
@@ -73,7 +74,7 @@ function tail(text: string, lines = 6): string {
 }
 
 /** One top-level row block from a `--dump-config` document, for targeted assertions. */
-function rowBlock(dump: string, id: string): string {
+export function rowBlock(dump: string, id: string): string {
   const lines = dump.split('\n')
   const start = lines.findIndex((line) => line.trim() === `- id: ${id}`)
   if (start === -1) return ''
@@ -102,7 +103,7 @@ function rowConfig(row: string): Record<string, unknown> {
 }
 
 /** The nested recovery policy, which a row line check cannot prove. */
-function assertRecoveryEnabled(row: string, label: string): void {
+export function assertGoalContinuityDefaults(row: string, label: string): void {
   const recovery = rowConfig(row).recovery
   if (
     typeof recovery !== 'object' ||
@@ -329,7 +330,7 @@ function main(): number {
             throw new Error(`goal-continuity row lacks "${expected}"`)
           }
         }
-        assertRecoveryEnabled(row, 'enabled goal-continuity row')
+        assertGoalContinuityDefaults(row, 'enabled goal-continuity row')
       })
 
       step('mount the read-only goal reviewer preset', () => {
@@ -503,7 +504,7 @@ function main(): number {
             throw new Error(`disabled goal-continuity row lacks "${expected}"`)
           }
         }
-        assertRecoveryEnabled(row, 'disabled goal-continuity row')
+        assertGoalContinuityDefaults(row, 'disabled goal-continuity row')
       })
 
       const issueTriageDisabled = run(
@@ -588,4 +589,6 @@ function main(): number {
   return 0
 }
 
-process.exitCode = main()
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = main()
+}
