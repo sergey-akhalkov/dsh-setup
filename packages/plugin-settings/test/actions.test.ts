@@ -59,6 +59,9 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
       ? (behaviour.afterFreshRevision ?? behaviour.afterRevision ?? behaviour.revision ?? 3)
       : (behaviour.afterRevision ?? behaviour.revision ?? 3),
     writable,
+    // Keep a cached controller value in the fixture: the unchanged re-read must
+    // consult the mirror, so a regression to this value is caught.
+    value: { ...VALUE },
   })
   return {
     forms: {
@@ -764,7 +767,6 @@ describe('apply-only import', () => {
         ensure: async () => undefined,
         load: async () => {
           failed = true
-          throw new Error('offline')
         },
       }),
     }
@@ -775,6 +777,63 @@ describe('apply-only import', () => {
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results[0]).toMatchObject({ id: 'dsh-setup-a', status: 'unconfirmed' })
+    expect(outcome.results[1]).toEqual({
+      id: 'dsh-setup-b',
+      status: 'rejected',
+      classification: 'refused',
+      reason: 'the settings snapshot is stale and could not be refreshed',
+    })
+  })
+
+  it('refuses an unchanged row when the mirror turns stale before its check', async () => {
+    let stale = false
+    let loads = 0
+    const calls: string[] = []
+    // Row b moved from 3 to 9 while the mirror became stale; the refused a
+    // write does not refresh it, so b must be refused rather than unchanged.
+    const held = { ...VALUE, count: 3 }
+    const forms: ConfigFormsLike = {
+      get: (id) => ({
+        getSnapshot: () => ({ revision: 3, writable: true, value: { ...VALUE, count: 9 } }),
+        async mutate() {
+          calls.push(id)
+          stale = true
+          return false
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error: stale ? 'refresh failed' : null,
+          view: {
+            writable: true,
+            hasDocument: true,
+            namespaces: [
+              { ns: 'dsh-setup-a', schema: {}, value: undefined, revision: 3 },
+              { ns: 'dsh-setup-b', schema: {}, value: held, revision: 3 },
+            ],
+          },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+        load: async () => {
+          loads += 1
+        },
+      }),
+    }
+    const outcome = await importSettings(
+      forms,
+      [settingsRow({ ns: 'dsh-setup-a' }), settingsRow({ ns: 'dsh-setup-b' })],
+      doc({ 'dsh-setup-a': { count: 7 }, 'dsh-setup-b': { count: 3 } }),
+    )
+    if (!outcome.ok) throw new Error('unexpected refusal')
+    expect(loads).toBe(1)
+    expect(calls).toEqual(['dsh-setup-a'])
+    expect(outcome.results[0]).toEqual({
+      id: 'dsh-setup-a',
+      status: 'rejected',
+      classification: 'refused',
+    })
     expect(outcome.results[1]).toEqual({
       id: 'dsh-setup-b',
       status: 'rejected',

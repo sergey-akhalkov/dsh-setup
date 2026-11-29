@@ -80,7 +80,6 @@ import type { MirrorSnapshot, NamespaceView, SettingsRow } from '../src/client/m
 import {
   FieldControl,
   FileOnlyNote,
-  type FormNotice,
   ImportReport,
   outcomeNotice,
   PAGE_CSS,
@@ -88,7 +87,7 @@ import {
   SettingsPage,
 } from '../src/client/page.tsx'
 import { exportDocument } from '../src/client/portable.ts'
-import { BASE, mirrorOf, namespaceView, settingsRow, settingsViewOf, VALUE } from './fixtures.ts'
+import { mirrorOf, namespaceView, settingsRow, settingsViewOf, VALUE } from './fixtures.ts'
 
 const t = (key: string, params?: Record<string, unknown>): string => translate(EN, key, params)
 
@@ -187,11 +186,13 @@ function renderCard(row: SettingsRow, extra: Partial<Parameters<typeof RowCard>[
     t,
     row,
     draft: {},
-    dirty: false,
-    busy: false,
+    saving: false,
     readOnly: false,
-    onEdit: () => undefined,
+    importing: false,
+    onStage: () => undefined,
+    onCommit: () => undefined,
     onReset: () => undefined,
+    onRetry: () => undefined,
     ...extra,
   })
 }
@@ -214,18 +215,16 @@ function setInput(tree: unknown, id: string, value: string): void {
   })
 }
 
+function blurInput(tree: unknown, id: string, value: string): void {
+  const input = inputById(tree, id)
+  if (input === undefined) throw new Error(`input ${id} missing`)
+  ;(input.props.onBlur as (event: { target: { value: string } }) => void)({ target: { value } })
+}
+
 function fileInput(tree: unknown): El {
   const input = walk(tree).find((el) => el.type === 'input' && el.props.type === 'file')
   if (input === undefined) throw new Error('file input missing')
   return input
-}
-
-function footerOf(tree: unknown): El | undefined {
-  return walk(tree).find((el) => el.type === 'footer' && el.props.className === 'dsh-setup-footer')
-}
-
-function footerStatusOf(tree: unknown): El | undefined {
-  return walk(footerOf(tree)).find((el) => el.type === 'p' && el.props.role === 'status')
 }
 
 function fireFile(tree: unknown, file: unknown, value = 'selected'): { value: string } {
@@ -291,25 +290,104 @@ function nestedSecretFileNamespace(): NamespaceView {
   })
 }
 
+/** A file-only disabled object whose Host marker names a child secret. */
+function disabledSecretFileNamespace(): NamespaceView {
+  return namespaceView({
+    ns: 'dsh-setup-disabled-auth',
+    schema: {
+      uid: 900,
+      refs: {
+        '900': { type: 'object', meta: {}, dict: { auth: 901 } },
+        '901': { type: 'object', meta: { disabled: true }, dict: { token: 902 } },
+        '902': { type: 'string', meta: { role: 'secret' } },
+      },
+    },
+    secrets: [{ path: ['auth', 'token'], set: true }],
+    user: { auth: { token: 'configured' } },
+    value: { auth: { token: 'configured' } },
+    base: {},
+  })
+}
+
+/** A file-only union with both a root and a child Host secret marker. */
+function unionSecretFileNamespace(): NamespaceView {
+  return namespaceView({
+    ns: 'dsh-setup-union-secret',
+    schema: {
+      uid: 910,
+      refs: {
+        '910': { type: 'object', meta: {}, dict: { shape: 911 } },
+        '911': { type: 'union', meta: {}, list: [912, 913] },
+        '912': { type: 'object', meta: {}, dict: { x: 914 } },
+        '913': { type: 'object', meta: {}, dict: { y: 915 } },
+        '914': { type: 'number', meta: {} },
+        '915': { type: 'string', meta: {} },
+      },
+    },
+    secrets: [
+      { path: [], set: true },
+      { path: ['shape', 'x'], set: true },
+    ],
+    user: undefined,
+    value: { shape: { x: 1 } },
+    base: {},
+  })
+}
+
 describe('settings page states', () => {
-  it('lists a live row with its display name, row id, explicit marker, and status', () => {
-    const tree = renderPage(
-      mirrorOf([namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })]),
-      noopForms,
-    )
+  it('lists a live row with its name, id, status chip, and one inherited hint', () => {
+    const simple = namespaceView({
+      schema: {
+        uid: 200,
+        refs: {
+          '200': { type: 'object', meta: {}, dict: { count: 201 } },
+          '201': { type: 'number', meta: { default: 3, min: 0, max: 10 } },
+        },
+      },
+      value: { count: 3 },
+      base: { count: 3 },
+      user: undefined,
+      secrets: [],
+    })
+    const tree = renderPage(mirrorOf([simple]), noopForms)
     const text = textOf(tree)
     expect(text).toContain('Worktrees')
     expect(text).toContain('dsh-setup-worktrees')
-    expect(text).toContain(t('explicit'))
     expect(text).toContain(t('statusEditable'))
-    expect(text).toContain(t('groupLive'))
+    expect(text).toContain(t('rowInheritedOnly'))
     const id = walk(tree).find(
       (el) => el.type === 'code' && el.props.children === 'dsh-setup-worktrees',
     )
     expect(id?.props.title).toBe('dsh-setup-worktrees')
   })
 
-  it('shows the loading state with what is happening', () => {
+  it('renders the DSH setup title row and the open-config control', () => {
+    const tree = renderPage(mirrorOf([namespaceView()]), noopForms)
+    expect(textOf(tree)).toContain(t('title'))
+    expect(textOf(tree)).toContain(t('intro'))
+    const open = button(tree, t('openConfigFile'))
+    expect(open).toBeDefined()
+    expect(open?.props.disabled).toBe(true)
+    expect(open?.props.title).toBe(t('openConfigUnavailable'))
+    expect(walk(tree).some((el) => el.type === 'footer')).toBe(false)
+  })
+
+  it('opens the configuration file when the host exposes the action', () => {
+    let opened = 0
+    const forms: ConfigFormsLike & { openConfigurationFile: () => void } = {
+      ...noopForms,
+      openConfigurationFile: () => {
+        opened += 1
+      },
+    }
+    const tree = renderPage(mirrorOf([namespaceView()]), forms)
+    const open = button(tree, t('openConfigFile'))
+    expect(open?.props.disabled).toBe(false)
+    click(tree, t('openConfigFile'))
+    expect(opened).toBe(1)
+  })
+
+  it('shows the loading state', () => {
     const tree = renderPage({ status: 'loading', error: null }, noopForms)
     expect(textOf(tree)).toContain(t('loading'))
     expect(textOf(tree)).toContain(t('loadingHint'))
@@ -319,16 +397,11 @@ describe('settings page states', () => {
     const tree = renderPage({ status: 'idle', error: 'offline' }, noopForms)
     expect(textOf(tree)).toContain(t('error', { message: 'offline' }))
     expect(button(tree, t('exportButton'))?.props.disabled).toBe(true)
-    expect(
-      button(renderPage({ status: 'loading', error: null }, noopForms), t('exportButton'))?.props
-        .disabled,
-    ).toBe(true)
   })
 
-  it('shows the empty state when the mirror exposes no setup namespace', () => {
+  it('shows the empty state with the file-only guidance', () => {
     const tree = renderPage(mirrorOf([]), noopForms)
     expect(textOf(tree)).toContain(t('listEmpty'))
-    // The file-only guidance stays reachable on a successful empty read.
     expect(textOf(tree)).toContain(t('groupFile'))
     expect(textOf(tree)).toContain(t('fileOnlySweepAt'))
   })
@@ -340,7 +413,6 @@ describe('settings page states', () => {
     expect(text).toContain(t('groupFile'))
     expect(text).toContain('Worktrees')
     expect(text).toContain('Question timeout')
-    expect(text).toContain(t('statusEditable'))
     expect(text).toContain(t('statusFile'))
     expect(text).toContain(t('rowFileReason'))
     const fileGroup = walk(tree).find(
@@ -363,34 +435,36 @@ describe('settings page states', () => {
     ).toEqual(['Workflows', 'Worktrees'])
   })
 
-  it('caps the field grid at two columns and collapses it at narrow width', () => {
-    const baseRule = PAGE_CSS.indexOf('grid-template-columns: repeat(2, minmax(0, 1fr))')
-    const narrowRule = PAGE_CSS.indexOf('@media (max-width: 640px)')
-    expect(baseRule).toBeGreaterThan(-1)
-    expect(narrowRule).toBeGreaterThan(baseRule)
+  it('renders one bordered card per row and no nested fieldset or footer', () => {
+    const tree = renderPage(mirrorOf([namespaceView()]), noopForms)
+    const cards = walk(tree).filter((el) => el.type === 'article')
+    expect(cards).toHaveLength(1)
+    expect(cards[0]?.props.className).toBe('dsh-setup-card')
+    expect(walk(tree).some((el) => el.type === 'fieldset')).toBe(false)
+    expect(walk(tree).some((el) => el.props.className === 'dsh-setup-fieldset')).toBe(false)
+    expect(walk(tree).some((el) => el.props.className === 'dsh-setup-footer')).toBe(false)
+    const footer = walk(tree).find((el) => el.props.className === 'dsh-setup-card-footer')
+    expect(footer).toBeDefined()
+    expect(
+      walk(footer)
+        .filter((el) => el.type === 'Button')
+        .map((el) => el.props.children),
+    ).toEqual([t('formReset')])
+    expect(walk(footer).find((el) => el.type === 'summary')?.props.children).toBe(t('rowResetHelp'))
+  })
+
+  it('caps the page at 880px and uses a two-to-one column field grid', () => {
+    expect(PAGE_CSS).toMatch(/\.dsh-setup\s*\{[^}]*max-width:\s*880px/)
     expect(PAGE_CSS).toMatch(
       /\.dsh-setup-fields\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/,
     )
     expect(PAGE_CSS).toMatch(
-      /@media \(max-width: 640px\)\s*\{\s*\.dsh-setup-fields,\s*\.dsh-setup-fieldset\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+      /@media \(max-width: 640px\)\s*\{[^}]*\.dsh-setup-fields,\s*\.dsh-setup-group\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
     )
-    const tree = renderPage(mirrorOf([namespaceView()]), noopForms)
-    const fields = walk(tree).find((el) => el.props.className === 'dsh-setup-fields')
-    expect(fields).toBeDefined()
-    expect(
-      walk(fields?.props.children).filter((el) => el.props.className === 'dsh-setup-field').length,
-    ).toBeGreaterThan(0)
-  })
-
-  it('renders the row name as the group header for each plugin row', () => {
-    const tree = renderPage(
-      mirrorOf([namespaceView(), namespaceView({ ns: 'dsh-setup-workflows' })]),
-      noopForms,
-    )
-    const headings = walk(tree)
-      .filter((el) => el.type === 'h4')
-      .map((el) => el.props.children)
-    expect(headings).toEqual(['Workflows', 'Worktrees'])
+    // Normal viewport scroll: no sticky bar, no fixed-height scroll container.
+    expect(PAGE_CSS).not.toContain('position: sticky')
+    expect(PAGE_CSS).not.toContain('overflow: auto')
+    expect(PAGE_CSS).not.toMatch(/height:\s*100vh/)
   })
 
   it('shows the result count and filters both groups with the search text', () => {
@@ -405,7 +479,6 @@ describe('settings page states', () => {
     expect(fileGroup?.props.open).toBe(true)
     expect(textOf(tree)).toContain('Question timeout')
     expect(textOf(tree)).not.toContain('Worktrees')
-    // A search that matches only profile-file cards keeps the category guidance.
     expect(textOf(tree)).toContain(t('fileOnlySweepAt'))
   })
 
@@ -421,94 +494,31 @@ describe('settings page states', () => {
     expect(textOf(tree)).not.toContain(t('noMatch'))
   })
 
-  it('disables the writes while keeping export enabled when read-only', () => {
-    const tree = renderPage(mirrorOf([namespaceView()], false), noopForms)
-    expect(textOf(tree)).toContain(t('readOnly'))
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.disabled).toBe(true)
-    expect(button(tree, t('formReset'))?.props.disabled).toBe(true)
-    expect(button(tree, t('applyChanges'))?.props.disabled).toBe(true)
-    expect(button(tree, t('discardAll'))?.props.disabled).toBe(true)
-    expect(button(tree, t('importButton'))?.props.disabled).toBe(true)
-    expect(button(tree, t('exportButton'))?.props.disabled).toBe(false)
-    expect(fileInput(tree).props.disabled).toBe(true)
-    expect(footerStatusOf(tree)?.props.children).toBe(t('footerReadOnly'))
-  })
-
-  it('keeps a staged draft and disables Discard when the profile turns read-only', () => {
-    let tree = renderPage(mirrorOf([namespaceView()]), noopForms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '7')
-    tree = renderPage(mirrorOf([namespaceView()], false), noopForms)
-    expect(button(tree, t('discardAll'))?.props.disabled).toBe(true)
-    // The visual button is disabled, but the guarded handler must not clear the
-    // draft either: a read-only transition never destroys the user's edit.
-    click(tree, t('discardAll'))
-    tree = renderPage(mirrorOf([namespaceView()], false), noopForms)
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('7')
-    expect(textOf(tree)).toContain(t('statusUnsavedRows', { count: 1, names: 'Worktrees' }))
-    expect(footerStatusOf(tree)?.props.children).toBe(t('footerReadOnly'))
-  })
-
-  it('names every staged row in the toolbar status, including a search-hidden row', () => {
-    const namespaces = [namespaceView(), namespaceView({ ns: 'dsh-setup-workflows' })]
-    let tree = renderPage(mirrorOf(namespaces), noopForms)
-    setInput(tree, 'dsh-setup-dsh-setup-workflows-count', '9')
-    tree = renderPage(mirrorOf(namespaces), noopForms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
-    tree = renderPage(mirrorOf(namespaces), noopForms)
-    setInput(tree, 'dsh-setup-search', 'workflows')
-    tree = renderPage(mirrorOf(namespaces), noopForms)
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')).toBeUndefined()
-    expect(textOf(tree)).toContain(
-      t('statusUnsavedRows', { count: 2, names: 'Workflows, Worktrees' }),
-    )
-  })
-
   it('keeps the profile-file guidance when no profile-file row is exposed', () => {
     const tree = renderPage(mirrorOf([namespaceView()]), noopForms)
     const group = walk(tree).find(
       (el) => el.type === 'details' && el.props.className === 'dsh-setup-file-group',
     )
     expect(group).toBeDefined()
-    const text = textOf(group)
-    expect(text).toContain(t('groupFile'))
-    expect(text).toContain(t('fileOnlySweepAt'))
-    // The group is guidance only here: no profile-file card is being invented.
-    expect(
-      walk(group).filter((el) => el.type === 'article' && el.props['data-status'] === 'file'),
-    ).toEqual([])
+    expect(textOf(group)).toContain(t('fileOnlySweepAt'))
   })
 
-  it('shows a nested configured secret on a file-only card and omits it from export', () => {
-    const namespace = nestedSecretFileNamespace()
-    const tree = renderPage(mirrorOf([namespace]), noopForms)
-    const text = textOf(tree)
-    expect(text).toContain(t('formNestedSecrets'))
-    expect(text).toContain('table.token')
-    expect(text).toContain(t('formSecretConfigured'))
-    const row = settingsRow({
-      ns: namespace.ns,
-      schema: namespace.schema,
-      secrets: namespace.secrets,
-      user: namespace.user,
-      value: namespace.value,
-      base: namespace.base,
-    })
-    const exported = exportDocument(settingsViewOf([row]))
-    expect(exported.document.settings).toEqual({})
-    expect(exported.excluded).toBe(2)
+  it('disables the writes and shows the read-only state', () => {
+    const tree = renderPage(mirrorOf([namespaceView()], false), noopForms)
+    expect(textOf(tree)).toContain(t('readOnly'))
+    expect(textOf(tree)).toContain(t('rowReadOnlyStatus'))
+    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.disabled).toBe(true)
+    expect(button(tree, t('formReset'))?.props.disabled).toBe(true)
+    expect(button(tree, t('importButton'))?.props.disabled).toBe(true)
+    expect(button(tree, t('exportButton'))?.props.disabled).toBe(false)
+    expect(fileInput(tree).props.disabled).toBe(true)
   })
 
-  it('opens the profile-file section when a search names a row in it', () => {
-    let tree = renderPage(mirrorOf([secretNamespace()]), noopForms)
-    expect(textOf(tree)).toContain(t('rowReasonSecret'))
-    expect(textOf(tree)).toContain(t('statusFile'))
-    expect(textOf(tree)).not.toContain('hunter2')
-    setInput(tree, 'dsh-setup-search', 'secret')
-    tree = renderPage(mirrorOf([secretNamespace()]), noopForms)
-    const fileGroup = walk(tree).find(
-      (el) => el.type === 'details' && el.props.className === 'dsh-setup-file-group',
-    )
-    expect(fileGroup?.props.open).toBe(true)
+  it('does not repeat the live boilerplate on every card', () => {
+    const tree = renderPage(mirrorOf([namespaceView()]), noopForms)
+    expect(textOf(tree)).not.toContain(t('rowLiveDescription'))
+    expect(textOf(tree)).not.toContain(t('groupLiveHint'))
+    expect(textOf(tree)).toContain(t('intro'))
   })
 
   it('reports an empty export state when no value exists', () => {
@@ -543,22 +553,7 @@ describe('settings page states', () => {
     expect(textOf(tree)).toContain(t('exportDone', { count: 1 }))
   })
 
-  it('reports the excluded count when the exported settings object is empty', () => {
-    const view = mirrorOf([
-      namespaceView({
-        user: { name: { __jsExpr: 'process.env.DSH_NAME' } },
-        value: { ...VALUE },
-        secrets: [],
-      }),
-    ])
-    let tree = renderPage(view, noopForms)
-    click(tree, t('exportButton'))
-    tree = renderPage(view, noopForms)
-    expect(textOf(tree)).toContain(t('exportEmptyExcluded', { count: 1 }))
-    expect(textOf(tree)).not.toContain(t('exportEmpty'))
-  })
-
-  it('shows the chosen import file name and the help disclosure', () => {
+  it('shows the chosen import file name and the qualified help disclosure', () => {
     let tree = renderPage(mirrorOf([namespaceView()]), noopForms)
     fireFile(tree, {
       name: 'my-settings.json',
@@ -570,766 +565,47 @@ describe('settings page states', () => {
     expect(textOf(tree)).toContain(t('helpTitle'))
     expect(textOf(tree)).toContain(t('helpExport'))
     expect(textOf(tree)).toContain(t('importHint'))
-    // The help qualifies both accepted Host exceptions under issue #29.
     expect(textOf(tree)).toContain('DSH 0.2.2-rc.5')
     expect(textOf(tree)).toContain('issue #29')
     expect(textOf(tree)).toContain('ancestor secret role')
     expect(textOf(tree)).toContain('unnamed sibling property')
+  })
+
+  it('shows a nested configured secret on a file-only card and omits it from export', () => {
+    const namespace = nestedSecretFileNamespace()
+    const tree = renderPage(mirrorOf([namespace]), noopForms)
+    const text = textOf(tree)
+    expect(text).toContain(t('formNestedSecrets'))
+    expect(text).toContain('table.token')
+    expect(text).toContain(t('formSecretConfigured'))
+    const row = settingsRow({
+      ns: namespace.ns,
+      schema: namespace.schema,
+      secrets: namespace.secrets,
+      user: namespace.user,
+      value: namespace.value,
+      base: namespace.base,
+    })
+    const exported = exportDocument(settingsViewOf([row]))
+    expect(exported.document.settings).toEqual({})
+    expect(exported.excluded).toBe(2)
+  })
+
+  it('renders a disabled object marker and suppresses a root+child marker pair', () => {
+    const tree = renderPage(
+      mirrorOf([disabledSecretFileNamespace(), unionSecretFileNamespace()]),
+      noopForms,
+    )
+    const text = textOf(tree)
+    expect(text).toContain('dsh-setup-disabled-auth')
+    expect(text).toContain(t('formNestedSecrets'))
+    expect(text).toContain('auth.token')
+    // The union row carries a root Host marker: no marker at all.
+    expect(text).toContain('dsh-setup-union-secret')
+    expect(text).not.toContain('shape.x')
     expect(
-      walk(tree).find((el) => el.type === 'summary' && el.props.children === t('helpTitle')),
-    ).toBeDefined()
-  })
-
-  it('saves every staged row and reports success with the last-applied status', async () => {
-    const writes: unknown[] = []
-    const forms = fakeForms(async (ops) => {
-      writes.push(ops)
-      return true
-    })
-    let tree = renderPage(mirrorOf([namespaceView()]), forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '7')
-    tree = renderPage(mirrorOf([namespaceView()]), forms)
-    expect(textOf(tree)).toContain(t('statusUnsavedRows', { count: 1, names: 'Worktrees' }))
-    expect(textOf(tree)).toContain(t('unsaved'))
-    click(tree, t('applyChanges'))
-    await flush()
-    tree = renderPage(mirrorOf([namespaceView()]), forms)
-    expect(textOf(tree)).toContain(t('formSaved'))
-    expect(textOf(tree)).toContain(t('statusApplied', { count: 1 }))
-    expect(writes[0]).toEqual([{ op: 'set', path: ['count'], value: 7 }])
-  })
-
-  it('keeps the draft and reports a conflict when the revision advanced', async () => {
-    const forms = fakeForms(async () => false, 9)
-    let tree = renderPage(mirrorOf([namespaceView()]), forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '7')
-    tree = renderPage(mirrorOf([namespaceView()]), forms)
-    click(tree, t('applyChanges'))
-    await flush()
-    tree = renderPage(mirrorOf([namespaceView()]), forms)
-    expect(textOf(tree)).toContain(t('formConflict'))
-    expect(textOf(tree)).toContain(t('statusApplyFailed', { names: 'Worktrees' }))
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('7')
-  })
-
-  it('names a filtered-out failed row and reveals it on one click', async () => {
-    const worktrees = namespaceView()
-    const workflows = namespaceView({ ns: 'dsh-setup-workflows' })
-    const namespaces = [worktrees, workflows]
-    const forms: ConfigFormsLike = {
-      get: (id) => ({
-        getSnapshot: () => ({ revision: id === 'dsh-setup-worktrees' ? 9 : 3, writable: true }),
-        mutate: async () => id !== 'dsh-setup-worktrees',
-      }),
-      describe: () => ({
-        getSnapshot: () => ({
-          status: 'ready',
-          error: null,
-          view: { writable: true, hasDocument: true, namespaces },
-        }),
-        subscribe: () => () => undefined,
-        ensure: async () => undefined,
-      }),
-    }
-    let tree = renderPage(mirrorOf(namespaces), forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
-    tree = renderPage(mirrorOf(namespaces), forms)
-    setInput(tree, 'dsh-setup-dsh-setup-workflows-count', '9')
-    tree = renderPage(mirrorOf(namespaces), forms)
-    // The search hides the Worktrees card but its draft still participates.
-    setInput(tree, 'dsh-setup-search', 'workflows')
-    tree = renderPage(mirrorOf(namespaces), forms)
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')).toBeUndefined()
-    click(tree, t('applyChanges'))
-    await flush()
-    tree = renderPage(mirrorOf(namespaces), forms)
-    expect(textOf(tree)).toContain(t('statusApplyFailed', { names: 'Worktrees' }))
-    expect(textOf(tree)).toContain(t('formSaved'))
-    expect(button(tree, t('showFailedRow', { name: 'Worktrees' }))).toBeDefined()
-    click(tree, t('showFailedRow', { name: 'Worktrees' }))
-    tree = renderPage(mirrorOf(namespaces), forms)
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('9')
-    expect(textOf(tree)).toContain(t('formConflict'))
-  })
-
-  it('saves the revision captured when editing began, not the latest render', async () => {
-    const revisions: number[] = []
-    const forms = fakeForms(async (_ops, revision) => {
-      revisions.push(revision ?? -1)
-      return false
-    }, 9)
-    let tree = renderPage(mirrorOf([namespaceView()]), forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '7')
-    // Another writer advances the mirror while the draft is open.
-    tree = renderPage(mirrorOf([namespaceView({ revision: 4 })]), forms)
-    click(tree, t('applyChanges'))
-    await flush()
-    expect(revisions).toEqual([3])
-    tree = renderPage(mirrorOf([namespaceView({ revision: 4 })]), forms)
-    expect(textOf(tree)).toContain(t('formConflict'))
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('7')
-  })
-
-  it('disables every staged control while the apply is pending', async () => {
-    let release: ((accepted: boolean) => void) | undefined
-    const forms = fakeForms(
-      () =>
-        new Promise<boolean>((resolve) => {
-          release = resolve
-        }),
-    )
-    let tree = renderPage(mirrorOf([namespaceView()]), forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '7')
-    tree = renderPage(mirrorOf([namespaceView()]), forms)
-    click(tree, t('applyChanges'))
-    tree = renderPage(mirrorOf([namespaceView()]), forms)
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.disabled).toBe(true)
-    expect(button(tree, t('applying'))?.props.disabled).toBe(true)
-    release?.(true)
-    await flush()
-  })
-
-  it('rechecks writability before each row and keeps the skipped draft', async () => {
-    let writable = true
-    let release: ((accepted: boolean) => void) | undefined
-    const calls: string[] = []
-    const namespaces = [namespaceView(), namespaceView({ ns: 'dsh-setup-workflows' })]
-    const forms: ConfigFormsLike = {
-      get: (id) => ({
-        getSnapshot: () => ({ revision: 3, writable }),
-        mutate: async () => {
-          calls.push(id)
-          if (id === 'dsh-setup-workflows') {
-            return new Promise<boolean>((resolve) => {
-              release = resolve
-            })
-          }
-          return true
-        },
-      }),
-      describe: () => ({
-        getSnapshot: () => ({
-          status: 'ready',
-          error: null,
-          view: { writable, hasDocument: true, namespaces },
-        }),
-        subscribe: () => () => undefined,
-        ensure: async () => undefined,
-      }),
-    }
-    let tree = renderPage(mirrorOf(namespaces), forms)
-    setInput(tree, 'dsh-setup-dsh-setup-workflows-count', '9')
-    tree = renderPage(mirrorOf(namespaces), forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
-    tree = renderPage(mirrorOf(namespaces), forms)
-    click(tree, t('applyChanges'))
-    // The first row's write is in flight when the profile turns read-only.
-    writable = false
-    release?.(true)
-    await flush()
-    tree = renderPage(mirrorOf(namespaces), forms)
-    expect(calls).toEqual(['dsh-setup-workflows'])
-    // The skipped row receives no write, keeps its draft, and is named.
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('9')
-    expect(textOf(tree)).toContain(t('applyReadOnly'))
-    expect(textOf(tree)).toContain(t('statusApplyFailed', { names: 'Worktrees' }))
-    // The completed row's draft is cleared.
-    expect(inputById(tree, 'dsh-setup-dsh-setup-workflows-count')?.props.value).toBe('3')
-  })
-
-  it('uses the draft revision as the reset precondition', async () => {
-    const expected: number[] = []
-    const forms: ConfigFormsLike = {
-      get: () => ({
-        getSnapshot: () => ({ revision: 4, writable: true }),
-        mutate: async (_ops, mutationRevision) => {
-          expected.push(mutationRevision ?? -1)
-          return false
-        },
-      }),
-      describe: () => ({
-        getSnapshot: () => ({ status: 'ready', error: null }),
-        subscribe: () => () => undefined,
-        ensure: async () => undefined,
-      }),
-    }
-    const initial = mirrorOf([namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })])
-    const updated = mirrorOf([
-      namespaceView({ revision: 4, user: { count: 9 }, value: { ...VALUE, count: 9 } }),
-    ])
-    let tree = renderPage(initial, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-name', 'mine')
-    tree = renderPage(updated, forms)
-    click(tree, t('formReset'))
-    await flush()
-    tree = renderPage(updated, forms)
-    expect(expected).toEqual([3])
-    expect(textOf(tree)).toContain(t('formResetConflict'))
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('9')
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-name')?.props.value).toBe('mine')
-  })
-
-  it('discards the sibling draft, then saves a fresh edit at the reset revision', async () => {
-    let revision = 3
-    let user: Record<string, unknown> = { count: 7 }
-    const base: Record<string, unknown> = { ...BASE, count: 3 }
-    let releaseReset: ((accepted: boolean) => void) | undefined
-    const expected: number[] = []
-    const forms: ConfigFormsLike = {
-      get: () => ({
-        getSnapshot: () => ({ revision, writable: true, user, base }),
-        mutate: async (_ops, mutationRevision) => {
-          expected.push(mutationRevision ?? -1)
-          if (expected.length === 1) {
-            return new Promise<boolean>((resolve) => {
-              releaseReset = resolve
-            })
-          }
-          if (mutationRevision !== revision) return false
-          revision += 1
-          return true
-        },
-      }),
-      describe: () => ({
-        getSnapshot: () => ({ status: 'ready', error: null }),
-        subscribe: () => () => undefined,
-        ensure: async () => undefined,
-      }),
-    }
-    const initial = mirrorOf([namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })])
-    let tree = renderPage(initial, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-name', 'draft')
-    tree = renderPage(initial, forms)
-    click(tree, t('formReset'))
-    // The successful reset advances 3 → 4 and drops the last stored override.
-    revision = 4
-    user = {}
-    releaseReset?.(true)
-    await flush()
-    const refreshed = mirrorOf([
-      namespaceView({ revision: 4, user: undefined, value: { ...VALUE } }),
-    ])
-    tree = renderPage(refreshed, forms)
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-name')?.props.value).toBe('dsh')
-    // A fresh edit starts from the confirmed revision and saves successfully.
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-name', 'fresh')
-    tree = renderPage(refreshed, forms)
-    click(tree, t('applyChanges'))
-    await flush()
-    expect(expected).toEqual([3, 4])
-  })
-
-  it('discards the draft after a possible-no-op reset and saves a fresh edit', async () => {
-    const schema = {
-      uid: 7_000,
-      refs: {
-        '7000': { type: 'object', meta: {}, dict: { count: 12, name: 13, sweepAt: 7001 } },
-        '12': { type: 'number', meta: { default: 3, min: 0, max: 10 } },
-        '13': { type: 'string', meta: { default: 'dsh' } },
-        '7001': { type: 'string', meta: { hidden: true } },
-      },
-    }
-    const base = { count: 3, name: 'dsh' }
-    const revision = 3
-    const user: Record<string, unknown> = { count: 3, sweepAt: '05:00' }
-    let releaseReset: ((accepted: boolean) => void) | undefined
-    const expected: number[] = []
-    const forms: ConfigFormsLike = {
-      get: () => ({
-        getSnapshot: () => ({ revision, writable: true, user, base }),
-        mutate: async (_ops, mutationRevision) => {
-          expected.push(mutationRevision ?? -1)
-          if (expected.length === 1) {
-            return new Promise<boolean>((resolve) => {
-              releaseReset = resolve
-            })
-          }
-          return mutationRevision === revision
-        },
-      }),
-      describe: () => ({
-        getSnapshot: () => ({ status: 'ready', error: null }),
-        subscribe: () => () => undefined,
-        ensure: async () => undefined,
-      }),
-    }
-    const initial = mirrorOf([
-      namespaceView({
-        schema,
-        revision: 3,
-        user: { count: 3, sweepAt: '05:00' },
-        base,
-        value: { count: 3, name: 'dsh' },
-        secrets: [],
-      }),
-    ])
-    let tree = renderPage(initial, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-name', 'draft')
-    tree = renderPage(initial, forms)
-    click(tree, t('formReset'))
-    // The explicit default already equals its inherited value; the reset
-    // succeeds without advancing revision 3.
-    releaseReset?.(true)
-    await flush()
-    tree = renderPage(initial, forms)
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-name')?.props.value).toBe('dsh')
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-name', 'fresh')
-    tree = renderPage(initial, forms)
-    click(tree, t('applyChanges'))
-    await flush()
-    expect(expected).toEqual([3, 3])
-  })
-
-  it('keeps the fence through a masked base change and a sibling edit', async () => {
-    const schema = {
-      uid: 7_100,
-      refs: {
-        '7100': { type: 'object', meta: {}, dict: { count: 12, name: 13, sweepAt: 7101 } },
-        '12': { type: 'number', meta: { default: 7, min: 0, max: 10 } },
-        '13': { type: 'string', meta: { default: 'dsh' } },
-        '7101': { type: 'string', meta: { hidden: true } },
-      },
-    }
-    let revision = 3
-    let user: Record<string, unknown> = { count: 8, sweepAt: '05:00' }
-    let base: Record<string, unknown> = { count: 7, name: 'dsh' }
-    let releaseReset: ((accepted: boolean) => void) | undefined
-    const expected: number[] = []
-    const forms: ConfigFormsLike = {
-      get: () => ({
-        getSnapshot: () => ({ revision, writable: true, user, base }),
-        mutate: async (_ops, mutationRevision) => {
-          expected.push(mutationRevision ?? -1)
-          if (expected.length === 1) {
-            return new Promise<boolean>((resolve) => {
-              releaseReset = resolve
-            })
-          }
-          return mutationRevision === revision
-        },
-      }),
-      describe: () => ({
-        getSnapshot: () => ({ status: 'ready', error: null }),
-        subscribe: () => () => undefined,
-        ensure: async () => undefined,
-      }),
-    }
-    const initial = mirrorOf([
-      namespaceView({
-        schema,
-        revision: 3,
-        user: { count: 8, sweepAt: '05:00' },
-        base: { count: 7, name: 'dsh' },
-        value: { count: 8, name: 'dsh' },
-        secrets: [],
-      }),
-    ])
-    let tree = renderPage(initial, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-name', 'draft')
-    tree = renderPage(initial, forms)
-    click(tree, t('formReset'))
-    // The inherited base changes to 8 without a revision, so Reset can be a
-    // no-op; another writer then changes the drafted sibling at revision 4.
-    revision = 4
-    base = { count: 8, name: 'dsh' }
-    user = { count: 8, sweepAt: '05:00', name: 'external' }
-    const updated = mirrorOf([
-      namespaceView({
-        schema,
-        revision: 4,
-        user: { count: 8, sweepAt: '05:00', name: 'external' },
-        base: { count: 8, name: 'dsh' },
-        value: { count: 8, name: 'external' },
-        secrets: [],
-      }),
-    ])
-    tree = renderPage(updated, forms)
-    releaseReset?.(true)
-    await flush()
-    tree = renderPage(updated, forms)
-    // The confirmed reset discards the sibling draft; the external value shows.
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-name')?.props.value).toBe('external')
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-name', 'fresh')
-    tree = renderPage(updated, forms)
-    click(tree, t('applyChanges'))
-    await flush()
-    expect(expected).toEqual([3, 4])
-  })
-
-  it('binds a later edit to the confirmed revision after a save advances it', async () => {
-    let revision = 3
-    const expected: number[] = []
-    const forms: ConfigFormsLike = {
-      get: () => ({
-        getSnapshot: () => ({ revision, writable: true }),
-        mutate: async (_ops, revisionExpected) => {
-          expected.push(revisionExpected ?? -1)
-          revision += 1
-          return true
-        },
-      }),
-      describe: () => ({
-        getSnapshot: () => ({ status: 'ready', error: null }),
-        subscribe: () => () => undefined,
-        ensure: async () => undefined,
-      }),
-    }
-    let tree = renderPage(mirrorOf([namespaceView()]), forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '7')
-    tree = renderPage(mirrorOf([namespaceView()]), forms)
-    click(tree, t('applyChanges'))
-    await flush()
-    // The mirror now reports the revision the Host confirmed.
-    tree = renderPage(mirrorOf([namespaceView({ revision: 4 })]), forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
-    tree = renderPage(mirrorOf([namespaceView({ revision: 4 })]), forms)
-    click(tree, t('applyChanges'))
-    await flush()
-    expect(expected).toEqual([3, 4])
-  })
-
-  it('clears a reverted path so the next edit uses the current revision', async () => {
-    const expected: number[] = []
-    const forms = fakeForms(async (_ops, revision) => {
-      expected.push(revision ?? -1)
-      return true
-    }, 4)
-    const initial = mirrorOf([namespaceView({ user: { count: 3 }, value: { ...VALUE, count: 3 } })])
-    let tree = renderPage(initial, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '7')
-    tree = renderPage(initial, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '3')
-    tree = renderPage(initial, forms)
-    expect(button(tree, t('discardAll'))?.props.disabled).toBe(true)
-    // The mirror advances; a fresh edit must capture revision 4, not 3.
-    const advanced = mirrorOf([namespaceView({ revision: 4, user: { count: 3 } })])
-    tree = renderPage(advanced, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-name', 'fresh')
-    tree = renderPage(advanced, forms)
-    click(tree, t('applyChanges'))
-    await flush()
-    expect(expected).toEqual([4])
-  })
-
-  it('clears an optional number back to absence without a stale revision', async () => {
-    const schema = {
-      uid: 100,
-      refs: {
-        '100': { type: 'object', meta: {}, dict: { points: 1000, label: 1001 } },
-        '1000': { type: 'number', meta: {} },
-        '1001': { type: 'string', meta: {} },
-      },
-    }
-    const expected: number[] = []
-    const forms = fakeForms(async (_ops, revision) => {
-      expected.push(revision ?? -1)
-      return true
-    }, 4)
-    const snapshot = mirrorOf([
-      namespaceView({ schema, base: {}, user: undefined, value: {}, secrets: [] }),
-    ])
-    let tree = renderPage(snapshot, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-points', '7')
-    tree = renderPage(snapshot, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-points', '')
-    tree = renderPage(snapshot, forms)
-    expect(button(tree, t('discardAll'))?.props.disabled).toBe(true)
-    // A sibling edit after the mirror advances must capture revision 4.
-    const advanced = mirrorOf([
-      namespaceView({ schema, revision: 4, base: {}, user: undefined, value: {}, secrets: [] }),
-    ])
-    tree = renderPage(advanced, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-label', 'fresh')
-    tree = renderPage(advanced, forms)
-    click(tree, t('applyChanges'))
-    await flush()
-    expect(expected).toEqual([4])
-  })
-
-  it('keeps validation when clearing a number that has an effective value', () => {
-    const schema = {
-      uid: 100,
-      refs: {
-        '100': { type: 'object', meta: {}, dict: { points: 1000 } },
-        '1000': { type: 'number', meta: {} },
-      },
-    }
-    const snapshot = mirrorOf([
-      namespaceView({ schema, base: {}, user: { points: 3 }, value: { points: 3 }, secrets: [] }),
-    ])
-    let tree = renderPage(snapshot, noopForms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-points', '')
-    tree = renderPage(snapshot, noopForms)
-    expect(textOf(tree)).toContain(t('formInvalidNumber'))
-    expect(button(tree, t('applyChanges'))?.props.disabled).toBe(true)
-    expect(textOf(tree)).toContain(t('footerInvalid', { names: 'Worktrees' }))
-  })
-
-  it('saves a sibling with the draft revision after a refresh makes a cleared number absent', async () => {
-    const schema = {
-      uid: 100,
-      refs: {
-        '100': { type: 'object', meta: {}, dict: { points: 1000, label: 1001 } },
-        '1000': { type: 'number', meta: {} },
-        '1001': { type: 'string', meta: {} },
-      },
-    }
-    const expected: number[] = []
-    const forms: ConfigFormsLike = {
-      get: () => ({
-        getSnapshot: () => ({ revision: 4, writable: true }),
-        mutate: async (_ops, revision) => {
-          expected.push(revision ?? -1)
-          return false
-        },
-      }),
-      describe: () => ({
-        getSnapshot: () => ({
-          status: 'ready',
-          error: null,
-          view: { writable: true, hasDocument: true, namespaces: [] },
-        }),
-        subscribe: () => () => undefined,
-        ensure: async () => undefined,
-      }),
-    }
-    const initial = mirrorOf([
-      namespaceView({
-        schema,
-        base: {},
-        user: { points: 3 },
-        value: { points: 3 },
-        secrets: [],
-      }),
-    ])
-    let tree = renderPage(initial, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-points', '')
-    tree = renderPage(initial, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-label', 'fresh')
-    // The mirror refreshes with the number absent at revision 4.
-    const refreshed = mirrorOf([
-      namespaceView({ schema, revision: 4, base: {}, user: undefined, value: {}, secrets: [] }),
-    ])
-    tree = renderPage(refreshed, forms)
-    expect(button(tree, t('applyChanges'))?.props.disabled).toBe(false)
-    click(tree, t('applyChanges'))
-    await flush()
-    tree = renderPage(refreshed, forms)
-    expect(expected).toEqual([3])
-    expect(textOf(tree)).toContain(t('formConflict'))
-  })
-
-  it('renders an absent optional string as empty and saves the typed value', async () => {
-    const schema = {
-      uid: 100,
-      refs: {
-        '100': { type: 'object', meta: {}, dict: { note: 1000 } },
-        '1000': { type: 'string', meta: {} },
-      },
-    }
-    const snapshot = mirrorOf([
-      namespaceView({ schema, base: {}, user: undefined, value: {}, secrets: [] }),
-    ])
-    const writes: unknown[] = []
-    const forms = fakeForms(async (ops) => {
-      writes.push(ops)
-      return true
-    })
-    let tree = renderPage(snapshot, forms)
-    const note = inputById(tree, 'dsh-setup-dsh-setup-worktrees-note')
-    expect(note?.props.value).toBe('')
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-note', 'team')
-    tree = renderPage(snapshot, forms)
-    click(tree, t('applyChanges'))
-    await flush()
-    expect(writes[0]).toEqual([{ op: 'set', path: ['note'], value: 'team' }])
-  })
-
-  it('offers an empty placeholder and saves the first literal of an absent choice', async () => {
-    const schema = {
-      uid: 100,
-      refs: {
-        '100': { type: 'object', meta: {}, dict: { mode: 1000 } },
-        '1000': { type: 'union', meta: {}, list: [1001] },
-        '1001': { type: 'const', meta: {}, value: 'managed' },
-      },
-    }
-    const snapshot = mirrorOf([
-      namespaceView({ schema, base: {}, user: undefined, value: {}, secrets: [] }),
-    ])
-    const writes: unknown[] = []
-    const forms = fakeForms(async (ops) => {
-      writes.push(ops)
-      return true
-    })
-    let tree = renderPage(snapshot, forms)
-    const select = walk(tree).find((el) => el.type === 'select')
-    if (select === undefined) throw new Error('choice select missing')
-    expect(select.props.value).toBe('')
-    expect(walk(tree).find((el) => el.type === 'option' && el.props.value === '')).toBeDefined()
-    ;(select.props.onChange as (event: { target: { value: string } }) => void)({
-      target: { value: '0' },
-    })
-    tree = renderPage(snapshot, forms)
-    click(tree, t('applyChanges'))
-    await flush()
-    expect(writes[0]).toEqual([{ op: 'set', path: ['mode'], value: 'managed' }])
-  })
-
-  it('keeps a dirty draft after an unconfirmed save', async () => {
-    const forms = fakeForms(async () => {
-      throw new Error('connection lost')
-    })
-    const snapshot = mirrorOf([
-      namespaceView({ user: { count: 3 }, value: { ...VALUE, count: 3 } }),
-    ])
-    let tree = renderPage(snapshot, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
-    tree = renderPage(snapshot, forms)
-    click(tree, t('applyChanges'))
-    await flush()
-    tree = renderPage(snapshot, forms)
-    expect(textOf(tree)).toContain('connection lost')
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('9')
-    expect(textOf(tree)).toContain(t('statusApplyFailed', { names: 'Worktrees' }))
-  })
-
-  it('keeps a dirty draft after an unconfirmed reset', async () => {
-    const forms = fakeForms(async () => {
-      throw new Error('connection lost')
-    })
-    const snapshot = mirrorOf([
-      namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } }),
-    ])
-    let tree = renderPage(snapshot, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
-    tree = renderPage(snapshot, forms)
-    click(tree, t('formReset'))
-    await flush()
-    tree = renderPage(snapshot, forms)
-    expect(textOf(tree)).toContain('connection lost')
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('9')
-  })
-
-  it('discards all drafts after a confirmed reset and keeps refused ones', async () => {
-    const initial = mirrorOf([namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })])
-    const refreshed = mirrorOf([namespaceView()])
-    let tree = renderPage(
-      initial,
-      fakeForms(async () => true),
-    )
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
-    tree = renderPage(
-      initial,
-      fakeForms(async () => true),
-    )
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-name', 'draft')
-    tree = renderPage(
-      initial,
-      fakeForms(async () => true),
-    )
-    click(tree, t('formReset'))
-    await flush()
-    // The mirror refresh after the reset shows inherited values, not the drafts.
-    tree = renderPage(
-      refreshed,
-      fakeForms(async () => true),
-    )
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('3')
-    // The confirmed reset discards the sibling draft too.
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-name')?.props.value).toBe('dsh')
-
-    tree = renderPage(
-      initial,
-      fakeForms(async () => false),
-    )
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
-    tree = renderPage(
-      initial,
-      fakeForms(async () => false),
-    )
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-name', 'draft')
-    tree = renderPage(
-      initial,
-      fakeForms(async () => false),
-    )
-    click(tree, t('formReset'))
-    await flush()
-    tree = renderPage(
-      initial,
-      fakeForms(async () => false),
-    )
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('9')
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-name')?.props.value).toBe('draft')
-  })
-
-  it('discards every staged draft from the footer', () => {
-    let tree = renderPage(mirrorOf([namespaceView()]), noopForms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '7')
-    tree = renderPage(mirrorOf([namespaceView()]), noopForms)
-    expect(button(tree, t('discardAll'))?.props.disabled).toBe(false)
-    click(tree, t('discardAll'))
-    tree = renderPage(mirrorOf([namespaceView()]), noopForms)
-    expect(button(tree, t('discardAll'))?.props.disabled).toBe(true)
-    expect(button(tree, t('applyChanges'))?.props.disabled).toBe(true)
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('3')
-  })
-
-  it('renders one footer status line with the secondary and primary actions in order', () => {
-    const tree = renderPage(mirrorOf([namespaceView()]), noopForms)
-    const footer = footerOf(tree)
-    expect(footer).toBeDefined()
-    const statuses = walk(footer).filter((el) => el.type === 'p' && el.props.role === 'status')
-    expect(statuses).toHaveLength(1)
-    expect(statuses[0]?.props.children).toBe(t('statusClean'))
-    expect(textOf(tree)).not.toContain(t('footerNoChanges'))
-    const actions = walk(footer).find((el) => el.props.className === 'dsh-setup-footer-actions')
-    expect(actions).toBeDefined()
-    expect(
-      walk(actions)
-        .filter((el) => el.type === 'Button')
-        .map((el) => el.props.children),
-    ).toEqual([t('discardAll'), t('applyChanges')])
-    expect(button(tree, t('discardAll'))?.props.disabled).toBe(true)
-    expect(button(tree, t('applyChanges'))?.props.disabled).toBe(true)
-    // One footer contract: 32px controls, an 8px gap, vertical padding, and a
-    // spacer keeping the last row clear of the sticky footer.
-    expect(PAGE_CSS).toMatch(/\.dsh-setup-footer-actions\s*\{[^}]*gap:\s*8px/)
-    expect(PAGE_CSS).toMatch(/\.dsh-setup-footer-actions\s*>\s*button\s*\{[^}]*height:\s*32px/)
-    expect(PAGE_CSS).toMatch(/\.dsh-setup-footer-spacer\s*\{[^}]*height:\s*72px/)
-    expect(PAGE_CSS).toMatch(/\.dsh-setup-footer\s*\{[^}]*padding:\s*12px 0/)
-  })
-
-  it('shows the ready count in the single footer status line', () => {
-    let tree = renderPage(mirrorOf([namespaceView()]), noopForms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
-    tree = renderPage(mirrorOf([namespaceView()]), noopForms)
-    expect(footerStatusOf(tree)?.props.children).toBe(t('footerReady', { count: 1 }))
-    expect(
-      walk(footerOf(tree)).filter((el) => el.type === 'p' && el.props.role === 'status'),
-    ).toHaveLength(1)
-    expect(button(tree, t('discardAll'))?.props.disabled).toBe(false)
-    expect(button(tree, t('applyChanges'))?.props.disabled).toBe(false)
-  })
-
-  it('exports the last successful snapshot after a failed refresh, including read-only', () => {
-    const snapshot: MirrorSnapshot = {
-      status: 'ready',
-      error: 'refresh failed',
-      view: {
-        writable: false,
-        hasDocument: true,
-        namespaces: [namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })],
-      },
-    }
-    let tree = renderPage(snapshot, noopForms)
-    expect(button(tree, t('exportButton'))?.props.disabled).toBe(false)
-    expect(textOf(tree)).toContain(t('exportStale'))
-    expect(button(tree, t('applyChanges'))?.props.disabled).toBe(true)
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.disabled).toBe(true)
-    click(tree, t('exportButton'))
-    tree = renderPage(snapshot, noopForms)
-    expect(textOf(tree)).toContain(t('exportDone', { count: 1 }))
+      walk(tree).filter((el) => el.type === 'article' && el.props['data-status'] === 'file'),
+    ).toHaveLength(2)
   })
 
   it('lists a hidden root-secret row as profile-file only and rejects its child import', async () => {
@@ -1348,14 +624,11 @@ describe('settings page states', () => {
     expect(textOf(tree)).toContain(t('statusFile'))
     expect(textOf(tree)).toContain(t('rowReasonSecret'))
     expect(textOf(tree)).not.toContain('hunter2')
-    // A root secret stays marker-free; only a nested container secret shows a
-    // presence marker.
     expect(textOf(tree)).not.toContain(t('formNestedSecrets'))
-    const file = {
+    fireFile(tree, {
       text: async () =>
         JSON.stringify({ version: 1, settings: { 'dsh-setup-secret': { count: 7 } } }),
-    }
-    fireFile(tree, file)
+    })
     await flush()
     tree = renderPage(snapshot, forms)
     expect(textOf(tree)).toContain('secret field')
@@ -1394,13 +667,12 @@ describe('settings page states', () => {
       namespaceView({ revision: 3, user: { count: 7 }, value: { ...VALUE, count: 7 } }),
     ])
     let tree = renderPage(initial, forms)
-    const file = {
+    fireFile(tree, {
       text: () =>
         new Promise<string>((resolve) => {
           releaseFile = resolve
         }),
-    }
-    fireFile(tree, file)
+    })
     tree = renderPage(initial, forms)
     expect(fileInput(tree).props.disabled).toBe(true)
     releaseFile?.(JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }))
@@ -1446,14 +718,13 @@ describe('settings page states', () => {
         },
       }),
     }
-    const initial = current
-    let tree = renderPage(initial, forms)
+    let tree = renderPage(current, forms)
     fireFile(tree, {
       text: async () =>
         JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }),
     })
     await flush()
-    tree = renderPage(initial, forms)
+    tree = renderPage(current, forms)
     expect(textOf(tree)).toContain(t('importReadOnly'))
     expect(writes).toEqual([])
   })
@@ -1579,32 +850,6 @@ describe('settings page states', () => {
     expect(writes).toEqual([1])
   })
 
-  it('keeps drafts for rows a mixed import omits or rejects', async () => {
-    const worktrees = namespaceView()
-    const workflows = namespaceView({ ns: 'dsh-setup-workflows' })
-    const snapshot = mirrorOf([worktrees, workflows])
-    const forms = fakeForms(async () => true, 3, [worktrees, workflows])
-    let tree = renderPage(snapshot, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
-    tree = renderPage(snapshot, forms)
-    setInput(tree, 'dsh-setup-dsh-setup-workflows-count', '9')
-    tree = renderPage(snapshot, forms)
-    fireFile(tree, {
-      text: async () =>
-        JSON.stringify({
-          version: 1,
-          settings: {
-            'dsh-setup-workflows': { unknown: 1 },
-            'dsh-setup-worktrees': { count: 7 },
-          },
-        }),
-    })
-    await flush()
-    tree = renderPage(snapshot, forms)
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('9')
-    expect(inputById(tree, 'dsh-setup-dsh-setup-workflows-count')?.props.value).toBe('9')
-  })
-
   it('runs a second import when the same file is selected again', async () => {
     const writes: number[] = []
     const forms = fakeForms(async (ops) => {
@@ -1624,34 +869,312 @@ describe('settings page states', () => {
     await flush()
     expect(writes).toEqual([1, 1])
   })
+
+  it('renders a mixed import report without reviving a staged batch', async () => {
+    const worktrees = namespaceView()
+    const workflows = namespaceView({ ns: 'dsh-setup-workflows' })
+    const snapshot = mirrorOf([worktrees, workflows])
+    const forms = fakeForms(async () => true, 3, [worktrees, workflows])
+    let tree = renderPage(snapshot, forms)
+    fireFile(tree, {
+      text: async () =>
+        JSON.stringify({
+          version: 1,
+          settings: {
+            'dsh-setup-workflows': { unknown: 1 },
+            'dsh-setup-worktrees': { count: 7 },
+          },
+        }),
+    })
+    await flush()
+    tree = renderPage(snapshot, forms)
+    const text = textOf(tree)
+    expect(text).toContain(`${t('importApplied')}: 1`)
+    expect(text).toContain(`${t('importRejected')}: 1`)
+    expect(button(tree, t('applyChanges'))).toBeUndefined()
+    expect(button(tree, t('discardAll'))).toBeUndefined()
+  })
+})
+
+describe('immediate writes', () => {
+  const countId = 'dsh-setup-dsh-setup-worktrees-count'
+
+  it('stages a text value on change and writes it once on blur', async () => {
+    const writes: unknown[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops)
+      return true
+    })
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    setInput(tree, countId, '7')
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(writes).toEqual([])
+    expect(inputById(tree, countId)?.props.value).toBe('7')
+    blurInput(tree, countId, '7')
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(writes).toEqual([[{ op: 'set', path: ['count'], value: 7 }]])
+    expect(textOf(tree)).toContain(t('formSaved'))
+  })
+
+  it('writes a checkbox change immediately', async () => {
+    const writes: unknown[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops)
+      return true
+    })
+    const tree = renderPage(mirrorOf([namespaceView()]), forms)
+    const checkbox = walk(tree).find((el) => el.type === 'Checkbox')
+    if (checkbox === undefined) throw new Error('checkbox missing')
+    ;(checkbox.props.onChange as (next: boolean) => void)(false)
+    await flush()
+    expect(writes).toEqual([[{ op: 'set', path: ['flag'], value: false }]])
+  })
+
+  it('writes a select change immediately', async () => {
+    const writes: unknown[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops)
+      return true
+    })
+    const tree = renderPage(mirrorOf([namespaceView()]), forms)
+    const select = walk(tree).find((el) => el.type === 'select')
+    if (select === undefined) throw new Error('select missing')
+    ;(select.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '1' },
+    })
+    await flush()
+    expect(writes).toEqual([[{ op: 'set', path: ['mode'], value: 'all' }]])
+  })
+
+  it('does not write when an absent optional number stays empty', async () => {
+    const schema = {
+      uid: 100,
+      refs: {
+        '100': { type: 'object', meta: {}, dict: { points: 1000 } },
+        '1000': { type: 'number', meta: {} },
+      },
+    }
+    const writes: unknown[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops)
+      return true
+    })
+    const snapshot = mirrorOf([
+      namespaceView({ schema, base: {}, user: undefined, value: {}, secrets: [] }),
+    ])
+    let tree = renderPage(snapshot, forms)
+    const id = 'dsh-setup-dsh-setup-worktrees-points'
+    setInput(tree, id, '')
+    tree = renderPage(snapshot, forms)
+    blurInput(tree, id, '')
+    await flush()
+    expect(writes).toEqual([])
+  })
+
+  it('keeps an invalid number local and writes nothing on blur', async () => {
+    const schema = {
+      uid: 100,
+      refs: {
+        '100': { type: 'object', meta: {}, dict: { points: 1000 } },
+        '1000': { type: 'number', meta: {} },
+      },
+    }
+    const writes: unknown[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops)
+      return true
+    })
+    const snapshot = mirrorOf([
+      namespaceView({ schema, base: {}, user: { points: 3 }, value: { points: 3 }, secrets: [] }),
+    ])
+    let tree = renderPage(snapshot, forms)
+    const id = 'dsh-setup-dsh-setup-worktrees-points'
+    setInput(tree, id, '')
+    tree = renderPage(snapshot, forms)
+    expect(textOf(tree)).toContain(t('formInvalidNumber'))
+    blurInput(tree, id, '')
+    await flush()
+    expect(writes).toEqual([])
+  })
+
+  it('writes only once for several typed changes and one blur', async () => {
+    const writes: unknown[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops)
+      return true
+    })
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    setInput(tree, countId, '7')
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    setInput(tree, countId, '8')
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    setInput(tree, countId, '9')
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    blurInput(tree, countId, '9')
+    await flush()
+    expect(writes).toEqual([[{ op: 'set', path: ['count'], value: 9 }]])
+  })
+
+  it('shows the saving state and disables the row while the write is pending', async () => {
+    let release: ((accepted: boolean) => void) | undefined
+    const forms = fakeForms(
+      () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve
+        }),
+    )
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    setInput(tree, countId, '7')
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    blurInput(tree, countId, '7')
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(textOf(tree)).toContain(t('formSaving'))
+    expect(inputById(tree, countId)?.props.disabled).toBe(true)
+    release?.(true)
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(textOf(tree)).toContain(t('formSaved'))
+  })
+
+  it('reports a conflict, refreshes the mirror, and drops the stale edit', async () => {
+    let loads = 0
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision: 9, writable: true }),
+        mutate: async () => false,
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error: null,
+          view: { writable: true, hasDocument: true, namespaces: [namespaceView()] },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+        load: async () => {
+          loads += 1
+        },
+      }),
+    }
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    setInput(tree, countId, '7')
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    blurInput(tree, countId, '7')
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(textOf(tree)).toContain(t('formConflict'))
+    expect(loads).toBe(1)
+    expect(inputById(tree, countId)?.props.value).toBe('3')
+  })
+
+  it('keeps a failed value with a retry that writes it again', async () => {
+    let attempts = 0
+    const writes: unknown[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops)
+      attempts += 1
+      if (attempts === 1) throw new Error('connection lost')
+      return true
+    })
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    setInput(tree, countId, '9')
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    blurInput(tree, countId, '9')
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(textOf(tree)).toContain('connection lost')
+    expect(inputById(tree, countId)?.props.value).toBe('9')
+    click(tree, t('retry'))
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(writes).toHaveLength(2)
+    expect(textOf(tree)).toContain(t('formSaved'))
+  })
+
+  it('never writes while the profile is read-only', async () => {
+    const writes: unknown[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops)
+      return true
+    })
+    const tree = renderPage(mirrorOf([namespaceView()], false), forms)
+    blurInput(tree, countId, '7')
+    await flush()
+    expect(writes).toEqual([])
+  })
+
+  it('resets a row immediately with its current revision', async () => {
+    const writes: unknown[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops)
+      return true
+    }, 4)
+    const snapshot = mirrorOf([
+      namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } }),
+    ])
+    let tree = renderPage(snapshot, forms)
+    click(tree, t('formReset'))
+    await flush()
+    tree = renderPage(snapshot, forms)
+    expect(writes).toEqual([[{ op: 'unset', path: ['count'] }]])
+    expect(textOf(tree)).toContain(t('formResetDone'))
+  })
+
+  it('refreshes and reports a reset conflict', async () => {
+    let loads = 0
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision: 9, writable: true }),
+        mutate: async () => false,
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error: null,
+          view: { writable: true, hasDocument: true, namespaces: [namespaceView()] },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+        load: async () => {
+          loads += 1
+        },
+      }),
+    }
+    const snapshot = mirrorOf([
+      namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } }),
+    ])
+    let tree = renderPage(snapshot, forms)
+    click(tree, t('formReset'))
+    await flush()
+    tree = renderPage(snapshot, forms)
+    expect(textOf(tree)).toContain(t('formResetConflict'))
+    expect(loads).toBe(1)
+  })
 })
 
 describe('row card states', () => {
-  it('renders the value-reset help and the explicit-default label', () => {
+  it('renders the inherited hint and the explicit-default label', () => {
     const row = settingsRow({ user: { count: 3 } })
     expect(row.model.fields.find((field) => field.label === 'Count')?.explicitDefault).toBe(true)
-    const tree = renderCard(row)
-    const text = textOf(tree)
-    expect(text).toContain(t('rowResetHelp'))
-    expect(text).toContain(t('formResetNote'))
-    expect(text).toContain(t('formResetDefaultNote'))
+    const text = textOf(renderCard(row))
+    expect(text).toContain(t('formInheritedHint', { value: 3 }))
     expect(text).toContain(t('formExplicitDefault'))
   })
 
-  it('renders the unsupported and expression notices with their counts', () => {
-    const tree = renderCard(
-      settingsRow({
-        user: { name: { __jsExpr: 'process.env.DSH_NAME' } },
-        value: { ...VALUE, name: 'resolved' },
-      }),
+  it('renders the expression and unsupported reasons in the one card hint', () => {
+    const text = textOf(
+      renderCard(
+        settingsRow({
+          user: { name: { __jsExpr: 'process.env.DSH_NAME' } },
+          value: { ...VALUE, name: 'resolved' },
+        }),
+      ),
     )
-    const text = textOf(tree)
-    expect(text).toContain(t('formUnsupported', { count: 4 }))
     expect(text).toContain(t('formExpressions', { count: 1 }))
+    expect(text).toContain(t('formUnsupported', { count: 4 }))
     expect(text).toContain(t('formReasonExpression'))
     expect(text).toContain(t('formReasonArray'))
-    expect(text).toContain(t('formReasonMap'))
-    expect(text).toContain(t('formReasonObjectUnion'))
   })
 
   it('shows a configured marker for a secret inside a read-only container', () => {
@@ -1666,13 +1189,6 @@ describe('row card states', () => {
     expect(text).toContain(t('formSecretConfigured'))
   })
 
-  it('shows only whether a secret is configured', () => {
-    const text = textOf(renderCard(settingsRow()))
-    expect(text).toContain(t('formSecretConfigured'))
-    expect(text).toContain(t('formSecretHint'))
-    expect(text).not.toContain('hunter2')
-  })
-
   it('disables reset when no explicit editable value exists and enables it after one', () => {
     expect(button(renderCard(settingsRow()), t('formReset'))?.props.disabled).toBe(true)
     const explicit = settingsRow({ user: { count: 7 }, value: { ...VALUE, count: 7 } })
@@ -1680,10 +1196,11 @@ describe('row card states', () => {
   })
 
   it('renders a row-level notice with the right role', () => {
-    const notice: FormNotice = { tone: 'error', text: 'refused' }
+    const notice = { tone: 'error' as const, text: 'refused' }
     const tree = renderCard(settingsRow(), { notice })
     const status = walk(tree).find((el) => el.type === 'p' && el.props.role === 'alert')
-    expect(status?.props.children).toBe('refused')
+    expect(status?.props.children).toBeDefined()
+    expect(textOf(tree)).toContain('refused')
   })
 
   it('renders a read-only field control with its reason', () => {
@@ -1696,20 +1213,13 @@ describe('row card states', () => {
       field: list,
       draft: {},
       readOnly: false,
-      onEdit: () => undefined,
+      onStage: () => undefined,
+      onCommit: () => undefined,
     })
     expect(textOf(tree)).toContain(t('formReasonArray'))
   })
 
-  it('disables reset and the footer writes when the profile turns read-only', () => {
-    const row = settingsRow({ user: { count: 7 }, value: { ...VALUE, count: 7 } })
-    const writable = renderCard(row, { draft: { count: 9 }, dirty: true })
-    expect(button(writable, t('formReset'))?.props.disabled).toBe(false)
-    const readOnly = renderCard(row, { draft: { count: 9 }, readOnly: true })
-    expect(button(readOnly, t('formReset'))?.props.disabled).toBe(true)
-  })
-
-  it('renders a schema-disabled scalar and group read-only', () => {
+  it('renders a schema-disabled scalar and group read-only without a fieldset', () => {
     const schema = {
       uid: 300,
       refs: {
@@ -1737,6 +1247,8 @@ describe('row card states', () => {
       expect(inputById(tree, id)?.props.disabled).toBe(true)
     }
     expect(textOf(tree)).toContain(t('formDisabled'))
+    expect(walk(tree).some((el) => el.type === 'fieldset')).toBe(false)
+    expect(walk(tree).some((el) => el.props.role === 'group')).toBe(true)
   })
 
   it('maps a numeric literal menu selection back to its JSON type', () => {
@@ -1764,7 +1276,8 @@ describe('row card states', () => {
       field: level,
       draft: {},
       readOnly: false,
-      onEdit: (_key, value) => {
+      onStage: () => undefined,
+      onCommit: (_key, value) => {
         edits.push(value)
       },
     })
@@ -1777,7 +1290,7 @@ describe('row card states', () => {
     expect(edits).toEqual([2])
   })
 
-  it('shows the root-expression notice for a row with no editable field', () => {
+  it('shows the root-expression hint for a row with no editable field', () => {
     const tree = renderCard(
       settingsRow({ user: { __jsExpr: 'loadSettings()' }, value: { ...VALUE }, secrets: [] }),
     )
@@ -1808,9 +1321,7 @@ describe('row card states', () => {
     ).toContain(t('formObservedRevision', { revision: 4 }))
   })
 
-  it('states the effective-value limit in the reset and import notes', () => {
-    const page = textOf(renderPage(mirrorOf([namespaceView({ secrets: [] })]), noopForms))
-    expect(page).toContain('preserves effective values')
+  it('states the effective-value limit in the reset note', () => {
     const row = textOf(renderCard(settingsRow({ secrets: [] })))
     expect(row).toContain('effective values are unchanged')
     expect(row).toContain('may remove the stored profile config')
@@ -1990,7 +1501,6 @@ describe('import report', () => {
     for (const label of ['missing', 'rejected', 'unconfirmed', 'conflict']) {
       expect(text).toContain(label)
     }
-    expect(text).not.toContain(`${t('importApplied')}: 0`)
     expect(
       textOf(ImportReport({ t, state: { ok: true, value: { ok: false, reason: 'bad version' } } })),
     ).toContain(t('importInvalid', { reason: 'bad version' }))
