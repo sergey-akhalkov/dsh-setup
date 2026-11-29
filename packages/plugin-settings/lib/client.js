@@ -147,6 +147,8 @@ window.__ModuleLoader__.load({
       applying: "Applying\u2026",
       discardAll: "Discard",
       footerNoChanges: "No unsaved changes to apply.",
+      footerReady: "{count} row(s) ready to apply.",
+      footerReadOnly: "Read-only profile: Apply changes and Discard are disabled.",
       footerInvalid: "Fix the invalid value in {names}.",
       footerBusy: "Applying changes now.",
       statusClean: "No unsaved changes.",
@@ -1639,7 +1641,7 @@ window.__ModuleLoader__.load({
         count: dirtyCount,
         names: active.map((entry) => entry.row.name).join(", ")
       }) : lastApplied ?? t("statusClean");
-      const footerReason = busy ? t("footerBusy") : !view.writable ? t("readOnly") : invalid.length > 0 ? t("footerInvalid", { names: invalid.map((entry) => entry.row.name).join(", ") }) : dirtyCount === 0 ? t("footerNoChanges") : "";
+      const footerStatus = busy ? t("footerBusy") : !view.writable ? t("footerReadOnly") : failed.length > 0 ? t("statusApplyFailed", { names: failed.map((failure) => failure.name).join(", ") }) : invalid.length > 0 ? t("footerInvalid", { names: invalid.map((entry) => entry.row.name).join(", ") }) : dirtyCount > 0 ? t("footerReady", { count: dirtyCount }) : lastApplied ?? t("statusClean");
       const applyDisabled = busy || !view.writable || dirtyCount === 0 || invalid.length > 0;
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("style", { children: PAGE_CSS }),
@@ -1714,11 +1716,9 @@ window.__ModuleLoader__.load({
         exportNotice === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-result dsh-setup-result-success", role: "status", children: exportNotice }),
         importState === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ImportReport, { t, state: importState }),
         content,
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-setup-footer-spacer", "aria-hidden": "true" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", { className: "dsh-setup-footer", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup-footer-meta", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: dirtyCount > 0 ? t("statusUnsaved", { count: dirtyCount }) : lastApplied ?? t("statusClean") }),
-            footerReason === "" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-footer-reason", role: "status", children: footerReason })
-          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-footer-status", role: "status", children: footerStatus }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup-footer-actions", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
               import_dsh_client_ui_primitives.Button,
@@ -1814,10 +1814,11 @@ window.__ModuleLoader__.load({
     .dsh-setup-import-results { margin: 8px 0 0; padding-left: 18px; font-size: 12px; line-height: 1.5; }
     .dsh-setup-import-results code { overflow-wrap: anywhere; }
     .dsh-setup-file-input { display: none; }
-    .dsh-setup-footer { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-top: auto; padding: 12px 0 4px; border-top: 1px solid var(--dsw-alias-border-l2, #d6dbe4); background: var(--dsw-alias-bg-base, #0f172a); }
-    .dsh-setup-footer-meta p { margin: 0; font-size: 12px; color: var(--dsw-alias-label-secondary, #8b93a1); }
-    .dsh-setup-footer-reason { color: var(--dsw-alias-state-warn-primary, #d97706); }
-    .dsh-setup-footer-actions { display: flex; gap: 8px; }
+    .dsh-setup-footer-spacer { flex: none; height: 72px; }
+    .dsh-setup-footer { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: auto; padding: 12px 0; border-top: 1px solid var(--dsw-alias-border-l2, #d6dbe4); background: var(--dsw-alias-bg-base, #0f172a); }
+    .dsh-setup-footer-status { flex: 1 1 240px; min-width: 0; margin: 0; overflow: hidden; color: var(--dsw-alias-label-secondary, #8b93a1); font-size: 12px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+    .dsh-setup-footer-actions { display: flex; flex: none; align-items: center; gap: 8px; margin-left: auto; }
+    .dsh-setup-footer-actions > button { height: 32px; min-height: 32px; padding: 0 12px; }
     .dsh-setup :is(button, input, select, textarea, summary, a):focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #38bdf8)); outline-offset: 2px; }
     @media (max-width: 640px) {
       .dsh-setup-fields, .dsh-setup-fieldset { grid-template-columns: minmax(0, 1fr); }
@@ -1826,7 +1827,7 @@ window.__ModuleLoader__.load({
       .dsh-setup-toolbar { align-items: flex-start; flex-direction: column; }
       .dsh-setup-status { margin-left: 0; }
       .dsh-setup-footer { align-items: stretch; flex-direction: column; }
-      .dsh-setup-footer-actions { justify-content: flex-end; }
+      .dsh-setup-footer-actions { justify-content: flex-end; margin-left: 0; }
       .dsh-setup-search input { min-width: 0; width: 100%; }
     }
     `;
