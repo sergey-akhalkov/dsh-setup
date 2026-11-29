@@ -78,7 +78,14 @@ unchanged value before numeric validation, so a cleared number that the refreshe
 absent cannot block a sibling write. Reverting a staged path to its effective value removes it from
 the draft (and deletes an empty row draft), so a stale revision cannot linger on a form that looks
 clean. Discovery stops at a hidden schema root: the row stays known for import
-classification and its stored value counts as an exclusion, but no child control is built.
+classification and its stored value counts as an exclusion, but no child control is built. A hidden
+object root counts only when its projected user layer holds a stored value; an inherited-only empty
+object counts zero.
+
+Saving stages every changed row and one Apply action writes them. Writability is rechecked before
+each row's mutation, so a profile that turns read-only mid-batch keeps the completed rows' results and
+leaves every remaining draft unwritten; the toolbar status names every staged row Apply will write,
+including one the search hides.
 
 ### Volatile only where a consumer reads the field per operation
 
@@ -87,7 +94,7 @@ A listed field is declared `.volatile()` and every consumer reads `.get()` at us
 | Row | Fields |
 |---|---|
 | `dsh-setup-worktrees` | `staleDays`, `minIdleMinutes`, `autoRemove` |
-| `dsh-setup-goal-continuity` | `defaultOnPending`, `checkpoint.maxBlocks`, `checkpoint.maxMessageChars`, `checkpoint.laneStaleCheckpoints` |
+| `dsh-setup-goal-continuity` | `defaultOnPending`, `checkpoint.maxMessageChars`, `checkpoint.laneStaleCheckpoints` |
 | `dsh-setup-workflows` | `reviewQueue.maxAttempts`, `baseDelayMs`, `maxDelayMs`, `timeouts.review` |
 
 Excluded, each with the reason the page states:
@@ -101,6 +108,11 @@ Excluded, each with the reason the page states:
   first two install tools, guards, and the close listener during `apply`; `periodic` gates the step
   observer's registration and is not read per step; the watchdog timer is created only when its
   initial value is positive.
+- `dsh-setup-goal-continuity` (`checkpoint.maxBlocks`): the shipped composition sets
+  `checkpoint.automation: false`, so the goal-continuity close never reads this refusal cap; the
+  active close is the workflows `retro` run, whose cached `settings.maxBlocks` (default `3`) owns the
+  budget. A goal-continuity live edit would reach no consumer, so the field stays file-only until a
+  profile with checkpoint automation enabled is supported as a live surface.
 - Mirrored checkpoint thresholds (`goal-continuity.checkpoint.minToolCalls`, `requireWrite`,
   `stepInterval`, `bottleneckAge`, `enforceParallel`, and the workflows `checkpointApplicability.*`
   copies): the accepted workflows spec requires the two rows to agree, so both sides stay file-only.
@@ -168,7 +180,13 @@ compute set ops only for values that differ from the current effective value; su
 `configForms.mutate` with the revision read. No `unset` is ever emitted. Writability is rechecked
 against each row's current controller before its mutation: a profile that turns read-only mid-import
 keeps completed results and refuses every remaining row, including one that would be unchanged. An
-imported foreign id is classified from the profile snapshot; its row controller is never read.
+An imported foreign id is classified from the profile snapshot; its row controller is never read.
+
+Before an unchanged report, import re-reads the row's named values from the current mirror, not a
+cached controller value: a row that left the mirror, or a diverged value, is a conflict. If an earlier
+write lost its response and its refresh failed, a successful fresh read must be established before
+any unchanged report, otherwise the row is refused. The value comparison uses the planner's scalar
+equality, so `-0` over `0` is unchanged and issues no mutation.
 
 Classification: `applied` on success; `unchanged` when no value differs; `missing` for an unknown row;
 `rejected` on any validation, shape, or write refusal (a conflict when the revision advanced,

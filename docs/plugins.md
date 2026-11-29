@@ -1171,15 +1171,19 @@ Three rows expose live fields:
 
 - worktrees: `staleDays`, `minIdleMinutes`, `autoRemove` (the sweep reads them per plan and again in
   the final removal re-check; `sweepAt` stays file-only because changing it cannot re-arm the timer).
-- goal-continuity: `defaultOnPending`, `checkpoint.maxBlocks`, `checkpoint.maxMessageChars`,
-  `checkpoint.laneStaleCheckpoints` (read per ask answer, close refusal, and checkpoint request).
+- goal-continuity: `defaultOnPending`, `checkpoint.maxMessageChars`,
+  `checkpoint.laneStaleCheckpoints` (read per ask answer and checkpoint request). `checkpoint.maxBlocks`
+  stays file-only: the shipped composition sets `checkpoint.automation: false`, so the active close
+  is the workflows retro, whose `settings.maxBlocks` owns the refusal budget.
 - workflows: `reviewQueue.maxAttempts`, `baseDelayMs`, `maxDelayMs`, `timeouts.review` (read per
   admission, retry, and review attempt).
 
 Everything else stays in the profile file, and the page lists every such row the mirror exposes with
 a `Profile file` chip and a one-line reason, then names the categories: the question timeout
 and its preset switch; the Hindsight server address, server mode, autostart, and export timers; the
-goal-continuity checkpoint enable, automation, and periodic switches; the goal-continuity watchdog
+goal-continuity checkpoint enable, automation, and periodic switches; the goal-continuity
+`checkpoint.maxBlocks` refusal cap (the shipped `automation: false` makes the workflows retro's
+`settings.maxBlocks` the active budget); the goal-continuity watchdog
 timers; the mirrored checkpoint thresholds (`checkpoint.minToolCalls`, `requireWrite`,
 `stepInterval`, `bottleneckAge`, `enforceParallel`, and the workflows `checkpointApplicability`
 copies); the workflow checkpoint mirror and verify commands and reviewers; the worktree sweep time;
