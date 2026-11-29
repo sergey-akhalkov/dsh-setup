@@ -174,20 +174,19 @@ None.
 ## Risk posture
 
 Supported deployment: one machine, one user, one repository, and sibling checkouts on one local
-filesystem. The lead, its workers, and the shared git checkout are inside the trust boundary.
+filesystem. The lead, its workers, and the git checkout they share are inside the trust
+boundary. The reservation store is machine-local state under the Git common directory, not a
+tracked artifact and not an exported message, so its absolute paths are outside the exposure
+criteria below.
 
 Data loss: two writers active in one checkout, or a reservation released while its child can
-still write.
+still write. Exposure: an absolute machine path or a credential-shaped value in a tracked file,
+in a worker steer, in a refusal, or in a design or spec document.
 
-Exposure: a credential-shaped value in a tracked file, a spec or design document, a worker steer,
-or a refusal. An absolute path is not exposure by itself: the steer must name the worker checkout
-and the reservation store is machine-local state under the Git common directory, so both carry
-paths by design. A tracked document still must not carry one.
+Reservation lifetime: release when the child exits, when dispatch fails, and on restart only
+when durable evidence proves the dispensing call can no longer launch and no child survives.
+A missing child handle alone is not that evidence: the handle is written after the child is
+observed, so a pending reservation may simply be mid-dispatch and must be kept.
 
-Reservation lifetime: released when the child exits and when dispatch fails. A pending
-reservation whose dispatching call cannot launch is reclaimed through the documented migration
-path, which task 2.4 exercises; the guard never reclaims one merely because no child handle is
-recorded, since the handle is written after the child is observed.
-
-Defect budget: an in-posture P0 blocks the release; an in-posture P1 may ship with a filed issue
-naming the remedy.
+Defect budget: an in-posture P0 blocks the release; an in-posture P1 may ship with a filed
+issue that names the remedy.
