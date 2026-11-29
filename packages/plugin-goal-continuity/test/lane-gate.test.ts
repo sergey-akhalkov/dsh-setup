@@ -18,10 +18,18 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-  // One test may create several fixtures; run every registered cleanup.
+  // One test may create several fixtures; run every registered cleanup, then report the first error.
   const pending = cleanups.splice(0)
-  for (const run of pending) await run()
+  let failure: unknown
+  for (const run of pending) {
+    try {
+      await run()
+    } catch (error) {
+      failure ??= error
+    }
+  }
   cleanup = undefined
+  if (failure !== undefined) throw failure
 })
 
 const cleanups: (() => Promise<void>)[] = []
