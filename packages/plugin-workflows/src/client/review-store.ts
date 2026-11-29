@@ -37,6 +37,12 @@ export function liveSessions(ids: Iterable<string>, active?: string, start = 0):
 
 export type LiveReviewState = 'starting' | 'live' | 'waiting'
 
+/** One repeated finding class and its count on a settled review. */
+export interface ReviewFindingClassCount {
+  readonly class: string
+  readonly count: number
+}
+
 /** One live or waiting review as the route reports it. */
 export interface LiveReviewEntry {
   readonly session: string
@@ -50,7 +56,24 @@ export interface LiveReviewEntry {
   readonly state: LiveReviewState
   readonly attempt: number
   readonly since: string
+  /** The installed definition's display name, when the host resolved it. */
+  readonly title?: string
+  /** The bounded, path-redacted input prompt of the running attempt. */
+  readonly prompt?: string
 }
+
+/** One settled review the panel retains until the owner clears it. */
+export interface SettledReviewEntry extends Omit<LiveReviewEntry, 'state'> {
+  readonly state: 'settled'
+  readonly title: string
+  readonly verdict: 'PASS' | 'FINDINGS' | 'ERROR'
+  readonly findings: number
+  readonly classes: readonly ReviewFindingClassCount[]
+  readonly settledAt: string
+}
+
+/** Either half of the review feed the header panel renders. */
+export type ReviewEntry = LiveReviewEntry | SettledReviewEntry
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -85,6 +108,8 @@ function decodeEntry(value: unknown): LiveReviewEntry | undefined {
     return undefined
   }
   const label = nonEmpty(value.label)
+  const title = nonEmpty(value.title)
+  const prompt = nonEmpty(value.prompt)
   return {
     session,
     runId,
@@ -95,6 +120,53 @@ function decodeEntry(value: unknown): LiveReviewEntry | undefined {
     state,
     attempt,
     since,
+    ...(title === undefined ? {} : { title }),
+    ...(prompt === undefined ? {} : { prompt }),
+  }
+}
+
+function decodeClasses(value: unknown): ReviewFindingClassCount[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const classes: ReviewFindingClassCount[] = []
+  for (const raw of value.slice(0, 8)) {
+    if (!isRecord(raw)) continue
+    const name = nonEmpty(raw.class)
+    const count = raw.count
+    if (name === undefined || typeof count !== 'number') continue
+    if (!Number.isSafeInteger(count) || count < 1) continue
+    classes.push({ class: name, count })
+  }
+  return classes
+}
+
+function decodeSettledEntry(value: unknown): SettledReviewEntry | undefined {
+  if (!isRecord(value) || value.state !== 'settled') return undefined
+  const base = decodeEntry({ ...value, state: 'live' })
+  if (base === undefined) return undefined
+  const verdict = value.verdict
+  const findings = value.findings
+  const settledAt = nonEmpty(value.settledAt)
+  const title = nonEmpty(value.title)
+  const classes = decodeClasses(value.classes)
+  if (
+    (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR') ||
+    typeof findings !== 'number' ||
+    !Number.isSafeInteger(findings) ||
+    findings < 0 ||
+    settledAt === undefined ||
+    title === undefined ||
+    classes === undefined
+  ) {
+    return undefined
+  }
+  return {
+    ...base,
+    state: 'settled',
+    title,
+    verdict,
+    findings,
+    classes,
+    settledAt,
   }
 }
 
@@ -107,6 +179,24 @@ export function decodeLiveReviews(body: unknown): LiveReviewEntry[] {
     if (entry !== undefined) entries.push(entry)
   }
   return entries
+}
+
+/**
+ * Decode the full feed: open reviews plus the retained settled tail. A settled
+ * run that still appears in `live` is kept once, in its live form, so a poll
+ * between settlement and refresh never lists the same review twice.
+ */
+export function decodeReviewFeed(body: unknown): ReviewEntry[] {
+  const live = decodeLiveReviews(body)
+  if (!isRecord(body) || !Array.isArray(body.settled)) return live
+  const liveIds = new Set(live.map((entry) => entry.runId))
+  const settled: SettledReviewEntry[] = []
+  for (const value of body.settled) {
+    const entry = decodeSettledEntry(value)
+    if (entry === undefined || liveIds.has(entry.runId)) continue
+    settled.push(entry)
+  }
+  return [...live, ...settled]
 }
 
 /** The batch read URL for the given sessions. */
@@ -122,7 +212,7 @@ export interface LiveReviewStore {
    */
   subscribe(
     session: string,
-    listener: (entries: readonly LiveReviewEntry[]) => void,
+    listener: (entries: readonly ReviewEntry[]) => void,
     options?: { readonly active?: boolean },
   ): () => void
   dispose(): void
@@ -151,8 +241,8 @@ async function defaultFetch(url: string): Promise<unknown> {
 }
 
 export function createLiveReviewStore(options: LiveReviewStoreOptions = {}): LiveReviewStore {
-  const listeners = new Map<string, Set<(entries: readonly LiveReviewEntry[]) => void>>()
-  const last = new Map<string, LiveReviewEntry[]>()
+  const listeners = new Map<string, Set<(entries: readonly ReviewEntry[]) => void>>()
+  const last = new Map<string, ReviewEntry[]>()
   const intervalMs = options.intervalMs ?? LIVE_POLL_MS
   const fetchLive = options.fetch ?? defaultFetch
   const setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms))
@@ -199,8 +289,8 @@ export function createLiveReviewStore(options: LiveReviewStoreOptions = {}): Liv
     try {
       const body = await fetchLive(liveReviewsUrl(sessions))
       if (disposed) return
-      const bySession = new Map<string, LiveReviewEntry[]>()
-      for (const entry of decodeLiveReviews(body)) {
+      const bySession = new Map<string, ReviewEntry[]>()
+      for (const entry of decodeReviewFeed(body)) {
         if (!sessions.includes(entry.session)) continue
         bySession.set(entry.session, [...(bySession.get(entry.session) ?? []), entry])
       }

@@ -8,7 +8,8 @@ import { type RunView, sessionRuns } from './projection.js'
 import type { WorkflowReceipt } from './receipts.js'
 import { redactPayload, redactValue } from './redact.js'
 import type { InstalledDefinition, InstalledTrigger } from './registry.js'
-import type { ReviewLiveEntry } from './review-status.js'
+import { sanitizeReviewText } from './review.js'
+import type { ReviewFeed, ReviewLiveEntry, ReviewSettledEntry } from './review-status.js'
 import { redactReviewLabel } from './review-status.js'
 import type { Trigger } from './triggers.js'
 
@@ -88,8 +89,8 @@ export interface WorkflowApiServices {
   >
   /** The authenticated receipts of one workspace. */
   readonly receiptsFor?: (workspace: string) => Promise<readonly WorkflowReceipt[]>
-  /** The live or waiting reviews of one workspace. */
-  readonly liveReviewsFor?: (workspace: string) => Promise<readonly ReviewLiveEntry[]>
+  /** The live/waiting reviews and the settled tail of one workspace. */
+  readonly reviewFeedFor?: (workspace: string) => Promise<ReviewFeed>
 }
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
@@ -607,9 +608,11 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
         byWorkspace.set(workspace, ids)
       }
       const live: ReviewLiveEntry[] = []
+      const settled: ReviewSettledEntry[] = []
+      const liveIds = new Set<string>()
       for (const [workspace, sessions] of byWorkspace) {
-        const entries = (await services.liveReviewsFor?.(workspace)) ?? []
-        for (const entry of entries) {
+        const feed = (await services.reviewFeedFor?.(workspace)) ?? { live: [], settled: [] }
+        for (const entry of feed.live) {
           // The workspace form reports every review in the workspace; the list
           // form stays session-attributed so a row never shows a foreign review.
           if (single === undefined && !sessions.has(entry.session)) continue
@@ -617,10 +620,30 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
           // path, even when a producer built it from user text.
           const label =
             entry.label === undefined ? undefined : redactReviewLabel(entry.label, workspace)
-          live.push(label === undefined ? { ...entry, label: undefined } : { ...entry, label })
+          const prompt = entry.prompt === undefined ? undefined : sanitizeReviewText(entry.prompt)
+          liveIds.add(entry.runId)
+          live.push({
+            ...entry,
+            ...(label === undefined ? { label: undefined } : { label }),
+            ...(prompt === undefined ? { prompt: undefined } : { prompt }),
+          })
+        }
+        for (const entry of feed.settled) {
+          if (single === undefined && !sessions.has(entry.session)) continue
+          // A settlement observed while its run still reads live is the same
+          // review; the live array wins so the panel never lists it twice.
+          if (liveIds.has(entry.runId) || settled.some((row) => row.runId === entry.runId)) continue
+          const label =
+            entry.label === undefined ? undefined : redactReviewLabel(entry.label, workspace)
+          const prompt = entry.prompt === undefined ? undefined : sanitizeReviewText(entry.prompt)
+          settled.push({
+            ...entry,
+            ...(label === undefined ? { label: undefined } : { label }),
+            ...(prompt === undefined ? { prompt: undefined } : { prompt }),
+          })
         }
       }
-      return json(200, { live })
+      return json(200, { live, settled })
     }),
   ]
 }

@@ -84,22 +84,24 @@ describe('React Flow dependency', () => {
     }
     // Recorded with the resizable three-pane workbench, the card inspector, the
     // review and engine-gate contract cards, the session-row review mark, the
-    // live-review header seat, and the settings page: esbuild bundle 690,502
-    // bytes, the shipped lib/client.js 753,365 bytes (the loader wrapper indents
-    // every line), minified 359,858 bytes, gzip 104,775 bytes. The workbench
-    // added React Flow's Background/Controls, the shipped brick icons, the
-    // splitter and the run menu to the one static client artifact; the shared
+    // live-review header seat, the interactive review panel, and the settings
+    // page: esbuild bundle 716,731 bytes, the shipped lib/client.js 782,933 bytes
+    // (the loader wrapper indents every line), minified 379,202 bytes, gzip
+    // 109,727 bytes. The workbench added React Flow's Background/Controls, the
+    // shipped brick icons, the splitter and the run menu to the one static client
+    // artifact; the review panel added the retained rows, verdict/prompt detail,
+    // dismissal storage, and its stylesheet to the same artifact. The shared
     // build does not minify client bundles, so the whole artifact stays over the
     // original 250 KB design estimate. Shortcut: revisit the 250 KB budget when
     // scripts/build.ts minifies clients or permits a canvas chunk; the ceilings
     // below keep roughly 4 KB of slack over the recorded values so a regression
     // stays visible.
-    expect(record.minifiedBytes).toBeLessThan(364_000)
-    expect(record.bundleBytes).toBeLessThan(694_000)
-    expect(record.gzipBytes).toBeLessThan(109_000)
+    expect(record.minifiedBytes).toBeLessThan(383_500)
+    expect(record.bundleBytes).toBeLessThan(721_000)
+    expect(record.gzipBytes).toBeLessThan(113_800)
     expect(record.minifiedBytes).toBeGreaterThan(100 * 1024)
     if (record.artifactBytes !== undefined) {
-      expect(record.artifactBytes).toBeLessThan(757_500)
+      expect(record.artifactBytes).toBeLessThan(787_000)
     }
   })
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   createLiveReviewStore,
   decodeLiveReviews,
+  decodeReviewFeed,
   LIVE_REVIEWS_PATH,
   type LiveReviewEntry,
   liveReviewsUrl,
@@ -78,6 +79,55 @@ describe('live review wire', () => {
     expect(decoded[0]?.runId).toBe('run-session-a')
     expect(decodeLiveReviews({ live: 'nope' })).toEqual([])
     expect(decodeLiveReviews(undefined)).toEqual([])
+  })
+
+  it('decodes the settled tail once, keeps a live row ahead of its settlement', () => {
+    const settled = {
+      ...entry('session-a'),
+      runId: 'run-settled',
+      state: 'settled',
+      title: 'Task review',
+      verdict: 'FINDINGS',
+      findings: 2,
+      classes: [{ class: 'state-persistence', count: 2 }],
+      settledAt: '2026-11-19T10:01:00.000Z',
+    }
+    const running = entry('session-a', {
+      title: 'Task review',
+      prompt: 'Review the checked task.',
+    })
+    const feed = decodeReviewFeed({ live: [running], settled: [settled] })
+    expect(feed.map((row) => row.state)).toEqual(['live', 'settled'])
+    expect(feed[0]).toMatchObject({
+      title: 'Task review',
+      prompt: 'Review the checked task.',
+    })
+    expect(feed[1]).toMatchObject({
+      runId: 'run-settled',
+      title: 'Task review',
+      verdict: 'FINDINGS',
+      findings: 2,
+      classes: [{ class: 'state-persistence', count: 2 }],
+      settledAt: '2026-11-19T10:01:00.000Z',
+    })
+    // The same run still in both arrays is one live row, not two rows.
+    expect(
+      decodeReviewFeed({
+        live: [entry('session-a', { runId: 'run-settled' })],
+        settled: [settled],
+      }).map((row) => row.state),
+    ).toEqual(['live'])
+    // A malformed settlement is dropped without affecting the live half.
+    expect(
+      decodeReviewFeed({
+        live: [running],
+        settled: [
+          { ...settled, verdict: 'MAYBE' },
+          { ...settled, findings: -1 },
+          { ...settled, classes: 'nope' },
+        ],
+      }),
+    ).toEqual([running])
   })
 
   it('dedupes session ids, drops empties, and caps the list', () => {

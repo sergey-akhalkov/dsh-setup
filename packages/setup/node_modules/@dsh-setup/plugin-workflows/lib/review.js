@@ -1780,7 +1780,7 @@ export async function beginReviewAttempt(input) {
     // The scheduler awaits this to classify a start failure; direct callers only
     // await the result, so an unobserved rejection must not be unhandled.
     started.catch(() => undefined);
-    return { started, result, now };
+    return { started, result, now, prompt: prepared.prompt };
 }
 /**
  * Whether a covered task's current portable PASS already satisfies the

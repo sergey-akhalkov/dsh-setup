@@ -1,4 +1,4 @@
-import type { LiveReviewEntry } from './review-store.ts'
+import type { LiveReviewEntry, ReviewEntry } from './review-store.ts'
 
 /**
  * The session-row review mark's pure part: the entry comparison that keeps a
@@ -7,23 +7,34 @@ import type { LiveReviewEntry } from './review-store.ts'
  */
 
 /** Entry identity for the hook: an unchanged batch must not re-render the row. */
-export function sameEntries(
-  left: readonly LiveReviewEntry[],
-  right: readonly LiveReviewEntry[],
-): boolean {
+export function sameEntries(left: readonly ReviewEntry[], right: readonly ReviewEntry[]): boolean {
   if (left.length !== right.length) return false
   return left.every((entry, index) => {
     const other = right[index]
     return (
       other !== undefined &&
       entry.session === other.session &&
+      entry.runId === other.runId &&
       entry.change === other.change &&
       entry.definition === other.definition &&
       entry.unit === other.unit &&
       entry.label === other.label &&
       entry.state === other.state &&
       entry.attempt === other.attempt &&
-      entry.since === other.since
+      entry.since === other.since &&
+      entry.title === other.title &&
+      entry.prompt === other.prompt &&
+      (entry.state !== 'settled' ||
+        (other.state === 'settled' &&
+          entry.verdict === other.verdict &&
+          entry.findings === other.findings &&
+          entry.settledAt === other.settledAt &&
+          entry.classes.length === other.classes.length &&
+          entry.classes.every(
+            (row, rowIndex) =>
+              row.class === other.classes[rowIndex]?.class &&
+              row.count === other.classes[rowIndex]?.count,
+          )))
     )
   })
 }
@@ -31,10 +42,10 @@ export function sameEntries(
 /** One hook state: the batch and the session it was read for. */
 export interface LiveReviewState {
   readonly session: string
-  readonly entries: readonly LiveReviewEntry[]
+  readonly entries: readonly ReviewEntry[]
 }
 
-const NO_ENTRIES: readonly LiveReviewEntry[] = []
+const NO_ENTRIES: readonly ReviewEntry[] = []
 
 /**
  * The entries the mounted session actually owns. A session switch returns the
@@ -43,7 +54,7 @@ const NO_ENTRIES: readonly LiveReviewEntry[] = []
 export function sessionEntries(
   state: LiveReviewState | undefined,
   sessionId: string | undefined,
-): readonly LiveReviewEntry[] {
+): readonly ReviewEntry[] {
   return state !== undefined && sessionId !== undefined && state.session === sessionId
     ? state.entries
     : NO_ENTRIES
@@ -69,37 +80,5 @@ export function reviewMarkView(entry: LiveReviewEntry, t: (key: string) => strin
     label: `${t('mark.live')}: ${entry.unit}`,
     tooltip: `${entry.definition} ${t('mark.running')} - ${t('mark.attempt')} ${String(entry.attempt)}`,
     waiting: false,
-  }
-}
-
-export interface ReviewHeaderView {
-  /** The visible `Reviews · N`. */
-  readonly text: string
-  /** The accessible name: count plus the ongoing and waiting states. */
-  readonly label: string
-  /** One line per live review, for the seat's tooltip. */
-  readonly tooltip: string
-}
-
-/**
- * The header status seat's wording: `Reviews · N`, an accessible name naming
- * the count and both states, and a tooltip listing every live review.
- */
-export function reviewHeaderView(
-  entries: readonly LiveReviewEntry[],
-  t: (key: string) => string,
-): ReviewHeaderView {
-  const waiting = entries.filter((entry) => entry.state === 'waiting').length
-  const ongoing = entries.length - waiting
-  const text = `${t('header.reviews')} · ${String(entries.length)}`
-  return {
-    text,
-    label: `${text}; ${String(ongoing)} ${t('header.ongoing')}, ${String(waiting)} ${t('header.waiting')}`,
-    tooltip: entries
-      .map((entry) => {
-        const detail = entry.label === undefined ? entry.unit : `${entry.unit} · ${entry.label}`
-        return `${entry.definition} · ${detail} · ${t('mark.attempt')} ${String(entry.attempt)}`
-      })
-      .join('\n'),
   }
 }

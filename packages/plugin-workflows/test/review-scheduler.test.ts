@@ -16,7 +16,7 @@ import {
   sectionReviewDigest,
 } from '../src/host/review.ts'
 import type { QueueLimits } from '../src/host/review-queue.ts'
-import { ReviewScheduler } from '../src/host/review-scheduler.ts'
+import { ReviewScheduler, type ReviewSettlementStatus } from '../src/host/review-scheduler.ts'
 import {
   createReviewSnapshot,
   discardReviewSnapshot,
@@ -176,6 +176,79 @@ describe('review scheduler', () => {
       await readFile(join(root, '.dsh/workflows/records/spec-review/auth/spec.json'), 'utf8'),
     ) as ReviewRecord
     expect(record.verdict).toBe('PASS')
+    scheduler.dispose()
+  })
+
+  it('reports the running prompt and the settled facts for the review panel', async () => {
+    const { root, digest } = await reviewWorkspace()
+    await mkdir(join(root, '.dsh'), { recursive: true })
+    const def = definition()
+    const statuses: ReviewSettlementStatus[] = []
+    const scheduler = new ReviewScheduler(
+      {
+        enabled: true,
+        concurrency: 1,
+        maxQueued: 2,
+        maxAttempts: 1,
+        baseDelayMs: 0,
+        maxDelayMs: 0,
+        waitTimeoutMs: 10_000,
+      },
+      {
+        persistRun: async (_workspace, run) => run,
+        discardSnapshot: async () => undefined,
+        onSettled: (status) => statuses.push(status),
+      },
+    )
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const runner: SubagentRunner = {
+      run: async () => {
+        await gate
+        return { childId: 'child-1', completed: true, text: fencedPASS(digest) }
+      },
+    }
+    const run = runFor(def)
+    const request = {
+      run,
+      definition: def,
+      step: def.steps[0] as Definition['steps'][number],
+      reviewer: reviewers(),
+      runner,
+      context: { workspace: root, values: { name: 'auth' } },
+      change: 'auth',
+      prepared: { specDigest: digest },
+      timeoutMs: 5_000,
+      session: 'session-1',
+      renderPrompt: () => 'THE PANEL PROMPT',
+    }
+    await scheduler.enqueue({
+      workspace: root,
+      run,
+      request,
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    // The panel reads the running attempt's rendered prompt.
+    await waitFor(async () => scheduler.promptFor(run.id) === 'THE PANEL PROMPT')
+    release?.()
+    await waitFor(async () => statuses.length === 1)
+    expect(statuses[0]).toMatchObject({
+      workspace: root,
+      state: 'completed',
+      verdict: 'PASS',
+      findings: 0,
+      classes: [],
+      attempt: 1,
+      prompt: 'THE PANEL PROMPT',
+    })
+    expect(statuses[0]?.run.id).toBe(run.id)
+    expect(typeof statuses[0]?.settledAt).toBe('number')
+    // The prompt is released with the settlement.
+    expect(scheduler.promptFor(run.id)).toBeUndefined()
     scheduler.dispose()
   })
 
@@ -1337,7 +1410,7 @@ describe('review scheduler quarantine', () => {
           discarded.push(runId)
         },
         onSettled: (status) => {
-          settled.push(`${status.runId}:${status.state}`)
+          settled.push(`${status.run.id}:${status.state}`)
         },
       },
     )

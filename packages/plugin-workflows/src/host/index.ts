@@ -173,7 +173,11 @@ import {
   reviewKeyOfContext,
   supersedeInterruptedReviews,
 } from './review-restart.js'
-import { type ReviewReprepareOutcome, ReviewScheduler } from './review-scheduler.js'
+import {
+  type ReviewReprepareOutcome,
+  ReviewScheduler,
+  type ReviewSettlementStatus,
+} from './review-scheduler.js'
 import {
   changedInputPaths,
   createReviewSnapshot,
@@ -187,9 +191,11 @@ import {
   specInputs,
 } from './review-snapshot.js'
 import {
+  type ReviewFeed,
   type ReviewLiveCandidate,
-  type ReviewLiveEntry,
+  type ReviewSettledEntry,
   live as reviewStatusLive,
+  settled as reviewStatusSettled,
   summaries as reviewStatusSummaries,
   type WorkflowsReviewStatusService,
 } from './review-status.js'
@@ -1552,7 +1558,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   try {
     const reviewStatusService: WorkflowsReviewStatusService = {
       summaries: (workspace, changes) => reviewStatusSummaries(workspace, changes),
-      live: (workspace) => Promise.resolve(liveReviewsIn(workspace)),
+      live: (workspace) => Promise.resolve(liveReviewsIn(workspace).live),
     }
     ctx.provide('workflowsReviewStatus', reviewStatusService)
   } catch (error) {
@@ -5092,11 +5098,37 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       }
       return merged
     })
+  /** At most this many settled reviews per workspace stay in the header panel. */
+  const MAX_SETTLED_REVIEWS = 20
+  const settledReviewsByWorkspace = new Map<string, readonly ReviewSettledEntry[]>()
+  /** Retain one settlement until the owner clears it; a repeated run id replaces its row. */
+  const rememberSettledReview = (status: ReviewSettlementStatus): void => {
+    const verdict = status.verdict
+    if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR') return
+    const entry = reviewStatusSettled(
+      status.workspace,
+      {
+        run: status.run,
+        verdict,
+        findings: status.findings,
+        classes: status.classes,
+        attempt: status.attempt,
+        settledAt: status.settledAt,
+        ...(status.prompt === undefined ? {} : { prompt: status.prompt }),
+      },
+      definitionsByWorkspace.get(status.workspace) ?? [],
+    )
+    if (entry === undefined) return
+    const previous = settledReviewsByWorkspace.get(status.workspace) ?? []
+    const next = [entry, ...previous.filter((row) => row.runId !== entry.runId)]
+    settledReviewsByWorkspace.set(status.workspace, next.slice(0, MAX_SETTLED_REVIEWS))
+  }
   /** Advance one run through its verified evidence; a deferred step never steers. */
   const reviewScheduler = new ReviewScheduler(reviewQueue, {
     // The live reference object, not a snapshot: its getters must survive so a
     // settings edit changes the next retry decision.
     readTimeoutMs: reviewTimeoutMs,
+    onSettled: rememberSettledReview,
     persistRun: async (targetWorkspace, settledRun) => {
       const auth = storedAuth
       if (auth === undefined) return settledRun
@@ -5276,11 +5308,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     return { state: 'orphaned', ...(reason === '' ? {} : { reason }) }
   }
   /**
-   * The live review read the API and the OpenSpec card poll: the pending runs
-   * the host keeps in memory plus this advance's in-flight admission, projected
-   * by the same #7 rule. It starts nothing, persists nothing, and reads no store.
+   * The review feed the API and the OpenSpec card poll: the pending runs the
+   * host keeps in memory plus this advance's in-flight admission, projected by
+   * the same #7 rule, and the bounded settled tail. It starts nothing, persists
+   * nothing, and reads no store.
    */
-  function liveReviewsIn(workspace: string): ReviewLiveEntry[] {
+  function liveReviewsIn(workspace: string): ReviewFeed {
     const runs = new Map<string, WorkflowRun>()
     for (const run of promptRunsByWorkspace.get(workspace) ?? []) runs.set(run.id, run)
     for (const [id, run] of reviewStarting) {
@@ -5293,10 +5326,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       if (liveness === undefined) continue
       candidates.push({ run, liveness, starting: reviewStarting.has(run.id) })
     }
-    return reviewStatusLive(workspace, {
-      candidatesFor: () => candidates,
-      definitionsFor: () => definitions,
-    })
+    return {
+      live: reviewStatusLive(workspace, {
+        candidatesFor: () => candidates,
+        definitionsFor: () => definitions,
+        promptFor: (runId) => reviewScheduler.promptFor(runId),
+      }),
+      settled: settledReviewsByWorkspace.get(workspace) ?? [],
+    }
   }
   const advanceRun = async (
     workspace: string,
@@ -9764,7 +9801,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       const auth = storedAuth
       return auth === undefined ? [] : listReceipts(workspace, auth)
     },
-    liveReviewsFor: (workspace) => Promise.resolve(liveReviewsIn(workspace)),
+    reviewFeedFor: (workspace) => Promise.resolve(liveReviewsIn(workspace)),
   })
 
   // The Design mode's write API shares the read API's carrier and host key, so a

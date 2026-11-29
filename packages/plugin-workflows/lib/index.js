@@ -34,9 +34,9 @@ import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js';
 import { concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, DEFAULT_REVIEW_QUEUE, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, localReviewRecordPath, ProviderStartError, provisionalReviewSteps, REVIEW_QUEUE_LIMITS, REVIEW_TIMEOUT_LIMITS, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeoutSource, reviewDigest, reviewPhase, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
 import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
-import { ReviewScheduler } from './review-scheduler.js';
+import { ReviewScheduler, } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, readReviewThreadSequenceStrict, reviewedInputs, reviewInputTree, signatureHash, specInputs, } from './review-snapshot.js';
-import { live as reviewStatusLive, summaries as reviewStatusSummaries, } from './review-status.js';
+import { live as reviewStatusLive, settled as reviewStatusSettled, summaries as reviewStatusSummaries, } from './review-status.js';
 import { addViolation, completeNotApplicable, createRun, DEFAULT_MAX_RUNS, incrementTurnBlocks, interruptEndedRun, isOpenRun, listAuthenticatedRuns, liveSlotCount, MAX_CONTEXT_BYTES, pruneRuns, readAuthenticatedRun, reviewContextWithinBound, runFailure, setRunStatus, settleStep, storedRuns, writeRun, writeRunSync, } from './runs.js';
 import { hostSubagentRunner as buildSubagentRunner } from './subagent-adapter.js';
 import { checkedTaskIds, findTaskOf, isTaskChecked, numberedTasks, resolveTaskSection, sectionCoverage, sectionRecordId, taskLanes, taskOf, taskSections, } from './tasks.js';
@@ -1097,7 +1097,7 @@ export function apply(ctx, config = {}) {
     try {
         const reviewStatusService = {
             summaries: (workspace, changes) => reviewStatusSummaries(workspace, changes),
-            live: (workspace) => Promise.resolve(liveReviewsIn(workspace)),
+            live: (workspace) => Promise.resolve(liveReviewsIn(workspace).live),
         };
         ctx.provide('workflowsReviewStatus', reviewStatusService);
     }
@@ -4218,11 +4218,35 @@ export function apply(ctx, config = {}) {
         }
         return merged;
     });
+    /** At most this many settled reviews per workspace stay in the header panel. */
+    const MAX_SETTLED_REVIEWS = 20;
+    const settledReviewsByWorkspace = new Map();
+    /** Retain one settlement until the owner clears it; a repeated run id replaces its row. */
+    const rememberSettledReview = (status) => {
+        const verdict = status.verdict;
+        if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR')
+            return;
+        const entry = reviewStatusSettled(status.workspace, {
+            run: status.run,
+            verdict,
+            findings: status.findings,
+            classes: status.classes,
+            attempt: status.attempt,
+            settledAt: status.settledAt,
+            ...(status.prompt === undefined ? {} : { prompt: status.prompt }),
+        }, definitionsByWorkspace.get(status.workspace) ?? []);
+        if (entry === undefined)
+            return;
+        const previous = settledReviewsByWorkspace.get(status.workspace) ?? [];
+        const next = [entry, ...previous.filter((row) => row.runId !== entry.runId)];
+        settledReviewsByWorkspace.set(status.workspace, next.slice(0, MAX_SETTLED_REVIEWS));
+    };
     /** Advance one run through its verified evidence; a deferred step never steers. */
     const reviewScheduler = new ReviewScheduler(reviewQueue, {
         // The live reference object, not a snapshot: its getters must survive so a
         // settings edit changes the next retry decision.
         readTimeoutMs: reviewTimeoutMs,
+        onSettled: rememberSettledReview,
         persistRun: async (targetWorkspace, settledRun) => {
             const auth = storedAuth;
             if (auth === undefined)
@@ -4364,9 +4388,10 @@ export function apply(ctx, config = {}) {
         return { state: 'orphaned', ...(reason === '' ? {} : { reason }) };
     };
     /**
-     * The live review read the API and the OpenSpec card poll: the pending runs
-     * the host keeps in memory plus this advance's in-flight admission, projected
-     * by the same #7 rule. It starts nothing, persists nothing, and reads no store.
+     * The review feed the API and the OpenSpec card poll: the pending runs the
+     * host keeps in memory plus this advance's in-flight admission, projected by
+     * the same #7 rule, and the bounded settled tail. It starts nothing, persists
+     * nothing, and reads no store.
      */
     function liveReviewsIn(workspace) {
         const runs = new Map();
@@ -4384,10 +4409,14 @@ export function apply(ctx, config = {}) {
                 continue;
             candidates.push({ run, liveness, starting: reviewStarting.has(run.id) });
         }
-        return reviewStatusLive(workspace, {
-            candidatesFor: () => candidates,
-            definitionsFor: () => definitions,
-        });
+        return {
+            live: reviewStatusLive(workspace, {
+                candidatesFor: () => candidates,
+                definitionsFor: () => definitions,
+                promptFor: (runId) => reviewScheduler.promptFor(runId),
+            }),
+            settled: settledReviewsByWorkspace.get(workspace) ?? [],
+        };
     }
     const advanceRun = async (workspace, run, definition, agent, auth, installedLegacy, enabledLegacy, turn, capturedGeneration, capturedSessionGeneration, stop, cancelled) => {
         // A user stop wins over this advance: an abort that lands during any await
@@ -8198,7 +8227,7 @@ export function apply(ctx, config = {}) {
             const auth = storedAuth;
             return auth === undefined ? [] : listReceipts(workspace, auth);
         },
-        liveReviewsFor: (workspace) => Promise.resolve(liveReviewsIn(workspace)),
+        reviewFeedFor: (workspace) => Promise.resolve(liveReviewsIn(workspace)),
     });
     // The Design mode's write API shares the read API's carrier and host key, so a
     // saved definition is approved exactly as a `/workflows install` would be.

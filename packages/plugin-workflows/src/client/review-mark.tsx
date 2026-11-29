@@ -10,6 +10,7 @@ import {
   createLiveReviewStore,
   type LiveReviewEntry,
   type LiveReviewStoreOptions,
+  type ReviewEntry,
 } from './review-store.ts'
 
 /**
@@ -27,10 +28,10 @@ const store = createLiveReviewStore(
 )
 
 /** One mount's subscription to the shared poll for its session. */
-export function useLiveReviews(
+export function useReviewFeed(
   sessionId: string | undefined,
   options?: { readonly active?: boolean },
-): readonly LiveReviewEntry[] {
+): readonly ReviewEntry[] {
   const active = options?.active === true
   const [state, setState] = useState<LiveReviewState | undefined>(undefined)
   useEffect(() => {
@@ -53,6 +54,19 @@ export function useLiveReviews(
   // Scoping the retained batch to the mounted session keeps a switch from
   // showing the previous session's count until the new read settles.
   return sessionEntries(state, sessionId)
+}
+
+/**
+ * The open reviews of one session: the sidebar mark and the header spinner keep
+ * treating a settled review as absent. The panel uses `useReviewFeed` directly.
+ */
+export function useLiveReviews(
+  sessionId: string | undefined,
+  options?: { readonly active?: boolean },
+): readonly LiveReviewEntry[] {
+  return useReviewFeed(sessionId, options).filter(
+    (entry): entry is LiveReviewEntry => entry.state !== 'settled',
+  )
 }
 
 const MARK_CSS = `

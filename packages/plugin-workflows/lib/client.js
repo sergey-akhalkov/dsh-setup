@@ -58,7 +58,7 @@ window.__ModuleLoader__.load({
                 "The result of getSnapshot should be cached to avoid an infinite loop"
               ), didWarnUncachedGetSnapshot = true);
             }
-            cachedValue = useState9({
+            cachedValue = useState10({
               inst: { value: value2, getSnapshot }
             });
             var inst = cachedValue[0].inst, forceUpdate = cachedValue[1];
@@ -70,7 +70,7 @@ window.__ModuleLoader__.load({
               },
               [subscribe, value2, getSnapshot]
             );
-            useEffect6(
+            useEffect7(
               function() {
                 checkIfSnapshotChanged(inst) && forceUpdate({ inst });
                 return subscribe(function() {
@@ -96,7 +96,7 @@ window.__ModuleLoader__.load({
             return getSnapshot();
           }
           "undefined" !== typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ && "function" === typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStart && __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStart(Error());
-          var React = require("react"), objectIs = "function" === typeof Object.is ? Object.is : is, useState9 = React.useState, useEffect6 = React.useEffect, useLayoutEffect3 = React.useLayoutEffect, useDebugValue2 = React.useDebugValue, didWarnOld18Alpha = false, didWarnUncachedGetSnapshot = false, shim = "undefined" === typeof window || "undefined" === typeof window.document || "undefined" === typeof window.document.createElement ? useSyncExternalStore$1 : useSyncExternalStore$2;
+          var React = require("react"), objectIs = "function" === typeof Object.is ? Object.is : is, useState10 = React.useState, useEffect7 = React.useEffect, useLayoutEffect3 = React.useLayoutEffect, useDebugValue2 = React.useDebugValue, didWarnOld18Alpha = false, didWarnUncachedGetSnapshot = false, shim = "undefined" === typeof window || "undefined" === typeof window.document || "undefined" === typeof window.document.createElement ? useSyncExternalStore$1 : useSyncExternalStore$2;
           exports.useSyncExternalStore = void 0 !== React.useSyncExternalStore ? React.useSyncExternalStore : shim;
           "undefined" !== typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ && "function" === typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStop && __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStop(Error());
         })();
@@ -124,9 +124,9 @@ window.__ModuleLoader__.load({
             return x === y && (0 !== x || 1 / x === 1 / y) || x !== x && y !== y;
           }
           "undefined" !== typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ && "function" === typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStart && __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStart(Error());
-          var React = require("react"), shim = require_shim(), objectIs = "function" === typeof Object.is ? Object.is : is, useSyncExternalStore = shim.useSyncExternalStore, useRef6 = React.useRef, useEffect6 = React.useEffect, useMemo3 = React.useMemo, useDebugValue2 = React.useDebugValue;
+          var React = require("react"), shim = require_shim(), objectIs = "function" === typeof Object.is ? Object.is : is, useSyncExternalStore = shim.useSyncExternalStore, useRef7 = React.useRef, useEffect7 = React.useEffect, useMemo3 = React.useMemo, useDebugValue2 = React.useDebugValue;
           exports.useSyncExternalStoreWithSelector = function(subscribe, getSnapshot, getServerSnapshot, selector2, isEqual) {
-            var instRef = useRef6(null);
+            var instRef = useRef7(null);
             if (null === instRef.current) {
               var inst = { hasValue: false, value: null };
               instRef.current = inst;
@@ -167,7 +167,7 @@ window.__ModuleLoader__.load({
               [getSnapshot, getServerSnapshot, selector2, isEqual]
             );
             var value2 = useSyncExternalStore(subscribe, instRef[0], instRef[1]);
-            useEffect6(
+            useEffect7(
               function() {
                 inst.hasValue = true;
                 inst.value = value2;
@@ -11730,9 +11730,23 @@ window.__ModuleLoader__.load({
       "mark.running": "running",
       "mark.attempt": "attempt",
       "mark.waitingTooltip": "Waiting for the live review run",
-      "header.reviews": "Reviews",
-      "header.ongoing": "ongoing",
-      "header.waiting": "waiting"
+      "panel.review": "review",
+      "panel.reviews": "reviews",
+      "panel.status.running": "running",
+      "panel.status.waiting": "waiting",
+      "panel.finding": "finding",
+      "panel.findings": "findings",
+      "panel.verdict.pass": "No findings",
+      "panel.verdict.error": "The review failed",
+      "panel.prompt": "Input prompt",
+      "panel.promptPending": "The input prompt appears when this review starts.",
+      "panel.copy": "Copy",
+      "panel.copied": "Copied",
+      "panel.dismiss": "Dismiss review",
+      "panel.clear": "Clear finished",
+      "panel.empty": "No reviews yet",
+      "panel.aria": "Reviews",
+      "panel.listAria": "Reviews, newest first"
     };
     var fallbackTranslate = (key) => EN[key] ?? key;
     function reasonLabel(reason, t) {
@@ -13825,6 +13839,8 @@ window.__ModuleLoader__.load({
 
     // packages/plugin-workflows/src/client/review-header.tsx
     var import_dsh_client_ui_primitives11 = require("@deepseek-ai/dsh-client-ui-primitives");
+    var import_react9 = require("react");
+    var import_react_dom2 = require("react-dom");
 
     // packages/plugin-workflows/src/client/review-mark.tsx
     var import_dsh_client_ui_primitives10 = require("@deepseek-ai/dsh-client-ui-primitives");
@@ -13835,7 +13851,9 @@ window.__ModuleLoader__.load({
       if (left.length !== right.length) return false;
       return left.every((entry, index2) => {
         const other = right[index2];
-        return other !== void 0 && entry.session === other.session && entry.change === other.change && entry.definition === other.definition && entry.unit === other.unit && entry.label === other.label && entry.state === other.state && entry.attempt === other.attempt && entry.since === other.since;
+        return other !== void 0 && entry.session === other.session && entry.runId === other.runId && entry.change === other.change && entry.definition === other.definition && entry.unit === other.unit && entry.label === other.label && entry.state === other.state && entry.attempt === other.attempt && entry.since === other.since && entry.title === other.title && entry.prompt === other.prompt && (entry.state !== "settled" || other.state === "settled" && entry.verdict === other.verdict && entry.findings === other.findings && entry.settledAt === other.settledAt && entry.classes.length === other.classes.length && entry.classes.every(
+          (row, rowIndex) => row.class === other.classes[rowIndex]?.class && row.count === other.classes[rowIndex]?.count
+        ));
       });
     }
     var NO_ENTRIES = [];
@@ -13854,19 +13872,6 @@ window.__ModuleLoader__.load({
         label: `${t("mark.live")}: ${entry.unit}`,
         tooltip: `${entry.definition} ${t("mark.running")} - ${t("mark.attempt")} ${String(entry.attempt)}`,
         waiting: false
-      };
-    }
-    function reviewHeaderView(entries, t) {
-      const waiting = entries.filter((entry) => entry.state === "waiting").length;
-      const ongoing = entries.length - waiting;
-      const text3 = `${t("header.reviews")} \xB7 ${String(entries.length)}`;
-      return {
-        text: text3,
-        label: `${text3}; ${String(ongoing)} ${t("header.ongoing")}, ${String(waiting)} ${t("header.waiting")}`,
-        tooltip: entries.map((entry) => {
-          const detail = entry.label === void 0 ? entry.unit : `${entry.unit} \xB7 ${entry.label}`;
-          return `${entry.definition} \xB7 ${detail} \xB7 ${t("mark.attempt")} ${String(entry.attempt)}`;
-        }).join("\n")
       };
     }
 
@@ -13909,6 +13914,8 @@ window.__ModuleLoader__.load({
         return void 0;
       }
       const label = nonEmpty(value2.label);
+      const title = nonEmpty(value2.title);
+      const prompt = nonEmpty(value2.prompt);
       return {
         session,
         runId,
@@ -13918,7 +13925,44 @@ window.__ModuleLoader__.load({
         ...label === void 0 ? {} : { label },
         state,
         attempt,
-        since
+        since,
+        ...title === void 0 ? {} : { title },
+        ...prompt === void 0 ? {} : { prompt }
+      };
+    }
+    function decodeClasses(value2) {
+      if (!Array.isArray(value2)) return void 0;
+      const classes = [];
+      for (const raw of value2.slice(0, 8)) {
+        if (!isRecord(raw)) continue;
+        const name = nonEmpty(raw.class);
+        const count = raw.count;
+        if (name === void 0 || typeof count !== "number") continue;
+        if (!Number.isSafeInteger(count) || count < 1) continue;
+        classes.push({ class: name, count });
+      }
+      return classes;
+    }
+    function decodeSettledEntry(value2) {
+      if (!isRecord(value2) || value2.state !== "settled") return void 0;
+      const base = decodeEntry({ ...value2, state: "live" });
+      if (base === void 0) return void 0;
+      const verdict = value2.verdict;
+      const findings = value2.findings;
+      const settledAt = nonEmpty(value2.settledAt);
+      const title = nonEmpty(value2.title);
+      const classes = decodeClasses(value2.classes);
+      if (verdict !== "PASS" && verdict !== "FINDINGS" && verdict !== "ERROR" || typeof findings !== "number" || !Number.isSafeInteger(findings) || findings < 0 || settledAt === void 0 || title === void 0 || classes === void 0) {
+        return void 0;
+      }
+      return {
+        ...base,
+        state: "settled",
+        title,
+        verdict,
+        findings,
+        classes,
+        settledAt
       };
     }
     function decodeLiveReviews(body) {
@@ -13929,6 +13973,18 @@ window.__ModuleLoader__.load({
         if (entry !== void 0) entries.push(entry);
       }
       return entries;
+    }
+    function decodeReviewFeed(body) {
+      const live = decodeLiveReviews(body);
+      if (!isRecord(body) || !Array.isArray(body.settled)) return live;
+      const liveIds = new Set(live.map((entry) => entry.runId));
+      const settled = [];
+      for (const value2 of body.settled) {
+        const entry = decodeSettledEntry(value2);
+        if (entry === void 0 || liveIds.has(entry.runId)) continue;
+        settled.push(entry);
+      }
+      return [...live, ...settled];
     }
     function liveReviewsUrl(sessions) {
       return `${LIVE_REVIEWS_PATH}?sessions=${sessions.map(encodeURIComponent).join(",")}`;
@@ -13980,7 +14036,7 @@ window.__ModuleLoader__.load({
           const body = await fetchLive(liveReviewsUrl(sessions));
           if (disposed) return;
           const bySession = /* @__PURE__ */ new Map();
-          for (const entry of decodeLiveReviews(body)) {
+          for (const entry of decodeReviewFeed(body)) {
             if (!sessions.includes(entry.session)) continue;
             bySession.set(entry.session, [...bySession.get(entry.session) ?? [], entry]);
           }
@@ -14044,7 +14100,7 @@ window.__ModuleLoader__.load({
     var store = createLiveReviewStore(
       typeof document === "undefined" ? {} : { document }
     );
-    function useLiveReviews(sessionId, options) {
+    function useReviewFeed(sessionId, options) {
       const active = options?.active === true;
       const [state, setState] = (0, import_react8.useState)(void 0);
       (0, import_react8.useEffect)(() => {
@@ -14061,6 +14117,11 @@ window.__ModuleLoader__.load({
         );
       }, [sessionId, active]);
       return sessionEntries(state, sessionId);
+    }
+    function useLiveReviews(sessionId, options) {
+      return useReviewFeed(sessionId, options).filter(
+        (entry) => entry.state !== "settled"
+      );
     }
     var MARK_CSS = `
     .dsh-wf-review-mark { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none; }
@@ -14087,43 +14148,639 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // packages/plugin-workflows/src/client/review-panel-view.ts
+    function reviewTriggerText(count, t) {
+      return `${String(count)} ${t(count === 1 ? "panel.review" : "panel.reviews")}`;
+    }
+    function orderReviews(entries) {
+      const time = (entry) => {
+        const parsed = Date.parse(entry.since);
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      return [...entries].sort((left, right) => {
+        const delta = time(right) - time(left);
+        if (delta !== 0) return delta;
+        return (left.runId ?? "").localeCompare(right.runId ?? "");
+      });
+    }
+    function reviewSignature(entry) {
+      return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}|${entry.settledAt}` : `${entry.runId ?? ""}|${entry.state}|${String(entry.attempt)}`;
+    }
+    var MAX_DISMISSED = 200;
+    function parseDismissed(raw) {
+      if (raw === null || raw === void 0) return [];
+      try {
+        const value2 = JSON.parse(raw);
+        if (!Array.isArray(value2)) return [];
+        const dismissed = [];
+        for (const item of value2.slice(0, MAX_DISMISSED)) {
+          if (typeof item === "string" && item !== "") dismissed.push(item);
+        }
+        return dismissed;
+      } catch {
+        return [];
+      }
+    }
+    function serializeDismissed(dismissed) {
+      return JSON.stringify([...dismissed].slice(-MAX_DISMISSED));
+    }
+    function visibleReviews(entries, dismissed) {
+      return entries.filter((entry) => !dismissed.has(reviewSignature(entry)));
+    }
+    function reviewTriggerView(entries, dismissed, t) {
+      const visible = visibleReviews(entries, dismissed);
+      const live = visible.filter((entry) => entry.state !== "settled");
+      const waiting = live.filter((entry) => entry.state === "waiting").length;
+      const running = live.length - waiting;
+      const text3 = reviewTriggerText(visible.length, t);
+      return {
+        text: text3,
+        label: [
+          text3,
+          ...running > 0 ? [`${String(running)} ${t("panel.status.running")}`] : [],
+          ...waiting > 0 ? [`${String(waiting)} ${t("panel.status.waiting")}`] : []
+        ].join("; "),
+        spinner: running > 0,
+        count: visible.length,
+        running,
+        waiting
+      };
+    }
+    function secondaryLine(entry) {
+      return entry.label === void 0 ? entry.change : `${entry.change} \xB7 ${entry.label}`;
+    }
+    function reviewClassText(classes) {
+      return classes.map((row) => `${row.class} ${String(row.count)}`).join(" \xB7 ");
+    }
+    function settledDetail(entry, t) {
+      const findings = entry.findings === 1 ? `1 ${t("panel.finding")}` : `${String(entry.findings)} ${t("panel.findings")}`;
+      const summary = entry.verdict === "PASS" ? t("panel.verdict.pass") : entry.verdict === "FINDINGS" ? findings : t("panel.verdict.error");
+      const classes = reviewClassText(entry.classes);
+      return { summary, ...classes === "" ? {} : { classes } };
+    }
+    function reviewRowView(entry, t) {
+      const title = entry.title ?? entry.definition;
+      const secondary = secondaryLine(entry);
+      if (entry.state === "settled") {
+        return {
+          title,
+          secondary,
+          status: entry.verdict,
+          statusLabel: entry.verdict,
+          spinner: false,
+          ...settledDetail(entry, t)
+        };
+      }
+      const waiting = entry.state === "waiting";
+      return {
+        title,
+        secondary,
+        status: waiting ? "waiting" : "running",
+        statusLabel: waiting ? t("panel.status.waiting") : t("panel.status.running"),
+        spinner: !waiting,
+        ...entry.prompt === void 0 ? {} : { prompt: entry.prompt }
+      };
+    }
+    function reviewFocusIndex(key, current, length) {
+      if (length === 0) return void 0;
+      if (key === "ArrowDown") return current < 0 ? 0 : (current + 1) % length;
+      if (key === "ArrowUp") return current <= 0 ? length - 1 : current - 1;
+      if (key === "Home") return 0;
+      if (key === "End") return length - 1;
+      return void 0;
+    }
+    function reviewTabIndex(shiftKey, current, length) {
+      if (length === 0) return void 0;
+      if (shiftKey) return current <= 0 ? length - 1 : void 0;
+      return current < 0 || current >= length - 1 ? 0 : void 0;
+    }
+
     // packages/plugin-workflows/src/client/review-header.tsx
     var import_jsx_runtime13 = require("react/jsx-runtime");
-    var HEADER_CSS = `
-    .dsh-wf-review-header { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
-    .dsh-wf-review-header-count { font-variant-numeric: tabular-nums; }
-    `;
+    var STORAGE_KEY = "dsh-setup-workflows-reviews-dismissed";
+    function readDismissed() {
+      try {
+        if (typeof window === "undefined") return [];
+        return parseDismissed(window.localStorage.getItem(STORAGE_KEY));
+      } catch {
+        return [];
+      }
+    }
+    function writeDismissed(dismissed) {
+      try {
+        if (typeof window === "undefined") return;
+        window.localStorage.setItem(STORAGE_KEY, serializeDismissed(dismissed));
+      } catch {
+      }
+    }
     function ReviewHeader(props) {
-      const entries = useLiveReviews(props.sessionId, { active: true });
-      return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(ReviewHeaderView, { entries, t: props.t });
+      const entries = useReviewFeed(props.sessionId, { active: true });
+      return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(ReviewsControl, { entries, t: props.t });
     }
-    function ReviewHeaderView(props) {
-      if (props.entries.length === 0) return null;
-      const view = reviewHeaderView(props.entries, props.t);
-      return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
-        "span",
-        {
-          className: "dsh-wf-review-header",
-          "data-workflows-review-header": "",
-          role: "status",
-          "aria-label": view.label,
-          title: view.tooltip,
-          children: [
-            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("style", { children: HEADER_CSS }),
-            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.StateDot, { state: "ongoing", size: 12 }),
-            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-review-header-count", children: view.text })
-          ]
-        }
+    function ReviewsControl(props) {
+      const { t } = props;
+      const [open, setOpen] = (0, import_react9.useState)(false);
+      const [expandedKey, setExpandedKey] = (0, import_react9.useState)(void 0);
+      const [dismissed, setDismissed] = (0, import_react9.useState)(
+        () => new Set(readDismissed().slice(0, MAX_DISMISSED))
       );
+      const [copiedKey, setCopiedKey] = (0, import_react9.useState)(void 0);
+      const rootRef = (0, import_react9.useRef)(null);
+      const triggerRef = (0, import_react9.useRef)(null);
+      const menuRef = (0, import_react9.useRef)(null);
+      const activityId = (0, import_react9.useId)();
+      const panelId = `${activityId}-panel`;
+      const anchorName = `--dsh-wf-reviews-${activityId.replaceAll(":", "")}`;
+      const view = reviewTriggerView(props.entries, dismissed, t);
+      const rows = orderReviews(visibleReviews(props.entries, dismissed));
+      const finished = rows.filter((entry) => entry.state === "settled");
+      const changeOpen = (0, import_react9.useCallback)((next) => {
+        setOpen(next);
+        if (!next) setExpandedKey(void 0);
+      }, []);
+      (0, import_dsh_client_ui_primitives11.useDismissOnOutsidePointer)(rootRef, open, changeOpen, menuRef);
+      (0, import_react9.useEffect)(() => {
+        if (!open || typeof document === "undefined") return void 0;
+        const onKeyDown = (event) => {
+          if (event.key !== "Escape" || event.defaultPrevented) return;
+          event.preventDefault();
+          changeOpen(false);
+          queueMicrotask(() => triggerRef.current?.focus());
+        };
+        document.addEventListener("keydown", onKeyDown);
+        return () => document.removeEventListener("keydown", onKeyDown);
+      }, [open, changeOpen]);
+      (0, import_react9.useEffect)(() => {
+        if (expandedKey !== void 0 && !rows.some((entry) => entryKey(entry) === expandedKey)) {
+          setExpandedKey(void 0);
+        }
+      }, [rows, expandedKey]);
+      const dismiss = (entry) => {
+        const next = new Set(dismissed);
+        next.add(reviewSignature(entry));
+        setDismissed(next);
+        writeDismissed(next);
+      };
+      const clearFinished = () => {
+        const next = new Set(dismissed);
+        for (const entry of finished) next.add(reviewSignature(entry));
+        setDismissed(next);
+        writeDismissed(next);
+      };
+      const focusFirstRow = () => {
+        queueMicrotask(() => menuRef.current?.querySelector("[data-review-row]")?.focus());
+      };
+      const copyPrompt = (text3, key) => {
+        try {
+          const clipboard = typeof navigator === "undefined" ? void 0 : navigator.clipboard;
+          if (clipboard === void 0) return;
+          void clipboard.writeText(text3).then(
+            () => setCopiedKey(key),
+            () => void 0
+          );
+        } catch {
+        }
+      };
+      const onMenuKeyDown = (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          changeOpen(false);
+          triggerRef.current?.focus();
+          return;
+        }
+        const menu = menuRef.current;
+        if (menu === null || typeof document === "undefined") return;
+        const focusables = [...menu.querySelectorAll("button:not(:disabled)")];
+        if (event.key === "Tab") {
+          const current2 = focusables.indexOf(document.activeElement);
+          const next2 = reviewTabIndex(event.shiftKey, current2, focusables.length);
+          if (next2 !== void 0) {
+            event.preventDefault();
+            focusables[next2]?.focus();
+          }
+          return;
+        }
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        const rowButtons = [...menu.querySelectorAll("[data-review-row]")];
+        const current = rowButtons.indexOf(document.activeElement);
+        const next = reviewFocusIndex(event.key, current, rowButtons.length);
+        if (next === void 0) return;
+        event.preventDefault();
+        rowButtons[next]?.focus();
+      };
+      const statusChip = (entry) => {
+        const row = reviewRowView(entry, t);
+        return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "dsh-wf-reviews-chip", "data-status": row.status, children: [
+          row.spinner ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.StateDot, { state: "ongoing", size: 12 }) : null,
+          row.status === "waiting" ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-ring", "aria-hidden": "true" }) : null,
+          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: row.statusLabel })
+        ] });
+      };
+      return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews", ref: rootRef, style: { anchorName }, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("style", { children: PANEL_CSS }),
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.Tooltip, { label: view.label, disabled: open, delayMs: 500, portal: true, side: "bottom", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+          import_dsh_client_ui_primitives11.Button,
+          {
+            ref: triggerRef,
+            type: "button",
+            className: "dsh-wf-reviews-trigger",
+            "aria-haspopup": "dialog",
+            "aria-expanded": open,
+            "aria-controls": open ? panelId : void 0,
+            "aria-label": view.label,
+            "aria-describedby": view.spinner ? activityId : void 0,
+            onClick: () => changeOpen(!open),
+            onKeyDown: (event) => {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                changeOpen(true);
+                focusFirstRow();
+                return;
+              }
+              if (event.key !== "Tab" || event.shiftKey || !open) return;
+              const first = menuRef.current?.querySelector("button:not(:disabled)");
+              if (first === void 0) return;
+              event.preventDefault();
+              first.focus();
+            },
+            children: [
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "dsh-wf-reviews-activity", "aria-hidden": "true", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                  import_dsh_client_ui_primitives11.IconChecklistOutlineRegular,
+                  {
+                    size: 14,
+                    className: view.spinner ? "dsh-wf-reviews-compact-icon" : void 0
+                  }
+                ),
+                view.spinner ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.StateDot, { state: "ongoing", className: "dsh-wf-reviews-live-dot" }) : null
+              ] }),
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-count", children: view.text })
+            ]
+          }
+        ) }),
+        view.spinner ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { id: activityId, hidden: true, children: t("panel.status.running") }) : null,
+        open && typeof document !== "undefined" ? (0, import_react_dom2.createPortal)(
+          /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+            import_dsh_client_ui_primitives11.MenuSurface,
+            {
+              ref: menuRef,
+              className: "dsh-wf-reviews-menu",
+              style: { positionAnchor: anchorName },
+              role: "dialog",
+              tabIndex: -1,
+              "aria-label": t("panel.aria"),
+              onKeyDown: onMenuKeyDown,
+              "data-workflows-reviews-panel": "",
+              children: [
+                /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("ul", { id: panelId, className: "dsh-wf-reviews-body", "aria-label": t("panel.listAria"), children: rows.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("li", { className: "dsh-wf-reviews-empty", children: t("panel.empty") }) : rows.map((entry, index2) => {
+                  const key = entryKey(entry);
+                  const row = reviewRowView(entry, t);
+                  const expanded = expandedKey === key;
+                  const detailId = `${panelId}-${String(index2)}`;
+                  return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("li", { className: "dsh-wf-reviews-item", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews-row-line", children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+                        import_dsh_client_ui_primitives11.Button,
+                        {
+                          type: "button",
+                          className: "dsh-wf-reviews-row",
+                          "data-review-row": "",
+                          "aria-expanded": expanded,
+                          "aria-controls": detailId,
+                          onClick: () => setExpandedKey(expanded ? void 0 : key),
+                          children: [
+                            /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "dsh-wf-reviews-main", children: [
+                              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-title", title: row.title, children: row.title }),
+                              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-secondary", title: row.secondary, children: row.secondary })
+                            ] }),
+                            statusChip(entry),
+                            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                              import_dsh_client_ui_primitives11.IconChevronDownOutlineRegular,
+                              {
+                                size: 12,
+                                className: expanded ? "dsh-wf-reviews-chevron dsh-wf-reviews-chevron-open" : "dsh-wf-reviews-chevron"
+                              }
+                            )
+                          ]
+                        }
+                      ),
+                      /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                        import_dsh_client_ui_primitives11.Button,
+                        {
+                          type: "button",
+                          className: "dsh-wf-reviews-dismiss",
+                          "aria-label": `${t("panel.dismiss")}: ${row.title}`,
+                          title: t("panel.dismiss"),
+                          onClick: () => dismiss(entry),
+                          children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.IconCloseOutlineRegular, { size: 12 })
+                        }
+                      )
+                    ] }),
+                    /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+                      "section",
+                      {
+                        id: detailId,
+                        className: "dsh-wf-reviews-detail",
+                        "aria-label": row.title,
+                        hidden: !expanded,
+                        children: [
+                          row.summary === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("p", { className: "dsh-wf-reviews-summary", children: row.summary }),
+                          row.classes === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("p", { className: "dsh-wf-reviews-classes", children: row.classes }),
+                          entry.state === "settled" ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_jsx_runtime13.Fragment, { children: [
+                            /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews-prompt-head", children: [
+                              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: t("panel.prompt") }),
+                              row.prompt === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                                import_dsh_client_ui_primitives11.Button,
+                                {
+                                  type: "button",
+                                  className: "dsh-wf-reviews-copy",
+                                  onClick: () => copyPrompt(row.prompt ?? "", key),
+                                  children: copiedKey === key ? t("panel.copied") : t("panel.copy")
+                                }
+                              )
+                            ] }),
+                            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("pre", { className: "dsh-wf-reviews-prompt", children: row.prompt ?? t("panel.promptPending") })
+                          ] })
+                        ]
+                      }
+                    )
+                  ] }, key);
+                }) }),
+                finished.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "dsh-wf-reviews-footer", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.Button, { type: "button", className: "dsh-wf-reviews-clear", onClick: clearFinished, children: t("panel.clear") }) })
+              ]
+            }
+          ),
+          document.body
+        ) : null
+      ] });
     }
+    function entryKey(entry) {
+      return entry.runId ?? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}`;
+    }
+    var PANEL_CSS = `
+    .dsh-wf-reviews { position: relative; display: inline-flex; align-items: center; }
+    .dsh-wf-reviews-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-height: 28px;
+      padding: 3px 2px;
+      border: 0;
+      border-radius: var(--dsw-radius-sm);
+      background: transparent;
+      color: var(--dsw-alias-label-tertiary);
+      font-size: 12px;
+      line-height: 18px;
+      cursor: pointer;
+    }
+    .dsh-wf-reviews-trigger:focus-visible { color: var(--dsw-alias-label-secondary); background: transparent; }
+    @media (hover: hover) {
+      .dsh-wf-reviews-trigger:hover { color: var(--dsw-alias-label-secondary); background: transparent; }
+    }
+    .dsh-wf-reviews-activity {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+    }
+    .dsh-wf-reviews-trigger .dsh-wf-reviews-compact-icon { display: none; }
+    .dsh-wf-reviews-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    @container (max-width: 460px) {
+      .dsh-wf-reviews-trigger .dsh-wf-reviews-compact-icon { display: block; }
+      .dsh-wf-reviews-trigger .dsh-wf-reviews-live-dot { display: none; }
+      .dsh-wf-reviews-trigger .dsh-wf-reviews-count { display: none; }
+      .dsh-wf-reviews-trigger {
+        box-sizing: border-box;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        justify-content: center;
+        color: var(--dsw-alias-label-secondary);
+      }
+      .dsh-wf-reviews-trigger .dsh-wf-reviews-activity,
+      .dsh-wf-reviews-trigger .dsh-wf-reviews-activity > svg { width: 15px; height: 15px; }
+      .dsh-wf-reviews-trigger:active { background: var(--dsw-alias-interactive-bg-active); }
+      @media (hover: hover) {
+        .dsh-wf-reviews-trigger:hover {
+          color: var(--dsw-alias-label-secondary);
+          background: var(--dsw-alias-interactive-bg-hover);
+        }
+      }
+    }
+    .dsh-wf-reviews-menu {
+      position: fixed;
+      z-index: 100;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      width: 460px;
+      max-width: min(520px, calc(100vw - 32px));
+      max-height: min(480px, calc(100dvh - 140px));
+      overflow: hidden;
+      --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+      --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+      --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+      box-shadow: var(--dsw-elevation-prominent);
+      position-area: none;
+      top: max(12px, calc(anchor(bottom) + 5px));
+      bottom: 12px;
+      left: max(12px, anchor(left));
+      right: 12px;
+      position-try-fallbacks: --dsh-wf-reviews-window, --dsh-wf-reviews-opposite, --dsh-wf-reviews-viewport;
+      height: fit-content;
+      min-height: 0;
+      margin: 0;
+    }
+    .dsh-wf-reviews-body {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-height: 0;
+      margin: 0;
+      padding: 4px;
+      overflow: auto;
+      list-style: none;
+    }
+    .dsh-wf-reviews-empty { padding: 16px 10px; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+    .dsh-wf-reviews-item { display: flex; flex-direction: column; }
+    .dsh-wf-reviews-row-line { display: flex; align-items: stretch; gap: 2px; }
+    .dsh-wf-reviews-row {
+      display: flex;
+      flex: 1;
+      align-items: center;
+      gap: 8px;
+      box-sizing: border-box;
+      width: 100%;
+      min-height: 44px;
+      padding: 5px 7px;
+      border: 0;
+      border-radius: var(--dsw-radius-md);
+      background: transparent;
+      color: var(--dsw-alias-label-primary);
+      font-size: 12px;
+      line-height: 17px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .dsh-wf-reviews-row:focus-visible { background: var(--dsw-alias-fill-l1); }
+    @media (hover: hover) { .dsh-wf-reviews-row:hover { background: var(--dsw-alias-fill-l1); } }
+    .dsh-wf-reviews-main { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
+    .dsh-wf-reviews-title {
+      overflow: hidden;
+      font-size: 13px;
+      line-height: 18px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .dsh-wf-reviews-secondary {
+      overflow: hidden;
+      color: var(--dsw-alias-label-tertiary);
+      font-size: 11px;
+      line-height: 16px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .dsh-wf-reviews-chip {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      gap: 4px;
+      padding: 0 6px;
+      border-radius: var(--dsw-radius-xs);
+      background: var(--dsw-alias-fill-l2);
+      color: var(--dsw-alias-label-secondary);
+      font-size: 10px;
+      line-height: 16px;
+      white-space: nowrap;
+    }
+    .dsh-wf-reviews-chip[data-status='PASS'] { color: var(--dsw-alias-state-success-primary); }
+    .dsh-wf-reviews-chip[data-status='FINDINGS'] { color: var(--dsw-alias-state-warn-primary); }
+    .dsh-wf-reviews-chip[data-status='ERROR'] { color: var(--dsw-alias-state-error-primary); }
+    .dsh-wf-reviews-ring {
+      box-sizing: border-box;
+      width: 10px;
+      height: 10px;
+      border: 1.5px dashed currentColor;
+      border-radius: 50%;
+    }
+    .dsh-wf-reviews-chevron {
+      flex: none;
+      color: var(--dsw-alias-label-tertiary);
+      transform: rotate(-90deg);
+      transition: transform 120ms ease;
+    }
+    .dsh-wf-reviews-chevron-open { transform: none; }
+    .dsh-wf-reviews-dismiss {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      align-self: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--dsw-radius-sm);
+      background: transparent;
+      color: var(--dsw-alias-label-tertiary);
+      cursor: pointer;
+    }
+    .dsh-wf-reviews-dismiss:focus-visible { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-primary); }
+    @media (hover: hover) { .dsh-wf-reviews-dismiss:hover { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-primary); } }
+    .dsh-wf-reviews-detail { margin: 0 8px 8px; }
+    .dsh-wf-reviews-summary { margin: 0 0 4px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+    .dsh-wf-reviews-classes { margin: 0 0 4px; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
+    .dsh-wf-reviews-prompt-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+      color: var(--dsw-alias-label-tertiary);
+      font-size: 11px;
+      line-height: 16px;
+    }
+    .dsh-wf-reviews-copy {
+      padding: 2px 5px;
+      border: 0;
+      border-radius: var(--dsw-radius-sm);
+      background: transparent;
+      color: var(--dsw-alias-label-tertiary);
+      font-size: 11px;
+      line-height: 16px;
+      cursor: pointer;
+    }
+    .dsh-wf-reviews-copy:focus-visible { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-secondary); }
+    @media (hover: hover) { .dsh-wf-reviews-copy:hover { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-secondary); } }
+    .dsh-wf-reviews-prompt {
+      max-height: 200px;
+      margin: 0;
+      padding: 8px;
+      overflow: auto;
+      border-radius: var(--dsw-radius-sm);
+      background: var(--dsw-alias-fill-l1);
+      color: var(--dsw-alias-label-secondary);
+      font-family: var(--dsw-font-mono);
+      font-size: 11px;
+      line-height: 16px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .dsh-wf-reviews-footer {
+      display: flex;
+      justify-content: flex-end;
+      padding: 4px 6px 2px;
+      border-top: 0.5px solid var(--dsw-alias-border-l1);
+    }
+    .dsh-wf-reviews-clear {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 4px;
+      border: 0;
+      border-radius: var(--dsw-radius-sm);
+      background: transparent;
+      color: var(--dsw-alias-label-tertiary);
+      font-size: 11px;
+      line-height: 16px;
+      cursor: pointer;
+    }
+    .dsh-wf-reviews-clear:focus-visible { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-secondary); }
+    @media (hover: hover) { .dsh-wf-reviews-clear:hover { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-secondary); } }
+    @media (prefers-reduced-motion: reduce) {
+      .dsh-wf-reviews-chevron { transition: none; }
+    }
+    @position-try --dsh-wf-reviews-opposite {
+      top: auto;
+      bottom: calc(anchor(top) + 5px);
+    }
+    @position-try --dsh-wf-reviews-window {
+      position-area: none;
+      top: max(12px, calc(anchor(bottom) + 5px));
+      bottom: 12px;
+      left: 12px;
+      right: 12px;
+      margin: 0;
+      align-self: safe start;
+      justify-self: safe end;
+    }
+    @position-try --dsh-wf-reviews-viewport {
+      position-area: none;
+      inset: max(12px, var(--dsh-frame-overlay-top, 12px)) 12px 12px;
+      margin: 0;
+      align-self: safe start;
+      justify-self: safe end;
+    }
+    `;
 
     // packages/plugin-workflows/src/client/view.tsx
     var import_dsh_client_ui_primitives15 = require("@deepseek-ai/dsh-client-ui-primitives");
-    var import_react10 = require("react");
+    var import_react11 = require("react");
 
     // packages/plugin-workflows/src/client/overview.tsx
     var import_dsh_client_ui_primitives13 = require("@deepseek-ai/dsh-client-ui-primitives");
-    var import_react9 = require("react");
+    var import_react10 = require("react");
 
     // packages/plugin-workflows/src/client/gates.ts
     var ENGINE_GATES = [
@@ -14640,8 +15297,8 @@ window.__ModuleLoader__.load({
     }
     function WorkflowPage(props) {
       const { definitionId, document: document2, t } = props;
-      const [overlayRunId, setOverlayRunId] = (0, import_react9.useState)();
-      const [canvasSelection, setCanvasSelection] = (0, import_react9.useState)();
+      const [overlayRunId, setOverlayRunId] = (0, import_react10.useState)();
+      const [canvasSelection, setCanvasSelection] = (0, import_react10.useState)();
       const counts = props.trigger?.counts;
       const risk = document2?.risk ?? document2?.settings?.risk;
       const gateOwnership = document2?.gateOwnership ?? document2?.settings?.gateOwnership;
@@ -15258,37 +15915,37 @@ window.__ModuleLoader__.load({
     }
     function WorkflowsView(props) {
       const { sessionId, t } = props;
-      const [state, setState] = (0, import_react10.useState)({ phase: "loading" });
-      const [segment, setSegment] = (0, import_react10.useState)("workflows");
-      const [definitionId, setDefinitionId] = (0, import_react10.useState)();
-      const [workflow, setWorkflow] = (0, import_react10.useState)({ phase: "loading" });
-      const [selected2, setSelected] = (0, import_react10.useState)();
-      const [detail, setDetail] = (0, import_react10.useState)();
-      const [missing, setMissing] = (0, import_react10.useState)(false);
-      const [detailError, setDetailError] = (0, import_react10.useState)();
-      const [pageStates, setPageStates] = (0, import_react10.useState)(emptyPageStates());
-      const loadId = (0, import_react10.useRef)(0);
-      const lookupId = (0, import_react10.useRef)(0);
-      const workflowToken = (0, import_react10.useRef)(0);
-      const workflowRefreshing = (0, import_react10.useRef)(0);
-      const runsPages = (0, import_react10.useRef)(1);
-      const workflowRunsPages = (0, import_react10.useRef)(1);
-      const historyPages = (0, import_react10.useRef)(1);
-      const pendingPages = (0, import_react10.useRef)(/* @__PURE__ */ new Set());
-      const scrollRef = (0, import_react10.useRef)(null);
-      const overviewReturn = (0, import_react10.useRef)(
+      const [state, setState] = (0, import_react11.useState)({ phase: "loading" });
+      const [segment, setSegment] = (0, import_react11.useState)("workflows");
+      const [definitionId, setDefinitionId] = (0, import_react11.useState)();
+      const [workflow, setWorkflow] = (0, import_react11.useState)({ phase: "loading" });
+      const [selected2, setSelected] = (0, import_react11.useState)();
+      const [detail, setDetail] = (0, import_react11.useState)();
+      const [missing, setMissing] = (0, import_react11.useState)(false);
+      const [detailError, setDetailError] = (0, import_react11.useState)();
+      const [pageStates, setPageStates] = (0, import_react11.useState)(emptyPageStates());
+      const loadId = (0, import_react11.useRef)(0);
+      const lookupId = (0, import_react11.useRef)(0);
+      const workflowToken = (0, import_react11.useRef)(0);
+      const workflowRefreshing = (0, import_react11.useRef)(0);
+      const runsPages = (0, import_react11.useRef)(1);
+      const workflowRunsPages = (0, import_react11.useRef)(1);
+      const historyPages = (0, import_react11.useRef)(1);
+      const pendingPages = (0, import_react11.useRef)(/* @__PURE__ */ new Set());
+      const scrollRef = (0, import_react11.useRef)(null);
+      const overviewReturn = (0, import_react11.useRef)(
         void 0
       );
-      const detailReturn = (0, import_react10.useRef)(void 0);
-      const selectedRef = (0, import_react10.useRef)(void 0);
+      const detailReturn = (0, import_react11.useRef)(void 0);
+      const selectedRef = (0, import_react11.useRef)(void 0);
       selectedRef.current = selected2;
-      const definitionRef = (0, import_react10.useRef)(void 0);
+      const definitionRef = (0, import_react11.useRef)(void 0);
       definitionRef.current = definitionId;
-      const runOrigin = (0, import_react10.useRef)("runs");
-      const knownRun = (0, import_react10.useRef)(void 0);
-      const stateRef = (0, import_react10.useRef)(state);
+      const runOrigin = (0, import_react11.useRef)("runs");
+      const knownRun = (0, import_react11.useRef)(void 0);
+      const stateRef = (0, import_react11.useRef)(state);
       stateRef.current = state;
-      const workflowRef = (0, import_react10.useRef)(workflow);
+      const workflowRef = (0, import_react11.useRef)(workflow);
       workflowRef.current = workflow;
       const messageOf = (error) => error instanceof Error ? error.message : String(error);
       const resolveSelected = (generation, token, session, runId) => {
@@ -15448,9 +16105,9 @@ window.__ModuleLoader__.load({
           }
         );
       };
-      const loadRef = (0, import_react10.useRef)(load);
+      const loadRef = (0, import_react11.useRef)(load);
       loadRef.current = load;
-      (0, import_react10.useEffect)(() => {
+      (0, import_react11.useEffect)(() => {
         definitionRef.current = void 0;
         setDefinitionId(void 0);
         setWorkflow({ phase: "loading" });
@@ -15471,11 +16128,11 @@ window.__ModuleLoader__.load({
           workflowToken.current += 1;
         };
       }, [sessionId]);
-      (0, import_react10.useEffect)(() => {
+      (0, import_react11.useEffect)(() => {
         overviewReturn.current = void 0;
         detailReturn.current = void 0;
       }, [sessionId]);
-      (0, import_react10.useEffect)(() => {
+      (0, import_react11.useEffect)(() => {
         if (typeof document === "undefined") return;
         const onVisible = () => {
           if (document.visibilityState === "visible") loadRef.current("background");
@@ -15483,7 +16140,7 @@ window.__ModuleLoader__.load({
         document.addEventListener("visibilitychange", onVisible);
         return () => document.removeEventListener("visibilitychange", onVisible);
       }, []);
-      (0, import_react10.useLayoutEffect)(() => {
+      (0, import_react11.useLayoutEffect)(() => {
         const target = detailReturn.current;
         if (target === void 0) return;
         const onTarget = target.surface === "workflow" ? definitionId !== void 0 && selected2 === void 0 : definitionId === void 0 && selected2 === void 0;
@@ -15498,7 +16155,7 @@ window.__ModuleLoader__.load({
           target.surface === "overview" ? "workflow" : "run"
         );
       }, [definitionId, selected2]);
-      (0, import_react10.useLayoutEffect)(() => {
+      (0, import_react11.useLayoutEffect)(() => {
         if (definitionId !== void 0 || selected2 !== void 0) return;
         const target = overviewReturn.current;
         if (target === void 0) return;

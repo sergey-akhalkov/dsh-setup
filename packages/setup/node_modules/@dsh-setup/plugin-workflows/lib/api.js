@@ -4,6 +4,7 @@ import { loadShippedDefinitions } from './definitions.js';
 import { isInside } from './fs-change.js';
 import { sessionRuns } from './projection.js';
 import { redactPayload, redactValue } from './redact.js';
+import { sanitizeReviewText } from './review.js';
 import { redactReviewLabel } from './review-status.js';
 /**
  * The read-only Workflows API. Routes are registered through the carrier-neutral
@@ -517,9 +518,11 @@ export function createWorkflowRoutes(services) {
                 byWorkspace.set(workspace, ids);
             }
             const live = [];
+            const settled = [];
+            const liveIds = new Set();
             for (const [workspace, sessions] of byWorkspace) {
-                const entries = (await services.liveReviewsFor?.(workspace)) ?? [];
-                for (const entry of entries) {
+                const feed = (await services.reviewFeedFor?.(workspace)) ?? { live: [], settled: [] };
+                for (const entry of feed.live) {
                     // The workspace form reports every review in the workspace; the list
                     // form stays session-attributed so a row never shows a foreign review.
                     if (single === undefined && !sessions.has(entry.session))
@@ -527,10 +530,31 @@ export function createWorkflowRoutes(services) {
                     // The route is the trust boundary: a label never carries the workspace
                     // path, even when a producer built it from user text.
                     const label = entry.label === undefined ? undefined : redactReviewLabel(entry.label, workspace);
-                    live.push(label === undefined ? { ...entry, label: undefined } : { ...entry, label });
+                    const prompt = entry.prompt === undefined ? undefined : sanitizeReviewText(entry.prompt);
+                    liveIds.add(entry.runId);
+                    live.push({
+                        ...entry,
+                        ...(label === undefined ? { label: undefined } : { label }),
+                        ...(prompt === undefined ? { prompt: undefined } : { prompt }),
+                    });
+                }
+                for (const entry of feed.settled) {
+                    if (single === undefined && !sessions.has(entry.session))
+                        continue;
+                    // A settlement observed while its run still reads live is the same
+                    // review; the live array wins so the panel never lists it twice.
+                    if (liveIds.has(entry.runId) || settled.some((row) => row.runId === entry.runId))
+                        continue;
+                    const label = entry.label === undefined ? undefined : redactReviewLabel(entry.label, workspace);
+                    const prompt = entry.prompt === undefined ? undefined : sanitizeReviewText(entry.prompt);
+                    settled.push({
+                        ...entry,
+                        ...(label === undefined ? { label: undefined } : { label }),
+                        ...(prompt === undefined ? { prompt: undefined } : { prompt }),
+                    });
                 }
             }
-            return json(200, { live });
+            return json(200, { live, settled });
         }),
     ];
 }

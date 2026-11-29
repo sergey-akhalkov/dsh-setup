@@ -5,6 +5,7 @@ import { currentSpecDigest, readWorkspaceFile } from './evidence.js';
 import { isInside } from './fs-change.js';
 import { checkedTaskLines, portableTaskReview, reviewerBinding, } from './parity.js';
 import { localRecordError } from './projection.js';
+import { sanitizeReviewText } from './review.js';
 import { taskOf } from './tasks.js';
 /** Most missing checked tasks one summary names; the card's tooltip stays bounded. */
 const MAX_MISSING = 20;
@@ -12,6 +13,8 @@ const MAX_MISSING = 20;
 const MAX_UNPARSED = 40;
 /** Longest unit label kept; the card's one review line stays one line. */
 const MAX_LABEL = 80;
+/** Most finding classes the retained settled entry names. */
+const MAX_CLASSES = 3;
 function isRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -192,9 +195,10 @@ export function live(workspace, source) {
         const definition = definitions.find((entry) => entry.id === run.definition.id);
         const step = definition?.steps.find((entry) => entry.executor === 'review');
         const stored = step === undefined ? undefined : run.steps.find((entry) => entry.id === step.id);
-        if (step === undefined || stored === undefined)
+        if (definition === undefined || step === undefined || stored === undefined)
             continue;
         const label = labelOf(workspace, change, run.context);
+        const prompt = source.promptFor?.(run.id);
         const entry = {
             session: run.session,
             runId: run.id,
@@ -202,6 +206,8 @@ export function live(workspace, source) {
             definition: run.definition.id,
             unit: unitOf(step),
             ...(label === undefined ? {} : { label }),
+            title: definition.name,
+            ...(prompt === undefined ? {} : { prompt: sanitizeReviewText(prompt) }),
             state: starting ? 'starting' : liveness.state,
             attempt: stored.attempts ?? liveness.attempt ?? 1,
             since: new Date(stored.requestedAt ?? run.updatedAt).toISOString(),
@@ -214,4 +220,38 @@ export function live(workspace, source) {
             running.push(entry);
     }
     return [...running, ...waiting];
+}
+/**
+ * One settled review for the retained header panel. A run without its definition
+ * or review step builds no entry; the prompt is bounded and path-redacted here
+ * because the scheduler hands over the raw rendered text.
+ */
+export function settled(workspace, facts, definitions) {
+    const run = facts.run;
+    const change = typeof run.context.name === 'string' ? run.context.name : '';
+    if (!CHANGE_NAME.test(change))
+        return undefined;
+    const definition = definitions.find((entry) => entry.id === run.definition.id);
+    const step = definition?.steps.find((entry) => entry.executor === 'review');
+    if (definition === undefined || step === undefined)
+        return undefined;
+    const label = labelOf(workspace, change, run.context);
+    const prompt = facts.prompt === undefined ? undefined : sanitizeReviewText(facts.prompt);
+    return {
+        session: run.session,
+        runId: run.id,
+        change,
+        definition: run.definition.id,
+        unit: unitOf(step),
+        ...(label === undefined ? {} : { label }),
+        title: definition.name,
+        state: 'settled',
+        attempt: Math.max(1, facts.attempt),
+        since: new Date(run.createdAt).toISOString(),
+        verdict: facts.verdict,
+        findings: Math.max(0, facts.findings),
+        classes: facts.classes.slice(0, MAX_CLASSES),
+        settledAt: new Date(facts.settledAt).toISOString(),
+        ...(prompt === undefined || prompt === '' ? {} : { prompt }),
+    };
 }
