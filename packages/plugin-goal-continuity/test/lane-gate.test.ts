@@ -27,7 +27,13 @@ let template: ReturnType<typeof CheckpointHarness.create> | undefined
 /** The harness owns the fixture shape; one instance is copied per case, not reinitialized. */
 async function templateWorkspace(): Promise<string> {
   if (template === undefined) template = CheckpointHarness.create()
-  return (await template).harness.workspace
+  try {
+    return (await template).harness.workspace
+  } catch (error) {
+    // A transient setup failure must not poison the retry and every later case.
+    template = undefined
+    throw error
+  }
 }
 
 async function create(options: CheckpointHarnessOptions = {}): Promise<CheckpointHarness> {

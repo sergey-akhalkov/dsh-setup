@@ -11378,7 +11378,11 @@ function gateTemplateRepo(): Promise<string> {
     git('add', '-A')
     git('commit', '-m', 'init')
     return directory
-  })()
+  })().catch((error: unknown) => {
+    // A transient setup failure must not poison the retry and every later case.
+    gateTemplate = undefined
+    throw error
+  })
   return gateTemplate
 }
 
