@@ -51,7 +51,6 @@ import {
   existsSync,
   constants as fsConstants,
   linkSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
