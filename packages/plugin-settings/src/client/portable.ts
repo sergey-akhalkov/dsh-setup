@@ -46,6 +46,12 @@ export interface ExportResult {
   readonly empty: boolean
 }
 
+/** One validated supplied leaf at its schema write path. */
+export interface NamedValue {
+  readonly path: readonly string[]
+  readonly value: unknown
+}
+
 /** One row's import plan: validated values, and why the row is not written. */
 export interface ImportPlan {
   readonly id: string
@@ -53,6 +59,8 @@ export interface ImportPlan {
   readonly status?: 'missing' | 'rejected' | 'unchanged'
   readonly reason?: string
   readonly ops: readonly SettingsOp[]
+  /** Every validated named leaf, kept so an unchanged report can be re-read. */
+  readonly named?: readonly NamedValue[]
 }
 
 /** Result of parsing an imported text document. */
@@ -260,8 +268,13 @@ function shapeError(field: FieldModel, value: unknown): string | undefined {
 function planSection(
   row: SettingsRow,
   section: Record<string, unknown>,
-): { readonly ops: readonly SettingsOp[] } | { readonly reason: string } {
+):
+  | { readonly ops: readonly SettingsOp[]; readonly named: readonly NamedValue[] }
+  | {
+      readonly reason: string
+    } {
   const ops: SettingsOp[] = []
+  const named: NamedValue[] = []
   const walk = (
     fields: readonly FieldModel[],
     values: Record<string, unknown>,
@@ -305,12 +318,13 @@ function planSection(
       if (shape !== undefined) return `"${path.join('.')}" ${shape}`
       // The validated schema path is the write path; the supplied key is only
       // matched by exact segments above.
+      named.push({ path: [...field.path], value })
       if (!sameScalar(field, value)) ops.push({ op: 'set', path: [...field.path], value })
     }
     return undefined
   }
   const reason = walk(row.model.fields, section, [])
-  return reason === undefined ? { ops } : { reason }
+  return reason === undefined ? { ops, named } : { reason }
 }
 
 /**
@@ -357,16 +371,16 @@ export function planImport(
     }
     // An empty row object names no value: it is a no-op, not an unknown path.
     if (Object.keys(section).length === 0) {
-      plans.push({ id, row, status: 'unchanged', ops: [] })
+      plans.push({ id, row, status: 'unchanged', ops: [], named: [] })
       continue
     }
     const plan = planSection(row, section)
     if ('reason' in plan) {
       plans.push({ id, row, status: 'rejected', reason: plan.reason, ops: [] })
     } else if (plan.ops.length === 0) {
-      plans.push({ id, row, status: 'unchanged', ops: [] })
+      plans.push({ id, row, status: 'unchanged', ops: [], named: plan.named })
     } else {
-      plans.push({ id, row, ops: plan.ops })
+      plans.push({ id, row, ops: plan.ops, named: plan.named })
     }
   }
   return plans

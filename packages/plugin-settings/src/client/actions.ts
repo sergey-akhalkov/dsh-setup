@@ -5,8 +5,15 @@
  * outcome is unconfirmed because the request raised.
  */
 
-import { type MirrorSnapshot, pathKey, resetPaths, type SettingsRow, sameScalar } from './model.ts'
-import { parseExportDocument, planImport, type SettingsOp } from './portable.ts'
+import {
+  getPath,
+  type MirrorSnapshot,
+  pathKey,
+  resetPaths,
+  type SettingsRow,
+  sameScalar,
+} from './model.ts'
+import { type ImportPlan, parseExportDocument, planImport, type SettingsOp } from './portable.ts'
 
 /** One field-form snapshot as the shared `configForms` service serves it. */
 export interface ConfigFormSnapshotLike {
@@ -163,6 +170,35 @@ export async function resetRow(forms: ConfigFormsLike, row: SettingsRow): Promis
 }
 
 /**
+ * The row's current effective values: the live controller snapshot, then the
+ * mirror for a controller that does not expose its value.
+ */
+function currentRowValue(forms: ConfigFormsLike, row: SettingsRow): unknown {
+  const snapshot = forms.get(row.id).getSnapshot()
+  if (snapshot.value !== undefined) return snapshot.value
+  return forms
+    .describe()
+    .getSnapshot()
+    .view?.namespaces.find((namespace) => namespace.ns === row.id)?.value
+}
+
+/**
+ * Whether every named value still matches the row's current snapshot. An
+ * unchanged plan comes from a read that can age while another row's write is
+ * in flight, so reporting it without this check could hide a concurrent change
+ * to the same row.
+ */
+function namedValuesMatch(forms: ConfigFormsLike, plan: ImportPlan): boolean {
+  const named = plan.named ?? []
+  // An empty section names no value and is unchanged by definition.
+  if (named.length === 0) return true
+  if (plan.row === undefined) return false
+  const current = currentRowValue(forms, plan.row)
+  if (current === undefined) return false
+  return named.every(({ path, value }) => Object.is(getPath(current, path), value))
+}
+
+/**
  * Validate and apply an imported document. Every named row gets one atomic
  * mutation of `set` operations only; a rejected row never blocks the rest, and
  * no row or value the document does not name is touched.
@@ -210,6 +246,18 @@ export async function importSettings(
       continue
     }
     if (plan.status === 'unchanged' || plan.row === undefined) {
+      // The plan was computed before earlier rows wrote. Re-read this row's
+      // named values before claiming it is unchanged; a diverged value is a
+      // conflict, not a stale "no change".
+      if (!namedValuesMatch(forms, plan)) {
+        results.push({
+          id: plan.id,
+          status: 'rejected',
+          classification: 'conflict',
+          reason: 'the row changed after the page read it',
+        })
+        continue
+      }
       results.push({ id: plan.id, status: 'unchanged' })
       continue
     }
