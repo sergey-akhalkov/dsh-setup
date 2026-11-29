@@ -595,25 +595,18 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     previous: number,
     paths: readonly (readonly string[])[],
   ): number | undefined => {
-    // If every reset path already held its inherited value, Reset could have
-    // succeeded without advancing the revision; a boolean ack cannot tell who
-    // moved it, so the retained draft keeps its original fence.
-    const couldBeNoop = paths.every((path) =>
-      Object.is(getPath(target.user, path), getPath(target.base, path)),
-    )
-    if (paths.length === 0 || couldBeNoop) return undefined
+    if (paths.length === 0) return undefined
     const snapshot = configForms.get(target.id).getSnapshot()
     if (snapshot.revision !== previous + 1) return undefined
-    if (snapshot.user === undefined && snapshot.base === undefined) return undefined
-    const applied = paths.every((path) => {
-      // The Host may drop the stored override; absence still means the field
-      // now resolves to its inherited value.
-      const effective = hasPath(snapshot.user, path)
-        ? getPath(snapshot.user, path)
-        : getPath(snapshot.base, path)
-      return Object.is(effective, getPath(snapshot.base, path))
-    })
-    return applied ? snapshot.revision : undefined
+    // Attribute the increment only when Reset visibly changed a stored reset
+    // path. The inherited base may change without a revision, so comparing
+    // values must use the stored user layer and its presence, not the base.
+    const changed = paths.some(
+      (path) =>
+        hasPath(target.user, path) !== hasPath(snapshot.user, path) ||
+        !Object.is(getPath(target.user, path), getPath(snapshot.user, path)),
+    )
+    return changed ? snapshot.revision : undefined
   }
   /**
    * Drop only the values this write submitted; newer edits stay staged. A

@@ -603,6 +603,97 @@ describe('settings page states', () => {
     ).toBe('external')
   })
 
+  it('keeps the fence through a masked base change and a sibling edit', async () => {
+    const schema = {
+      uid: 7_100,
+      refs: {
+        '7100': { type: 'object', meta: {}, dict: { count: 12, name: 13, sweepAt: 7101 } },
+        '12': { type: 'number', meta: { default: 7, min: 0, max: 10 } },
+        '13': { type: 'string', meta: { default: 'dsh' } },
+        '7101': { type: 'string', meta: { hidden: true } },
+      },
+    }
+    let revision = 3
+    let user: Record<string, unknown> = { count: 8, sweepAt: '05:00' }
+    let base: Record<string, unknown> = { count: 7, name: 'dsh' }
+    let releaseReset: ((accepted: boolean) => void) | undefined
+    const expected: number[] = []
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision, writable: true, user, base }),
+        mutate: async (_ops, mutationRevision) => {
+          expected.push(mutationRevision ?? -1)
+          if (expected.length === 1) {
+            return new Promise<boolean>((resolve) => {
+              releaseReset = resolve
+            })
+          }
+          return mutationRevision === revision
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({ status: 'ready', error: null }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+      }),
+    }
+    const initial = mirrorOf([
+      namespaceView({
+        schema,
+        revision: 3,
+        user: { count: 8, sweepAt: '05:00' },
+        base: { count: 7, name: 'dsh' },
+        value: { count: 8, name: 'dsh' },
+        secrets: [],
+      }),
+    ])
+    let tree = renderPage(initial, forms)
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(initial, forms)
+    const name = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
+    )
+    if (name === undefined) throw new Error('name input missing')
+    ;(name.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'draft' },
+    })
+    tree = renderPage(initial, forms)
+    click(tree, t('formReset'))
+    // The inherited base changes to 8 without a revision, so Reset can be a
+    // no-op; another writer then changes the drafted sibling at revision 4.
+    revision = 4
+    base = { count: 8, name: 'dsh' }
+    user = { count: 8, sweepAt: '05:00', name: 'external' }
+    const updated = mirrorOf([
+      namespaceView({
+        schema,
+        revision: 4,
+        user: { count: 8, sweepAt: '05:00', name: 'external' },
+        base: { count: 8, name: 'dsh' },
+        value: { count: 8, name: 'external' },
+        secrets: [],
+      }),
+    ])
+    tree = renderPage(updated, forms)
+    releaseReset?.(true)
+    await flush()
+    tree = renderPage(updated, forms)
+    click(tree, t('formSave'))
+    await flush()
+    tree = renderPage(updated, forms)
+    expect(expected).toEqual([3, 3])
+    expect(textOf(tree)).toContain(t('formConflict'))
+    click(tree, t('formDiscard'))
+    tree = renderPage(updated, forms)
+    expect(
+      walk(tree).find(
+        (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
+      )?.props.value,
+    ).toBe('external')
+  })
+
   it('does not bind a reset-retained sibling draft to an external revision', async () => {
     let revision = 3
     let releaseReset: ((accepted: boolean) => void) | undefined

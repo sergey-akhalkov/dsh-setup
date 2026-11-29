@@ -90,7 +90,7 @@ Every interactive save or reset SHALL carry the configuration revision the page 
 #### Scenario: Retained sibling drafts follow an attributable reset
 
 - **WHEN** a confirmed reset leaves a sibling draft
-- **THEN** that draft advances only when reset could not have been a no-op, the revision moved by exactly one, and the reset paths now hold their inherited values (an absent override counts); otherwise it keeps its original fence, and a save proceeds while that revision is current or conflicts once the Host revision has advanced
+- **THEN** that draft advances only when the revision moved by exactly one and at least one reset path's stored user value or presence changed across the acknowledgment (a changed inherited base alone is not evidence); otherwise it keeps its original fence, and a save proceeds while that revision is current or conflicts once the Host revision has advanced
 
 #### Scenario: Lost response is reported as unconfirmed
 
