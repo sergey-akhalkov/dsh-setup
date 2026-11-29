@@ -170,3 +170,23 @@ serial-resource rules. The contract stays within 1,575 estimated tokens.
 ## Open Questions
 
 None.
+
+## Risk posture
+
+Supported deployment: one machine, one user, one repository, and sibling checkouts on one local
+filesystem. The lead, its workers, and the git checkout they share are inside the trust
+boundary. The reservation store is machine-local state under the Git common directory, not a
+tracked artifact and not an exported message, so its absolute paths are outside the exposure
+criteria below.
+
+Data loss: two writers active in one checkout, or a reservation released while its child can
+still write. Exposure: an absolute machine path or a credential-shaped value in a tracked file,
+in a worker steer, in a refusal, or in a design or spec document.
+
+Reservation lifetime: release when the child exits, when dispatch fails, and on restart only
+when durable evidence proves the dispensing call can no longer launch and no child survives.
+A missing child handle alone is not that evidence: the handle is written after the child is
+observed, so a pending reservation may simply be mid-dispatch and must be kept.
+
+Defect budget: an in-posture P0 blocks the release; an in-posture P1 may ship with a filed
+issue that names the remedy.
