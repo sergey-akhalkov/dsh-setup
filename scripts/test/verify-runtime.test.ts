@@ -134,6 +134,20 @@ describe('cli decisions through an injected spawn', () => {
       else process.env.DSH_RUNTIME_BUDGET = previous
     }
   })
+
+  it('applies the default 360 s boundary with a controlled clock', () => {
+    const withClock = (seconds: number): number => {
+      let tick = 0
+      const spawn = fake()
+      return main([target], {
+        spawn: spawn as never,
+        clock: (): bigint => (tick++ === 0 ? 0n : BigInt(Math.round(seconds * 1_000_000_000))),
+      })
+    }
+    expect(withClock(359.9)).toBe(0)
+    expect(withClock(360)).toBe(1)
+    expect(withClock(360.1)).toBe(1)
+  })
 })
 
 it('orders the printed timings slowest first and refuses a foreign report', () => {

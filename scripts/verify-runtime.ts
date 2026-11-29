@@ -213,9 +213,11 @@ function reportCovers(report: unknown, file: string): boolean {
 
 export interface CliDeps {
   spawn: typeof spawnSync
+  clock?: () => bigint
 }
 
 export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync }): number {
+  const clock = deps.clock ?? ((): bigint => process.hrtime.bigint())
   const parsed = parseArguments(argv)
   if (parsed.error !== undefined) {
     console.error(`verify-runtime: ${parsed.error}`)
@@ -249,13 +251,13 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
       // A fresh report path per file: a child that exits 0 without writing one must not inherit the
       // previous child's report.
       const reportFile = join(scratch, `vitest-${String(index)}.json`)
-      const began = process.hrtime.bigint()
+      const began = clock()
       const result = deps.spawn(
         process.execPath,
         [vitest, 'run', '--reporter=json', `--outputFile=${reportFile}`, file],
         { cwd: rootDir, stdio: 'inherit' },
       )
-      const seconds = Number(process.hrtime.bigint() - began) / 1e9
+      const seconds = Number(clock() - began) / 1e9
       const shown = file.replaceAll('\\', '/')
       const line = `${seconds.toFixed(1)} s  ${shown}`
       const exit = result.status ?? 1
