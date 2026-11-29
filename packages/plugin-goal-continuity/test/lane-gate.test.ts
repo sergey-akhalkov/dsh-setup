@@ -43,13 +43,20 @@ async function create(options: CheckpointHarnessOptions = {}): Promise<Checkpoin
     return created.harness
   }
   const scratch = await mkdtemp(join(tmpdir(), 'dsh-goal-checkpoint-'))
-  const workspace = join(scratch, 'repo')
-  await cp(await templateWorkspace(), workspace, { recursive: true, preserveTimestamps: true })
-  const created = await CheckpointHarness.create({ ...options, workspace })
+  // Register cleanup before any step can fail, so a rejected setup leaves nothing behind.
   cleanup = async () => {
     await rm(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   }
-  return created.harness
+  try {
+    const workspace = join(scratch, 'repo')
+    await cp(await templateWorkspace(), workspace, { recursive: true, preserveTimestamps: true })
+    const created = await CheckpointHarness.create({ ...options, workspace })
+    return created.harness
+  } catch (error) {
+    await cleanup()
+    cleanup = undefined
+    throw error
+  }
 }
 
 afterAll(async () => {
