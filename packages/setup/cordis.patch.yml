@@ -405,7 +405,7 @@
     assumptionPolicy: reversible
     recovery:
       enabled: true
-      maxContinuityStops: 3
+      maxContinuityStops: 0
     maxSessionResumes: 20
     roundExtension: 1000
     maxRoundExtensions: 2

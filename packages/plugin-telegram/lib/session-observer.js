@@ -5,7 +5,10 @@ export class SessionObserver {
     openTurns = new Map();
     notifiedErrorTurns = new Map();
     streamed = new Map();
-    tail = Promise.resolve();
+    /** One ordered chain per session: a stalled session never blocks another. */
+    queues = new Map();
+    /** The latest completion retained while the session's topic is not active. */
+    pendingCompletions = new Map();
     stopped = false;
     constructor(options) {
         this.options = options;
@@ -127,40 +130,27 @@ export class SessionObserver {
             }
             if (event.type === 'step/start' && threadId !== undefined) {
                 this.options.outbox.startTyping(threadId, sessionId);
+                return;
             }
+            const message = assistantTextMessageOf(event);
+            if (message !== undefined)
+                await this.forwardAssistantText(sessionId, threadId, message);
             return;
         }
-        if (event.type === 'step/start') {
-            if (threadId !== undefined)
-                this.options.outbox.startTyping(threadId, sessionId);
-            return;
-        }
-        const message = assistantTextMessageOf(event);
-        if (message !== undefined) {
-            await this.forwardAssistantText(sessionId, threadId, message);
-            return;
-        }
-        const end = turnEndOf(event);
-        if (end === undefined)
-            return;
+        // A turn end never waits for a creation: the thread is read synchronously, and
+        // a completion retained while the mapping is not active flushes on activation.
         this.openTurns.delete(sessionId);
         this.options.outbox.stopTyping(this.threadFor(sessionId), sessionId);
         this.options.topics.rename(sessionId, 'idle');
         const streamed = this.streamed.get(sessionId);
         this.streamed.delete(sessionId);
-        if (threadId === undefined)
-            return;
-        // Resolve the topic when the queued message actually sends: a quiet edit may
-        // have replaced the thread while this message waited in the queue.
-        const resolveThread = () => this.options.topics.currentThreadId(sessionId) ?? threadId;
         if (end.kind === 'completed') {
             const text = assistantTextOfTurn(session.snapshotEvents(), end.turn) ??
                 '(the turn completed without assistant text)';
+            // The turn's last assistant text already reached its topic as its own message.
             if (streamed?.turn === end.turn && streamed.lastText === text)
                 return;
-            await this.options.outbox.sendResolved(resolveThread, text, {
-                maxChars: this.options.maxTextChars,
-            });
+            await this.sendCompletion(sessionId, text, title);
             return;
         }
         if (end.kind !== 'error')
@@ -181,6 +171,7 @@ export class SessionObserver {
         }
         await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? threadId, text, { maxChars: this.options.maxTextChars });
     }
+    /** Forward one assistant text message, at most once per message identity. */
     async forwardAssistantText(sessionId, threadId, message) {
         if (threadId === undefined)
             return;
@@ -194,6 +185,33 @@ export class SessionObserver {
         streamed.forwarded.add(message.messageId);
         await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? threadId, message.text, { maxChars: this.options.maxTextChars });
         streamed.lastText = message.text;
+    }
+    /**
+     * Keep the latest completion and trigger the creation whose success flushes it,
+     * so a mapping left `creating` by a reload or a failed retry still delivers.
+     * shortcut: only the latest turn is retained while a topic is inactive.
+     */
+    retainCompletion(sessionId, text, title) {
+        if (this.options.topics.record(sessionId)?.archived === true)
+            return;
+        this.pendingCompletions.set(sessionId, text);
+        void this.options.topics
+            .ensure(sessionId, title)
+            .then((topic) => {
+            if (topic?.threadId !== undefined && topic.threadId !== null) {
+                this.flushCompletion(sessionId, topic.threadId);
+            }
+        })
+            .catch((error) => {
+            this.options.warn?.(`topic activation failed: ${errorMessageOf(error)}`);
+        });
+    }
+    /** The live thread of one session; an archived mapping accepts no text. */
+    threadFor(sessionId) {
+        const record = this.options.topics.record(sessionId);
+        if (record === undefined || record.archived)
+            return undefined;
+        return record.threadId ?? undefined;
     }
 }
 function readTurn(event) {

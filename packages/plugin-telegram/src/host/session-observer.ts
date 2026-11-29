@@ -35,15 +35,11 @@ interface StreamedTurn {
 export class SessionObserver {
   private readonly openTurns = new Map<string, number>()
   private readonly notifiedErrorTurns = new Map<string, number>()
-<<<<<<< HEAD
   private readonly streamed = new Map<string, StreamedTurn>()
-  private tail: Promise<void> = Promise.resolve()
-=======
   /** One ordered chain per session: a stalled session never blocks another. */
   private readonly queues = new Map<string, Promise<void>>()
   /** The latest completion retained while the session's topic is not active. */
   private readonly pendingCompletions = new Map<string, string>()
->>>>>>> fix/telegram-outbound
   private stopped = false
 
   constructor(private readonly options: SessionObserverOptions) {}
@@ -170,51 +166,26 @@ export class SessionObserver {
       }
       if (event.type === 'step/start' && threadId !== undefined) {
         this.options.outbox.startTyping(threadId, sessionId)
+        return
       }
+      const message = assistantTextMessageOf(event)
+      if (message !== undefined) await this.forwardAssistantText(sessionId, threadId, message)
       return
     }
-<<<<<<< HEAD
-    if (event.type === 'step/start') {
-      if (threadId !== undefined) this.options.outbox.startTyping(threadId, sessionId)
-      return
-    }
-    const message = assistantTextMessageOf(event)
-    if (message !== undefined) {
-      await this.forwardAssistantText(sessionId, threadId, message)
-      return
-    }
-    const end = turnEndOf(event)
-    if (end === undefined) return
-=======
     // A turn end never waits for a creation: the thread is read synchronously, and
     // a completion retained while the mapping is not active flushes on activation.
->>>>>>> fix/telegram-outbound
     this.openTurns.delete(sessionId)
     this.options.outbox.stopTyping(this.threadFor(sessionId), sessionId)
     this.options.topics.rename(sessionId, 'idle')
-<<<<<<< HEAD
     const streamed = this.streamed.get(sessionId)
     this.streamed.delete(sessionId)
-    if (threadId === undefined) return
-    // Resolve the topic when the queued message actually sends: a quiet edit may
-    // have replaced the thread while this message waited in the queue.
-    const resolveThread = (): number | undefined =>
-      this.options.topics.currentThreadId(sessionId) ?? threadId
-=======
->>>>>>> fix/telegram-outbound
     if (end.kind === 'completed') {
       const text =
         assistantTextOfTurn(session.snapshotEvents(), end.turn) ??
         '(the turn completed without assistant text)'
-<<<<<<< HEAD
       // The turn's last assistant text already reached its topic as its own message.
       if (streamed?.turn === end.turn && streamed.lastText === text) return
-      await this.options.outbox.sendResolved(resolveThread, text, {
-        maxChars: this.options.maxTextChars,
-      })
-=======
       await this.sendCompletion(sessionId, text, title)
->>>>>>> fix/telegram-outbound
       return
     }
     if (end.kind !== 'error') return
@@ -247,7 +218,6 @@ export class SessionObserver {
     )
   }
 
-<<<<<<< HEAD
   /** Forward one assistant text message, at most once per message identity. */
   private async forwardAssistantText(
     sessionId: string,
@@ -269,7 +239,8 @@ export class SessionObserver {
       { maxChars: this.options.maxTextChars },
     )
     streamed.lastText = message.text
-=======
+  }
+
   /**
    * Keep the latest completion and trigger the creation whose success flushes it,
    * so a mapping left `creating` by a reload or a failed retry still delivers.
@@ -295,7 +266,6 @@ export class SessionObserver {
     const record = this.options.topics.record(sessionId)
     if (record === undefined || record.archived) return undefined
     return record.threadId ?? undefined
->>>>>>> fix/telegram-outbound
   }
 }
 

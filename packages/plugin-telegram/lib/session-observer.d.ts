@@ -19,7 +19,10 @@ export declare class SessionObserver {
     private readonly openTurns;
     private readonly notifiedErrorTurns;
     private readonly streamed;
-    private tail;
+    /** One ordered chain per session: a stalled session never blocks another. */
+    private readonly queues;
+    /** The latest completion retained while the session's topic is not active. */
+    private readonly pendingCompletions;
     private stopped;
     constructor(options: SessionObserverOptions);
     /** Invalidate pending observer work on unload; no side effect may start after. */
@@ -48,5 +51,14 @@ export declare class SessionObserver {
     private handle;
     /** Send to the live thread now, or retain one completion until the topic activates. */
     private sendCompletion;
+    /** Forward one assistant text message, at most once per message identity. */
     private forwardAssistantText;
+    /**
+     * Keep the latest completion and trigger the creation whose success flushes it,
+     * so a mapping left `creating` by a reload or a failed retry still delivers.
+     * shortcut: only the latest turn is retained while a topic is inactive.
+     */
+    private retainCompletion;
+    /** The live thread of one session; an archived mapping accepts no text. */
+    private threadFor;
 }

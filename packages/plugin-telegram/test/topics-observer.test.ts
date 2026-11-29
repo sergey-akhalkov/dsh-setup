@@ -1,9 +1,5 @@
-<<<<<<< HEAD
-import { describe, expect, it } from 'vitest'
-import { SessionObserver } from '../src/host/session-observer.js'
-=======
 import { describe, expect, it, vi } from 'vitest'
->>>>>>> fix/telegram-outbound
+import { SessionObserver } from '../src/host/session-observer.js'
 import { TelegramError } from '../src/host/telegram-client.js'
 import { TOPIC_NAME_LIMIT, topicName } from '../src/host/topics.js'
 import {
@@ -561,7 +557,6 @@ describe('session observation and topics', () => {
   }, 3000)
 })
 
-<<<<<<< HEAD
 describe('assistant text streaming', () => {
   it('forwards each assistant text message once, in order, without a duplicate completion', async () => {
     const harness = createHarness()
@@ -690,7 +685,6 @@ describe('assistant text streaming', () => {
     expect(harness.telegram.sent).toEqual([])
   })
 })
-=======
 /** Poll a condition with real time; the observer queues are microtask-driven. */
 async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
   const start = Date.now()
@@ -699,4 +693,3 @@ async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
 }
->>>>>>> fix/telegram-outbound

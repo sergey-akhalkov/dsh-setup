@@ -135,12 +135,16 @@ settings, a personal model list — stay in the profile's own patch and are neve
 
 The setup ships one `dsh-setup-goal-continuity` row. Its effective defaults are `resumeAfterRestart:
 unattended`, `resumeAfterUserStop: never`, `autoGoal: substantial`, `autoGoalMinToolCalls: 20`,
-`watchdogSeconds: 30`, `watchdogGraceSeconds: 60`, `defaultOnPending: true`, `recovery.enabled: true`,
-`maxSessionResumes: 20`, `roundExtension: 1000`, `maxRoundExtensions: 2`, `hardMaxGoalRounds: 5000`,
+`watchdogSeconds: 30`, `watchdogGraceSeconds: 60`, `defaultOnPending: true`,
+`assumptionPolicy: reversible`, `recovery.enabled: true`, `recovery.maxContinuityStops: 0`
+(the immediate `continuity-stopped` block), `maxSessionResumes: 20`, `roundExtension: 1000`,
+`maxRoundExtensions: 2`, `hardMaxGoalRounds: 5000`,
 `blockReview.enabled: true`, `blockReview.reviewQuestions: true`, `checkpoint.enabled: true`,
 `checkpoint.minToolCalls: 4`, `checkpoint.requireWrite: true`, `checkpoint.maxBlocks: 3`, and
 `checkpoint.enforceParallel: true`. The setup also sets `checkpoint.automation: false` and
-`checkpoint.periodic: true` so the `retro` workflow owns the checkpoint close.
+`checkpoint.periodic: true` so the `retro` workflow owns the checkpoint close. A host-recorded
+assumption is written to `.dsh/goal-continuity/<session-hash>/assumptions/<ask-call-id>.json` in the
+session workspace, outside the `state/` directory.
 
 Outside the profile, autonomy state is machine-local scratch under the ignored `.dsh/` root. Inspect
 `.dsh/goal-continuity/state/<session-hash>/` for `status.json`, the user-stop marker, the withholding,
