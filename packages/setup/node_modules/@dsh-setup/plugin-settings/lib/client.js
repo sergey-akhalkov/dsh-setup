@@ -71,6 +71,7 @@ window.__ModuleLoader__.load({
       fileOnlyQuestionTimeout: "The question timeout and its preset switch: the timeout is derived into the preset rows during apply.",
       fileOnlyHindsight: "The Hindsight server address, server mode, autostart switch, and export timers: the export timer is created during apply, and the machine-local hindsight-export.json overrides them.",
       fileOnlyGoalSwitches: "The goal-continuity checkpoint enable, automation, and periodic switches: they install tools, guards, and listeners during apply.",
+      fileOnlyCheckpointMaxBlocks: "The goal-continuity checkpoint.maxBlocks refusal cap: the shipped composition sets checkpoint.automation: false, so the active close is the workflows retro, whose settings.maxBlocks owns the refusal budget; a goal-continuity edit reaches no consumer.",
       fileOnlyWatchdogs: "The goal-continuity idle watchdog timers: the timer is created only when its initial value is positive.",
       fileOnlyMirrored: "The mirrored checkpoint thresholds: goal-continuity checkpoint.minToolCalls, requireWrite, stepInterval, bottleneckAge, enforceParallel, and the workflows checkpointApplicability copies must agree, so both sides stay file-only.",
       fileOnlyWorkflowMirror: "The workflow checkpoint mirror and the verify commands and reviewers: the engine caches these structural definitions.",
@@ -105,6 +106,7 @@ window.__ModuleLoader__.load({
       formResetting: "Resetting\u2026",
       formDiscard: "Discard changes",
       formSaved: "Saved and applied to the running plugin.",
+      applyReadOnly: "The profile became read-only while applying; this row was not written and its draft is kept.",
       formNoChanges: "No change to save.",
       formConflict: "Another writer changed this row. The stored value is unchanged and your draft is kept.",
       formRefused: "The Host refused the write. The stored value is unchanged and your draft is kept.",
@@ -123,8 +125,8 @@ window.__ModuleLoader__.load({
       exportDone: "Exported the setup settings; {count} non-portable value(s) were excluded.",
       importButton: "Import settings",
       helpTitle: "How import and export work",
-      helpExport: "Export writes only the portable explicit values of these rows. Secrets, expressions, lists, maps, and disabled fields are excluded and counted.",
-      importHint: "Import applies only the values the file names and never removes a value; a re-import of an export is a no-op. Each row is written atomically, and a rejected row does not block the others. Import preserves effective values, not stored override records: if the write makes a row equal to its inherited config, the Host may drop the stored explicit-default records, and their effective values are unchanged.",
+      helpExport: "Export writes only the portable explicit values of these rows. Secrets the Host reports, expressions, lists, maps, and disabled fields are excluded and counted. On DSH 0.2.2-rc.5 the Host can drop an ancestor secret role around volatile children, so a child under a secret parent may be exported (issue #29); every role the Host preserves stays excluded.",
+      importHint: "Import applies only the values the file names and never emits an unset; a re-import of an export is a no-op. Each row is written atomically, and a rejected row does not block the others. On DSH 0.2.2-rc.5 the Host may drop an unnamed sibling property of a volatile object when it rebuilds the row (issue #29). Import preserves effective values, not stored override records: if the write makes a row equal to its inherited config, the Host may drop the stored explicit-default records, and their effective values are unchanged.",
       importChosen: "Selected file: {name}",
       importInvalid: "The file was not applied: {reason}",
       importMissingFile: "Choose a JSON settings file first.",
@@ -149,6 +151,7 @@ window.__ModuleLoader__.load({
       footerBusy: "Applying changes now.",
       statusClean: "No unsaved changes.",
       statusUnsaved: "{count} row(s) with unsaved changes.",
+      statusUnsavedRows: "{count} row(s) with unsaved changes: {names}.",
       statusApplying: "Applying changes\u2026",
       statusApplyingRow: "Applying {name}\u2026",
       statusApplied: "Last applied: {count} row(s).",
@@ -267,7 +270,8 @@ window.__ModuleLoader__.load({
         }
         return count;
       };
-      const hiddenExcluded = root === void 0 ? 0 : root.meta?.hidden === true ? secretAt(secrets, []) || !hasPath(namespace.user, []) || isExpression(namespace.user) ? 0 : 1 : countHidden(root, []);
+      const hiddenRootStored = namespace.user !== void 0 && !(isPlainObject(namespace.user) && Object.keys(namespace.user).length === 0);
+      const hiddenExcluded = root === void 0 ? 0 : root.meta?.hidden === true ? secretAt(secrets, []) || !hiddenRootStored || isExpression(namespace.user) ? 0 : 1 : countHidden(root, []);
       const rootSecret = secretAt(secrets, []) || root?.meta?.role === "secret";
       const declaresEditable = (node, path) => {
         if (node.meta?.role === "secret" || node.meta?.disabled === true || secretAt(secrets, path)) {
@@ -778,23 +782,32 @@ window.__ModuleLoader__.load({
         paths.map((path) => ({ op: "unset", path: [...path] }))
       );
     }
-    function currentRowValue(forms, row) {
-      const snapshot = forms.get(row.id).getSnapshot();
-      if (snapshot.value !== void 0) return snapshot.value;
-      return forms.describe().getSnapshot().view?.namespaces.find((namespace) => namespace.ns === row.id)?.value;
-    }
     function namedValuesMatch(forms, plan) {
-      const named = plan.named ?? [];
-      if (named.length === 0) return true;
       if (plan.row === void 0) return false;
-      const current = currentRowValue(forms, plan.row);
+      const current = forms.describe().getSnapshot().view?.namespaces.find((namespace) => namespace.ns === plan.row?.id);
       if (current === void 0) return false;
-      return named.every(({ path, value }) => Object.is(getPath(current, path), value));
+      return (plan.named ?? []).every(({ path, value }) => getPath(current.value, path) === value);
     }
     async function importSettings(forms, rows, text) {
       const parsed = parseExportDocument(text);
       if (!parsed.ok) return parsed;
       const results = [];
+      let fresh = true;
+      const ensureFresh = async () => {
+        if (fresh) return true;
+        const describe = forms.describe();
+        const load = describe.load;
+        if (typeof load !== "function") return false;
+        try {
+          await load.call(describe);
+        } catch {
+          return false;
+        }
+        const settled = describe.getSnapshot();
+        if (settled.error !== null || settled.view === void 0) return false;
+        fresh = true;
+        return true;
+      };
       for (const plan of planImport(rows, parsed.document)) {
         const writable = plan.row === void 0 ? forms.describe().getSnapshot().view?.writable === true : forms.get(plan.row.id).getSnapshot().writable;
         if (!writable) {
@@ -820,6 +833,15 @@ window.__ModuleLoader__.load({
           continue;
         }
         if (plan.status === "unchanged" || plan.row === void 0) {
+          if (!await ensureFresh()) {
+            results.push({
+              id: plan.id,
+              status: "rejected",
+              classification: "refused",
+              reason: "the settings snapshot is stale and could not be refreshed"
+            });
+            continue;
+          }
           if (!namedValuesMatch(forms, plan)) {
             results.push({
               id: plan.id,
@@ -833,6 +855,7 @@ window.__ModuleLoader__.load({
           continue;
         }
         const outcome = await write(forms, plan.row, plan.ops);
+        if (outcome.kind === "unconfirmed") fresh = outcome.observed === "fresh";
         if (outcome.kind === "saved") results.push({ id: plan.id, status: "applied" });
         else if (outcome.kind === "conflict") {
           results.push({
@@ -868,6 +891,7 @@ window.__ModuleLoader__.load({
       "fileOnlyQuestionTimeout",
       "fileOnlyHindsight",
       "fileOnlyGoalSwitches",
+      "fileOnlyCheckpointMaxBlocks",
       "fileOnlyWatchdogs",
       "fileOnlyMirrored",
       "fileOnlyWorkflowMirror",
@@ -1072,6 +1096,17 @@ window.__ModuleLoader__.load({
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { "aria-label": props.t("fileOnlyTitle"), children: FILE_ONLY_KEYS.map((key) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: props.t(key) }, key)) })
       ] });
     }
+    function FileOnlyGroup(props) {
+      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "dsh-setup-file-group", open: props.open, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("summary", { className: "dsh-setup-file-summary", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: props.t("groupFile") }),
+          props.count === void 0 || props.count === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-setup-count", children: props.count })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: props.t("groupFileHint") }),
+        props.children,
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileOnlyNote, { t: props.t })
+      ] });
+    }
     function findField(fields, key) {
       for (const field of fields) {
         if (pathKey(field.path) === key) return field;
@@ -1207,6 +1242,7 @@ window.__ModuleLoader__.load({
     }
     function FileRowCard(props) {
       const { t, row } = props;
+      const nestedSecrets = hiddenConfiguredSecrets(row).filter((secret) => secret.path.length > 0);
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "article",
         {
@@ -1224,7 +1260,16 @@ window.__ModuleLoader__.load({
                 row.model.hasExplicit ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-setup-chip", children: t("explicit") }) : null
               ] })
             ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: fileReason(t, row) })
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: fileReason(t, row) }),
+            nestedSecrets.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup-readonly", "data-kind": "secret", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-setup-label", children: t("formNestedSecrets") }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: nestedSecrets.map((secret) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: secret.path.join(".") }),
+                " ",
+                t("formSecretConfigured")
+              ] }, pathKey(secret.path))) }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: t("formSecretHint") })
+            ] })
           ]
         }
       );
@@ -1355,9 +1400,16 @@ window.__ModuleLoader__.load({
         setBusy(true);
         setFailed([]);
         let applied = 0;
+        let blocked = false;
         const failures = [];
         try {
           for (const entry of active) {
+            if (blocked || !configForms.get(entry.row.id).getSnapshot().writable) {
+              blocked = true;
+              setNotice(entry.row.id, { tone: "error", text: t("applyReadOnly") });
+              failures.push({ id: entry.row.id, name: entry.row.name });
+              continue;
+            }
             setPendingRow(entry.row.id);
             const captured = {
               ...entry.row,
@@ -1487,7 +1539,10 @@ window.__ModuleLoader__.load({
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: t("loadingHint") })
         ] });
       } else if (totalRows === 0) {
-        content = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-setup-state", role: "status", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("listEmpty") }) });
+        content = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-setup-state", role: "status", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("listEmpty") }) }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileOnlyGroup, { t })
+        ] });
       } else {
         content = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup-search", children: [
@@ -1552,20 +1607,13 @@ window.__ModuleLoader__.load({
               }) })
             ] }),
             view.rows.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: t("listEmpty") }) : null,
-            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
-              "details",
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              FileOnlyGroup,
               {
-                className: "dsh-setup-file-group",
+                t,
+                count: filteredFile.length,
                 open: filteredFile.length > 0 && query.trim() !== "" ? true : void 0,
-                children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("summary", { className: "dsh-setup-file-summary", children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("groupFile") }),
-                    filteredFile.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-setup-count", children: filteredFile.length })
-                  ] }),
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: t("groupFileHint") }),
-                  filteredFile.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-setup-cards", children: filteredFile.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileRowCard, { t, row }, row.id)) }),
-                  filteredFile.length === 0 || query.trim() === "" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileOnlyNote, { t }) : null
-                ]
+                children: filteredFile.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-setup-cards", children: filteredFile.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileRowCard, { t, row }, row.id)) })
               }
             )
           ] })
@@ -1576,7 +1624,10 @@ window.__ModuleLoader__.load({
         return row !== void 0 && !matchesQuery(row, query);
       });
       const firstHiddenFailure = hiddenFailures[0];
-      const statusText = busy ? pendingName === void 0 ? t("statusApplying") : t("statusApplyingRow", { name: pendingName }) : failed.length > 0 ? t("statusApplyFailed", { names: failed.map((failure) => failure.name).join(", ") }) : dirtyCount > 0 ? t("statusUnsaved", { count: dirtyCount }) : lastApplied ?? t("statusClean");
+      const statusText = busy ? pendingName === void 0 ? t("statusApplying") : t("statusApplyingRow", { name: pendingName }) : failed.length > 0 ? t("statusApplyFailed", { names: failed.map((failure) => failure.name).join(", ") }) : dirtyCount > 0 ? t("statusUnsavedRows", {
+        count: dirtyCount,
+        names: active.map((entry) => entry.row.name).join(", ")
+      }) : lastApplied ?? t("statusClean");
       const footerReason = busy ? t("footerBusy") : !view.writable ? t("readOnly") : invalid.length > 0 ? t("footerInvalid", { names: invalid.map((entry) => entry.row.name).join(", ") }) : dirtyCount === 0 ? t("footerNoChanges") : "";
       const applyDisabled = busy || !view.writable || dirtyCount === 0 || invalid.length > 0;
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup", children: [

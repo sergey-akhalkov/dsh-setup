@@ -37,11 +37,12 @@ The section SHALL present, in order: a title with a one-line purpose, a toolbar 
 #### Scenario: Visual contract
 
 - **WHEN** the user opens the section with a successful settings read
-- **THEN** the page shows its title and one-line purpose, and a toolbar with Export, a labeled Import control over a hidden file input, and a live status that names either the staged rows or the last applied result
+- **THEN** the page shows its title and one-line purpose, and a toolbar with Export, a labeled Import control over a hidden file input, and a live status that names every staged row Apply will write, including a row hidden by the search, or the last applied result
 - **AND** the search field shows its placeholder and a `Showing X of Y rows` count
 - **AND** each live row is a card showing the display name in bold, the monospace row id truncated with the full id as its title, a status chip (`Editable` or `Read-only`), a short description, and its fields as labeled controls in a grid capped at two columns on wide layouts and one column at narrow width
-- **AND** every remaining setup row is a card under the collapsed `Managed in the profile file` section with a `Profile file` chip and its reason, and that section keeps its file-only category guidance even when no profile-file row card exists
+- **AND** every remaining setup row is a card under the collapsed `Managed in the profile file` section with a `Profile file` chip and its reason, and that section keeps its file-only category guidance on a successful empty read and whenever the search reaches it
 - **AND** the sticky footer holds Apply changes as the primary action and Discard beside it, disables both when nothing is staged, and shows the disabled reason in words
+- **AND** the `How import and export work` disclosure qualifies both accepted Host exceptions (issue #29)
 - **AND** every control has an accessible name and a visible focus ring, and the row actions stay keyboard reachable
 
 #### Scenario: No search match offers the next action
@@ -162,6 +163,11 @@ Every interactive save or reset SHALL carry the configuration revision the page 
 - **WHEN** the profile reports that it does not accept writes
 - **THEN** the footer disables Apply changes and Discard with the reason, every row reset and the import control are disabled, and export remains available
 
+#### Scenario: Read-only transition mid-batch
+
+- **WHEN** the profile turns read-only after the first staged row was applied
+- **THEN** the completed rows keep their results, every remaining staged row receives no write and keeps its draft, and the status names the skipped rows
+
 ### Requirement: Deterministic export
 
 The page SHALL export the explicit portable values the mirror's `user` layer carries for setup rows as one JSON document with `version` 1 and a `settings` object keyed by row id. Entries and keys MUST be sorted, formatting MUST be stable, and a listed row with only inherited values produces no entry.
@@ -185,6 +191,7 @@ The page SHALL export the explicit portable values the mirror's `user` layer car
 
 - **WHEN** an exposed value is an unevaluated expression, an array, a container union, a schema-disabled field, a schema-hidden field with an explicit user value, or a configured secret at any depth, including on a known row hidden from the form list, and a row-root expression carries a configured secret
 - **THEN** the file omits those values and the page reports how many values were excluded, including when the exported `settings` object is empty
+- **AND** a hidden object root counts one exclusion only when its projected user layer truly holds a stored value, so an inherited-only hidden root counts zero
 
 #### Scenario: Failed refresh keeps the last snapshot
 
@@ -212,10 +219,20 @@ Import SHALL validate the whole document before writing, apply only values it na
 - **WHEN** the user imports a valid document whose rows exist in the profile
 - **THEN** each changed row is written atomically and reported as applied, and each identical row is reported as unchanged
 
+#### Scenario: Numerically equal value is unchanged
+
+- **WHEN** the document supplies a number that compares equal to the current effective value under the planner's scalar equality, including `-0` over `0`
+- **THEN** the row is reported unchanged and no mutation is issued
+
 #### Scenario: Unchanged report is re-read before it is trusted
 
-- **WHEN** another writer changes a row's named values while an earlier row's import write is in flight
-- **THEN** the import re-reads that row from the current snapshot and reports a conflict instead of unchanged
+- **WHEN** another writer changes a row's named values, or removes the row from the current mirror, while an earlier row's import write is in flight
+- **THEN** the import re-reads that row from the current mirror and reports a conflict instead of unchanged
+
+#### Scenario: Unchanged report requires a fresh snapshot
+
+- **WHEN** an earlier row's write loses its response and its refresh fails, so the mirror may be stale
+- **THEN** a later unchanged row is reported as refused unless a successful fresh read can be established first
 
 #### Scenario: Absent values keep their effective value
 
@@ -338,7 +355,7 @@ The section SHALL state which configuration stays in the profile layer and SHALL
 
 #### Scenario: Guidance remains without profile-file cards
 
-- **WHEN** every exposed setup row has live fields, so no profile-file row card exists
+- **WHEN** every exposed setup row has live fields so no profile-file row card exists, or the successful read exposes no setup row at all, or the search matches only profile-file cards
 - **THEN** the `Managed in the profile file` section still renders with the file-only category guidance, including the worktree sweep-time explanation, and invents no row card
 
 ### Requirement: Setup scope isolation

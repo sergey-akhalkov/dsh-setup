@@ -85,24 +85,31 @@ file` chip and a one-line reason):
    `hindsight-export.json` overrides these fields.
 3. The goal-continuity checkpoint enable, automation, and periodic switches:
    they install tools, guards, and listeners during apply.
-4. The goal-continuity idle watchdog timers: the timer is created only when its
+4. The goal-continuity `checkpoint.maxBlocks` refusal cap: the shipped
+   composition sets `checkpoint.automation: false`, so the active close is the
+   workflows retro, whose `settings.maxBlocks` owns the refusal budget; a
+   goal-continuity edit reaches no consumer.
+5. The goal-continuity idle watchdog timers: the timer is created only when its
    initial value is positive.
-5. The mirrored checkpoint thresholds: goal-continuity
+6. The mirrored checkpoint thresholds: goal-continuity
    `checkpoint.minToolCalls`, `requireWrite`, `stepInterval`, `bottleneckAge`,
    `enforceParallel`, and the workflows `checkpointApplicability` copies must
    agree, so both sides stay file-only.
-6. The workflow checkpoint mirror and the verify commands and reviewers: the
+7. The workflow checkpoint mirror and the verify commands and reviewers: the
    engine caches these structural definitions.
-7. The worktree sweep time: changing it cannot re-arm the running daily timer.
-8. The MCP server fleet: the lazy proxy resolves its servers when it starts.
-9. The observability rows and hypotheses: they are the shipped signal map, not
-   user preference.
+8. The worktree sweep time: changing it cannot re-arm the running daily timer.
+9. The MCP server fleet: the lazy proxy resolves its servers when it starts.
+10. The observability rows and hypotheses: they are the shipped signal map, not
+    user preference.
 
 Live fields are the worktree cleanup thresholds (`staleDays`,
-`minIdleMinutes`, `autoRemove`), four goal-continuity decision fields
-(`defaultOnPending`, `checkpoint.maxBlocks`, `checkpoint.maxMessageChars`,
+`minIdleMinutes`, `autoRemove`), three goal-continuity decision fields
+(`defaultOnPending`, `checkpoint.maxMessageChars`,
 `checkpoint.laneStaleCheckpoints`), and four workflows review fields
 (`reviewQueue.maxAttempts`, `baseDelayMs`, `maxDelayMs`, `timeouts.review`).
+`checkpoint.maxBlocks` stays file-only because the shipped composition disables
+`checkpoint.automation`, leaving the workflows retro as the active close and
+its cached `settings.maxBlocks` as the refusal budget.
 
 ## Value reset
 

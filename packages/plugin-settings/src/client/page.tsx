@@ -40,6 +40,7 @@ export const FILE_ONLY_KEYS = [
   'fileOnlyQuestionTimeout',
   'fileOnlyHindsight',
   'fileOnlyGoalSwitches',
+  'fileOnlyCheckpointMaxBlocks',
   'fileOnlyWatchdogs',
   'fileOnlyMirrored',
   'fileOnlyWorkflowMirror',
@@ -361,6 +362,28 @@ export function FileOnlyNote(props: { readonly t: Translate }): ReactNode {
   )
 }
 
+/** The collapsible profile-file section: its cards, then the category guidance. */
+export function FileOnlyGroup(props: {
+  readonly t: Translate
+  readonly count?: number
+  readonly open?: boolean
+  readonly children?: ReactNode
+}): ReactNode {
+  return (
+    <details className="dsh-setup-file-group" open={props.open}>
+      <summary className="dsh-setup-file-summary">
+        <span>{props.t('groupFile')}</span>
+        {props.count === undefined || props.count === 0 ? null : (
+          <span className="dsh-setup-count">{props.count}</span>
+        )}
+      </summary>
+      <p className="dsh-setup-hint">{props.t('groupFileHint')}</p>
+      {props.children}
+      <FileOnlyNote t={props.t} />
+    </details>
+  )
+}
+
 /** The field a draft key points at, across rendered groups. */
 function findField(fields: readonly FieldModel[], key: string): FieldModel | undefined {
   for (const field of fields) {
@@ -551,6 +574,9 @@ export function FileRowCard(props: {
   readonly row: SettingsRow
 }): ReactNode {
   const { t, row } = props
+  // A root secret stays marker-free; a configured secret nested inside a
+  // read-only container is a presence marker only, never a value.
+  const nestedSecrets = hiddenConfiguredSecrets(row).filter((secret) => secret.path.length > 0)
   return (
     <article
       className="dsh-setup-card dsh-setup-card-file"
@@ -572,6 +598,19 @@ export function FileRowCard(props: {
         </div>
       </header>
       <p className="dsh-setup-hint">{fileReason(t, row)}</p>
+      {nestedSecrets.length === 0 ? null : (
+        <div className="dsh-setup-readonly" data-kind="secret">
+          <span className="dsh-setup-label">{t('formNestedSecrets')}</span>
+          <ul>
+            {nestedSecrets.map((secret) => (
+              <li key={pathKey(secret.path)}>
+                <code>{secret.path.join('.')}</code> {t('formSecretConfigured')}
+              </li>
+            ))}
+          </ul>
+          <p className="dsh-setup-hint">{t('formSecretHint')}</p>
+        </div>
+      )}
     </article>
   )
 }
@@ -764,9 +803,19 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     setBusy(true)
     setFailed([])
     let applied = 0
+    let blocked = false
     const failures: FailedRow[] = []
     try {
       for (const entry of active) {
+        // The profile can turn read-only while earlier rows are still writing.
+        // Recheck before each mutation: completed rows keep their result, and
+        // every later row keeps its draft with no write.
+        if (blocked || !configForms.get(entry.row.id).getSnapshot().writable) {
+          blocked = true
+          setNotice(entry.row.id, { tone: 'error', text: t('applyReadOnly') })
+          failures.push({ id: entry.row.id, name: entry.row.name })
+          continue
+        }
         setPendingRow(entry.row.id)
         const captured = {
           ...entry.row,
@@ -921,9 +970,12 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     )
   } else if (totalRows === 0) {
     content = (
-      <div className="dsh-setup-state" role="status">
-        <p>{t('listEmpty')}</p>
-      </div>
+      <>
+        <div className="dsh-setup-state" role="status">
+          <p>{t('listEmpty')}</p>
+        </div>
+        <FileOnlyGroup t={t} />
+      </>
     )
   } else {
     content = (
@@ -995,17 +1047,11 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
               </section>
             )}
             {view.rows.length === 0 ? <p className="dsh-setup-hint">{t('listEmpty')}</p> : null}
-            <details
-              className="dsh-setup-file-group"
+            <FileOnlyGroup
+              t={t}
+              count={filteredFile.length}
               open={filteredFile.length > 0 && query.trim() !== '' ? true : undefined}
             >
-              <summary className="dsh-setup-file-summary">
-                <span>{t('groupFile')}</span>
-                {filteredFile.length === 0 ? null : (
-                  <span className="dsh-setup-count">{filteredFile.length}</span>
-                )}
-              </summary>
-              <p className="dsh-setup-hint">{t('groupFileHint')}</p>
               {filteredFile.length === 0 ? null : (
                 <div className="dsh-setup-cards">
                   {filteredFile.map((row) => (
@@ -1013,8 +1059,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
                   ))}
                 </div>
               )}
-              {filteredFile.length === 0 || query.trim() === '' ? <FileOnlyNote t={t} /> : null}
-            </details>
+            </FileOnlyGroup>
           </>
         )}
       </>
@@ -1033,7 +1078,10 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     : failed.length > 0
       ? t('statusApplyFailed', { names: failed.map((failure) => failure.name).join(', ') })
       : dirtyCount > 0
-        ? t('statusUnsaved', { count: dirtyCount })
+        ? t('statusUnsavedRows', {
+            count: dirtyCount,
+            names: active.map((entry) => entry.row.name).join(', '),
+          })
         : (lastApplied ?? t('statusClean'))
   const footerReason = busy
     ? t('footerBusy')

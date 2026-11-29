@@ -139,6 +139,27 @@ describe('deterministic export', () => {
     })
   })
 
+  it('counts an inherited-only hidden root as no exclusion', () => {
+    const schema = {
+      uid: 100,
+      refs: {
+        '100': { type: 'object', meta: { hidden: true }, dict: { count: 12 } },
+        '12': { type: 'number', meta: { default: 3, min: 0, max: 10 } },
+      },
+    }
+    const hidden = row({
+      schema,
+      base: { count: 3 },
+      user: {},
+      value: { count: 3 },
+      secrets: [],
+    })
+    expect(hidden.model.hiddenExcluded).toBe(0)
+    const result = exportDocument(settingsViewOf([hidden]))
+    expect(result.document.settings).toEqual({})
+    expect(result.excluded).toBe(0)
+  })
+
   it('counts a hidden root expression exactly once', () => {
     const schema = {
       uid: 100,

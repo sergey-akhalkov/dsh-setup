@@ -170,32 +170,21 @@ export async function resetRow(forms: ConfigFormsLike, row: SettingsRow): Promis
 }
 
 /**
- * The row's current effective values: the live controller snapshot, then the
- * mirror for a controller that does not expose its value.
- */
-function currentRowValue(forms: ConfigFormsLike, row: SettingsRow): unknown {
-  const snapshot = forms.get(row.id).getSnapshot()
-  if (snapshot.value !== undefined) return snapshot.value
-  return forms
-    .describe()
-    .getSnapshot()
-    .view?.namespaces.find((namespace) => namespace.ns === row.id)?.value
-}
-
-/**
- * Whether every named value still matches the row's current snapshot. An
+ * Whether every named value still matches the row's current mirror entry. An
  * unchanged plan comes from a read that can age while another row's write is
- * in flight, so reporting it without this check could hide a concurrent change
- * to the same row.
+ * in flight, so the check reads the current mirror, not a cached controller
+ * value, and a row that left the mirror is a conflict rather than unchanged.
  */
 function namedValuesMatch(forms: ConfigFormsLike, plan: ImportPlan): boolean {
-  const named = plan.named ?? []
-  // An empty section names no value and is unchanged by definition.
-  if (named.length === 0) return true
   if (plan.row === undefined) return false
-  const current = currentRowValue(forms, plan.row)
+  const current = forms
+    .describe()
+    .getSnapshot()
+    .view?.namespaces.find((namespace) => namespace.ns === plan.row?.id)
   if (current === undefined) return false
-  return named.every(({ path, value }) => Object.is(getPath(current, path), value))
+  // The same scalar equality as planning: -0 equals 0, so a numerically
+  // unchanged value is not reported as a conflict.
+  return (plan.named ?? []).every(({ path, value }) => getPath(current.value, path) === value)
 }
 
 /**
@@ -215,6 +204,25 @@ export async function importSettings(
   const parsed = parseExportDocument(text)
   if (!parsed.ok) return parsed
   const results: ImportRowResult[] = []
+  // The caller's snapshot was fresh at the start of the import. A write whose
+  // response was lost can leave the mirror stale when its own refresh failed,
+  // so an unchanged report needs a successful fresh read before it is trusted.
+  let fresh = true
+  const ensureFresh = async (): Promise<boolean> => {
+    if (fresh) return true
+    const describe = forms.describe()
+    const load = describe.load
+    if (typeof load !== 'function') return false
+    try {
+      await load.call(describe)
+    } catch {
+      return false
+    }
+    const settled = describe.getSnapshot()
+    if (settled.error !== null || settled.view === undefined) return false
+    fresh = true
+    return true
+  }
   for (const plan of planImport(rows, parsed.document)) {
     // The profile can turn read-only while earlier rows were still writing.
     // Every remaining row is refused, even one that would be unchanged. A
@@ -246,9 +254,20 @@ export async function importSettings(
       continue
     }
     if (plan.status === 'unchanged' || plan.row === undefined) {
-      // The plan was computed before earlier rows wrote. Re-read this row's
-      // named values before claiming it is unchanged; a diverged value is a
-      // conflict, not a stale "no change".
+      // The plan was computed before earlier rows wrote. A lost response with a
+      // failed refresh leaves the mirror stale, so require a successful fresh
+      // read before an unchanged report; then re-read this row's named values.
+      if (!(await ensureFresh())) {
+        results.push({
+          id: plan.id,
+          status: 'rejected',
+          classification: 'refused',
+          reason: 'the settings snapshot is stale and could not be refreshed',
+        })
+        continue
+      }
+      // Re-read this row's named values before claiming it is unchanged; a
+      // diverged value is a conflict, not a stale "no change".
       if (!namedValuesMatch(forms, plan)) {
         results.push({
           id: plan.id,
@@ -262,6 +281,7 @@ export async function importSettings(
       continue
     }
     const outcome = await write(forms, plan.row, plan.ops)
+    if (outcome.kind === 'unconfirmed') fresh = outcome.observed === 'fresh'
     if (outcome.kind === 'saved') results.push({ id: plan.id, status: 'applied' })
     else if (outcome.kind === 'conflict') {
       results.push({
