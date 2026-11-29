@@ -1085,9 +1085,22 @@ is validated offline; see the refresh recipe and the range, coverage, and exclus
 ## DSH setup settings page
 
 [`packages/plugin-settings`](../packages/plugin-settings) contributes one Settings section (id
-`dsh-setup`) that lists every active `dsh-setup-*` row whose configuration exposes a live field. It is
-the setup's own surface: rows outside the id prefix are never listed, exported, or written, and a
-profile without the Harness settings stack never shows the section.
+`dsh-setup`) that lists every `dsh-setup-*` row the settings mirror exposes, grouped as live settings
+and profile-file rows. It is the setup's own surface: rows outside the id prefix are never listed,
+exported, or written, and a profile without the Harness settings stack never shows the section.
+
+**Page anatomy.** Live rows are cards under `Live settings`: the display name in bold, the monospace
+row id truncated with the full id on hover, an `Editable` or `Read-only` status chip, a short
+description, and the schema fields as labeled controls in a responsive two-column grid that becomes
+one column at narrow width. Every other known setup row is a card under the collapsed `Managed in the
+profile file` section with a `Profile file` chip and a one-line reason; that section also names the
+file-only categories and opens itself when a search matches a row in it. A toolbar holds Export,
+Import (a labeled button over a hidden file input that shows the chosen filename), and a live status
+naming the staged rows or the last applied result. Search shows `Showing X of Y rows`, and an empty
+match offers Clear search. A sticky footer holds the one primary action, `Apply changes`, plus
+`Discard`, and names why either is disabled. `How import and export work` is a collapsed help
+disclosure. Loading, an initial-read failure with Retry, a read-only profile, and a per-row conflict
+all render as visible text.
 
 **Visible-layer limit.** The settings seam projects only the volatile subtrees of a row; ordinary
 configuration never reaches the browser. The page therefore edits, resets, and exports only the
@@ -1103,7 +1116,8 @@ Three rows expose live fields:
 - workflows: `reviewQueue.maxAttempts`, `baseDelayMs`, `maxDelayMs`, `timeouts.review` (read per
   admission, retry, and review attempt).
 
-Everything else stays in the profile file, and the page names the categories: the question timeout
+Everything else stays in the profile file, and the page lists every such row the mirror exposes with
+a `Profile file` chip and a one-line reason, then names the categories: the question timeout
 and its preset switch; the Hindsight server address, server mode, autostart, and export timers; the
 goal-continuity checkpoint enable, automation, and periodic switches; the goal-continuity watchdog
 timers; the mirrored checkpoint thresholds (`checkpoint.minToolCalls`, `requireWrite`,
@@ -1111,10 +1125,12 @@ timers; the mirrored checkpoint thresholds (`checkpoint.minToolCalls`, `requireW
 copies); the workflow checkpoint mirror and verify commands and reviewers; the worktree sweep time;
 the MCP server fleet; and the observability rows and hypotheses.
 
-**Saving and the value reset.** Save writes only the changed leaf paths as one revision-fenced
-mutation. A refused write is a conflict when the revision advanced and a generic refusal otherwise; a
-request that raises is reported as unconfirmed. The draft stays visible in every failure case, and a
-read-only profile disables save, reset, and import while export remains available.
+**Saving and the value reset.** `Apply changes` writes every staged row as one revision-fenced
+mutation per row, only for the changed leaf paths. A refused write is a conflict when the revision
+advanced and a generic refusal otherwise; a request that raises is reported as unconfirmed. The draft
+stays visible in every failure case, the footer status names the staged rows until a write succeeds,
+and a read-only profile disables `Apply changes`, `Discard`, reset, and import while export remains
+available.
 
 `Reset values` submits one mutation whose `unset` operations name every editable, non-secret path
 that carries an explicit value. The Host resolves each path against the current inherited
@@ -1152,8 +1168,9 @@ write. Only `set` operations for values that differ from the current effective v
 one atomic revision-fenced mutation per row. Import never emits `unset` and never touches a row or
 value the document does not name, so re-importing an export is a no-op and a sparse document cannot
 erase configuration. Each named row is reported as applied, unchanged, missing, rejected (a conflict
-when the revision advanced, a refusal otherwise), or unconfirmed; a rejected row does not block the
-others.
+when the revision advanced, a refusal otherwise), or unconfirmed; the page renders one compact result
+with a count per status and a line for every missing, rejected, or unconfirmed row, and a rejected
+row does not block the others.
 
 Import preserves **effective values**, not stored override records. When a write makes a row equal to
 its inherited config, the Host may drop explicit defaults recorded equal to the default; their
