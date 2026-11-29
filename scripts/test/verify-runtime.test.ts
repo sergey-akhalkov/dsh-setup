@@ -168,7 +168,9 @@ describe('cli decisions through an injected spawn', () => {
 
 it('orders the printed timings slowest first and refuses a foreign report', () => {
   const slow = fileURLToPath(new URL('./verify-runtime.test.ts', import.meta.url))
-  const fast = fileURLToPath(new URL('../../scripts/lib/workspace.ts', import.meta.url))
+  const fast = fileURLToPath(
+    new URL('../../packages/plugin-working-principles/test/budget.test.ts', import.meta.url),
+  )
   // Supply the faster file first so argument order and duration order differ.
   const files = [fast, slow]
   const seen: string[] = []
@@ -204,7 +206,7 @@ it('orders the printed timings slowest first and refuses a foreign report', () =
   const timings = seen.filter((line) => line.includes(' s  '))
   expect(timings).toHaveLength(2)
   expect(timings[0]).toContain('verify-runtime.test.ts')
-  expect(timings[1]).toContain('workspace.ts')
+  expect(timings[1]).toContain('budget.test.ts')
 
   foreign = true
   expect(main([fast, '--budget', '600'], { spawn: spawn as never })).toBe(1)

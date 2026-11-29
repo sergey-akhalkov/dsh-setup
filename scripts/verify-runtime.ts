@@ -235,6 +235,16 @@ export interface CliDeps {
   clock?: () => bigint
 }
 
+export /** Glob-escape a literal path so `include` selects that file and nothing else. */
+function escapeGlob(value: string): string {
+  return value.replaceAll(/[\\*?[\]{}()!]/gu, (character) => `[${character}]`)
+}
+
+/** Whether a repository-relative path matches the test include patterns. */
+function isTestFile(relativePath: string): boolean {
+  const trimmed = relativePath.replaceAll('\\', '/')
+  return trimmed.endsWith('.test.ts') && /(^|\/)test\//u.test(trimmed)
+}
 export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync }): number {
   const clock = deps.clock ?? ((): bigint => process.hrtime.bigint())
   const parsed = parseArguments(argv)
@@ -259,6 +269,7 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
   // The report goes to an OS temp directory so a slow run never leaves a
   // tracked or ignored scratch file behind.
   const scratch = mkdtempSync(join(tmpdir(), 'dsh-verify-runtime-'))
+  const overlays: string[] = []
   const vitest = fileURLToPath(new URL('../node_modules/vitest/vitest.mjs', import.meta.url))
   try {
     // One Vitest process per file: its wall clock includes the module's afterAll hooks, which a
@@ -267,15 +278,24 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
     const measured: { seconds: number; line: string }[] = []
     let failures = 0
     for (const [index, file] of requested.entries()) {
+      if (!isTestFile(relative(rootDir, file))) {
+        console.error(`verify-runtime: ${file.replaceAll('\\', '/')} is not a test file`)
+        return 2
+      }
       // A fresh report path per file: a child that exits 0 without writing one must not inherit the
       // previous child's report.
       const reportFile = join(scratch, `vitest-${String(index)}.json`)
       // Pin test.include to this exact file: a positional filter matches by substring, so asking
       // for a.test.ts can also run a.test.ts.extra.test.ts and charge its time to the first file.
       mkdirSync(join(rootDir, '.tmp'), { recursive: true })
-      const overlay = join(rootDir, '.tmp', `vitest-${String(index)}.config.mjs`)
+      const overlay = join(
+        rootDir,
+        '.tmp',
+        `vitest-${String(process.pid)}-${String(Date.now())}-${String(index)}.config.mjs`,
+      )
+      overlays.push(overlay)
       const baseConfig = new URL('../vitest.config.ts', import.meta.url).href
-      const include = relative(rootDir, file).replaceAll('\\', '/')
+      const include = escapeGlob(relative(rootDir, file).replaceAll('\\', '/'))
       writeFileSync(
         overlay,
         [
@@ -328,6 +348,8 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
     return 0
   } finally {
     rmSync(scratch, { recursive: true, force: true })
+    // A concurrent run must never reuse this invocation's selection file.
+    for (const overlay of overlays) rmSync(overlay, { force: true })
   }
 }
 
