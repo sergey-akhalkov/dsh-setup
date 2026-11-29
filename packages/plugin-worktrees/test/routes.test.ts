@@ -8,6 +8,7 @@ import type { WorktreesConfig } from '../src/host/config.ts'
 import {
   defaultGitRunner,
   type GitRunner,
+  type RepositoryFacts,
   readRepository,
   removeCheckout,
   resolveRepositoryIdentity,
@@ -165,6 +166,7 @@ const CONFIG: WorktreesConfig = {
 interface HostForOptions {
   readonly runGit?: GitRunner
   readonly routeGit?: GitRunner
+  readonly readRepository?: (workspace: string) => Promise<RepositoryFacts>
   readonly liveAgentCount?: () => Promise<number>
   readonly liveAgentCountNow?: () => number
   readonly omitLiveAgentNow?: boolean
@@ -187,7 +189,7 @@ function hostFor(
       return undefined
     },
     readIdentity: (workspace) => resolveRepositoryIdentity(workspace),
-    readRepository: (workspace) => readRepository(workspace),
+    readRepository: options.readRepository ?? ((workspace) => readRepository(workspace)),
     liveAgentCount: options.liveAgentCount ?? (async () => 0),
     ...(options.omitLiveAgentNow === true
       ? {}
@@ -557,6 +559,39 @@ describe('worktree routes', { retry: 0 }, () => {
       expect(() => git(paths.root, ['rev-parse', '--verify', 'refs/heads/lane-safe'])).not.toThrow()
     } finally {
       recordingHost.dispose()
+    }
+  })
+
+  it('refuses a direct removal when the repository identity is unavailable', {
+    timeout: 120_000,
+  }, async () => {
+    const container = await mkdtemp(join(tmpdir(), 'worktrees-no-identity-'))
+    temporary.push(container)
+    const root = join(container, 'repo')
+    await initRepo(root)
+    const lane = join(container, 'lane-no-identity')
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-no-identity', lane])
+    // The identity read is deliberately unprovable: the inventory still lists
+    // the checkout, but no destructive path may run without the file ID.
+    const host = hostFor({ root }, CONFIG, {
+      readRepository: async (workspace) => {
+        const facts = await readRepository(workspace)
+        return { ...facts, commonId: undefined }
+      },
+    })
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const listed = await get(routes, WORKTREES_ROUTE, { session: 's1' })
+      expect(listed.status).toBe(200)
+      const response = await post(routes, WORKTREE_REMOVE_ROUTE, {
+        session: 's1',
+        path: lane,
+      })
+      expect(response.status).toBe(409)
+      expect(await response.text()).toContain('identity could not be established')
+      expectPaths(worktreePaths(root), lane)
+    } finally {
+      host.dispose()
     }
   })
 

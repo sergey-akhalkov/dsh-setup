@@ -45,6 +45,8 @@ export interface WorktreeHostOptions {
     readonly resumeRetryMs?: number;
     /** Timer seam for the schedules; tests inject a fake clock. */
     readonly clock?: ScheduleClock;
+    /** Filesystem-identity seam; a test can force an unprovable repository identity. */
+    readonly filesystemId?: (path: string) => Promise<string | undefined>;
     readonly onError?: (error: unknown) => void;
 }
 /** The concrete Host wiring: routes, targets, schedules, and their disposal. */
