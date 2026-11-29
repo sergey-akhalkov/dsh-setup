@@ -101,6 +101,7 @@ describe('cli decisions through an injected spawn', () => {
         empty?: boolean
         emptyResults?: boolean
         caseStatus?: string
+        extra?: boolean
       } = {},
     ) =>
     (_command: string, args: readonly string[]): { status: number } => {
@@ -109,25 +110,20 @@ describe('cli decisions through an injected spawn', () => {
       const flag = args.find((value) => value.startsWith('--outputFile='))
       const output = flag?.slice('--outputFile='.length)
       if (output !== undefined && options.empty !== true) {
-        writeFileSync(
-          output,
-          JSON.stringify({
-            testResults:
-              options.emptyResults === true
-                ? []
-                : [
-                    {
-                      name: target,
-                      startTime: 0,
-                      endTime: 1,
-                      assertionResults:
-                        options.caseStatus === 'none'
-                          ? []
-                          : [{ status: options.caseStatus ?? 'passed' }],
-                    },
-                  ],
-          }),
-        )
+        const caseEntry = {
+          name: target,
+          startTime: 0,
+          endTime: 1,
+          assertionResults:
+            options.caseStatus === 'none' ? [] : [{ status: options.caseStatus ?? 'passed' }],
+        }
+        const entries =
+          options.emptyResults === true
+            ? []
+            : options.extra === true
+              ? [caseEntry, { ...caseEntry, name: 'other.test.ts' }]
+              : [caseEntry]
+        writeFileSync(output, JSON.stringify({ testResults: entries }))
       }
       return { status: options.status ?? 0 }
     }
@@ -144,6 +140,8 @@ describe('cli decisions through an injected spawn', () => {
     expect(run([], fake({ caseStatus: 'todo' }))).toBe(1)
     // A named file whose entry lists no case at all is the same zero-executed result.
     expect(run([], fake({ caseStatus: 'none' }))).toBe(1)
+    // A report naming this file and a second suite must fail: its runtime belongs to both.
+    expect(run([], fake({ extra: true }))).toBe(1)
     expect(run(['--budget', '0.001'], fake())).toBe(1)
     expect(run(['--budget', '600'], fake())).toBe(0)
   })

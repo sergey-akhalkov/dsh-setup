@@ -285,11 +285,14 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
     const lines: string[] = []
     const measured: { seconds: number; line: string }[] = []
     let failures = 0
-    for (const [index, file] of files.entries()) {
-      if (!isTestFile(relative(rootDir, file))) {
+    const untestable = files.filter((file) => !isTestFile(relative(rootDir, file)))
+    if (untestable.length > 0) {
+      for (const file of untestable) {
         console.error(`verify-runtime: ${file.replaceAll('\\', '/')} is not a test file`)
-        return 2
       }
+      return 2
+    }
+    for (const [index, file] of files.entries()) {
       // A fresh report path per file: a child that exits 0 without writing one must not inherit the
       // previous child's report.
       const reportFile = join(scratch, `vitest-${String(index)}.json`)
@@ -303,7 +306,10 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
       )
       overlays.push(overlay)
       const baseConfig = new URL('../vitest.config.ts', import.meta.url).href
-      const include = escapeGlob(relative(rootDir, file).replaceAll('\\', '/'))
+      const relativePath = relative(rootDir, file)
+      const portable =
+        process.platform === 'win32' ? relativePath.replaceAll('\\', '/') : relativePath
+      const include = escapeGlob(portable)
       writeFileSync(
         overlay,
         [
