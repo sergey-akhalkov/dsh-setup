@@ -1317,7 +1317,8 @@ archived as `2026-11-27-add-early-lane-dispatch` by commit `2208ef8`; `Early lan
 synced into the `workflows` main spec. The owner chose to wait for a combined green gate before the
 release; no tag or push was made.
 
-The MAJOR release v1.0.2 (tag on commit `3086efc`; v1.0.0 and v1.0.1 were tagged first but their release workflows stopped on CI-only Windows 8.3-path test failures, so they were never published) is the first release of the merged campaign set:
+The MAJOR release v1.0.2 (tag on commit `3086efc`; v1.0.0 and v1.0.1 were tagged first but their release workflows stopped on CI-only Windows 8.3-path test failures, so they were never published)
+The post-release campaign has merged the dependencies dashboard, recommended-autonomy, and shorten-review-fix-cycle passes; the worktree-cleanup, review-restart, and Telegram fixes remain in review. is the first release of the merged campaign set:
 it archives `2026-11-29-fix-loop-guard-progress-budget` (9/9 portable approvals) and ships the
 merged `quiet-review-subagents`, `add-telegram-bridge`, `add-dependencies-dashboard`,
 `add-setup-settings-page`, `resume-review-run-after-restart`, `add-worktree-cleanup`, and
