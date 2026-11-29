@@ -22,6 +22,8 @@ export interface PollLoopOptions {
     signal: AbortSignal,
   ) => Promise<TelegramUpdate[]>
   readonly currentOffset: () => number
+  /** True when Telegram may have reset update ids after a quiet interval. */
+  readonly shouldResetCursor?: () => boolean
   /** Stage the page durably and run the drain before the next poll. */
   readonly handlePage: (updates: readonly TelegramUpdate[]) => Promise<void>
   /** Run the journal drain before polling. */
@@ -47,6 +49,7 @@ export class PollLoop {
   private running = false
   private stopped = false
   private conflictAttempt = 0
+  private stalledAttempts = 0
   private lastSuccessAt: number | undefined
   private readonly now: () => number
   private readonly sleep: (ms: number) => Promise<void>
@@ -92,8 +95,9 @@ export class PollLoop {
         this.options.onGap?.()
       }
       const offset = this.options.currentOffset()
+      const reset = this.options.shouldResetCursor?.() === true
       const updates = await this.options.getUpdates(
-        offset === 0 ? undefined : offset,
+        reset ? undefined : offset === 0 ? undefined : offset,
         this.options.pollTimeoutSec,
         controller.signal,
       )
@@ -112,6 +116,15 @@ export class PollLoop {
         this.options.onGap?.()
       }
       if (updates.length > 0) await this.options.handlePage(updates)
+      // Repeated full pages that make no committed progress back off.
+      if (updates.length >= 100 && this.options.currentOffset() === offset) {
+        this.stalledAttempts += 1
+        await this.sleep(
+          Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.min(4, this.stalledAttempts - 1)),
+        )
+      } else {
+        this.stalledAttempts = 0
+      }
       // The audience deadline extends from the fetch time, not the drain completion.
       this.options.onSuccess?.(fetchedAt)
     } catch (error) {

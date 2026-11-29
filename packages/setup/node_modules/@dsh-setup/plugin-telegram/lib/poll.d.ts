@@ -14,6 +14,8 @@ export declare const MAX_BACKOFF_MS = 60000;
 export interface PollLoopOptions {
     readonly getUpdates: (offset: number | undefined, timeoutSec: number, signal: AbortSignal) => Promise<TelegramUpdate[]>;
     readonly currentOffset: () => number;
+    /** True when Telegram may have reset update ids after a quiet interval. */
+    readonly shouldResetCursor?: () => boolean;
     /** Stage the page durably and run the drain before the next poll. */
     readonly handlePage: (updates: readonly TelegramUpdate[]) => Promise<void>;
     /** Run the journal drain before polling. */
@@ -39,6 +41,7 @@ export declare class PollLoop {
     private running;
     private stopped;
     private conflictAttempt;
+    private stalledAttempts;
     private lastSuccessAt;
     private readonly now;
     private readonly sleep;

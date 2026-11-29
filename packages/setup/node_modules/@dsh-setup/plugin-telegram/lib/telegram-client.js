@@ -100,25 +100,52 @@ export class TelegramClient {
         throw new TelegramError('network', `${method}: unexpected response`, undefined, status);
     }
     /** Confirm the bot identity; the id keys the stored state. */
-    getMe() {
-        return this.call('getMe', {});
+    async getMe() {
+        const result = await this.call('getMe', {});
+        if (!isRecord(result) ||
+            result.is_bot !== true ||
+            typeof result.id !== 'number' ||
+            !Number.isSafeInteger(result.id) ||
+            result.id <= 0) {
+            throw new TelegramError('bad-request', 'getMe: malformed bot identity');
+        }
+        return result;
     }
     /** Count the humans and bots in the served group. */
-    getChatMemberCount(chatId) {
-        return this.call('getChatMemberCount', { chat_id: chatId });
+    async getChatMemberCount(chatId) {
+        const result = await this.call('getChatMemberCount', { chat_id: chatId });
+        if (typeof result !== 'number' || !Number.isFinite(result) || result < 0) {
+            throw new TelegramError('bad-request', 'getChatMemberCount: malformed result');
+        }
+        return result;
     }
     /** Read one member, including the bot itself. */
-    getChatMember(chatId, userId) {
-        return this.call('getChatMember', { chat_id: chatId, user_id: userId });
+    async getChatMember(chatId, userId) {
+        const result = await this.call('getChatMember', {
+            chat_id: chatId,
+            user_id: userId,
+        });
+        if (!isRecord(result) || typeof result.status !== 'string') {
+            throw new TelegramError('bad-request', 'getChatMember: malformed member');
+        }
+        return result;
     }
     /** Long-poll one update page with the stored offset. */
-    getUpdates(offset, timeoutSec, signal) {
-        return this.call('getUpdates', {
+    async getUpdates(offset, timeoutSec, signal) {
+        const result = await this.call('getUpdates', {
             ...(offset === undefined ? {} : { offset }),
             timeout: timeoutSec,
             limit: UPDATE_PAGE_LIMIT,
             allowed_updates: [...ALLOWED_UPDATES],
         }, signal, (timeoutSec + 15) * 1000);
+        if (!Array.isArray(result) ||
+            !result.every((update) => isRecord(update) &&
+                typeof update.update_id === 'number' &&
+                Number.isSafeInteger(update.update_id) &&
+                update.update_id > 0)) {
+            throw new TelegramError('bad-request', 'getUpdates: malformed update array');
+        }
+        return result;
     }
     /** Send one new message; session-derived text always disables link previews. */
     sendMessage(chatId, text, options = {}) {
