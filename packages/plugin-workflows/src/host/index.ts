@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -2826,12 +2826,25 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     agent: Agent,
     _workspace: string,
   ): Promise<{ readonly sessionCwd: string; readonly leadRoot: string }> => {
-    const effectiveCwd = sessionCwd(services, agent.session)
+    // The working directory and Git's top level can be reported in different
+    // forms (a short 8.3 name vs its long form); a relative path between them
+    // would otherwise be nonsense. Both are compared in canonical form.
+    const canonical = async (path: string): Promise<string> => {
+      try {
+        return await realpath(path)
+      } catch {
+        return path
+      }
+    }
+    const effectiveCwd = await canonical(sessionCwd(services, agent.session))
     try {
       const top = (await defaultGit(['rev-parse', '--show-toplevel'], effectiveCwd))
         .toString()
         .trim()
-      return { sessionCwd: effectiveCwd, leadRoot: top === '' ? effectiveCwd : top }
+      return {
+        sessionCwd: effectiveCwd,
+        leadRoot: top === '' ? effectiveCwd : await canonical(top),
+      }
     } catch {
       return { sessionCwd: effectiveCwd, leadRoot: effectiveCwd }
     }

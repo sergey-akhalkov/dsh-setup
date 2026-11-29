@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 
 /**
@@ -350,7 +351,22 @@ function click(element: Element | undefined, label: string): void {
 }
 
 function worktreeListed(root: string, path: string): boolean {
-  const normalize = (value: string): string => value.replaceAll('\\', '/').toLowerCase()
+  const normalize = (value: string): string => {
+    let current = resolve(value)
+    const missing: string[] = []
+    for (;;) {
+      try {
+        const real = realpathSync(current)
+        const whole = missing.length === 0 ? real : join(real, ...missing.reverse())
+        return whole.replaceAll('\\', '/').toLowerCase()
+      } catch {
+        const parent = dirname(current)
+        if (parent === current) return resolve(value).replaceAll('\\', '/').toLowerCase()
+        missing.push(basename(current))
+        current = parent
+      }
+    }
+  }
   return git(root, ['worktree', 'list', '--porcelain'])
     .split('\n')
     .filter((line) => line.startsWith('worktree '))

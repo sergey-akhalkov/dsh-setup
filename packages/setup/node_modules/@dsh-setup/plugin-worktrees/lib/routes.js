@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { FINGERPRINT_MAX_INPUT_BYTES, readDiffReview, } from './diff.js';
-import { commitsOutsideBase, containedLeaf, DigestBudget, digestInside, mapLimit, matchPathIndex, readIndexLines, } from './git.js';
+import { canonicalPath, commitsOutsideBase, containedLeaf, DigestBudget, digestInside, mapLimit, matchPathIndex, readIndexLines, } from './git.js';
 import { planRepository, planWorktree, } from './policy.js';
 /**
  * The five Host routes behind the Worktrees panel. Every request carries a live
@@ -412,9 +412,10 @@ export function createWorktreeRoutes(host) {
                 const resolved = await workspaceFor(host, queryTarget(request));
                 if ('response' in resolved)
                     return resolved.response;
-                const wanted = new URL(request.url).searchParams.get('path') ?? '';
-                if (wanted === '')
+                const wantedRaw = new URL(request.url).searchParams.get('path') ?? '';
+                if (wantedRaw === '')
                     return errorResponse(400, 'A worktree path is required.');
+                const wanted = await canonicalPath(wantedRaw);
                 try {
                     const { facts, plan } = await planWorkspace(host, resolved.workspace, resolved.commonDir);
                     const row = matchRow(plan.worktrees, (entry) => entry.path, wanted);
@@ -495,11 +496,12 @@ export function createWorktreeRoutes(host) {
             requestBody: 'buffered',
             async fetch(request) {
                 const body = await bodyOf(request);
-                const wanted = typeof body?.path === 'string' ? body.path : '';
+                const wantedRaw = typeof body?.path === 'string' ? body.path : '';
                 const confirm = body?.confirm === true;
                 const fingerprint = typeof body?.fingerprint === 'string' ? body.fingerprint : '';
-                if (wanted === '')
+                if (wantedRaw === '')
                     return errorResponse(400, 'A worktree path is required.');
+                const wanted = await canonicalPath(wantedRaw);
                 const resolved = await workspaceFor(host, bodyTarget(body));
                 if ('response' in resolved)
                     return resolved.response;
@@ -797,9 +799,10 @@ export function createWorktreeRoutes(host) {
                 const resolved = await workspaceFor(host, queryTarget(request));
                 if ('response' in resolved)
                     return resolved.response;
-                const wanted = new URL(request.url).searchParams.get('path') ?? '';
-                if (wanted === '')
+                const wantedRaw = new URL(request.url).searchParams.get('path') ?? '';
+                if (wantedRaw === '')
                     return errorResponse(400, 'A worktree path is required.');
+                const wanted = await canonicalPath(wantedRaw);
                 try {
                     const { facts, plan } = await planWorkspace(host, resolved.workspace, resolved.commonDir);
                     const row = matchRow(plan.worktrees, (entry) => entry.path, wanted);

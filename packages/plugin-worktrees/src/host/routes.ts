@@ -10,6 +10,7 @@ import {
 import {
   type CandidateRead,
   type ChangedFile,
+  canonicalPath,
   commitsOutsideBase,
   containedLeaf,
   DigestBudget,
@@ -847,8 +848,9 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
       async fetch(request) {
         const resolved = await workspaceFor(host, queryTarget(request))
         if ('response' in resolved) return resolved.response
-        const wanted = new URL(request.url).searchParams.get('path') ?? ''
-        if (wanted === '') return errorResponse(400, 'A worktree path is required.')
+        const wantedRaw = new URL(request.url).searchParams.get('path') ?? ''
+        if (wantedRaw === '') return errorResponse(400, 'A worktree path is required.')
+        const wanted = await canonicalPath(wantedRaw)
         try {
           const { facts, plan } = await planWorkspace(host, resolved.workspace, resolved.commonDir)
           const row = matchRow(plan.worktrees, (entry) => entry.path, wanted)
@@ -934,10 +936,11 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
       requestBody: 'buffered',
       async fetch(request) {
         const body = await bodyOf(request)
-        const wanted = typeof body?.path === 'string' ? body.path : ''
+        const wantedRaw = typeof body?.path === 'string' ? body.path : ''
         const confirm = body?.confirm === true
         const fingerprint = typeof body?.fingerprint === 'string' ? body.fingerprint : ''
-        if (wanted === '') return errorResponse(400, 'A worktree path is required.')
+        if (wantedRaw === '') return errorResponse(400, 'A worktree path is required.')
+        const wanted = await canonicalPath(wantedRaw)
         const resolved = await workspaceFor(host, bodyTarget(body))
         if ('response' in resolved) return resolved.response
         const workspace = resolved.workspace
@@ -1338,8 +1341,9 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
       async fetch(request) {
         const resolved = await workspaceFor(host, queryTarget(request))
         if ('response' in resolved) return resolved.response
-        const wanted = new URL(request.url).searchParams.get('path') ?? ''
-        if (wanted === '') return errorResponse(400, 'A worktree path is required.')
+        const wantedRaw = new URL(request.url).searchParams.get('path') ?? ''
+        if (wantedRaw === '') return errorResponse(400, 'A worktree path is required.')
+        const wanted = await canonicalPath(wantedRaw)
         try {
           const { facts, plan } = await planWorkspace(host, resolved.workspace, resolved.commonDir)
           const row = matchRow(plan.worktrees, (entry) => entry.path, wanted)

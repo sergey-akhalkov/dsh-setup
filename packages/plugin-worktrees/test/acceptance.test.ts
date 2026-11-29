@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
 import { readRepository, removeCheckout, resolveRepositoryIdentity } from '../src/host/git.ts'
@@ -147,7 +148,23 @@ function branchRefs(root: string): string[] {
 }
 
 function normalize(value: string): string {
-  return value.replaceAll('\\', '/').toLowerCase()
+  // The OS can report a temp path in its short (8.3) form while Git reports the
+  // long form; compare both through their canonical path. A removed checkout
+  // resolves through its nearest existing ancestor.
+  let current = resolve(value)
+  const missing: string[] = []
+  for (;;) {
+    try {
+      const real = realpathSync(current)
+      const whole = missing.length === 0 ? real : join(real, ...missing.reverse())
+      return whole.replaceAll('\\', '/').toLowerCase()
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return resolve(value).replaceAll('\\', '/').toLowerCase()
+      missing.push(basename(current))
+      current = parent
+    }
+  }
 }
 
 /** A path relative to the fixture container, with `<fixture>` standing in. */

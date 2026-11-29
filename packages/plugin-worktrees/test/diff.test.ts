@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { decodeDiff } from '../src/client/panel.ts'
 import {
@@ -373,11 +373,12 @@ describe('bounded change review', { timeout: 240_000 }, () => {
     const lane = join(container, 'lane-fingerprint-race')
     git(root, ['worktree', 'add', '-q', '-b', 'lane-fingerprint-race', lane])
     await writeFile(join(lane, 'README.md'), 'edited\n', 'utf8')
+    const laneReal = await realpath(lane)
     let raced = false
     const racing: GitRunner = async (args, cwd, options) => {
       if (
         !raced &&
-        resolve(cwd) === resolve(lane) &&
+        (await realpath(cwd).catch(() => cwd)) === laneReal &&
         args.includes('ls-files') &&
         args.includes('-s') &&
         args.includes('README.md')

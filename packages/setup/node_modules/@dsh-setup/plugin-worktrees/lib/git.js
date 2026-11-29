@@ -398,6 +398,14 @@ async function canonical(path) {
         return resolve(path);
     }
 }
+/**
+ * Canonical absolute form of a caller-supplied path. A short (8.3) name and its
+ * long form compare equal after this, while a path that does not resolve keeps
+ * its lexical form for the subsequent fail-closed check.
+ */
+export async function canonicalPath(path) {
+    return canonical(path);
+}
 /** Parse one `git worktree list --porcelain` document. */
 export function parseWorktreeList(text) {
     const entries = [];
@@ -2131,6 +2139,9 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
     const resolved = optionsWithDefaults(options);
     const identity = await resolveRepositoryIdentity(workspace, options);
     const initialCommonId = await fileIdentity(identity.commonDir);
+    // The caller may name the checkout in its short (8.3) or long form; both are
+    // compared in their canonical form against the fresh inventory.
+    const wanted = await canonicalPath(wantedPath);
     // A request bound to an enrolled repository is refused before any candidate
     // read when the pathname now resolves to another repository or the identity
     // cannot be re-proven.
@@ -2142,7 +2153,7 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
     }
     const before = await listCheckouts(workspace, options);
     const beforePaths = await Promise.all(before.map(async (entry) => canonical(entry.path)));
-    const entryIndex = matchPathIndex(beforePaths, wantedPath);
+    const entryIndex = matchPathIndex(beforePaths, wanted);
     if (entryIndex === -1)
         return undefined;
     const entry = before[entryIndex];
@@ -2152,7 +2163,7 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
     // facts we just collected.
     const after = await listCheckouts(workspace, options);
     const afterPaths = await Promise.all(after.map(async (checkout) => canonical(checkout.path)));
-    const current = matchPathIndex(afterPaths, wantedPath);
+    const current = matchPathIndex(afterPaths, wanted);
     if (current === -1)
         return undefined;
     const afterEntry = after[current];
@@ -2204,7 +2215,7 @@ export async function readCandidateWorktree(workspace, wantedPath, options = {},
     // reuse the saved values; also bind the result to the expected repository.
     const last = await listCheckouts(workspace, options);
     const lastPaths = await Promise.all(last.map(async (checkout) => canonical(checkout.path)));
-    const lastIndex = matchPathIndex(lastPaths, wantedPath);
+    const lastIndex = matchPathIndex(lastPaths, wanted);
     if (lastIndex === -1)
         return undefined;
     const lastEntry = last[lastIndex];
