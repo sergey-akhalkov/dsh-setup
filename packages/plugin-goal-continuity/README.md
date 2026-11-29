@@ -65,9 +65,10 @@ requires an amended checkpoint because the recorded epoch is stale.
 
 ## How a withheld turn closes
 
-- A pending ask that is the final tool result skips the `retro` close (no checkpoint request or
-  refusal runs for that turn); the supervisor withholds the next round and the current turn closes as
-  an ordinary withheld close.
+- A pending ask that is the final tool result skips the `retro` close in every outcome (no checkpoint
+  request or refusal runs for that turn). The next round is withheld only while the ask lacks a
+  trusted outcome; an applicable `work_checkpoint` merges a still-eligible trusted assumption into
+  `decisions` when the model omits it.
 - When a later applicable checkpoint names an unresolved `user_decision`, the current turn's
   independent lane continues and the close ends withheld with the visible UNCHECKED notice after the
   bounded refusals.
