@@ -180,8 +180,13 @@ export async function importSettings(
   const results: ImportRowResult[] = []
   for (const plan of planImport(rows, parsed.document)) {
     // The profile can turn read-only while earlier rows were still writing.
-    // Every remaining row is refused, even one that would be unchanged.
-    if (!forms.get(plan.id).getSnapshot().writable) {
+    // Every remaining row is refused, even one that would be unchanged. A
+    // foreign id is checked from the profile snapshot, never its controller.
+    const writable =
+      plan.row === undefined
+        ? forms.describe().getSnapshot().view?.writable === true
+        : forms.get(plan.row.id).getSnapshot().writable
+    if (!writable) {
       results.push({
         id: plan.id,
         status: 'rejected',

@@ -231,7 +231,7 @@ window.__ModuleLoader__.load({
         }
         return count;
       };
-      const hiddenExcluded = root === void 0 ? 0 : root.meta?.hidden === true ? secretAt(secrets, []) || !hasPath(namespace.user, []) ? 0 : 1 : countHidden(root, []);
+      const hiddenExcluded = root === void 0 ? 0 : root.meta?.hidden === true ? secretAt(secrets, []) || !hasPath(namespace.user, []) || isExpression(namespace.user) ? 0 : 1 : countHidden(root, []);
       const rootSecret = secretAt(secrets, []) || root?.meta?.role === "secret";
       const declaresEditable = (node, path) => {
         if (node.meta?.role === "secret" || node.meta?.disabled === true || secretAt(secrets, path)) {
@@ -429,7 +429,7 @@ window.__ModuleLoader__.load({
     }
     function sameScalar(field, value) {
       if (field.kind === "number") {
-        return value === void 0 ? field.value === void 0 : typeof value === "number" && value === field.value;
+        return value === void 0 ? field.value === void 0 || field.value === null : typeof value === "number" && value === field.value;
       }
       return value === field.value;
     }
@@ -745,7 +745,8 @@ window.__ModuleLoader__.load({
       if (!parsed.ok) return parsed;
       const results = [];
       for (const plan of planImport(rows, parsed.document)) {
-        if (!forms.get(plan.id).getSnapshot().writable) {
+        const writable = plan.row === void 0 ? forms.describe().getSnapshot().view?.writable === true : forms.get(plan.row.id).getSnapshot().writable;
+        if (!writable) {
           results.push({
             id: plan.id,
             status: "rejected",
@@ -1034,6 +1035,7 @@ window.__ModuleLoader__.load({
         if (!Object.hasOwn(draft, key)) continue;
         const value = draft[key];
         if (field.kind === "number" && !(typeof value === "number" && Number.isFinite(value))) {
+          if (value === void 0 && (field.value === void 0 || field.value === null)) continue;
           invalid = true;
           continue;
         }
@@ -1368,7 +1370,8 @@ window.__ModuleLoader__.load({
                 const field = findField(row.model.fields, key);
                 setDrafts((previous) => {
                   const current = previous[row.id];
-                  if (field !== void 0 && sameScalar(field, value)) {
+                  const clearedAbsent = field !== void 0 && field.kind === "number" && value === void 0 && (field.value === void 0 || field.value === null);
+                  if (field !== void 0 && (clearedAbsent || sameScalar(field, value))) {
                     if (current === void 0) return previous;
                     const values = { ...current.values };
                     delete values[key];

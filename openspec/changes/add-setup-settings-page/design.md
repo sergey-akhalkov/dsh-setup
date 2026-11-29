@@ -72,9 +72,10 @@ The list is filtered by the `dsh-setup-` id prefix and pinned by a test.
 
 Controls keep absence out of editable values: an absent optional string renders empty with the absence
 in a placeholder, an absent literal choice gets an empty placeholder option, and clearing an optional
-number to an absent effective value removes the staged path. Reverting a staged path to its effective
-value removes it from the draft (and deletes an empty row draft), so a stale revision cannot linger on
-a form that looks clean. Discovery stops at a hidden schema root: the row stays known for import
+number to an absent effective value removes the staged path, while clearing a number that still has an
+effective value stays invalid until corrected. Reverting a staged path to its effective value removes
+it from the draft (and deletes an empty row draft), so a stale revision cannot linger on a form that
+looks clean. Discovery stops at a hidden schema root: the row stays known for import
 classification and its stored value counts as an exclusion, but no child control is built.
 
 ### Volatile only where a consumer reads the field per operation
@@ -139,7 +140,8 @@ what the settings surface exposes — the volatile subtrees of setup rows. A sca
 portable value (the worktree cleanup policy is one), while arrays, maps, object unions, and
 unevaluated expressions cannot be reproduced and are excluded with a count. A nested plain-object
 group is exported because its scalar leaves are portable. Schema-hidden fields never render, but an
-explicit user value there still contributes one exclusion. JSON rather than YAML: native to the
+explicit user value there still contributes one exclusion; a hidden root expression counts once, as
+an expression rather than also as a hidden stored value. JSON rather than YAML: native to the
 client, already the wire shape, and diffable.
 
 ### Import applies effective values and never removes them
@@ -163,7 +165,8 @@ schema's literals (this order matters because schema resolution can normalize `n
 compute set ops only for values that differ from the current effective value; submit one atomic
 `configForms.mutate` with the revision read. No `unset` is ever emitted. Writability is rechecked
 against each row's current controller before its mutation: a profile that turns read-only mid-import
-keeps completed results and refuses every remaining row, including one that would be unchanged.
+keeps completed results and refuses every remaining row, including one that would be unchanged. An
+imported foreign id is classified from the profile snapshot; its row controller is never read.
 
 Classification: `applied` on success; `unchanged` when no value differs; `missing` for an unknown row;
 `rejected` on any validation, shape, or write refusal (a conflict when the revision advanced,

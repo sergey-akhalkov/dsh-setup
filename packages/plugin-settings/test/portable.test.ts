@@ -139,6 +139,27 @@ describe('deterministic export', () => {
     })
   })
 
+  it('counts a hidden root expression exactly once', () => {
+    const schema = {
+      uid: 100,
+      refs: {
+        '100': { type: 'object', meta: { hidden: true }, dict: { count: 12 } },
+        '12': { type: 'number', meta: { default: 3, min: 0, max: 10 } },
+      },
+    }
+    const hidden = row({
+      schema,
+      base: { count: 3 },
+      user: { __jsExpr: 'loadSettings()' },
+      value: { __jsExpr: 'loadSettings()' },
+      secrets: [],
+    })
+    expect(hidden.model.hiddenExcluded).toBe(0)
+    const result = exportDocument(settingsViewOf([hidden]))
+    expect(result.document.settings).toEqual({})
+    expect(result.excluded).toBe(1)
+  })
+
   it('counts a hidden array from the projected user layer', () => {
     const schema = {
       uid: 100,

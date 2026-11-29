@@ -460,6 +460,65 @@ describe('apply-only import', () => {
     expect(fake.calls.map((call) => call.id)).toEqual(['dsh-setup-a'])
   })
 
+  it('reports a foreign id without reading its controller', async () => {
+    const fake = fakeForms()
+    const outcome = await importSettings(
+      fake.forms,
+      [settingsRow()],
+      doc({
+        'agent-default-model': { model: 'foreign' },
+        'dsh-setup-worktrees': { count: 7 },
+      }),
+    )
+    if (!outcome.ok) throw new Error('unexpected refusal')
+    expect(outcome.results).toEqual(
+      expect.arrayContaining([
+        { id: 'agent-default-model', status: 'missing' },
+        { id: 'dsh-setup-worktrees', status: 'applied' },
+      ]),
+    )
+    expect(fake.reads).not.toContain('agent-default-model')
+    expect(fake.reads).toContain('dsh-setup-worktrees')
+  })
+
+  it('refuses the next row when the profile turns read-only while a write is pending', async () => {
+    let readOnly = false
+    let release: ((accepted: boolean) => void) | undefined
+    const fake = fakeForms({
+      writable: () => !readOnly,
+      mutate: () => {
+        readOnly = true
+        return new Promise<boolean>((resolve) => {
+          release = resolve
+        })
+      },
+    })
+    const pending = importSettings(
+      fake.forms,
+      [
+        settingsRow({ ns: 'dsh-setup-a', user: { count: 3 }, value: { ...VALUE, count: 3 } }),
+        settingsRow({ ns: 'dsh-setup-b', user: { count: 3 }, value: { ...VALUE, count: 3 } }),
+      ],
+      doc({ 'dsh-setup-a': { count: 7 }, 'dsh-setup-b': { count: 9 } }),
+    )
+    for (let index = 0; index < 10 && release === undefined; index += 1) await Promise.resolve()
+    release?.(true)
+    const outcome = await pending
+    if (!outcome.ok) throw new Error('unexpected refusal')
+    expect(outcome.results).toEqual(
+      expect.arrayContaining([
+        { id: 'dsh-setup-a', status: 'applied' },
+        {
+          id: 'dsh-setup-b',
+          status: 'rejected',
+          classification: 'refused',
+          reason: 'the profile is read-only',
+        },
+      ]),
+    )
+    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-setup-a'])
+  })
+
   it('reports a missing row and keeps applying the rest', async () => {
     const { forms, calls } = fakeForms()
     const outcome = await importSettings(

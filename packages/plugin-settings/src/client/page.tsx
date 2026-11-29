@@ -380,6 +380,8 @@ export function RowForm(props: {
     if (!Object.hasOwn(draft, key)) continue
     const value = draft[key]
     if (field.kind === 'number' && !(typeof value === 'number' && Number.isFinite(value))) {
+      // Clearing to an already-absent effective value is not a staged change.
+      if (value === undefined && (field.value === undefined || field.value === null)) continue
       invalid = true
       continue
     }
@@ -789,7 +791,12 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
               const field = findField(row.model.fields, key)
               setDrafts((previous) => {
                 const current = previous[row.id]
-                if (field !== undefined && sameScalar(field, value)) {
+                const clearedAbsent =
+                  field !== undefined &&
+                  field.kind === 'number' &&
+                  value === undefined &&
+                  (field.value === undefined || field.value === null)
+                if (field !== undefined && (clearedAbsent || sameScalar(field, value))) {
                   // Reverting to the effective value is not a staged change; a
                   // stale revision must not stay attached to the next edit.
                   if (current === undefined) return previous

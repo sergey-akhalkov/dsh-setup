@@ -21,7 +21,8 @@ apply live stay out of the forms and are named in the file-only note.
   and an absent literal choice shows an empty placeholder option; typing or
   selecting stages a real value, never an absence marker. Clearing an optional
   number back to an absent effective value removes the staged path instead of
-  leaving an invalid draft.
+  leaving an invalid draft; clearing a number that still has an effective value
+  stays invalid until corrected.
 - Read-only entries with their reason for arrays, maps, object unions, other
   unsupported schema shapes, secret slots, schema-disabled fields, and
   unevaluated `!!js` expressions. The page counts the expressions and
@@ -91,7 +92,8 @@ inherited layer has no value. A secret path is never named, so its effective
 value is unchanged. An explicit secret record equal to the inherited value can
 still be dropped with the rest of the stored row config when the reset makes the
 row equal to its inherited config; the effective secret value then follows a
-later inherited change.
+later inherited change. A hidden root expression counts as one exclusion, not as
+a hidden value plus an expression.
 
 Reset is a value reset, not a row removal claim: the profile stores whole row
 configs, so when the result equals the inherited config the Host may remove the
@@ -177,7 +179,8 @@ configuration.
   refreshed read-only profile refuses without writing. Writability is also
   rechecked before each row write: a profile that turns read-only mid-import
   keeps the rows already completed and refuses every remaining row without a
-  mutation, including one that would otherwise be unchanged. The file control is locked from selection through read, refresh, and
+  mutation, including one that would otherwise be unchanged. A foreign id is
+  classified from the profile snapshot alone; its row controller is never read. The file control is locked from selection through read, refresh, and
   apply, and an unreadable file replaces the previous report with a file-read
   refusal and writes nothing.
 

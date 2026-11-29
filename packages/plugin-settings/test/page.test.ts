@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -823,7 +823,7 @@ describe('settings page states', () => {
     )
     if (points === undefined) throw new Error('points input missing')
     ;(points.props.onChange as (event: { target: { value: string } }) => void)({
-      target: { value: '5' },
+      target: { value: '7' },
     })
     tree = renderPage(snapshot, forms)
     const cleared = walk(tree).find(
@@ -851,6 +851,43 @@ describe('settings page states', () => {
     click(tree, t('formSave'))
     await flush()
     expect(expected).toEqual([4])
+  })
+
+  it('keeps validation when clearing a number that has an effective value', async () => {
+    const schema = {
+      uid: 100,
+      refs: {
+        '100': { type: 'object', meta: {}, dict: { points: 1000 } },
+        '1000': { type: 'number', meta: {} },
+      },
+    }
+    const snapshot = mirrorOf([
+      namespaceView({ schema, base: {}, user: { points: 3 }, value: { points: 3 }, secrets: [] }),
+    ])
+    let tree = renderPage(
+      snapshot,
+      fakeForms(async () => true),
+    )
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(
+      snapshot,
+      fakeForms(async () => true),
+    )
+    const points = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-points',
+    )
+    if (points === undefined) throw new Error('points input missing')
+    ;(points.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '' },
+    })
+    tree = renderPage(
+      snapshot,
+      fakeForms(async () => true),
+    )
+    expect(textOf(tree)).toContain(t('formInvalidNumber'))
+    expect(button(tree, t('formSave'))?.props.disabled).toBe(true)
   })
 
   it('renders an absent optional string as empty and saves the typed value', async () => {
@@ -1768,16 +1805,32 @@ describe('file-only note', () => {
     const normalize = (text: string): string => text.toLowerCase().replace(/\s+/g, ' ')
     const note = normalize(textOf(FileOnlyNote({ t })))
     const detail = normalize(readFileSync(join(packageDir, 'docs', 'DETAIL.md'), 'utf8'))
-    const design = normalize(
-      readFileSync(
-        join(packageDir, '..', '..', 'openspec', 'changes', 'add-setup-settings-page', 'design.md'),
-        'utf8',
-      ),
-    )
+    const changesDir = join(packageDir, '..', '..', 'openspec', 'changes')
+    const designPaths = [
+      join(changesDir, 'add-setup-settings-page', 'design.md'),
+      ...readdirSync(changesDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && entry.name.endsWith('-add-setup-settings-page'))
+        .map((entry) => join(changesDir, entry.name, 'design.md')),
+    ]
+    const designPath = designPaths.find(existsSync)
+    if (designPath === undefined) throw new Error('design.md is missing for the settings change')
+    const design = readFileSync(designPath, 'utf8')
+    const start = design.toLowerCase().indexOf('excluded, each with the reason')
+    const end = design.toLowerCase().indexOf('no change-notification')
+    if (start === -1 || end <= start) throw new Error('design.md exclusion list is missing')
+    const entries = design
+      .slice(start, end)
+      .split(/\n(?=- )/)
+      .map(normalize)
     for (const setting of settings) {
       for (const phrase of setting.note) expect(note).toContain(phrase.toLowerCase())
       for (const phrase of setting.detail) expect(detail).toContain(phrase.toLowerCase())
-      for (const phrase of setting.design) expect(design).toContain(phrase.toLowerCase())
+      expect(
+        entries.some((entry) =>
+          setting.design.every((phrase) => entry.includes(phrase.toLowerCase())),
+        ),
+        setting.name,
+      ).toBe(true)
     }
   })
 })

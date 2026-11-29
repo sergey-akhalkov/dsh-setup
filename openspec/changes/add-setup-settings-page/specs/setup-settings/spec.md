@@ -281,7 +281,7 @@ The section SHALL state which configuration stays in the profile layer and SHALL
 
 The page MUST read, export, and write only rows whose id starts with `dsh-setup-`. No other row's configuration may be listed, exported, or written by the page.
 
-#### Scenario: Foreign rows are never written
+#### Scenario: Foreign rows are never read or written
 
-- **WHEN** the user saves a form or imports a document
-- **THEN** no row outside the `dsh-setup-` prefix is written, even when the document names one
+- **WHEN** the user saves a form or imports a document naming an id outside the `dsh-setup-` prefix
+- **THEN** no foreign row controller is read or written: the id is classified from the profile snapshot alone, and no value is written

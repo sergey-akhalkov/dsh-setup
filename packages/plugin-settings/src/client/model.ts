@@ -294,7 +294,7 @@ export function buildFormModel(namespace: NamespaceView): FormModel {
     root === undefined
       ? 0
       : root.meta?.hidden === true
-        ? secretAt(secrets, []) || !hasPath(namespace.user, [])
+        ? secretAt(secrets, []) || !hasPath(namespace.user, []) || isExpression(namespace.user)
           ? 0
           : 1
         : countHidden(root, [])
@@ -541,7 +541,7 @@ export function matchesQuery(row: SettingsRow, query: string): boolean {
 export function sameScalar(field: FieldModel, value: unknown): boolean {
   if (field.kind === 'number') {
     return value === undefined
-      ? field.value === undefined
+      ? field.value === undefined || field.value === null
       : typeof value === 'number' && value === field.value
   }
   return value === field.value
