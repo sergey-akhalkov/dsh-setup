@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -228,15 +229,19 @@ it('orders the printed timings slowest first and refuses a foreign report', () =
 })
 
 it('selects a file whose name contains a literal exclamation mark', () => {
-  const fixture = fileURLToPath(new URL('./zz-bang.test.ts', import.meta.url))
+  // A private directory: this fixture must never overwrite or delete a real suite.
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
+  const directory = join(repoRoot, 'scripts', 'test', 'zz-bang-fixture')
+  const fixture = join(directory, 'a!x.test.ts')
+  mkdirSync(directory, { recursive: true })
   writeFileSync(
     fixture,
     "import { expect, it } from 'vitest'\nit('bang', () => expect(1).toBe(1))\n",
   )
   try {
-    // Real Vitest: the generated include must match this exact name, not a negated class.
+    // Real Vitest: the generated include must match `!` literally, not as a negated class.
     expect(main([fixture, '--budget', '600'])).toBe(0)
   } finally {
-    rmSync(fixture, { force: true })
+    rmSync(directory, { recursive: true, force: true })
   }
 })
