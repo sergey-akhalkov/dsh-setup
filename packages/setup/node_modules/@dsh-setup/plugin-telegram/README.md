@@ -1,8 +1,8 @@
 # @dsh-setup/plugin-telegram
 
 Telegram bridge for DeepSeek Harness: one private forum group with a topic per root session,
-completion and error notifications, questions and approvals with inline keyboards, remote prompts,
-`/stop`, `/sessions`, and durable journaled admission.
+streamed assistant messages and error notices, questions and approvals with inline keyboards, remote
+prompts, `/stop`, `/sessions`, and durable journaled admission.
 
 Host-only and outbound-only. The bridge long-polls the Bot API over HTTPS and never opens a port or a
 public URL. The row ships **disabled** in the setup bundle and is inert until a machine-local profile
@@ -51,7 +51,7 @@ arrives in the newly configured group.
 | `chatId`         | —        | Numeric private forum group id (negative)                                                                                 |
 | `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                              |
 | `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                           |
-| `maxTextChars`   | `3500`   | Completion/notice cap, capped at 4096                                                                                     |
+| `maxTextChars`   | `3500`   | Assistant-message/notice cap, capped at 4096                                                                              |
 | `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome                                                                      |
 | `questionTtlMs`  | `900000` | How long an actionable question message stays answerable                                                                  |
 
@@ -63,15 +63,17 @@ unparsable file starts from defaults.
 
 One topic per root session (subagents and fork children get none), truncated to Telegram's
 128-character limit and renamed with a state icon (Telegram documents no notification for an edit;
-the member-side observation is still unverified). A completed turn sends one new message with
-the final assistant text; an error sends one; a paired `agent/error` and turn-end error produce one.
-Questions and approvals offer inline keyboards, the first substantive answer from Telegram or the Web
-GUI wins, and late or superseded presses are inert. Topic text is admitted through
-`sessionController.prompt` and journaled before admission; `/stop` cancels only the recorded current
-turn; `/sessions` opens the root-session picker.
+the member-side observation is still unverified). Each assistant text message is forwarded as its own
+new message while the turn runs, once per assistant message, and only text blocks are forwarded, so
+tool calls, tool results, and command payloads stay local. A completed turn does not repeat already
+streamed text; a turn without assistant text still sends the fallback, and an error sends one message
+(a paired `agent/error` and turn-end error produce one). Questions and approvals offer inline
+keyboards, the first substantive answer from Telegram or the Web GUI wins, and late or superseded
+presses are inert. Topic text is admitted through `sessionController.prompt` and journaled before
+admission; `/stop` cancels only the recorded current turn; `/sessions` opens the root-session picker.
 
-Completion and notice sends, keyboard edits, and their retries share one group queue at about twenty
-messages per minute, honor `retry_after`, trim beyond the configured cap, and disable link previews
-for session text. A failed approval edit can leave the previous keyboard visible until a later edit
-succeeds. The security model, profile override, limits, and the still-pending live transport spike
-are documented in the repository's `docs/telegram.md`.
+Assistant-message, completion, and notice sends, keyboard edits, and their retries share one group
+queue at about twenty messages per minute, honor `retry_after`, trim beyond the configured cap, and
+disable link previews for session text. A failed approval edit can leave the previous keyboard
+visible until a later edit succeeds. The security model, profile override, limits, and the
+still-pending live transport spike are documented in the repository's `docs/telegram.md`.

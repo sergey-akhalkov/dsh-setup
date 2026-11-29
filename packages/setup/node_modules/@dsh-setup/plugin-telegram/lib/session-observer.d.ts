@@ -18,6 +18,7 @@ export declare class SessionObserver {
     private readonly options;
     private readonly openTurns;
     private readonly notifiedErrorTurns;
+    private readonly streamed;
     private tail;
     private stopped;
     constructor(options: SessionObserverOptions);
@@ -38,4 +39,6 @@ export declare class SessionObserver {
     /** Wait until containment-queued handlers settle (tests and shutdown). */
     idle(): Promise<void>;
     private handle;
+    /** Forward one assistant text message, at most once per message identity. */
+    private forwardAssistantText;
 }

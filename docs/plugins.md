@@ -152,11 +152,11 @@ and carries its documented defaults in the fragment row. Its behavior is documen
 ## Telegram bridge
 
 [`packages/plugin-telegram`](../packages/plugin-telegram) is a Host-only external-transport bundle:
-one private Telegram forum group with a topic per root session, completion/error notices, actionable
-question and approval messages, remote prompts and `/stop`. It long-polls the Bot API over HTTPS and
-opens no inbound listener. Its `apply` registers the session observer, the `session/event`,
-`agent/error`, and `workspace/session-archived` listeners, and both answerer waterfalls with
-`{ prepend: true }`; no Client half or prompt section ships. The setup bundle mounts
+one private Telegram forum group with a topic per root session, streamed assistant messages and
+error notices, actionable question and approval messages, remote prompts and `/stop`. It long-polls
+the Bot API over HTTPS and opens no inbound listener. Its `apply` registers the session observer, the
+`session/event`, `agent/error`, and `workspace/session-archived` listeners, and both answerer
+waterfalls with `{ prepend: true }`; no Client half or prompt section ships. The setup bundle mounts
 `dsh-setup-telegram` with `disabled: true`, and a profile patch enables it with the machine-local
 token, owner id, and group id. The served group must contain only the owner and the bot, and the
 owner binds it with `/start`. The full security model, setup, limits, and the pending live transport
@@ -174,7 +174,7 @@ spike are in [telegram.md](telegram.md).
 | `chatId`         | —        | Numeric private forum group id (negative)                                                                                 |
 | `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                              |
 | `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                           |
-| `maxTextChars`   | `3500`   | Completion/notice cap, capped at 4096                                                                                     |
+| `maxTextChars`   | `3500`   | Assistant-message/notice cap, capped at 4096                                                                              |
 | `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome                                                                      |
 | `questionTtlMs`  | `900000` | How long an actionable question message stays answerable                                                                  |
 

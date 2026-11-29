@@ -1,9 +1,10 @@
-import { assistantTextOfTurn, errorMessageOf, isRootSession, turnEndOf, } from './surfaces.js';
+import { assistantTextMessageOf, assistantTextOfTurn, errorMessageOf, isRootSession, turnEndOf, } from './surfaces.js';
 /** Observes root sessions only; subagent and fork children stay silent. */
 export class SessionObserver {
     options;
     openTurns = new Map();
     notifiedErrorTurns = new Map();
+    streamed = new Map();
     tail = Promise.resolve();
     stopped = false;
     constructor(options) {
@@ -93,20 +94,30 @@ export class SessionObserver {
                 this.options.outbox.startTyping(threadId, sessionId);
             return;
         }
+        const message = assistantTextMessageOf(event);
+        if (message !== undefined) {
+            await this.forwardAssistantText(sessionId, threadId, message);
+            return;
+        }
         const end = turnEndOf(event);
         if (end === undefined)
             return;
         this.openTurns.delete(sessionId);
         this.options.outbox.stopTyping(threadId, sessionId);
         this.options.topics.rename(sessionId, 'idle');
+        const streamed = this.streamed.get(sessionId);
+        this.streamed.delete(sessionId);
         if (threadId === undefined)
             return;
         // Resolve the topic when the queued message actually sends: a quiet edit may
-        // have replaced the thread while this completion waited in the queue.
+        // have replaced the thread while this message waited in the queue.
         const resolveThread = () => this.options.topics.currentThreadId(sessionId) ?? threadId;
         if (end.kind === 'completed') {
             const text = assistantTextOfTurn(session.snapshotEvents(), end.turn) ??
                 '(the turn completed without assistant text)';
+            // The turn's last assistant text already reached its topic as its own message.
+            if (streamed?.turn === end.turn && streamed.lastText === text)
+                return;
             await this.options.outbox.sendResolved(resolveThread, text, {
                 maxChars: this.options.maxTextChars,
             });
@@ -120,6 +131,21 @@ export class SessionObserver {
         this.notifiedErrorTurns.set(sessionId, end.turn);
         const reason = end.errorText === undefined ? '' : `: ${end.errorText}`;
         await this.options.outbox.sendResolved(resolveThread, `❌ Session error (${sessionName(sessionId, title)})${reason}`, { maxChars: this.options.maxTextChars });
+    }
+    /** Forward one assistant text message, at most once per message identity. */
+    async forwardAssistantText(sessionId, threadId, message) {
+        if (threadId === undefined)
+            return;
+        const current = this.streamed.get(sessionId);
+        const streamed = current !== undefined && current.turn === message.turn
+            ? current
+            : { turn: message.turn, forwarded: new Set() };
+        this.streamed.set(sessionId, streamed);
+        if (streamed.forwarded.has(message.messageId))
+            return;
+        streamed.forwarded.add(message.messageId);
+        await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? threadId, message.text, { maxChars: this.options.maxTextChars });
+        streamed.lastText = message.text;
     }
 }
 function readTurn(event) {
