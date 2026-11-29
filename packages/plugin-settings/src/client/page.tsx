@@ -89,6 +89,12 @@ interface StagedRow {
   readonly invalid: boolean
 }
 
+/** One staged row an apply could not save, kept for the global status. */
+interface FailedRow {
+  readonly id: string
+  readonly name: string
+}
+
 /** The import status labels, in report order. */
 const IMPORT_LABEL: Readonly<Record<ImportRowResult['status'], string>> = {
   applied: 'importApplied',
@@ -666,6 +672,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
   const [importState, setImportState] = useState<ImportState | undefined>(undefined)
   const [chosenFile, setChosenFile] = useState<string | undefined>(undefined)
   const [lastApplied, setLastApplied] = useState<string | undefined>(undefined)
+  const [failed, setFailed] = useState<readonly FailedRow[]>([])
   const fileInput = useRef<HTMLInputElement | null>(null)
 
   const fileRows = view.knownRows.filter(
@@ -755,7 +762,9 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
   const applyAll = async (): Promise<void> => {
     if (busy || !view.writable || invalid.length > 0 || active.length === 0) return
     setBusy(true)
+    setFailed([])
     let applied = 0
+    const failures: FailedRow[] = []
     try {
       for (const entry of active) {
         setPendingRow(entry.row.id)
@@ -768,12 +777,17 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
         if (outcome.kind === 'saved') {
           clearSubmitted(entry.row.id, entry.values)
           applied += 1
+        } else if (outcome.kind !== 'noop') {
+          // The row keeps its draft; the global status names it even when the
+          // current search filter hides its card.
+          failures.push({ id: entry.row.id, name: entry.row.name })
         }
       }
     } finally {
       setBusy(false)
       setPendingRow(undefined)
     }
+    setFailed(failures)
     if (applied > 0) setLastApplied(t('statusApplied', { count: applied }))
   }
 
@@ -786,7 +800,11 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     try {
       const outcome = await resetRow(configForms, { ...target, revision })
       setNotice(target.id, outcomeNotice(t, outcome, 'reset'))
-      if (outcome.kind === 'saved') clearDrafts(target.id)
+      if (outcome.kind === 'saved') {
+        clearDrafts(target.id)
+        // A successful reset is the row's resolution; drop its stale failure.
+        setFailed((previous) => previous.filter((failure) => failure.id !== target.id))
+      }
     } finally {
       setBusy(false)
       setPendingRow(undefined)
@@ -794,8 +812,12 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
   }
 
   const discardAll = (): void => {
+    // A profile that turned read-only keeps every staged draft: Discard is a
+    // write-adjacent action and the disabled button is only a visual guard.
+    if (busy || !view.writable || staged.length === 0) return
     setDrafts({})
     setNotices({})
+    setFailed([])
   }
 
   const exportAll = (): void => {
@@ -973,37 +995,46 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
               </section>
             )}
             {view.rows.length === 0 ? <p className="dsh-setup-hint">{t('listEmpty')}</p> : null}
-            {filteredFile.length === 0 ? null : (
-              <details
-                className="dsh-setup-file-group"
-                open={query.trim() === '' ? undefined : true}
-              >
-                <summary className="dsh-setup-file-summary">
-                  <span>{t('groupFile')}</span>
+            <details
+              className="dsh-setup-file-group"
+              open={filteredFile.length > 0 && query.trim() !== '' ? true : undefined}
+            >
+              <summary className="dsh-setup-file-summary">
+                <span>{t('groupFile')}</span>
+                {filteredFile.length === 0 ? null : (
                   <span className="dsh-setup-count">{filteredFile.length}</span>
-                </summary>
-                <p className="dsh-setup-hint">{t('groupFileHint')}</p>
+                )}
+              </summary>
+              <p className="dsh-setup-hint">{t('groupFileHint')}</p>
+              {filteredFile.length === 0 ? null : (
                 <div className="dsh-setup-cards">
                   {filteredFile.map((row) => (
                     <FileRowCard key={row.id} t={t} row={row} />
                   ))}
                 </div>
-                {query.trim() === '' ? <FileOnlyNote t={t} /> : null}
-              </details>
-            )}
+              )}
+              {filteredFile.length === 0 || query.trim() === '' ? <FileOnlyNote t={t} /> : null}
+            </details>
           </>
         )}
       </>
     )
   }
 
+  const hiddenFailures = failed.filter((failure) => {
+    const row = view.rows.find((candidate) => candidate.id === failure.id)
+    return row !== undefined && !matchesQuery(row, query)
+  })
+  const firstHiddenFailure = hiddenFailures[0]
   const statusText = busy
     ? pendingName === undefined
       ? t('statusApplying')
       : t('statusApplyingRow', { name: pendingName })
-    : dirtyCount > 0
-      ? t('statusUnsaved', { count: dirtyCount })
-      : (lastApplied ?? t('statusClean'))
+    : failed.length > 0
+      ? t('statusApplyFailed', { names: failed.map((failure) => failure.name).join(', ') })
+      : dirtyCount > 0
+        ? t('statusUnsaved', { count: dirtyCount })
+        : (lastApplied ?? t('statusClean'))
   const footerReason = busy
     ? t('footerBusy')
     : !view.writable
@@ -1072,6 +1103,20 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
         <p className="dsh-setup-status" role="status">
           {statusText}
         </p>
+        {firstHiddenFailure === undefined ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setQuery('')
+            }}
+          >
+            {hiddenFailures.length === 1
+              ? t('showFailedRow', { name: firstHiddenFailure.name })
+              : t('showFailedRows', { count: hiddenFailures.length })}
+          </Button>
+        )}
       </div>
       {chosenFile === undefined ? null : (
         <p className="dsh-setup-chosen">{t('importChosen', { name: chosenFile })}</p>
@@ -1106,7 +1151,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
             type="button"
             variant="ghost"
             size="sm"
-            disabled={busy || staged.length === 0}
+            disabled={busy || !view.writable || staged.length === 0}
             onClick={discardAll}
           >
             {t('discardAll')}
@@ -1165,9 +1210,9 @@ export const PAGE_CSS = `
 .dsh-setup-chip[data-tone="warn"] { border-color: var(--dsw-alias-state-warn-primary, #d97706); color: var(--dsw-alias-state-warn-primary, #d97706); }
 .dsh-setup-hint { margin: 4px 0 0; color: var(--dsw-alias-label-secondary, #8b93a1); font-size: 12px; line-height: 1.45; }
 .dsh-setup-notice { margin: 8px 0 0; padding: 4px 8px; border-left: 2px solid var(--dsw-alias-border-l3, #aab3c0); color: var(--dsw-alias-label-secondary, #8b93a1); font-size: 12px; }
-.dsh-setup-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 16px; margin-top: 12px; }
+.dsh-setup-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; margin-top: 12px; }
 .dsh-setup-field, .dsh-setup-readonly { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
-.dsh-setup-fieldset { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; margin: 0; padding: 8px 12px 12px; border: 1px solid var(--dsw-alias-border-l2, #d6dbe4); border-radius: var(--dsw-radius-sm, 8px); }
+.dsh-setup-fieldset { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 0; padding: 8px 12px 12px; border: 1px solid var(--dsw-alias-border-l2, #d6dbe4); border-radius: var(--dsw-radius-sm, 8px); }
 .dsh-setup-fieldset legend { grid-column: 1 / -1; padding: 0 4px; font-size: 12px; font-weight: 600; }
 .dsh-setup-fieldset > .dsh-setup-hint { grid-column: 1 / -1; }
 .dsh-setup-control { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
@@ -1200,6 +1245,9 @@ export const PAGE_CSS = `
 .dsh-setup-footer-reason { color: var(--dsw-alias-state-warn-primary, #d97706); }
 .dsh-setup-footer-actions { display: flex; gap: 8px; }
 .dsh-setup :is(button, input, select, textarea, summary, a):focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #38bdf8)); outline-offset: 2px; }
+@media (max-width: 640px) {
+  .dsh-setup-fields, .dsh-setup-fieldset { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 560px) {
   .dsh-setup-toolbar { align-items: flex-start; flex-direction: column; }
   .dsh-setup-status { margin-left: 0; }

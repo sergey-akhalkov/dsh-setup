@@ -45,7 +45,7 @@ export const EN: Readonly<Record<string, string>> = {
   groupLiveHint: 'Changes apply to the running plugins without a reload.',
   groupFile: 'Managed in the profile file',
   groupFileHint:
-    'No field in these rows applies live; their configuration is read during apply or by a timer.',
+    'Configuration in this section stays in the profile file: it is read during apply or by a timer.',
   statusEditable: 'Editable',
   statusReadOnly: 'Read-only',
   statusFile: 'Profile file',
@@ -159,4 +159,7 @@ export const EN: Readonly<Record<string, string>> = {
   statusApplying: 'Applying changes…',
   statusApplyingRow: 'Applying {name}…',
   statusApplied: 'Last applied: {count} row(s).',
+  statusApplyFailed: 'Could not apply: {names}. Unsaved drafts are kept.',
+  showFailedRow: 'Show {name}',
+  showFailedRows: 'Show {count} rows',
 }

@@ -83,6 +83,7 @@ import {
   type FormNotice,
   ImportReport,
   outcomeNotice,
+  PAGE_CSS,
   RowCard,
   SettingsPage,
 } from '../src/client/page.tsx'
@@ -332,6 +333,25 @@ describe('settings page states', () => {
     ).toEqual(['Workflows', 'Worktrees'])
   })
 
+  it('caps the field grid at two columns and collapses it at narrow width', () => {
+    const baseRule = PAGE_CSS.indexOf('grid-template-columns: repeat(2, minmax(0, 1fr))')
+    const narrowRule = PAGE_CSS.indexOf('@media (max-width: 640px)')
+    expect(baseRule).toBeGreaterThan(-1)
+    expect(narrowRule).toBeGreaterThan(baseRule)
+    expect(PAGE_CSS).toMatch(
+      /\.dsh-setup-fields\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/,
+    )
+    expect(PAGE_CSS).toMatch(
+      /@media \(max-width: 640px\)\s*\{\s*\.dsh-setup-fields,\s*\.dsh-setup-fieldset\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    )
+    const tree = renderPage(mirrorOf([namespaceView()]), noopForms)
+    const fields = walk(tree).find((el) => el.props.className === 'dsh-setup-fields')
+    expect(fields).toBeDefined()
+    expect(
+      walk(fields?.props.children).filter((el) => el.props.className === 'dsh-setup-field').length,
+    ).toBeGreaterThan(0)
+  })
+
   it('renders the row name as the group header for each plugin row', () => {
     const tree = renderPage(
       mirrorOf([namespaceView(), namespaceView({ ns: 'dsh-setup-workflows' })]),
@@ -375,6 +395,7 @@ describe('settings page states', () => {
     expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.disabled).toBe(true)
     expect(button(tree, t('formReset'))?.props.disabled).toBe(true)
     expect(button(tree, t('applyChanges'))?.props.disabled).toBe(true)
+    expect(button(tree, t('discardAll'))?.props.disabled).toBe(true)
     expect(button(tree, t('importButton'))?.props.disabled).toBe(true)
     expect(button(tree, t('exportButton'))?.props.disabled).toBe(false)
     expect(fileInput(tree).props.disabled).toBe(true)
@@ -384,6 +405,34 @@ describe('settings page states', () => {
           el.type === 'p' && el.props.role === 'status' && el.props.children === t('readOnly'),
       ),
     ).toBeDefined()
+  })
+
+  it('keeps a staged draft and disables Discard when the profile turns read-only', () => {
+    let tree = renderPage(mirrorOf([namespaceView()]), noopForms)
+    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '7')
+    tree = renderPage(mirrorOf([namespaceView()], false), noopForms)
+    expect(button(tree, t('discardAll'))?.props.disabled).toBe(true)
+    // The visual button is disabled, but the guarded handler must not clear the
+    // draft either: a read-only transition never destroys the user's edit.
+    click(tree, t('discardAll'))
+    tree = renderPage(mirrorOf([namespaceView()], false), noopForms)
+    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('7')
+    expect(textOf(tree)).toContain(t('statusUnsaved', { count: 1 }))
+  })
+
+  it('keeps the profile-file guidance when no profile-file row is exposed', () => {
+    const tree = renderPage(mirrorOf([namespaceView()]), noopForms)
+    const group = walk(tree).find(
+      (el) => el.type === 'details' && el.props.className === 'dsh-setup-file-group',
+    )
+    expect(group).toBeDefined()
+    const text = textOf(group)
+    expect(text).toContain(t('groupFile'))
+    expect(text).toContain(t('fileOnlySweepAt'))
+    // The group is guidance only here: no profile-file card is being invented.
+    expect(
+      walk(group).filter((el) => el.type === 'article' && el.props['data-status'] === 'file'),
+    ).toEqual([])
   })
 
   it('opens the profile-file section when a search names a row in it', () => {
@@ -493,6 +542,46 @@ describe('settings page states', () => {
     expect(textOf(tree)).toContain(t('formConflict'))
     expect(textOf(tree)).toContain(t('statusUnsaved', { count: 1 }))
     expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('7')
+  })
+
+  it('names a filtered-out failed row and reveals it on one click', async () => {
+    const worktrees = namespaceView()
+    const workflows = namespaceView({ ns: 'dsh-setup-workflows' })
+    const namespaces = [worktrees, workflows]
+    const forms: ConfigFormsLike = {
+      get: (id) => ({
+        getSnapshot: () => ({ revision: id === 'dsh-setup-worktrees' ? 9 : 3, writable: true }),
+        mutate: async () => id !== 'dsh-setup-worktrees',
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error: null,
+          view: { writable: true, hasDocument: true, namespaces },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+      }),
+    }
+    let tree = renderPage(mirrorOf(namespaces), forms)
+    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
+    tree = renderPage(mirrorOf(namespaces), forms)
+    setInput(tree, 'dsh-setup-dsh-setup-workflows-count', '9')
+    tree = renderPage(mirrorOf(namespaces), forms)
+    // The search hides the Worktrees card but its draft still participates.
+    setInput(tree, 'dsh-setup-search', 'workflows')
+    tree = renderPage(mirrorOf(namespaces), forms)
+    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')).toBeUndefined()
+    click(tree, t('applyChanges'))
+    await flush()
+    tree = renderPage(mirrorOf(namespaces), forms)
+    expect(textOf(tree)).toContain(t('statusApplyFailed', { names: 'Worktrees' }))
+    expect(textOf(tree)).toContain(t('formSaved'))
+    expect(button(tree, t('showFailedRow', { name: 'Worktrees' }))).toBeDefined()
+    click(tree, t('showFailedRow', { name: 'Worktrees' }))
+    tree = renderPage(mirrorOf(namespaces), forms)
+    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('9')
+    expect(textOf(tree)).toContain(t('formConflict'))
   })
 
   it('saves the revision captured when editing began, not the latest render', async () => {
