@@ -18,7 +18,10 @@ const contract = readFileSync(contractPath, 'utf8')
 const POLICY_VALUES = ['disabled', 'enabled (reversible)', 'enabled (operational)']
 const sectionBytes = Math.max(
   ...POLICY_VALUES.map((value) =>
-    Buffer.byteLength(`${contract.replace('{{goal_default_on_pending}}', value)}${alwaysOnFooter()}`, 'utf8'),
+    Buffer.byteLength(
+      `${contract.replace('{{goal_default_on_pending}}', value)}${alwaysOnFooter()}`,
+      'utf8',
+    ),
   ),
 )
 const contractBytes = Buffer.byteLength(contract, 'utf8')
