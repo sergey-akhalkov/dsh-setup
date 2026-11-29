@@ -130,6 +130,8 @@ interface QueueEntry<T extends QueueRun> {
   finished: boolean
   /** Set while a retry timer owns eligibility, so a stale timer is ignored. */
   retryToken: number
+  /** The classified start failure a budget-exhausted retry settles. */
+  retryError?: unknown
   /** A timed-out run whose teardown is not yet confirmed. */
   quarantined?: boolean
   /** Settles when this run's first start attempt leaves `starting`. */
@@ -646,8 +648,26 @@ export class ReviewQueue<T extends QueueRun> {
     for (;;) {
       const entry = this.waiting.find((candidate) => this.startEligible(candidate))
       if (entry === undefined) return
+      // Re-read the live budget at claim time: a retry already in backoff must
+      // not start after a settings edit lowered maxAttempts below its count.
+      if (entry.attempts > 0 && entry.attempts >= this.limits.maxAttempts) {
+        this.removeWaiting(entry)
+        this.settleExhaustedRetry(entry)
+        continue
+      }
       this.claim(entry)
     }
+  }
+
+  /** Settle the prior start failure when the current budget allows no retry. */
+  private settleExhaustedRetry(entry: QueueEntry<T>): void {
+    const error =
+      entry.retryError ??
+      new Error('the retry budget was exhausted while the review waited to retry')
+    const failureClass = entry.failureClass ?? 'unknown'
+    entry.run.file.failureClass = failureClass
+    entry.retryError = undefined
+    void this.failEntry(entry, error, failureClass).catch(() => this.finish(entry, 'failed'))
   }
 
   private claim(entry: QueueEntry<T>): void {
@@ -697,6 +717,7 @@ export class ReviewQueue<T extends QueueRun> {
       const failure = classifyFailure(error, 'start')
       entry.failureClass = failure.failureClass
       if (this.limits.enabled && failure.transient && entry.attempts < this.limits.maxAttempts) {
+        entry.retryError = error
         await this.scheduleRetry(entry.run, failure)
         return
       }

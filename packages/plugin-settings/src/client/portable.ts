@@ -90,6 +90,17 @@ function portable(field: FieldModel, value: unknown): boolean {
   return false
 }
 
+/** Count configured secret markers at any depth, independent of the user layer. */
+function countConfiguredSecrets(fields: readonly FieldModel[], excluded: { count: number }): void {
+  for (const field of fields) {
+    if (field.secret) {
+      if (field.secretConfigured) excluded.count += 1
+      continue
+    }
+    if (field.kind === 'group') countConfiguredSecrets(field.children ?? [], excluded)
+  }
+}
+
 /** Collect one row's portable explicit values and count the exclusions. */
 function collect(
   field: FieldModel,
@@ -97,12 +108,7 @@ function collect(
   target: Record<string, unknown>,
   excluded: { count: number },
 ): void {
-  // A configured secret is a stored value the file cannot carry; count the
-  // presence marker without ever reading the value.
-  if (field.secret) {
-    if (field.secretConfigured) excluded.count += 1
-    return
-  }
+  if (field.secret) return
   const present = hasPath(user, field.path)
   if (field.disabled) {
     if (present) excluded.count += 1
@@ -144,6 +150,7 @@ export function exportDocument(view: SettingsView): ExportResult {
       excluded.count += 1
       continue
     }
+    countConfiguredSecrets(row.model.fields, excluded)
     const values: Record<string, unknown> = {}
     for (const field of row.model.fields) collect(field, row.user, values, excluded)
     if (Object.keys(values).length > 0)
@@ -200,6 +207,10 @@ function shapeError(field: FieldModel, value: unknown): string | undefined {
     if (typeof value !== 'number' || !Number.isFinite(value)) return 'must be a finite number'
     if (field.min !== undefined && value < field.min) return `must be at least ${String(field.min)}`
     if (field.max !== undefined && value > field.max) return `must be at most ${String(field.max)}`
+    if (field.step !== undefined && field.step > 0) {
+      const steps = (value - (field.min ?? 0)) / field.step
+      if (!Number.isInteger(steps)) return `must be a multiple of ${String(field.step)}`
+    }
     return undefined
   }
   if (field.kind === 'string') return typeof value === 'string' ? undefined : 'must be a string'
@@ -298,6 +309,18 @@ export function planImport(
         row,
         status: 'rejected',
         reason: 'the row value must be an object',
+        ops: [],
+      })
+      continue
+    }
+    // The whole row may be one unevaluated expression; refuse it before any
+    // child key is treated as a field (the marker key itself may be declared).
+    if (isExpression(section)) {
+      plans.push({
+        id,
+        row,
+        status: 'rejected',
+        reason: `the row value for ${id} is an unevaluated expression`,
         ops: [],
       })
       continue

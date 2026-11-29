@@ -94,8 +94,11 @@ window.__ModuleLoader__.load({
       formResetConflict: "Another writer changed this row, so the reset was refused. Your draft is kept.",
       formResetRefused: "The Host refused the reset. Your draft is kept.",
       formResetUnconfirmed: "The reset may have been applied, but its response was lost. Re-read the row: {message}",
+      formObservedRevision: "Re-read revision {revision}.",
+      formLastObservedRevision: "Last observed revision {revision}.",
       formResetNothing: "No explicit editable value to reset.",
       exportButton: "Export settings",
+      exportStale: "The last successful settings read is shown; the latest refresh failed, so export uses that held snapshot.",
       exportEmpty: "No value exists: the exported document has an empty settings object.",
       exportEmptyExcluded: "No portable value exists; {count} non-portable value(s), including configured secrets, were excluded.",
       exportDone: "Exported the setup settings; {count} non-portable value(s) were excluded.",
@@ -210,7 +213,7 @@ window.__ModuleLoader__.load({
       const root = nodeOf(schema, schema.uid);
       const rootSecret = secretAt(secrets, []) || root?.meta?.role === "secret";
       const declaresEditable = (node) => {
-        if (node.meta?.role === "secret") return false;
+        if (node.meta?.role === "secret" || node.meta?.disabled === true) return false;
         if (node.type === "object") {
           return Object.values(node.dict ?? {}).some((ref) => {
             const child = nodeOf(schema, ref);
@@ -339,22 +342,25 @@ window.__ModuleLoader__.load({
     }
     function settingsView(snapshot) {
       const view = snapshot.view;
-      const canExport = view !== void 0 && snapshot.status === "ready" && snapshot.error === null;
+      const canExport = view !== void 0;
+      const stale = canExport && snapshot.error !== null;
       if (view === void 0) {
         return {
           status: snapshot.status,
           writable: false,
           canExport: false,
+          stale: false,
           error: snapshot.error,
-          rows: []
+          rows: [],
+          knownRows: []
         };
       }
       const rows = [];
+      const knownRows = [];
       for (const namespace of view.namespaces) {
         if (!namespace.ns.startsWith(SETUP_PREFIX)) continue;
         const model = buildFormModel(namespace);
-        if (!model.declaresEditable) continue;
-        rows.push({
+        const settingsRow = {
           id: namespace.ns,
           name: displayName(namespace.ns),
           revision: namespace.revision,
@@ -363,15 +369,20 @@ window.__ModuleLoader__.load({
           user: namespace.user,
           writable: view.writable,
           model
-        });
+        };
+        knownRows.push(settingsRow);
+        if (model.declaresEditable) rows.push(settingsRow);
       }
       rows.sort((left, right) => left.id.localeCompare(right.id));
+      knownRows.sort((left, right) => left.id.localeCompare(right.id));
       return {
         status: snapshot.status,
         writable: view.writable,
         canExport,
+        stale,
         error: snapshot.error,
-        rows
+        rows,
+        knownRows
       };
     }
     function matchesQuery(row, query) {
@@ -414,11 +425,17 @@ window.__ModuleLoader__.load({
       if (field.kind === "choice") return (field.choices ?? []).some((choice) => choice === value);
       return false;
     }
-    function collect(field, user, target, excluded) {
-      if (field.secret) {
-        if (field.secretConfigured) excluded.count += 1;
-        return;
+    function countConfiguredSecrets(fields, excluded) {
+      for (const field of fields) {
+        if (field.secret) {
+          if (field.secretConfigured) excluded.count += 1;
+          continue;
+        }
+        if (field.kind === "group") countConfiguredSecrets(field.children ?? [], excluded);
       }
+    }
+    function collect(field, user, target, excluded) {
+      if (field.secret) return;
       const present = hasPath(user, field.path);
       if (field.disabled) {
         if (present) excluded.count += 1;
@@ -454,6 +471,7 @@ window.__ModuleLoader__.load({
           excluded.count += 1;
           continue;
         }
+        countConfiguredSecrets(row.model.fields, excluded);
         const values = {};
         for (const field of row.model.fields) collect(field, row.user, values, excluded);
         if (Object.keys(values).length > 0)
@@ -503,6 +521,10 @@ window.__ModuleLoader__.load({
         if (typeof value !== "number" || !Number.isFinite(value)) return "must be a finite number";
         if (field.min !== void 0 && value < field.min) return `must be at least ${String(field.min)}`;
         if (field.max !== void 0 && value > field.max) return `must be at most ${String(field.max)}`;
+        if (field.step !== void 0 && field.step > 0) {
+          const steps = (value - (field.min ?? 0)) / field.step;
+          if (!Number.isInteger(steps)) return `must be a multiple of ${String(field.step)}`;
+        }
         return void 0;
       }
       if (field.kind === "string") return typeof value === "string" ? void 0 : "must be a string";
@@ -574,6 +596,16 @@ window.__ModuleLoader__.load({
           });
           continue;
         }
+        if (isExpression(section)) {
+          plans.push({
+            id,
+            row,
+            status: "rejected",
+            reason: `the row value for ${id} is an unevaluated expression`,
+            ops: []
+          });
+          continue;
+        }
         if (Object.keys(section).length === 0) {
           plans.push({ id, row, status: "unchanged", ops: [] });
           continue;
@@ -598,8 +630,17 @@ window.__ModuleLoader__.load({
         if (accepted) return { kind: "saved" };
       } catch (error) {
         let observed;
+        let observedFrom = "cached";
         try {
-          await forms.describe().ensure();
+          const describe = forms.describe();
+          const refresh = describe.load;
+          if (typeof refresh === "function") {
+            await refresh.call(describe);
+            observedFrom = "fresh";
+          } else if (describe.getSnapshot().status !== "ready") {
+            await describe.ensure();
+            observedFrom = "fresh";
+          }
           observed = forms.get(row.id).getSnapshot().revision;
         } catch {
           observed = form.getSnapshot().revision;
@@ -607,7 +648,8 @@ window.__ModuleLoader__.load({
         return {
           kind: "unconfirmed",
           message: error instanceof Error ? error.message : String(error),
-          ...observed === void 0 ? {} : { revision: observed }
+          ...observed === void 0 ? {} : { revision: observed },
+          observed: observedFrom
         };
       }
       const revision = form.getSnapshot().revision;
@@ -670,10 +712,11 @@ window.__ModuleLoader__.load({
             reason: "the row changed after the page read it"
           });
         } else if (outcome.kind === "unconfirmed") {
+          const revision = outcome.revision === void 0 ? "" : outcome.observed === "fresh" ? ` (re-read revision ${String(outcome.revision)})` : ` (last observed revision ${String(outcome.revision)})`;
           results.push({
             id: plan.id,
             status: "unconfirmed",
-            reason: outcome.revision === void 0 ? outcome.message : `${outcome.message} (last observed revision ${String(outcome.revision)})`
+            reason: `${outcome.message}${revision}`
           });
         } else if (outcome.kind === "refused") {
           results.push({
@@ -726,11 +769,18 @@ window.__ModuleLoader__.load({
             tone: "error",
             text: outcome.message === void 0 ? t(reset ? "formResetRefused" : "formRefused") : `${t(reset ? "formResetRefused" : "formRefused")} (${outcome.message})`
           };
-        case "unconfirmed":
+        case "unconfirmed": {
+          const observed = outcome.revision === void 0 ? "" : ` ${t(
+            outcome.observed === "fresh" ? "formObservedRevision" : "formLastObservedRevision",
+            {
+              revision: outcome.revision
+            }
+          )}`;
           return {
             tone: "warning",
-            text: t(reset ? "formResetUnconfirmed" : "formUnconfirmed", { message: outcome.message })
+            text: `${t(reset ? "formResetUnconfirmed" : "formUnconfirmed", { message: outcome.message })}${observed}`
           };
+        }
       }
     }
     function reasonText(t, field) {
@@ -884,6 +934,7 @@ window.__ModuleLoader__.load({
     }
     function RowForm(props) {
       const { t, row, draft, notice, busy, readOnly } = props;
+      const controlsReadOnly = readOnly || props.editingDisabled === true;
       let dirty = false;
       let invalid = false;
       for (const field of row.model.editable) {
@@ -912,7 +963,7 @@ window.__ModuleLoader__.load({
             rowId: row.id,
             field,
             draft,
-            readOnly,
+            readOnly: controlsReadOnly,
             onEdit: props.onEdit
           },
           pathKey(field.path)
@@ -1027,6 +1078,7 @@ window.__ModuleLoader__.load({
       const [drafts, setDrafts] = (0, import_react.useState)({});
       const [notices, setNotices] = (0, import_react.useState)({});
       const [busy, setBusy] = (0, import_react.useState)(false);
+      const [pendingRow, setPendingRow] = (0, import_react.useState)(void 0);
       const [exportNotice, setExportNotice] = (0, import_react.useState)(void 0);
       const [importState, setImportState] = (0, import_react.useState)(void 0);
       const rows = view.rows.filter((row2) => matchesQuery(row2, query));
@@ -1064,6 +1116,7 @@ window.__ModuleLoader__.load({
         const draft = drafts[target.id];
         const submitted = draft?.values ?? {};
         setBusy(true);
+        setPendingRow(target.id);
         try {
           const captured = { ...target, revision: draft?.revision ?? target.revision };
           const outcome = await saveRow(configForms, captured, submitted);
@@ -1071,15 +1124,27 @@ window.__ModuleLoader__.load({
           if (outcome.kind === "saved") clearSubmitted(target.id, submitted);
         } finally {
           setBusy(false);
+          setPendingRow(void 0);
         }
       };
       const reset = async (target) => {
+        const submitted = {};
+        const draft = drafts[target.id];
+        if (draft !== void 0) {
+          for (const path of resetPaths(target)) {
+            const key = pathKey(path);
+            if (Object.hasOwn(draft.values, key)) submitted[key] = draft.values[key];
+          }
+        }
         setBusy(true);
+        setPendingRow(target.id);
         try {
           const outcome = await resetRow(configForms, target);
           setNotice(target.id, outcomeNotice(t, outcome, "reset"));
+          if (outcome.kind === "saved") clearSubmitted(target.id, submitted);
         } finally {
           setBusy(false);
+          setPendingRow(void 0);
         }
       };
       const exportAll = () => {
@@ -1097,14 +1162,14 @@ window.__ModuleLoader__.load({
         }
         setBusy(true);
         try {
-          const outcome = await importSettings(configForms, view.rows, await file.text());
+          const outcome = await importSettings(configForms, view.knownRows, await file.text());
           setImportState({ ok: true, value: outcome });
         } finally {
           setBusy(false);
         }
       };
       let body;
-      if (view.error !== null && view.rows.length === 0 && view.status !== "loading") {
+      if (view.error !== null && !view.canExport && view.status !== "loading") {
         body = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup-result dsh-setup-result-error", role: "alert", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("error", { message: view.error }) }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -1159,6 +1224,7 @@ window.__ModuleLoader__.load({
               ...notices[row.id] === void 0 ? {} : { notice: notices[row.id] },
               busy,
               readOnly: !view.writable,
+              editingDisabled: pendingRow === row.id,
               onEdit: (key, value) => {
                 setDrafts((previous) => {
                   const current = previous[row.id] ?? { revision: row.revision, values: {} };
@@ -1219,6 +1285,7 @@ window.__ModuleLoader__.load({
             )
           ] })
         ] }),
+        view.stale ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-notice", role: "note", children: t("exportStale") }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: t("importHint") }),
         exportNotice === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-result dsh-setup-result-success", role: "status", children: exportNotice }),
         importState === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ImportReport, { t, state: importState }),

@@ -30,6 +30,8 @@ export interface ConfigFormsLike {
     getSnapshot(): MirrorSnapshot
     subscribe(listener: () => void): () => void
     ensure(): Promise<void>
+    /** Present on the installed mirror; forces a fresh describe read. */
+    load?(): Promise<void>
   }
 }
 
@@ -42,7 +44,13 @@ export type WriteOutcome =
   | { readonly kind: 'noop' }
   | { readonly kind: 'conflict'; readonly revision?: number }
   | { readonly kind: 'refused'; readonly message?: string }
-  | { readonly kind: 'unconfirmed'; readonly message: string; readonly revision?: number }
+  | {
+      readonly kind: 'unconfirmed'
+      readonly message: string
+      readonly revision?: number
+      /** The revision came from a fresh read (`fresh`) or the held mirror. */
+      readonly observed?: 'fresh' | 'cached'
+    }
 
 /** One row's import report. */
 export interface ImportRowResult {
@@ -68,11 +76,21 @@ async function write(
     const accepted = await form.mutate(ops, row.revision)
     if (accepted) return { kind: 'saved' }
   } catch (error) {
-    // The request may have persisted before its response was lost. Try a fresh
-    // mirror read, but never turn the uncertainty into a confirmed outcome.
+    // The request may have persisted before its response was lost. The installed
+    // mirror's `ensure` only reads from idle, so ask for a fresh read when the
+    // mirror exposes one; otherwise its revision stays the last observed value.
     let observed: number | undefined
+    let observedFrom: 'fresh' | 'cached' = 'cached'
     try {
-      await forms.describe().ensure()
+      const describe = forms.describe()
+      const refresh = describe.load
+      if (typeof refresh === 'function') {
+        await refresh.call(describe)
+        observedFrom = 'fresh'
+      } else if (describe.getSnapshot().status !== 'ready') {
+        await describe.ensure()
+        observedFrom = 'fresh'
+      }
       observed = forms.get(row.id).getSnapshot().revision
     } catch {
       observed = form.getSnapshot().revision
@@ -81,6 +99,7 @@ async function write(
       kind: 'unconfirmed',
       message: error instanceof Error ? error.message : String(error),
       ...(observed === undefined ? {} : { revision: observed }),
+      observed: observedFrom,
     }
   }
   const revision = form.getSnapshot().revision
@@ -179,13 +198,16 @@ export async function importSettings(
         reason: 'the row changed after the page read it',
       })
     } else if (outcome.kind === 'unconfirmed') {
+      const revision =
+        outcome.revision === undefined
+          ? ''
+          : outcome.observed === 'fresh'
+            ? ` (re-read revision ${String(outcome.revision)})`
+            : ` (last observed revision ${String(outcome.revision)})`
       results.push({
         id: plan.id,
         status: 'unconfirmed',
-        reason:
-          outcome.revision === undefined
-            ? outcome.message
-            : `${outcome.message} (last observed revision ${String(outcome.revision)})`,
+        reason: `${outcome.message}${revision}`,
       })
     } else if (outcome.kind === 'refused') {
       results.push({

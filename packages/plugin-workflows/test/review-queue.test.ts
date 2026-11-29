@@ -50,8 +50,12 @@ function hooks(): Hooks {
   return { started: [], failed: [], settled: [] }
 }
 
-function queueFor(state: Hooks, overrides: Partial<QueueLimits> = {}): ReviewQueue<TestRun> {
-  return new ReviewQueue<TestRun>(limits(overrides), {
+function queueFor(
+  state: Hooks,
+  overrides: Partial<QueueLimits> = {},
+  live?: QueueLimits,
+): ReviewQueue<TestRun> {
+  return new ReviewQueue<TestRun>(live ?? limits(overrides), {
     start: async (entry) => {
       state.started.push(entry.label)
       await state.start?.(entry)
@@ -154,6 +158,29 @@ describe('review queue admission', () => {
     await waitFor(() => state.started.length === 2 && calls === 2)
     expect(state.failed).toEqual([])
     expect(queue.attemptsOf('a')).toBe(2)
+    queue.dispose()
+  })
+
+  it('settles the prior failure when the live budget drops during retry-wait', async () => {
+    const state = hooks()
+    let calls = 0
+    state.start = async () => {
+      calls += 1
+      throw new Error('active child limit reached')
+    }
+    const live = limits({ maxAttempts: 3, baseDelayMs: 120, maxDelayMs: 120 })
+    const queue = queueFor(state, {}, live)
+    const entry = run('a')
+    expect((await queue.submit(entry)).kind).toBe('accepted')
+    await waitFor(() => entry.file.state === 'retry-wait')
+    // The edit lands while the run waits for its retry timer.
+    live.maxAttempts = 1
+    await waitFor(() => state.failed.length === 1 && entry.file.state === 'failed')
+    expect(calls).toBe(1)
+    expect(state.started).toEqual(['a'])
+    expect(state.settled).toEqual(['a'])
+    expect(entry.file.attempts).toBe(1)
+    expect(entry.file.failureClass).toBe('child-limit')
     queue.dispose()
   })
 

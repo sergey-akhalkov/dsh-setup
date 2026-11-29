@@ -96,8 +96,12 @@ export const EN: Readonly<Record<string, string>> = {
   formResetRefused: 'The Host refused the reset. Your draft is kept.',
   formResetUnconfirmed:
     'The reset may have been applied, but its response was lost. Re-read the row: {message}',
+  formObservedRevision: 'Re-read revision {revision}.',
+  formLastObservedRevision: 'Last observed revision {revision}.',
   formResetNothing: 'No explicit editable value to reset.',
   exportButton: 'Export settings',
+  exportStale:
+    'The last successful settings read is shown; the latest refresh failed, so export uses that held snapshot.',
   exportEmpty: 'No value exists: the exported document has an empty settings object.',
   exportEmptyExcluded:
     'No portable value exists; {count} non-portable value(s), including configured secrets, were excluded.',

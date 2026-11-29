@@ -109,11 +109,21 @@ export function outcomeNotice(
             ? t(reset ? 'formResetRefused' : 'formRefused')
             : `${t(reset ? 'formResetRefused' : 'formRefused')} (${outcome.message})`,
       }
-    case 'unconfirmed':
+    case 'unconfirmed': {
+      const observed =
+        outcome.revision === undefined
+          ? ''
+          : ` ${t(
+              outcome.observed === 'fresh' ? 'formObservedRevision' : 'formLastObservedRevision',
+              {
+                revision: outcome.revision,
+              },
+            )}`
       return {
         tone: 'warning',
-        text: t(reset ? 'formResetUnconfirmed' : 'formUnconfirmed', { message: outcome.message }),
+        text: `${t(reset ? 'formResetUnconfirmed' : 'formUnconfirmed', { message: outcome.message })}${observed}`,
       }
+    }
   }
 }
 
@@ -322,12 +332,15 @@ export function RowForm(props: {
   readonly notice?: FormNotice
   readonly busy: boolean
   readonly readOnly: boolean
+  /** A write for this row is in flight; its controls must not change. */
+  readonly editingDisabled?: boolean
   readonly onEdit: (key: string, value: unknown) => void
   readonly onDiscard: () => void
   readonly onSave: () => void
   readonly onReset: () => void
 }): ReactNode {
   const { t, row, draft, notice, busy, readOnly } = props
+  const controlsReadOnly = readOnly || props.editingDisabled === true
   let dirty = false
   let invalid = false
   for (const field of row.model.editable) {
@@ -371,7 +384,7 @@ export function RowForm(props: {
           rowId={row.id}
           field={field}
           draft={draft}
-          readOnly={readOnly}
+          readOnly={controlsReadOnly}
           onEdit={props.onEdit}
         />
       ))}
@@ -520,6 +533,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
   const [drafts, setDrafts] = useState<DraftsByRow>({})
   const [notices, setNotices] = useState<Readonly<Record<string, FormNotice>>>({})
   const [busy, setBusy] = useState(false)
+  const [pendingRow, setPendingRow] = useState<string | undefined>(undefined)
   const [exportNotice, setExportNotice] = useState<string | undefined>(undefined)
   const [importState, setImportState] = useState<ImportState | undefined>(undefined)
 
@@ -561,6 +575,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     const draft = drafts[target.id]
     const submitted = draft?.values ?? {}
     setBusy(true)
+    setPendingRow(target.id)
     try {
       const captured = { ...target, revision: draft?.revision ?? target.revision }
       const outcome = await saveRow(configForms, captured, submitted)
@@ -568,17 +583,30 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       if (outcome.kind === 'saved') clearSubmitted(target.id, submitted)
     } finally {
       setBusy(false)
+      setPendingRow(undefined)
     }
   }
 
   const reset = async (target: SettingsRow): Promise<void> => {
+    // The reset-path drafts present at submission become stale on success; any
+    // edit made while the reset is pending, or any refused outcome, stays.
+    const submitted: Record<string, unknown> = {}
+    const draft = drafts[target.id]
+    if (draft !== undefined) {
+      for (const path of resetPaths(target)) {
+        const key = pathKey(path)
+        if (Object.hasOwn(draft.values, key)) submitted[key] = draft.values[key]
+      }
+    }
     setBusy(true)
+    setPendingRow(target.id)
     try {
       const outcome = await resetRow(configForms, target)
       setNotice(target.id, outcomeNotice(t, outcome, 'reset'))
-      // A reset submits no draft value: every staged edit stays for the user.
+      if (outcome.kind === 'saved') clearSubmitted(target.id, submitted)
     } finally {
       setBusy(false)
+      setPendingRow(undefined)
     }
   }
 
@@ -602,7 +630,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     }
     setBusy(true)
     try {
-      const outcome = await importSettings(configForms, view.rows, await file.text())
+      const outcome = await importSettings(configForms, view.knownRows, await file.text())
       setImportState({ ok: true, value: outcome })
       // Import applies only the values it names; a draft is an unsubmitted edit
       // and stays visible for every row, applied or not.
@@ -612,7 +640,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
   }
 
   let body: ReactNode
-  if (view.error !== null && view.rows.length === 0 && view.status !== 'loading') {
+  if (view.error !== null && !view.canExport && view.status !== 'loading') {
     body = (
       <div className="dsh-setup-result dsh-setup-result-error" role="alert">
         <p>{t('error', { message: view.error })}</p>
@@ -669,6 +697,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
             {...(notices[row.id] === undefined ? {} : { notice: notices[row.id] })}
             busy={busy}
             readOnly={!view.writable}
+            editingDisabled={pendingRow === row.id}
             onEdit={(key, value) => {
               setDrafts((previous) => {
                 // The first edit captures the revision it started from; a later
@@ -735,6 +764,11 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
           />
         </span>
       </div>
+      {view.stale ? (
+        <p className="dsh-setup-notice" role="note">
+          {t('exportStale')}
+        </p>
+      ) : null}
       <p className="dsh-setup-hint">{t('importHint')}</p>
       {exportNotice === undefined ? null : (
         <p className="dsh-setup-result dsh-setup-result-success" role="status">

@@ -185,6 +185,8 @@ export declare class ReviewQueue<T extends QueueRun> {
      * own. There is no capacity limit: only a key's followers wait.
      */
     private pump;
+    /** Settle the prior start failure when the current budget allows no retry. */
+    private settleExhaustedRetry;
     private claim;
     private runStart;
     private runStartInner;

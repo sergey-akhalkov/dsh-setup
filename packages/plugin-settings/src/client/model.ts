@@ -107,10 +107,14 @@ export interface SettingsRow {
 export interface SettingsView {
   readonly status: MirrorSnapshot['status']
   readonly writable: boolean
-  /** The mirror served a successful snapshot; export needs one. */
+  /** The mirror holds a successful snapshot; export uses that last read. */
   readonly canExport: boolean
+  /** A later read failed; `canExport` still uses the held successful snapshot. */
+  readonly stale: boolean
   readonly error: string | null
   readonly rows: readonly SettingsRow[]
+  /** Every setup namespace, listed or not, for import classification. */
+  readonly knownRows: readonly SettingsRow[]
 }
 
 interface SchemaNode {
@@ -270,7 +274,7 @@ export function buildFormModel(namespace: NamespaceView): FormModel {
   const rootSecret = secretAt(secrets, []) || root?.meta?.role === 'secret'
 
   const declaresEditable = (node: SchemaNode): boolean => {
-    if (node.meta?.role === 'secret') return false
+    if (node.meta?.role === 'secret' || node.meta?.disabled === true) return false
     if (node.type === 'object') {
       return Object.values(node.dict ?? {}).some((ref) => {
         const child = nodeOf(schema, ref)
@@ -424,25 +428,27 @@ export function buildFormModel(namespace: NamespaceView): FormModel {
 /** Build the page view from one mirror snapshot. */
 export function settingsView(snapshot: MirrorSnapshot): SettingsView {
   const view = snapshot.view
-  const canExport = view !== undefined && snapshot.status === 'ready' && snapshot.error === null
+  // A failed refresh keeps the last successful view; export that held snapshot.
+  // Only an initial read failure has no view and cannot export.
+  const canExport = view !== undefined
+  const stale = canExport && snapshot.error !== null
   if (view === undefined) {
     return {
       status: snapshot.status,
       writable: false,
       canExport: false,
+      stale: false,
       error: snapshot.error,
       rows: [],
+      knownRows: [],
     }
   }
   const rows: SettingsRow[] = []
+  const knownRows: SettingsRow[] = []
   for (const namespace of view.namespaces) {
     if (!namespace.ns.startsWith(SETUP_PREFIX)) continue
     const model = buildFormModel(namespace)
-    // A row is listed while its schema declares a supported field, even when a
-    // current value (an expression) makes every field read-only: that row still
-    // has an expression notice and export accounting to show.
-    if (!model.declaresEditable) continue
-    rows.push({
+    const settingsRow: SettingsRow = {
       id: namespace.ns,
       name: displayName(namespace.ns),
       revision: namespace.revision,
@@ -451,15 +457,25 @@ export function settingsView(snapshot: MirrorSnapshot): SettingsView {
       user: namespace.user,
       writable: view.writable,
       model,
-    })
+    }
+    // Import classification keeps every setup namespace, so an unlisted row
+    // (a root secret, or no editable field) is rejected rather than missing.
+    knownRows.push(settingsRow)
+    // A row is listed while its schema declares a supported field, even when a
+    // current value (an expression) makes every field read-only: that row still
+    // has an expression notice and export accounting to show.
+    if (model.declaresEditable) rows.push(settingsRow)
   }
   rows.sort((left, right) => left.id.localeCompare(right.id))
+  knownRows.sort((left, right) => left.id.localeCompare(right.id))
   return {
     status: snapshot.status,
     writable: view.writable,
     canExport,
+    stale,
     error: snapshot.error,
     rows,
+    knownRows,
   }
 }
 
