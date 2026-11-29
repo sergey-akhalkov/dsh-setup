@@ -16,15 +16,18 @@
  * | `packages/plugin-worktrees/test/git.test.ts`                  | 257     |
  * | `packages/plugin-goal-continuity/test/lane-gate.test.ts`      | 41      |
  *
- * After the cut the same files measure 221 s, 66 s, and 15 s; a second run
- * reproduced each post-cut number within the documented ±25 % tolerance.
- * The per-file budget is the slowest baseline measurement (310 s) plus about
- * 16 % headroom, rounded to 360 s. It keeps 63 % headroom over the slowest
- * post-cut file and sits below the 979 s `git.test.ts` measurement that
- * motivated the change, so a regression is visible before the 600 s tool
- * timeout absorbs it. A busy host inflates these numbers several times over
- * (one concurrent run measured host-wiring at 728 s), so a file over budget is
- * a slow round to investigate, not by itself proof of a code regression.
+ * Before the fixture cut in this change the same three files measured 310 s,
+ * 257 s, and 41 s in one run each; those figures are history, not the basis of
+ * the budget. The budget comes from the paired full-process runs after the cut:
+ * host-wiring 227.8 s and 224.3 s, git 71.4 s and 57.7 s, lane-gate 14.6 s and
+ * 16.8 s, every pair inside the documented ±25 % tolerance. The slowest observed
+ * value (227.8 s) plus 25 % gives 285 s, rounded up to 360 s for a busy host; that
+ * keeps 58 % headroom over the slowest paired run and sits below the 979 s
+ * `git.test.ts` measurement that motivated the change, so a regression is visible
+ * before the 600 s tool timeout absorbs it. A busy host inflates these numbers
+ * several times over (one concurrent run measured host-wiring at 728 s), so a file
+ * over budget is a slow round to investigate, not by itself proof of a code
+ * regression.
  * Override the budget with `--budget <seconds>` or `DSH_RUNTIME_BUDGET=<seconds>`
  * on a machine whose measurement differs; the override records another
  * machine's baseline, not a way to silence a regression.
@@ -39,10 +42,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { rootDir } from './lib/workspace.ts'
 
-/** The documented configured per-file budget; see the tolerance above. */
-// shortcut: the pre-optimization baseline (310 s / 257 s / 41 s) has one run per suite; the paired
-// runs cover the optimized revision only. Re-measure the baseline at the fork commit when the budget
-// is next revised, not before.
+/** The documented configured per-file budget; see the paired measurements above. */
 export const DEFAULT_BUDGET_SECONDS = 360
 
 const USAGE = 'usage: node scripts/verify-runtime.ts <test-file>... [--budget <seconds>]'
