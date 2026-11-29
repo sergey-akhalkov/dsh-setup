@@ -1217,6 +1217,15 @@ export const SHARED_SPEC_REVIEW_IDENTITY = 'spec-review'
 export const SHARED_SPEC_REVIEW_PATH = `.dsh/workflows/records/${SHARED_SPEC_REVIEW_IDENTITY}/{name}/spec.json`
 
 /**
+ * The definition a retry remedy may tell the model to start. A gated flow (the
+ * intake) refuses a model start, so its shared whole-spec review is retried
+ * through the built-in definition that owns the same record.
+ */
+export function retryReviewDefinitionId(definition: Definition): string {
+  return definition.settings.gate === 'review' ? definition.id : SHARED_SPEC_REVIEW_IDENTITY
+}
+
+/**
  * Whether a whole-spec step opts into the shared spec-review record. The step's
  * own gate identity must differ, so the built-in definition keeps its store.
  */

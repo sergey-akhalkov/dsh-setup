@@ -975,6 +975,173 @@ describe('snapshot lifecycle', () => {
     expect(await readdir(snapshot.worktree).catch(() => undefined)).toBeDefined()
   })
 
+  it('defers a rebuild when the leftover checkout cannot preserve its thread', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-rebuild-merge-fault')
+    const key = 'run-rebuild-merge-fault'
+    const delegation = join(snapshot.worktree, '.dsh', 'delegation')
+    await mkdir(delegation, { recursive: true })
+    await writeFile(
+      join(delegation, 'codex-review-threads.json'),
+      JSON.stringify({
+        version: 1,
+        threads: [{ key, threadId: 'thread-Y', cwd: snapshot.worktree, sandbox: 'read-only' }],
+      }),
+      'utf8',
+    )
+    // The durable map read fails transiently: cleanup cannot prove the
+    // checkout's thread was preserved, so the rebuild must defer and leave the
+    // only recoverable copy in place.
+    const durable = join(dir, '.dsh', 'workflows', 'review-threads.json')
+    await rm(durable, { force: true })
+    await mkdir(durable, { recursive: true })
+    const reasons: string[] = []
+    const rebuilt = await createReviewSnapshot(
+      dir,
+      change('change-a', join(dir, 'openspec', 'changes', 'change-a')),
+      key,
+      defaultGit,
+      new AbortController().signal,
+      undefined,
+      (reason) => {
+        reasons.push(reason)
+      },
+    )
+    expect(rebuilt).toBeUndefined()
+    expect(reasons.join(' ')).toContain('rebuild was deferred')
+    expect(await readdir(snapshot.worktree).catch(() => undefined)).toBeDefined()
+    const checkout = JSON.parse(
+      await readFile(join(delegation, 'codex-review-threads.json'), 'utf8'),
+    ) as { threads: Array<{ threadId: string }> }
+    expect(checkout.threads[0]?.threadId).toBe('thread-Y')
+  })
+
+  it('defers preparation when the durable map cannot be read instead of writing zero', async () => {
+    const dir = await repository()
+    await writeFile(join(dir, '.gitignore'), '.dsh/\n')
+    const changeDir = join(dir, 'openspec', 'changes', 'change-a')
+    await mkdir(changeDir, { recursive: true })
+    await writeFile(join(changeDir, 'tasks.md'), '- [x] 1.1 Task\n')
+    await writeFile(join(dir, 'a.txt'), 'a\n')
+    const durable = join(dir, '.dsh', 'workflows', 'review-threads.json')
+    await mkdir(durable, { recursive: true })
+    const reasons: string[] = []
+    const snapshot = await createReviewSnapshot(
+      dir,
+      change('change-a', changeDir),
+      'run-baseline-unreadable',
+      defaultGit,
+      new AbortController().signal,
+      undefined,
+      (reason) => {
+        reasons.push(reason)
+      },
+    )
+    expect(snapshot).toBeUndefined()
+    expect(reasons.join(' ')).toContain('durable review-thread map could not be read')
+    // No unproven baseline was written: no lease was created for this unit.
+    await expect(
+      readFile(`${join(dir, SNAPSHOTS, 'run-baseline-unreadable')}.lease`),
+    ).rejects.toThrow()
+  })
+
+  it('keeps a checkout whose lease cannot prove the requested owner', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-owner-unproven')
+    const leasePath = `${snapshot.worktree}.lease`
+    const lease = JSON.parse(await readFile(leasePath, 'utf8')) as Record<string, unknown>
+    // A malformed owner cannot prove this checkout belongs to the predecessor.
+    await writeFile(leasePath, `${JSON.stringify({ ...lease, owner: 7, sequence: 0 })}\n`, 'utf8')
+    await discardReviewSnapshot(dir, 'run-owner-unproven', defaultGit, undefined, 'run-predecessor')
+    expect(await readdir(snapshot.worktree).catch(() => undefined)).toBeDefined()
+    // The successor's own cleanup still removes it once the lease is valid.
+    await writeFile(
+      leasePath,
+      `${JSON.stringify({ ...lease, owner: 'run-successor', sequence: 0 })}\n`,
+      'utf8',
+    )
+    await discardReviewSnapshot(dir, 'run-owner-unproven', defaultGit, undefined, 'run-successor')
+    expect(await readdir(snapshot.worktree).catch(() => undefined)).toBeUndefined()
+  })
+
+  it('stops renewing a settled lease when cleanup defers on an unreadable lease', async () => {
+    const { dir, snapshot } = await lifecycleFixture('run-lease-deferred-renewal')
+    const key = 'run-lease-deferred-renewal'
+    const leasePath = `${snapshot.worktree}.lease`
+    await stopSnapshotLease(dir, key)
+    await rm(leasePath, { force: true })
+    // Hold a live renewal, then make the lease unreadable.
+    await startSnapshotLease(dir, key, 20, 'run-lease-deferred-renewal')
+    await rm(leasePath, { force: true })
+    await mkdir(leasePath, { recursive: true })
+    await discardReviewSnapshot(dir, key, defaultGit, undefined, 'run-lease-deferred-renewal')
+    expect(await readdir(snapshot.worktree).catch(() => undefined)).toBeDefined()
+    // The deferred cleanup must not keep the settled run's lease renewing; a
+    // later sweep can then reclaim the checkout.
+    await rm(leasePath, { recursive: true, force: true })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    await expect(readFile(leasePath)).rejects.toThrow()
+  })
+
+  it('skips a linked change entry so another unit thread map never enters the checkout', async () => {
+    const dir = await repository()
+    await writeFile(join(dir, '.gitignore'), '.dsh/\n')
+    const changeDir = join(dir, 'openspec', 'changes', 'change-a')
+    await mkdir(changeDir, { recursive: true })
+    await writeFile(join(changeDir, 'tasks.md'), '- [x] 1.1 Task\n')
+    await writeFile(join(dir, 'a.txt'), 'a\n')
+    // A junction inside the change would otherwise copy another unit's provider
+    // map under an ordinary artifact name.
+    const outside = join(dir, 'outside', 'leak')
+    await mkdir(join(outside, '.dsh', 'delegation'), { recursive: true })
+    await writeFile(
+      join(outside, '.dsh', 'delegation', 'codex-review-threads.json'),
+      JSON.stringify({ version: 1, threads: [{ key: 'other-unit', threadId: 'thread-other' }] }),
+      'utf8',
+    )
+    await symlink(
+      outside,
+      join(changeDir, 'artifacts'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    const snapshot = await createReviewSnapshot(
+      dir,
+      change('change-a', changeDir),
+      'run-junction-copy',
+      defaultGit,
+      new AbortController().signal,
+    )
+    if (snapshot === undefined) throw new Error('expected a snapshot')
+    await expect(readFile(join(snapshot.changeDir, 'tasks.md'), 'utf8')).resolves.toContain('1.1')
+    await expect(readdir(join(snapshot.changeDir, 'artifacts'))).rejects.toThrow()
+    const copied = await readdir(snapshot.worktree, { recursive: true })
+    expect(copied.some((path) => path.includes('codex-review-threads.json'))).toBe(false)
+  })
+
+  it('freezes a change workspace that sits under a scratch-named ancestor', async () => {
+    const dir = await mkdtemp(join(tmpdir(), '.tmp-workspace-snapshot-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+    execFileSync('git', ['init', '-q'], { cwd: dir })
+    execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: dir })
+    execFileSync('git', ['config', 'user.name', 'snapshot-test'], { cwd: dir })
+    execFileSync('git', ['config', 'user.email', 'snapshot@example.test'], { cwd: dir })
+    await writeFile(join(dir, '.gitignore'), '.dsh/\n')
+    await writeFile(join(dir, 'a.txt'), 'a\n')
+    const changeDir = join(dir, 'openspec', 'changes', 'change-a')
+    await mkdir(join(changeDir, '.dsh'), { recursive: true })
+    await writeFile(join(changeDir, 'tasks.md'), '- [x] 1.1 Task\n')
+    await writeFile(join(changeDir, '.dsh', 'leak.json'), '{}')
+    const snapshot = await createReviewSnapshot(
+      dir,
+      change('change-a', changeDir),
+      'run-scratch-ancestor',
+      defaultGit,
+      new AbortController().signal,
+    )
+    if (snapshot === undefined) throw new Error('expected a snapshot under a scratch-named parent')
+    await expect(readFile(join(snapshot.changeDir, 'tasks.md'), 'utf8')).resolves.toContain('1.1')
+    // Only the change-relative harness state is excluded, not the workspace.
+    await expect(readFile(join(snapshot.changeDir, '.dsh', 'leak.json'))).rejects.toThrow()
+  })
+
   it('a pre-upgrade lease cannot overwrite a newer live settlement', async () => {
     const { dir, snapshot } = await lifecycleFixture('run-preupgrade')
     const key = 'run-preupgrade'

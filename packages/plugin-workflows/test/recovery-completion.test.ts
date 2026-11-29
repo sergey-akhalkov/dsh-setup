@@ -651,7 +651,7 @@ describe('gated flow and single-step recovery', () => {
 
   async function writeWholeRecord(
     workspace: string,
-    runId: string,
+    runId: string | undefined,
     rule: string,
     store: string,
   ): Promise<void> {
@@ -672,7 +672,7 @@ describe('gated flow and single-step recovery', () => {
         findings: [],
         target: { provider: 'codex-subagent' },
         time: '2026-11-28T00:00:00.000Z',
-        runId,
+        ...(runId === undefined ? {} : { runId }),
       })}\n`,
       'utf8',
     )
@@ -743,6 +743,46 @@ describe('gated flow and single-step recovery', () => {
         (current) => current.steps.find((step) => step.id === 'review')?.state === 'done',
       )
       expect(settled.status).toBe('running')
+      expect(settled.steps.find((step) => step.id === 'approval')?.state).toBe('open')
+    } finally {
+      unregister()
+    }
+  })
+
+  it('does not settle a gated intake review from an unattributed PASS', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await plainWorkspace()
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const definition = intakeRecoveryDefinition()
+    const unregister = definitionsRegistry.register({
+      source: 'workflows-recovery-test',
+      definitions: [definition],
+    })
+    try {
+      let run = createRun({
+        definition: definition.id,
+        trigger: 'tool.pre-execute',
+        session: CRASHED_SESSION,
+        workspace,
+        context: { name: 'auth' },
+        steps: definition.steps.map((step) => step.id),
+        now: 1_000,
+      })
+      run = settleStep(run, 'requirements', 'done', { at: 1_100 })
+      await writeRun(workspace, run, auth)
+      // An older PASS for the same change and digest without a publisher cannot
+      // advance an intake that crashed before publishing its own review.
+      await writeWholeRecord(workspace, undefined, 'intake-recovery-test', 'intake-recovery-test')
+      apply(fakeHost(workspace).ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+      })
+      const settled = await waitForRun(
+        workspace,
+        run.id,
+        (current) => current.status === 'interrupted',
+      )
+      expect(settled.status).toBe('interrupted')
+      expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('open')
       expect(settled.steps.find((step) => step.id === 'approval')?.state).toBe('open')
     } finally {
       unregister()

@@ -154,6 +154,12 @@ export declare class ReviewScheduler {
      * it the checkout's map is compared (never `resumed`) or the fields are omitted.
      */
     private withThreadEvidence;
+    /**
+     * A rejected activation start settles nothing, so its baseline may be older
+     * than the durable map. Raise it before the queue retries: the retry's own
+     * settlement must not be rejected as stale by an unrelated newer thread.
+     */
+    private refreshThreadBaseline;
     /** Merge the attempt's unit thread before the checkout is discarded; best effort. */
     private preserveAttemptThread;
     /** Publish the settled attempt, then release or quarantine the key. */

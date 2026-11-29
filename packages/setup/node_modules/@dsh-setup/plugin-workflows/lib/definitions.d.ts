@@ -229,6 +229,12 @@ export declare function resultSchemaShapeError(schema: Readonly<Record<string, u
 export declare const SHARED_SPEC_REVIEW_IDENTITY = "spec-review";
 /** The canonical whole-spec record the shared identity reads and writes. */
 export declare const SHARED_SPEC_REVIEW_PATH = ".dsh/workflows/records/spec-review/{name}/spec.json";
+/**
+ * The definition a retry remedy may tell the model to start. A gated flow (the
+ * intake) refuses a model start, so its shared whole-spec review is retried
+ * through the built-in definition that owns the same record.
+ */
+export declare function retryReviewDefinitionId(definition: Definition): string;
 /** The rule a review step's record carries: the shared identity or its gate identity. */
 export declare function reviewIdentityOf(definition: Definition, step: Step): string;
 /**

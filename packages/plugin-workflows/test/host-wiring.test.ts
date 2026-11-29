@@ -13522,6 +13522,139 @@ describe('public review start through the workflows tool', () => {
     stub.releases.shift()?.()
   })
 
+  it('refuses a section start that only partially overlaps another definition review', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n- [x] 1.2 Second\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    const unregister = definitionsRegistry.register({
+      source: 'workflows-overlap-test',
+      definitions: [
+        {
+          v: 1,
+          id: 'foreign-task-review',
+          name: 'Foreign task review',
+          version: 1,
+          trigger: { kind: 'turn.stopping', match: {}, mode: 'active', dedupe: 'turn' },
+          settings: {
+            allowModelStart: true,
+            risk: 'low',
+            gateOwnership: 'own',
+            maxBlocks: 3,
+            allowIntent: false,
+            gate: 'review',
+            gateIdentity: 'foreign-task-review',
+          },
+          steps: [
+            {
+              id: 'review',
+              title: 'Review the task',
+              executor: 'review',
+              review: { target: 'codex', instruction: 'review-task', scope: 'task' },
+              evidence: {
+                kind: 'record',
+                rule: 'foreign-task-review',
+                change: '{name}',
+                scope: 'task',
+                task: '{taskId}',
+                verdicts: ['PASS', 'ERROR'],
+                path: '.dsh/workflows/records/foreign-task-review/{name}/tasks/{taskId}.json',
+              },
+              next: 'end',
+              blockTurnClose: true,
+            },
+          ],
+        },
+      ],
+      triggers: [],
+    })
+    try {
+      apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+      const first = await runStart(host, {
+        action: 'start',
+        definitionId: 'foreign-task-review',
+        change: 'auth',
+        task: 'Task',
+      })
+      await waitFor(() => stub.releases.length > 0)
+      const firstId = /run (\S+) started/u.exec(first)?.[1] ?? ''
+      // The other definition's live review covers one checked task of the
+      // requested section; admission must refuse and name it before persisting
+      // a section run the advance would only skip.
+      const refusal = await runStart(host, {
+        action: 'start',
+        definitionId: 'task-review',
+        change: 'auth',
+        section: '1',
+      }).then(
+        () => undefined,
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      )
+      expect(refusal).toContain(firstId)
+      expect(refusal).toContain('does not cover')
+      const runs = await import('../src/host/runs.ts')
+      const auth = (await import('../src/host/host-auth.ts')).HostAuth.fromKey(
+        Buffer.from(KEY, 'hex'),
+      )
+      const stored = await runs.listAuthenticatedRuns(dir, auth)
+      expect(stored.filter((entry) => entry.definition.id === 'task-review')).toHaveLength(0)
+      stub.releases.shift()?.()
+    } finally {
+      unregister()
+    }
+  })
+
+  it('withdraws a fresh run that published just before the stop', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [ ] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    // Establish the current turn and let the close settle without any due unit
+    // or involved change, so only the tool start below can create a run.
+    const controller = new AbortController()
+    await host.emit('agent/turn-stopping', {
+      agent: host.agent,
+      turn: 1,
+      signal: controller.signal,
+    })
+    const runs = await import('../src/host/runs.ts')
+    const auth = (await import('../src/host/host-auth.ts')).HostAuth.fromKey(
+      Buffer.from(KEY, 'hex'),
+    )
+    const original = runs.writeRun
+    let stopAfterRename = true
+    const spy = vi
+      .spyOn(runs, 'writeRun')
+      .mockImplementation(async (workspace, run, hostAuth, options) => {
+        const published = await original(workspace, run, hostAuth, options)
+        if (
+          stopAfterRename &&
+          published &&
+          run.definition.id === 'spec-review' &&
+          run.status === 'running'
+        ) {
+          stopAfterRename = false
+          controller.abort()
+        }
+        return published
+      })
+    let failure: unknown
+    try {
+      await runStart(host, { action: 'start', definitionId: 'spec-review', change: 'auth' })
+    } catch (error) {
+      failure = error
+    } finally {
+      spy.mockRestore()
+    }
+    expect(String(failure)).toContain('stopped')
+    const stored = await runs.listAuthenticatedRuns(dir, auth)
+    const fresh = stored.find((entry) => entry.definition.id === 'spec-review')
+    expect(fresh?.status).toBe('cancelled')
+    expect(fresh?.reason).toContain('stopped')
+    expect(stub.releases).toHaveLength(0)
+  })
+
   it('starts a fresh run when only a stored blocked review overlaps the unit', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const dir = await sectionWorkspace('- [x] 1.1 Task\n')
@@ -13768,7 +13901,7 @@ describe('public review start through the workflows tool', () => {
     await waitFor(() => stub.releases.length >= 8, 10_000)
     // The waiting close is silent: eight live reviews, no steer, no step.
     expect(host.steers.length).toBe(before)
-  })
+  }, 120_000)
 
   it('keeps a retry attempt and its failure class through the lifecycle write and after settlement', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY

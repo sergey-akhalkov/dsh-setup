@@ -2618,6 +2618,22 @@ function currentLaneModes(lanes, workspace, storedModes = new Map()) {
     return stale === undefined ? { lanes: current } : { lanes: current, stale };
 }
 /**
+ * The plan-level ownership refusal: at most one runnable lead lane, before any
+ * resource grouping. Also enforced when a continue plan is recorded, so a plan
+ * that cannot start its workers is never accepted just because no worker tool is
+ * visible at that moment.
+ */
+function oneLeadIssue(lanes) {
+    const byId = new Map(lanes.map((lane) => [lane.id, lane]));
+    const runnable = lanes.filter((lane) => laneRunnable(lane, byId));
+    const lead = runnable.filter((lane) => lane.owner === 'lead');
+    if (lead.length <= 1)
+        return undefined;
+    return `the plan has ${String(lead.length)} runnable lead-owned lanes (positions ${lead
+        .map((lane) => String(lanes.indexOf(lane) + 1))
+        .join(', ')}); at most one runnable lane may be owned by lead, even when two lead lanes share a resource. Reassign the others to a non-lead owner or order them with blockedBy.`;
+}
+/**
  * The plan-level ownership and overlap refusal: at most one runnable lead lane
  * (before any resource grouping), and two runnable lanes with overlapping path
  * scopes must be merged or ordered. A shared resource never excuses overlapping
@@ -2627,12 +2643,9 @@ function lanePlanIssues(lanes, workspace) {
     const byId = new Map(lanes.map((lane) => [lane.id, lane]));
     const runnable = lanes.filter((lane) => laneRunnable(lane, byId));
     const issues = [];
-    const lead = runnable.filter((lane) => lane.owner === 'lead');
-    if (lead.length > 1) {
-        issues.push(`the plan has ${String(lead.length)} runnable lead-owned lanes (positions ${lead
-            .map((lane) => String(lanes.indexOf(lane) + 1))
-            .join(', ')}); at most one runnable lane may be owned by lead, even when two lead lanes share a resource. Reassign the others to a non-lead owner or order them with blockedBy.`);
-    }
+    const lead = oneLeadIssue(lanes);
+    if (lead !== undefined)
+        issues.push(lead);
     const pathScopes = (lane) => lane.scope.filter((entry) => !isResourceScope(entry));
     for (let left = 0; left < runnable.length; left += 1) {
         for (let right = left + 1; right < runnable.length; right += 1) {
@@ -5250,6 +5263,15 @@ function installCheckpointTool(ctx, stateFor, config) {
             // A plan-bound lane inherits its heading's mode; an explicit mismatch is
             // refused before anything is recorded.
             const lanes = resolveLaneModes(input.lanes, workspace);
+            // The one-lead invariant holds while the plan is recorded, independent of
+            // whether a worker tool is visible: worker visibility only decides whether
+            // the close requests tagged starts.
+            if (input.outcome === 'continue') {
+                const leadIssue = oneLeadIssue(lanes);
+                if (leadIssue !== undefined) {
+                    throw new Error(`work_checkpoint: ${leadIssue} No checkpoint was recorded; amend the lanes and retry.`);
+                }
+            }
             const storedPlan = storedLanes(lanes, workspace);
             assertStoredIdsUnique(storedPlan);
             const remaining = derivedRemaining(storedPlan);

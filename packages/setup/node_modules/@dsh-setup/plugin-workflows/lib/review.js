@@ -4,7 +4,7 @@ import { lstat, mkdir, readFile, realpath, rename, unlink, writeFile } from 'nod
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CHANGE_NAME } from './command-parse.js';
-import { reviewIdentityOf, reviewStoreOf, } from './definitions.js';
+import { retryReviewDefinitionId, reviewIdentityOf, reviewStoreOf, } from './definitions.js';
 import { reviewDigest, verifyEvidence } from './evidence.js';
 import { isInside } from './fs-change.js';
 import { defaultGit, repositoryRoot } from './git.js';
@@ -1300,12 +1300,19 @@ export async function settleStoredReviewRound(input) {
     }
     // The remedy names the settled unit, so following it retries this section or
     // task instead of the first unapproved unit a bare change start would pick.
-    const selector = settled.record.section !== undefined && settled.record.section !== ''
-        ? `, section: ${JSON.stringify(settled.record.section)}`
-        : settled.record.taskId === undefined
-            ? ''
-            : `, task: ${JSON.stringify(settled.record.taskId)}`;
-    const remedy = `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${input.definition.id}", change: "${settled.record.change}"${selector})`;
+    // The recovered run's section key outranks the record: a refreshed section
+    // diagnostic's record carries only the synthetic section id and covered tasks.
+    const sectionKey = typeof input.run.context.section === 'string' && input.run.context.section !== ''
+        ? input.run.context.section
+        : settled.record.section;
+    const selector = input.definition.settings.gate !== 'review'
+        ? ''
+        : sectionKey !== undefined && sectionKey !== ''
+            ? `, section: ${JSON.stringify(sectionKey)}`
+            : settled.record.taskId === undefined
+                ? ''
+                : `, task: ${JSON.stringify(settled.record.taskId)}`;
+    const remedy = `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${retryReviewDefinitionId(input.definition)}", change: "${settled.record.change}"${selector})`;
     if (settled.verdict === 'FINDINGS') {
         const classSummary = concentratedClassSuffix(settled.record.findings);
         // An unchanged record keeps its state, reason, and timestamp even when a

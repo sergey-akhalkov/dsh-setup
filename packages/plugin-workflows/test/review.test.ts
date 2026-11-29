@@ -3010,6 +3010,49 @@ describe('stored verdict settlement', () => {
     ).toBe(blocked)
   })
 
+  it('names the recovered run section when the record carries only the synthetic id', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const definition = taskDefinition()
+    const step = definition.steps[0]
+    if (step === undefined) throw new Error('test step missing')
+    const sectionId = sectionRecordId('1')
+    // A refreshed section diagnostic's record has no `section` field: the
+    // synthetic id and covered tasks are all it carries.
+    const run = {
+      ...baseRun(definition),
+      context: {
+        name: 'auth',
+        section: '1',
+        sectionTitle: '1. Engine',
+        taskId: sectionId,
+        taskIds: [TASK_ID],
+      },
+    }
+    const blocked = await settleStoredReviewRound({
+      run,
+      definition,
+      step,
+      context: { workspace: root, values: { name: 'auth', section: '1' } },
+      settled: {
+        record: settledTaskRecord({ taskId: sectionId, taskIds: [TASK_ID] }),
+        verdict: 'FINDINGS' as const,
+        digest: TASK_DIGEST,
+        recordPath: localReviewRecordPath({
+          definition: 'task-review',
+          change: 'auth',
+          scope: 'task',
+          taskId: sectionId,
+        }),
+        covered: [TASK_ID],
+      },
+      now: 2_000,
+    })
+    const reason = blocked.steps.find((entry) => entry.id === 'review')?.reason ?? ''
+    expect(reason).toContain('section: "1"')
+    expect(reason).not.toContain(`task: "${sectionId}"`)
+  })
+
   it('refreshes the class summary when the record changes at the same digest', async () => {
     const root = await workspace()
     roots.push(root)

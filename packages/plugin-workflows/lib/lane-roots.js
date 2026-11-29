@@ -77,13 +77,18 @@ async function acquireLock(workspace, ownerWriter = writeFile) {
             }
             if (await lockIsStale(lock, ownerPath)) {
                 // Reclaim under a second, exclusive claim: two hosts that both saw the
-                // dead owner must not remove each other's replacement lock. An
-                // abandoned claim is itself recoverable.
+                // dead owner must not remove each other's replacement lock. The claim is
+                // published atomically with its owner, so a paused reclaimer's live
+                // claim is never mistaken for an abandoned one by age.
                 const claim = `${lock}.reclaim`;
+                const stagedClaim = `${claim}.${token}.tmp`;
                 try {
-                    await mkdir(claim);
+                    await mkdir(stagedClaim);
+                    await writeFile(join(stagedClaim, 'owner.json'), JSON.stringify({ token, pid: process.pid }));
+                    await rename(stagedClaim, claim);
                 }
                 catch {
+                    await rm(stagedClaim, { recursive: true, force: true });
                     if (await isAbandonedClaim(claim)) {
                         await rm(claim, { recursive: true, force: true });
                     }
@@ -106,29 +111,36 @@ async function acquireLock(workspace, ownerWriter = writeFile) {
     await rm(staged, { recursive: true, force: true });
     throw new LaneRootStoreError('the lane root lock is held by another reservation');
 }
-/** A reclaim claim whose owner never became readable is abandoned by age. */
+/** A reclaim claim whose owner is verifiably gone, or never became readable, is abandoned. */
 async function isAbandonedClaim(claim) {
+    let info;
     try {
-        const info = await stat(claim);
-        if (Date.now() - info.mtimeMs <= LOCK_STALE_MS)
-            return false;
-        try {
-            const owner = JSON.parse(await readFile(join(claim, 'owner.json'), 'utf8'));
-            if (typeof owner.pid !== 'number' || !Number.isInteger(owner.pid) || owner.pid <= 0) {
-                return true;
-            }
-            if (owner.pid === process.pid)
-                return false;
-            process.kill(owner.pid, 0);
-            return false;
-        }
-        catch (error) {
-            return (error.code === 'ENOENT' ||
-                error.code === 'ESRCH');
-        }
+        info = await stat(claim);
     }
     catch {
         return false;
+    }
+    let owner;
+    try {
+        owner = JSON.parse(await readFile(join(claim, 'owner.json'), 'utf8'));
+    }
+    catch {
+        // Publishing the claim is atomic with its owner; only a crash window can
+        // leave an ownerless claim, and age is the only evidence there.
+        return Date.now() - info.mtimeMs > LOCK_STALE_MS;
+    }
+    const pid = typeof owner === 'object' && owner !== null ? owner.pid : undefined;
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
+        return Date.now() - info.mtimeMs > LOCK_STALE_MS;
+    }
+    if (pid === process.pid)
+        return false;
+    try {
+        process.kill(pid, 0);
+        return false;
+    }
+    catch (error) {
+        return error.code === 'ESRCH';
     }
 }
 /** Whether an existing lock can be reclaimed because its owner is verifiably gone. */
@@ -280,7 +292,6 @@ async function migrateLegacyStore(workspace, root) {
             continue;
         const legacy = await readReservations(worktree);
         merged ??= await readReservations(root);
-        let added = false;
         for (const entry of legacy) {
             if (merged.some((current) => current.root === entry.root &&
                 current.callId === entry.callId &&
@@ -288,13 +299,11 @@ async function migrateLegacyStore(workspace, root) {
                 continue;
             }
             merged.push(entry);
-            added = true;
         }
-        // Remove only a legacy file whose entries were all already present; a file
-        // that contributed new entries stays retryable until the next pass sees only
-        // duplicates.
-        if (!added)
-            legacyFiles.push(legacyPath);
+        // Remove every reconciled legacy file once the merged store is durable:
+        // retaining it lets a release in this same transaction be re-imported by the
+        // next one, resurrecting an exited writer's reservation.
+        legacyFiles.push(legacyPath);
     }
     if (merged !== undefined) {
         await writeReservations(root, merged);
@@ -352,12 +361,13 @@ export async function reserveLaneRoot(workspace, input, options = {}) {
 /** Bind the reserved root to the live child handle once the start is observed. */
 export async function markLaneRootLive(workspace, callId, child, session, store) {
     await transaction(store ?? workspace, async (reservations, root) => {
-        const found = reservations.find((entry) => entry.callId === callId && (session === undefined || entry.session === session));
+        const matches = (entry) => entry.callId === callId && (session === undefined || entry.session === session);
+        const found = reservations.find(matches);
         if (found === undefined)
             return;
-        await writeReservations(root, reservations.map((entry) => entry.callId === callId
-            ? { ...entry, status: 'live', child, updatedAt: Date.now() }
-            : entry));
+        // Match the session too: the same call id in another session owns a
+        // different root and must keep its pending status and child identity.
+        await writeReservations(root, reservations.map((entry) => matches(entry) ? { ...entry, status: 'live', child, updatedAt: Date.now() } : entry));
     });
 }
 /** Release one call's reservation on failure or exit. */
