@@ -24,7 +24,7 @@ store, the client seat, the owner defaults, and the docs.
 ### Phase C — client: live review header indicator
 
 - [x] 1.10 Register one `conversation.session.header.actions` entry (`id: dsh-setup-workflows-reviews`, `order: 15`) and render the `role="status"` seat with the ongoing dot, `Reviews · N`, an accessible name naming the states and count, and a tooltip listing the live reviews; render nothing without live entries, reuse `useLiveReviews`, and keep the last state on a failed read.
-- [x] 1.11 Make the store's active subscription explicit: the header marks its session (even when a sidebar row already subscribed it), the next bounded batch always includes it, and the remaining places rotate so no subscriber is starved; test at least three batches with the header mounting before and after 100 sidebar sessions.
+- [x] 1.11 Make the store's active subscription explicit: the header marks its session (even when a sidebar row already subscribed it), the next bounded batch always includes it, and the remaining places rotate so no subscriber is starved; test at least three batches with the header mounting before and after 100 sidebar sessions, including removing the sidebar row's subscription for the header's session while the header stays mounted.
 - [x] 1.12 Add locale keys and test: visible with live entries and the right count, absent without, visible state kept after a failed read, and the seat never starts a review or a poll of its own.
 
 ### Phase D — docs and verification

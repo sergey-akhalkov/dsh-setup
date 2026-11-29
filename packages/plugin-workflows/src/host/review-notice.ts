@@ -109,8 +109,11 @@ export function startReviewDisplay(input: {
   )
 }
 
-/** The notice's bounded one-line summary. The tooltip and screen copy read it. */
-export const REVIEW_NOTICE_SUMMARY_MAX_CHARS = 200
+/**
+ * The notice's bounded one-line summary. The host commits a notice summary durably,
+ * so it must fit DSH's `CONTEXT_SUMMARY_MAX_CHARS` bound (120).
+ */
+export const REVIEW_NOTICE_SUMMARY_MAX_CHARS = 120
 
 /** The identity a forwarded notice names: rule, change, and reviewed unit. */
 export interface ReviewNoticeIdentity {
@@ -175,13 +178,20 @@ export function buildReviewNotice(
   const subject = reviewSubject(identity)
   const summary = boundedSummary(
     facts === undefined
-      ? `${subject} was rejected before it reported; the workflow failure classification is unchanged.`
+      ? `${subject} failed before it reported.`
       : `${subject} ${endingText(facts.stopReason)}`,
   )
   const blocks: Array<{ readonly type: 'text'; readonly text: string }> = [
     { type: 'text', text: summary },
   ]
-  if (facts !== undefined) {
+  if (facts === undefined) {
+    // The bounded summary can end mid-subject; the rejection outcome must stay
+    // readable in its own block, never as the tail of a truncated subject.
+    blocks.push({
+      type: 'text',
+      text: 'The review was rejected before it reported; the workflow failure classification is unchanged.',
+    })
+  } else {
     if (facts.text !== undefined && facts.text.trim() !== '') {
       blocks.push({
         type: 'text',
@@ -237,10 +247,25 @@ export function deliverReviewNotice(agent: Agent, notice: ReviewNotice, childId:
       fiber?: { state?: unknown }
       get?: (name: string) => unknown
     }
-    // A disposed or unloading fiber must never be woken.
-    if (ctx.fiber !== undefined && ctx.fiber.state !== ACTIVE_FIBER_STATE) return false
+    // A disposed or unloading fiber must never be woken: liveness is required,
+    // not merely tolerated when the context lacks a fiber.
+    if (ctx.fiber?.state !== ACTIVE_FIBER_STATE) {
+      warnBounded(
+        agent,
+        `workflows: skipped the forwarded review notice for child "${childId}"; the session is not active`,
+      )
+      return false
+    }
+    // The same agent must still be the one the host registers for this id, so a
+    // replaced or disposed session is never woken in place of its successor.
     const registry = ctx.get?.('agents') as { get?: (id: string) => unknown } | undefined
-    if (typeof registry?.get === 'function' && registry.get(agent.id) !== agent) return false
+    if (typeof registry?.get !== 'function' || registry.get(agent.id) !== agent) {
+      warnBounded(
+        agent,
+        `workflows: skipped the forwarded review notice for child "${childId}"; the session is not registered`,
+      )
+      return false
+    }
     if (agent.status === 'idle') agent.followup(notice)
     else agent.steer(notice)
     return true

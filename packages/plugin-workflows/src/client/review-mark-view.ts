@@ -28,6 +28,27 @@ export function sameEntries(
   })
 }
 
+/** One hook state: the batch and the session it was read for. */
+export interface LiveReviewState {
+  readonly session: string
+  readonly entries: readonly LiveReviewEntry[]
+}
+
+const NO_ENTRIES: readonly LiveReviewEntry[] = []
+
+/**
+ * The entries the mounted session actually owns. A session switch returns the
+ * new session's batch or nothing, never the previous session's retained batch.
+ */
+export function sessionEntries(
+  state: LiveReviewState | undefined,
+  sessionId: string | undefined,
+): readonly LiveReviewEntry[] {
+  return state !== undefined && sessionId !== undefined && state.session === sessionId
+    ? state.entries
+    : NO_ENTRIES
+}
+
 export interface ReviewMarkView {
   /** The accessible name: `Review running: <unit>` or `Waiting for review: <unit>`. */
   readonly label: string

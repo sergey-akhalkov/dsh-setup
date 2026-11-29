@@ -165,6 +165,8 @@ export function createLiveReviewStore(options: LiveReviewStoreOptions = {}): Liv
   let inFlight = false
   /** The header's session: reserved in every batch and never rotated out. */
   let activeSession: string | undefined
+  /** The one subscription that owns the reservation; only it may clear it. */
+  let activeOwner: object | undefined
   /** Where the next batch starts inside the rotating non-active list. */
   let rotation = 0
 
@@ -219,11 +221,21 @@ export function createLiveReviewStore(options: LiveReviewStoreOptions = {}): Liv
   return {
     subscribe(session, listener, subscribeOptions) {
       if (disposed) return () => undefined
-      if (subscribeOptions?.active === true) activeSession = session
+      // The reservation belongs to this subscription, not to the session: a
+      // sidebar row subscribing the same session must not own or clear it.
+      const owner = subscribeOptions?.active === true ? {} : undefined
+      if (owner !== undefined) {
+        activeSession = session
+        activeOwner = owner
+      }
       const first = listeners.size === 0
       const sessionListeners = listeners.get(session) ?? new Set()
       sessionListeners.add(listener)
       listeners.set(session, sessionListeners)
+      // A surface that mounts late starts from this session's retained state,
+      // so a header switch never shows another session's last batch.
+      const cached = last.get(session)
+      if (cached !== undefined) listener(cached)
       // An immediate read only for the first mount; it runs as a microtask so a
       // batch of rows mounting together still sends one request. Later rows join
       // the next tick.
@@ -238,7 +250,10 @@ export function createLiveReviewStore(options: LiveReviewStoreOptions = {}): Liv
           listeners.delete(session)
           last.delete(session)
         }
-        if (activeSession === session) activeSession = undefined
+        if (owner !== undefined && activeOwner === owner) {
+          activeOwner = undefined
+          activeSession = undefined
+        }
       }
     },
     dispose() {
@@ -246,6 +261,7 @@ export function createLiveReviewStore(options: LiveReviewStoreOptions = {}): Liv
       listeners.clear()
       last.clear()
       activeSession = undefined
+      activeOwner = undefined
       if (timer !== undefined) clearTimer(timer)
       timer = undefined
       documentLike?.removeEventListener?.('visibilitychange', onVisibility)

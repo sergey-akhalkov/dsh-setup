@@ -1,6 +1,11 @@
 import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import { type ReactNode, useEffect, useState } from 'react'
-import { reviewMarkView, sameEntries } from './review-mark-view.ts'
+import {
+  type LiveReviewState,
+  reviewMarkView,
+  sameEntries,
+  sessionEntries,
+} from './review-mark-view.ts'
 import {
   createLiveReviewStore,
   type LiveReviewEntry,
@@ -27,18 +32,27 @@ export function useLiveReviews(
   options?: { readonly active?: boolean },
 ): readonly LiveReviewEntry[] {
   const active = options?.active === true
-  const [entries, setEntries] = useState<readonly LiveReviewEntry[]>([])
+  const [state, setState] = useState<LiveReviewState | undefined>(undefined)
   useEffect(() => {
     if (sessionId === undefined) return undefined
+    const target = sessionId
     return store.subscribe(
-      sessionId,
+      target,
       (next) => {
-        setEntries((previous) => (sameEntries(previous, next) ? previous : next))
+        setState((previous) =>
+          previous !== undefined &&
+          previous.session === target &&
+          sameEntries(previous.entries, next)
+            ? previous
+            : { session: target, entries: next },
+        )
       },
       { active },
     )
   }, [sessionId, active])
-  return entries
+  // Scoping the retained batch to the mounted session keeps a switch from
+  // showing the previous session's count until the new read settles.
+  return sessionEntries(state, sessionId)
 }
 
 const MARK_CSS = `

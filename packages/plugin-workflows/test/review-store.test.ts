@@ -181,6 +181,94 @@ describe('live review store', () => {
     beforeStore.dispose()
   })
 
+  it('keeps the header reservation when a sidebar row for the same session unmounts', async () => {
+    const batchOf = (url: string): string[] =>
+      (new URL(url, 'http://localhost').searchParams.get('sessions') ?? '').split(',')
+    const manual = clock()
+    const urls: string[] = []
+    const store = createLiveReviewStore({
+      fetch: async (url) => {
+        urls.push(url)
+        return { live: [] }
+      },
+      setTimer: manual.setTimer,
+      clearTimer: manual.clearTimer,
+    })
+    // The header mounts first and a sidebar row for its session mounts beside it.
+    const unsubscribeHeader = store.subscribe('header', () => undefined, { active: true })
+    const unsubscribeSidebar = store.subscribe('header', () => undefined)
+    await flush()
+    expect(batchOf(urls[0] as string)[0]).toBe('header')
+    // Removing only the sidebar row must not cancel the header's reservation.
+    unsubscribeSidebar()
+    await manual.tick()
+    expect(batchOf(urls[1] as string)[0]).toBe('header')
+    await manual.tick()
+    expect(batchOf(urls[2] as string)[0]).toBe('header')
+    // The owning header subscription still releases it.
+    unsubscribeHeader()
+    await manual.tick()
+    expect(urls).toHaveLength(3)
+    store.dispose()
+  })
+
+  it('replays a new subscriber’s own retained batch and never another session’s', async () => {
+    const manual = clock()
+    let fail = false
+    const store = createLiveReviewStore({
+      fetch: async (url) => {
+        if (fail) throw new Error('the host is unreachable')
+        const sessions =
+          new URL(url, 'http://localhost').searchParams.get('sessions')?.split(',') ?? []
+        return {
+          live: sessions.flatMap((session) =>
+            session === 'session-a'
+              ? [entry('session-a')]
+              : session === 'session-b'
+                ? [entry('session-b')]
+                : [],
+          ),
+        }
+      },
+      setTimer: manual.setTimer,
+      clearTimer: manual.clearTimer,
+    })
+    const headerA: string[][] = []
+    const stopA = store.subscribe(
+      'session-a',
+      (entries) => headerA.push(entries.map((e) => e.session)),
+      {
+        active: true,
+      },
+    )
+    const sidebarB: string[][] = []
+    store.subscribe('session-b', (entries) => sidebarB.push(entries.map((e) => e.session)))
+    await flush()
+    expect(headerA.at(-1)).toEqual(['session-a'])
+    expect(sidebarB.at(-1)).toEqual(['session-b'])
+
+    // The header switches A -> B: B's retained batch is replayed at once and
+    // A's batch is never shown, even while the next read fails.
+    stopA()
+    fail = true
+    const headerB: string[][] = []
+    store.subscribe('session-b', (entries) => headerB.push(entries.map((e) => e.session)), {
+      active: true,
+    })
+    expect(headerB).toEqual([['session-b']])
+    await manual.tick()
+    expect(headerB).toEqual([['session-b']])
+
+    // A session with no retained batch starts empty: nothing from A leaks.
+    const headerC: string[][] = []
+    store.subscribe('session-c', (entries) => headerC.push(entries.map((e) => e.session)), {
+      active: true,
+    })
+    await manual.tick()
+    expect(headerC).toEqual([])
+    store.dispose()
+  })
+
   it('keeps the last state on a failed read and stops after dispose', async () => {
     const manual = clock()
     let fail = false
