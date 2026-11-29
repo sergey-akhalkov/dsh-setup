@@ -10,6 +10,7 @@ const row: WireRow = {
   state: 'update',
   current: '1.0.0',
   target: '1.1.0',
+  latest: '1.1.0',
   detail: 'detail',
   releaseAvailable: true,
   releaseUrl: null,

@@ -9,6 +9,7 @@ import {
   navLabel,
   primaryLabel,
   refreshCommand,
+  refreshStep,
   selectAll,
   toggleSelection,
   updatePlan,
@@ -24,6 +25,7 @@ function wire(overrides: Partial<WireRow> & Pick<WireRow, 'id' | 'shape' | 'stat
     group: 'bundled',
     current: '1.0.0',
     target: '1.1.0',
+    latest: '1.1.0',
     detail: 'detail',
     releaseAvailable: true,
     releaseUrl: null,
@@ -233,6 +235,46 @@ describe('deterministic plan', () => {
   it('reports no machine work when only repository rows are selected', () => {
     const plan = updatePlan(rows, new Set(['release']))
     expect(plan.text).toContain('No machine work selected.')
+  })
+
+  it('carries every follow-up step with its target substituted', () => {
+    const step = wire({
+      id: 'scripted',
+      shape: 'release',
+      state: 'update',
+      current: '1.0.0',
+      target: '1.1.0',
+      update: {
+        class: 'script',
+        command: 'Run the updater for {target}',
+        followUp: [
+          'Set the `scripted` entry in `dependencies.yml` to `{target}` before regenerating.',
+          'Run `pnpm gen` and `pnpm build`.',
+        ],
+      },
+    })
+    const plan = updatePlan([step], new Set(['scripted']))
+    expect(plan.text).toContain('  Follow-up:')
+    expect(plan.text).toContain(
+      'Set the `scripted` entry in `dependencies.yml` to `1.1.0` before regenerating.',
+    )
+    expect(plan.text).toContain('Run `pnpm gen` and `pnpm build`.')
+    expect(plan.text).not.toContain('{target}')
+  })
+
+  it('substitutes checked values in a follow-up step', () => {
+    expect(refreshStep(MACHINE, 'Set the pin to {target}')).toBe('Set the pin to 11.29.0')
+    const ranged = wire({
+      id: 'node',
+      shape: 'range',
+      state: 'current',
+      group: 'engine',
+      current: '24.18.0',
+      target: null,
+      latest: '25.0.0',
+      range: '>=24.18 <25',
+    })
+    expect(refreshStep(ranged, 'Support {range}')).toBe('Support >=24.18 <25')
   })
 })
 

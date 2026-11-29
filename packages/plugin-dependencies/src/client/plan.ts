@@ -153,15 +153,28 @@ export function refreshCommand(row: WireRow): string | undefined {
     .replaceAll('{range}', row.range ?? '')
 }
 
+/** One follow-up step with the row's checked values substituted. */
+export function refreshStep(row: WireRow, step: string): string {
+  return step.replaceAll('{target}', row.target ?? '').replaceAll('{range}', row.range ?? '')
+}
+
 function lineFor(row: WireRow): PlanLine {
   const action = row.update.class === 'edit' ? 'Edit' : 'Run'
   const link =
     row.releaseUrl !== null && validHttpsUrl(row.releaseUrl) ? `\n  Release: ${row.releaseUrl}` : ''
   const command = refreshCommand(row) ?? 'No concrete command: the check produced no target.'
+  // The inventory pin is part of every refresh: the owning document and the row
+  // must agree before the regenerated output can pass `validate:repo`.
+  const steps =
+    row.update.followUp.length === 0
+      ? ''
+      : `\n  Follow-up:\n${row.update.followUp
+          .map((step) => `  - ${refreshStep(row, step)}`)
+          .join('\n')}`
   return {
     id: row.id,
     group: row.update.class === 'machine' ? 'machine' : 'repository',
-    text: `- ${row.name}: ${row.current ?? ''} -> ${row.target ?? ''}\n  ${action}: ${command}\n  Owner: ${row.owner.document}${link}`,
+    text: `- ${row.name}: ${row.current ?? ''} -> ${row.target ?? ''}\n  ${action}: ${command}\n  Owner: ${row.owner.document}${steps}${link}`,
   }
 }
 

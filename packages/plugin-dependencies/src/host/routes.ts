@@ -87,6 +87,7 @@ function fallbackRow(row: InventoryRow): CheckRow {
     state: 'could-not-check',
     current: row.pinned,
     target: null,
+    latest: null,
     detail: 'The check did not complete; retry when its source is reachable.',
     releaseAvailable: false,
     releaseUrl: sourceLink(row) ?? null,

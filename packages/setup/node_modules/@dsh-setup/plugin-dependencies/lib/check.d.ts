@@ -19,6 +19,12 @@ export interface CheckRow {
     readonly current: string | null;
     /** The update target when one exists. */
     readonly target: string | null;
+    /**
+     * The newest upstream value the source reported for this check, even when it
+     * is outside the admissible range or older than the pin. Separate from
+     * `target`, which is only what the plan may install.
+     */
+    readonly latest: string | null;
     readonly detail: string;
     /** False when the row's upstream source failed, even if its local state stands. */
     readonly releaseAvailable: boolean;

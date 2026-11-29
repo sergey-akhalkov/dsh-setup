@@ -21,6 +21,7 @@ import {
   isSelectable,
   primaryLabel,
   refreshCommand,
+  refreshStep,
   STATE_LABEL,
   selectAll,
   toggleSelection,
@@ -158,20 +159,35 @@ function RowView(props: RowViewProps): ReactNode {
             </code>
           </span>
           <span className="dsh-deps-subline">
-            {current === null ? null : (
-              <span
-                className="dsh-deps-versions"
-                title={row.target === null ? current : `${current} → ${row.target}`}
-              >
-                <code>{current}</code>
-                {row.target === null ? null : (
+            {row.shape === 'presence' ? null : (
+              <span className="dsh-deps-versions">
+                {current === null ? null : (
                   <>
-                    <span className="dsh-deps-arrow" aria-hidden="true">
-                      →
+                    <span className="dsh-deps-version-label">
+                      {row.shape === 'range' ? t('row.running') : t('row.pinned')}
                     </span>
-                    <code title={row.target}>{row.target}</code>
+                    <code title={current}>{current}</code>
+                    {row.shape === 'range' || row.target === null ? null : (
+                      <>
+                        <span className="dsh-deps-arrow" aria-hidden="true">
+                          →
+                        </span>
+                        <span className="dsh-deps-sr">{t('row.targetLabel')}</span>
+                        <code title={row.target}>{row.target}</code>
+                      </>
+                    )}
                   </>
                 )}
+                {row.latest === null ? (
+                  <span className="dsh-deps-latest dsh-deps-latest-missing">
+                    {t('row.latestUnavailable')}
+                  </span>
+                ) : row.latest !== current && row.latest !== row.target ? (
+                  <span className="dsh-deps-latest">
+                    <span className="dsh-deps-version-label">{t('row.latest')}</span>
+                    <code title={row.latest}>{row.latest}</code>
+                  </span>
+                ) : null}
               </span>
             )}
             {row.presence === null ? null : (
@@ -217,7 +233,7 @@ function RowView(props: RowViewProps): ReactNode {
                 <dd>
                   <ul>
                     {row.update.followUp.map((step) => (
-                      <li key={step}>{step}</li>
+                      <li key={step}>{refreshStep(row, step)}</li>
                     ))}
                   </ul>
                 </dd>
@@ -722,9 +738,13 @@ export const PAGE_CSS = `
 .dsh-deps-name { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: 14px; font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .dsh-deps-id { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--dsw-alias-label-tertiary); font-family: var(--dsw-font-markdown-code-font-family, ui-monospace, SFMono-Regular, Consolas, monospace); font-size: 12px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
 .dsh-deps-subline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }
-.dsh-deps-versions { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; color: var(--dsw-alias-label-secondary); font-family: var(--dsw-font-markdown-code-font-family, ui-monospace, SFMono-Regular, Consolas, monospace); }
-.dsh-deps-versions code { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dsh-deps-arrow { color: var(--dsw-alias-label-tertiary); }
+.dsh-deps-versions { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; color: var(--dsw-alias-label-secondary); }
+.dsh-deps-versions code { max-width: 22ch; overflow: hidden; font-family: var(--dsw-font-markdown-code-font-family, ui-monospace, SFMono-Regular, Consolas, monospace); text-overflow: ellipsis; white-space: nowrap; }
+.dsh-deps-version-label { color: var(--dsw-alias-label-tertiary); font-size: 11px; font-weight: 500; letter-spacing: 0.02em; }
+.dsh-deps-arrow { margin-left: 2px; color: var(--dsw-alias-label-tertiary); }
+.dsh-deps-latest { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; }
+.dsh-deps-latest-missing { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+.dsh-deps-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%); }
 .dsh-deps-presence { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dsh-deps-reason { min-width: 0; color: var(--dsw-alias-label-tertiary); font-weight: 400; }
 .dsh-deps-statuscol { display: flex; align-items: center; justify-content: flex-end; min-width: 0; }

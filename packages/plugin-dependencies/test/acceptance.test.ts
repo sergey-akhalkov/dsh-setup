@@ -50,27 +50,42 @@ describe('dated acceptance replay', () => {
       shape: 'release',
       state: 'update',
       target: '1.17.0',
+      latest: '1.17.0',
     })
     expect(byId.get('huashu-design')).toMatchObject({
       shape: 'commit',
       state: 'update',
       target: 'cccccccccccccccccccccccccccccccccccccccc',
+      latest: 'v2.0.0',
     })
     expect(byId.get('codex-fork')).toMatchObject({
       shape: 'fork',
       state: 'update',
       target: '0.3.0',
+      latest: '0.3.0',
     })
-    expect(byId.get('pnpm')).toMatchObject({ shape: 'release', state: 'update', target: '11.28.6' })
+    expect(byId.get('pnpm')).toMatchObject({
+      shape: 'release',
+      state: 'update',
+      target: '11.28.6',
+      latest: '11.28.6',
+    })
     expect(byId.get('serena-agent')).toMatchObject({
       shape: 'release',
       state: 'decision',
       target: '2.0.0',
+      latest: '2.0.0',
     })
-    expect(byId.get('node')).toMatchObject({ shape: 'range', state: 'current', current: '24.18.0' })
+    expect(byId.get('node')).toMatchObject({
+      shape: 'range',
+      state: 'current',
+      current: '24.18.0',
+      latest: '25.0.0',
+    })
     expect(byId.get('hindsight-embed')).toMatchObject({
       shape: 'release',
       state: 'current',
+      latest: '1.1.0',
       presence: { state: 'installed' },
     })
     expect(byId.get('uv')).toMatchObject({ shape: 'presence', state: 'installed' })
@@ -96,6 +111,16 @@ describe('dated acceptance replay', () => {
     const plan = updatePlan(rows, selection)
     expect(plan.count).toBe(4)
     expect(plan.lines.map((line) => line.text)).toEqual(fixture.planLines)
+    // The vendored assets row carries the CLI pin edit even though the
+    // machine-install row is not selected or present in this fixture.
+    expect(selection.has('openspec-cli')).toBe(false)
+    expect(plan.text).toContain(
+      'Set the `openspec-cli` entry in the same inventory and the documented install command in `docs/install.md` to `1.17.0`.',
+    )
+    // The inventory edit precedes the regeneration it makes valid.
+    expect(plan.text.indexOf('Set the `openspec-assets` entry')).toBeLessThan(
+      plan.text.indexOf('Run `pnpm gen` and `pnpm build`.'),
+    )
     expect(plan.text.indexOf('Machine work')).toBeLessThan(plan.text.indexOf('- pnpm'))
     expect(network.calls).toHaveLength(9)
   })

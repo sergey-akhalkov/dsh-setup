@@ -319,17 +319,23 @@ window.__ModuleLoader__.load({
       if (row.update.command.includes("{range}") && row.range === null) return void 0;
       return row.update.command.replaceAll("{target}", row.target ?? "").replaceAll("{range}", row.range ?? "");
     }
+    function refreshStep(row, step) {
+      return step.replaceAll("{target}", row.target ?? "").replaceAll("{range}", row.range ?? "");
+    }
     function lineFor(row) {
       const action = row.update.class === "edit" ? "Edit" : "Run";
       const link = row.releaseUrl !== null && validHttpsUrl(row.releaseUrl) ? `
       Release: ${row.releaseUrl}` : "";
       const command = refreshCommand(row) ?? "No concrete command: the check produced no target.";
+      const steps = row.update.followUp.length === 0 ? "" : `
+      Follow-up:
+    ${row.update.followUp.map((step) => `  - ${refreshStep(row, step)}`).join("\n")}`;
       return {
         id: row.id,
         group: row.update.class === "machine" ? "machine" : "repository",
         text: `- ${row.name}: ${row.current ?? ""} -> ${row.target ?? ""}
       ${action}: ${command}
-      Owner: ${row.owner.document}${link}`
+      Owner: ${row.owner.document}${steps}${link}`
       };
     }
     function updatePlan(rows, selection) {
@@ -401,6 +407,13 @@ window.__ModuleLoader__.load({
       if (shape === "presence") return void 0;
       return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(value) ? value : void 0;
     }
+    function decodeLatest(value, shape) {
+      if (value === null) return null;
+      if (typeof value !== "string" || value.length > 100) return void 0;
+      if (shape === "presence") return void 0;
+      if (shape === "commit") return COMMIT.test(value) || validTagText(value) ? value : void 0;
+      return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(value) ? value : void 0;
+    }
     function decodePresence(value) {
       if (value === null || value === void 0) return null;
       if (!isRecord(value)) return void 0;
@@ -424,8 +437,11 @@ window.__ModuleLoader__.load({
       const rowShape = shape;
       const current = versionOrNull(value.current, rowShape, "current");
       const target = versionOrNull(value.target, rowShape, "target");
+      const latest = decodeLatest(value.latest, rowShape);
       const releaseUrl = nullableString(value.releaseUrl);
-      if (current === void 0 || target === void 0 || releaseUrl === void 0) return void 0;
+      if (current === void 0 || target === void 0 || latest === void 0 || releaseUrl === void 0) {
+        return void 0;
+      }
       if (releaseUrl !== null && !validHttpsUrl(releaseUrl)) return void 0;
       const detail = stringValue(value.detail);
       const risk = stringValue(value.risk);
@@ -451,6 +467,7 @@ window.__ModuleLoader__.load({
         state,
         current,
         target,
+        latest,
         detail,
         releaseAvailable: value.releaseAvailable,
         releaseUrl,
@@ -614,20 +631,21 @@ window.__ModuleLoader__.load({
                       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "dsh-deps-id", title: row.id, children: row.id })
                     ] }),
                     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-subline", children: [
-                      current === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
-                        "span",
-                        {
-                          className: "dsh-deps-versions",
-                          title: row.target === null ? current : `${current} \u2192 ${row.target}`,
-                          children: [
-                            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: current }),
-                            row.target === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-                              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-deps-arrow", "aria-hidden": "true", children: "\u2192" }),
-                              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { title: row.target, children: row.target })
-                            ] })
-                          ]
-                        }
-                      ),
+                      row.shape === "presence" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-versions", children: [
+                        current === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+                          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-deps-version-label", children: row.shape === "range" ? t("row.running") : t("row.pinned") }),
+                          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { title: current, children: current }),
+                          row.shape === "range" || row.target === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+                            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-deps-arrow", "aria-hidden": "true", children: "\u2192" }),
+                            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-deps-sr", children: t("row.targetLabel") }),
+                            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { title: row.target, children: row.target })
+                          ] })
+                        ] }),
+                        row.latest === null ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-deps-latest dsh-deps-latest-missing", children: t("row.latestUnavailable") }) : row.latest !== current && row.latest !== row.target ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-latest", children: [
+                          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-deps-version-label", children: t("row.latest") }),
+                          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { title: row.latest, children: row.latest })
+                        ] }) : null
+                      ] }),
                       row.presence === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-deps-presence", children: [
                         t("row.presence"),
                         ": ",
@@ -664,7 +682,7 @@ window.__ModuleLoader__.load({
                 ] }),
                 row.update.followUp.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.followUp") }),
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: row.update.followUp.map((step) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: step }, step)) }) })
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: row.update.followUp.map((step) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: refreshStep(row, step) }, step)) }) })
                 ] }),
                 row.releaseUrl !== null && validHttpsUrl(row.releaseUrl) ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.release") }),
@@ -1066,9 +1084,13 @@ window.__ModuleLoader__.load({
     .dsh-deps-name { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: 14px; font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
     .dsh-deps-id { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--dsw-alias-label-tertiary); font-family: var(--dsw-font-markdown-code-font-family, ui-monospace, SFMono-Regular, Consolas, monospace); font-size: 12px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
     .dsh-deps-subline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }
-    .dsh-deps-versions { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; color: var(--dsw-alias-label-secondary); font-family: var(--dsw-font-markdown-code-font-family, ui-monospace, SFMono-Regular, Consolas, monospace); }
-    .dsh-deps-versions code { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .dsh-deps-arrow { color: var(--dsw-alias-label-tertiary); }
+    .dsh-deps-versions { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; color: var(--dsw-alias-label-secondary); }
+    .dsh-deps-versions code { max-width: 22ch; overflow: hidden; font-family: var(--dsw-font-markdown-code-font-family, ui-monospace, SFMono-Regular, Consolas, monospace); text-overflow: ellipsis; white-space: nowrap; }
+    .dsh-deps-version-label { color: var(--dsw-alias-label-tertiary); font-size: 11px; font-weight: 500; letter-spacing: 0.02em; }
+    .dsh-deps-arrow { margin-left: 2px; color: var(--dsw-alias-label-tertiary); }
+    .dsh-deps-latest { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; }
+    .dsh-deps-latest-missing { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+    .dsh-deps-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%); }
     .dsh-deps-presence { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .dsh-deps-reason { min-width: 0; color: var(--dsw-alias-label-tertiary); font-weight: 400; }
     .dsh-deps-statuscol { display: flex; align-items: center; justify-content: flex-end; min-width: 0; }
@@ -1233,6 +1255,11 @@ window.__ModuleLoader__.load({
       "state.attemptFailed": "The latest attempt did not complete; affected rows report could not check.",
       "row.select": "Select {name} for the update plan",
       "row.unpinned": "Not pinned",
+      "row.pinned": "Pinned",
+      "row.running": "Running",
+      "row.latest": "Latest",
+      "row.latestUnavailable": "Latest unavailable",
+      "row.targetLabel": "Plan target",
       "row.presence": "Machine",
       "row.notSelectable": "Not selectable",
       "row.assess": "Ask the agent to assess this release",
