@@ -94,11 +94,13 @@ the record is gone.
 An open draft supplies the reset's revision fence, so a concurrent write is
 reported as a conflict instead of being overwritten. A sibling draft retained
 across a reset advances to the new revision only when the increment is
-attributable: the response is accepted, the revision moved by exactly one, and
-every reset path now holds its inherited value. Otherwise the original fence
-stays and the next save conflicts until the user reconciles or discards it. A
-configured secret nested inside a read-only container is shown as a path-level
-configured marker, never as a value.
+attributable: the response is accepted, reset could not have been a no-op, the
+revision moved by exactly one, and every reset path now holds its inherited
+value (an absent stored override counts). Otherwise the original fence stays; a
+later save proceeds while that revision is still current and conflicts only once
+the Host revision has advanced beyond it. A configured secret nested inside a
+read-only container is shown as a path-level configured marker, never as a
+value.
 
 ## Export
 

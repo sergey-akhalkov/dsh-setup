@@ -498,14 +498,14 @@ describe('settings page states', () => {
     })
     tree = renderPage(initial, forms)
     click(tree, t('formReset'))
-    // The successful reset advances 3 → 4 and writes the inherited count.
+    // The successful reset advances 3 → 4 and drops the last stored override.
     revision = 4
-    user = { count: 3 }
+    user = {}
     releaseReset?.(true)
     await flush()
     // The retained sibling draft is attributable to the reset and saves at 4.
     tree = renderPage(
-      mirrorOf([namespaceView({ revision: 4, user: { count: 3 }, value: { ...VALUE, count: 3 } })]),
+      mirrorOf([namespaceView({ revision: 4, user: undefined, value: { ...VALUE } })]),
       forms,
     )
     click(tree, t('formSave'))
@@ -513,10 +513,19 @@ describe('settings page states', () => {
     expect(expected).toEqual([3, 4])
   })
 
-  it('keeps the original fence when another writer advances before a no-op reset ack', async () => {
+  it('keeps the original fence when an explicit default makes reset a possible no-op', async () => {
+    const schema = {
+      uid: 7_000,
+      refs: {
+        '7000': { type: 'object', meta: {}, dict: { count: 12, name: 13, sweepAt: 7001 } },
+        '12': { type: 'number', meta: { default: 3, min: 0, max: 10 } },
+        '13': { type: 'string', meta: { default: 'dsh' } },
+        '7001': { type: 'string', meta: { hidden: true } },
+      },
+    }
+    const base = { count: 3, name: 'dsh' }
     let revision = 3
-    const user: Record<string, unknown> = { name: 'external' }
-    const base: Record<string, unknown> = { ...BASE, count: 3 }
+    let user: Record<string, unknown> = { count: 3, sweepAt: '05:00' }
     let releaseReset: ((accepted: boolean) => void) | undefined
     const expected: number[] = []
     const forms: ConfigFormsLike = {
@@ -538,7 +547,26 @@ describe('settings page states', () => {
         ensure: async () => undefined,
       }),
     }
-    const initial = mirrorOf([namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })])
+    const initial = mirrorOf([
+      namespaceView({
+        schema,
+        revision: 3,
+        user: { count: 3, sweepAt: '05:00' },
+        base,
+        value: { count: 3, name: 'dsh' },
+        secrets: [],
+      }),
+    ])
+    const updated = mirrorOf([
+      namespaceView({
+        schema,
+        revision: 4,
+        user: { count: 3, sweepAt: '05:00', name: 'external' },
+        base,
+        value: { count: 3, name: 'external' },
+        secrets: [],
+      }),
+    ])
     let tree = renderPage(initial, forms)
     const rowButton = walk(tree).find((el) => el.type === 'button')
     if (rowButton === undefined) throw new Error('row button missing')
@@ -553,16 +581,10 @@ describe('settings page states', () => {
     })
     tree = renderPage(initial, forms)
     click(tree, t('formReset'))
-    // Another writer changes the drafted sibling to revision 4 before the
-    // boolean reset acknowledgement arrives.
+    // The explicit default already equals its inherited value, so Reset could
+    // be a no-op; the external sibling edit arrives before the ack.
     revision = 4
-    const updated = mirrorOf([
-      namespaceView({
-        revision: 4,
-        user: { name: 'external' },
-        value: { ...VALUE, name: 'external' },
-      }),
-    ])
+    user = { count: 3, sweepAt: '05:00', name: 'external' }
     tree = renderPage(updated, forms)
     releaseReset?.(true)
     await flush()

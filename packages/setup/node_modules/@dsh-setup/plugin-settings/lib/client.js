@@ -1148,12 +1148,17 @@ window.__ModuleLoader__.load({
         });
       };
       const confirmedResetRevision = (target, previous, paths) => {
-        const snapshot2 = configForms.get(target.id).getSnapshot();
-        if (paths.length === 0 || snapshot2.revision !== previous + 1) return void 0;
-        if (snapshot2.user === void 0 && snapshot2.base === void 0) return void 0;
-        const applied = paths.every(
-          (path) => Object.is(getPath(snapshot2.user, path), getPath(snapshot2.base, path))
+        const couldBeNoop = paths.every(
+          (path) => Object.is(getPath(target.user, path), getPath(target.base, path))
         );
+        if (paths.length === 0 || couldBeNoop) return void 0;
+        const snapshot2 = configForms.get(target.id).getSnapshot();
+        if (snapshot2.revision !== previous + 1) return void 0;
+        if (snapshot2.user === void 0 && snapshot2.base === void 0) return void 0;
+        const applied = paths.every((path) => {
+          const effective = hasPath(snapshot2.user, path) ? getPath(snapshot2.user, path) : getPath(snapshot2.base, path);
+          return Object.is(effective, getPath(snapshot2.base, path));
+        });
         return applied ? snapshot2.revision : void 0;
       };
       const clearSubmitted = (id, submitted, confirmed) => {

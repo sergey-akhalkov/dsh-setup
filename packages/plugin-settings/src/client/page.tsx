@@ -24,6 +24,7 @@ import type { Translate } from './locale.ts'
 import {
   type FieldModel,
   getPath,
+  hasPath,
   type MirrorSnapshot,
   matchesQuery,
   pathKey,
@@ -594,12 +595,24 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     previous: number,
     paths: readonly (readonly string[])[],
   ): number | undefined => {
-    const snapshot = configForms.get(target.id).getSnapshot()
-    if (paths.length === 0 || snapshot.revision !== previous + 1) return undefined
-    if (snapshot.user === undefined && snapshot.base === undefined) return undefined
-    const applied = paths.every((path) =>
-      Object.is(getPath(snapshot.user, path), getPath(snapshot.base, path)),
+    // If every reset path already held its inherited value, Reset could have
+    // succeeded without advancing the revision; a boolean ack cannot tell who
+    // moved it, so the retained draft keeps its original fence.
+    const couldBeNoop = paths.every((path) =>
+      Object.is(getPath(target.user, path), getPath(target.base, path)),
     )
+    if (paths.length === 0 || couldBeNoop) return undefined
+    const snapshot = configForms.get(target.id).getSnapshot()
+    if (snapshot.revision !== previous + 1) return undefined
+    if (snapshot.user === undefined && snapshot.base === undefined) return undefined
+    const applied = paths.every((path) => {
+      // The Host may drop the stored override; absence still means the field
+      // now resolves to its inherited value.
+      const effective = hasPath(snapshot.user, path)
+        ? getPath(snapshot.user, path)
+        : getPath(snapshot.base, path)
+      return Object.is(effective, getPath(snapshot.base, path))
+    })
     return applied ? snapshot.revision : undefined
   }
   /**
