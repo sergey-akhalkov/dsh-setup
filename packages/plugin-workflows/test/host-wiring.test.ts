@@ -11580,7 +11580,10 @@ describe('engine-owned gates', () => {
     expect(text).toContain('workflows { action: "note"')
     expect(text).toContain('git add -A :/; git add -f ":(top)openspec/changes/auth"')
     expect(text).toContain('git commit --allow-empty -m "lane checkpoint before fan-out"')
-    expect(text).toContain('git worktree add ../wt-auth-1 -b lane-auth-1')
+    // The worktree path is relative to the workspace, whose depth differs between
+    // a developer checkout and CI; assert the command shape, not the prefix.
+    expect(text).toContain('git worktree add ')
+    expect(text).toContain('wt-auth-1 -b lane-auth-1')
     expect(text).toContain('Do not tick tasks.md')
     expect(text.indexOf('lane checkpoint before fan-out')).toBeLessThan(text.indexOf('subagent('))
   })
