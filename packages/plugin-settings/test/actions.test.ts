@@ -23,6 +23,8 @@ interface FakeBehaviour {
   readonly afterFreshRevision?: number
   readonly initialStatus?: 'idle' | 'ready'
   readonly mutate?: (call: FakeCall, index: number) => Promise<boolean> | boolean
+  /** Per-row current writability, as each controller reports it. */
+  readonly writable?: (id: string) => boolean
   /** A forced fresh read, as the installed mirror's `load` performs. */
   readonly load?: () => Promise<void>
   /** The read resolves but records this refresh failure, as the mirror does. */
@@ -48,25 +50,24 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
     status: behaviour.initialStatus ?? ('ready' as 'idle' | 'ready'),
     error: null as string | null,
   }
-  const snapshot = (): ConfigFormSnapshotLike => ({
+  const snapshot = (writable: boolean): ConfigFormSnapshotLike => ({
     revision: state.reloaded
       ? (behaviour.afterFreshRevision ?? behaviour.afterRevision ?? behaviour.revision ?? 3)
       : (behaviour.afterRevision ?? behaviour.revision ?? 3),
-    writable: true,
+    writable,
   })
-  const form = {
-    getSnapshot: snapshot,
-    async mutate(ops: readonly SettingsOp[], revision?: number): Promise<boolean> {
-      const call = { id: '', ops, ...(revision === undefined ? {} : { revision }) }
-      calls.push(call)
-      return behaviour.mutate === undefined ? true : behaviour.mutate(call, calls.length - 1)
-    },
-  }
   return {
     forms: {
       get(id: string) {
         reads.push(id)
-        return { ...form, mutate: (ops, revision) => form.mutate(ops, revision) }
+        return {
+          getSnapshot: () => snapshot(behaviour.writable?.(id) ?? true),
+          async mutate(ops: readonly SettingsOp[], revision?: number): Promise<boolean> {
+            const call = { id, ops, ...(revision === undefined ? {} : { revision }) }
+            calls.push(call)
+            return behaviour.mutate === undefined ? true : behaviour.mutate(call, calls.length - 1)
+          },
+        }
       },
       describe: () => ({
         getSnapshot: () => ({
@@ -386,6 +387,32 @@ describe('apply-only import', () => {
       results: [{ id: 'dsh-setup-worktrees', status: 'unchanged' }],
     })
     expect(calls).toEqual([])
+  })
+
+  it('rechecks writability before each row and keeps completed results', async () => {
+    const { forms, calls } = fakeForms({ writable: (id) => id !== 'dsh-setup-workflows' })
+    const outcome = await importSettings(
+      forms,
+      [settingsRow(), settingsRow({ ns: 'dsh-setup-workflows' })],
+      doc({
+        'dsh-setup-worktrees': { count: 7 },
+        'dsh-setup-workflows': { count: 7 },
+      }),
+    )
+    if (!outcome.ok) throw new Error('unexpected refusal')
+    expect(outcome.results).toEqual(
+      expect.arrayContaining([
+        { id: 'dsh-setup-worktrees', status: 'applied' },
+        {
+          id: 'dsh-setup-workflows',
+          status: 'rejected',
+          classification: 'refused',
+          reason: 'the profile is read-only',
+        },
+      ]),
+    )
+    expect(outcome.results).toHaveLength(2)
+    expect(calls.map((call) => call.id)).toEqual(['dsh-setup-worktrees'])
   })
 
   it('reports a missing row and keeps applying the rest', async () => {

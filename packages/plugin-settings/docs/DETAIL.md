@@ -16,7 +16,10 @@ apply live stay out of the forms and are named in the file-only note.
   `Explicit value` marker when the profile layer carries at least one field.
 - A form with boolean, bounded-number, string, and scalar-literal-choice
   controls, plus one nested plain-object group. A field control shows its
-  inherited value and whether the profile records an explicit value.
+  inherited value and whether the profile records an explicit value. An absent
+  optional string renders as an empty input with the absence in a placeholder,
+  and an absent literal choice shows an empty placeholder option; typing or
+  selecting stages a real value, never an absence marker.
 - Read-only entries with their reason for arrays, maps, object unions, other
   unsupported schema shapes, secret slots, schema-disabled fields, and
   unevaluated `!!js` expressions. The page counts the expressions and
@@ -31,6 +34,9 @@ apply live stay out of the forms and are named in the file-only note.
   as a generic refusal otherwise; a request that raises is reported as
   unconfirmed, with a fresh read when the mirror exposes one and otherwise the
   last observed revision. The draft stays visible in every failure case.
+  Returning a path to its current effective value removes that path from the
+  draft and deletes an empty row draft, so the next edit captures the revision
+  current at that edit.
 - When the profile is read-only the form disables save, reset, and import and
   says so; export remains available.
 
@@ -122,8 +128,10 @@ version-1 document:
 - Only the mirror's explicit (`user`-layer) values travel; a listed row with
   only inherited values produces no entry. The file never contains a secret,
   an unevaluated expression, an array, a map, an object union, a timestamp, or
-  a host name. Arrays, maps, object unions, expressions, disabled fields, and
-  configured secrets at any depth are counted and reported as excluded values.
+  a host name. Arrays, maps, object unions, expressions, disabled fields,
+  schema-hidden fields with an explicit user value, and configured secrets at
+  any depth are counted and reported as excluded values, independently of
+  whether a control renders them.
 - Portable values are scalars, scalar literal choices (including a numeric or
   boolean menu choice, not only a string enum), and scalar leaves of nested
   plain-object groups.
@@ -163,9 +171,12 @@ configuration.
 - The import always plans from the mirror snapshot current when the file read
   finishes, not the preview captured at selection. A stale snapshot must
   complete a successful refresh before any import; a failed refresh or a
-  refreshed read-only profile refuses without writing. The file control is
-  locked from selection through read, refresh, and apply, and an unreadable
-  file replaces the previous report with a file-read refusal and writes nothing.
+  refreshed read-only profile refuses without writing. Writability is also
+  rechecked before each row write: a profile that turns read-only mid-import
+  keeps the rows already completed and refuses the remaining rows without a
+  mutation. The file control is locked from selection through read, refresh, and
+  apply, and an unreadable file replaces the previous report with a file-read
+  refusal and writes nothing.
 
 Import preserves **effective values**, not stored override records. When a
 write makes a row equal to its inherited config, the Host may drop explicit

@@ -65,6 +65,7 @@ window.__ModuleLoader__.load({
       formExplicitDefault: "Explicit default (same as inherited)",
       formInherited: "Inherited: {value}",
       formInheritingNone: "No inherited value",
+      formChoiceNone: "Choose a value",
       formResetNote: "Reset restores the inherited values in one write and discards this row\u2019s unsaved drafts. If the result equals the inherited config, the Host may remove the stored profile config of the row, including explicit defaults the reset did not name; their effective values are unchanged. A secret field is never named, so its effective value is unchanged; an explicit secret record equal to the inherited value can be dropped with the rest of the stored row config.",
       formResetDefaultNote: "A field still recorded equal to its inherited value is shown as an explicit default.",
       formDisabled: "This field is disabled in its schema and cannot be edited.",
@@ -206,6 +207,7 @@ window.__ModuleLoader__.load({
         editable: [],
         declaresEditable: false,
         excluded: 0,
+        hiddenExcluded: 0,
         expressions: 0,
         unsupported: 0,
         hasExplicit: false
@@ -215,6 +217,21 @@ window.__ModuleLoader__.load({
       if (typeof envelope.refs !== "object" || envelope.refs === null) return empty();
       const schema = envelope;
       const root = nodeOf(schema, schema.uid);
+      const countHidden = (node, path) => {
+        let count = 0;
+        for (const [key, ref] of Object.entries(node.dict ?? {})) {
+          const child = nodeOf(schema, ref);
+          if (child === void 0) continue;
+          const childPath = [...path, key];
+          if (child.meta?.hidden === true) {
+            if (!secretAt(secrets, childPath) && hasPath(namespace.user, childPath)) count += 1;
+          } else if (child.type === "object") {
+            count += countHidden(child, childPath);
+          }
+        }
+        return count;
+      };
+      const hiddenExcluded = root === void 0 ? 0 : root.meta?.hidden === true ? secretAt(secrets, []) || !hasPath(namespace.user, []) ? 0 : 1 : countHidden(root, []);
       const rootSecret = secretAt(secrets, []) || root?.meta?.role === "secret";
       const declaresEditable = (node, path) => {
         if (node.meta?.role === "secret" || node.meta?.disabled === true || secretAt(secrets, path)) {
@@ -324,6 +341,7 @@ window.__ModuleLoader__.load({
           editable: [],
           declaresEditable: declares,
           excluded,
+          hiddenExcluded,
           expressions,
           unsupported,
           hasExplicit
@@ -341,6 +359,7 @@ window.__ModuleLoader__.load({
         editable,
         declaresEditable: declares,
         excluded,
+        hiddenExcluded,
         expressions,
         unsupported,
         hasExplicit
@@ -475,6 +494,7 @@ window.__ModuleLoader__.load({
       const excluded = { count: 0 };
       const entries = [];
       for (const row of view.knownRows) {
+        excluded.count += row.model.hiddenExcluded;
         countConfiguredSecrets(row, excluded);
         if (isExpression(row.user)) {
           excluded.count += 1;
@@ -730,6 +750,15 @@ window.__ModuleLoader__.load({
           results.push({ id: plan.id, status: "unchanged" });
           continue;
         }
+        if (!forms.get(plan.row.id).getSnapshot().writable) {
+          results.push({
+            id: plan.id,
+            status: "rejected",
+            classification: "refused",
+            reason: "the profile is read-only"
+          });
+          continue;
+        }
         const outcome = await write(forms, plan.row, plan.ops);
         if (outcome.kind === "saved") results.push({ id: plan.id, status: "applied" });
         else if (outcome.kind === "conflict") {
@@ -894,7 +923,7 @@ window.__ModuleLoader__.load({
         const selected = choices.findIndex((choice) => choice === current);
         control = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-setup-control", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { htmlFor: id, children: field.label }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
             "select",
             {
               id,
@@ -904,7 +933,10 @@ window.__ModuleLoader__.load({
                 const choice = choices[Number(event.target.value)];
                 if (choice !== void 0) onEdit(key, choice);
               },
-              children: choices.map((choice, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: String(index), children: String(choice) }, `${typeof choice}:${String(choice)}`))
+              children: [
+                selected === -1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", disabled: true, children: t("formChoiceNone") }) : null,
+                choices.map((choice, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: String(index), children: String(choice) }, `${typeof choice}:${String(choice)}`))
+              ]
             }
           )
         ] });
@@ -938,7 +970,8 @@ window.__ModuleLoader__.load({
             {
               id,
               type: "text",
-              value: typeof current === "string" ? current : valueText(current),
+              value: typeof current === "string" ? current : current === void 0 ? "" : valueText(current),
+              placeholder: current === void 0 ? t("formInheritingNone") : void 0,
               disabled: fieldReadOnly,
               onChange: (event) => {
                 onEdit(key, event.target.value);
@@ -959,6 +992,14 @@ window.__ModuleLoader__.load({
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: props.t("fileOnlyIntro") }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: FILE_ONLY_KEYS.map((key) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: props.t(key) }, key)) })
       ] });
+    }
+    function findField(fields, key) {
+      for (const field of fields) {
+        if (pathKey(field.path) === key) return field;
+        const child = findField(field.children ?? [], key);
+        if (child !== void 0) return child;
+      }
+      return void 0;
     }
     function hiddenConfiguredSecrets(row) {
       const rendered = /* @__PURE__ */ new Set();
@@ -1312,13 +1353,24 @@ window.__ModuleLoader__.load({
               readOnly: !view.writable,
               editingDisabled: pendingRow === row.id,
               onEdit: (key, value) => {
+                const field = findField(row.model.fields, key);
                 setDrafts((previous) => {
-                  const current = previous[row.id] ?? { revision: row.revision, values: {} };
+                  const current = previous[row.id];
+                  if (field !== void 0 && sameScalar(field, value)) {
+                    if (current === void 0) return previous;
+                    const values = { ...current.values };
+                    delete values[key];
+                    const next = { ...previous };
+                    if (Object.keys(values).length === 0) delete next[row.id];
+                    else next[row.id] = { revision: current.revision, values };
+                    return next;
+                  }
+                  const base = current ?? { revision: row.revision, values: {} };
                   return {
                     ...previous,
                     [row.id]: {
-                      revision: current.revision,
-                      values: { ...current.values, [key]: value }
+                      revision: base.revision,
+                      values: { ...base.values, [key]: value }
                     }
                   };
                 });

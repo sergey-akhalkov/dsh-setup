@@ -86,6 +86,8 @@ export interface FormModel {
   readonly declaresEditable: boolean
   /** Explicit values that cannot travel in an export (expressions and containers). */
   readonly excluded: number
+  /** Hidden schema fields with an explicit user value, counted for export. */
+  readonly hiddenExcluded: number
   readonly expressions: number
   readonly unsupported: number
   readonly hasExplicit: boolean
@@ -263,6 +265,7 @@ export function buildFormModel(namespace: NamespaceView): FormModel {
       editable: [],
       declaresEditable: false,
       excluded: 0,
+      hiddenExcluded: 0,
       expressions: 0,
       unsupported: 0,
       hasExplicit: false,
@@ -272,6 +275,29 @@ export function buildFormModel(namespace: NamespaceView): FormModel {
   if (typeof envelope.refs !== 'object' || envelope.refs === null) return empty()
   const schema = envelope as SchemaEnvelope
   const root = nodeOf(schema, schema.uid)
+  const countHidden = (node: SchemaNode, path: readonly string[]): number => {
+    let count = 0
+    for (const [key, ref] of Object.entries(node.dict ?? {})) {
+      const child = nodeOf(schema, ref)
+      if (child === undefined) continue
+      const childPath = [...path, key]
+      if (child.meta?.hidden === true) {
+        // Hidden fields never render, so the export must count them here.
+        if (!secretAt(secrets, childPath) && hasPath(namespace.user, childPath)) count += 1
+      } else if (child.type === 'object') {
+        count += countHidden(child, childPath)
+      }
+    }
+    return count
+  }
+  const hiddenExcluded =
+    root === undefined
+      ? 0
+      : root.meta?.hidden === true
+        ? secretAt(secrets, []) || !hasPath(namespace.user, [])
+          ? 0
+          : 1
+        : countHidden(root, [])
   // A root secret slot or role covers every descendant; it never appears in a
   // child path, so carry it down instead of testing each path against it.
   const rootSecret = secretAt(secrets, []) || root?.meta?.role === 'secret'
@@ -410,6 +436,7 @@ export function buildFormModel(namespace: NamespaceView): FormModel {
       editable: [],
       declaresEditable: declares,
       excluded,
+      hiddenExcluded,
       expressions,
       unsupported,
       hasExplicit,
@@ -428,6 +455,7 @@ export function buildFormModel(namespace: NamespaceView): FormModel {
     editable,
     declaresEditable: declares,
     excluded,
+    hiddenExcluded,
     expressions,
     unsupported,
     hasExplicit,

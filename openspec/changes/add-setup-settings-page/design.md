@@ -70,6 +70,11 @@ live requirement.
 
 The list is filtered by the `dsh-setup-` id prefix and pinned by a test.
 
+Controls keep absence out of editable values: an absent optional string renders empty with the absence
+in a placeholder, and an absent literal choice gets an empty placeholder option. Reverting a staged
+path to its effective value removes it from the draft (and deletes an empty row draft), so a stale
+revision cannot linger on a form that looks clean.
+
 ### Volatile only where a consumer reads the field per operation
 
 A listed field is declared `.volatile()` and every consumer reads `.get()` at use time. Converted:
@@ -94,8 +99,9 @@ Excluded, each with the reason the page states:
 - Mirrored checkpoint thresholds (`goal-continuity.checkpoint.minToolCalls`, `requireWrite`,
   `stepInterval`, `bottleneckAge`, `enforceParallel`, and the workflows `checkpointApplicability.*`
   copies): the accepted workflows spec requires the two rows to agree, so both sides stay file-only.
-- Structural or restart-bound rows: `workflows.verify.commands`, `workflows.reviewers`,
-  `mcp-lazy.servers`, `observability.rows`/`hypotheses`, `worktrees.sweepAt` (timer re-arm).
+- Structural or restart-bound rows: the workflow checkpoint mirror, `workflows.verify.commands`,
+  `workflows.reviewers`, `mcp-lazy.servers`, `observability.rows`/`hypotheses`, `worktrees.sweepAt`
+  (timer re-arm).
 
 No change-notification subscription is needed for the converted fields: each is read per operation
 (per sweep decision including the final removal check, per close, per ask answer, per review attempt).
@@ -130,8 +136,9 @@ keys sorted, two-space indent, trailing newline, no timestamp, host name, or sec
 what the settings surface exposes — the volatile subtrees of setup rows. A scalar literal union is a
 portable value (the worktree cleanup policy is one), while arrays, maps, object unions, and
 unevaluated expressions cannot be reproduced and are excluded with a count. A nested plain-object
-group is exported because its scalar leaves are portable. JSON rather than YAML: native to the client,
-already the wire shape, and diffable.
+group is exported because its scalar leaves are portable. Schema-hidden fields never render, but an
+explicit user value there still contributes one exclusion. JSON rather than YAML: native to the
+client, already the wire shape, and diffable.
 
 ### Import applies effective values and never removes them
 
@@ -152,7 +159,9 @@ against the field before schema validation — `null` is always rejected, a bool
 number must be a finite number, a string must be a string, and a literal choice must be one of the
 schema's literals (this order matters because schema resolution can normalize `null` to the default);
 compute set ops only for values that differ from the current effective value; submit one atomic
-`configForms.mutate` with the revision read. No `unset` is ever emitted.
+`configForms.mutate` with the revision read. No `unset` is ever emitted. Writability is rechecked
+against each row's current controller before its mutation: a profile that turns read-only mid-import
+keeps completed results and refuses the remaining rows.
 
 Classification: `applied` on success; `unchanged` when no value differs; `missing` for an unknown row;
 `rejected` on any validation, shape, or write refusal (a conflict when the revision advanced,

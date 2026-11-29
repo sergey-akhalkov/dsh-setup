@@ -98,6 +98,28 @@ describe('deterministic export', () => {
     expect(result.excluded).toBe(1)
   })
 
+  it('counts a hidden array from the projected user layer', () => {
+    const schema = {
+      uid: 100,
+      refs: {
+        '100': { type: 'object', meta: {}, dict: { count: 12, hiddenList: 1000 } },
+        '12': { type: 'number', meta: { default: 3, min: 0, max: 10 } },
+        '1000': { type: 'array', meta: { hidden: true, default: [] }, inner: 13 },
+        '13': { type: 'string', meta: {} },
+      },
+    }
+    const hidden = row({
+      schema,
+      base: { count: 3, hiddenList: [] },
+      user: { count: 7, hiddenList: ['x'] },
+      value: { count: 7, hiddenList: ['x'] },
+      secrets: [],
+    })
+    const result = exportDocument(settingsViewOf([hidden]))
+    expect(result.document.settings['dsh-setup-worktrees']).toEqual({ count: 7 })
+    expect(result.excluded).toBe(1)
+  })
+
   it('counts a configured secret on a root-expression row', () => {
     const expression = row({
       user: { __jsExpr: 'loadSettings()' },

@@ -751,6 +751,184 @@ describe('settings page states', () => {
     expect(expected).toEqual([3, 4])
   })
 
+  it('clears a reverted path so the next edit uses the current revision', async () => {
+    const expected: number[] = []
+    const forms = fakeForms(async (_ops, revision) => {
+      expected.push(revision ?? -1)
+      return true
+    }, 4)
+    const initial = mirrorOf([namespaceView({ user: { count: 3 }, value: { ...VALUE, count: 3 } })])
+    let tree = renderPage(initial, forms)
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(initial, forms)
+    const count = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
+    )
+    if (count === undefined) throw new Error('count input missing')
+    ;(count.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '7' },
+    })
+    tree = renderPage(initial, forms)
+    const reverted = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
+    )
+    if (reverted === undefined) throw new Error('count input missing')
+    ;(reverted.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '3' },
+    })
+    tree = renderPage(initial, forms)
+    expect(button(tree, t('formDiscard'))?.props.disabled).toBe(true)
+    // The mirror advances; a fresh edit must capture revision 4, not 3.
+    const advanced = mirrorOf([namespaceView({ revision: 4, user: { count: 3 } })])
+    tree = renderPage(advanced, forms)
+    const name = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-name',
+    )
+    if (name === undefined) throw new Error('name input missing')
+    ;(name.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'fresh' },
+    })
+    tree = renderPage(advanced, forms)
+    click(tree, t('formSave'))
+    await flush()
+    expect(expected).toEqual([4])
+  })
+
+  it('renders an absent optional string as empty and saves the typed value', async () => {
+    const schema = {
+      uid: 100,
+      refs: {
+        '100': { type: 'object', meta: {}, dict: { note: 1000 } },
+        '1000': { type: 'string', meta: {} },
+      },
+    }
+    const snapshot = mirrorOf([
+      namespaceView({ schema, base: {}, user: undefined, value: {}, secrets: [] }),
+    ])
+    const writes: unknown[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops)
+      return true
+    })
+    let tree = renderPage(snapshot, forms)
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(snapshot, forms)
+    const note = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-note',
+    )
+    if (note === undefined) throw new Error('note input missing')
+    expect(note.props.value).toBe('')
+    ;(note.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'team' },
+    })
+    tree = renderPage(snapshot, forms)
+    click(tree, t('formSave'))
+    await flush()
+    expect(writes[0]).toEqual([{ op: 'set', path: ['note'], value: 'team' }])
+  })
+
+  it('offers an empty placeholder and saves the first literal of an absent choice', async () => {
+    const schema = {
+      uid: 100,
+      refs: {
+        '100': { type: 'object', meta: {}, dict: { mode: 1000 } },
+        '1000': { type: 'union', meta: {}, list: [1001] },
+        '1001': { type: 'const', meta: {}, value: 'managed' },
+      },
+    }
+    const snapshot = mirrorOf([
+      namespaceView({ schema, base: {}, user: undefined, value: {}, secrets: [] }),
+    ])
+    const writes: unknown[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops)
+      return true
+    })
+    let tree = renderPage(snapshot, forms)
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(snapshot, forms)
+    const select = walk(tree).find((el) => el.type === 'select')
+    if (select === undefined) throw new Error('choice select missing')
+    expect(select.props.value).toBe('')
+    const placeholder = walk(tree).find((el) => el.type === 'option' && el.props.value === '')
+    expect(placeholder).toBeDefined()
+    ;(select.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '0' },
+    })
+    tree = renderPage(snapshot, forms)
+    click(tree, t('formSave'))
+    await flush()
+    expect(writes[0]).toEqual([{ op: 'set', path: ['mode'], value: 'managed' }])
+  })
+
+  it('keeps a dirty draft after an unconfirmed save', async () => {
+    const forms = fakeForms(async () => {
+      throw new Error('connection lost')
+    })
+    const snapshot = mirrorOf([
+      namespaceView({ user: { count: 3 }, value: { ...VALUE, count: 3 } }),
+    ])
+    let tree = renderPage(snapshot, forms)
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(snapshot, forms)
+    const count = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
+    )
+    if (count === undefined) throw new Error('count input missing')
+    ;(count.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '9' },
+    })
+    tree = renderPage(snapshot, forms)
+    click(tree, t('formSave'))
+    await flush()
+    tree = renderPage(snapshot, forms)
+    expect(textOf(tree)).toContain('connection lost')
+    expect(
+      walk(tree).find(
+        (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
+      )?.props.value,
+    ).toBe('9')
+  })
+
+  it('keeps a dirty draft after an unconfirmed reset', async () => {
+    const forms = fakeForms(async () => {
+      throw new Error('connection lost')
+    })
+    const snapshot = mirrorOf([
+      namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } }),
+    ])
+    let tree = renderPage(snapshot, forms)
+    const rowButton = walk(tree).find((el) => el.type === 'button')
+    if (rowButton === undefined) throw new Error('row button missing')
+    ;(rowButton.props.onClick as () => void)()
+    tree = renderPage(snapshot, forms)
+    const count = walk(tree).find(
+      (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
+    )
+    if (count === undefined) throw new Error('count input missing')
+    ;(count.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '9' },
+    })
+    tree = renderPage(snapshot, forms)
+    click(tree, t('formReset'))
+    await flush()
+    tree = renderPage(snapshot, forms)
+    expect(textOf(tree)).toContain('connection lost')
+    expect(
+      walk(tree).find(
+        (el) => el.type === 'Input' && el.props.id === 'dsh-setup-dsh-setup-worktrees-count',
+      )?.props.value,
+    ).toBe('9')
+  })
+
   it('discards all drafts after a confirmed reset and keeps refused ones', async () => {
     const initial = mirrorOf([namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })])
     const refreshed = mirrorOf([namespaceView()])
@@ -1439,29 +1617,110 @@ describe('row form states', () => {
 })
 
 describe('file-only note', () => {
-  const phrases = [
-    'question timeout',
-    'Hindsight',
-    'checkpoint enable',
-    'watchdog',
-    'checkpointApplicability',
-    'verify commands',
-    'sweep time',
-    'MCP server',
-    'observability',
-  ]
+  const settings = [
+    {
+      name: 'question timeout and preset switch',
+      note: ['question timeout', 'preset switch'],
+      detail: ['question timeout', 'preset switch', 'derived into the preset rows'],
+      design: ['timeout is derived into preset rows', 'timed'],
+    },
+    {
+      name: 'Hindsight address, mode, autostart, and export timers',
+      note: [
+        'Hindsight server address',
+        'server mode',
+        'autostart switch',
+        'export timers',
+        'hindsight-export.json',
+      ],
+      detail: [
+        'Hindsight server address',
+        'server mode',
+        'autostart switch',
+        'export timers',
+        'hindsight-export.json',
+      ],
+      design: ['export.*', 'serverMode', 'apiUrl', 'autostart', 'hindsight-export.json'],
+    },
+    {
+      name: 'goal-continuity checkpoint switches',
+      note: ['checkpoint enable', 'automation', 'periodic'],
+      detail: ['checkpoint enable', 'automation', 'periodic'],
+      design: ['checkpoint.enabled', 'automation', 'periodic'],
+    },
+    {
+      name: 'goal-continuity idle watchdog timers',
+      note: ['idle watchdog timers', 'initial value is positive'],
+      detail: ['idle watchdog timers', 'initial value is positive'],
+      design: ['watchdog'],
+    },
+    {
+      name: 'mirrored checkpoint thresholds',
+      note: [
+        'checkpoint.minToolCalls',
+        'requireWrite',
+        'stepInterval',
+        'bottleneckAge',
+        'enforceParallel',
+        'checkpointApplicability',
+      ],
+      detail: [
+        'checkpoint.minToolCalls',
+        'requireWrite',
+        'stepInterval',
+        'bottleneckAge',
+        'enforceParallel',
+        'checkpointApplicability',
+      ],
+      design: [
+        'checkpoint.minToolCalls',
+        'requireWrite',
+        'stepInterval',
+        'bottleneckAge',
+        'enforceParallel',
+        'checkpointApplicability',
+      ],
+    },
+    {
+      name: 'workflow mirror, verify commands, and reviewers',
+      note: ['workflow checkpoint mirror', 'verify commands', 'reviewers'],
+      detail: ['workflow checkpoint mirror', 'verify commands', 'reviewers'],
+      design: ['workflow checkpoint mirror', 'workflows.verify.commands', 'workflows.reviewers'],
+    },
+    {
+      name: 'worktree sweep time',
+      note: ['worktree sweep time'],
+      detail: ['worktree sweep time'],
+      design: ['worktrees.sweepAt'],
+    },
+    {
+      name: 'MCP server fleet',
+      note: ['MCP server fleet'],
+      detail: ['MCP server fleet'],
+      design: ['mcp-lazy.servers'],
+    },
+    {
+      name: 'observability rows and hypotheses',
+      note: ['observability rows and hypotheses'],
+      detail: ['observability rows and hypotheses'],
+      design: ['observability.rows', 'hypotheses'],
+    },
+  ] as const
 
-  it('names every profile-file category', () => {
-    const text = textOf(FileOnlyNote({ t }))
-    for (const phrase of phrases) {
-      expect(text.toLowerCase()).toContain(phrase.toLowerCase())
-    }
-  })
-
-  it('documents the same categories in DETAIL.md', () => {
-    const docs = readFileSync(join(packageDir, 'docs', 'DETAIL.md'), 'utf8')
-    for (const phrase of phrases) {
-      expect(docs.toLowerCase()).toContain(phrase.toLowerCase())
+  it('names every file-only setting on the page, in DETAIL.md, and in design.md', () => {
+    const normalize = (text: string): string => text.toLowerCase().replace(/\s+/g, ' ')
+    const note = normalize(textOf(FileOnlyNote({ t })))
+    const detail = normalize(readFileSync(join(packageDir, 'docs', 'DETAIL.md'), 'utf8'))
+    const design = normalize(
+      readFileSync(
+        join(packageDir, '..', '..', 'openspec', 'changes', 'add-setup-settings-page', 'design.md'),
+        'utf8',
+      ),
+    )
+    for (const setting of settings) {
+      for (const phrase of setting.note) expect(note).toContain(phrase.toLowerCase())
+      for (const phrase of setting.detail) expect(detail).toContain(phrase.toLowerCase())
+      for (const phrase of setting.design) expect(design).toContain(phrase.toLowerCase())
     }
   })
 })

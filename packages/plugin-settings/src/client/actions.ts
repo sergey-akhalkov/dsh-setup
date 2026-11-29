@@ -196,6 +196,16 @@ export async function importSettings(
       results.push({ id: plan.id, status: 'unchanged' })
       continue
     }
+    // The profile can turn read-only while earlier rows were still writing.
+    if (!forms.get(plan.row.id).getSnapshot().writable) {
+      results.push({
+        id: plan.id,
+        status: 'rejected',
+        classification: 'refused',
+        reason: 'the profile is read-only',
+      })
+      continue
+    }
     const outcome = await write(forms, plan.row, plan.ops)
     if (outcome.kind === 'saved') results.push({ id: plan.id, status: 'applied' })
     else if (outcome.kind === 'conflict') {

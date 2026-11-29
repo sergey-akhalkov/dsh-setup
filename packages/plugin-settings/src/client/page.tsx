@@ -252,6 +252,11 @@ export function FieldControl(props: {
             if (choice !== undefined) onEdit(key, choice)
           }}
         >
+          {selected === -1 ? (
+            <option value="" disabled>
+              {t('formChoiceNone')}
+            </option>
+          ) : null}
           {choices.map((choice, index) => (
             <option key={`${typeof choice}:${String(choice)}`} value={String(index)}>
               {String(choice)}
@@ -292,7 +297,10 @@ export function FieldControl(props: {
         <Input
           id={id}
           type="text"
-          value={typeof current === 'string' ? current : valueText(current)}
+          value={
+            typeof current === 'string' ? current : current === undefined ? '' : valueText(current)
+          }
+          placeholder={current === undefined ? t('formInheritingNone') : undefined}
           disabled={fieldReadOnly}
           onChange={(event) => {
             onEdit(key, event.target.value)
@@ -323,6 +331,16 @@ export function FileOnlyNote(props: { readonly t: Translate }): ReactNode {
       </ul>
     </section>
   )
+}
+
+/** The field a draft key points at, across rendered groups. */
+function findField(fields: readonly FieldModel[], key: string): FieldModel | undefined {
+  for (const field of fields) {
+    if (pathKey(field.path) === key) return field
+    const child = findField(field.children ?? [], key)
+    if (child !== undefined) return child
+  }
+  return undefined
 }
 
 /** Configured secret paths inside read-only containers that no control renders. */
@@ -768,15 +786,28 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
             readOnly={!view.writable}
             editingDisabled={pendingRow === row.id}
             onEdit={(key, value) => {
+              const field = findField(row.model.fields, key)
               setDrafts((previous) => {
+                const current = previous[row.id]
+                if (field !== undefined && sameScalar(field, value)) {
+                  // Reverting to the effective value is not a staged change; a
+                  // stale revision must not stay attached to the next edit.
+                  if (current === undefined) return previous
+                  const values = { ...current.values }
+                  delete values[key]
+                  const next = { ...previous }
+                  if (Object.keys(values).length === 0) delete next[row.id]
+                  else next[row.id] = { revision: current.revision, values }
+                  return next
+                }
                 // The first edit captures the revision it started from; a later
                 // mirror update must not silently rebase the draft.
-                const current = previous[row.id] ?? { revision: row.revision, values: {} }
+                const base = current ?? { revision: row.revision, values: {} }
                 return {
                   ...previous,
                   [row.id]: {
-                    revision: current.revision,
-                    values: { ...current.values, [key]: value },
+                    revision: base.revision,
+                    values: { ...base.values, [key]: value },
                   },
                 }
               })

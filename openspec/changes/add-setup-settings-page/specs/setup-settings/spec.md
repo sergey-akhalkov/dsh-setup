@@ -67,6 +67,16 @@ Resetting a row SHALL submit one revision-guarded mutation with an unset operati
 
 Every interactive save or reset SHALL carry the configuration revision the page read. A refused write MUST NOT overwrite the stored value and MUST keep the user's draft visible; the page SHALL report a conflict when the revision advanced, a generic refusal otherwise, and an unconfirmed outcome when the write raises rather than returning a result.
 
+#### Scenario: Reverting an edit clears its draft
+
+- **WHEN** the user returns a staged path to its current effective value
+- **THEN** that path is removed from the draft, an empty row draft is deleted, Discard becomes disabled, and the next edit captures the revision current at that edit
+
+#### Scenario: Absent string and choice controls
+
+- **WHEN** an editable string or literal choice has no effective value
+- **THEN** the string input is empty with the absence in a placeholder or hint, the choice shows an empty placeholder option, and choosing a literal stages that value
+
 #### Scenario: Concurrent change conflicts
 
 - **WHEN** another writer changes the same row after the page read it
@@ -123,8 +133,8 @@ The page SHALL export the explicit portable values the mirror's `user` layer car
 
 #### Scenario: Non-portable value is excluded
 
-- **WHEN** an exposed value is an unevaluated expression, an array, a container union, a schema-disabled field, or a configured secret at any depth, including on a known row hidden from the form list, and a row-root expression carries a configured secret
-- **THEN** the file omits both values and the page reports how many values were excluded, including when the exported `settings` object is empty
+- **WHEN** an exposed value is an unevaluated expression, an array, a container union, a schema-disabled field, a schema-hidden field with an explicit user value, or a configured secret at any depth, including on a known row hidden from the form list, and a row-root expression carries a configured secret
+- **THEN** the file omits those values and the page reports how many values were excluded, including when the exported `settings` object is empty
 
 #### Scenario: Failed refresh keeps the last snapshot
 
@@ -208,6 +218,11 @@ Import SHALL preserve effective values rather than stored override records: when
 
 - **WHEN** the snapshot used after reopening the mirror reports a read-only profile
 - **THEN** the page refuses the import before planning and performs no mutation
+
+#### Scenario: Profile turns read-only mid-import
+
+- **WHEN** the profile becomes read-only while an import is still writing rows
+- **THEN** completed rows keep their results, and every remaining row is rechecked and reported refused without a mutation
 
 #### Scenario: Pending file read locks the selection
 
