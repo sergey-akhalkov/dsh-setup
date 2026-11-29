@@ -100,11 +100,11 @@ patch.
 - **Deployment and trust boundary**: the workflows host runs in-process on the owner's machine and
   delivers reviewer output only to the session that started the review. No remote or shared path
   is added.
-- **Exposure**: the forwarded notice carries the closing or partial reviewer text, stop reason, a
-  provider diagnostic only when supplied, and the structured result — the same material the
-  service notice carries. A rejected activation contributes a generic error notice; the gate's
-  existing bounded diagnostics are unchanged. Reviewer output is untrusted text inside the session
-  transcript.
+- **Exposure**: the forwarded notice carries the closing or partial reviewer text, the stop reason,
+  and a provider diagnostic only when supplied — the material task 1.7 names. A supplied structured
+  result stays with the workflow result and is never added to the transcript notice. A rejected
+  activation contributes a generic error notice; the gate's existing bounded diagnostics are
+  unchanged. Reviewer output is untrusted text inside the session transcript.
 - **Data loss**: none. Catalog rows are display-only; the change removes new rows, never rewrites
   or deletes historical ones. Review records, verdicts, and approvals keep their formats.
 - **P1 defect budget**: the delivery switch and notice forwarding are the failure-prone paths; a

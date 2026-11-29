@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { reviewMarkView, sameEntries } from '../src/client/review-mark-view.ts'
+import { reviewMarkView, sameEntries, sessionEntries } from '../src/client/review-mark-view.ts'
 import type { LiveReviewEntry } from '../src/client/review-store.ts'
 
 /**
@@ -59,5 +59,14 @@ describe('session review mark', () => {
     expect(sameEntries([entry()], [entry({ attempt: 2 })])).toBe(false)
     expect(sameEntries([entry()], [])).toBe(false)
     expect(sameEntries([], [entry()])).toBe(false)
+  })
+
+  it('scopes a retained batch to its session, so a switch never shows the old count', () => {
+    const state = { session: 'session-a', entries: [entry()] }
+    expect(sessionEntries(state, 'session-a')).toEqual([entry()])
+    // Switching to a session whose next read failed shows nothing, never A's batch.
+    expect(sessionEntries(state, 'session-b')).toEqual([])
+    expect(sessionEntries(state, undefined)).toEqual([])
+    expect(sessionEntries(undefined, 'session-a')).toEqual([])
   })
 })
