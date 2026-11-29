@@ -1139,6 +1139,42 @@ describe('resolved evidence descriptions', () => {
   })
 })
 
+it('verifies the preloaded record the caller read, not a concurrent file replacement', async () => {
+  const workspace = await tempWorkspace()
+  const path = '.dsh/workflows/records/spec-review/auth/spec.json'
+  const record = {
+    rule: 'spec-review',
+    change: 'auth',
+    phase: 'spec',
+    scope: 'whole',
+    digest: 'a'.repeat(64),
+    verdict: 'PASS',
+    findings: [],
+    target: { provider: 'codex-subagent' },
+    time: '2026-01-01T00:00:00.000Z',
+  }
+  // The file now holds an ERROR the step's PASS contract refuses; the
+  // preloaded record is the read the caller validated and must decide.
+  await writeArtifact(workspace, path, `${JSON.stringify({ ...record, verdict: 'ERROR' })}\n`)
+  const evidence: Evidence = {
+    kind: 'record',
+    rule: 'spec-review',
+    change: '{name}',
+    phase: 'spec',
+    scope: 'whole',
+    verdict: 'PASS',
+    path,
+  } as unknown as Evidence
+  const fileOnly = await verifyEvidence(evidence, { workspace, values: { name: 'auth' } })
+  expect(fileOnly).toMatchObject({ ok: false, failure: { reason: 'record-mismatch' } })
+  const preloaded = await verifyEvidence(evidence, {
+    workspace,
+    values: { name: 'auth' },
+    records: new Map([[path, record]]),
+  })
+  expect(preloaded.ok).toBe(true)
+})
+
 it('renders tool arguments that the verifier accepts, without truncation', async () => {
   const context = { workspace: '/workspace', values: { name: 'auth' } }
   const described = describeEvidence(

@@ -24,7 +24,7 @@ import {
   type WorkflowRun,
   writeRun,
 } from '../src/host/runs.ts'
-import { sectionRecordId, taskIdOf } from '../src/host/tasks.ts'
+import { sectionRecordId, taskIdOf, taskSections } from '../src/host/tasks.ts'
 
 /**
  * The resume contracts frozen before the two lanes: the captured review key is
@@ -696,16 +696,39 @@ describe('resume start paths', () => {
     try {
       apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
       const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
-      const title = `1. ${'A'.repeat(3_700)}`
-      const tasks = Array.from(
-        { length: 210 },
-        (_, index) => `- [x] 1.${String(index + 1)} Task ${String(index + 1)}`,
-      )
-      await writeFile(
-        join(workspace, 'openspec', 'changes', 'auth', 'tasks.md'),
-        `## ${title}\n\n${tasks.join('\n')}\n`,
-        'utf8',
-      )
+      const planFor = (count: number): string =>
+        `## 1. Engine\n\n${Array.from(
+          { length: count },
+          (_, index) => `- [x] 1.${String(index + 1)} Task ${String(index + 1)}`,
+        ).join('\n')}\n`
+      const identityFor = (plan: string): Record<string, unknown> => {
+        const section = taskSections(plan)[0]
+        if (section === undefined) throw new Error('the fixture section is missing')
+        return {
+          name: 'auth',
+          taskId: sectionRecordId(section.key),
+          section: section.key,
+          sectionTitle: section.title,
+          taskIds: section.covered.map((task) => task.id),
+        }
+      }
+      // The identity fits, but the explicit-review flag pushes the signed
+      // context over the 4096-byte bound: only the final check can reject it.
+      let count = 1
+      let identity = identityFor(planFor(count))
+      while (count < 500) {
+        const plain = Buffer.byteLength(JSON.stringify(identity), 'utf8')
+        const explicit = Buffer.byteLength(
+          JSON.stringify({ ...identity, explicitReview: true }),
+          'utf8',
+        )
+        if (plain <= MAX_CONTEXT_BYTES && explicit > MAX_CONTEXT_BYTES) break
+        count += 1
+        identity = identityFor(planFor(count))
+      }
+      expect(count).toBeLessThan(500)
+      const plan = planFor(count)
+      await writeFile(join(workspace, 'openspec', 'changes', 'auth', 'tasks.md'), plan, 'utf8')
       let failure: unknown
       try {
         await startWorkflows(host, {
@@ -717,15 +740,14 @@ describe('resume start paths', () => {
       } catch (error) {
         failure = error
       }
-      if (failure !== undefined) {
-        expect(String(failure)).toContain('over the 4096-byte context limit')
-        return
-      }
-      const runs = await listAuthenticatedRuns(workspace, auth)
-      const created = runs.find(
-        (entry) => entry.definition.id === 'task-review' && entry.context.section === '1',
-      )
-      expect(created?.context.taskIds).toHaveLength(210)
+      expect(String(failure)).toContain('over the 4096-byte context limit')
+      // The rejected start persists no run and activates no reviewer.
+      expect(
+        (await listAuthenticatedRuns(workspace, auth)).filter(
+          (entry) => entry.definition.id === 'task-review',
+        ),
+      ).toHaveLength(0)
+      expect(host.activations).toHaveLength(0)
     } finally {
       delete process.env.DSH_WORKFLOWS_HOST_KEY
     }

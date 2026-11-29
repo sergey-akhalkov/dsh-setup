@@ -523,7 +523,9 @@ describe('runReviewStep', () => {
     roots.push(root)
     const result = await invoke(root, runnerFor('Prose only; no fenced block.'))
     expect(result.error).toContain('fenced JSON verdict')
-    expect(result.run.steps[0]?.state).toBe('done')
+    // An accepted ERROR is provisional, never a PASS settlement.
+    expect(result.run.steps[0]?.state).toBe('failed')
+    expect(result.run.steps[0]?.settlement?.verdict).toBe('ERROR')
     const record = JSON.parse(
       await readFile(
         join(
@@ -548,7 +550,8 @@ describe('runReviewStep', () => {
     const text = fenced({ digest: 'b'.repeat(64), verdict: 'PASS', findings: [] })
     const result = await invoke(root, runnerFor(text))
     expect(result.error).toContain('digest does not match')
-    expect(result.run.steps[0]?.state).toBe('done')
+    expect(result.run.steps[0]?.state).toBe('failed')
+    expect(result.run.steps[0]?.settlement?.verdict).toBe('ERROR')
   })
 
   it('writes an ERROR when the provider cannot start', async () => {
@@ -561,7 +564,8 @@ describe('runReviewStep', () => {
       }),
     )
     expect(result.error).toContain('not registered')
-    expect(result.run.steps[0]?.state).toBe('done')
+    expect(result.run.steps[0]?.state).toBe('failed')
+    expect(result.run.steps[0]?.settlement?.verdict).toBe('ERROR')
     const record = JSON.parse(
       await readFile(
         join(
@@ -590,7 +594,8 @@ describe('runReviewStep', () => {
       { timeoutMs: 10 },
     )
     expect(result.error).toContain('timed out')
-    expect(result.run.steps[0]?.state).toBe('done')
+    expect(result.run.steps[0]?.state).toBe('failed')
+    expect(result.run.steps[0]?.settlement?.verdict).toBe('ERROR')
     const record = JSON.parse(
       await readFile(
         join(
@@ -650,7 +655,10 @@ describe('runReviewStep', () => {
       writePortable: async () => ({ ok: false, error: 'disk full' }),
     })
     expect(result.error).toContain('disk full')
-    expect(result.run.steps[0]?.state).toBe('done')
+    // The publication failed, so the ERROR record leaves the step provisional
+    // instead of recording a PASS settlement.
+    expect(result.run.steps[0]?.state).toBe('failed')
+    expect(result.run.steps[0]?.settlement?.verdict).toBe('ERROR')
     const local = JSON.parse(
       await readFile(
         join(
@@ -3080,6 +3088,8 @@ describe('stored verdict settlement', () => {
       now: 2_000,
     })
     const originalReason = blocked.steps.find((entry) => entry.id === step.id)?.reason ?? ''
+    // The remedy carries the settled task, not a bare change start.
+    expect(originalReason).toContain(`task: "${TASK_ID}"`)
     const suffixStart = originalReason.indexOf('; concentrated classes:')
     const classSuffix = suffixStart === -1 ? '' : originalReason.slice(suffixStart)
     const reformatted = {

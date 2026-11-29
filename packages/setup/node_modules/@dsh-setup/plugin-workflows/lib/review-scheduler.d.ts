@@ -126,9 +126,11 @@ export declare class ReviewScheduler {
      * A live review of this change that already covers one of these task ids: a
      * pending section run covers its recorded `taskIds`, a per-task run its own
      * id. A run with exactly this coverage is this unit's own successor and is
-     * left to the queue's identity check, so a retry is never blocked here.
+     * left to the queue's identity check, so a retry is never blocked here. When
+     * `definitionId` is given, an admission of that definition wins over a
+     * foreign one that happens to intersect first.
      */
-    liveCovering(workspace: string, change: string, taskIds: readonly string[]): WorkflowRun | undefined;
+    liveCovering(workspace: string, change: string, taskIds: readonly string[], definitionId?: string): WorkflowRun | undefined;
     /**
      * An already-admitted review whose coverage intersects this entry's under a
      * different unit shape: a section and one of its covered tasks must not both

@@ -2257,9 +2257,11 @@ describe('task-review runtime from a tasks.md change', () => {
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     expect(host.toolExecutions.filter((entry) => entry.name === 'delegate').length).toBe(0)
     const settled = await runs.readAuthenticatedRun(workspace, run.id, auth)
-    expect(settled?.steps.find((entry) => entry.id === 'review')?.state).toBe('done')
-    // The missing reviewer is an ERROR record, recorded at the native store and
-    // never a PASS; the run then waits on the portable coverage step.
+    // The missing reviewer is an ERROR record: accepted by the step contract but
+    // provisional, never a PASS. It leaves the step failed and the completion
+    // coverage open, so the next close retries the review.
+    expect(settled?.steps.find((entry) => entry.id === 'review')?.state).toBe('failed')
+    expect(settled?.steps.find((entry) => entry.id === 'review')?.settlement?.verdict).toBe('ERROR')
     const record = JSON.parse(
       await readFile(
         join(
@@ -2388,7 +2390,9 @@ describe('task-review runtime from a tasks.md change', () => {
           ?.status === 'cancelled',
     )
     const runA = (await reviewRuns()).find((entry) => entry.context.taskId === taskIdOf('A'))
-    expect(runA?.status).toBe('completed')
+    // A closes from its provisional ERROR record: the review step is failed,
+    // not approved, so the run is not completed by it.
+    expect(runA?.status).not.toBe('completed')
     await writeFile(join(changeDir, 'tasks.md'), '- [x] 1.1 A\n- [x] 1.2 B\n', 'utf8')
     host.fireFs()
     // The cleared key and baseline start a fresh run for the restored task.
@@ -8926,6 +8930,14 @@ describe('task-review terminal coverage', () => {
     const taskId = taskIdOf('Task')
     const host = fakeHost(workspace)
     apply(host.ctx as never)
+    // The close owes a review run only for a change the session authored; this
+    // fixture creates the run directly, so its involvement is durable state.
+    await mkdir(join(workspace, '.dsh', 'workflows', 'involvement'), { recursive: true })
+    await writeFile(
+      join(workspace, '.dsh', 'workflows', 'involvement', 'session-1.json'),
+      `${JSON.stringify({ changes: ['auth'], at: 1 })}\n`,
+      'utf8',
+    )
     await new Promise((resolve) => setTimeout(resolve, 200))
     const runs = await import('../src/host/runs.ts')
     const { HostAuth } = await import('../src/host/host-auth.ts')

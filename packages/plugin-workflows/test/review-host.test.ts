@@ -92,7 +92,9 @@ function reviewDefinition(): ReturnType<typeof validateDefinition> {
 }
 
 /** A whole-scope review definition that settles a stored FINDINGS/PASS round. */
-function settlementDefinition(): ReturnType<typeof validateDefinition> {
+// The review phase names the stable unit key, so a harness test picks a phase
+// no shipped definition uses instead of sharing the built-in spec-review unit.
+function settlementDefinition(phase = 'spec'): ReturnType<typeof validateDefinition> {
   return validateDefinition({
     v: 1,
     id: 'settle-spec-review',
@@ -113,16 +115,16 @@ function settlementDefinition(): ReturnType<typeof validateDefinition> {
         id: 'review',
         title: 'Review the whole change spec',
         executor: 'review',
-        review: { target: 'codex', instruction: 'review-spec', scope: 'whole', phase: 'spec' },
+        review: { target: 'codex', instruction: 'review-spec', scope: 'whole', phase },
         evidence: {
           kind: 'record',
           rule: 'settle-spec-review',
           change: '{name}',
-          phase: 'spec',
+          phase,
           scope: 'whole',
           verdicts: ['PASS', 'ERROR'],
           digest: 'current',
-          path: '.dsh/workflows/records/settle-spec-review/{name}/spec.json',
+          path: `.dsh/workflows/records/settle-spec-review/{name}/${phase}.json`,
         },
         next: 'end',
         blockTurnClose: true,
@@ -191,6 +193,14 @@ function delayedReviewHost(
         },
       ]
     : [],
+  options: {
+    /**
+     * Shipped definitions another test asserts on directly stay delayed; the
+     * regression tests below settle them inline so their releases and digests
+     * count only the unit under test.
+     */
+    readonly autoPassLabels?: readonly string[]
+  } = {},
 ): DelayedReviewHost {
   const listeners = new Map<string, Listener[]>()
   const digests: string[] = []
@@ -237,9 +247,26 @@ function delayedReviewHost(
       if (name === 'subagents') {
         return {
           getProvider: (provider: string) => (provider === 'codex-subagent' ? {} : undefined),
-          startActivation: async (spec: { prompt: { text: string }[] }) => {
+          startActivation: async (spec: { prompt: { text: string }[]; label?: string }) => {
             const instruction = spec.prompt.map((block) => block.text).join('\n')
             const digest = /- Digest: ([a-f0-9]{64})/u.exec(instruction)?.[1] ?? ''
+            if (options.autoPassLabels?.includes(String(spec.label)) === true) {
+              // An unrelated shipped review unit settles inline: it must not
+              // add a release or digest to this test's own settlement counts.
+              return {
+                childId: 'child-auto',
+                result: Promise.resolve({
+                  output: [
+                    {
+                      type: 'text',
+                      text: `\`\`\`json\n${JSON.stringify({ digest, verdict: 'PASS', findings: [] })}\n\`\`\``,
+                    },
+                  ],
+                  stopReason: 'completed',
+                }),
+                dispose: async () => undefined,
+              }
+            }
             digests.push(digest)
             const pending = new Promise<void>((resolve) => {
               releases.push(resolve)
@@ -1452,27 +1479,32 @@ describe('review round settlement', () => {
   it('settles an explicit start on FINDINGS and starts no reviewer on later closes', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
-    const definition = settlementDefinition()
+    const definition = settlementDefinition('settle')
     const unregister = definitionsRegistry.register({
       source: 'workflows-test',
       definitions: [definition],
     })
-    const host = delayedReviewHost(workspace, 'FINDINGS', [
-      {
-        severity: 'P1',
-        class: 'state-persistence',
-        title: 'Lost write',
-        evidence: 'the first write is lost',
-        fix: 'persist the write',
-      },
-      {
-        severity: 'P1',
-        class: 'state-persistence',
-        title: 'Lost second write',
-        evidence: 'the second write is lost',
-        fix: 'persist the write',
-      },
-    ])
+    const host = delayedReviewHost(
+      workspace,
+      'FINDINGS',
+      [
+        {
+          severity: 'P1',
+          class: 'state-persistence',
+          title: 'Lost write',
+          evidence: 'the first write is lost',
+          fix: 'persist the write',
+        },
+        {
+          severity: 'P1',
+          class: 'state-persistence',
+          title: 'Lost second write',
+          evidence: 'the second write is lost',
+          fix: 'persist the write',
+        },
+      ],
+      { autoPassLabels: ['delegation:spec-review'] },
+    )
     try {
       apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
       const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
@@ -1494,7 +1526,7 @@ describe('review round settlement', () => {
         'records',
         'settle-spec-review',
         'auth',
-        'spec.json',
+        'settle.json',
       )
       await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
       await waitFor(() => host.digests.length === 1)
@@ -1795,12 +1827,14 @@ describe('review round settlement', () => {
   it('starts exactly one whole-scope round after the reviewed digest moves', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
-    const definition = settlementDefinition()
+    const definition = settlementDefinition('settle')
     const unregister = definitionsRegistry.register({
       source: 'workflows-test',
       definitions: [definition],
     })
-    const host = delayedReviewHost(workspace, 'PASS')
+    const host = delayedReviewHost(workspace, 'PASS', [], {
+      autoPassLabels: ['delegation:spec-review'],
+    })
     try {
       apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
       const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
@@ -1813,7 +1847,7 @@ describe('review round settlement', () => {
         'records',
         'settle-spec-review',
         'auth',
-        'spec.json',
+        'settle.json',
       )
       await mkdir(join(recordPath, '..'), { recursive: true })
       await writeFile(
@@ -1822,7 +1856,7 @@ describe('review round settlement', () => {
           definition: definition.id,
           rule: definition.id,
           change: 'auth',
-          phase: 'spec',
+          phase: 'settle',
           scope: 'whole',
           digest: reviewDigest({ scope: 'whole', specDigest }),
           verdict: 'FINDINGS',
@@ -2109,18 +2143,47 @@ describe('review round settlement', () => {
   it('settles a unit before the scheduler enqueue', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
-    const definition = settlementDefinition()
+    const definition = settlementDefinition('settle')
     const unregister = definitionsRegistry.register({
       source: 'workflows-test',
       definitions: [definition],
     })
-    const host = delayedReviewHost(workspace, 'PASS')
+    const host = delayedReviewHost(workspace, 'PASS', [], {
+      autoPassLabels: ['delegation:spec-review'],
+    })
     const enqueue = vi.spyOn(ReviewScheduler.prototype, 'enqueue')
     try {
       apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
       const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
       const specDigest = await currentSpecDigest(workspace, 'auth')
       if (specDigest === undefined) throw new Error('the change digest is missing')
+      // A current shipped spec PASS keeps the built-in whole-spec trigger out
+      // of the enqueue spy: only the custom unit under test may be considered.
+      const specRecord = join(
+        workspace,
+        '.dsh',
+        'workflows',
+        'records',
+        'spec-review',
+        'auth',
+        'spec.json',
+      )
+      await mkdir(join(specRecord, '..'), { recursive: true })
+      await writeFile(
+        specRecord,
+        `${JSON.stringify({
+          rule: 'spec-review',
+          change: 'auth',
+          phase: 'spec',
+          scope: 'whole',
+          digest: reviewDigest({ scope: 'whole', specDigest }),
+          verdict: 'PASS',
+          findings: [],
+          target: { provider: 'codex-subagent' },
+          time: '2026-01-01T00:00:00.000Z',
+        })}\n`,
+        'utf8',
+      )
       const recordPath = join(
         workspace,
         '.dsh',
@@ -2128,7 +2191,7 @@ describe('review round settlement', () => {
         'records',
         'settle-spec-review',
         'auth',
-        'spec.json',
+        'settle.json',
       )
       await mkdir(join(recordPath, '..'), { recursive: true })
       await writeFile(
@@ -2137,7 +2200,7 @@ describe('review round settlement', () => {
           definition: definition.id,
           rule: definition.id,
           change: 'auth',
-          phase: 'spec',
+          phase: 'settle',
           scope: 'whole',
           digest: reviewDigest({ scope: 'whole', specDigest }),
           verdict: 'FINDINGS',

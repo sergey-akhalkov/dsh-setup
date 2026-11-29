@@ -15,6 +15,8 @@ patch supplies a token, owner id, and group id.
   administrator that has the **Manage Topics** right. No privacy-mode change is needed for an
   administrator bot.
 - The owner's numeric user id and the group's numeric chat id (negative for a supergroup).
+- One bot per machine. Telegram allows one `getUpdates` consumer per bot, so never share a token
+  between hosts: two machines polling the same bot compete for one update stream.
 
 The served group must stay invite-only. Session text leaves the machine to Telegram; a member who
 joins a forum group can read existing history, and Telegram cannot retroactively hide it in forum
@@ -41,17 +43,17 @@ arrives in the newly configured group.
 
 ## Configuration
 
-| Key              | Default  | Meaning                                                  |
-| ---------------- | -------- | -------------------------------------------------------- |
-| `enabled`        | `false`  | Row switch; the setup ships it disabled                  |
-| `token`          | —        | Bot token from @BotFather; machine-local                 |
-| `ownerId`        | —        | Numeric Telegram user id of the only human member        |
-| `chatId`         | —        | Numeric private forum group id (negative)                |
-| `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60             |
-| `debounceMs`     | `400`    | Quiet window before typed text is admitted               |
-| `maxTextChars`   | `3500`   | Completion/notice cap, capped at 4096                    |
-| `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome     |
-| `questionTtlMs`  | `900000` | How long an actionable question message stays answerable |
+| Key              | Default  | Meaning                                                                                                                   |
+| ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`        | omitted  | Optional mirror switch; omit it. The setup ships the row `disabled: true`, and an explicit `false` keeps the bridge inert |
+| `token`          | —        | Bot token from @BotFather; machine-local                                                                                  |
+| `ownerId`        | —        | Numeric Telegram user id of the only human member                                                                         |
+| `chatId`         | —        | Numeric private forum group id (negative)                                                                                 |
+| `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                              |
+| `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                           |
+| `maxTextChars`   | `3500`   | Completion/notice cap, capped at 4096                                                                                     |
+| `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome                                                                      |
+| `questionTtlMs`  | `900000` | How long an actionable question message stays answerable                                                                  |
 
 Without a token, owner id, or chat id the bridge logs one informational line and makes no Telegram
 request. Durable routing state lives in `.dsh-setup-telegram.json` in the Harness home; a missing or
@@ -67,7 +69,9 @@ GUI wins, and late or superseded presses are inert. Topic text is admitted throu
 `sessionController.prompt` and journaled before admission; `/stop` cancels only the recorded current
 turn; `/sessions` opens the root-session picker.
 
-All sends and edits share one group queue at about twenty messages per minute, honor `retry_after`,
-trim beyond the configured cap, and disable link previews for session text. The security model,
-profile override, limits, and the still-pending live transport spike are documented in the
-repository's `docs/telegram.md`.
+Completion and notice sends and their edits share one group queue at about twenty messages per
+minute, honor `retry_after`, trim beyond the configured cap, and disable link previews for session
+text. Question and approval keyboard edits call the client directly and do not use that queue, so a
+rate-limited approval edit is discarded and the previous keyboard can stay visible until a later edit
+succeeds. The security model, profile override, limits, and the still-pending live transport spike
+are documented in the repository's `docs/telegram.md`.

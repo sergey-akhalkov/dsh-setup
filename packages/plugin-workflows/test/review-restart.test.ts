@@ -5,7 +5,7 @@ import {
   type RestartSupersedeDeps,
   supersedeInterruptedReviews,
 } from '../src/host/review-restart.ts'
-import { createRun, setRunStatus, type WorkflowRun } from '../src/host/runs.ts'
+import { createRun, setRunStatus, settleStep, type WorkflowRun } from '../src/host/runs.ts'
 import { sectionRecordId } from '../src/host/tasks.ts'
 
 /**
@@ -156,5 +156,24 @@ describe('restart supersede', () => {
     await supersedeInterruptedReviews(state.deps, INPUT)
     expect(state.writes).toEqual([])
     expect(state.current.status).toBe('interrupted')
+  })
+
+  it('cancels an interrupted predecessor whose discarded-input step stayed blocked', async () => {
+    // Recovery proves no verdict for a discarded-input ERROR and marks the run
+    // interrupted, but the step can still carry its blocked classification. The
+    // fresh-round cleanup must supersede that state instead of skipping it.
+    const predecessor = settleStep(interrupted(), 'review', 'blocked', {
+      at: 1_500,
+      evidence: {
+        kind: 'record',
+        path: '.dsh/workflows/records/task-review/auth/tasks/bbbbbbbbbbbbbbbb.json',
+        digest: 'a'.repeat(64),
+      },
+    })
+    const state = harness(predecessor)
+    await supersedeInterruptedReviews(state.deps, INPUT)
+    expect(state.writes).toHaveLength(1)
+    expect(state.writes[0]?.status).toBe('cancelled')
+    expect(state.writes[0]?.reason).toBe(RESTART_SUPERSEDE_REASON)
   })
 })

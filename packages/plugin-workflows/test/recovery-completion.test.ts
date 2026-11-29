@@ -11,6 +11,7 @@ import { definitionsRegistry } from '../src/host/registry.ts'
 import {
   createRun,
   readAuthenticatedRun,
+  setRunStatus,
   settleStep,
   type WorkflowRun,
   writeRun,
@@ -361,6 +362,10 @@ describe('review recovery classes', () => {
     const review = settled.steps.find((step) => step.id === 'review')
     expect(review).toMatchObject({ state: 'blocked', evidence: { kind: 'record' } })
     expect(review?.reason).toContain('FINDINGS')
+    // The structured settlement is persisted by the initial recovery, so the
+    // first unchanged close reuses it instead of demoting the step to failed.
+    expect(review?.settlement?.verdict).toBe('FINDINGS')
+    expect(settled.reason).toContain('section: "1"')
     expect(settled.reason).toContain('state-persistence (2)')
     expect(settled.reason).toContain('fix the findings so the reviewed digest moves')
     // The run belongs to the crashed session; its owning-session close must
@@ -457,6 +462,11 @@ describe('review recovery classes', () => {
     expect(settled.reason).toContain('invalid-output')
     expect(settled.reason).toContain('state-persistence (2)')
     expect(settled.reason).toContain('fix the findings so the reviewed digest moves')
+    // The first recovery persists the ERROR settlement; the next unchanged
+    // close must not demote it to a recordless failed state.
+    expect(settled.steps.find((step) => step.id === 'review')?.settlement?.verdict).toBe('ERROR')
+    // The fresh-round remedy names the recovered section, not a bare change.
+    expect(settled.reason).toContain('section: "1"')
     // The run belongs to the crashed session; its owning-session close must
     // exercise the ordinary advance branch, not a foreign-session refusal.
     const ownerAgent = {
@@ -524,6 +534,62 @@ describe('review recovery classes', () => {
     // interrupted, keeping the unit eligible for the next close.
     expect(settled.status).toBe('interrupted')
     expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('open')
+  })
+
+  it('does not reuse a stored blocked step for a discarded-input ERROR', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await plainWorkspace()
+    const run = await crashedReview(workspace, {
+      verdict: 'ERROR',
+      failureClass: 'reviewed-inputs-changed',
+      error: 'the reviewed inputs changed during the review',
+    })
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const recordPath = `.dsh/workflows/records/task-review/auth/tasks/${sectionRecordId('1')}.json`
+    // This crashed run was already classified blocked from a matching record by
+    // an older recovery. A discarded-input ERROR proves no verdict, so recovery
+    // must interrupt it again instead of reusing the blocked settlement.
+    const blocked = setRunStatus(
+      settleStep(run, 'review', 'blocked', {
+        at: 1_500,
+        evidence: { kind: 'record', path: recordPath, digest: 'a'.repeat(64) },
+      }),
+      'blocked',
+      1_500,
+    )
+    await writeRun(workspace, blocked, auth)
+    apply(fakeHost(workspace).ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+    })
+    const settled = await waitForRun(workspace, run.id, (current) => current.status !== 'blocked')
+    expect(settled.status).toBe('interrupted')
+  })
+
+  it('keeps a PASS recovery incomplete while a required sibling is failed', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await plainWorkspace()
+    const run = await crashedReview(workspace, { verdict: 'PASS' })
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    // A required step failed before the crash; a recovering PASS completes only
+    // its own review step, never the run that still owes the failed sibling.
+    const withFailure = settleStep(run, 'complete-review', 'failed', {
+      at: 1_500,
+      reason: 'the portable coverage check failed before the crash',
+    })
+    await writeRun(workspace, withFailure, auth)
+    apply(fakeHost(workspace).ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+    })
+    const settled = await waitForRun(
+      workspace,
+      run.id,
+      (current) => current.steps.find((step) => step.id === 'review')?.state === 'done',
+    )
+    expect(settled.status).toBe('running')
+    expect(settled.steps.find((step) => step.id === 'complete-review')).toMatchObject({
+      state: 'failed',
+      reason: 'the portable coverage check failed before the crash',
+    })
   })
 })
 
@@ -678,6 +744,66 @@ describe('gated flow and single-step recovery', () => {
       )
       expect(settled.status).toBe('running')
       expect(settled.steps.find((step) => step.id === 'approval')?.state).toBe('open')
+    } finally {
+      unregister()
+    }
+  })
+
+  it('keeps a gated flow completed when every required step is done through a restart', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await plainWorkspace()
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const definition = intakeRecoveryDefinition()
+    const unregister = definitionsRegistry.register({
+      source: 'workflows-recovery-test',
+      definitions: [definition],
+    })
+    try {
+      let run = createRun({
+        definition: definition.id,
+        trigger: 'tool.pre-execute',
+        session: CRASHED_SESSION,
+        workspace,
+        context: { name: 'auth' },
+        steps: definition.steps.map((step) => step.id),
+        now: 1_000,
+      })
+      run = settleStep(run, 'requirements', 'done', { at: 1_100 })
+      // The owner approval landed before the crash; only the published review
+      // record is left for recovery to attach.
+      await mkdir(join(workspace, '.dsh', 'workflows', 'drafts', 'auth'), { recursive: true })
+      await writeFile(
+        join(workspace, '.dsh', 'workflows', 'drafts', 'auth', 'approval.md'),
+        'approved\n',
+        'utf8',
+      )
+      run = settleStep(run, 'approval', 'done', { at: 1_200 })
+      await writeRun(workspace, run, auth)
+      await writeWholeRecord(workspace, run.id, 'intake-recovery-test', 'intake-recovery-test')
+      apply(fakeHost(workspace).ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+      })
+      const settled = await waitForRun(
+        workspace,
+        run.id,
+        (current) => current.status === 'completed',
+      )
+      expect(settled.status).toBe('completed')
+      // A second host restart must not reopen or interrupt the completed flow.
+      const restarted = fakeHost(workspace)
+      apply(restarted.ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+      })
+      await restarted.emit('agent/turn-stopping', {
+        agent: {
+          ...restarted.agent,
+          session: { ...(restarted.agent.session as Record<string, unknown>), id: CRASHED_SESSION },
+        } as never,
+        turn: 2,
+      })
+      const afterRestart = await readAuthenticatedRun(workspace, run.id, auth)
+      expect(afterRestart?.status).toBe('completed')
+      expect(afterRestart?.steps.find((step) => step.id === 'review')?.state).toBe('done')
     } finally {
       unregister()
     }

@@ -8,7 +8,7 @@ import { globMatches } from './evaluate.js';
 import { isInside } from './fs-change.js';
 import { readPortableApproval, reviewerBinding, taskReviewCoverage } from './parity.js';
 import { checkpointRecordError, localRecordError, portableRecordError } from './projection.js';
-import { reviewInputTree } from './review-snapshot.js';
+import { containsHarnessState, reviewInputTree } from './review-snapshot.js';
 /** A validated checkpoint record path a host-computed context value may carry. */
 const CHECKPOINT_PATH = /^\.dsh\/work-checkpoints\/[a-f0-9]{16}\/[0-9]+\.json$/u;
 /** A portable review task id a host-computed context value may carry. */
@@ -436,8 +436,13 @@ export async function specDigest(changeDir) {
         const entries = await readdir(directory, { withFileTypes: true });
         for (const entry of entries) {
             const path = join(directory, entry.name);
+            const name = relative(changeDir, path).split(sep).join('/');
+            // Harness state under a nested session directory is not change input; the
+            // frozen copy excludes it too, so hashing it would make the digests diverge.
+            if (containsHarnessState(name))
+                continue;
             if (entry.isDirectory()) {
-                if (relative(changeDir, path).split(sep).join('/') === 'reviews')
+                if (name === 'reviews')
                     continue;
                 await walk(path);
             }
@@ -520,16 +525,24 @@ async function recordCheck(evidence, context, item) {
     if (path === undefined || !path.ok) {
         return failure('invalid-evidence', 'record evidence needs a path, or a rule and change', undefined, item);
     }
-    const read = await readWorkspaceFile(context.workspace, path.text);
-    if (read === undefined) {
-        return failure('missing-file', `the record "${path.text}" is missing or escapes the workspace`, path.text, item);
-    }
+    // A preloaded record is the one read the caller already validated; the check
+    // must not re-read the file and see a concurrent successor instead.
+    const preloaded = context.records?.get(path.text);
     let record;
-    try {
-        record = JSON.parse(read.text);
+    if (preloaded !== undefined) {
+        record = preloaded;
     }
-    catch {
-        return mismatch(`the record "${path.text}" is not valid JSON`, path.text, item);
+    else {
+        const read = await readWorkspaceFile(context.workspace, path.text);
+        if (read === undefined) {
+            return failure('missing-file', `the record "${path.text}" is missing or escapes the workspace`, path.text, item);
+        }
+        try {
+            record = JSON.parse(read.text);
+        }
+        catch {
+            return mismatch(`the record "${path.text}" is not valid JSON`, path.text, item);
+        }
     }
     if (!isRecord(record))
         return mismatch(`the record "${path.text}" is not an object`, path.text, item);

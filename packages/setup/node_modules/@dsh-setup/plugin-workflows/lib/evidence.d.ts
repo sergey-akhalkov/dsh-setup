@@ -91,6 +91,8 @@ export interface EvidenceContext {
     readonly nonCriticalStep?: boolean;
     /** The host git runner a worktree-bound record digest is recomputed with. */
     readonly runGit?: GitRunner;
+    /** Records the caller already read and validated, keyed by workspace-relative path. */
+    readonly records?: ReadonlyMap<string, Readonly<Record<string, unknown>>>;
 }
 /** Interpolate every placeholder in a free-form string with a validated value. */
 export declare function resolveEvidenceText(value: string, context: EvidenceContext, item?: string): {
