@@ -21,6 +21,7 @@
     { "path": "./packages/plugin-rust" },
     { "path": "./packages/plugin-serena" },
     { "path": "./packages/plugin-telegram" },
+    { "path": "./packages/plugin-settings" },
     { "path": "./packages/plugin-verification-gate" },
     { "path": "./packages/plugin-workflows" },
     { "path": "./packages/plugin-worktrees" },

@@ -79,6 +79,10 @@ export const INVENTORY: Inventory = {
         "reason": "Test oracle for the local range evaluator; no runtime import."
       },
       {
+        "package": "tinyglobby",
+        "reason": "Build-time glob helper for the scripts; no shipped package imports it."
+      },
+      {
         "package": "typescript",
         "reason": "Compiler only."
       },

@@ -1067,6 +1067,88 @@ The page is read-only against the repository and needs no network beyond its own
 is validated offline; see the refresh recipe and the range, coverage, and exclusion rules in
 [contributing.md](contributing.md#dependency-inventory).
 
+## DSH setup settings page
+
+[`packages/plugin-settings`](../packages/plugin-settings) contributes one Settings section (id
+`dsh-setup`) that lists every active `dsh-setup-*` row whose configuration exposes a live field. It is
+the setup's own surface: rows outside the id prefix are never listed, exported, or written, and a
+profile without the Harness settings stack never shows the section.
+
+**Visible-layer limit.** The settings seam projects only the volatile subtrees of a row; ordinary
+configuration never reaches the browser. The page therefore edits, resets, and exports only the
+exposed fields and cannot see or remove ordinary overrides. Three rows expose live fields:
+
+- worktrees: `staleDays`, `minIdleMinutes`, `autoRemove` (the sweep reads them per plan and again in
+  the final removal re-check; `sweepAt` stays file-only because changing it cannot re-arm the timer).
+- goal-continuity: `defaultOnPending`, `checkpoint.maxBlocks`, `checkpoint.maxMessageChars`,
+  `checkpoint.laneStaleCheckpoints` (read per ask answer, close refusal, and checkpoint request).
+- workflows: `reviewQueue.maxAttempts`, `baseDelayMs`, `maxDelayMs`, `timeouts.review` (read per
+  admission, retry, and review attempt).
+
+Everything else stays in the profile file, and the page names the categories: the question timeout
+and its preset switch; the Hindsight server address, server mode, autostart, and export timers; the
+goal-continuity checkpoint enable, automation, and periodic switches; the goal-continuity watchdog
+timers; the mirrored checkpoint thresholds (`checkpoint.minToolCalls`, `requireWrite`,
+`stepInterval`, `bottleneckAge`, `enforceParallel`, and the workflows `checkpointApplicability`
+copies); the workflow checkpoint mirror and verify commands and reviewers; the worktree sweep time;
+the MCP server fleet; and the observability rows and hypotheses.
+
+**Saving and the value reset.** Save writes only the changed leaf paths as one revision-fenced
+mutation. A refused write is a conflict when the revision advanced and a generic refusal otherwise; a
+request that raises is reported as unconfirmed. The draft stays visible in every failure case, and a
+read-only profile disables save, reset, and import while export remains available.
+
+`Reset values` submits one mutation whose `unset` operations name every editable, non-secret path
+that carries an explicit value. The Host resolves each path against the current inherited
+configuration, so the effective value becomes the current inherited value (a base change masked by
+an active override is adopted) or absent when the inherited layer has no value. A secret path is
+never named, so a configured secret stays configured. Reset is a value reset, not a row removal: the
+profile entry can remain, and a field still recorded equal to its inherited value is labelled
+`Explicit default (same as inherited)`.
+
+**Export and apply-only import.** Export downloads `dsh-setup-settings.json`, a deterministic
+version-1 document:
+
+```json
+{
+  "version": 1,
+  "settings": {
+    "<row id>": {
+      "<field>": "<portable value>"
+    }
+  }
+}
+```
+
+Entries and keys are sorted, repeated exports are byte-identical, and the file carries only portable
+explicit values: scalars, scalar literal choices (for example the worktree cleanup policy), and
+scalar leaves of nested plain-object groups. Secrets, unevaluated `!!js` expressions, arrays, maps,
+object unions, timestamps, and host names never appear; non-portable values are counted and reported
+as excluded. With no explicit portable value, the document is
+`{ "version": 1, "settings": {} }` and the page states that no value exists.
+
+Import validates the whole document (`version` exactly 1, a `settings` object) and then each named
+row: every supplied path must be an editable, non-secret, portable field of that row; expressions,
+`null`, wrong scalar types, wrong literals, arrays, maps, and object unions are rejected before any
+write. Only `set` operations for values that differ from the current effective value are submitted,
+one atomic revision-fenced mutation per row. Import never emits `unset` and never touches a row or
+value the document does not name, so re-importing an export is a no-op and a sparse document cannot
+erase configuration. Each named row is reported as applied, unchanged, missing, rejected (a conflict
+when the revision advanced, a refusal otherwise), or unconfirmed; a rejected row does not block the
+others.
+
+Import preserves **effective values**, not stored override records. When a write makes a row equal to
+its inherited config, the Host may drop explicit defaults recorded equal to the default; their
+effective values stay the inherited ones and the row is reported as applied. Imported values are real
+configuration: they can change worktree cleanup, review retry budgets, and checkpoint limits, so
+treat the file as untrusted input.
+
+A setup installation already ships this bundle: update the setup bundle and do not also select
+`@dsh-setup/plugin-settings` for the same profile, because both mount the `dsh-setup-settings` row.
+Disabling the row or downgrading the set turns the page off while written values stay valid. The
+exact record shape, refusal matrix, and file semantics are in
+[packages/plugin-settings/docs/DETAIL.md](../packages/plugin-settings/docs/DETAIL.md).
+
 ## Adding a package
 
 1. Copy the closest existing package shape (`packages/plugin-rust` for a Host-only bundle,

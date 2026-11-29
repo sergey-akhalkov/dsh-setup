@@ -1,0 +1,196 @@
+/**
+ * The page's writes: one revision-fenced mutation per save, reset, or imported
+ * row. Every write carries the revision the page read, and a refusal keeps the
+ * draft while reporting whether the revision advanced, a conflict, or the
+ * outcome is unconfirmed because the request raised.
+ */
+
+import { type MirrorSnapshot, pathKey, resetPaths, type SettingsRow, sameScalar } from './model.ts'
+import { parseExportDocument, planImport, type SettingsOp } from './portable.ts'
+
+/** One field-form snapshot as the shared `configForms` service serves it. */
+export interface ConfigFormSnapshotLike {
+  readonly revision?: number
+  readonly writable: boolean
+  readonly value?: unknown
+  readonly base?: unknown
+  readonly user?: unknown
+}
+
+/** One entry's shared configuration form. */
+export interface ConfigFormLike {
+  getSnapshot(): ConfigFormSnapshotLike
+  mutate(ops: readonly SettingsOp[], expectedRevision?: number): Promise<boolean>
+}
+
+/** The settings-domain services the page needs. */
+export interface ConfigFormsLike {
+  get(entryId: string): ConfigFormLike
+  describe(): {
+    getSnapshot(): MirrorSnapshot
+    subscribe(listener: () => void): () => void
+    ensure(): Promise<void>
+  }
+}
+
+/** Staged field values keyed by {@link pathKey}. */
+export type Drafts = Readonly<Record<string, unknown>>
+
+/** The outcome of one interactive write. */
+export type WriteOutcome =
+  | { readonly kind: 'saved' }
+  | { readonly kind: 'noop' }
+  | { readonly kind: 'conflict'; readonly revision?: number }
+  | { readonly kind: 'refused'; readonly message?: string }
+  | { readonly kind: 'unconfirmed'; readonly message: string; readonly revision?: number }
+
+/** One row's import report. */
+export interface ImportRowResult {
+  readonly id: string
+  readonly status: 'applied' | 'unchanged' | 'missing' | 'rejected' | 'unconfirmed'
+  readonly reason?: string
+  readonly classification?: 'conflict' | 'refused'
+}
+
+/** The whole import report, or the document refusal that wrote nothing. */
+export type ImportOutcome =
+  | { readonly ok: true; readonly results: readonly ImportRowResult[] }
+  | { readonly ok: false; readonly reason: string }
+
+/** One revision-fenced mutation with its refusal classification. */
+async function write(
+  forms: ConfigFormsLike,
+  row: SettingsRow,
+  ops: readonly SettingsOp[],
+): Promise<WriteOutcome> {
+  const form = forms.get(row.id)
+  try {
+    const accepted = await form.mutate(ops, row.revision)
+    if (accepted) return { kind: 'saved' }
+  } catch (error) {
+    // The request may have persisted before it failed: read the row when the
+    // client mirror can answer, and keep the outcome unconfirmed either way.
+    const observed = form.getSnapshot().revision
+    return {
+      kind: 'unconfirmed',
+      message: error instanceof Error ? error.message : String(error),
+      ...(observed === undefined ? {} : { revision: observed }),
+    }
+  }
+  const revision = form.getSnapshot().revision
+  if (revision !== undefined && revision > row.revision) return { kind: 'conflict', revision }
+  return { kind: 'refused' }
+}
+
+/**
+ * Save the changed editable leaves as one atomic mutation.
+ * @param forms - the settings-domain services.
+ * @param row - the row as the page read it.
+ * @param drafts - the staged values, keyed by field path.
+ * @returns the write outcome; a failure keeps the caller's draft.
+ */
+export async function saveRow(
+  forms: ConfigFormsLike,
+  row: SettingsRow,
+  drafts: Drafts,
+): Promise<WriteOutcome> {
+  const ops: SettingsOp[] = []
+  for (const field of row.model.editable) {
+    const key = pathKey(field.path)
+    if (!Object.hasOwn(drafts, key)) continue
+    const value = drafts[key]
+    if (field.kind === 'number' && !(typeof value === 'number' && Number.isFinite(value))) {
+      return { kind: 'refused', message: 'a number field holds no finite number' }
+    }
+    if (sameScalar(field, value)) continue
+    ops.push({ op: 'set', path: [...field.path], value })
+  }
+  if (ops.length === 0) return { kind: 'noop' }
+  return write(forms, row, ops)
+}
+
+/**
+ * Reset one row with a single mutation: `unset` for every editable, non-secret
+ * path that carries an explicit value. The Host resolves each path against the
+ * current inherited config, so a base change masked by an active override is
+ * adopted instead of rewritten from a stale mirror.
+ * @param forms - the settings-domain services.
+ * @param row - the row as the page read it.
+ * @returns the write outcome.
+ */
+export async function resetRow(forms: ConfigFormsLike, row: SettingsRow): Promise<WriteOutcome> {
+  const paths = resetPaths(row)
+  if (paths.length === 0) return { kind: 'noop' }
+  return write(
+    forms,
+    row,
+    paths.map((path) => ({ op: 'unset', path: [...path] })),
+  )
+}
+
+/**
+ * Validate and apply an imported document. Every named row gets one atomic
+ * mutation of `set` operations only; a rejected row never blocks the rest, and
+ * no row or value the document does not name is touched.
+ * @param forms - the settings-domain services.
+ * @param rows - the listed setup rows read at import time.
+ * @param text - the selected file's text.
+ * @returns the per-row report, or the whole-document refusal.
+ */
+export async function importSettings(
+  forms: ConfigFormsLike,
+  rows: readonly SettingsRow[],
+  text: string,
+): Promise<ImportOutcome> {
+  const parsed = parseExportDocument(text)
+  if (!parsed.ok) return parsed
+  const results: ImportRowResult[] = []
+  for (const plan of planImport(rows, parsed.document)) {
+    if (plan.status === 'missing') {
+      results.push({ id: plan.id, status: 'missing' })
+      continue
+    }
+    if (plan.status === 'rejected') {
+      results.push({
+        id: plan.id,
+        status: 'rejected',
+        classification: 'refused',
+        ...(plan.reason === undefined ? {} : { reason: plan.reason }),
+      })
+      continue
+    }
+    if (plan.status === 'unchanged' || plan.row === undefined) {
+      results.push({ id: plan.id, status: 'unchanged' })
+      continue
+    }
+    const outcome = await write(forms, plan.row, plan.ops)
+    if (outcome.kind === 'saved') results.push({ id: plan.id, status: 'applied' })
+    else if (outcome.kind === 'conflict') {
+      results.push({
+        id: plan.id,
+        status: 'rejected',
+        classification: 'conflict',
+        reason: 'the row changed after the page read it',
+      })
+    } else if (outcome.kind === 'unconfirmed') {
+      results.push({
+        id: plan.id,
+        status: 'unconfirmed',
+        reason:
+          outcome.revision === undefined
+            ? outcome.message
+            : `${outcome.message} (last observed revision ${String(outcome.revision)})`,
+      })
+    } else if (outcome.kind === 'refused') {
+      results.push({
+        id: plan.id,
+        status: 'rejected',
+        classification: 'refused',
+        ...(outcome.message === undefined ? {} : { reason: outcome.message }),
+      })
+    } else {
+      results.push({ id: plan.id, status: 'unchanged' })
+    }
+  }
+  return { ok: true, results }
+}

@@ -14,7 +14,7 @@ import { mkdir, readdir, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context, Volatile } from '@deepseek-ai/cordis'
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { GoalRef, GoalView } from '@deepseek-ai/dsh-goal'
 import type { ContextFormed, MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
@@ -33,6 +33,7 @@ import type {
   ToolExecution,
 } from '@deepseek-ai/dsh-tools'
 import type { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
+import z from '@deepseek-ai/schemastery'
 import {
   LaneRootStoreError,
   linkedWorktreeRoot,
@@ -303,6 +304,22 @@ function fieldError(field: string, requirement: string): Error {
   return new Error(`goal-continuity: \`${field}\` ${requirement}`)
 }
 
+/**
+ * Read one possibly-live Schema volatile reference. A converted field is read
+ * through `.get()` on every decision, so a settings edit reaches the next
+ * checkpoint close, ask assumption, or review without a remount.
+ */
+function current<T>(value: T | Volatile<T> | undefined): T | undefined {
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { get?: unknown }).get === 'function'
+  ) {
+    return (value as Volatile<T>).get() as T
+  }
+  return value as T | undefined
+}
+
 /** Integer block-review fields and their accepted inclusive range. */
 const BLOCK_REVIEW_INTEGER_RANGES = {
   blockedAfterConsecutiveRounds: [1, 1000],
@@ -407,13 +424,13 @@ function resolveCheckpoint(raw: unknown): ResolvedCheckpointConfig {
   const boolean = (
     field: 'automation' | 'periodic' | 'enabled' | 'requireWrite' | 'enforceParallel',
   ): boolean => {
-    const value = record[field]
+    const value = current(record[field])
     if (value === undefined) return DEFAULT_CHECKPOINT_CONFIG[field]
     if (typeof value !== 'boolean') throw fieldError(`checkpoint.${field}`, 'must be a boolean')
     return value
   }
   const integer = (field: keyof typeof CHECKPOINT_INTEGER_RANGES): number => {
-    const value = record[field]
+    const value = current(record[field])
     if (value === undefined) return DEFAULT_CHECKPOINT_CONFIG[field]
     const [min, max] = CHECKPOINT_INTEGER_RANGES[field]
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
@@ -422,18 +439,29 @@ function resolveCheckpoint(raw: unknown): ResolvedCheckpointConfig {
     return value
   }
 
+  // Validate the live fields once so a bad profile still fails the load.
+  integer('maxBlocks')
+  integer('maxMessageChars')
+  integer('laneStaleCheckpoints')
   return Object.freeze({
     automation: boolean('automation'),
     periodic: boolean('periodic'),
     enabled: boolean('enabled'),
     minToolCalls: integer('minToolCalls'),
     requireWrite: boolean('requireWrite'),
-    maxBlocks: integer('maxBlocks'),
+    // Live fields: the close gate reads them on every refusal and request.
+    get maxBlocks(): number {
+      return integer('maxBlocks')
+    },
     enforceParallel: boolean('enforceParallel'),
-    maxMessageChars: integer('maxMessageChars'),
+    get maxMessageChars(): number {
+      return integer('maxMessageChars')
+    },
     stepInterval: integer('stepInterval'),
     bottleneckAge: integer('bottleneckAge'),
-    laneStaleCheckpoints: integer('laneStaleCheckpoints'),
+    get laneStaleCheckpoints(): number {
+      return integer('laneStaleCheckpoints')
+    },
   })
 }
 
@@ -491,7 +519,7 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
   }
 
   const boolean = (field: 'enabled' | 'defaultOnPending'): boolean => {
-    const value = record[field]
+    const value = current(record[field])
     if (value === undefined) return DEFAULT_CONFIG[field]
     if (typeof value !== 'boolean') throw fieldError(field, 'must be a boolean')
     return value
@@ -539,6 +567,8 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     throw fieldError('assumptionPolicy', 'must be "operational" or "reversible"')
   }
 
+  // Validate the live field once so a bad profile still fails the load.
+  boolean('defaultOnPending')
   return Object.freeze({
     enabled: boolean('enabled'),
     resumeAfterRestart,
@@ -547,7 +577,10 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     autoGoalMinToolCalls: integer('autoGoalMinToolCalls'),
     watchdogSeconds: integer('watchdogSeconds'),
     watchdogGraceSeconds: integer('watchdogGraceSeconds'),
-    defaultOnPending: boolean('defaultOnPending'),
+    // Live: an ask answer reads it per decision.
+    get defaultOnPending(): boolean {
+      return boolean('defaultOnPending')
+    },
     assumptionPolicy,
     recovery: resolveRecovery(record.recovery),
     maxSessionResumes: integer('maxSessionResumes'),
@@ -558,6 +591,50 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     checkpoint: resolveCheckpoint(record.checkpoint),
   })
 }
+
+/**
+ * Cordis's schema hook. Four decision-time fields are volatile, so a settings
+ * write updates them in place: `defaultOnPending` is read per ask answer, and
+ * `checkpoint.maxBlocks`, `maxMessageChars`, and `laneStaleCheckpoints` are
+ * read per checkpoint close and request. The remaining fields stay ordinary
+ * because changing them at runtime cannot be honored (registration-bound
+ * switches, mirrored thresholds, timers), and `resolveConfig` still validates
+ * every value fail-loud at load.
+ */
+export const Config: ReturnType<typeof z.object> = z.object({
+  enabled: z.boolean().default(DEFAULT_CONFIG.enabled),
+  resumeAfterRestart: z.any(),
+  resumeAfterUserStop: z.any(),
+  autoGoal: z.any(),
+  autoGoalMinToolCalls: z.natural().default(DEFAULT_CONFIG.autoGoalMinToolCalls),
+  watchdogSeconds: z.natural().default(DEFAULT_CONFIG.watchdogSeconds),
+  watchdogGraceSeconds: z.natural().default(DEFAULT_CONFIG.watchdogGraceSeconds),
+  defaultOnPending: z.boolean().default(DEFAULT_CONFIG.defaultOnPending).volatile(),
+  assumptionPolicy: z.any(),
+  recovery: z.any(),
+  maxSessionResumes: z.natural().default(DEFAULT_CONFIG.maxSessionResumes),
+  roundExtension: z.natural().default(DEFAULT_CONFIG.roundExtension),
+  maxRoundExtensions: z.natural().default(DEFAULT_CONFIG.maxRoundExtensions),
+  hardMaxGoalRounds: z.natural().default(DEFAULT_CONFIG.hardMaxGoalRounds),
+  blockReview: z.any(),
+  checkpoint: z.object({
+    automation: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.automation),
+    periodic: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.periodic),
+    enabled: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.enabled),
+    minToolCalls: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.minToolCalls),
+    requireWrite: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.requireWrite),
+    maxBlocks: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.maxBlocks).volatile(),
+    enforceParallel: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.enforceParallel),
+    maxMessageChars: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.maxMessageChars).volatile(),
+    stepInterval: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.stepInterval),
+    bottleneckAge: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.bottleneckAge),
+    laneStaleCheckpoints: z
+      .natural()
+      .default(DEFAULT_CHECKPOINT_CONFIG.laneStaleCheckpoints)
+      .volatile(),
+  }),
+  speedReview: z.any(),
+})
 
 /** Why an automatic resume is suppressed until the next direct user message. */
 interface Suppression {

@@ -231,7 +231,6 @@ function withUnconfirmedTeardown(outcome: ReviewAttemptOutcome): ReviewAttemptOu
 
 export class ReviewScheduler {
   private readonly limits: QueueLimits
-  private readonly maxAttempts: number
   private readonly queue: ReviewQueue<ScheduledEntry>
   /** Every admitted entry by run id, so disposal can clean its snapshot up. */
   private readonly admitted = new Map<string, ScheduledEntry>()
@@ -442,7 +441,6 @@ export class ReviewScheduler {
     private readonly host: ReviewSchedulerHost,
   ) {
     this.limits = limits
-    this.maxAttempts = limits.maxAttempts
     this.queue = new ReviewQueue<ScheduledEntry>(limits, {
       start: (entry) => this.start(entry),
       persist: async (entry) => {
@@ -637,7 +635,7 @@ export class ReviewScheduler {
     if (
       result.kind === 'failure' &&
       result.transient &&
-      this.queue.attemptsOf(entry.file.id) < this.maxAttempts
+      this.queue.attemptsOf(entry.file.id) < this.limits.maxAttempts
     ) {
       if (!(await this.teardownConfirmed(entry))) {
         // A possibly-still-running child owns the key and snapshot.

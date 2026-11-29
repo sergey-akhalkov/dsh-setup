@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH setup settings",
+    "description": "One Settings section for every setup-owned plugin row: edit the live configuration from a schema-driven form, reset a row to its inherited values, and export or apply the portable visible values as one JSON file"
+  }
+}

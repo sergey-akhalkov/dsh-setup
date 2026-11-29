@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
+import z from '@deepseek-ai/schemastery';
 import { type Definition, type Step } from './definitions.js';
 import { type ObservedEvent } from './evaluate.js';
 import { type JournalInput } from './journal.js';
@@ -77,4 +78,13 @@ export interface WorkflowsConfig {
     /** The review executor's timeout settings. */
     readonly timeouts?: Readonly<Record<string, unknown>>;
 }
+/**
+ * Cordis's schema hook. The review budget and timeout are volatile, so an
+ * admission, retry, or attempt re-reads them through `resolveReviewQueue` /
+ * `resolveReviewTimeoutSource` without a remount. The structural fields stay
+ * ordinary: the mirror, verify commands, and reviewers cannot change behavior
+ * of an already-running engine this way. `apply` still validates every value
+ * fail-loud at load.
+ */
+export declare const Config: ReturnType<typeof z.object>;
 export declare function apply(ctx: Context, config?: WorkflowsConfig): void;

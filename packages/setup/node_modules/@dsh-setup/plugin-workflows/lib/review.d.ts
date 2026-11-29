@@ -121,10 +121,21 @@ export interface ReviewQueueConfig {
     readonly waitTimeoutMs: number;
 }
 export declare const DEFAULT_REVIEW_QUEUE: ReviewQueueConfig;
+/**
+ * Read the retry budget. `maxAttempts`, `baseDelayMs`, and `maxDelayMs` are
+ * live: the scheduler and the queue read them again on every attempt and
+ * retry, so a settings edit applies without a remount.
+ */
 export declare function resolveReviewQueue(raw: unknown): ReviewQueueConfig;
 export declare const DEFAULT_REVIEW_TIMEOUT_MS = 600000;
 /** Resolve `timeouts.review`; a timeout outside the bounded range fails load. */
 export declare function resolveReviewTimeout(raw: unknown): number;
+/**
+ * A live `timeouts.review` reader for the engine. It validates the profile once
+ * at load and re-reads the reference per review attempt, so a settings edit
+ * applies to the next review without a remount.
+ */
+export declare function resolveReviewTimeoutSource(raw: unknown): () => number;
 /** The review step's record phase; a task-scoped record is always phase "task". */
 export declare function reviewPhase(scope: 'whole' | 'task', phase: string | undefined): string;
 /** The workspace-relative local record path for one review. */

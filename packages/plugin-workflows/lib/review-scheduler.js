@@ -74,7 +74,6 @@ function withUnconfirmedTeardown(outcome) {
 export class ReviewScheduler {
     host;
     limits;
-    maxAttempts;
     queue;
     /** Every admitted entry by run id, so disposal can clean its snapshot up. */
     admitted = new Map();
@@ -271,7 +270,6 @@ export class ReviewScheduler {
     constructor(limits, host) {
         this.host = host;
         this.limits = limits;
-        this.maxAttempts = limits.maxAttempts;
         this.queue = new ReviewQueue(limits, {
             start: (entry) => this.start(entry),
             persist: async (entry) => {
@@ -463,7 +461,7 @@ export class ReviewScheduler {
         const result = outcome.result;
         if (result.kind === 'failure' &&
             result.transient &&
-            this.queue.attemptsOf(entry.file.id) < this.maxAttempts) {
+            this.queue.attemptsOf(entry.file.id) < this.limits.maxAttempts) {
             if (!(await this.teardownConfirmed(entry))) {
                 // A possibly-still-running child owns the key and snapshot.
                 // Disposal during that await must not publish or restore the live key.

@@ -283,20 +283,23 @@ function repositoryHost(
 
 describe('published Host entry', () => {
   it('projects the Config schema with defaults and rejects an unknown autoRemove', () => {
-    const defaults = entry.Config['~standard'].validate({})
-    expect('value' in defaults ? defaults.value : undefined).toEqual(entry.DEFAULT_CONFIG)
-    const projected = entry.Config['~standard'].validate({
-      staleDays: 3,
-      autoRemove: 'all',
-    })
-    expect('value' in projected ? projected.value : undefined).toEqual({
+    const plain = (value: Record<string, unknown>): Record<string, unknown> =>
+      Object.fromEntries(
+        Object.entries(value).map(([key, field]) => [
+          key,
+          typeof field === 'object' && field !== null && 'get' in field
+            ? (field as { get(): unknown }).get()
+            : field,
+        ]),
+      )
+    expect(plain(entry.Config({}))).toEqual(entry.DEFAULT_CONFIG)
+    expect(plain(entry.Config({ staleDays: 3, autoRemove: 'all' }))).toEqual({
       staleDays: 3,
       sweepAt: '04:00',
       autoRemove: 'all',
       minIdleMinutes: 15,
     })
-    const invalid = entry.Config['~standard'].validate({ autoRemove: 'sometimes' })
-    expect('issues' in invalid ? invalid.issues?.[0]?.message : undefined).toContain('autoRemove')
+    expect(() => entry.Config({ autoRemove: 'sometimes' } as never)).toThrow(/autoRemove/u)
   })
 })
 
