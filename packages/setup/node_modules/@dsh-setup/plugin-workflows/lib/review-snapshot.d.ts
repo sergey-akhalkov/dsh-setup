@@ -11,6 +11,18 @@ export interface ReviewThreadEntry {
 }
 /** The unit's durable settlement sequence, read from the durable map. */
 export declare function readReviewThreadSequence(workspace: string, key: string): Promise<number>;
+/**
+ * The unit's durable settlement sequence for a write. A missing map is the zero
+ * baseline; a transient read fault leaves the baseline unprovable, so the caller
+ * must defer instead of writing a false zero.
+ */
+export declare function readReviewThreadSequenceStrict(workspace: string, key: string): Promise<number | undefined>;
+/**
+ * The durable sequence only when the entry records this attempt's settlement
+ * token. A rejected merge from a stale checkout must never advance a retry onto
+ * another attempt's sequence.
+ */
+export declare function reviewThreadSettlementSequence(workspace: string, key: string, settlement: string): Promise<number | undefined>;
 /** One unit's thread entry in a checkout's provider map, or in the live worktree. */
 export declare function readReviewThreadEntry(cwd: string, key: string): Promise<ReviewThreadEntry | undefined>;
 /**
@@ -61,6 +73,7 @@ export interface ReviewSnapshot {
  * a snapshot an interrupted upgrade left behind stays discardable.
  */
 export declare function reviewSnapshotName(key: string): string;
+/** The unit key a lease belongs to; a lease without one owns no thread entry. */
 export declare function startSnapshotLease(cwd: string, key: string, refreshMs?: number, owner?: string): Promise<void>;
 export declare function stopSnapshotLease(cwd: string, key: string): Promise<void>;
 /** Remove snapshots no live run owns; ownership is the lease, never age. */

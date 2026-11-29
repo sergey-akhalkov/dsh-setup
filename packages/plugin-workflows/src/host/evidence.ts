@@ -748,7 +748,12 @@ async function recordCheck(
       },
     }
   }
-  const portable = path.text.replaceAll('\\', '/').includes('/reviews/')
+  // The engine's local record store and the portable approval directory are
+  // distinct path structures: select the validator by that structure, never by
+  // a `reviews` segment a change name can also produce.
+  const normalized = path.text.replaceAll('\\', '/')
+  const portable =
+    !normalized.startsWith('.dsh/workflows/records/') && normalized.split('/').includes('reviews')
   const invalidRecord = portable ? portableRecordError(record) : localRecordError(record)
   if (invalidRecord !== undefined) {
     return mismatch(`the record is invalid: ${invalidRecord}`, path.text, item)

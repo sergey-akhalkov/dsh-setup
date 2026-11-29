@@ -1,5 +1,5 @@
 import { CHANGE_NAME } from './command-parse.js';
-import { resolveOwnership } from './definitions.js';
+import { resolveOwnership, retryReviewDefinitionId, } from './definitions.js';
 import { collectEvidencePaths, describeEvidence, verifyEvidence, } from './evidence.js';
 import { runHumanStep, runSubagentStep, runToolStep, } from './executors.js';
 import { runDeferredStep } from './gates.js';
@@ -414,14 +414,16 @@ export async function advanceIntake(input) {
                         }
                         const failureClass = typeof record.failureClass === 'string' ? ` (${record.failureClass})` : '';
                         const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : '';
-                        const selector = section === undefined
-                            ? recordId === undefined
-                                ? ''
-                                : `, task: "${recordId}"`
-                            : `, section: "${section}"`;
+                        const selector = input.definition.settings.gate !== 'review'
+                            ? ''
+                            : section === undefined
+                                ? recordId === undefined
+                                    ? ''
+                                    : `, task: "${recordId}"`
+                                : `, section: "${section}"`;
                         const remedy = change === undefined
                             ? 'fix them and start a fresh round'
-                            : `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${input.definition.id}", change: "${change}"${selector})`;
+                            : `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${retryReviewDefinitionId(input.definition)}", change: "${change}"${selector})`;
                         const reason = `the current review record is an ERROR${failureClass} at digest ${record.digest} (record ${existingError.evidence.path})${detail}${concentratedClassSuffix(recordFindings)}; ${remedy}; the step stays incomplete without approval or completion, the close is allowed with the failure visible, and the next close retries the review`;
                         const evidence = {
                             kind: 'record',

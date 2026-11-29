@@ -264,3 +264,9 @@ export declare function activeStep(run: WorkflowRun): RunStep | undefined;
 export declare function requestStep(run: WorkflowRun, stepId: string, now?: number): WorkflowRun;
 /** A bounded copy of a run context: an oversized value keeps its keys and a marker. */
 export declare function boundContext(context: Readonly<Record<string, unknown>>, maxBytes?: number): Readonly<Record<string, unknown>>;
+/**
+ * Whether a context fits the signed bound once its published verdict appends the
+ * consumed flag. Admission checks the final shape, so consuming a valid request
+ * can never grow the signed context over the limit.
+ */
+export declare function reviewContextWithinBound(context: Readonly<Record<string, unknown>>, maxBytes?: number): boolean;

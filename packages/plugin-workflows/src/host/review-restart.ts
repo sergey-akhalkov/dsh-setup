@@ -1,7 +1,6 @@
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import type { Definition, Step } from './definitions.js'
 import { reviewIdentityOf, reviewStoreOf } from './definitions.js'
+import { readWorkspaceFile } from './evidence.js'
 import { localRecordError } from './projection.js'
 import { pendingStep } from './resume.js'
 import { localReviewRecordPath, reviewPhase, reviewUnitKey } from './review.js'
@@ -83,7 +82,11 @@ export async function readUnitReviewRecord(
     return undefined
   }
   try {
-    const raw = JSON.parse(await readFile(join(workspace, path), 'utf8')) as unknown
+    // The same bounded, workspace-contained reader ordinary verification uses:
+    // a linked or oversized record must never become publication proof.
+    const read = await readWorkspaceFile(workspace, path)
+    if (read === undefined) return undefined
+    const raw = JSON.parse(read.text) as unknown
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
     const record = raw as Record<string, unknown>
     // A malformed or wrong-unit file is not publication proof: the shared

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Definition, Step } from '../src/host/definitions.ts'
 import { HostAuth } from '../src/host/host-auth.ts'
 import { apply } from '../src/host/index.ts'
+import { involvementPath, readInvolvement } from '../src/host/involvement.ts'
 import { type ReviewRecord, reviewUnitKey } from '../src/host/review.ts'
 import {
   publishedReviewRunId,
@@ -712,8 +713,9 @@ describe('resume start paths', () => {
           taskIds: section.covered.map((task) => task.id),
         }
       }
-      // The identity fits, but the explicit-review flag pushes the signed
-      // context over the 4096-byte bound: only the final check can reject it.
+      // The identity and the explicit flag fit, but the consumed flag a
+      // publication appends pushes the signed context over the bound: only a
+      // check on the complete final shape can reject it before admission.
       let count = 1
       let identity = identityFor(planFor(count))
       while (count < 500) {
@@ -722,13 +724,25 @@ describe('resume start paths', () => {
           JSON.stringify({ ...identity, explicitReview: true }),
           'utf8',
         )
-        if (plain <= MAX_CONTEXT_BYTES && explicit > MAX_CONTEXT_BYTES) break
+        const consumed = Buffer.byteLength(
+          JSON.stringify({ ...identity, explicitReview: true, explicitReviewConsumed: true }),
+          'utf8',
+        )
+        if (
+          plain <= MAX_CONTEXT_BYTES &&
+          explicit <= MAX_CONTEXT_BYTES &&
+          consumed > MAX_CONTEXT_BYTES
+        )
+          break
         count += 1
         identity = identityFor(planFor(count))
       }
       expect(count).toBeLessThan(500)
       const plan = planFor(count)
       await writeFile(join(workspace, 'openspec', 'changes', 'auth', 'tasks.md'), plan, 'utf8')
+      // Drop the fixture's seeded involvement: the rejected request must not add
+      // a new record before its admission bound is checked.
+      await rm(involvementPath(workspace, 'session-1'), { force: true })
       let failure: unknown
       try {
         await startWorkflows(host, {
@@ -748,6 +762,9 @@ describe('resume start paths', () => {
         ),
       ).toHaveLength(0)
       expect(host.activations).toHaveLength(0)
+      // The pre-admission bound rejects before the request records session
+      // involvement; the later refresh would have persisted it first.
+      expect(await readInvolvement(workspace, 'session-1')).toEqual([])
     } finally {
       delete process.env.DSH_WORKFLOWS_HOST_KEY
     }

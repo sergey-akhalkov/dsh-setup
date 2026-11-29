@@ -1,11 +1,16 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { apply } from '../src/host/index.ts'
-import { linkedWorktreeRoot } from '../src/host/lane-roots.ts'
+import {
+  linkedWorktreeRoot,
+  markLaneRootLive,
+  releaseLaneRoot,
+  reserveLaneRoot,
+} from '../src/host/lane-roots.ts'
 import { adHocLaneFingerprint } from '../src/host/lanes.ts'
 import { missingWorkerLanes, parallelPlan } from '../src/host/parity.ts'
 import fixture from './fixtures/lane-conformance.json' with { type: 'json' }
@@ -144,19 +149,24 @@ function readerGuardHost(repo: string) {
   const emitAgent = async (name: string, info: Record<string, unknown>): Promise<void> => {
     for (const listener of agentListeners.get(name) ?? []) await listener(info)
   }
-  const preExecute = async (description: string, callId: string, cwd = '.'): Promise<unknown> => {
+  const preExecuteArgs = async (
+    args: Record<string, unknown>,
+    callId: string,
+  ): Promise<unknown> => {
     let result: unknown
     for (const listener of listeners.get('tools/pre-execute') ?? []) {
-      result = await listener(
-        { agent, callId, name: 'subagent', arguments: { description, cwd } },
-        async () => ({ kind: 'continue' }),
-      )
+      result = await listener({ agent, callId, name: 'subagent', arguments: args }, async () => ({
+        kind: 'continue',
+      }))
     }
     return result
   }
+  const preExecute = async (description: string, callId: string, cwd = '.'): Promise<unknown> =>
+    preExecuteArgs({ description, cwd }, callId)
   return {
     agent,
     preExecute,
+    preExecuteArgs,
     async start(description: string, callId: string, cwd = '.'): Promise<unknown> {
       const decision = await preExecute(description, callId, cwd)
       await emitAgent('subagent/start', {
@@ -286,5 +296,117 @@ describe('the shared lane conformance fixture', () => {
         }
       }
     }
+  })
+
+  it('denies a tagged write start that supplies only workdir', async () => {
+    const { repo, sibling } = await worktreeFixture()
+    const change = join(repo, 'openspec', 'changes', 'demo')
+    await mkdir(change, { recursive: true })
+    await writeFile(
+      join(change, 'tasks.md'),
+      '# Tasks\n\n## 1. Write the file `src/a.ts`\n\n- [ ] 1.1 Do it\n',
+      'utf8',
+    )
+    const host = readerGuardHost(repo)
+    // The installed subagent tool forwards only cwd. A workdir-only call would
+    // reserve the sibling while the child inherits the lead checkout.
+    const decision = await host.preExecuteArgs(
+      { description: 'lane-tag: demo#1. Take the write lane.', workdir: sibling },
+      'call-workdir-only',
+    )
+    expect((decision as { kind?: string }).kind).toBe('deny')
+    expect((decision as { reason?: string }).reason).toContain('needs a cwd')
+  })
+
+  it('marks only the matching session live and keeps the other reservation pending', async () => {
+    const { repo } = await worktreeFixture()
+    const rootA = join(repo, '..', 'reserved-a')
+    const rootB = join(repo, '..', 'reserved-b')
+    expect(
+      (
+        await reserveLaneRoot(repo, {
+          root: rootA,
+          callId: 'shared-call',
+          laneKey: 'lane-a',
+          session: 'session-1',
+        })
+      ).ok,
+    ).toBe(true)
+    expect(
+      (
+        await reserveLaneRoot(repo, {
+          root: rootB,
+          callId: 'shared-call',
+          laneKey: 'lane-b',
+          session: 'session-2',
+        })
+      ).ok,
+    ).toBe(true)
+    await markLaneRootLive(repo, 'shared-call', 'child-1', 'session-1')
+    const store = JSON.parse(
+      await readFile(join(repo, '.git', '.dsh', 'lane-roots.json'), 'utf8'),
+    ) as {
+      reservations: Array<{
+        session: string
+        status: string
+        child?: string
+        root: string
+      }>
+    }
+    const first = store.reservations.find((entry) => entry.session === 'session-1')
+    const second = store.reservations.find((entry) => entry.session === 'session-2')
+    expect(first).toMatchObject({ status: 'live', child: 'child-1' })
+    // The same call id in another session must keep its own root and pending
+    // state instead of borrowing the first session's child.
+    expect(second).toMatchObject({ status: 'pending', root: rootB })
+    expect(second?.child).toBeUndefined()
+  })
+
+  it('retires a migrated legacy store so a release is not re-imported', async () => {
+    const { repo, sibling } = await worktreeFixture()
+    const legacyPath = join(sibling, '.dsh', 'lane-roots.json')
+    await mkdir(join(sibling, '.dsh'), { recursive: true })
+    await writeFile(
+      legacyPath,
+      JSON.stringify({
+        version: 1,
+        reservations: [
+          {
+            root: join(repo, '..', 'legacy-root'),
+            callId: 'legacy-call',
+            laneKey: 'legacy-lane',
+            session: 'legacy-session',
+            status: 'pending',
+            at: 1,
+            updatedAt: 1,
+          },
+        ],
+      }),
+      'utf8',
+    )
+    // The first transaction imports the legacy row and retires its file.
+    expect(
+      (
+        await reserveLaneRoot(repo, {
+          root: join(repo, '..', 'new-root'),
+          callId: 'new-call',
+          laneKey: 'new-lane',
+          session: 'new-session',
+        })
+      ).ok,
+    ).toBe(true)
+    await expect(readFile(legacyPath)).rejects.toThrow()
+    // A release in a later transaction cannot be undone by a stale legacy copy.
+    await releaseLaneRoot(repo, 'legacy-call', 'legacy-session')
+    expect(
+      (
+        await reserveLaneRoot(repo, {
+          root: join(repo, '..', 'legacy-root'),
+          callId: 'reuse-call',
+          laneKey: 'reuse-lane',
+          session: 'reuse-session',
+        })
+      ).ok,
+    ).toBe(true)
   })
 })

@@ -118,34 +118,41 @@ function lane(
 }
 
 describe('one lead lane', () => {
-  it('refuses two runnable lead-owned lanes with disjoint scopes', async () => {
+  it('refuses two runnable lead-owned lanes with disjoint scopes at recording', async () => {
     const harness = await create({ availableTools: ['subagent'] })
     harness.turnStart()
-    await harness.checkpoint(
-      plan([lane('one', 'lead', ['src/a.ts']), lane('two', 'lead', ['src/b.ts'])]),
-    )
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(1)
-    expect(workerText(harness)).toContain('runnable lead-owned lanes')
-    expect(workerText(harness)).toContain('at most one runnable lane')
-    expect(workerText(harness)).toContain('positions 1, 2')
+    await expect(
+      harness.checkpoint(
+        plan([lane('one', 'lead', ['src/a.ts']), lane('two', 'lead', ['src/b.ts'])]),
+      ),
+    ).rejects.toThrow(/runnable lead-owned lanes.*positions 1, 2/s)
+  })
+
+  it('refuses a two-lead continue plan when no worker tool is visible', async () => {
+    const harness = await create({ availableTools: [] })
+    harness.turnStart()
+    // The one-lead invariant is a recording rule, not a worker-visibility one.
+    await expect(
+      harness.checkpoint(
+        plan([
+          lane('one', 'lead', ['src/a.ts', 'resource:stand']),
+          lane('two', 'lead', ['src/b.ts', 'resource:stand']),
+        ]),
+      ),
+    ).rejects.toThrow(/runnable lead-owned lanes/)
   })
 
   it('refuses two lead lanes that share a resource, before resource grouping', async () => {
     const harness = await create({ availableTools: ['subagent'] })
     harness.turnStart()
-    await harness.checkpoint(
-      plan([
-        lane('one', 'lead', ['src/a.ts', 'resource:stand']),
-        lane('two', 'lead', ['src/b.ts', 'resource:stand']),
-      ]),
-    )
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(1)
-    expect(workerText(harness)).toContain('runnable lead-owned lanes')
-    expect(workerText(harness)).toContain('even when two lead lanes share a resource')
+    await expect(
+      harness.checkpoint(
+        plan([
+          lane('one', 'lead', ['src/a.ts', 'resource:stand']),
+          lane('two', 'lead', ['src/b.ts', 'resource:stand']),
+        ]),
+      ),
+    ).rejects.toThrow(/even when two lead lanes share a resource/)
   })
 
   it('accepts one lead lane and a non-lead lane', async () => {

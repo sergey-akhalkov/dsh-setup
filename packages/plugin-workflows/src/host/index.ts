@@ -28,6 +28,7 @@ import {
   type Definition,
   KNOWN_LEGACY_SOURCES,
   resolveOwnership,
+  retryReviewDefinitionId,
   reviewIdentityOf,
   reviewStoreOf,
   type Step,
@@ -179,7 +180,7 @@ import {
   discardReviewSnapshot,
   type InputSignature,
   mergeReviewThread,
-  readReviewThreadSequence,
+  readReviewThreadSequenceStrict,
   reviewedInputs,
   reviewInputTree,
   signatureHash,
@@ -205,6 +206,7 @@ import {
   MAX_CONTEXT_BYTES,
   pruneRuns,
   readAuthenticatedRun,
+  reviewContextWithinBound,
   runFailure,
   setRunStatus,
   settleStep,
@@ -2097,8 +2099,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const digest = typeof record.digest === 'string' ? record.digest : undefined
         // A record published by an older build omits `runId`; it proves the
         // unit's round only through the step contract (an accepted PASS). A
-        // record naming a different run never settles this one.
+        // record naming a different run never settles this one. A gated flow's
+        // owned review must always name the recovering run: an unattributed
+        // older PASS cannot settle an intake that crashed before publishing.
         const namesRun = record.runId === run.id
+        if (definition.settings.gate !== 'review' && !namesRun) return undefined
         if (verdict === 'ERROR' && record.failureClass !== 'invalid-output') {
           // A start, transport, or discarded-input ERROR proves no attempt
           // outcome: it keeps the retry eligibility instead of reusing a stored
@@ -2149,13 +2154,18 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         }
         const evidence = { kind: 'record', path: recordPath, digest: digest ?? '' }
         // The fresh-round remedy names the recovered unit, so following it
-        // retries this section or task instead of the first unapproved unit.
+        // retries this section or task instead of the first unapproved unit. A
+        // gated flow's shared whole-spec review retries through the built-in
+        // model-startable definition, never the flow that refuses a model start.
+        const retryDefinition = retryReviewDefinitionId(definition)
         const selector =
-          typeof run.context.section === 'string' && run.context.section !== ''
-            ? `, section: ${JSON.stringify(run.context.section)}`
-            : recordId === undefined
-              ? ''
-              : `, task: ${JSON.stringify(recordId)}`
+          definition.settings.gate !== 'review'
+            ? ''
+            : typeof run.context.section === 'string' && run.context.section !== ''
+              ? `, section: ${JSON.stringify(run.context.section)}`
+              : recordId === undefined
+                ? ''
+                : `, task: ${JSON.stringify(recordId)}`
         if (verdict === 'PASS' && digest !== undefined) {
           const declared = reviewStep.evidence ?? { kind: 'declaration' as const }
           const check = await verifyEvidence(declared, {
@@ -2215,7 +2225,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             ? (record.findings as Array<{ class?: unknown }>)
             : []
           const findings = recordFindings.length
-          const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}"${selector})`
+          const reason = `the review settled on FINDINGS (${String(findings)} P0/P1) at digest ${digest ?? ''} (record ${recordPath})${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${retryDefinition}", change: "${change}"${selector})`
           return setRunStatus(
             settleStep(run, reviewStep.id, 'blocked', {
               at: journal.time(),
@@ -2239,7 +2249,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             ? (record.findings as Array<{ class?: unknown }>)
             : []
           const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : ''
-          const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${definition.id}", change: "${change}"${selector})`
+          const reason = `the review settled on ERROR (invalid-output) at digest ${digest ?? ''} (record ${recordPath})${detail}${concentratedClassSuffix(recordFindings)}; fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${retryDefinition}", change: "${change}"${selector})`
           return setRunStatus(
             settleStep(run, reviewStep.id, 'blocked', {
               at: journal.time(),
@@ -2535,7 +2545,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       callId: pending.callId,
       mode: pending.mode,
       ...(pending.scope === undefined ? {} : { scope: pending.scope }),
-      ...(pending.scope === undefined ? {} : { scope: pending.scope }),
       ...(pending.root === undefined ? {} : { root: pending.root }),
     })
     if (pending.mode === 'write') {
@@ -2656,12 +2665,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     const tags: readonly LaneStartTag[] = startTagsOf(args)
     if (tags.length !== 1) return undefined
     const tag = tags[0] as LaneStartTag
-    const cwd =
-      typeof args.cwd === 'string'
-        ? args.cwd
-        : typeof args.workdir === 'string'
-          ? args.workdir
-          : undefined
+    // The installed subagent tool forwards only cwd; workdir is a shell field.
+    const cwd = typeof args.cwd === 'string' ? args.cwd : undefined
     if (tag.kind === 'plan') {
       const change = tag.change ?? ''
       let plan: string
@@ -2679,6 +2684,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         planTag: `${change}#${String(lane.n)}`,
         fingerprint: laneFingerprint(change, lane),
         mode: lane.mode,
+        // The assignment carries the heading's owned paths so the owning close
+        // can refuse a lead write inside the live worker's scope.
+        scope: lane.owned,
         ...(cwd === undefined ? {} : { cwd }),
       }
     }
@@ -2690,6 +2698,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       laneKey: lane.id,
       fingerprint: lane.fingerprint,
       mode: lane.mode,
+      scope: lane.scope,
       ...(cwd === undefined ? {} : { cwd }),
     }
   }
@@ -5471,6 +5480,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             : { section: sectionValue ?? section }),
         })
         const recordId = section?.recordId ?? task?.id
+        // The resume hint is only the admission window's liveness. Any settling
+        // exit before the scheduler handoff must forget it, or the next start
+        // treats the blocked run as a live review and activates no reviewer.
+        const forgetResumedUnit = (): void => {
+          const marker = `${workspace}\u0000${reviewRun.definition.id}\u0000${unitKey}`
+          if (resumedReviewUnits.get(marker) === reviewRun.id) resumedReviewUnits.delete(marker)
+        }
         const storedStep = reviewRun.steps.find((entry) => entry.id === step.id)
         const recordedRoundDigest =
           storedStep?.evidence?.kind === 'record' ? storedStep.evidence.digest : undefined
@@ -5532,6 +5548,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               settled: storedRound,
               now: journal.time(),
             })
+            forgetResumedUnit()
             return consumeReviewRequest(settledRun)
           }
         } else if (sectionValue !== undefined) {
@@ -5563,6 +5580,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           if (obsolete) {
             const reason =
               'the section coverage expanded; the newer round covers this run’s checked tasks and carries the verdict'
+            forgetResumedUnit()
             return setRunStatus(
               settleStep(reviewRun, step.id, 'cancelled', { at: journal.time(), reason }),
               'cancelled',
@@ -5607,6 +5625,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           // The stop can land during the record write: abandon the advance and
           // leave the run open; the record stays as evidence.
           if (aborted()) return undefined
+          forgetResumedUnit()
           return failure.run
         }
         if (reviewRunner === undefined) {
@@ -5633,6 +5652,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           // The stop can land during the record write: abandon the advance and
           // leave the run open; the record stays as evidence.
           if (aborted()) return undefined
+          forgetResumedUnit()
           return failure.run
         }
         // The admission identity is the single task id or the section record id;
@@ -5789,6 +5809,17 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             readonly digest: string
             readonly liveDigest: string
           }
+          // A transient durable-map fault leaves the settlement baseline
+          // unprovable: defer preparation instead of recording a false zero.
+          const reviewThreadBaseline = async (): Promise<number> => {
+            const sequence = await readReviewThreadSequenceStrict(workspace, unitKey)
+            if (sequence === undefined) {
+              throw new Error(
+                'the durable review-thread map could not be read; the review was not prepared',
+              )
+            }
+            return sequence
+          }
           const prepareInputs = async (signature: InputSignature): Promise<PreparedReview> => {
             const taskScope =
               spec.scope === 'task' &&
@@ -5867,7 +5898,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   ...(fallbackTree === undefined ? {} : { tree: fallbackTree }),
                   liveGuard,
                   liveCwd: liveAttemptCwd,
-                  threadSequence: await readReviewThreadSequence(workspace, unitKey),
+                  threadSequence: await reviewThreadBaseline(),
                 },
                 digest: reviewDigest({
                   scope: spec.scope,
@@ -5989,7 +6020,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   ...(liveTree === undefined ? {} : { tree: liveTree }),
                   liveGuard: guardFor(signature, liveTree),
                   liveCwd: liveAttemptCwd,
-                  threadSequence: await readReviewThreadSequence(workspace, unitKey),
+                  threadSequence: await reviewThreadBaseline(),
                   section: liveSection,
                 },
                 digest: sectionReviewDigest(liveSection, specDigest, liveTree),
@@ -6011,7 +6042,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 ...(liveTree === undefined ? {} : { tree: liveTree }),
                 liveGuard: guardFor(signature, liveTree),
                 liveCwd: liveAttemptCwd,
-                threadSequence: await readReviewThreadSequence(workspace, unitKey),
+                threadSequence: await reviewThreadBaseline(),
               },
               digest: reviewDigest({
                 scope: 'task',
@@ -6382,7 +6413,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         sectionTitle: resolved.title,
         taskIds: ids,
       }
-      if (Buffer.byteLength(JSON.stringify(context), 'utf8') > MAX_CONTEXT_BYTES) {
+      if (!reviewContextWithinBound(context)) {
         const reason = `section "${resolved.key}" of change "${input.change}" is over the ${String(MAX_CONTEXT_BYTES)}-byte context limit; split the section or review tasks individually`
         return input.explicit ? { kind: 'refused', reason } : { kind: 'overflow', ids }
       }
@@ -6462,12 +6493,17 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       wanted.length === 0
         ? undefined
         : reviewScheduler.liveCovering(input.workspace, input.change, wanted, input.definition.id)
-    if (cross !== undefined && cross.definition.id === input.definition.id) {
+    if (cross !== undefined) {
       const covered = coveredIdsOf(cross.context)
-      if (wanted.length > 0 && wanted.every((id) => covered.includes(id))) {
-        return { complete: cross }
+      const coversAll = wanted.length > 0 && wanted.every((id) => covered.includes(id))
+      if (cross.definition.id === input.definition.id) {
+        if (coversAll) return { complete: cross }
+        if (covered.some((id) => wanted.includes(id))) return { partial: cross }
+      } else if (!coversAll && covered.some((id) => wanted.includes(id))) {
+        // A foreign definition's live review still blocks this unit's dispatch:
+        // refuse before persisting a run the advance would only skip.
+        return { partial: cross }
       }
-      if (covered.some((id) => wanted.includes(id))) return { partial: cross }
     }
     const partial = live.find((run) => {
       if (wanted.length === 0) return false
@@ -6509,13 +6545,40 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       input.cancelled?.() === true ||
       endedSessionIds.has(input.sessionId) ||
       entryGeneration !== sessionGeneration(input.sessionId)
+    /**
+     * A stop that lands after the fresh run's rename must not leave a running
+     * review on disk: withdraw the just-published run under its lock and release
+     * the trigger identities it accepted.
+     */
+    const withdrawFreshRun = async (run: WorkflowRun): Promise<void> => {
+      await withRunLock(run.id, async () => {
+        const current = await readAuthenticatedRun(input.workspace, run.id, input.auth).catch(
+          () => undefined,
+        )
+        if (current === undefined) return
+        if (current.status !== 'running' && current.status !== 'blocked') return
+        const withdrawn = setRunStatus(
+          current,
+          'cancelled',
+          journal.time(),
+          'the user stopped the run before its review started',
+        )
+        await writeCommit(input.workspace, withdrawn, input.auth).catch(() => undefined)
+        forgetSettledTriggerKey(seen, withdrawn)
+      }).catch(() => undefined)
+    }
     const createFresh = async (
       context: Readonly<Record<string, unknown>>,
     ): Promise<ReviewStartResult> => {
       if (stoppedNow()) return { kind: 'stopped' }
       try {
         const run = await input.create(context, stoppedNow)
-        if (stoppedNow()) return { kind: 'stopped' }
+        if (stoppedNow()) {
+          // The create's own write can win the race with the stop: withdraw it
+          // so the durable state matches the returned `stopped`.
+          await withdrawFreshRun(run)
+          return { kind: 'stopped' }
+        }
         return {
           kind: 'started',
           run,
@@ -7529,12 +7592,18 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         }
         let reserved: Awaited<ReturnType<typeof reserveLaneRoot>>
         try {
-          reserved = await reserveLaneRoot(workspace, {
-            root: checked.root,
-            callId,
-            laneKey: target.laneKey,
-            session,
-          })
+          // Reserve in the verified worker checkout's repository store: a nested
+          // repository's worktree must not be reserved in the lead's store.
+          reserved = await reserveLaneRoot(
+            workspace,
+            {
+              root: checked.root,
+              callId,
+              laneKey: target.laneKey,
+              session,
+            },
+            { store: checked.root },
+          )
         } catch (error) {
           release()
           const detail = error instanceof LaneRootStoreError ? error.message : String(error)
@@ -9100,8 +9169,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             explicitReview: true,
           }
           // The selection helper bounds the request before the explicit flag:
-          // check the complete signed context that will be created.
-          if (Buffer.byteLength(JSON.stringify(context), 'utf8') > MAX_CONTEXT_BYTES) {
+          // check the complete signed context that will be created, including
+          // the consumed flag a publication appends.
+          if (!reviewContextWithinBound(context)) {
             const label =
               typeof context.section === 'string'
                 ? `section "${context.section}"`

@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { Definition } from '../src/host/definitions.ts'
+import { localReviewRecordPath } from '../src/host/review.ts'
 import {
   RESTART_SUPERSEDE_REASON,
   type RestartSupersedeDeps,
+  readUnitReviewRecord,
   supersedeInterruptedReviews,
 } from '../src/host/review-restart.ts'
 import { createRun, setRunStatus, settleStep, type WorkflowRun } from '../src/host/runs.ts'
@@ -16,6 +21,45 @@ import { sectionRecordId } from '../src/host/tasks.ts'
  */
 
 const TASK_ID = 'aaaaaaaaaaaaaaaa'
+
+const roots: string[] = []
+
+afterEach(async () => {
+  for (const root of roots.splice(0)) {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+async function tempWorkspace(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'workflows-restart-'))
+  roots.push(root)
+  return root
+}
+
+function recordPath(): string {
+  return localReviewRecordPath({
+    definition: 'task-review',
+    change: 'auth',
+    scope: 'task',
+    taskId: TASK_ID,
+  })
+}
+
+function validRecord(): Record<string, unknown> {
+  return {
+    definition: 'task-review',
+    rule: 'task-review',
+    change: 'auth',
+    phase: 'task',
+    scope: 'task',
+    taskId: TASK_ID,
+    digest: 'a'.repeat(64),
+    verdict: 'PASS',
+    findings: [],
+    target: { provider: 'codex-subagent' },
+    time: '2026-11-28T00:00:00.000Z',
+  }
+}
 
 function definition(gate: string): Definition {
   return {
@@ -175,5 +219,39 @@ describe('restart supersede', () => {
     expect(state.writes).toHaveLength(1)
     expect(state.writes[0]?.status).toBe('cancelled')
     expect(state.writes[0]?.reason).toBe(RESTART_SUPERSEDE_REASON)
+  })
+})
+
+describe('recovery record reader', () => {
+  const reviewDefinition = definition('review')
+  const step = reviewDefinition.steps[0]
+  if (step === undefined) throw new Error('test step missing')
+
+  it('rejects an oversized record that ordinary verification would refuse', async () => {
+    const workspace = await tempWorkspace()
+    const path = join(workspace, recordPath())
+    await mkdir(join(path, '..'), { recursive: true })
+    const record = `${JSON.stringify(validRecord())}${' '.repeat(300 * 1024)}`
+    await writeFile(path, record, 'utf8')
+    expect(
+      await readUnitReviewRecord(workspace, reviewDefinition, step, 'auth', TASK_ID),
+    ).toBeUndefined()
+  })
+
+  it('rejects a record linked outside the workspace', async () => {
+    const workspace = await tempWorkspace()
+    const outside = await mkdtemp(join(tmpdir(), 'workflows-restart-outside-'))
+    roots.push(outside)
+    const outsideTasks = join(outside, 'tasks')
+    await mkdir(outsideTasks, { recursive: true })
+    await writeFile(join(outsideTasks, `${TASK_ID}.json`), JSON.stringify(validRecord()), 'utf8')
+    const linked = join(workspace, '.dsh', 'workflows', 'records', 'task-review', 'auth', 'tasks')
+    await mkdir(join(linked, '..'), { recursive: true })
+    await symlink(outsideTasks, linked, process.platform === 'win32' ? 'junction' : 'dir')
+    // The direct read this replaces followed the junction and returned the
+    // record; the bounded reader keeps it outside the workspace.
+    expect(
+      await readUnitReviewRecord(workspace, reviewDefinition, step, 'auth', TASK_ID),
+    ).toBeUndefined()
   })
 })

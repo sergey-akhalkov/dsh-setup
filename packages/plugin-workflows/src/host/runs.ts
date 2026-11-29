@@ -851,3 +851,19 @@ export function boundContext(
   }
   return candidate
 }
+
+/**
+ * Whether a context fits the signed bound once its published verdict appends the
+ * consumed flag. Admission checks the final shape, so consuming a valid request
+ * can never grow the signed context over the limit.
+ */
+export function reviewContextWithinBound(
+  context: Readonly<Record<string, unknown>>,
+  maxBytes = MAX_CONTEXT_BYTES,
+): boolean {
+  const final =
+    context.explicitReview === true && context.explicitReviewConsumed !== true
+      ? { ...context, explicitReviewConsumed: true }
+      : context
+  return Buffer.byteLength(JSON.stringify(final), 'utf8') <= maxBytes
+}

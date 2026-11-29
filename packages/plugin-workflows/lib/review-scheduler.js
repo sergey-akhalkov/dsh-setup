@@ -3,7 +3,7 @@ import { readFile, unlink } from 'node:fs/promises';
 import { reviewDigest } from './evidence.js';
 import { beginReviewAttempt, containedRecordTarget, publishReviewOutcome, readReviewRecordFingerprint, recordReviewFailure, sectionReviewDigest, } from './review.js';
 import { ReviewQueue, retryDelayMs, } from './review-queue.js';
-import { readReviewThreadEntry, readReviewThreadSequence, } from './review-snapshot.js';
+import { readReviewThreadEntry, readReviewThreadSequenceStrict, reviewThreadSettlementSequence, } from './review-snapshot.js';
 import { settleStep } from './runs.js';
 function liveIdentity(input) {
     return `${input.workspace}\u0000${input.rule}\u0000${input.change}\u0000${input.taskId ?? ''}\u0000${input.phase ?? ''}\u0000${input.digest ?? ''}\u0000${input.reviewer ?? ''}`;
@@ -398,6 +398,10 @@ export class ReviewScheduler {
             // The queue classifies this start failure and decides retry or terminal
             // settlement; the background attempt publishes nothing.
             void attempt.result.catch(() => undefined);
+            // The rejected start consumed no settlement: refresh an older baseline
+            // before the retry, so its own settlement is not fenced out as stale by
+            // an unrelated newer thread.
+            await this.refreshThreadBaseline(entry);
             throw error;
         }
         finally {
@@ -513,6 +517,21 @@ export class ReviewScheduler {
             return outcome;
         return { ...outcome, thread: { id, reuse: 'inferred' } };
     }
+    /**
+     * A rejected activation start settles nothing, so its baseline may be older
+     * than the durable map. Raise it before the queue retries: the retry's own
+     * settlement must not be rejected as stale by an unrelated newer thread.
+     */
+    async refreshThreadBaseline(entry) {
+        const sequence = entry.request.prepared.threadSequence ?? 0;
+        const durable = await readReviewThreadSequenceStrict(entry.workspace, entry.snapshotKey).catch(() => undefined);
+        if (durable === undefined || durable <= sequence)
+            return;
+        entry.request = {
+            ...entry.request,
+            prepared: { ...entry.request.prepared, threadSequence: durable },
+        };
+    }
     /** Merge the attempt's unit thread before the checkout is discarded; best effort. */
     async preserveAttemptThread(entry) {
         if (this.host.preserveThreads === undefined)
@@ -521,6 +540,9 @@ export class ReviewScheduler {
         // A retry of the same run is a distinct settlement even when it resumes the
         // same provider thread: the run id alone is not an attempt identity.
         const settlement = entry.settlementId ?? randomUUID();
+        // The checkout's entry exists when this attempt wrote one; a stale merge of
+        // that entry must never advance the retry onto another attempt's sequence.
+        const providerEntry = await readReviewThreadEntry(reviewCwdOf(entry), entry.snapshotKey).catch(() => undefined);
         let committed;
         try {
             const preserved = await this.host.preserveThreads(entry.workspace, entry.snapshotKey, reviewCwdOf(entry), sequence, settlement);
@@ -538,23 +560,29 @@ export class ReviewScheduler {
                 ...entry.request,
                 prepared: { ...entry.request.prepared, threadSequence: committed },
             };
+            return;
         }
-        else if (typeof committed !== 'number') {
-            // No provider entry means the merge had nothing to return; the durable
-            // map may still have advanced (a failed preparation read supplied 0).
-            // Refresh before the retry so it prepares at the committed baseline.
-            try {
-                const durable = await readReviewThreadSequence(entry.workspace, entry.snapshotKey);
-                if (durable > sequence) {
-                    entry.request = {
-                        ...entry.request,
-                        prepared: { ...entry.request.prepared, threadSequence: durable },
-                    };
-                }
-            }
-            catch {
-                // A transient read leaves the prepared sequence as it was.
-            }
+        // A void-returning hook merged without reporting: advance only when the
+        // durable entry records this attempt's settlement token.
+        const own = await reviewThreadSettlementSequence(entry.workspace, entry.snapshotKey, settlement).catch(() => undefined);
+        if (own !== undefined && own > sequence) {
+            entry.request = {
+                ...entry.request,
+                prepared: { ...entry.request.prepared, threadSequence: own },
+            };
+            return;
+        }
+        // No provider entry means this attempt has no thread to attribute; the
+        // durable map may still have advanced (a failed preparation read supplied
+        // zero), so the retry prepares at the committed baseline.
+        if (providerEntry !== undefined)
+            return;
+        const durable = await readReviewThreadSequenceStrict(entry.workspace, entry.snapshotKey).catch(() => undefined);
+        if (durable !== undefined && durable > sequence) {
+            entry.request = {
+                ...entry.request,
+                prepared: { ...entry.request.prepared, threadSequence: durable },
+            };
         }
     }
     /** Publish the settled attempt, then release or quarantine the key. */
@@ -672,6 +700,7 @@ export class ReviewScheduler {
                 ...request,
                 error: error instanceof Error ? error.message : String(error),
                 failureClass: 'unknown',
+                thread: outcome.thread,
             }).catch(() => ({ run: entry.run }));
         });
         await this.host.persistRun(entry.workspace, result.run).catch(() => undefined);

@@ -396,6 +396,57 @@ describe('record and tool evidence', () => {
     expect(explicit.ok).toBe(true)
   })
 
+  it('selects the local validator for a change named reviews', async () => {
+    const workspace = await tempWorkspace()
+    // This local record lives in the engine's store; the change is literally
+    // named "reviews", so a `/reviews/` substring must not switch it to the
+    // portable approval schema.
+    await writeJson(workspace, '.dsh/workflows/records/spec-review/reviews/spec.json', {
+      definition: 'spec-review',
+      rule: 'spec-review',
+      change: 'reviews',
+      phase: 'spec',
+      scope: 'whole',
+      verdict: 'PASS',
+      digest: 'a'.repeat(64),
+      findings: [],
+      target: { provider: 'codex-subagent' },
+      time: '2026-01-01T00:00:00.000Z',
+    })
+    const evidence: Evidence = {
+      kind: 'record',
+      rule: 'spec-review',
+      change: 'reviews',
+      phase: 'spec',
+      scope: 'whole',
+      verdict: 'PASS',
+      digest: 'a'.repeat(64),
+    }
+    expect(
+      await verifyEvidence(evidence, { workspace, values: { name: 'reviews' } }),
+    ).toMatchObject({ ok: true })
+    // Malformed local thread metadata is still rejected through localRecordError.
+    await writeJson(workspace, '.dsh/workflows/records/spec-review/reviews/spec.json', {
+      definition: 'spec-review',
+      rule: 'spec-review',
+      change: 'reviews',
+      phase: 'spec',
+      scope: 'whole',
+      verdict: 'PASS',
+      digest: 'a'.repeat(64),
+      findings: [],
+      threadReuse: 'reused',
+      target: { provider: 'codex-subagent' },
+      time: '2026-01-01T00:00:00.000Z',
+    })
+    expect(
+      await verifyEvidence(evidence, { workspace, values: { name: 'reviews' } }),
+    ).toMatchObject({
+      ok: false,
+      failure: { reason: 'record-mismatch', detail: expect.stringContaining('threadReuse') },
+    })
+  })
+
   it('refuses a stale digest, a missing record, and a task-scoped record as whole-spec evidence', async () => {
     const workspace = await tempWorkspace()
     await writeChangeArtifacts(workspace)
