@@ -1,12 +1,13 @@
 import { execSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { compare, maxSatisfying, minVersion, satisfies } from 'semver'
+import { compare, maxSatisfying, minVersion, prerelease, satisfies } from 'semver'
 import { readDshVersions } from './lib/workspace.ts'
 
 /**
  * The DSH matrix: the engines-range floor, the runtime, and the newest
  * published version inside the range. DSH publishes prereleases, which default
- * semver range matching excludes.
+ * semver range matching excludes. Alpha prereleases never enter the matrix:
+ * the build runs on the newest rc/final version only.
  */
 export function selectCiVersions(
   range: string,
@@ -23,7 +24,8 @@ export function selectCiVersions(
   const options = { includePrerelease: true }
   const selected = new Set<string>([floor.version])
   if (satisfies(runtime, range, options)) selected.add(runtime)
-  const newest = maxSatisfying(published, range, options)
+  const eligible = published.filter((version) => !(prerelease(version) ?? []).includes('alpha'))
+  const newest = maxSatisfying(eligible, range, options)
   if (newest !== null) selected.add(newest)
   return [...selected].sort((left, right) => compare(left, right))
 }

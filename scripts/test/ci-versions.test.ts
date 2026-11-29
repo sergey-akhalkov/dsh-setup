@@ -35,6 +35,12 @@ describe('selectCiVersions', () => {
     expect(selectCiVersions(RANGE, '0.2.1-rc.3', ['0.2.1-rc.3'])).toEqual(['0.2.1-rc.3'])
   })
 
+  it('never selects an alpha prerelease as the newest version', () => {
+    expect(
+      selectCiVersions(RANGE, '0.2.1-rc.5', ['0.2.2-rc.1', '0.2.2-rc.4', '0.2.3-alpha.3']),
+    ).toEqual(['0.2.1-rc.3', '0.2.1-rc.5', '0.2.2-rc.4'])
+  })
+
   it('sorts prereleases around the floor and ceiling by semver precedence', () => {
     expect(
       selectCiVersions(RANGE, '0.2.1-rc.5', ['0.2.1-rc.2', '0.2.1-rc.5', '0.3.0', '0.2.2-rc.1']),
