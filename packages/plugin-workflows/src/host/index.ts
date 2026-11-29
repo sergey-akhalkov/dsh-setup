@@ -8125,10 +8125,15 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           // The same archived review run is skipped here as well: the advance
           // above kept its stored state, and the close owes it nothing.
           if (archivedReviewRun(current, definition)) continue
+          // A watcher observation can only name the session active at delivery
+          // time, so it never holds this close before the first attributed
+          // write; the owning session's own start does, by trigger provenance.
+          const watcherOnly = current.trigger === 'fs.change' || current.session !== sessionId
           if (
             definition.steps.some((step) => step.executor === 'review') &&
             typeof current.context.name === 'string' &&
-            !involved.has(current.context.name)
+            !involved.has(current.context.name) &&
+            watcherOnly
           ) {
             if (owner !== undefined && run.id === owner.id) mainStepOwners.delete(sessionId)
             continue
