@@ -360,6 +360,63 @@ once, and runs nothing. The row `dsh-setup-goal-continuity` and the accepted req
 attributes the checkpoint request through the `goal-continuity` source kind and the tool call through
 a `tool: work_checkpoint` match.
 
+## Session notifications
+
+[`packages/plugin-notifications`](../packages/plugin-notifications) is a client-only bundle mounted as
+row `dsh-setup-notifications`; it adds no Host service, no network call, and no stored session text.
+It reads the client `uiSession` status that already drives the sidebar state dot (the `sessions.list`
+catalog is the fallback for a finished turn) and delivers on both the Web GUI and the Desktop app.
+
+**Two triggers.** A root session that goes from running to not running signals after a 2 s debounce.
+Every observed restart cancels the pending signal and the next stop gets a new full window, so a turn
+continued inside the window stays quiet; a goal resumed only after the 60 s `goal-continuity` watchdog
+can signal again, which bounds the finished guarantee. A pending approval, question, or plan review
+signals immediately, keyed by the session and the interaction key; replacing one interaction with
+another keeps one actionable notice, and answering it in another tab or client closes the notice and
+its title contribution without a new signal. Only catalog roots signal: a session with a parent or a
+subagent origin is ignored, while a seeded fork carries no lineage and is therefore treated as a
+root.
+
+**Four channels with one job each.** An in-app notice in the frame-wide overlay, a synthesized
+two-tone sound, a system notification, and an `(n)` page-title counter. A focused client that shows
+the affected session's conversation stays silent. A focused client showing another session or another
+panel (Settings, for example) uses the in-app notice and the sound, never the system notification. An
+unfocused or hidden window uses the system notification when the browser permission allows it; the
+sound plays only when enabled, unlocked, and either the system channel did not deliver or the turn
+ran longer than 15 s (a turn already running when the page loaded counts as long). With no system or
+sound delivery the title trace alone carries the signal. Waiting notices are sticky and survive
+viewing until the interaction is answered or gone; finished notices expire, while the title trace
+remains until the session is viewed. Escape dismisses a finished notice and is ignored on a waiting
+one. A waiting notification requests persistence where the platform supports it; dismissing it
+clears neither the pending state, nor the in-app notice, nor the title trace.
+
+**Fixed text only.** The system notification names the event kind — approval, question, plan review,
+turn finished — and a summary adds only an integer count. It never carries a session title, message
+text, tool output, a path, or a credential: titles are generated from prompts and can repeat private
+values. The session id travels in the activation handler, not in the visible payload. A click on the
+single-session notice or notification selects that session; a summary click only fronts the window
+and opens nothing. On the Desktop, a window hidden in the tray is restored by the tray, not by the
+page, so activation changes what the window shows when it returns.
+
+**Coalescing and rechecks.** Finished signals inside 5 s coalesce into one summary; waiting signals
+never coalesce. One sound plays per 5 s rate-limit window when at least one member qualifies, and a
+mixed burst shows one finished summary plus separate waiting notices. A session observed as viewed is
+removed from a queued burst immediately, and before any coalesced burst is emitted the master switch
+and the visible conversation are rechecked, sessions now viewed are dropped, the count is recomputed,
+and an empty batch delivers nothing.
+
+**Preferences.** Settings → General gets one row with the master, sound, and system switches, plus
+one control that requests the browser permission while it is unset and the denied reason when it is
+blocked. All three default on and persist in the page under `dsh-setup-notifications`; a malformed
+value resets, and a blocked or missing page store falls back to the three in-memory defaults so
+delivery and changes keep working for the current page. The sound stays silent until the first click
+or key press unlocks the audio context.
+
+**Limits.** Clients of one origin are not coordinated: each open tab decides and delivers
+independently, so two tabs may notify for the same event; keep one client open. A closed page
+delivers nothing, and remote or phone delivery belongs to the [Telegram bridge](telegram.md). The row
+is enabled by default and needs no configuration; disabling it is the rollback.
+
 ## Observability view
 
 [`packages/plugin-observability`](../packages/plugin-observability) adds an **Observability** tab

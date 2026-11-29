@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session notifications",
+    "description": "Signals a finished turn or a pending approval, question, or plan review with an in-app notice, a sound, a system notification, and a page-title counter"
+  }
+}
