@@ -1316,3 +1316,12 @@ the heading; fresh whole-spec and integration rounds follow on the moved digest.
 archived as `2026-11-27-add-early-lane-dispatch` by commit `2208ef8`; `Early lane-assignment steer` is
 synced into the `workflows` main spec. The owner chose to wait for a combined green gate before the
 release; no tag or push was made.
+
+The MAJOR release v1.0.0 (tag on commit `8eff22f`) is the first release of the merged campaign set:
+it archives `2026-11-29-fix-loop-guard-progress-budget` (9/9 portable approvals) and ships the
+merged `quiet-review-subagents`, `add-telegram-bridge`, `add-dependencies-dashboard`,
+`add-setup-settings-page`, `resume-review-run-after-restart`, `add-worktree-cleanup`, and
+`add-autonomy-loop` code while those changes stay active for their remaining review rounds. The
+settings integration review found two P0 findings in the installed DSH 0.2.2-rc.5 settings
+projection/write behavior; the repository cannot fix that Host, the owner accepted the residual for
+this release, and it is tracked in issue #29.
