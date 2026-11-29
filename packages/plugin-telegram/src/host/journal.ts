@@ -25,7 +25,8 @@ export interface JournalOptions {
 
 /** Prompt text validation used before journaling and again before admission. */
 export function isValidPromptText(text: string | undefined): text is string {
-  return text !== undefined && text.trim() !== '' && text.length <= 4096
+  // Count Unicode code points, matching Telegram's character accounting.
+  return text !== undefined && text.trim() !== '' && [...text].length <= 4096
 }
 
 /** Whether an admission rejection means the persisted session is gone. */
@@ -45,7 +46,8 @@ export function isInvalidRequestError(error: unknown): boolean {
   const record = error as { readonly code?: unknown; readonly message?: unknown }
   if (
     typeof record.code === 'string' &&
-    /^(request|validation)\/(invalid|bad|rejected)/.test(record.code)
+    (/^(request|validation)\/(invalid|bad|rejected)/.test(record.code) ||
+      record.code === 'gateway/bad-request')
   ) {
     return true
   }

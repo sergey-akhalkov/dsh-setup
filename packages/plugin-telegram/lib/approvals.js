@@ -6,6 +6,7 @@
 import { OUTCOME } from './outcome.js';
 import { actionableBudgetFits, actionMarker, fitSettlementText } from './router.js';
 import { TelegramError } from './telegram-client.js';
+import { TopicCreationFailedError } from './topics.js';
 const DECISION_TEXT = {
     'allowed-once': '✅ Allowed once',
     rejected: '⛔ Rejected',
@@ -54,6 +55,9 @@ export class ApprovalBroker {
         const gui = downstream.then((outcome) => {
             const result = { kind: 'value', outcome };
             downstreamSettled ??= result;
+            // A substantive GUI result claims immediately, even during topic lookup.
+            if (outcome !== 'unavailable')
+                claim(outcome);
             return result;
         }, (error) => {
             const result = { kind: 'error', error };
@@ -65,11 +69,35 @@ export class ApprovalBroker {
         let offer;
         let expired = false;
         let aborted = false;
-        // The bounded wait starts at admission, before topic lookup and delivery.
+        // One claim per call: the first substantive GUI or Telegram decision wins,
+        // and it releases the caller before any Telegram I/O settles.
+        let claimed;
+        let releaseClaim;
+        const claimWait = new Promise((resolve) => {
+            releaseClaim = resolve;
+        });
+        const claim = (outcome) => {
+            if (claimed !== undefined)
+                return false;
+            claimed = outcome;
+            if (outcome !== 'unavailable')
+                expired = false;
+            if (offer !== undefined && offer.state === 'open') {
+                offer.state = outcome === 'cancelled' ? 'expired' : 'settled';
+                offer.decision = outcome;
+                this.pending.delete(offer.callRef);
+                this.settled.set(offer.callRef, outcome);
+                offer.resolve(outcome);
+                void this.editNotice(offer, DECISION_TEXT[outcome]).catch(() => undefined);
+            }
+            releaseClaim?.();
+            return true;
+        };
+        // The bounded wait starts at admission, before topic lookup, delivery, and
+        // the GUI wait; the same deadline settles the caller and recorded decision.
         const timer = setTimeout(() => {
             expired = true;
-            if (offer !== undefined)
-                this.finish(offer, 'unavailable');
+            claim('unavailable');
         }, this.options.approvalWaitMs);
         const cleanup = () => clearTimeout(timer);
         const onAbort = () => {
@@ -81,7 +109,13 @@ export class ApprovalBroker {
         try {
             if (!this.options.isEligible() || this.options.chatId() === undefined)
                 return downstream;
-            const topic = await this.options.ensureTopic(request.agent.session.id);
+            const topicLookup = this.options.ensureTopic(request.agent.session.id).then((topic) => ({ kind: 'topic', topic }), (error) => ({ kind: 'error', error }));
+            const first = await Promise.race([
+                topicLookup,
+                claimWait.then(() => ({ kind: 'claimed' })),
+            ]);
+            if (first.kind === 'claimed' && claimed !== undefined)
+                return claimed;
             if (aborted)
                 return Promise.reject(request.signal?.reason);
             if (downstreamSettled?.kind === 'value' && downstreamSettled.outcome !== 'unavailable') {
@@ -89,8 +123,20 @@ export class ApprovalBroker {
             }
             if (expired)
                 return 'unavailable';
-            if (topic === undefined || topic.threadId === null)
+            let topic;
+            if (first.kind === 'topic') {
+                topic = first.topic;
+            }
+            else if (first.kind === 'error') {
+                if (first.error instanceof TopicCreationFailedError) {
+                    return await this.settleWithoutMessage(downstream, downstreamSettled, 'unavailable', claimWait, claim, () => claimed);
+                }
                 return downstream;
+            }
+            if (topic === undefined || topic.threadId === null) {
+                // A missing topic for an eligible session is an outage, not a GUI request.
+                return await this.settleWithoutMessage(downstream, downstreamSettled, 'unavailable', claimWait, claim, () => claimed);
+            }
             const callRef = this.generateId(8);
             const copyId = this.generateId(6);
             if (!actionableBudgetFits(actionMarker(callRef, copyId), this.options.maxTextChars)) {
@@ -116,8 +162,13 @@ export class ApprovalBroker {
                 resolve: (outcome) => resolvePromise?.(outcome),
                 reject: (error) => rejectPromise?.(error),
             };
+            offer.claim = claim;
             this.pending.set(callRef, offer);
             this.sessionIds.set(callRef, offer.sessionId);
+            if (claimed !== undefined) {
+                this.pending.delete(callRef);
+                return claimed;
+            }
             if (expired) {
                 this.pending.delete(callRef);
                 return 'unavailable';
@@ -126,6 +177,8 @@ export class ApprovalBroker {
             void delivery.catch(() => undefined);
             let deliveryDone = false;
             for (;;) {
+                if (claimed !== undefined)
+                    return claimed;
                 if (offer.state === 'settled' && offer.decision !== undefined) {
                     this.settled.set(callRef, offer.decision);
                     return offer.decision;
@@ -170,10 +223,13 @@ export class ApprovalBroker {
                 deliveryDone = true;
                 if (first.delivered)
                     continue;
+                // A press on the current retry copy may already have claimed the call.
+                if (claimed !== undefined)
+                    return claimed;
                 offer.delivery = 'failed';
                 offer.state = 'expired';
                 this.pending.delete(callRef);
-                return await this.settleWithoutMessage(downstream, downstreamSettled, 'unavailable');
+                return await this.settleWithoutMessage(downstream, downstreamSettled, 'unavailable', claimWait, claim, () => claimed);
             }
         }
         finally {
@@ -182,7 +238,7 @@ export class ApprovalBroker {
         }
     }
     /** Handle an Allow or Reject press; only the current copy can decide once. */
-    async handleCallback(callbackQueryId, callRef, copyId, decision) {
+    async handleCallback(callbackQueryId, callRef, copyId, decision, sourceMessageId) {
         const acknowledge = () => this.options.client
             .answerCallbackQuery(callbackQueryId)
             .then(() => undefined)
@@ -215,11 +271,19 @@ export class ApprovalBroker {
                 .catch(() => undefined);
             return;
         }
+        // A press can quote the delivered copy even when its send response was lost.
+        if (offer.messageId === null && sourceMessageId !== undefined) {
+            offer.messageId = sourceMessageId;
+        }
         // Claim the decision before the acknowledgement can be held open.
         this.finish(offer, decision === 'allow' ? 'allowed-once' : 'rejected');
         await acknowledge();
     }
     finish(offer, outcome) {
+        if (offer.claim !== undefined) {
+            offer.claim(outcome);
+            return;
+        }
         if (offer.state === 'settled')
             return;
         offer.state = outcome === 'cancelled' ? 'expired' : 'settled';
@@ -229,32 +293,33 @@ export class ApprovalBroker {
         void this.editNotice(offer, DECISION_TEXT[outcome]);
         offer.resolve(outcome);
     }
-    async settleWithoutMessage(downstream, settled, failClosed) {
+    async settleWithoutMessage(_downstream, settled, failClosed, claimWait, claim, claimedOutcome) {
         // No message reached Telegram. An already-decided GUI wins; otherwise the
         // request fails closed when no GUI client is live, and losing the last
-        // client during the wait settles it the same way.
+        // client or reaching the admission deadline settles it the same way.
         if (settled?.kind === 'value')
             return settled.outcome;
         if (settled?.kind === 'error')
             return Promise.reject(settled.error);
-        if (!this.options.hasLiveClient())
+        if (!this.options.hasLiveClient()) {
+            claim(failClosed);
             return failClosed;
-        const gui = downstream.then((outcome) => ({ kind: 'value', outcome }), (error) => ({ kind: 'error', error }));
+        }
         let interval;
         const disconnected = new Promise((resolve) => {
             interval = setInterval(() => {
                 if (this.options.hasLiveClient())
                     return;
-                resolve({ kind: 'closed' });
+                resolve('closed');
             }, this.options.livenessPollMs ?? 1000);
         });
         try {
-            const first = await Promise.race([gui, disconnected]);
-            if (first.kind === 'closed')
+            const first = await Promise.race([claimWait.then(() => 'claimed'), disconnected]);
+            if (first === 'closed') {
+                claim(failClosed);
                 return failClosed;
-            if (first.kind === 'error')
-                return Promise.reject(first.error);
-            return first.outcome;
+            }
+            return claimedOutcome() ?? failClosed;
         }
         finally {
             if (interval !== undefined)
@@ -265,23 +330,27 @@ export class ApprovalBroker {
         const chatId = this.options.chatId();
         if (chatId === undefined)
             return false;
+        // On a lost keyboard response after accepted scope parts, resume from the
+        // failed part with a fresh copy; the caller observes only one call id.
+        let resumeIndex = 0;
         for (let attempt = 0; attempt < 2; attempt += 1) {
             if (offer.state !== 'open')
                 return true;
             const marker = actionMarker(offer.callRef, offer.copyId);
             const text = renderApprovalText(offer);
-            // Never omit part of the approval scope while offering grant buttons:
-            // oversize text is split, and only the final part carries the keyboard.
+            // Every part carries the call marker, so a reply to any scope part stays
+            // actionable; only the final part carries the grant keyboard.
             const parts = [...text].length <= this.options.maxTextChars
                 ? [text]
                 : splitApprovalParts(text, marker, this.options.maxTextChars);
+            const startIndex = Math.min(resumeIndex, parts.length - 1);
             let accepted = 0;
             try {
-                for (const part of parts) {
+                for (let index = startIndex; index < parts.length; index += 1) {
                     if (offer.state !== 'open')
                         return true;
-                    const last = accepted === parts.length - 1;
-                    const message = await this.options.outbox.sendMessage(offer.threadId, part, {
+                    const last = index === parts.length - 1;
+                    const message = await this.options.outbox.sendMessage(offer.threadId, parts[index] ?? '', {
                         ...(last ? { replyMarkup: approvalKeyboard(offer) } : {}),
                         maxChars: this.options.maxTextChars,
                     });
@@ -294,13 +363,13 @@ export class ApprovalBroker {
             catch (error) {
                 if (error instanceof TelegramError &&
                     (error.code === 'network' || error.code === 'server') &&
-                    attempt === 0 &&
-                    accepted === 0) {
+                    attempt === 0) {
                     // A lost send response is retried on its own timer with a new copy id.
                     await this.sleep(this.options.actionableRetryMs ?? 5000);
                     if (offer.state !== 'open')
                         return true;
                     offer.copyId = this.generateId(6);
+                    resumeIndex = startIndex + accepted;
                     continue;
                 }
                 this.options.logger?.warn(`approval delivery failed: ${error instanceof Error ? error.message : 'unknown error'}`);
@@ -347,9 +416,9 @@ function splitApprovalParts(text, marker, maxChars) {
     for (let offset = 0; offset < characters.length; offset += chunkSize) {
         parts.push(characters.slice(offset, offset + chunkSize).join(''));
     }
-    const last = parts.length - 1;
-    parts[last] = `${parts[last] ?? ''}${tail}`;
-    return parts;
+    // Every scope part carries the marker so a reply to any of them stays
+    // actionable instead of falling through to the session-prompt path.
+    return parts.map((part) => `${part}${tail}`);
 }
 /** Render the approval text with its call marker. */
 export function renderApprovalText(offer) {

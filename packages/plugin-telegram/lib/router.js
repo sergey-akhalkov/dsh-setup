@@ -58,7 +58,14 @@ export function fitActionableText(text, marker, maxChars) {
  */
 export function fitSettlementText(original, outcome, marker, maxChars) {
     const body = bodyWithoutMarker(original, marker);
-    const tail = `${outcome}\n${marker}`;
+    const markerTail = `\n${marker}`;
+    // Reserve room for a recognizable outcome and the marker first; a long answer
+    // may be truncated, but the terminal edit must always remove its keyboard.
+    const outcomeRoom = maxChars - [...TRIM_MARKER].length - [...markerTail].length - 2;
+    if (outcomeRoom < 8)
+        return undefined;
+    const boundedOutcome = truncateText(outcome.trim(), Math.max(8, outcomeRoom));
+    const tail = `${boundedOutcome}${markerTail}`;
     if ([...body].length + 2 + [...tail].length <= maxChars)
         return `${body}\n\n${tail}`;
     const suffix = `${TRIM_MARKER}\n\n${tail}`;
@@ -66,6 +73,13 @@ export function fitSettlementText(original, outcome, marker, maxChars) {
         return undefined;
     const room = maxChars - [...suffix].length;
     return `${[...body.trimEnd()].slice(0, room).join('')}${suffix}`;
+}
+/** Bound one line of text by code points, with a visible clip mark. */
+function truncateText(text, limit) {
+    const characters = [...text];
+    if (characters.length <= limit)
+        return text;
+    return `${characters.slice(0, Math.max(1, limit - 1)).join('')}…`;
 }
 /** Parse `/command args`; undefined for ordinary text. */
 export function parseCommand(text) {
@@ -84,15 +98,18 @@ export function parseNumberedReply(text, questionCount) {
     for (const line of text.split(/\r?\n/)) {
         if (line.trim() === '')
             continue;
-        const match = /^\s*(\d+)\s*[.)]\s*(.+?)\s*$/.exec(line);
+        const match = /^\s*(\d+)\s*[.)]\s*(.*)$/.exec(line);
         if (match === null || match[1] === undefined || match[2] === undefined)
             return undefined;
         const index = Number(match[1]);
         if (!Number.isSafeInteger(index) || index < 1 || index > questionCount)
             return undefined;
+        const value = match[2].trim();
+        if (value === '')
+            return undefined;
         if (found.has(index))
             return undefined;
-        found.set(index, match[2]);
+        found.set(index, value);
     }
     if (found.size !== questionCount)
         return undefined;
@@ -120,8 +137,9 @@ export function classifyMessage(message, context) {
     if (text === undefined)
         return { kind: 'ignore' };
     const command = parseCommand(text);
+    const activeBinding = context.boundChatId !== undefined && context.boundChatId === context.chatId;
     // The pre-binding exception: the owner's /start in the configured group binds it.
-    if (command?.command === 'start')
+    if (command?.command === 'start' && !activeBinding)
         return { kind: 'start' };
     // A changed chat id keeps the old binding: only /start in the configured chat is served.
     if (context.boundChatId !== undefined && context.boundChatId !== context.chatId) {
@@ -139,13 +157,22 @@ export function classifyMessage(message, context) {
     // An archived topic stops routing commands and actionable replies alike.
     if (archivedTopic !== undefined)
         return { kind: 'ignore', notice: OUTCOME.sessionArchived };
-    // A reply to an actionable copy is classified before any command dispatch.
-    const marker = parseActionMarker(message.reply_to_message?.text);
+    // A reply to an actionable copy is classified before any command dispatch. Only
+    // a bot-authored quotation in this chat and thread can redirect an answer.
+    const quoted = message.reply_to_message;
+    const marker = quoted !== undefined &&
+        quoted.chat?.id === message.chat.id &&
+        quoted.from?.id !== context.ownerId &&
+        (quoted.message_thread_id ?? undefined) === threadId
+        ? parseActionMarker(quoted.text)
+        : undefined;
     if (marker !== undefined) {
         if (threadId === undefined)
             return { kind: 'ignore' };
         return { kind: 'reply', marker, text: text.trim(), threadId };
     }
+    if (command?.command === 'start')
+        return { kind: 'start' };
     if (command?.command === 'sessions')
         return { kind: 'sessions' };
     if (command?.command === 'stop') {
@@ -207,6 +234,12 @@ export function classifyCallback(data) {
     }
     if (tag === 'panel' && parts.length === 1)
         return { kind: 'panel' };
+    if (tag === 'panel' && parts.length === 2) {
+        const offset = Number(parts[1]);
+        return Number.isSafeInteger(offset) && offset >= 0
+            ? { kind: 'panel', offset }
+            : { kind: 'unknown' };
+    }
     return { kind: 'unknown' };
 }
 /** Authorize one callback press: owner-only inside the bound group. */
@@ -218,9 +251,10 @@ export function classifyCallbackQuery(query, context) {
     }
     return classifyCallback(query.data);
 }
-/** Render the picker text and its inline keyboard. */
-export function renderPanel(rows) {
-    const shown = rows.slice(0, 10);
+/** Render one page of the picker; navigation makes every root reachable. */
+export function renderPanel(rows, offset = 0) {
+    const start = Math.max(0, Math.min(offset, Math.max(0, rows.length - 1)));
+    const shown = rows.slice(start, start + 10);
     if (shown.length === 0) {
         return { text: 'No root sessions yet.', keyboard: [] };
     }
@@ -244,5 +278,20 @@ export function renderPanel(rows) {
             },
         ]);
     }
-    return { text: `Sessions:\n${lines.join('\n')}\n\nSend /sessions for this picker.`, keyboard };
+    const nav = [];
+    if (start > 0) {
+        nav.push({ text: '⬅️ Previous', callback_data: `panel:${String(Math.max(0, start - 10))}` });
+    }
+    if (start + shown.length < rows.length) {
+        nav.push({ text: 'Next ➡️', callback_data: `panel:${String(start + 10)}` });
+    }
+    if (nav.length > 0)
+        keyboard.push(nav);
+    const page = rows.length > 10
+        ? ` (${String(start + 1)}–${String(start + shown.length)} of ${String(rows.length)})`
+        : '';
+    return {
+        text: `Sessions${page}:\n${lines.join('\n')}\n\nSend /sessions for this picker.`,
+        keyboard,
+    };
 }

@@ -584,12 +584,12 @@ export function createHarness(
   harness.lateAnswer = async (sessionId, callId, answer) => {
     const before = questionState(sessionId, callId)
     if (before === 'closed') return 'closed'
-    if (before !== 'open') return 'error'
+    if (before !== 'continued') return 'error'
     const agent = controller.agents.get(sessionId)
     if (agent === undefined) return 'closed'
     const after = questionState(sessionId, callId)
     if (after === 'closed') return 'closed'
-    if (after !== 'open') return 'error'
+    if (after !== 'continued') return 'error'
     return userQuestions.answer(agent, callId, answer) ? 'answered' : 'closed'
   }
   const eligible = (): boolean => state.isDeliveryEnabled() && state.state.boundChatId === chatId
@@ -694,9 +694,10 @@ export function messageUpdate(
           reply_to_message: {
             message_id: 1,
             chat: { id: chatId },
-            ...(options.replyTo.threadId === undefined
+            from: { id: 900, is_bot: true },
+            ...((options.replyTo.threadId ?? options.threadId) === undefined
               ? {}
-              : { message_thread_id: options.replyTo.threadId }),
+              : { message_thread_id: options.replyTo.threadId ?? options.threadId }),
             text: options.replyTo.text,
           },
         }),

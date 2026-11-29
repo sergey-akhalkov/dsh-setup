@@ -1,7 +1,8 @@
 import { mkdirSync, rmdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { Journal } from '../src/host/journal.js'
-import { StateStore } from '../src/host/state.js'
+import { isValidPromptText, Journal } from '../src/host/journal.js'
+import { renderPanel } from '../src/host/router.js'
+import { StateStore, UPDATE_CURSOR_RESET_MS } from '../src/host/state.js'
 import { questionStateFrom, requestInEvents } from '../src/host/surfaces.js'
 import { TelegramError } from '../src/host/telegram-client.js'
 import {
@@ -1172,6 +1173,88 @@ describe('audience and admission recovery', () => {
     expect(harness.state.state.receipts[0]?.outcome).toBe('skipped')
   })
 
+  it('reaches /start when an unreadable old prompt precedes it', async () => {
+    const harness = createHarness({ chatId: -200, boundChatId: -100 })
+    await harness.bridge.start()
+    let readable = false
+    harness.sessionQuery.inspectSession = (() => {
+      if (!readable) return Promise.reject(new Error('storage unavailable'))
+      return Promise.resolve(false)
+    }) as typeof harness.sessionQuery.inspectSession
+    harness.state.stage([
+      {
+        updateId: 1,
+        offset: 2,
+        kind: 'prompt',
+        status: 'staged',
+        createdAt: 0,
+        text: 'old prompt',
+        sessionId: 'old-session',
+        threadId: 10,
+        requestId: 'telegram-900-1',
+      },
+      {
+        updateId: 2,
+        offset: 3,
+        kind: 'command',
+        command: 'start',
+        status: 'staged',
+        createdAt: 0,
+        args: { chatId: -200 },
+      },
+    ])
+    await harness.bridge.drain()
+    expect(harness.state.state.boundChatId).toBe(-100)
+    readable = true
+    await harness.bridge.drain()
+    expect(harness.state.state.boundChatId).toBe(-200)
+  })
+
+  it('re-establishes the cursor after a quiet week', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    harness.state.save((state) => {
+      state.offset = 500
+      state.uncommittedOffset = 500
+      state.lastUpdateAt = -UPDATE_CURSOR_RESET_MS - 1
+    })
+    await harness.bridge.handleUpdates([
+      messageUpdate(5, { text: '/sessions', chatId: harness.chatId }),
+    ])
+    expect(harness.telegram.sent.some((message) => message.text.includes('root sessions'))).toBe(
+      true,
+    )
+  })
+
+  it('requires an explicit true flag for a restricted owner', async () => {
+    const harness = createHarness()
+    harness.telegram.members.set(harness.ownerId, 'restricted')
+    harness.telegram.memberFlags.delete(harness.ownerId)
+    await harness.bridge.start()
+    expect(harness.state.state.deliverySuspended).toBe(true)
+  })
+
+  it('renders every root session through the picker pages', () => {
+    const rows = Array.from({ length: 12 }, (_value, index) => ({
+      sessionId: `session-${String(index)}`,
+      title: `Session ${String(index)}`,
+      archived: false,
+      running: false,
+      needsTopicRetry: false,
+    }))
+    const first = renderPanel(rows, 0)
+    expect(first.keyboard.flat().some((button) => button.callback_data === 'panel:10')).toBe(true)
+    const second = renderPanel(rows, 10)
+    expect(second.keyboard.flat().some((button) => button.callback_data === 'sel:session-11')).toBe(
+      true,
+    )
+  })
+
+  it('accepts a prompt at the Unicode code-point limit', () => {
+    expect(isValidPromptText('😀'.repeat(4096))).toBe(true)
+    expect(isValidPromptText('😀'.repeat(4097))).toBe(false)
+  })
+
   it('counts a recovered archived delivery behind a blocked prefix', async () => {
     const harness = createHarness()
     harness.workspace.archivedSessionIds = ['session-a']
@@ -1272,7 +1355,7 @@ describe('additional security regressions', () => {
       {
         sessionId: 'session-a',
         projections: {
-          values: { userQuestions: { active: [{ callId: 'call-1', state: 'open' }] } },
+          values: { userQuestions: { active: [{ callId: 'call-1', state: 'continued' }] } },
         },
       },
     ]
@@ -1732,7 +1815,7 @@ describe('additional security regressions', () => {
         'call-1',
       ),
     ).toBe('open')
-    expect(questionStateFrom({ pending: true }, [], 'call-1')).toBe('open')
+    expect(questionStateFrom({ pending: true }, [], 'call-1')).toBe('continued')
     expect(questionStateFrom({ settled: [{ callId: 'call-1' }] }, [], 'call-1')).toBe('closed')
   })
 

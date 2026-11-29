@@ -15,6 +15,10 @@ export const MAX_ARCHIVED_TOPICS = 50;
 export const MAX_SETTLED_RECEIPTS = 100;
 /** Pending or settled question records kept. */
 export const MAX_QUESTIONS = 50;
+/** Question callback ids kept for replay deduplication. */
+export const MAX_CALLBACK_RECEIPTS = 200;
+/** Telegram may abandon sequential update ids after a week without updates. */
+export const UPDATE_CURSOR_RESET_MS = 7 * 24 * 60 * 60 * 1000;
 /** Fresh defaults for a machine with no usable state file. */
 export function defaultState() {
     return {
@@ -26,6 +30,9 @@ export function defaultState() {
         inbox: [],
         receipts: [],
         pendingNotices: [],
+        deliveredSinceBind: 0,
+        skippedSinceBind: 0,
+        callbackReceipts: [],
         deliverySuspended: true,
         suspensionReason: 'not bound',
     };
@@ -249,17 +256,40 @@ export function parseState(raw) {
             .sort((left, right) => left.updateId - right.updateId);
     }
     if (Array.isArray(raw.pendingNotices)) {
-        state.pendingNotices = raw.pendingNotices.flatMap((value) => {
+        state.pendingNotices = raw.pendingNotices.flatMap((value, index) => {
             if (!isRecord(value) || typeof value.text !== 'string')
                 return [];
             return [
                 {
+                    id: typeof value.id === 'string' ? value.id : `notice-${String(index)}`,
+                    ...(isFiniteNumber(value.chatId) ? { chatId: value.chatId } : {}),
                     ...(isFiniteNumber(value.threadId) ? { threadId: value.threadId } : {}),
                     text: value.text,
                     createdAt: isFiniteNumber(value.createdAt) ? value.createdAt : 0,
                 },
             ];
         });
+    }
+    if (isFiniteNumber(raw.deliveredSinceBind) && raw.deliveredSinceBind >= 0) {
+        state.deliveredSinceBind = raw.deliveredSinceBind;
+    }
+    if (isFiniteNumber(raw.skippedSinceBind) && raw.skippedSinceBind >= 0) {
+        state.skippedSinceBind = raw.skippedSinceBind;
+    }
+    if (isRecord(raw.pendingRebindReport) &&
+        isFiniteNumber(raw.pendingRebindReport.delivered) &&
+        isFiniteNumber(raw.pendingRebindReport.skipped)) {
+        state.pendingRebindReport = {
+            delivered: raw.pendingRebindReport.delivered,
+            skipped: raw.pendingRebindReport.skipped,
+        };
+    }
+    if (isFiniteNumber(raw.lastUpdateAt))
+        state.lastUpdateAt = raw.lastUpdateAt;
+    if (Array.isArray(raw.callbackReceipts)) {
+        state.callbackReceipts = raw.callbackReceipts
+            .filter((value) => typeof value === 'string')
+            .slice(-MAX_CALLBACK_RECEIPTS);
     }
     if (Array.isArray(raw.receipts)) {
         state.receipts = raw.receipts.flatMap((entry) => {
@@ -288,6 +318,8 @@ export class StateStore {
      * this host verified the audience. Only a fresh `setAudience(true)` opens it.
      */
     audienceActive = false;
+    /** A retiring plugin instance may no longer write bridge state. */
+    revoked = false;
     constructor(path, now = Date.now) {
         this.path = path;
         this.now = now;
@@ -312,6 +344,9 @@ export class StateStore {
      * persisted therefore never becomes replay-eligible in this process.
      */
     save(mutator) {
+        // A retired instance's asynchronous completion must not resurrect old routing.
+        if (this.revoked)
+            return this.current;
         if (mutator !== undefined)
             mutator(this.current);
         this.applyCaps(this.current);
@@ -357,6 +392,9 @@ export class StateStore {
         }
         if (state.receipts.length > MAX_SETTLED_RECEIPTS) {
             state.receipts = state.receipts.slice(-MAX_SETTLED_RECEIPTS);
+        }
+        if (state.callbackReceipts.length > MAX_CALLBACK_RECEIPTS) {
+            state.callbackReceipts = state.callbackReceipts.slice(-MAX_CALLBACK_RECEIPTS);
         }
         const questions = Object.values(state.questions);
         if (questions.length > MAX_QUESTIONS) {
@@ -413,10 +451,39 @@ export class StateStore {
                 state.audienceExpiresAt = undefined;
                 state.deliverySuspended = true;
                 state.suspensionReason = 'owner changed';
+                state.pendingNotices = [];
+                this.clearTransitionState(state);
+                state.pendingRebindReport = undefined;
             });
             this.audienceActive = false;
         }
         return { reset: true, reason: botChanged ? 'bot identity changed' : 'owner changed' };
+    }
+    /** Revoke this instance's authority to persist bridge state. */
+    revoke() {
+        this.revoked = true;
+        this.audienceActive = false;
+    }
+    /** Close the in-memory delivery gate without requiring a disk write. */
+    closeGate(reason) {
+        this.audienceActive = false;
+        this.current.deliverySuspended = true;
+        this.current.suspensionReason = reason;
+    }
+    /** Re-establish the Telegram cursor after the documented id-reset interval. */
+    resetUpdateCursor(firstUpdateId, now) {
+        if (this.revoked)
+            return;
+        this.current.offset = firstUpdateId;
+        this.current.uncommittedOffset = firstUpdateId;
+        this.current.lastUpdateAt = now;
+    }
+    /** Retire old-group notices on rebind or identity change. */
+    clearTransitionState(state) {
+        state.deliveredSinceBind = 0;
+        state.skippedSinceBind = 0;
+        state.pendingRebindReport = undefined;
+        state.lastUpdateAt = undefined;
     }
     /** Persist the binding before any session content is served. */
     bind(chatId) {
@@ -428,6 +495,8 @@ export class StateStore {
             state.suspensionReason = 'audience not verified';
             state.audienceVerifiedAt = undefined;
             state.audienceExpiresAt = undefined;
+            state.pendingNotices = [];
+            this.clearTransitionState(state);
         });
     }
     /** Persist the audience verification result and delivery gate. */
@@ -514,10 +583,18 @@ export class StateStore {
             const entry = state.inbox.find((item) => item.updateId === updateId);
             if (entry === undefined)
                 return;
+            const firstSettlement = entry.status !== 'settled';
             entry.status = 'settled';
             entry.outcome = outcome;
             if (notice !== undefined)
                 entry.notice = notice;
+            // Transition totals survive the rolling receipt history.
+            if (firstSettlement && entry.kind === 'prompt') {
+                if (outcome === 'delivered')
+                    state.deliveredSinceBind += 1;
+                else if (outcome === 'skipped')
+                    state.skippedSinceBind += 1;
+            }
         });
     }
     /**
@@ -566,32 +643,37 @@ export class StateStore {
         let report = { delivered: 0, skipped: 0 };
         this.audienceActive = false;
         this.save((state) => {
-            let delivered = 0;
-            let skipped = 0;
-            for (const entry of state.inbox) {
-                if (entry.kind !== 'prompt')
-                    continue;
-                if (entry.status === 'settled' && entry.outcome === 'delivered')
-                    delivered += 1;
-                else
-                    skipped += 1;
-            }
+            let receiptDelivered = 0;
+            let receiptSkipped = 0;
             for (const receipt of state.receipts) {
                 if (receipt.kind !== 'prompt')
                     continue;
                 if (receipt.outcome === 'delivered')
-                    delivered += 1;
+                    receiptDelivered += 1;
                 else if (receipt.outcome === 'skipped')
-                    skipped += 1;
+                    receiptSkipped += 1;
+            }
+            // Totals cover evicted receipts; receipts cover files written before them.
+            const delivered = Math.max(state.deliveredSinceBind, receiptDelivered);
+            let skipped = Math.max(state.skippedSinceBind, receiptSkipped);
+            for (const entry of state.inbox) {
+                if (entry.kind !== 'prompt')
+                    continue;
+                if (entry.status === 'settled')
+                    continue;
+                skipped += 1;
             }
             state.inbox = [];
             state.receipts = [];
             state.topics = {};
             state.questions = {};
+            state.pendingNotices = [];
             state.audienceVerifiedAt = undefined;
             state.audienceExpiresAt = undefined;
             state.deliverySuspended = true;
             state.suspensionReason = 'audience not verified';
+            this.clearTransitionState(state);
+            state.pendingRebindReport = { delivered, skipped };
             report = { delivered, skipped };
         });
         return report;
@@ -606,29 +688,34 @@ export class StateStore {
         let report = { delivered: 0, skipped: 0 };
         this.audienceActive = false;
         this.save((state) => {
-            let delivered = 0;
-            let skipped = 0;
-            for (const entry of state.inbox) {
-                if (entry.kind !== 'prompt')
-                    continue;
-                const outcome = outcomes.get(entry.updateId) ?? (entry.status === 'settled' ? entry.outcome : undefined);
-                if (outcome === 'delivered')
-                    delivered += 1;
-                else
-                    skipped += 1;
-            }
+            let receiptDelivered = 0;
+            let receiptSkipped = 0;
             for (const receipt of state.receipts) {
                 if (receipt.kind !== 'prompt')
                     continue;
                 if (receipt.outcome === 'delivered')
-                    delivered += 1;
+                    receiptDelivered += 1;
                 else if (receipt.outcome === 'skipped')
+                    receiptSkipped += 1;
+            }
+            let delivered = Math.max(state.deliveredSinceBind, receiptDelivered);
+            let skipped = Math.max(state.skippedSinceBind, receiptSkipped);
+            for (const entry of state.inbox) {
+                if (entry.kind !== 'prompt')
+                    continue;
+                if (entry.status === 'settled')
+                    continue;
+                const outcome = outcomes.get(entry.updateId);
+                if (outcome === 'delivered')
+                    delivered += 1;
+                else
                     skipped += 1;
             }
             state.inbox = [];
             state.receipts = [];
             state.topics = {};
             state.questions = {};
+            state.pendingNotices = [];
             state.audienceVerifiedAt = undefined;
             state.audienceExpiresAt = undefined;
             state.deliverySuspended = true;
@@ -637,9 +724,17 @@ export class StateStore {
             state.boundAt = this.now();
             state.offset = Math.max(state.offset, authorizingOffset);
             state.uncommittedOffset = Math.max(state.uncommittedOffset, authorizingOffset);
+            this.clearTransitionState(state);
+            state.pendingRebindReport = { delivered, skipped };
             report = { delivered, skipped };
         });
         return report;
+    }
+    /** Clear a completed rebind report after its notice is acknowledged. */
+    clearRebindReport() {
+        this.save((state) => {
+            state.pendingRebindReport = undefined;
+        });
     }
     /** Record the explicit archive marker for one session and return its mapping. */
     archiveTopic(sessionId) {

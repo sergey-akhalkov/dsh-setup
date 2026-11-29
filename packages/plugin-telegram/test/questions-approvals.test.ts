@@ -1,7 +1,7 @@
 import { mkdirSync, rmdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { parseActionMarker } from '../src/host/router.js'
-import { StateStore } from '../src/host/state.js'
+import { parseActionMarker, parseNumberedReply } from '../src/host/router.js'
+import { MAX_QUESTIONS, StateStore } from '../src/host/state.js'
 import type {
   AskUserQuestionAnswerLike,
   AskUserQuestionRequestLike,
@@ -356,7 +356,7 @@ describe('questions from Telegram', () => {
         projections: {
           values: {
             userQuestions: {
-              active: [{ callId: 'call-open', state: 'open' }],
+              active: [{ callId: 'call-open', state: 'continued' }],
               settled: [],
             },
           },
@@ -967,7 +967,7 @@ describe('section 4 question contracts', () => {
       {
         sessionId: 'session-a',
         projections: {
-          values: { userQuestions: { active: [{ callId: 'call-1', state: 'open' }] } },
+          values: { userQuestions: { active: [{ callId: 'call-1', state: 'continued' }] } },
         },
       },
     ]
@@ -1208,7 +1208,7 @@ describe('section 4 question contracts', () => {
       {
         sessionId: 'session-a',
         projections: {
-          values: { userQuestions: { active: [{ callId: 'call-open', state: 'open' }] } },
+          values: { userQuestions: { active: [{ callId: 'call-open', state: 'continued' }] } },
         },
       },
     ]
@@ -1417,6 +1417,105 @@ describe('section 4 question contracts', () => {
     await expect(pending).resolves.toEqual({
       answers: [{ id: 'q1', selected: ['Approve'] }],
     })
+  })
+
+  it('keeps option buttons for a short question at a small cap', async () => {
+    const harness = createHarness({ maxTextChars: 100 })
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [
+        { id: 'q1', question: 'Choose', options: [{ label: 'A' }, { label: 'B' }] },
+      ]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const sent = harness.telegram.sent.at(-1)
+    expect(sent?.keyboard).toBeDefined()
+    expect(parseActionMarker(sent?.text)).toBeDefined()
+    const marker = parseActionMarker(sent?.text)
+    await harness.questions.handleCallback('cb', marker?.callRef ?? '', marker?.copyId ?? '', 0, 0)
+    await expect(pending).resolves.toEqual({ answers: [{ id: 'q1', selected: ['A'] }] })
+  })
+
+  it('rejects a whitespace-only numbered answer', () => {
+    expect(parseNumberedReply('1. \n2. B', 2)).toBeUndefined()
+  })
+
+  it('applies a replayed multi-select callback only once', async () => {
+    const harness = createHarness()
+    void harness.questions.onRequest(
+      questionRequest(harness, [
+        {
+          id: 'q1',
+          question: 'Pick many',
+          options: [{ label: 'A' }, { label: 'B' }],
+          multiSelect: true,
+        },
+      ]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const marker = firstMarker(harness)
+    await harness.questions.handleCallback('same-cb', marker.callRef, marker.copyId, 0, 0)
+    await harness.questions.handleCallback('same-cb', marker.callRef, marker.copyId, 0, 0)
+    expect(harness.state.state.questions[marker.callRef]?.selections[0]).toEqual(['A'])
+  })
+
+  it('truncates a long custom answer but still removes the keyboard', async () => {
+    const harness = createHarness({ maxTextChars: 200 })
+    const pending = harness.questions.onRequest(
+      questionRequest(harness, [{ id: 'q1', question: 'Why?', options: [{ label: 'A' }] }]),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const marker = firstMarker(harness)
+    await harness.questions.handleReply(marker.callRef, marker.copyId, 'x'.repeat(3500))
+    await pending
+    await waitFor(() => harness.telegram.edited.length > 0)
+    const edited = harness.telegram.edited.at(-1)
+    expect(edited?.text).toContain('Answered:')
+    expect(parseActionMarker(edited?.text)).toBeDefined()
+    expect([...(edited?.text ?? '')].length).toBeLessThanOrEqual(200)
+  })
+
+  it('declines a new offer before the question cap can evict a live waiter', async () => {
+    const harness = createHarness()
+    harness.state.save((state) => {
+      for (let index = 0; index < MAX_QUESTIONS; index += 1) {
+        state.questions[`ref${String(index).padStart(5, '0')}`] = {
+          callRef: `ref${String(index).padStart(5, '0')}`,
+          callId: `call-${String(index)}`,
+          sessionId: 'session-a',
+          threadId: 10,
+          copyId: 'copy12',
+          messageId: 5,
+          questions: [{ id: 'q1', question: 'Old?', options: [], multiSelect: false }],
+          selections: [[]],
+          state: 'open',
+          createdAt: 0,
+          updatedAt: 0,
+        }
+      }
+    })
+    void harness.questions.onRequest(
+      questionRequest(harness, [{ id: 'q1', question: 'New?', options: [{ label: 'A' }] }]),
+      () => new Promise(() => undefined),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(harness.telegram.sent).toHaveLength(0)
+    expect(Object.keys(harness.state.state.questions)).toHaveLength(MAX_QUESTIONS)
+  })
+
+  it('applies the admission deadline even while waiting for a GUI after send failure', async () => {
+    const harness = createHarness({ approvalWaitMs: 60 })
+    harness.gateway.live = true
+    harness.telegram.sendErrors.push(networkError())
+    harness.telegram.sendErrors.push(networkError())
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    const pending = harness.approvals.onRequest(
+      { agent: { id: 'session-a', session }, toolName: 'pwsh', reason: 'deadline test' },
+      () => new Promise((resolve) => setTimeout(() => resolve('allowed-once'), 200)),
+    )
+    await expect(pending).resolves.toBe('unavailable')
   })
 
   it('updates the durable record by callRef after rollback and a failed send', async () => {

@@ -9,6 +9,11 @@ import { OUTCOME } from './outcome.js'
 import type { StateStore, TopicRecord } from './state.js'
 import type { TelegramError } from './telegram-client.js'
 
+/** A permanent topic-creation failure for an otherwise eligible session. */
+export class TopicCreationFailedError extends Error {
+  override readonly name = 'TopicCreationFailedError'
+}
+
 /** Telegram's topic-name limit. */
 export const TOPIC_NAME_LIMIT = 128
 

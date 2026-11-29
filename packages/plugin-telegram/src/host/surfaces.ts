@@ -318,13 +318,14 @@ export function requestInEvents(events: readonly SessionEventLike[], requestId: 
 export function questionProjectionState(
   projection: unknown,
   callId: string,
-): 'open' | 'closed' | undefined {
+): 'open' | 'continued' | 'closed' | undefined {
   if (!isRecord(projection)) return undefined
   if (Array.isArray(projection.active)) {
-    const active = projection.active.some(
-      (entry) => isRecord(entry) && entry.callId === callId && entry.state !== 'settled',
-    )
-    if (active) return 'open'
+    const active = projection.active.find((entry) => isRecord(entry) && entry.callId === callId)
+    if (isRecord(active)) {
+      // DSH `answer` accepts only a call that has continued past its foreground ask.
+      return active.state === 'continued' ? 'continued' : 'open'
+    }
     // The projection lists every answerable call, so absence is terminal.
     return 'closed'
   }
@@ -336,10 +337,11 @@ export function questionProjectionState(
   }
   if (typeof projection.pending === 'boolean') {
     if (projection.callId !== undefined && projection.callId !== callId) return undefined
-    return projection.pending ? 'open' : 'closed'
+    return projection.pending ? 'continued' : 'closed'
   }
   if (projection.callId === callId) {
-    if (projection.state === 'open' || projection.state === 'continued') return 'open'
+    if (projection.state === 'continued') return 'continued'
+    if (projection.state === 'open') return 'open'
     if (projection.state === 'settled' || projection.state === 'closed') return 'closed'
   }
   return undefined
@@ -362,7 +364,7 @@ export function questionStateFrom(
   projection: unknown,
   events: readonly SessionEventLike[],
   callId: string,
-): 'open' | 'closed' | 'unknown' {
+): 'open' | 'continued' | 'closed' | 'unknown' {
   if (questionSettledInLog(events, callId)) return 'closed'
   const state = questionProjectionState(projection, callId)
   if (state !== undefined) return state
@@ -372,7 +374,8 @@ export function questionStateFrom(
 /** DSH's terminal no-answerer sentinel for the question waterfall. */
 export const NO_PROVIDER: Error & { readonly code: 'NO_PROVIDER' } = Object.assign(
   new Error('no question answerer remains'),
-  { code: 'NO_PROVIDER' as const },
+  // DSH restores waterfall failures only when the name and code are both present.
+  { name: 'UserQuestionError', code: 'NO_PROVIDER' as const },
 )
 
 /** Whether a waterfall abort reason is the foreground timeout, not a cancel. */

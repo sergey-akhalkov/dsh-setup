@@ -211,6 +211,8 @@ export class Outbox {
       readonly replyMarkup?: InlineKeyboard | null
       readonly maxChars?: number
       readonly force?: boolean
+      /** Rechecked at dispatch so a queued render cannot follow a terminal edit. */
+      readonly shouldRun?: () => boolean
     } = {},
   ): Promise<boolean> {
     const trimmed = trimText(text, options.maxChars ?? 3500)
@@ -218,6 +220,7 @@ export class Outbox {
     const force = options.force === true
     return this.enqueue(async () => {
       if (this.closed || generation !== this.generation) return false
+      if (options.shouldRun !== undefined && !options.shouldRun()) return false
       if (!force && !this.isEnabled()) {
         throw new TelegramError('suspended', 'delivery is suspended')
       }
