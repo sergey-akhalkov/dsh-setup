@@ -754,6 +754,8 @@ interface AgentState {
   restartReviewed: Set<string>
   /** A restored-ask review is running; reconciliation holds until it settles. */
   restartReviewPending: boolean
+  /** Unresolved pending asks held in memory while the durable write is failing. */
+  pendingAskHolds: Set<string>
   /** Reservation ownership by child handle, independent of the lane assignment. */
   laneRootChildren: Map<
     string,
@@ -4320,12 +4322,14 @@ function askResultIsPending(resultText: string, expectedCallId?: string): boolea
 }
 
 /** Every ask call whose latest outcome is the timed `pending` shape. */
-function pendingAskCalls(agent: Agent): string[] {
+function pendingAskCalls(agent: Agent, since = 0): string[] {
   const asks = new Set<string>()
   const pending = new Set<string>()
+  let index = -1
   for (const event of sessionEvents(agent)) {
+    index += 1
     if (event.type === 'tool/call' && event.data.name === ASK_USER_QUESTION_TOOL) {
-      asks.add(String(event.data.callId))
+      if (index >= since) asks.add(String(event.data.callId))
       continue
     }
     if (event.type === 'tool/result') {
@@ -4901,14 +4905,22 @@ function writeWithholding(
         : current.subjectKey !== undefined
           ? current.subjectKey === stateSubjectKey(subject.subject)
           : current.subject === subjectText || current.subject === subject.subject
+    const decisionWait = current.reason === 'user_decision' || current.reason === 'pending-decision'
+    // A subjectless independent record must not erase a terminal done or a wait:
+    // the release of a decision belongs to that decision's own outcome.
+    if (subject?.subject === undefined) {
+      if (current.reason === 'done' && reason !== 'done') return true
+      if (decisionWait && reason !== 'done') return true
+    }
     // A lower-priority wait never replaces a higher one: decision A must survive
     // decision B's transient record, and a done stop survives an independent fault.
-    if (
-      subject?.subject !== undefined &&
-      !sameSubject &&
-      priority[current.reason] > priority[reason]
-    ) {
-      return true
+    if (subject?.subject !== undefined && !sameSubject) {
+      if (priority[current.reason] > priority[reason]) return true
+      // Two different decision waits stay outstanding; keep the first pointer and
+      // let the gates read the rest from the session log.
+      if (decisionWait && (reason === 'user_decision' || reason === 'pending-decision')) {
+        return true
+      }
     }
   }
   const written = writeStateRecord(withholdingPath(workspace, sessionId), {
@@ -8042,6 +8054,7 @@ export function apply(ctx: Context, config?: Config): void {
         laneAssignments: new Map(),
         restartReviewed: new Set(),
         restartReviewPending: false,
+        pendingAskHolds: new Set(),
         laneRootChildren: new Map(),
       }
       states.set(agent, state)
@@ -8056,6 +8069,19 @@ export function apply(ctx: Context, config?: Config): void {
     } catch {
       return undefined
     }
+  }
+
+  /**
+   * Refill the in-memory pending-ask hold from the session log. The durable
+   * withholding write can fail (or its removal can fail while storage stays
+   * read-only), so every gate also consults this set.
+   */
+  function refreshPendingAskHolds(agent: Agent, state: AgentState): void {
+    const holds = new Set<string>()
+    for (const wait of unsettledAsks(agent, state.turn ?? 0, 'session')) {
+      if (wait.kind === 'pending') holds.add(wait.askCallId)
+    }
+    state.pendingAskHolds = holds
   }
 
   /** Restore the durable counters a restart must keep: no refill, no double charge. */
@@ -8218,8 +8244,16 @@ export function apply(ctx: Context, config?: Config): void {
       evidence.groups.length >= 2 &&
       hasOpenTodo(agent, turn)
     if (!continueTrigger && !(resolved.autoGoal === 'substantial' && thresholdTrigger)) return
-    // Only an eligible turn writes a wait; an ordinary direct Q&A does not.
-    const ask = unsettledAsk(agent, turn, 'turn')
+    // Every outstanding wait blocks adoption, not only the adoption turn's:
+    // resolving one decision must not release work that still waits on another.
+    refreshPendingAskHolds(agent, state)
+    const currentAsk = unsettledAsk(agent, turn, 'turn')
+    const held = state.pendingAskHolds.values().next().value
+    const ask =
+      currentAsk ??
+      (held === undefined
+        ? undefined
+        : { kind: 'pending' as const, askCallId: held, questions: [] })
     if (ask !== undefined) {
       writeWithholding(
         workspace,
@@ -8280,6 +8314,8 @@ export function apply(ctx: Context, config?: Config): void {
     if (readWithholding(workspace, sessionId) !== undefined) return
     if (readRecoveryClaim(workspace, sessionId) !== undefined) return
     if (readKnownClear(workspace, sessionId) === undefined) return
+    refreshPendingAskHolds(agent, state)
+    if (state.pendingAskHolds.size > 0) return
     try {
       ctx.goals.create(agent, { objective })
     } catch {
@@ -8475,10 +8511,14 @@ export function apply(ctx: Context, config?: Config): void {
    */
   function startRestartAssumptionReview(agent: Agent, state: AgentState, goal: GoalView): boolean {
     const workspace = stateWorkspaceFor(ctx, agent)
-    const unresolved = pendingAskCalls(agent).filter(
+    // A direct-user ask from before this goal was created is not its decision.
+    const unresolved = pendingAskCalls(agent, goalLifetimeStart(agent, goal.id)).filter(
       (callId) => trustedAssumptionFor(ctx, goal, callId) === undefined,
     )
     if (unresolved.length === 0) return false
+    // The durable write below can fail; the reconstructed waits stay in memory so
+    // the watchdog and the reconciler cannot resume while the question is unanswered.
+    refreshPendingAskHolds(agent, state)
     if (state.restartReviewPending) return true
     if (goal.activation === 'armed') {
       try {
@@ -8524,6 +8564,29 @@ export function apply(ctx: Context, config?: Config): void {
     }
     if (reviewable.length === 0) return false
     state.restartReviewPending = true
+    // Re-apply the restart table after the asynchronous review: a successful
+    // review must not skip resumeAfterRestart or a durable terminal plan.
+    const settleReview = (): void => {
+      state.restartReviewPending = false
+      refreshPendingAskHolds(agent, state)
+      if (state.pendingAskHolds.size === 0) {
+        state.restartPending = true
+      } else {
+        const next = state.pendingAskHolds.values().next().value
+        if (next !== undefined) {
+          writeWithholding(
+            workspace,
+            agent.session.id,
+            'pending-decision',
+            `a timed question (${bound(next, 80)}) is pending after a restart with no recorded outcome`,
+            { goalId: goal.id, revision: goal.revision, subject: next },
+          )
+        }
+        // The write may have failed; the in-memory hold is the fail-safe.
+        state.restartHold = true
+      }
+      schedule(agent, state)
+    }
     void (async () => {
       try {
         for (const callId of reviewable) {
@@ -8533,13 +8596,9 @@ export function apply(ctx: Context, config?: Config): void {
           state.restartReviewed.add(callId)
         }
       } finally {
-        state.restartReviewPending = false
-        schedule(agent, state)
+        settleReview()
       }
-    })().catch(() => {
-      state.restartReviewPending = false
-      schedule(agent, state)
-    })
+    })().catch(settleReview)
     return true
   }
 
@@ -9355,6 +9414,9 @@ export function apply(ctx: Context, config?: Config): void {
     const goal = readGoal(agent)
     if (goal === undefined || goal.phase !== 'active' || goal.activation !== 'disarmed') return
     if (state.suppression !== null || state.restartHold) return
+    // A pending ask rebuilt from the session log outlives a failed durable write.
+    refreshPendingAskHolds(agent, state)
+    if (state.pendingAskHolds.size > 0) return
     const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
     if (invalidStateRecord(workspace, sessionId) !== undefined) return
@@ -9891,6 +9953,10 @@ export function apply(ctx: Context, config?: Config): void {
       return
     }
     if (restart && startRestartAssumptionReview(agent, state, goal)) return
+    // Reconciliation holds while any ask is unsettled, even when no durable
+    // withholding record survived (a read-only state directory, a failed write).
+    refreshPendingAskHolds(agent, state)
+    if (state.pendingAskHolds.size > 0) return
     if (restart && goal.activation === 'armed') {
       const workspace = stateWorkspaceFor(ctx, agent)
       const claim = readRecoveryClaim(workspace, agent.session.id)
@@ -9940,6 +10006,7 @@ export function apply(ctx: Context, config?: Config): void {
     state.lastSettledAt = Date.now()
     state.observed = true
     restoreConsumed(agent, state)
+    refreshPendingAskHolds(agent, state)
     const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
     if (!restored) {
@@ -9962,17 +10029,22 @@ export function apply(ctx: Context, config?: Config): void {
     schedule(agent, state, 'restart')
   }
 
+  interface UnsettledAsk {
+    readonly kind: 'pending' | 'unamended'
+    readonly askCallId: string
+    readonly questions: readonly string[]
+  }
+
   /**
-   * A timed ask that is still pending, or an answer that no later successful
-   * checkpoint recorded. Both withhold the next round until the amended record.
+   * Every timed ask still pending, or every answer no later successful checkpoint
+   * recorded. The caller must consider all of them: settling one wait cannot
+   * release work that still has another.
    */
-  function unsettledAsk(
+  function unsettledAsks(
     agent: Agent,
     turn: number,
     scope: 'session' | 'turn' = 'session',
-  ):
-    | { kind: 'pending' | 'unamended'; askCallId: string; questions: readonly string[] }
-    | undefined {
+  ): UnsettledAsk[] {
     const events = sessionEvents(agent)
     const workspace = stateWorkspaceFor(ctx, agent)
     let goalCache: GoalView | undefined | null = null
@@ -10002,6 +10074,7 @@ export function apply(ctx: Context, config?: Config): void {
     const questions = new Map<string, readonly string[]>()
     const answers = new Map<string, number>()
     const pending = new Map<string, number>()
+    const waits: UnsettledAsk[] = []
     const checkpointCalls = new Map<
       string,
       {
@@ -10081,7 +10154,7 @@ export function apply(ctx: Context, config?: Config): void {
           ),
       )
       if (unresolved.length > 0) {
-        return { kind: 'pending', askCallId: callId, questions: unresolved }
+        waits.push({ kind: 'pending', askCallId: callId, questions: unresolved })
       }
     }
     for (const [callId, index] of answers) {
@@ -10094,10 +10167,19 @@ export function apply(ctx: Context, config?: Config): void {
           ),
       )
       if (unresolved.length > 0) {
-        return { kind: 'unamended', askCallId: callId, questions: unresolved }
+        waits.push({ kind: 'unamended', askCallId: callId, questions: unresolved })
       }
     }
-    return undefined
+    return waits
+  }
+
+  /** The first outstanding wait of either kind. */
+  function unsettledAsk(
+    agent: Agent,
+    turn: number,
+    scope: 'session' | 'turn' = 'session',
+  ): UnsettledAsk | undefined {
+    return unsettledAsks(agent, turn, scope)[0]
   }
 
   /** The evidence stop for one settled turn, without writing or notifying. */
@@ -10372,6 +10454,7 @@ export function apply(ctx: Context, config?: Config): void {
     state.goalRound = false
     state.checkpointTurn = undefined
     state.lastSettledAt = Date.now()
+    refreshPendingAskHolds(agent, state)
     // A steered wall question that never dispatched blocks once instead of retrying.
     if (settleWallSteer(agent, state, reason)) return
     if (state.turn !== null) settleResetFollowup(agent, state, state.turn, reason)
@@ -10495,6 +10578,9 @@ export function apply(ctx: Context, config?: Config): void {
           state.noEffect = 0
           state.restartHold = false
           state.resetFollowupTurn = null
+          // A question reply settles that ask; an unrelated direct message leaves
+          // every outstanding ask held.
+          refreshPendingAskHolds(agent, state)
           if (kind === 'user') {
             state.lastDirect = bound(messageText(event.data), MAX_USER_MESSAGE_CHARS)
             const workspace = stateWorkspaceFor(ctx, agent)
@@ -10543,6 +10629,10 @@ export function apply(ctx: Context, config?: Config): void {
         callId,
         stateWorkspaceFor(ctx, exec.agent),
       )
+      // The record may have been written together with its trust; otherwise the
+      // pending ask is held in memory even if the durable withholding cannot write.
+      const state = states.get(exec.agent)
+      if (state !== undefined) refreshPendingAskHolds(exec.agent, state)
     } catch {
       // Fail open: the withheld close is the fail-safe, never a crashed session.
     }
