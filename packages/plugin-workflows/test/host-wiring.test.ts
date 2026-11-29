@@ -11387,10 +11387,18 @@ function gateTemplateRepo(): Promise<string> {
 }
 
 afterAll(async () => {
-  // Retire every attempt's root, including one whose setup failed before the retry.
-  for (const root of gateTemplateRoots.splice(0)) {
-    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  // Retire every attempt's root, including one whose setup failed before the retry; one removal
+  // error must not skip the rest.
+  const roots = gateTemplateRoots.splice(0)
+  let failure: unknown
+  for (const root of roots) {
+    try {
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    } catch (error) {
+      failure ??= error
+    }
   }
+  if (failure !== undefined) throw failure
 })
 
 async function gitGateWorkspace(plan = GATE_PLAN): Promise<string> {
