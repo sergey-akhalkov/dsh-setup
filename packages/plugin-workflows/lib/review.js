@@ -1615,9 +1615,10 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
     // A frozen snapshot runs in its checkout; a live fallback runs where the
     // session works, not implicitly in the parent's directory.
     const attemptCwd = input.prepared.reviewCwd ?? input.prepared.liveCwd;
-    // Resolved here, per attempt: a queued review or a retry must not reuse the
-    // provider/host decision taken when it was admitted.
-    const delivery = input.resolveDelivery?.() ?? input.delivery ?? 'parent';
+    // The runner may re-resolve the display for this attempt (a queued start uses
+    // the runtime it will start on); the identity is always supplied so a caller
+    // delivery can forward it.
+    const delivery = input.delivery ?? 'parent';
     // The forwarded notice names the rule, change, and reviewed unit; the runner
     // delivers it only for a caller-delivered external activation.
     const noticeUnit = reviewNoticeUnit({
@@ -1633,9 +1634,7 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
                 reviewer: input.reviewer.id,
                 label: `delegation:${record.rule}`,
                 delivery,
-                ...(delivery === 'caller'
-                    ? { notice: { rule: record.rule, change: record.change, unit: noticeUnit } }
-                    : {}),
+                notice: { rule: record.rule, change: record.change, unit: noticeUnit },
                 ...(attemptCwd === undefined ? {} : { cwd: attemptCwd }),
                 ...(input.reviewer.model === undefined ? {} : { model: input.reviewer.model }),
                 ...(input.reviewer.reasoningEffort === undefined

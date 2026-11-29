@@ -366,14 +366,8 @@ export interface ReviewRunInput {
     readonly timeoutMs: number;
     readonly session: string;
     readonly now?: number;
-    /** The effective display this start resolved; absent keeps parent delivery. */
+    /** The effective display a direct start resolved; absent lets the runner resolve it. */
     readonly delivery?: 'parent' | 'caller';
-    /**
-     * Re-resolve the effective display immediately before this activation starts.
-     * A queued entry or a retry re-reads the provider and host identity instead of
-     * carrying the decision taken at admission; it wins over `delivery`.
-     */
-    readonly resolveDelivery?: () => 'parent' | 'caller';
     /** The transport attempt this verdict/error settled, for the durable record. */
     readonly attempts?: number;
     readonly signal?: AbortSignal;

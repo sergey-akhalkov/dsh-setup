@@ -175,9 +175,23 @@ describe('live review store', () => {
       clearTimer: before.clearTimer,
     })
     beforeStore.subscribe('header', () => undefined, { active: true })
+    // The header's session also has a sidebar row, and 100 other sessions stay
+    // mounted across the inspected batches.
+    const unsubscribeHeaderSidebar = beforeStore.subscribe('header', () => undefined)
     for (const session of sidebar) beforeStore.subscribe(session, () => undefined)
     await flush()
-    expect(batchOf(beforeUrls[0] as string)).toContain('header')
+    const beforeBatches = [batchOf(beforeUrls[0] as string)]
+    unsubscribeHeaderSidebar()
+    await before.tick()
+    beforeBatches.push(batchOf(beforeUrls[1] as string))
+    await before.tick()
+    beforeBatches.push(batchOf(beforeUrls[2] as string))
+    for (const batch of beforeBatches) {
+      expect(batch[0]).toBe('header')
+      expect(batch).toHaveLength(MAX_LIVE_SESSIONS)
+    }
+    // Three bounded batches cover the header plus every sidebar session once.
+    expect(new Set(beforeBatches.flat()).size).toBe(101)
     beforeStore.dispose()
   })
 

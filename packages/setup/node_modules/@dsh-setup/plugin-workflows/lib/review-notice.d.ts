@@ -27,6 +27,8 @@ export interface ReviewDeliveryProbe {
  * activation during a real `drainDescendants` started a turn, so the drain is
  * not safe. Quiet therefore stays disabled (parent delivery) on this build;
  * record a new version with `drainSafe: true` only after a fresh probe passes.
+ * `scripts/review-quiet-probe.ts` repeats the probe where the testkit and the
+ * matching runtime are importable and otherwise reports the missing pieces.
  */
 export declare const REVIEW_DELIVERY_PROBE: ReviewDeliveryProbe | undefined;
 /** Validate the row switch; a missing value keeps the parent default. */

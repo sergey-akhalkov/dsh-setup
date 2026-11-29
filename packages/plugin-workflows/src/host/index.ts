@@ -76,7 +76,6 @@ import {
   type DshUserQuestions,
   OwnedCalls,
   requestMainStep,
-  type SubagentRunner,
   type ToolRunner,
 } from './executors.js'
 import { type FsChangeWatcher, startFsChangeWatcher } from './fs-change.js'
@@ -141,11 +140,13 @@ import {
   DEFAULT_REVIEW_TIMEOUT_MS,
   InputMutationError,
   localReviewRecordPath,
+  ProviderStartError,
   provisionalReviewSteps,
   REVIEW_QUEUE_LIMITS,
   REVIEW_TIMEOUT_LIMITS,
   type ReviewerMap,
   type ReviewRunInput,
+  type ReviewSubagentRunner,
   readSettledReviewRound,
   recordReviewFailure,
   resolveReviewer,
@@ -4628,11 +4629,70 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   }
   /** The host subagent runner for the subagent executor; absent without the seam. */
   /** The host subagent runner for the subagent and review executors. */
-  const hostSubagentRunner = (agent: Agent): SubagentRunner | undefined => {
-    // Resolve lazily: a service registered after the plugin loads must still
-    // start a review, and the absent case must name the reviewer at run time.
-    const runtime = optionalService<SubagentRuntime>('subagents')
-    return runtime === undefined ? undefined : buildSubagentRunner(runtime, agent)
+  const hostSubagentRunner = (
+    agent: Agent,
+    resolveDisplay?: (provider: unknown) => 'parent' | 'caller',
+  ): ReviewSubagentRunner | undefined => {
+    if (resolveDisplay === undefined) {
+      // Resolve lazily: a service registered after the plugin loads must still
+      // start a review, and the absent case must name the reviewer at run time.
+      const runtime = optionalService<SubagentRuntime>('subagents')
+      return runtime === undefined ? undefined : buildSubagentRunner(runtime, agent)
+    }
+    if (optionalService<SubagentRuntime>('subagents') === undefined) return undefined
+    // A review resolves the runtime per attempt and uses that same instance for
+    // both the provider lookup and the activation: a service replacement while
+    // the review waits must never mix an external decision with an in-process
+    // start (or the reverse).
+    const runners: ReviewSubagentRunner[] = []
+    let current: ReviewSubagentRunner | undefined
+    return {
+      run: (request, signal) => {
+        const runtime = optionalService<SubagentRuntime>('subagents')
+        if (runtime === undefined) {
+          throw new ProviderStartError(
+            `review target "${request.reviewer ?? request.provider}" (provider "${request.provider}") cannot start: the host subagent service is unavailable; register a subagent provider or restart the host with the subagent service, then re-run the review`,
+            'the host subagent service is unavailable',
+          )
+        }
+        const provider =
+          typeof runtime.getProvider === 'function'
+            ? runtime.getProvider(request.provider)
+            : undefined
+        const runner = buildSubagentRunner(runtime, agent)
+        runners.push(runner)
+        current = runner
+        return runner.run({ ...request, delivery: resolveDisplay(provider) }, signal)
+      },
+      awaitStart: () => current?.awaitStart?.() ?? Promise.resolve(),
+      waitForTeardown: async () => {
+        let failure: unknown
+        for (const runner of [...runners]) {
+          try {
+            await runner.waitForTeardown?.()
+          } catch (error) {
+            failure ??= error
+          }
+        }
+        if (failure !== undefined) throw failure
+      },
+    }
+  }
+  /**
+   * The effective display for one attempt. The provider is the one the runner
+   * will start, and the host identity is read at the same moment.
+   */
+  const reviewDisplayDelivery = (provider: unknown): 'parent' | 'caller' => {
+    const profile = optionalService<{ readonly installAnchor?: unknown }>('profileContext')
+    return startReviewDisplay({
+      requested: requestedReviewDisplay,
+      inProcess:
+        typeof (provider as { prepareContinuable?: unknown } | undefined)?.prepareContinuable ===
+        'function',
+      ...(profile === undefined ? {} : { profile }),
+    }) === 'quiet'
+      ? 'caller'
+      : 'parent'
   }
   const rawUserQuestions = optionalService<DshUserQuestions>('userQuestions')
   /** The live agent is the answerer scope, so the adapter is built per agent. */
@@ -5344,7 +5404,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const bindsWorktree =
           step.evidence?.kind === 'record' && step.evidence.digest === 'current-worktree'
         const resolved = resolveReviewer(reviewers, spec.target)
-        const reviewRunner = hostSubagentRunner(agent)
+        const reviewRunner = hostSubagentRunner(agent, reviewDisplayDelivery)
         const change = reviewRun.context.name
         if (typeof change !== 'string' || !CHANGE_NAME.test(change)) return undefined
         // A live fallback runs in the session's worktree, which may sit below
@@ -6017,22 +6077,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               ...(nextTask === undefined ? {} : { task: nextTask }),
             }
           }
-          // The effective display is resolved immediately before each start,
-          // including a retry: a provider can be replaced and the host identity
-          // can change while this review waits in the queue.
-          const resolveDelivery = (): 'parent' | 'caller' => {
-            const provider = optionalService<SubagentRuntime>('subagents')?.getProvider(
-              resolved.reviewer.provider,
-            )
-            const profile = optionalService<{ readonly installAnchor?: unknown }>('profileContext')
-            return startReviewDisplay({
-              requested: requestedReviewDisplay,
-              inProcess: typeof provider?.prepareContinuable === 'function',
-              ...(profile === undefined ? {} : { profile }),
-            }) === 'quiet'
-              ? 'caller'
-              : 'parent'
-          }
           const request: ReviewRunInput = {
             run: reviewRun,
             definition: reviewDefinition,
@@ -6041,7 +6085,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             runner: reviewRunner,
             context,
             change,
-            resolveDelivery,
             ...(task === undefined ? {} : { task }),
             prepared: current.prepared,
             timeoutMs: reviewTimeoutMs(),
