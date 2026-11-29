@@ -68,7 +68,7 @@ const ASK = {
       options: [
         { label: 'Continue on the narrowed route (Recommended)' },
         { label: 'Switch to a fresh worker route' },
-        { label: 'Stop and report' },
+        { label: 'Stop and report the remaining work' },
       ],
     },
   ],

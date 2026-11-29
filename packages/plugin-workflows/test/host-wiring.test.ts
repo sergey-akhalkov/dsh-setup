@@ -790,7 +790,15 @@ describe('retro goal epoch through the host wiring', () => {
         },
       ]
       const digest = createHash('sha256')
-        .update(JSON.stringify({ checkpointId, revision: 1, decisions, epoch: recordEpoch }))
+        .update(
+          JSON.stringify({
+            checkpointId,
+            revision: 1,
+            decisions,
+            epoch: recordEpoch,
+            next: 'continue',
+          }),
+        )
         .digest('hex')
       await writeFile(
         join(directory, '2.json'),
