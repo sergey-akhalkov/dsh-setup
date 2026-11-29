@@ -1080,7 +1080,10 @@ profile without the Harness settings stack never shows the section.
 
 **Visible-layer limit.** The settings seam projects only the volatile subtrees of a row; ordinary
 configuration never reaches the browser. The page therefore edits, resets, and exports only the
-exposed fields and cannot see or remove ordinary overrides. Three rows expose live fields:
+exposed fields and cannot see or directly edit ordinary overrides. A reset can still cause the Host
+to drop the whole stored row: when every remaining value equals the inherited configuration, unnamed
+explicit defaults may be removed with it, so a later change to the inherited value would take effect.
+Three rows expose live fields:
 
 - worktrees: `staleDays`, `minIdleMinutes`, `autoRemove` (the sweep reads them per plan and again in
   the final removal re-check; `sweepAt` stays file-only because changing it cannot re-arm the timer).
