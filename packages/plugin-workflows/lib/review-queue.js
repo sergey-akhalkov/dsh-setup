@@ -417,11 +417,14 @@ export class ReviewQueue {
      * Re-enter a transiently failed run after its backoff. The caller has already
      * persisted `retry-wait`; this releases its admission and arms the retry timer.
      */
-    async scheduleRetry(run, failure) {
+    async scheduleRetry(run, failure, error) {
         const entry = this.entries.get(run.file.id);
         if (entry === undefined || entry.finished)
             return;
         entry.failureClass = failure.failureClass;
+        // Keep the message and class of the same attempt; a later in-run failure
+        // must not leave the earlier start error behind for a terminal settlement.
+        entry.retryError = error;
         entry.retryAfterMs = failure.retryAfterMs;
         entry.phase = 'retry-wait';
         this.active.delete(entry);
@@ -584,8 +587,7 @@ export class ReviewQueue {
             const failure = classifyFailure(error, 'start');
             entry.failureClass = failure.failureClass;
             if (this.limits.enabled && failure.transient && entry.attempts < this.limits.maxAttempts) {
-                entry.retryError = error;
-                await this.scheduleRetry(entry.run, failure);
+                await this.scheduleRetry(entry.run, failure, error);
                 return;
             }
             entry.startError = error;

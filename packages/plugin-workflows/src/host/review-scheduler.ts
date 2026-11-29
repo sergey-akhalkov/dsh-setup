@@ -663,7 +663,11 @@ export class ReviewScheduler {
         ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: result.retryAfterMs }),
       }
       entry.waited = true
-      await this.queue.scheduleRetry(entry, failure)
+      await this.queue.scheduleRetry(
+        entry,
+        failure,
+        result.error === undefined ? undefined : new Error(result.error),
+      )
       return
     }
     await this.publishAndSettle(entry, outcome, attempt.now)

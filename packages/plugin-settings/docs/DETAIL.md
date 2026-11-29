@@ -105,7 +105,9 @@ version-1 document:
 ```
 
 - Only `dsh-setup-` rows are read. Entries and keys are sorted; the formatting
-  is stable, so two exports without a change are byte-identical.
+  is stable, so two exports without a change are byte-identical. Excluded
+  values are counted across every known setup row, including a disabled-only
+  row that the form list intentionally hides.
 - Only the mirror's explicit (`user`-layer) values travel; a listed row with
   only inherited values produces no entry. The file never contains a secret,
   an unevaluated expression, an array, a map, an object union, a timestamp, or
@@ -147,6 +149,9 @@ configuration.
   no such setup row), `rejected` (a conflict when the revision advanced, a
   refusal otherwise), or `unconfirmed` (the write raised, so the outcome is
   unknown). A rejected row does not block the others.
+- A stale snapshot must complete a successful refresh before any import; if the
+  refresh fails, the page reports the refusal and writes nothing. An unreadable
+  file replaces the previous report with a file-read refusal and writes nothing.
 
 Import preserves **effective values**, not stored override records. When a
 write makes a row equal to its inherited config, the Host may drop explicit

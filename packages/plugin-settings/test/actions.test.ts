@@ -6,7 +6,7 @@ import {
   resetRow,
   saveRow,
 } from '../src/client/actions.ts'
-import { getPath, hasPath } from '../src/client/model.ts'
+import { getPath, hasPath, pathKey } from '../src/client/model.ts'
 import type { SettingsOp } from '../src/client/portable.ts'
 import { BASE, settingsRow, settingsViewOf, VALUE } from './fixtures.ts'
 
@@ -25,6 +25,8 @@ interface FakeBehaviour {
   readonly mutate?: (call: FakeCall, index: number) => Promise<boolean> | boolean
   /** A forced fresh read, as the installed mirror's `load` performs. */
   readonly load?: () => Promise<void>
+  /** The read resolves but records this refresh failure, as the mirror does. */
+  readonly afterLoadError?: string
   /** The installed mirror's `ensure`: a no-op once a snapshot is held. */
   readonly ensure?: () => Promise<void>
 }
@@ -43,6 +45,7 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
     loaded: 0,
     reloaded: false,
     status: behaviour.initialStatus ?? ('ready' as 'idle' | 'ready'),
+    error: null as string | null,
   }
   const snapshot = (): ConfigFormSnapshotLike => ({
     revision: state.reloaded
@@ -65,7 +68,24 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
         return { ...form, mutate: (ops, revision) => form.mutate(ops, revision) }
       },
       describe: () => ({
-        getSnapshot: () => ({ status: state.status, error: null }),
+        getSnapshot: () => ({
+          status: state.status,
+          error: state.error,
+          view: state.reloaded
+            ? {
+                writable: true,
+                hasDocument: true,
+                namespaces: [
+                  {
+                    ns: 'dsh-setup-worktrees',
+                    schema: {},
+                    value: undefined,
+                    revision: 3,
+                  },
+                ],
+              }
+            : undefined,
+        }),
         subscribe: () => () => undefined,
         ensure: async () => {
           state.ensured += 1
@@ -73,7 +93,8 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
           if (state.status === 'ready') return
           await behaviour.ensure?.()
           state.status = 'ready'
-          state.reloaded = true
+          state.error = behaviour.afterLoadError ?? null
+          state.reloaded = state.error === null
         },
         ...(behaviour.load === undefined
           ? {}
@@ -82,7 +103,8 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
                 state.loaded += 1
                 await behaviour.load?.()
                 state.status = 'ready'
-                state.reloaded = true
+                state.error = behaviour.afterLoadError ?? null
+                state.reloaded = state.error === null
               },
             }),
       }),
@@ -109,7 +131,7 @@ describe('interactive writes', () => {
     const { forms, calls, reads } = fakeForms()
     const outcome = await saveRow(forms, settingsRow(), {
       count: 7,
-      'group.limit': 9,
+      [pathKey(['group', 'limit'])]: 9,
       name: 'dsh',
     })
     expect(outcome).toEqual({ kind: 'saved' })
@@ -120,6 +142,27 @@ describe('interactive writes', () => {
       { op: 'set', path: ['group', 'limit'], value: 9 },
     ])
     expect(reads).toEqual(['dsh-setup-worktrees'])
+  })
+
+  it('keeps a literal dotted key distinct from a nested group path', async () => {
+    const schema = {
+      uid: 1_300,
+      refs: {
+        '1300': { type: 'object', meta: {}, dict: { 'group.limit': 1301, group: 1302 } },
+        '1301': { type: 'number', meta: { default: 1, min: 0, max: 10 } },
+        '1302': { type: 'object', meta: { default: {} }, dict: { limit: 1303 } },
+        '1303': { type: 'number', meta: { default: 2, min: 0, max: 10 } },
+      },
+    }
+    const row = settingsRow({
+      schema,
+      value: { 'group.limit': 1, group: { limit: 2 } },
+      base: { 'group.limit': 1, group: { limit: 2 } },
+      secrets: [],
+    })
+    const { forms, calls } = fakeForms()
+    await saveRow(forms, row, { [pathKey(['group', 'limit'])]: 5 })
+    expect(calls[0]?.ops).toEqual([{ op: 'set', path: ['group', 'limit'], value: 5 }])
   })
 
   it('saves nothing when the draft equals the effective value', async () => {
@@ -249,6 +292,25 @@ describe('interactive writes', () => {
       observed: 'fresh',
     })
     expect(fake.ensured).toBe(1)
+  })
+
+  it('does not label a resolved refresh failure as fresh', async () => {
+    const fake = fakeForms({
+      revision: 3,
+      afterFreshRevision: 4,
+      mutate: () => {
+        throw new Error('lost')
+      },
+      load: async () => undefined,
+      afterLoadError: 'refresh failed',
+    })
+    await expect(saveRow(fake.forms, settingsRow(), { count: 7 })).resolves.toEqual({
+      kind: 'unconfirmed',
+      message: 'lost',
+      revision: 3,
+      observed: 'cached',
+    })
+    expect(fake.loaded).toBe(1)
   })
 
   it('keeps the last observed revision when the fresh read fails', async () => {
@@ -453,10 +515,20 @@ function merge(
   return merged
 }
 
+function setAt(target: Record<string, unknown>, path: readonly string[], value: unknown): void {
+  let node = target
+  for (const key of path.slice(0, -1)) {
+    const child: unknown = node[key]
+    if (typeof child !== 'object' || child === null) node[key] = {}
+    node = node[key] as Record<string, unknown>
+  }
+  node[path[path.length - 1] as string] = value
+}
+
 function removeAt(target: Record<string, unknown>, path: readonly string[]): void {
   let node: Record<string, unknown> | undefined = target
   for (const key of path.slice(0, -1)) {
-    const child = node?.[key]
+    const child: unknown = node?.[key]
     node =
       typeof child === 'object' && child !== null ? (child as Record<string, unknown>) : undefined
   }
@@ -475,15 +547,13 @@ function statefulForms(base: Record<string, unknown>, initial: Record<string, un
         if (expected !== undefined && expected !== revision) return false
         for (const op of ops) {
           if (op.op === 'set') {
-            let node = user
-            for (const key of op.path.slice(0, -1)) {
-              const child = node[key]
-              if (typeof child !== 'object' || child === null) node[key] = {}
-              node = node[key] as Record<string, unknown>
-            }
-            node[op.path[op.path.length - 1] as string] = op.value
+            setAt(user, op.path, op.value)
           } else {
-            removeAt(user, op.path)
+            // The Host writes the current inherited value back when one exists;
+            // only a path with no inherited value becomes absent.
+            const inherited = getPath(base, op.path)
+            if (inherited === undefined) removeAt(user, op.path)
+            else setAt(user, op.path, inherited)
           }
         }
         // The config editor deletes a row's profile config when the result
@@ -503,9 +573,10 @@ function statefulForms(base: Record<string, unknown>, initial: Record<string, un
 }
 
 describe('stateful writes', () => {
-  it('reset preserves a configured secret and adopts a changed base', async () => {
+  it('reset writes the newer inherited base and preserves the stored secret', async () => {
+    // The page read base 5; the Host has already moved to base 8.
     const { forms, effective, stored } = statefulForms(
-      { ...BASE, count: 5 },
+      { ...BASE, count: 8 },
       { count: 7, token: 'configured' },
     )
     const row = settingsRow({
@@ -515,21 +586,29 @@ describe('stateful writes', () => {
       secrets: [{ path: ['token'], set: true }],
     })
     await expect(resetRow(forms, row)).resolves.toEqual({ kind: 'saved' })
-    expect(stored()).toEqual({ token: 'configured' })
-    expect(effective().count).toBe(5)
+    expect(stored()).toEqual({ count: 8, token: 'configured' })
+    expect(effective().count).toBe(8)
   })
 
-  it('resets an optional field with no inherited value to absence', async () => {
-    const { forms, effective, stored } = statefulForms(noName(), { name: 'other' })
+  it('resets a field with no inherited value or schema default to absence', async () => {
+    const schema = {
+      uid: 1_200,
+      refs: {
+        '1200': { type: 'object', meta: {}, dict: { note: 1213 } },
+        '1213': { type: 'string', meta: {} },
+      },
+    }
+    const { forms, effective, stored } = statefulForms({}, { note: 'other' })
     const row = settingsRow({
-      user: { name: 'other' },
-      value: { ...VALUE, name: 'other' },
-      base: noName(),
+      schema,
+      user: { note: 'other' },
+      value: { note: 'other' },
+      base: {},
       secrets: [],
     })
     await expect(resetRow(forms, row)).resolves.toEqual({ kind: 'saved' })
     expect(stored()).toEqual({})
-    expect(hasPath(effective(), ['name'])).toBe(false)
+    expect(hasPath(effective(), ['note'])).toBe(false)
   })
 
   it('applies an equal-to-inherited import and drops the unnamed explicit default', async () => {

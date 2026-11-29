@@ -162,7 +162,7 @@ export declare class ReviewQueue<T extends QueueRun> {
      * Re-enter a transiently failed run after its backoff. The caller has already
      * persisted `retry-wait`; this releases its admission and arms the retry timer.
      */
-    scheduleRetry(run: T, failure: ClassifiedFailure): Promise<void>;
+    scheduleRetry(run: T, failure: ClassifiedFailure, error?: unknown): Promise<void>;
     /** Re-enter the waiting order after backoff; the head of a key starts. */
     private retryDue;
     /** Attempts this run has already used, for the retry budget decision. */

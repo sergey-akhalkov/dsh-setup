@@ -130,7 +130,7 @@ interface QueueEntry<T extends QueueRun> {
   finished: boolean
   /** Set while a retry timer owns eligibility, so a stale timer is ignored. */
   retryToken: number
-  /** The classified start failure a budget-exhausted retry settles. */
+  /** The latest failure error, paired with `failureClass` when a retry is armed. */
   retryError?: unknown
   /** A timed-out run whose teardown is not yet confirmed. */
   quarantined?: boolean
@@ -542,10 +542,13 @@ export class ReviewQueue<T extends QueueRun> {
    * Re-enter a transiently failed run after its backoff. The caller has already
    * persisted `retry-wait`; this releases its admission and arms the retry timer.
    */
-  async scheduleRetry(run: T, failure: ClassifiedFailure): Promise<void> {
+  async scheduleRetry(run: T, failure: ClassifiedFailure, error?: unknown): Promise<void> {
     const entry = this.entries.get(run.file.id)
     if (entry === undefined || entry.finished) return
     entry.failureClass = failure.failureClass
+    // Keep the message and class of the same attempt; a later in-run failure
+    // must not leave the earlier start error behind for a terminal settlement.
+    entry.retryError = error
     entry.retryAfterMs = failure.retryAfterMs
     entry.phase = 'retry-wait'
     this.active.delete(entry)
@@ -717,8 +720,7 @@ export class ReviewQueue<T extends QueueRun> {
       const failure = classifyFailure(error, 'start')
       entry.failureClass = failure.failureClass
       if (this.limits.enabled && failure.transient && entry.attempts < this.limits.maxAttempts) {
-        entry.retryError = error
-        await this.scheduleRetry(entry.run, failure)
+        await this.scheduleRetry(entry.run, failure, error)
         return
       }
       entry.startError = error

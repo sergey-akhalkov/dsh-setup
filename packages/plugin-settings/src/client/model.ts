@@ -99,6 +99,7 @@ export interface SettingsRow {
   readonly value: unknown
   readonly base: unknown
   readonly user: unknown
+  readonly secrets: readonly SecretView[]
   readonly writable: boolean
   readonly model: FormModel
 }
@@ -139,9 +140,11 @@ interface SchemaEnvelope {
   readonly refs: Readonly<Record<string, unknown>>
 }
 
-/** The stable draft key of one field path. */
+/** The stable, unambiguous draft/control key of one field path. */
 export function pathKey(path: readonly string[]): string {
-  return path.join('.')
+  // Escape the separator so a literal "group.limit" key cannot collide with
+  // the nested group → limit path.
+  return path.map((segment) => segment.replaceAll('%', '%25').replaceAll('/', '%2F')).join('/')
 }
 
 /** Whether `prefix` names an ancestor of `path`, or the path itself. */
@@ -273,12 +276,18 @@ export function buildFormModel(namespace: NamespaceView): FormModel {
   // child path, so carry it down instead of testing each path against it.
   const rootSecret = secretAt(secrets, []) || root?.meta?.role === 'secret'
 
-  const declaresEditable = (node: SchemaNode): boolean => {
-    if (node.meta?.role === 'secret' || node.meta?.disabled === true) return false
+  const declaresEditable = (node: SchemaNode, path: readonly string[]): boolean => {
+    if (node.meta?.role === 'secret' || node.meta?.disabled === true || secretAt(secrets, path)) {
+      return false
+    }
     if (node.type === 'object') {
-      return Object.values(node.dict ?? {}).some((ref) => {
+      return Object.entries(node.dict ?? {}).some(([key, ref]) => {
         const child = nodeOf(schema, ref)
-        return child !== undefined && child.meta?.hidden !== true && declaresEditable(child)
+        return (
+          child !== undefined &&
+          child.meta?.hidden !== true &&
+          declaresEditable(child, [...path, key])
+        )
       })
     }
     return (
@@ -391,7 +400,7 @@ export function buildFormModel(namespace: NamespaceView): FormModel {
 
   const fields: FieldModel[] = []
   const disabled = root?.meta?.disabled === true
-  const declares = root !== undefined && !rootSecret && declaresEditable(root)
+  const declares = root !== undefined && !rootSecret && declaresEditable(root, [])
   if (!rootSecret && (isExpression(namespace.user) || isExpression(namespace.value))) {
     expressions += 1
     hasExplicit = isExpression(namespace.user)
@@ -455,6 +464,7 @@ export function settingsView(snapshot: MirrorSnapshot): SettingsView {
       value: namespace.value,
       base: namespace.base,
       user: namespace.user,
+      secrets: namespace.secrets ?? [],
       writable: view.writable,
       model,
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildFormModel, pathKey, type SettingsRow } from '../src/client/model.ts'
+import { buildFormModel, pathKey, type SettingsRow, settingsView } from '../src/client/model.ts'
 import {
   EXPORT_VERSION,
   type ExportDocument,
@@ -7,7 +7,7 @@ import {
   parseExportDocument,
   planImport,
 } from '../src/client/portable.ts'
-import { namespaceView, SCHEMA, settingsRow, settingsViewOf, VALUE } from './fixtures.ts'
+import { mirrorOf, namespaceView, SCHEMA, settingsRow, settingsViewOf, VALUE } from './fixtures.ts'
 
 function row(overrides: Parameters<typeof settingsRow>[0] = {}): SettingsRow {
   return settingsRow(overrides)
@@ -95,6 +95,41 @@ describe('deterministic export', () => {
     const result = exportDocument(settingsViewOf([secret]))
     expect(result.document.settings['dsh-setup-worktrees']).toEqual({ count: 7 })
     expect(result.text).not.toContain('not-redacted-in-this-fixture')
+    expect(result.excluded).toBe(1)
+  })
+
+  it('counts a configured secret inside an inherited container', () => {
+    const view = settingsView(
+      mirrorOf([
+        namespaceView({
+          user: { count: 7 },
+          value: { ...VALUE, count: 7 },
+          secrets: [{ path: ['list', '0', 'token'], set: true }],
+        }),
+      ]),
+    )
+    const result = exportDocument(view)
+    expect(result.document.settings['dsh-setup-worktrees']).toEqual({ count: 7 })
+    expect(result.excluded).toBe(1)
+  })
+
+  it('counts a disabled-only row hidden from the form list', () => {
+    const schema = {
+      uid: 1_400,
+      refs: {
+        '1400': { type: 'object', meta: {}, dict: { flag: 1401 } },
+        '1401': { type: 'boolean', meta: { default: true, disabled: true } },
+      },
+    }
+    const view = settingsView(
+      mirrorOf([
+        namespaceView({ schema, user: { flag: true }, value: { flag: true }, secrets: [] }),
+      ]),
+    )
+    expect(view.rows).toEqual([])
+    const result = exportDocument(view)
+    expect(result.document.settings).toEqual({})
+    expect(result.empty).toBe(true)
     expect(result.excluded).toBe(1)
   })
 
@@ -191,7 +226,7 @@ describe('apply-only import planning', () => {
     expect(plans[0]?.status).toBeUndefined()
     expect(
       plans[0]?.ops.map((op) => (op.op === 'set' ? pathKey(op.path) : op.path)).sort(),
-    ).toEqual(['count', 'group.limit', 'mode'])
+    ).toEqual(['count', 'group/limit', 'mode'])
   })
 
   it('changes nothing for an empty document or an absent row and field', () => {
@@ -330,6 +365,29 @@ describe('apply-only import planning', () => {
     expect(wrong?.ops).toEqual([])
   })
 
+  it('matches decimal step semantics on a fractional round trip', () => {
+    const schema = {
+      uid: 1_600,
+      refs: {
+        '1600': { type: 'object', meta: {}, dict: { score: 1601 } },
+        '1601': { type: 'number', meta: { default: 0, min: 0, step: 0.1 } },
+      },
+    }
+    const row = settingsRow({
+      schema,
+      user: { score: 0.3 },
+      value: { score: 0.3 },
+      base: { score: 0.3 },
+      secrets: [],
+    })
+    const exported = exportDocument(settingsViewOf([row]))
+    expect(planImport([row], exported.document)[0]?.status).toBe('unchanged')
+    const off = planImport([row], document({ 'dsh-setup-worktrees': { score: 0.35 } }))[0]
+    expect(off?.status).toBe('rejected')
+    expect(off?.reason).toMatch(/multiple of 0\.1/u)
+    expect(off?.ops).toEqual([])
+  })
+
   it('rejects an expression at the row root even when the marker key is declared', () => {
     const schema = {
       uid: 1_000,
@@ -440,6 +498,7 @@ describe('apply-only import planning', () => {
       value: namespace.value,
       base: namespace.base,
       user: namespace.user,
+      secrets: namespace.secrets ?? [],
       writable: true,
       model: buildFormModel(namespace),
     }

@@ -106,6 +106,8 @@ window.__ModuleLoader__.load({
       importHint: "Import applies only the values the file names and never removes a value; a re-import of an export is a no-op. Each row is written atomically, and a rejected row does not block the others. Import preserves effective values, not stored override records: if the write makes a row equal to its inherited config, the Host may drop the stored explicit-default records, and their effective values are unchanged.",
       importInvalid: "The file was not applied: {reason}",
       importMissingFile: "Choose a JSON settings file first.",
+      importUnreadable: "The selected file could not be read; nothing was applied.",
+      importStale: "The settings snapshot is stale and could not be refreshed; nothing was applied.",
       importReport: "Import report",
       importApplied: "applied",
       importUnchanged: "unchanged",
@@ -123,7 +125,7 @@ window.__ModuleLoader__.load({
     // packages/plugin-settings/src/client/model.ts
     var SETUP_PREFIX = "dsh-setup-";
     function pathKey(path) {
-      return path.join(".");
+      return path.map((segment) => segment.replaceAll("%", "%25").replaceAll("/", "%2F")).join("/");
     }
     function pathStartsWith(path, prefix) {
       return prefix.length <= path.length && prefix.every((segment, index) => segment === path[index]);
@@ -212,12 +214,14 @@ window.__ModuleLoader__.load({
       const schema = envelope;
       const root = nodeOf(schema, schema.uid);
       const rootSecret = secretAt(secrets, []) || root?.meta?.role === "secret";
-      const declaresEditable = (node) => {
-        if (node.meta?.role === "secret" || node.meta?.disabled === true) return false;
+      const declaresEditable = (node, path) => {
+        if (node.meta?.role === "secret" || node.meta?.disabled === true || secretAt(secrets, path)) {
+          return false;
+        }
         if (node.type === "object") {
-          return Object.values(node.dict ?? {}).some((ref) => {
+          return Object.entries(node.dict ?? {}).some(([key, ref]) => {
             const child = nodeOf(schema, ref);
-            return child !== void 0 && child.meta?.hidden !== true && declaresEditable(child);
+            return child !== void 0 && child.meta?.hidden !== true && declaresEditable(child, [...path, key]);
           });
         }
         return node.type === "boolean" || node.type === "number" || node.type === "string" || literalsOf(schema, node) !== void 0;
@@ -308,7 +312,7 @@ window.__ModuleLoader__.load({
       };
       const fields = [];
       const disabled = root?.meta?.disabled === true;
-      const declares = root !== void 0 && !rootSecret && declaresEditable(root);
+      const declares = root !== void 0 && !rootSecret && declaresEditable(root, []);
       if (!rootSecret && (isExpression(namespace.user) || isExpression(namespace.value))) {
         expressions += 1;
         hasExplicit = isExpression(namespace.user);
@@ -367,6 +371,7 @@ window.__ModuleLoader__.load({
           value: namespace.value,
           base: namespace.base,
           user: namespace.user,
+          secrets: namespace.secrets ?? [],
           writable: view.writable,
           model
         };
@@ -425,13 +430,14 @@ window.__ModuleLoader__.load({
       if (field.kind === "choice") return (field.choices ?? []).some((choice) => choice === value);
       return false;
     }
-    function countConfiguredSecrets(fields, excluded) {
-      for (const field of fields) {
-        if (field.secret) {
-          if (field.secretConfigured) excluded.count += 1;
-          continue;
-        }
-        if (field.kind === "group") countConfiguredSecrets(field.children ?? [], excluded);
+    function countConfiguredSecrets(row, excluded) {
+      const seen = /* @__PURE__ */ new Set();
+      for (const secret of row.secrets) {
+        if (!secret.set) continue;
+        const key = pathKey(secret.path);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        excluded.count += 1;
       }
     }
     function collect(field, user, target, excluded) {
@@ -466,12 +472,12 @@ window.__ModuleLoader__.load({
     function exportDocument(view) {
       const excluded = { count: 0 };
       const entries = [];
-      for (const row of view.rows) {
+      for (const row of view.knownRows) {
         if (isExpression(row.user)) {
           excluded.count += 1;
           continue;
         }
-        countConfiguredSecrets(row.model.fields, excluded);
+        countConfiguredSecrets(row, excluded);
         const values = {};
         for (const field of row.model.fields) collect(field, row.user, values, excluded);
         if (Object.keys(values).length > 0)
@@ -514,6 +520,22 @@ window.__ModuleLoader__.load({
         }
       };
     }
+    function decimalShift(data, digits) {
+      const text = data.toString();
+      if (text.includes("e")) return data * 10 ** digits;
+      const dot = text.indexOf(".");
+      if (dot === -1) return data * 10 ** digits;
+      const fraction = text.slice(dot + 1);
+      const integer = text.slice(0, dot);
+      if (fraction.length <= digits) return Number(`${integer}${fraction.padEnd(digits, "0")}`);
+      return Number(`${integer}${fraction.slice(0, digits)}.${fraction.slice(digits)}`);
+    }
+    function isMultipleOf(value, min, step) {
+      const absolute = Math.abs(step);
+      if (!/^\d+\.\d+$/u.test(absolute.toString())) return (value - min) % absolute === 0;
+      const digits = absolute.toString().split(".")[1]?.length ?? 0;
+      return Math.abs(decimalShift(value, digits) - decimalShift(min, digits)) % decimalShift(absolute, digits) === 0;
+    }
     function shapeError(field, value) {
       if (value === null) return "null is not an accepted value";
       if (field.kind === "boolean") return typeof value === "boolean" ? void 0 : "must be a boolean";
@@ -522,8 +544,9 @@ window.__ModuleLoader__.load({
         if (field.min !== void 0 && value < field.min) return `must be at least ${String(field.min)}`;
         if (field.max !== void 0 && value > field.max) return `must be at most ${String(field.max)}`;
         if (field.step !== void 0 && field.step > 0) {
-          const steps = (value - (field.min ?? 0)) / field.step;
-          if (!Number.isInteger(steps)) return `must be a multiple of ${String(field.step)}`;
+          if (!isMultipleOf(value, field.min ?? 0, field.step)) {
+            return `must be a multiple of ${String(field.step)}`;
+          }
         }
         return void 0;
       }
@@ -636,11 +659,14 @@ window.__ModuleLoader__.load({
           const refresh = describe.load;
           if (typeof refresh === "function") {
             await refresh.call(describe);
-            observedFrom = "fresh";
           } else if (describe.getSnapshot().status !== "ready") {
             await describe.ensure();
-            observedFrom = "fresh";
+          } else {
+            throw new Error("no fresh read available");
           }
+          const settled = describe.getSnapshot();
+          const containsRow = settled.view?.namespaces.some((namespace) => namespace.ns === row.id) === true;
+          if (settled.error === null && containsRow) observedFrom = "fresh";
           observed = forms.get(row.id).getSnapshot().revision;
         } catch {
           observed = form.getSnapshot().revision;
@@ -863,7 +889,7 @@ window.__ModuleLoader__.load({
         );
       } else if (field.kind === "choice") {
         const choices = field.choices ?? [];
-        const selected = choices.indexOf(current);
+        const selected = choices.findIndex((choice) => choice === current);
         control = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-setup-control", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { htmlFor: id, children: field.label }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -1098,7 +1124,11 @@ window.__ModuleLoader__.load({
           return next;
         });
       };
-      const clearSubmitted = (id, submitted) => {
+      const confirmedRevision = (target, previous) => {
+        const observed = configForms.get(target.id).getSnapshot().revision;
+        return observed !== void 0 && observed > previous ? observed : previous + 1;
+      };
+      const clearSubmitted = (id, submitted, confirmed) => {
         setDrafts((previous) => {
           const current = previous[id];
           if (current === void 0) return previous;
@@ -1108,7 +1138,7 @@ window.__ModuleLoader__.load({
           }
           const next = { ...previous };
           if (Object.keys(remaining).length === 0) delete next[id];
-          else next[id] = { ...current, values: remaining };
+          else next[id] = { revision: confirmed ?? current.revision, values: remaining };
           return next;
         });
       };
@@ -1121,27 +1151,25 @@ window.__ModuleLoader__.load({
           const captured = { ...target, revision: draft?.revision ?? target.revision };
           const outcome = await saveRow(configForms, captured, submitted);
           setNotice(target.id, outcomeNotice(t, outcome, "save"));
-          if (outcome.kind === "saved") clearSubmitted(target.id, submitted);
+          if (outcome.kind === "saved") {
+            clearSubmitted(target.id, submitted, confirmedRevision(target, captured.revision));
+          }
         } finally {
           setBusy(false);
           setPendingRow(void 0);
         }
       };
       const reset = async (target) => {
-        const submitted = {};
-        const draft = drafts[target.id];
-        if (draft !== void 0) {
-          for (const path of resetPaths(target)) {
-            const key = pathKey(path);
-            if (Object.hasOwn(draft.values, key)) submitted[key] = draft.values[key];
-          }
-        }
+        const captured = { ...drafts[target.id]?.values ?? {} };
+        const revision = drafts[target.id]?.revision ?? target.revision;
         setBusy(true);
         setPendingRow(target.id);
         try {
           const outcome = await resetRow(configForms, target);
           setNotice(target.id, outcomeNotice(t, outcome, "reset"));
-          if (outcome.kind === "saved") clearSubmitted(target.id, submitted);
+          if (outcome.kind === "saved") {
+            clearSubmitted(target.id, captured, confirmedRevision(target, revision));
+          }
         } finally {
           setBusy(false);
           setPendingRow(void 0);
@@ -1160,9 +1188,38 @@ window.__ModuleLoader__.load({
           setImportState({ ok: false, text: t("importMissingFile") });
           return;
         }
+        let text;
+        try {
+          text = await file.text();
+        } catch {
+          setImportState({ ok: false, text: t("importUnreadable") });
+          return;
+        }
         setBusy(true);
         try {
-          const outcome = await importSettings(configForms, view.knownRows, await file.text());
+          let rows2 = view.knownRows;
+          if (view.stale) {
+            const describe = configForms.describe();
+            const load = describe.load;
+            let refreshed = false;
+            if (typeof load === "function") {
+              try {
+                await load.call(describe);
+              } catch {
+                refreshed = false;
+              }
+              const snapshot2 = describe.getSnapshot();
+              if (snapshot2.error === null && snapshot2.view !== void 0) {
+                rows2 = settingsView(snapshot2).knownRows;
+                refreshed = true;
+              }
+            }
+            if (!refreshed) {
+              setImportState({ ok: false, text: t("importStale") });
+              return;
+            }
+          }
+          const outcome = await importSettings(configForms, rows2, text);
           setImportState({ ok: true, value: outcome });
         } finally {
           setBusy(false);

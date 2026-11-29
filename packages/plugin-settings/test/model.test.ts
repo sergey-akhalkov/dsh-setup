@@ -43,16 +43,16 @@ describe('form model', () => {
     const group = field('group')
     expect(group.kind).toBe('group')
     expect(group.children?.map((child) => pathKey(child.path))).toEqual([
-      'group.limit',
-      'group.note',
+      'group/limit',
+      'group/note',
     ])
     expect(row.model.editable.map((entry) => pathKey(entry.path))).toEqual([
       'flag',
       'count',
       'name',
       'mode',
-      'group.limit',
-      'group.note',
+      'group/limit',
+      'group/note',
     ])
   })
 
@@ -117,7 +117,7 @@ describe('form model', () => {
       value: { ...VALUE, count: 7, group: { limit: 9, note: 'n' } },
       secrets: [{ path: ['token'], set: true }],
     })
-    expect(resetPaths(row).map((path) => pathKey(path))).toEqual(['count', 'group.limit'])
+    expect(resetPaths(row).map((path) => pathKey(path))).toEqual(['count', 'group/limit'])
   })
 
   it('derives a display name and filters the list by name or id', () => {
@@ -245,11 +245,34 @@ describe('read-only and literal edge cases', () => {
     })
     expect(fieldOfRow(row, 'count')).toMatchObject({ disabled: true, kind: 'number' })
     expect(fieldOfRow(row, 'group')).toMatchObject({ disabled: true, kind: 'group' })
-    expect(fieldOfRow(row, 'group.limit')).toMatchObject({ disabled: true })
+    expect(fieldOfRow(row, 'group/limit')).toMatchObject({ disabled: true })
     expect(row.model.editable).toEqual([])
     expect(resetPaths(row)).toEqual([])
     expect(row.model.excluded).toBe(2)
     expect(settingsView(mirrorOf([namespaceView({ schema })]))).toMatchObject({
+      rows: [],
+      knownRows: [expect.objectContaining({ id: 'dsh-setup-worktrees' })],
+    })
+  })
+
+  it('omits a row whose only field carries a secret marker', () => {
+    const schema = {
+      uid: 1_500,
+      refs: {
+        '1500': { type: 'object', meta: {}, dict: { mode: 1501 } },
+        '1501': { type: 'union', meta: {}, list: [1502, 1503] },
+        '1502': { type: 'const', meta: {}, value: 'a' },
+        '1503': { type: 'const', meta: {}, value: 'b' },
+      },
+    }
+    const view = namespaceView({
+      schema,
+      value: { mode: 'a' },
+      base: { mode: 'a' },
+      secrets: [{ path: ['mode'], set: true }],
+    })
+    expect(buildFormModel(view).declaresEditable).toBe(false)
+    expect(settingsView(mirrorOf([view]))).toMatchObject({
       rows: [],
       knownRows: [expect.objectContaining({ id: 'dsh-setup-worktrees' })],
     })

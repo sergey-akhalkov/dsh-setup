@@ -811,6 +811,55 @@ it('reads the live timeout when a retry attempt starts', async () => {
   scheduler.dispose()
 })
 
+it('settles the latest attempt failure after the budget drops in retry-wait', async () => {
+  const { root, digest } = await reviewWorkspace()
+  let calls = 0
+  const attemptsSeen: Array<[number, string | undefined]> = []
+  const limits = limitsFor({ maxAttempts: 3, baseDelayMs: 120, maxDelayMs: 120 })
+  const scheduler = new ReviewScheduler(limits, {
+    persistRun: async (_workspace, run) => run,
+    discardSnapshot: async () => undefined,
+    persistReviewAttempts: async (_workspace, _runId, _stepId, attempts, failureClass) => {
+      attemptsSeen.push([attempts, failureClass])
+    },
+  })
+  const runner: SubagentRunner = {
+    run: async () => {
+      calls += 1
+      throw new Error(
+        calls === 1
+          ? 'active child limit reached'
+          : 'the review timed out after the configured review timeout',
+      )
+    },
+  }
+  const request = requestFor(root, digest, { runner })
+  await scheduler.enqueue({
+    workspace: root,
+    run: request.run,
+    request,
+    rule: 'spec-review',
+    change: 'auth',
+    digest,
+  })
+  // Two different failures: a transient start failure, then an in-run timeout.
+  await waitFor(
+    async () => attemptsSeen.some(([count, kind]) => count === 2 && kind === 'timeout'),
+    5_000,
+  )
+  limits.maxAttempts = 2
+  await waitFor(
+    async () => (await readFile(recordPath(root), 'utf8').catch(() => '')) !== '',
+    5_000,
+  )
+  const record = JSON.parse(await readFile(recordPath(root), 'utf8')) as ReviewRecord
+  expect(record.attempts).toBe(2)
+  expect(record.failureClass).toBe('timeout')
+  expect(String(record.error)).toMatch(/timed out/u)
+  expect(String(record.error)).not.toMatch(/child limit/u)
+  scheduler.dispose()
+})
+
 it('reports the live run before a snapshot and clears it after settle', async () => {
   const { root, digest } = await reviewWorkspace()
   const def = definition()
