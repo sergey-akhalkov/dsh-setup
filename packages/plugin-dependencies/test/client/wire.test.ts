@@ -90,7 +90,10 @@ describe('list payload decoder', () => {
     expect(decoded?.rows[0]?.latest).toBe('2.0.0')
     expect(decoded?.rows[0]?.target).toBe('1.1.0')
     expect(decodeSnapshot(payload([validRow({ latest: null })]))?.rows[0]?.latest).toBeNull()
-    expect(decodeSnapshot(payload([{ ...validRow(), latest: undefined }]))).toBeUndefined()
+    // An older Host omits the field entirely; the page still renders its rows.
+    expect(
+      decodeSnapshot(payload([{ ...validRow(), latest: undefined }]))?.rows[0]?.latest,
+    ).toBeNull()
     expect(decodeSnapshot(payload([validRow({ latest: 'latest' })]))).toBeUndefined()
   })
 

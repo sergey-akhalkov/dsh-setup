@@ -90,7 +90,9 @@ function versionOrNull(
 
 /** The checked upstream value: a version, a commit, or a release tag for a commit row. */
 function decodeLatest(value: unknown, shape: InventoryRow['shape']): string | null | undefined {
-  if (value === null) return null
+  // A Host that predates the checked-upstream field has no value to report; the
+  // page still renders its rows instead of discarding the whole snapshot.
+  if (value === undefined || value === null) return null
   if (typeof value !== 'string' || value.length > 100) return undefined
   if (shape === 'presence') return undefined
   if (shape === 'commit') return COMMIT.test(value) || validTagText(value) ? value : undefined

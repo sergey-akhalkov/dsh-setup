@@ -408,7 +408,7 @@ window.__ModuleLoader__.load({
       return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(value) ? value : void 0;
     }
     function decodeLatest(value, shape) {
-      if (value === null) return null;
+      if (value === void 0 || value === null) return null;
       if (typeof value !== "string" || value.length > 100) return void 0;
       if (shape === "presence") return void 0;
       if (shape === "commit") return COMMIT.test(value) || validTagText(value) ? value : void 0;
