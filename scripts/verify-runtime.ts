@@ -201,14 +201,24 @@ function normalizedPath(value: string): string {
   return value.replaceAll('\\', '/').toLowerCase()
 }
 
-/** Whether the report names this exact file among its results. */
+/**
+ * Whether the report covers the requested file alone, with at least one executed
+ * case. A Vitest filter can match a longer filename and `passWithNoTests` lets an
+ * empty file exit 0, so both must be refused.
+ */
 function reportCovers(report: unknown, file: string): boolean {
-  const results = (report as { testResults?: { name?: unknown }[] } | undefined)?.testResults
-  if (!Array.isArray(results)) return false
+  const results = (
+    report as { testResults?: { name?: unknown; assertionResults?: unknown }[] } | undefined
+  )?.testResults
+  if (!Array.isArray(results) || results.length === 0) return false
   const wanted = normalizedPath(file)
-  return results.some(
+  const named = results.every(
     (entry) => typeof entry?.name === 'string' && normalizedPath(entry.name) === wanted,
   )
+  const executed = results.some(
+    (entry) => Array.isArray(entry?.assertionResults) && entry.assertionResults.length > 0,
+  )
+  return named && executed
 }
 
 export interface CliDeps {

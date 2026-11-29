@@ -104,7 +104,16 @@ describe('cli decisions through an injected spawn', () => {
           output,
           JSON.stringify({
             testResults:
-              options.emptyResults === true ? [] : [{ name: target, startTime: 0, endTime: 1 }],
+              options.emptyResults === true
+                ? []
+                : [
+                    {
+                      name: target,
+                      startTime: 0,
+                      endTime: 1,
+                      assertionResults: [{ status: 'passed' }],
+                    },
+                  ],
           }),
         )
       }
@@ -170,7 +179,14 @@ it('orders the printed timings slowest first and refuses a foreign report', () =
     const requested = args[args.length - 1] as string
     const name = foreign ? slow : requested
     if (output !== undefined) {
-      writeFileSync(output, JSON.stringify({ testResults: [{ name, startTime: 0, endTime: 1 }] }))
+      writeFileSync(
+        output,
+        JSON.stringify({
+          testResults: [
+            { name, startTime: 0, endTime: 1, assertionResults: [{ status: 'passed' }] },
+          ],
+        }),
+      )
     }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, requested === slow ? 200 : 10)
     return { status: 0 }
