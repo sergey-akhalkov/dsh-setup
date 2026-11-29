@@ -84,7 +84,7 @@ run of `pnpm check` proves nothing there. The contract therefore carries one cla
 one full gate per handoff on its revision, one launch of a long check, configured command outranks — and
 its 140 bytes are an approved addition inside the 6 300-byte ceiling; the timeout-transition sentence
 added at review still leaves the final rendered contract at 5 949 bytes, 351 bytes under the ceiling
-and well under the 1 500-token budget. The revision clause is what stops the repeated full gates
+and well under the 1 575-token budget. The revision clause is what stops the repeated full gates
 without weakening the evidence.
 
 ## Risks / Trade-offs
