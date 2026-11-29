@@ -1,6 +1,6 @@
 import type { Dirent } from 'node:fs'
 import { lstat, opendir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { samePath } from './git.js'
 
 /**
@@ -49,6 +49,25 @@ function excluded(path: string, roots: readonly string[]): boolean {
   return roots.some((root) => samePath(root, path))
 }
 
+/** Whether any component above `root` makes the root itself a journey through a link. */
+async function ancestorsAreDirect(path: string): Promise<boolean> {
+  // The root's own final component is checked separately; a junction above it
+  // would otherwise make every traversal read another location.
+  let current = resolve(path)
+  for (;;) {
+    const parent = resolve(current, '..')
+    if (parent === current) return true
+    try {
+      const stats = await lstat(parent, { bigint: true })
+      if (stats.isSymbolicLink()) return false
+      if (!stats.isDirectory()) return false
+    } catch {
+      return false
+    }
+    current = parent
+  }
+}
+
 /** Measure one checkout; never follows a symlink or junction. */
 export async function measureCheckout(options: SizeScanOptions): Promise<SizeMeasurement> {
   const now = options.now ?? Date.now
@@ -73,7 +92,14 @@ export async function measureCheckout(options: SizeScanOptions): Promise<SizeMea
   if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
     return failed('the checkout root resolves through a link or is not a directory')
   }
-  const pending: string[] = [options.root]
+  if (!(await ancestorsAreDirect(options.root))) {
+    return failed('the checkout root resolves through a link or junction above it')
+  }
+  const rootBig = await lstat(options.root, { bigint: true }).catch(() => undefined)
+  if (rootBig === undefined) return failed('the checkout root could not be inspected')
+  const pending: Array<{ path: string; dev: bigint; ino: bigint }> = [
+    { path: options.root, dev: rootBig.dev, ino: rootBig.ino },
+  ]
   let files = 0
   let bytes = 0
   let stop: string | undefined
@@ -82,13 +108,38 @@ export async function measureCheckout(options: SizeScanOptions): Promise<SizeMea
       stop = `the scan took longer than ${String(maxElapsedMs)} ms`
       break
     }
-    const current = pending.pop() as string
+    const current = pending.pop() as { path: string; dev: bigint; ino: bigint }
+    // A queued directory can be replaced between enumeration and opening; a
+    // different object or a link is not the directory this scan queued.
+    let currentStats: Awaited<ReturnType<typeof lstat>>
+    try {
+      currentStats = await lstat(current.path, { bigint: true })
+    } catch (error) {
+      if (current.path === options.root) {
+        return failed(`the checkout root disappeared: ${errorText(error)}`)
+      }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      stop = `the directory "${current.path}" could not be inspected: ${errorText(error)}`
+      continue
+    }
+    if (
+      currentStats.isSymbolicLink() ||
+      !currentStats.isDirectory() ||
+      currentStats.dev !== current.dev ||
+      currentStats.ino !== current.ino
+    ) {
+      if (current.path === options.root) {
+        return failed('the checkout root changed to a link or another directory')
+      }
+      stop = `the directory "${current.path}" changed while the scan ran`
+      break
+    }
     let directory: AsyncIterable<Dirent>
     try {
-      directory = await opendir(current)
+      directory = await opendir(current.path)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        stop = `the directory "${current}" could not be read: ${errorText(error)}`
+        stop = `the directory "${current.path}" could not be read: ${errorText(error)}`
       }
       continue
     }
@@ -102,13 +153,15 @@ export async function measureCheckout(options: SizeScanOptions): Promise<SizeMea
           stop = `the scan took longer than ${String(maxElapsedMs)} ms`
           break
         }
-        const absolute = join(current, entry.name)
+        const absolute = join(current.path, entry.name)
         // Dirents for junctions may report both; the link check wins so a
         // directory link is never descended into.
         if (entry.isSymbolicLink()) continue
         if (entry.isDirectory()) {
           if (excluded(absolute, excludedRoots)) continue
-          pending.push(absolute)
+          const childStats = await lstat(absolute, { bigint: true }).catch(() => undefined)
+          if (childStats === undefined || childStats.isSymbolicLink()) continue
+          pending.push({ path: absolute, dev: childStats.dev, ino: childStats.ino })
           continue
         }
         if (!entry.isFile()) continue
@@ -126,11 +179,13 @@ export async function measureCheckout(options: SizeScanOptions): Promise<SizeMea
         bytes += stats.size
       }
     } catch (error) {
-      stop = `the directory "${current}" could not be read: ${errorText(error)}`
+      stop = `the directory "${current.path}" could not be read: ${errorText(error)}`
     }
   }
   const measurement: SizeMeasurement = {
-    bytes,
+    // A stopped scan that never established a file proves no byte count; a
+    // partial scan with files keeps its measured lower bound.
+    bytes: stop !== undefined && files === 0 ? null : bytes,
     measuredAt: now(),
     partial: stop !== undefined,
     ...(stop === undefined ? {} : { reason: stop }),
@@ -184,6 +239,12 @@ export class SizeCache {
     if (!measurement.partial && measurement.bytes !== null) {
       this.complete.set(path, measurement)
     }
+  }
+
+  /** Forget every measurement; a replaced repository must start unmeasured. */
+  clear(): void {
+    this.latest.clear()
+    this.complete.clear()
   }
 }
 
@@ -246,24 +307,34 @@ export async function measureWorkspace(
 export function aggregateSizes(
   measurements: readonly (SizeMeasurement | undefined)[],
 ): SizeMeasurement | undefined {
+  let sawAttempt = false
   let measured = false
   let missing = false
   let bytes = 0
   let measuredAt = 0
   const reasons: string[] = []
   for (const measurement of measurements) {
-    if (measurement === undefined || measurement.bytes === null) {
+    if (measurement === undefined) {
       missing = true
+      continue
+    }
+    // A failed attempt still has a real time and reason; only a checkout that
+    // was never measured leaves no timestamp. A never-measured workspace is
+    // represented by undefined, never by 1970.
+    sawAttempt = true
+    measuredAt = Math.max(measuredAt, measurement.measuredAt)
+    if (measurement.bytes === null) {
+      missing = true
+      if (measurement.reason !== undefined) reasons.push(measurement.reason)
       continue
     }
     measured = true
     bytes += measurement.bytes
-    measuredAt = Math.max(measuredAt, measurement.measuredAt)
     if (measurement.partial) {
       reasons.push(measurement.reason ?? 'a scan stopped before it finished')
     }
   }
-  if (!measured && !missing) return undefined
+  if (!sawAttempt) return undefined
   if (missing) reasons.push('some checkouts were not measured')
   return {
     bytes: measured ? bytes : null,

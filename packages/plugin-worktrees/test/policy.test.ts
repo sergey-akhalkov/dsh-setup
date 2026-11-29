@@ -138,6 +138,10 @@ describe('derived status', () => {
     )
     expect(row.status).toBe('stalled')
     expect(row.eligible).toBe(false)
+    // The report row names both the outstanding work and the elapsed inactivity.
+    expect(row.reason).toContain('not merged into main')
+    expect(row.reason).toContain('inactive for 8 days')
+    expect(row.reason).toContain('staleDays 7')
   })
 
   it('keeps every lane checkout while an agent runs a turn in the workspace', () => {

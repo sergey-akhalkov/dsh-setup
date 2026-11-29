@@ -2,10 +2,16 @@ import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { decodeDiff } from '../src/client/panel.ts'
-import { readRepository, removeCheckout, resolveRepositoryIdentity } from '../src/host/git.ts'
+import {
+  defaultGitRunner,
+  type GitRunner,
+  readRepository,
+  removeCheckout,
+  resolveRepositoryIdentity,
+} from '../src/host/git.ts'
 import { createWorktreeHost, type WorktreeHost } from '../src/host/index.ts'
 import {
   createWorktreeRoutes,
@@ -60,7 +66,10 @@ async function fixture(branch = 'main'): Promise<Fixture> {
   return { container, root }
 }
 
-function hostFor(root: string, options: { liveAgents?: number } = {}): WorktreeHost {
+function hostFor(
+  root: string,
+  options: { liveAgents?: number; routeGit?: GitRunner } = {},
+): WorktreeHost {
   return createWorktreeHost({
     config: { staleDays: 7, sweepAt: '04:00', autoRemove: 'managed', minIdleMinutes: 0 },
     workspaceOf: (sessionId) => (sessionId === 's1' ? root : undefined),
@@ -69,6 +78,7 @@ function hostFor(root: string, options: { liveAgents?: number } = {}): WorktreeH
     liveAgentCount: async () => options.liveAgents ?? 0,
     liveAgentCountNow: () => options.liveAgents ?? 0,
     remove: (primary, path, force, signal) => removeCheckout(primary, path, force, {}, signal),
+    ...(options.routeGit === undefined ? {} : { runGit: options.routeGit }),
     reportRoot: join(root, '..', basename(root) + '-reports'),
     startSchedules: false,
   })
@@ -112,6 +122,10 @@ describe('bounded change review', { timeout: 240_000 }, () => {
       expect(file?.additions).toBe(2)
       expect(file?.diff).toContain('+one')
       expect(reviewed.payload.truncated).toBe(false)
+      // The row and the issued confirmation agree in the same payload.
+      expect(reviewed.payload.worktree.confirmable).toBe(
+        reviewed.payload.confirmation !== undefined,
+      )
     } finally {
       host.dispose()
     }
@@ -216,16 +230,18 @@ describe('bounded change review', { timeout: 240_000 }, () => {
     git(root, ['worktree', 'add', '-q', '-b', 'lane-read-only', lane])
     await writeFile(join(lane, 'README.md'), 'changed\n', 'utf8')
     await writeFile(join(lane, 'notes.txt'), 'notes\n', 'utf8')
-    const before = git(lane, ['status', '--porcelain=v1', '--untracked-files=all'])
+    // Capture the index before any other Git command can refresh its stat
+    // cache; otherwise the comparison could miss a mutation.
     const indexBefore = await readFile(join(root, '.git', 'worktrees', 'lane-read-only', 'index'))
+    const before = git(lane, ['status', '--porcelain=v1', '--untracked-files=all'])
     const host = hostFor(root)
     try {
       const routes = createWorktreeRoutes(host.routes)
       const reviewed = await diff(routes, lane)
       expect(reviewed.status).toBe(200)
-      expect(git(lane, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe(before)
       const indexAfter = await readFile(join(root, '.git', 'worktrees', 'lane-read-only', 'index'))
       expect(indexAfter.equals(indexBefore)).toBe(true)
+      expect(git(lane, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe(before)
     } finally {
       host.dispose()
     }
@@ -320,6 +336,145 @@ describe('bounded change review', { timeout: 240_000 }, () => {
       host.dispose()
     }
   })
+  it('compares from the merge base for behind-only and diverged branches', async () => {
+    const { container, root } = await fixture()
+    const diverged = join(container, 'lane-diverged')
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-diverged', diverged])
+    await writeFile(join(diverged, 'lane-only.txt'), 'lane\n', 'utf8')
+    git(diverged, ['add', 'lane-only.txt'])
+    git(diverged, ['commit', '-qm', 'Lane work'])
+    // The base advances after the lane's commit: the branches diverge.
+    await writeFile(join(root, 'base-only.txt'), 'base\n', 'utf8')
+    git(root, ['add', 'base-only.txt'])
+    git(root, ['commit', '-qm', 'Base work'])
+    const behind = join(container, 'lane-behind')
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-behind', behind])
+    const host = hostFor(root)
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const divergedReview = await diff(routes, diverged)
+      expect(divergedReview.status).toBe(200)
+      expect(divergedReview.payload.commits.map((entry) => entry.subject)).toEqual(['Lane work'])
+      const paths = divergedReview.payload.commitFiles.map((entry) => entry.path)
+      expect(paths).toContain('lane-only.txt')
+      // A base-only file is not the reviewed branch's own change.
+      expect(paths).not.toContain('base-only.txt')
+      const behindReview = await diff(routes, behind)
+      expect(behindReview.status).toBe(200)
+      expect(behindReview.payload.commits).toEqual([])
+      expect(behindReview.payload.commitFiles).toEqual([])
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('withholds a confirmation when a hashed file changes during the index read', async () => {
+    const { container, root } = await fixture()
+    const lane = join(container, 'lane-fingerprint-race')
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-fingerprint-race', lane])
+    await writeFile(join(lane, 'README.md'), 'edited\n', 'utf8')
+    let raced = false
+    const racing: GitRunner = async (args, cwd, options) => {
+      if (
+        !raced &&
+        resolve(cwd) === resolve(lane) &&
+        args.includes('ls-files') &&
+        args.includes('-s') &&
+        args.includes('README.md')
+      ) {
+        // README.md was already hashed in this pass; edit it before the index
+        // read finishes so the change indicator must invalidate the result.
+        raced = true
+        await writeFile(join(lane, 'README.md'), 'edited during the fingerprint\n', 'utf8')
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const host = hostFor(root, { routeGit: racing })
+    try {
+      const reviewed = await diff(createWorktreeRoutes(host.routes), lane)
+      expect(raced).toBe(true)
+      expect(reviewed.status).toBe(200)
+      expect(reviewed.payload.confirmation).toBeUndefined()
+      expect(reviewed.payload.refusal).toContain('changed while its fingerprint')
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('cuts UTF-8 at a character boundary within the transmitted byte cap', async () => {
+    const { container, root } = await fixture()
+    const lane = join(container, 'lane-utf8')
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-utf8', lane])
+    await writeFile(join(lane, 'wide.txt'), 'é'.repeat(200_000), 'utf8')
+    const host = hostFor(root)
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const reviewed = await diff(routes, lane)
+      expect(reviewed.status).toBe(200)
+      expect(reviewed.payload.truncated).toBe(true)
+      const total = reviewed.payload.workingFiles.reduce(
+        (sum, entry) => sum + Buffer.byteLength(entry.diff),
+        0,
+      )
+      expect(total).toBeLessThanOrEqual(256 * 1024)
+      // A byte slice inside a character decodes to U+FFFD and grows the payload.
+      expect(reviewed.payload.workingFiles.every((entry) => !entry.diff.includes('\uFFFD'))).toBe(
+        true,
+      )
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('lists an orphan branch commit when no merge base exists', async () => {
+    const { container, root } = await fixture()
+    const lane = join(container, 'lane-orphan')
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-orphan', lane])
+    git(lane, ['checkout', '-q', '--orphan', 'orphan-work'])
+    await writeFile(join(lane, 'orphan.txt'), 'orphan\n', 'utf8')
+    git(lane, ['add', 'orphan.txt'])
+    git(lane, ['commit', '-qm', 'Orphan work'])
+    const host = hostFor(root)
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const reviewed = await diff(routes, lane)
+      expect(reviewed.status).toBe(200)
+      expect(reviewed.payload.commits).toHaveLength(1)
+      expect(reviewed.payload.commits[0]?.subject).toBe('Orphan work')
+      expect(reviewed.payload.commitsComplete).toBe(true)
+      // Only the file comparison is unavailable, and it is named.
+      expect(reviewed.payload.truncatedReason).toContain('merge base')
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('treats pattern-shaped filenames literally in per-file patches', async () => {
+    const { container, root } = await fixture()
+    const lane = join(container, 'lane-literal')
+    git(root, ['worktree', 'add', '-q', '-b', 'lane-literal', lane])
+    await writeFile(join(lane, 'file1.txt'), 'common\n', 'utf8')
+    await writeFile(join(lane, 'file[1].txt'), 'common\n', 'utf8')
+    git(lane, ['add', '.'])
+    git(lane, ['commit', '-qm', 'pattern pair'])
+    await writeFile(join(lane, 'file1.txt'), 'plain edit\n', 'utf8')
+    await writeFile(join(lane, 'file[1].txt'), 'bracket edit\n', 'utf8')
+    const host = hostFor(root)
+    try {
+      const routes = createWorktreeRoutes(host.routes)
+      const reviewed = await diff(routes, lane)
+      expect(reviewed.status).toBe(200)
+      const plain = reviewed.payload.workingFiles.find((entry) => entry.path === 'file1.txt')
+      const bracket = reviewed.payload.workingFiles.find((entry) => entry.path === 'file[1].txt')
+      expect(plain?.diff).toContain('+plain edit')
+      expect(plain?.diff).not.toContain('bracket edit')
+      expect(bracket?.diff).toContain('+bracket edit')
+      expect(bracket?.diff).not.toContain('plain edit')
+    } finally {
+      host.dispose()
+    }
+  })
+
   it('never runs a configured textconv driver while reviewing', { timeout: 120_000 }, async () => {
     const { container, root } = await fixture()
     const marker = join(container, 'textconv-invoked')
@@ -329,7 +484,7 @@ describe('bounded change review', { timeout: 240_000 }, () => {
       `require('node:fs').writeFileSync(process.env.WORKTREES_TEXTCONV_MARKER, 'invoked')\n`,
       'utf8',
     )
-    git(root, ['config', 'diff.marker.textconv', `node ${converter}`])
+    git(root, ['config', 'diff.marker.textconv', `node "${converter}"`])
     await writeFile(join(root, '.gitattributes'), '*.dat diff=marker\n', 'utf8')
     await writeFile(join(root, 'data.dat'), 'one\n', 'utf8')
     git(root, ['add', '.gitattributes', 'data.dat'])
@@ -341,6 +496,11 @@ describe('bounded change review', { timeout: 240_000 }, () => {
     const previous = process.env.WORKTREES_TEXTCONV_MARKER
     process.env.WORKTREES_TEXTCONV_MARKER = marker
     try {
+      // Prove the converter is runnable through ordinary Git before the review
+      // claims it was never started.
+      git(lane, ['diff', 'data.dat'])
+      expect(existsSync(marker)).toBe(true)
+      await rm(marker, { force: true })
       const reviewed = await diff(createWorktreeRoutes(host.routes), lane)
       expect(reviewed.status).toBe(200)
       expect(existsSync(marker)).toBe(false)

@@ -14,16 +14,18 @@ export function workspaceId(commonDir) {
 }
 /**
  * Safe rows are one-click removable; review rows need an explicit
- * confirmation; in-use and permanently protected rows cannot be selected. A
- * live turn makes every row of its workspace in use.
+ * confirmation; a row the Host cannot confirm (or one that is locked,
+ * permanently protected, in use, or without ancestry) cannot be selected. The
+ * overview and the cleanup sheet use this one classification.
  */
-export function cleanupBucket(row, liveAgents) {
+export function cleanupBucket(row, liveAgents, confirmable = true) {
     if (liveAgents > 0 || row.permanent)
         return 'inUse';
     if (row.safe)
         return 'safe';
-    // A row without ancestry can never be reviewed into a force delete.
-    if (row.status === 'unknown-base')
+    // A row without ancestry or without a Host-issued confirmation can never be
+    // reviewed into a force delete.
+    if (row.status === 'unknown-base' || !confirmable)
         return 'inUse';
     return 'review';
 }
@@ -41,7 +43,7 @@ function wireSize(measurement) {
     };
 }
 /** Build one overview row from a planned repository and its cached measurements. */
-export function overviewRow(plan, id, currentId, sizeOf) {
+export function overviewRow(plan, id, currentId, sizeOf, isConfirmable = () => true) {
     const linked = plan.worktrees.filter((row) => !row.primary);
     const buckets = {
         safe: { count: 0, sizes: [] },
@@ -50,7 +52,7 @@ export function overviewRow(plan, id, currentId, sizeOf) {
     };
     const totalSizes = [];
     for (const row of linked) {
-        const bucket = buckets[cleanupBucket(row, plan.liveAgents)];
+        const bucket = buckets[cleanupBucket(row, plan.liveAgents, isConfirmable(row))];
         bucket.count += 1;
         // Every linked row contributes a slot: an unmeasured checkout makes the
         // category and workspace totals partial, never an exact smaller number.
@@ -91,6 +93,6 @@ export function sortWorkspaces(rows) {
 }
 /** Build the overview payload over already-read plans. */
 export function overviewPayload(workspaces, currentId) {
-    const rows = workspaces.map((workspace) => overviewRow(workspace.plan, workspace.id, currentId, workspace.sizeOf));
+    const rows = workspaces.map((workspace) => overviewRow(workspace.plan, workspace.id, currentId, workspace.sizeOf, workspace.isConfirmable));
     return { current: currentId, workspaces: sortWorkspaces(rows) };
 }

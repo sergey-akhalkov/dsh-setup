@@ -31,6 +31,7 @@ import {
   isCanonicalInside,
   isInside,
   listCheckouts,
+  matchPathIndex,
   parseWorktreeListZ,
   readBoundedMarker,
   readCandidateWorktree,
@@ -342,16 +343,18 @@ describe('base resolution', () => {
     expect(identities.every((identity) => !identity.bare)).toBe(true)
   })
 
-  it('preserves whitespace in the common directory', async () => {
+  it('refuses an unverifiable common directory instead of a lexical fallback', async () => {
     const root = await newRepo()
+    // Only Git's newline is stripped; the trailing space is part of the path,
+    // which does not exist, so the identity cannot be proven.
     const spaced = `${resolve(root, '.git')} `
     const spacedRunner: GitRunner = async (args, cwd, options) =>
       args[0] === 'rev-parse' && args.includes('--git-common-dir')
         ? { stdout: Buffer.from(`${spaced}\n`), truncated: false, stderr: '' }
         : defaultGitRunner(args, cwd, options)
-    const identity = await resolveRepositoryIdentity(root, { run: spacedRunner })
-    // Only Git's newline is stripped; a trailing space is part of the path.
-    expect(identity.commonDir).toBe(spaced)
+    await expect(resolveRepositoryIdentity(root, { run: spacedRunner })).rejects.toThrow(
+      'could not be resolved',
+    )
   })
 
   it.skipIf(process.platform === 'win32')(
@@ -468,6 +471,25 @@ describe('populated submodule', () => {
     expect(facts.changed.some((file) => file.path === 'libs/sub')).toBe(true)
     // The index has no gitlink any more, so only HEAD reveals the checkout.
     expect(facts.submodulePopulated).toBe(true)
+  })
+
+  it('does not enumerate a gitlink through an escaping parent link', async ({ skip }) => {
+    const outside = await newRepo()
+    const root = await newRepo()
+    const sha = git(outside, ['rev-parse', 'HEAD']).trim()
+    git(root, ['update-index', '--add', '--cacheinfo', `160000,${sha},libs/sub`])
+    git(root, ['commit', '-qm', 'gitlink'])
+    const lane = await laneFor(root, 'gitlink-escape')
+    try {
+      await symlink(outside, join(lane, 'libs'), process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      skip()
+      return
+    }
+    const facts = await laneFacts(lane)
+    // The gitlink path resolves outside; its directory must not be listed.
+    expect(facts.submodulePopulated).toBe(true)
+    expect(facts.submoduleIssue).toContain('outside')
   })
 })
 
@@ -1000,16 +1022,20 @@ describe('incomplete and opaque reads', () => {
     git(lane, ['commit', '-qm', 'flagged file'])
     git(lane, ['update-index', '--assume-unchanged', 'flagged.txt'])
     await writeFile(join(lane, 'flagged.txt'), 'edited\n', 'utf8')
-    let hashes = 0
+    let listings = 0
     let created = false
     const runner: GitRunner = async (args, cwd, options) => {
-      if (resolve(cwd) === resolve(lane) && args[0] === 'hash-object') {
-        hashes += 1
-        if (hashes === 2 && !created) {
+      // The settled flagged read is the fourth `ls-files -v`; it hashes after
+      // the earlier containment and ignored scans, so a checkout created now
+      // can only be found by the post-hash re-scan.
+      if (resolve(cwd) === resolve(lane) && args[0] === 'ls-files' && args.includes('-v')) {
+        listings += 1
+        if (listings === 4 && !created) {
           created = true
           const nested = join(lane, '.dsh', 'nested')
           await mkdir(nested, { recursive: true })
           git(nested, ['init', '-q'])
+          await writeFile(join(lane, '.dsh', 'late-ignored.txt'), 'owner\n', 'utf8')
         }
       }
       return defaultGitRunner(args, cwd, options)
@@ -1018,6 +1044,10 @@ describe('incomplete and opaque reads', () => {
     expect(created).toBe(true)
     expect(facts.nestedComplete).toBe(true)
     expect(facts.nestedCheckouts).toContain('.dsh/nested')
+    // The ignored inventory is re-read after the same hash, so the new
+    // repository's files are named as owner data rather than missed.
+    expect(facts.ignoredComplete).toBe(true)
+    expect(facts.ignored).toContain('.dsh/late-ignored.txt')
   })
 
   it('does not expire a healthy read before its configured deadline', {
@@ -1150,13 +1180,18 @@ describe('incomplete and opaque reads', () => {
     let cleared = false
     const runner: GitRunner = async (args, cwd, options) => {
       if (!cleared && resolve(cwd) === resolve(lane) && args[0] === 'status') {
+        // Capture status while the flag still hides the edit, then clear the
+        // flag: a reader that trusts the captured result misses the change.
+        const captured = await defaultGitRunner(args, cwd, options)
         cleared = true
         git(lane, ['update-index', '--no-assume-unchanged', 'dirty.txt'])
+        return captured
       }
       return defaultGitRunner(args, cwd, options)
     }
     const facts = await laneFacts(lane, { run: runner })
     expect(cleared).toBe(true)
+    expect(facts.changed).toEqual([])
     expect(facts.flaggedComplete).toBe(false)
     expect(facts.flaggedIssue).toContain('membership changed')
   })
@@ -1458,6 +1493,239 @@ function candidateRow(candidate: {
   )
 }
 
+describe('registration matching', () => {
+  it('matches an exact registration instead of the first case-folded one', () => {
+    const candidates = ['/repo/Lane', '/repo/lane']
+    expect(matchPathIndex(candidates, '/repo/lane')).toBe(1)
+    expect(matchPathIndex(candidates, '/repo/Lane')).toBe(0)
+  })
+
+  it.skipIf(process.platform !== 'win32')(
+    'folds case only for a unique match and refuses an ambiguous one',
+    () => {
+      expect(matchPathIndex(['C:/Repo/Lane'], 'c:/repo/lane')).toBe(0)
+      expect(matchPathIndex(['C:/Repo/Lane', 'C:/Repo/LANE'], 'c:/repo/lane')).toBe(-1)
+    },
+  )
+})
+
+describe('malformed bounded reads', () => {
+  it('treats a status record without a path as incomplete', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'malformed-status')
+    const runner: GitRunner = async (args, cwd, options) =>
+      args[0] === 'status'
+        ? { stdout: Buffer.from('MM \u0000'), truncated: false, stderr: '' }
+        : defaultGitRunner(args, cwd, options)
+    const facts = await laneFacts(lane, { run: runner })
+    expect(facts.statusComplete).toBe(false)
+    expect(facts.statusIssue).toContain('malformed')
+  })
+
+  it('treats a flagged-file record cut off after its tag as incomplete', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'malformed-flag')
+    const runner: GitRunner = async (args, cwd, options) =>
+      args[0] === 'ls-files' && args.includes('-v')
+        ? { stdout: Buffer.from('h'), truncated: false, stderr: '' }
+        : defaultGitRunner(args, cwd, options)
+    const facts = await laneFacts(lane, { run: runner })
+    expect(facts.flaggedComplete).toBe(false)
+    expect(facts.flaggedIssue).toContain('mid-record')
+  })
+
+  it('rejects a worktree registration cut off inside its lock field', async () => {
+    const root = await newRepo()
+    const truncated: GitRunner = async (args, cwd, options) =>
+      args[0] === 'worktree' && args.includes('-z')
+        ? {
+            stdout: Buffer.from(
+              'worktree /x\u0000HEAD abc\u0000branch refs/heads/main\u0000locked reas',
+            ),
+            truncated: false,
+            stderr: '',
+          }
+        : defaultGitRunner(args, cwd, options)
+    await expect(listCheckouts(root, { run: truncated })).rejects.toThrow('terminator')
+  })
+
+  it('requires a resolvable common directory for the repository identity', async () => {
+    const root = await newRepo()
+    const missing = join(root, '..', `missing-common-${String(Date.now())}`)
+    const broken: GitRunner = async (args, cwd, options) =>
+      args[0] === 'rev-parse' && args.includes('--git-common-dir')
+        ? { stdout: Buffer.from(`${missing}\n`), truncated: false, stderr: '' }
+        : defaultGitRunner(args, cwd, options)
+    await expect(resolveRepositoryIdentity(root, { run: broken })).rejects.toThrow(
+      'could not be resolved',
+    )
+  })
+
+  it('keeps a flagged regular file unverified when the object format is unknown', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'object-format')
+    await writeFile(join(lane, 'flagged.txt'), 'committed\n', 'utf8')
+    git(lane, ['add', 'flagged.txt'])
+    git(lane, ['commit', '-qm', 'flagged'])
+    git(lane, ['update-index', '--assume-unchanged', 'flagged.txt'])
+    const broken: GitRunner = async (args, cwd, options) =>
+      args[0] === 'rev-parse' && args.includes('--show-object-format')
+        ? Promise.reject(new GitCommandError('fatal: object format unavailable', 128))
+        : defaultGitRunner(args, cwd, options)
+    const facts = await laneFacts(lane, { run: broken })
+    expect(facts.flaggedComplete).toBe(false)
+    expect(facts.flaggedIssue).toContain('object format')
+  })
+
+  it('preserves a confirmed difference when a later flagged file is unreadable', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'flagged-mixed')
+    await writeFile(join(lane, 'a.txt'), 'committed\n', 'utf8')
+    await writeFile(join(lane, 'b.txt'), 'committed\n', 'utf8')
+    git(lane, ['add', 'a.txt', 'b.txt'])
+    git(lane, ['commit', '-qm', 'flagged pair'])
+    git(lane, ['update-index', '--assume-unchanged', 'a.txt', 'b.txt'])
+    await writeFile(join(lane, 'a.txt'), 'edited\n', 'utf8')
+    await rm(join(lane, 'b.txt'))
+    const facts = await laneFacts(lane)
+    expect(facts.flaggedComplete).toBe(false)
+    expect(facts.flagged).toContainEqual({ path: 'a.txt', tag: 'h', differs: true })
+    expect(facts.flagged).toContainEqual({ path: 'b.txt', tag: 'h', differs: false })
+  })
+
+  it('reads checkouts at zero concurrency instead of skipping them', async () => {
+    const root = await newRepo()
+    await laneFor(root, 'zero-a')
+    await laneFor(root, 'zero-b')
+    const repository = await readRepository(root, { worktreeConcurrency: 0 })
+    expect(repository.worktrees.length).toBe(3)
+    expect(repository.worktrees.every((row) => row.statusComplete)).toBe(true)
+  })
+
+  it('settles a direct read when the runner ignores its abort', { timeout: 20_000 }, async () => {
+    const root = await newRepo()
+    await laneFor(root, 'never-settles')
+    const identity = await resolveRepositoryIdentity(root)
+    const checkouts = await listCheckouts(root)
+    const entry = checkouts.find((checkout) =>
+      checkout.path.toLowerCase().endsWith('never-settles'),
+    )
+    if (entry === undefined) throw new Error('no checkout')
+    const hanging: GitRunner = (args, cwd, options) =>
+      args[0] === 'status' ? new Promise(() => undefined) : defaultGitRunner(args, cwd, options)
+    const started = Date.now()
+    const facts = await readWorktree(entry, identity, { run: hanging, timeoutMs: 10 })
+    expect(facts.statusComplete).toBe(false)
+    expect(facts.statusIssue).toContain('timed out')
+    expect(Date.now() - started).toBeLessThan(10_000)
+    const controller = new AbortController()
+    const aborting = readWorktree(
+      entry,
+      identity,
+      { run: hanging, timeoutMs: 10 },
+      controller.signal,
+    )
+    setTimeout(() => controller.abort(), 10)
+    const aborted = await aborting
+    expect(aborted.statusComplete).toBe(false)
+  })
+
+  it('drains healthy checkouts after one stalled worker retires', {
+    timeout: 60_000,
+  }, async () => {
+    const root = await newRepo()
+    const stalled = await laneFor(root, 'stalled-worker')
+    const healthy = await laneFor(root, 'healthy-worker')
+    const hangFor = resolve(stalled)
+    const hanging: GitRunner = (args, cwd, options) =>
+      resolve(cwd) === hangFor ? new Promise(() => undefined) : defaultGitRunner(args, cwd, options)
+    const repository = await readRepository(root, {
+      run: hanging,
+      worktreeConcurrency: 2,
+      worktreeTimeoutMs: 5_000,
+      timeoutMs: 20_000,
+    })
+    const stalledRow = repository.worktrees.find(
+      (row) => resolve(row.checkout.path) === resolve(stalled),
+    )
+    const healthyRow = repository.worktrees.find(
+      (row) => resolve(row.checkout.path) === resolve(healthy),
+    )
+    expect(stalledRow?.statusComplete).toBe(false)
+    expect(healthyRow?.statusComplete).toBe(true)
+  })
+
+  it('drops ancestry when the base moves during the inventory read', {
+    timeout: 120_000,
+  }, async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'base-moves')
+    await writeFile(join(lane, 'lane.txt'), 'lane\n', 'utf8')
+    git(lane, ['add', 'lane.txt'])
+    git(lane, ['commit', '-qm', 'lane work'])
+    git(root, ['merge', '-q', '--ff-only', 'lane-base-moves'])
+    const earlier = git(root, ['rev-parse', 'HEAD^']).trim()
+    let moved = false
+    const moving: GitRunner = async (args, cwd, options) => {
+      if (!moved && args[0] === 'status' && resolve(cwd) === resolve(lane)) {
+        moved = true
+        git(root, ['update-ref', 'refs/heads/main', earlier])
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const repository = await readRepository(root, { run: moving })
+    expect(moved).toBe(true)
+    const row = repository.worktrees.find((entry) => resolve(entry.checkout.path) === resolve(lane))
+    expect(row?.merged).toBeUndefined()
+  })
+
+  it('refuses a candidate bound to an unknown repository identity', async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'identity-bound')
+    const identity = await resolveRepositoryIdentity(root)
+    const wrong = await readCandidateWorktree(root, lane, {}, undefined, identity.commonDir, '0:0')
+    expect(wrong).toBeUndefined()
+    const right = await readCandidateWorktree(
+      root,
+      lane,
+      {},
+      undefined,
+      identity.commonDir,
+      identity.commonId,
+    )
+    expect(right).toBeDefined()
+  })
+
+  it('reports a flagged edit made during the final registration reads', {
+    timeout: 120_000,
+  }, async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'flagged-final-read')
+    await writeFile(join(lane, 'flagged.txt'), 'committed\n', 'utf8')
+    git(lane, ['add', 'flagged.txt'])
+    git(lane, ['commit', '-qm', 'flagged file'])
+    git(lane, ['update-index', '--assume-unchanged', 'flagged.txt'])
+    let lists = 0
+    let edited = false
+    const runner: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args.includes('-z')) {
+        lists += 1
+        // The fourth list is the final registration read, after the full
+        // verification and before the final flagged snapshot.
+        if (lists === 4 && !edited) {
+          edited = true
+          await writeFile(join(lane, 'flagged.txt'), 'edited during the final read\n', 'utf8')
+        }
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const candidate = await readCandidateWorktree(root, lane, { run: runner })
+    if (candidate === undefined) throw new Error('the candidate was not re-read')
+    expect(edited).toBe(true)
+    expect(candidate.changedReason).toContain('flagged file changed')
+  })
+})
+
 describe('candidate revalidation', { timeout: 240_000 }, () => {
   it('does not report a candidate eligible when the base moves during the read', async () => {
     const root = await newRepo()
@@ -1508,6 +1776,27 @@ describe('candidate revalidation', { timeout: 240_000 }, () => {
     const row = candidateRow(candidate)
     expect(row.permanent).toBe(true)
     expect(row.eligible).toBe(false)
+  })
+
+  it('does not report a candidate eligible when a child checkout appears in the final inventory', {
+    timeout: 120_000,
+  }, async () => {
+    const root = await newRepo()
+    const lane = await laneFor(root, 'child-late')
+    let lists = 0
+    const nesting: GitRunner = async (args, cwd, options) => {
+      if (args[0] === 'worktree' && args.includes('-z')) {
+        lists += 1
+        if (lists === 3) {
+          git(root, ['worktree', 'add', '-q', '--detach', join(lane, 'child'), 'HEAD'])
+        }
+      }
+      return defaultGitRunner(args, cwd, options)
+    }
+    const candidate = await readCandidateWorktree(root, lane, { run: nesting })
+    if (candidate === undefined) throw new Error('the candidate was not re-read')
+    expect(candidate.facts.contains.some((path) => path.endsWith('child'))).toBe(true)
+    expect(candidateRow(candidate).permanent).toBe(true)
   })
 
   it('does not report a candidate eligible when the primary detaches during the read', async () => {

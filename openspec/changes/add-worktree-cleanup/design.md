@@ -404,5 +404,6 @@ Intentional deviations, each backed by a requirement in this change:
 3. Re-run the full gate, the live acceptance in a throwaway `DSH_HOME`, the cleanup/force scenarios,
    and the mockup parity. The old panel/acceptance records remain as history; the new records are the
    archive evidence.
-4. Rollback: disable or remove the plugin row; it owns no checkout and writes only its reports under
-   `.dsh/worktrees`, which remain readable. No data migration is required.
+4. Rollback: disable or remove the plugin row; it owns no checkout. It writes only its reports in the
+   machine-local `~/.dsh-setup/worktree-reports/` store, and the former checkout-local `.dsh/worktrees`
+   reports remain readable but are never written or pruned. No data migration is required.

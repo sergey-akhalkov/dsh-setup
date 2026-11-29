@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdirSync, statSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -13,8 +13,15 @@ import {
 } from '../src/host/git.ts'
 import * as entry from '../src/host/index.ts'
 import { createWorktreeHost, type WorktreeHost } from '../src/host/index.ts'
+import { workspaceId } from '../src/host/overview.ts'
 import type { SweepReport } from '../src/host/report.ts'
-import { type FetchRoute, WORKTREE_SWEEP_ROUTE } from '../src/host/routes.ts'
+import {
+  createWorktreeRoutes,
+  type FetchRoute,
+  type ReportsPayload,
+  WORKTREE_REPORTS_ROUTE,
+  WORKTREE_SWEEP_ROUTE,
+} from '../src/host/routes.ts'
 import type { ScheduleClock } from '../src/host/schedule.ts'
 
 /**
@@ -248,9 +255,11 @@ function repository(
   commonDir: string,
   worktrees: readonly WorktreeFacts[],
 ): RepositoryFacts {
+  const stats = statSync(commonDir, { bigint: true })
   return {
     primary,
     commonDir,
+    ...(stats.ino === 0n ? {} : { commonId: `${String(stats.dev)}:${String(stats.ino)}` }),
     base: 'main',
     baseCommit: 'b'.repeat(40),
     worktrees,
@@ -273,6 +282,7 @@ function repositoryHost(
     workspaceOf: () => identity.primary,
     readIdentity: async () => identity,
     readRepository: async () => facts,
+    readCheckouts: async () => facts.worktrees.map((worktree) => worktree.checkout.path),
     liveAgentCount: async () => 0,
     remove: async () => undefined,
     reportRoot: join(identity.primary, '..', basename(identity.primary) + '-reports'),
@@ -366,6 +376,22 @@ describe('manual sweep enrollment', () => {
 })
 
 describe('report root', () => {
+  it('includes the repository filesystem identity in the workspace id', async () => {
+    const primary = await newDirectory()
+    const identity = identityOf(primary)
+    const host = repositoryHost(identity, repository(primary, identity.commonDir, []))
+    try {
+      await host.identify(primary)
+      const overview = await host.routes.views.overview(primary)
+      const id = overview.workspaces[0]?.id
+      if (id === undefined) throw new Error('the workspace is not enrolled')
+      // A replacement repository at the same pathname must not inherit the id.
+      expect(id).not.toBe(workspaceId(identity.commonDir))
+    } finally {
+      host.dispose()
+    }
+  })
+
   it('stores a bare repository report in the machine-local state root', async () => {
     const primary = await newDirectory()
     const identity = identityOf(primary, true)
@@ -382,6 +408,47 @@ describe('report root', () => {
       const payload = await host.routes.reports(primary)
       expect(payload.reports).toHaveLength(1)
       expect(payload.failure).toBeUndefined()
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('returns the retained write failure when the repository identity is unreadable', async () => {
+    const primary = await newDirectory()
+    const identity = identityOf(primary)
+    const facts = repository(primary, identity.commonDir, [])
+    // A regular file where the store root must be makes the write fail.
+    await writeFile(
+      join(primary, '..', basename(primary) + '-reports'),
+      'not a directory\n',
+      'utf8',
+    )
+    let identityReadable = true
+    const host = repositoryHost(identity, facts, {
+      readIdentity: async () => {
+        if (!identityReadable) throw new Error('the repository is unreadable')
+        return identity
+      },
+    })
+    try {
+      const sweep = await host.routes.sweep(primary, 'manual')
+      expect(sweep.status).toBe('ran')
+      if (sweep.status === 'ran') expect(sweep.reportError).toBeDefined()
+      const overview = await host.routes.views.overview(primary)
+      const id = overview.workspaces[0]?.id
+      if (id === undefined) throw new Error('the workspace is not enrolled')
+      identityReadable = false
+      const route = createWorktreeRoutes(host.routes).find(
+        (candidate) => candidate.path === WORKTREE_REPORTS_ROUTE,
+      )
+      if (route === undefined) throw new Error('no reports route')
+      const response = await route.fetch(
+        new Request(`http://host${WORKTREE_REPORTS_ROUTE}?workspace=${id}`),
+      )
+      expect(response.status).toBe(200)
+      const payload = (await response.json()) as ReportsPayload
+      expect(payload.reports).toEqual([])
+      expect(payload.failure?.message).toContain('report')
     } finally {
       host.dispose()
     }

@@ -141,8 +141,16 @@ describe('size cache and workspace sums', () => {
     expect(total?.reason).toContain('permission denied')
     expect(total?.reason).toContain('not measured')
     expect(total?.measuredAt).toBe(2)
-    // No measurement at all is unknown, not an exact zero.
-    expect(aggregateSizes([undefined])).toMatchObject({ bytes: null, partial: true })
+    // A checkout that was never measured leaves no timestamp to publish.
+    expect(aggregateSizes([undefined])).toBeUndefined()
+    // A failed attempt is a real attempt: its time and reason are preserved.
+    const failedAttempt = aggregateSizes([
+      { bytes: null, measuredAt: 4_321, partial: true, reason: 'permission denied' },
+      undefined,
+    ])
+    expect(failedAttempt?.bytes).toBeNull()
+    expect(failedAttempt?.measuredAt).toBe(4_321)
+    expect(failedAttempt?.reason).toContain('permission denied')
   })
 })
 
@@ -165,6 +173,39 @@ describe('size retention and boundaries', () => {
     expect(rescanned.get(root)?.partial).toBe(true)
     expect(rescanned.get(root)?.reason).toContain('root')
     expect(cache.raw(root)?.bytes).toBeNull()
+  })
+
+  it('reports an unknown byte count when a scan stops before any file', async () => {
+    const root = join(await container('worktrees-sizes-'), 'checkout')
+    await file(join(root, 'a.txt'), 10)
+    const measurement = await measureCheckout({ root, maxElapsedMs: 0 })
+    expect(measurement.partial).toBe(true)
+    expect(measurement.bytes).toBeNull()
+    expect(measurement.reason).toContain('took longer than')
+  })
+
+  it('refuses a checkout whose ancestors resolve through a link', async ({ skip }) => {
+    const containerRoot = await container('worktrees-sizes-')
+    const real = join(containerRoot, 'real')
+    await file(join(real, 'checkout', 'a.txt'), 10)
+    const linked = join(containerRoot, 'linked')
+    try {
+      await symlink(real, linked, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      skip()
+      return
+    }
+    const measurement = await measureCheckout({ root: join(linked, 'checkout') })
+    expect(measurement.bytes).toBeNull()
+    expect(measurement.partial).toBe(true)
+    expect(measurement.reason).toContain('above it')
+  })
+
+  it('clears every cached measurement for a replaced repository', () => {
+    const cache = new SizeCache(() => 1_000)
+    cache.set('/repo/checkout', { bytes: 10, measuredAt: 1_000, partial: false })
+    cache.clear()
+    expect(cache.get('/repo/checkout')).toBeUndefined()
   })
 
   it('reports an unknown byte count when a checkout root is missing', async () => {

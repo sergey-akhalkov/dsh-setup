@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, open, readdir, readFile, realpath, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 /**
  * The persistent sweep report: one JSON file per sweep under the machine-local
@@ -80,10 +80,35 @@ export interface ReportStoreOptions {
   readonly unavailable?: boolean
   /** Every checkout of the repository; the store must be outside all of them. */
   readonly checkouts?: readonly string[]
+  /**
+   * Re-read the repository's current checkouts before every store access. The
+   * enrolment-time list can go stale when a checkout is added near the store;
+   * a failed refresh refuses the access instead of trusting old boundaries.
+   */
+  readonly refreshCheckouts?: () => Promise<readonly string[]>
   /** Re-prove the enrolled repository identity before writing or pruning. */
   readonly verify?: () => Promise<boolean>
   /** Test seam: runs after the directory check and before a publish or prune step. */
   readonly beforeStep?: (step: 'publish' | 'prune', name: string) => Promise<void>
+}
+
+/** Resolve a path whose missing tail has not been created yet through its nearest existing ancestor. */
+async function realpathAllowMissing(path: string): Promise<string> {
+  let candidate = resolve(path)
+  const missing: string[] = []
+  for (;;) {
+    try {
+      const real = await realpath(candidate)
+      return missing.length === 0 ? real : join(real, ...missing.reverse())
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT') throw error
+      const parent = resolve(candidate, '..')
+      if (parent === candidate) return resolve(path)
+      missing.push(basename(candidate))
+      candidate = parent
+    }
+  }
 }
 
 /** One repository's machine-local report directory. */
@@ -91,6 +116,8 @@ export class ReportStore {
   readonly primary: string
   /** The latest write failure; cleared by a later successful write. */
   failure: ReportFailure | undefined
+  /** The latest read diagnostic; kept apart from the write-failure record. */
+  readFailure: ReportFailure | undefined
   private readonly options: ReportStoreOptions
   /** A store-level failure such as an unwritable or checkout-local directory. */
   private storeFailure: string | undefined
@@ -102,6 +129,10 @@ export class ReportStore {
 
   private fail(at: string, message: string): void {
     this.failure = { at, message }
+  }
+
+  private readFail(message: string): void {
+    this.readFailure = { at: new Date().toISOString(), message }
   }
 
   private unavailableMessage(): string {
@@ -118,16 +149,19 @@ export class ReportStore {
     let rootReal: string
     let checkouts: string[]
     try {
-      ;[rootReal, checkouts] = await Promise.all([
-        realpath(root).catch(() => resolve(root)),
-        Promise.all(
-          [this.primary, ...(this.options.checkouts ?? [])].map(async (path) =>
-            realpath(path).catch(() => resolve(path)),
-          ),
-        ),
-      ])
+      // Re-read the current checkout boundaries. The enrolment-time list can
+      // predate a checkout placed around the store, and a failed refresh is not
+      // evidence that the old boundaries still hold.
+      const paths =
+        this.options.refreshCheckouts !== undefined
+          ? await this.options.refreshCheckouts()
+          : (this.options.checkouts ?? [])
+      rootReal = await realpathAllowMissing(root)
+      checkouts = await Promise.all(
+        [this.primary, ...paths].map(async (path) => realpath(path).catch(() => resolve(path))),
+      )
     } catch (error) {
-      this.storeFailure = `the report store could not be resolved: ${errorText(error)}`
+      this.storeFailure = `the report store's checkout boundaries could not be verified: ${errorText(error)}`
       return undefined
     }
     const inside = (base: string, candidate: string): boolean => {
@@ -141,6 +175,9 @@ export class ReportStore {
     if (create) {
       try {
         await mkdir(target, { recursive: true })
+        // The root may sit beneath a junction; resolve it after creation so the
+        // direct-child check compares two canonical paths.
+        rootReal = await realpath(root)
       } catch (error) {
         this.storeFailure = `the report store directory could not be created: ${errorText(error)}`
         return undefined
@@ -260,12 +297,7 @@ export class ReportStore {
       }
     }
     if (!(await this.identityHolds())) {
-      if (this.failure === undefined) {
-        this.fail(
-          new Date().toISOString(),
-          'the repository identity changed, so no history was read',
-        )
-      }
+      this.readFail('the repository identity changed, so no history was read')
       return []
     }
     const reports: SweepReport[] = []
@@ -279,8 +311,16 @@ export class ReportStore {
     }
     // Read-only compatibility: reports from the former checkout-local store
     // remain visible, but are never written, migrated, or pruned by this store.
+    // The legacy directory belongs to the primary pathname, so the enrolled
+    // identity is proved immediately before and after the read; a repository
+    // replacement in between discards the legacy records.
+    if (!(await this.identityHolds())) {
+      this.readFail('the repository identity changed, so no legacy history was read')
+      return reports.sort((left, right) => right.at.localeCompare(left.at))
+    }
     const legacy = await this.legacyDirectory()
     if (legacy !== undefined) {
+      const legacyReports: SweepReport[] = []
       for (const name of (await readdir(legacy, { withFileTypes: true }).catch(() => []))
         .filter((entry) => entry.isFile() && REPORT_NAME.test(entry.name))
         .map((entry) => entry.name)
@@ -288,18 +328,13 @@ export class ReportStore {
         .reverse()) {
         try {
           const parsed: unknown = JSON.parse(await readFile(join(legacy, name), 'utf8'))
-          if (isSweepReport(parsed)) reports.push(parsed)
+          if (isSweepReport(parsed)) legacyReports.push(parsed)
         } catch {
           // The legacy entry is ignored, never repaired.
         }
       }
-    }
-    if (!(await this.identityHolds())) {
-      this.fail(
-        new Date().toISOString(),
-        'the repository identity changed, so no history was returned',
-      )
-      return []
+      if (await this.identityHolds()) reports.push(...legacyReports)
+      else this.readFail('the repository identity changed, so no legacy history was returned')
     }
     return reports.sort((left, right) => right.at.localeCompare(left.at))
   }
@@ -312,12 +347,10 @@ export class ReportStore {
         realpath(this.primary),
         realpath(candidate),
       ])
-      const expected = resolve(primaryReal, '.dsh', 'worktrees', 'reports')
-      const same =
-        process.platform === 'win32'
-          ? legacyReal.toLowerCase() === expected.toLowerCase()
-          : legacyReal === expected
-      return same ? legacyReal : undefined
+      // Exact canonical comparison: a case-distinct sibling repository, reached
+      // through a junction, resolves to a different name and is refused.
+      const expected = join(primaryReal, '.dsh', 'worktrees', 'reports')
+      return legacyReal === expected ? legacyReal : undefined
     } catch {
       return undefined
     }

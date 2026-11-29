@@ -51,6 +51,8 @@ export declare class SizeCache {
     /** Whether the last scan is still fresh. */
     isFresh(path: string): boolean;
     set(path: string, measurement: SizeMeasurement): void;
+    /** Forget every measurement; a replaced repository must start unmeasured. */
+    clear(): void;
 }
 /** One checkout a workspace scan measures. */
 export interface SizedCheckout {

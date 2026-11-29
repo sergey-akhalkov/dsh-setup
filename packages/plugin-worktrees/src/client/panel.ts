@@ -912,8 +912,15 @@ export async function requestRemove(
   if (!response.ok) {
     const payload = await readJson(response)
     const message = payload === undefined ? undefined : text(payload.error)
+    // A changed-candidate refusal carries the refreshed inventory under
+    // `detail`; its confirmation is the one the owner must review again.
+    const detail = payload?.detail === undefined ? undefined : decodeDetailBody(payload.detail)
     const confirmation =
-      payload === undefined ? undefined : decodeConfirmation(payload.confirmation)
+      payload === undefined
+        ? undefined
+        : payload.confirmation === undefined
+          ? detail?.confirmation
+          : decodeConfirmation(payload.confirmation)
     throw new Refused(
       message ?? `The delete request failed (${String(response.status)}).`,
       confirmation,

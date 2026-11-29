@@ -174,6 +174,33 @@ describe('workspaces overview', { timeout: 120_000 }, () => {
     }
   })
 
+  it('counts a row without an issuable confirmation as in use, like the cleanup sheet', async () => {
+    const paths = await fixture()
+    const flagged = join(paths.container, 'lane-flagged')
+    git(paths.root, ['worktree', 'add', '-q', '-b', 'lane-flagged', flagged])
+    await writeFile(join(flagged, 'flag.txt'), 'committed\n', 'utf8')
+    git(flagged, ['add', 'flag.txt'])
+    git(flagged, ['commit', '-qm', 'flagged work'])
+    git(flagged, ['update-index', '--assume-unchanged', 'flag.txt'])
+    await writeFile(join(flagged, 'flag.txt'), 'edited\n', 'utf8')
+    const host = hostFor(paths)
+    try {
+      await host.identify(paths.root)
+      const payload = (await (
+        await get(createWorktreeRoutes(host.routes), WORKTREE_OVERVIEW_ROUTE, { session: 's1' })
+      ).json()) as OverviewPayload
+      const row = payload.workspaces[0]
+      expect(row?.linked).toBe(2)
+      expect(row?.safe.count).toBe(1)
+      // The flagged edit cannot receive a force confirmation, so it is locked
+      // in the same bucket as the cleanup sheet instead of counted as review.
+      expect(row?.review.count).toBe(0)
+      expect(row?.inUse.count).toBe(1)
+    } finally {
+      host.dispose()
+    }
+  })
+
   it('dedupes two session directories of one Git common directory into one row', async () => {
     const paths = await fixture()
     await mkdir(join(paths.root, 'packages', 'nested'), { recursive: true })
@@ -188,6 +215,32 @@ describe('workspaces overview', { timeout: 120_000 }, () => {
       ).json()) as OverviewPayload
       expect(payload.workspaces).toHaveLength(1)
       expect(payload.workspaces[0]?.current).toBe(true)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('waits for a delayed catalog enrollment before listing workspaces', async () => {
+    const first = await fixture()
+    const second = await fixture()
+    const host = hostFor(first, {
+      readIdentity: async (workspace) => {
+        // Delay only the second catalog discovery, as a slow identity read does.
+        if (workspace === second.root) {
+          await new Promise((resolve) => setTimeout(resolve, 250))
+        }
+        return resolveRepositoryIdentity(workspace)
+      },
+    })
+    try {
+      const one = host.enroll(first.root)
+      const two = host.enroll(second.root)
+      const response = get(createWorktreeRoutes(host.routes), WORKTREE_OVERVIEW_ROUTE)
+      const payload = (await (await response).json()) as OverviewPayload
+      await Promise.all([one, two])
+      expect(payload.workspaces).toHaveLength(2)
+      // An idle catalog enrollment must not arm a sweep schedule.
+      expect(host.scheduleCount()).toBe(0)
     } finally {
       host.dispose()
     }

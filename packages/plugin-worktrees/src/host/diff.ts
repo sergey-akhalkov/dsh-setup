@@ -59,6 +59,17 @@ export interface DiffReview {
   readonly truncatedReason?: string
 }
 
+/** Cut bytes to at most `max` without ending inside a UTF-8 sequence. */
+function cutUtf8(bytes: Buffer, max: number): Buffer {
+  let end = Math.min(max, bytes.length)
+  while (end > 0) {
+    const slice = bytes.subarray(0, end)
+    if (Buffer.from(slice.toString('utf8'), 'utf8').equals(slice)) return slice
+    end -= 1
+  }
+  return Buffer.alloc(0)
+}
+
 /** Stops the merged output at the fixed caps. */
 class ReviewBudget {
   private bytes = 0
@@ -99,7 +110,9 @@ class ReviewBudget {
       this.mark(`more than ${String(DIFF_MAX_LINES)} diff lines`)
     }
     if (Buffer.byteLength(cut) > remainingBytes) {
-      cut = Buffer.from(cut).subarray(0, remainingBytes).toString('utf8')
+      // Trim at a complete character boundary: a byte slice inside a multibyte
+      // character decodes to U+FFFD and would exceed the transmitted cap.
+      cut = cutUtf8(Buffer.from(cut), remainingBytes).toString('utf8')
       truncated = true
       this.mark(`more than ${String(DIFF_MAX_BYTES)} bytes of diff`)
     }
@@ -341,22 +354,8 @@ async function reviewCommits(
   const cwd = facts.checkout.path
   const head = facts.checkout.head
   const range = `${baseCommit}..${head}`
-  // File changes are measured from the merge base, not the base tip: a branch
-  // behind the base has no changes of its own even though `base..head` is empty.
-  let diffBase = baseCommit
-  try {
-    const { text } = await readGitText(['merge-base', baseCommit, head], cwd, git, 4096)
-    const resolved = text
-      .split('\n')
-      .map((line) => line.trim())
-      .find((line) => line !== '')
-    if (resolved === undefined) throw new Error('git reported no merge base')
-    diffBase = resolved
-  } catch (error) {
-    budget.mark(`the merge base could not be read: ${errorText(error)}`)
-    return { commits: [], complete: false, files: [] }
-  }
-  const diffRange = `${diffBase}..${head}`
+  // The commit list is independent of merge-base: unrelated histories still
+  // have commits outside the base that the owner must see before deleting.
   let commits: ReviewedCommit[] = []
   let complete = false
   try {
@@ -382,6 +381,24 @@ async function reviewCommits(
     budget.mark(`the commits could not be listed: ${errorText(error)}`)
     return { commits: [], complete: false, files: [] }
   }
+  // File changes are measured from the merge base, not the base tip: a branch
+  // behind the base has no changes of its own even though `base..head` is empty.
+  // An unrelated history has no merge base; the commits above stay readable,
+  // only the file comparison is unavailable.
+  let diffBase = baseCommit
+  try {
+    const { text } = await readGitText(['merge-base', baseCommit, head], cwd, git, 4096)
+    const resolved = text
+      .split('\n')
+      .map((line) => line.trim())
+      .find((line) => line !== '')
+    if (resolved === undefined) throw new Error('git reported no merge base')
+    diffBase = resolved
+  } catch (error) {
+    budget.mark(`the merge base could not be read: ${errorText(error)}`)
+    return { commits, complete, files: [] }
+  }
+  const diffRange = `${diffBase}..${head}`
 
   let statuses = new Map<string, string>()
   try {

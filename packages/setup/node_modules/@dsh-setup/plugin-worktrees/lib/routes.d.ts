@@ -213,6 +213,11 @@ export interface WorktreeViews {
     measure(workspace: string, rescan: boolean, expectedCommonDir?: string): Promise<Map<string, WireSize>>;
     /** The cached sizes of the given paths; never scans. */
     cachedSizes(paths: readonly string[]): ReadonlyMap<string, WireSize>;
+    /**
+     * The recorded report-write failure of a Host-issued id, readable without a
+     * fresh repository lookup so an unverifiable identity cannot hide it.
+     */
+    retainedFailure?(id: string): ReportFailure | undefined;
 }
 /** What the routes need from the Host wiring. */
 export interface WorktreeRoutesHost {
@@ -222,7 +227,7 @@ export interface WorktreeRoutesHost {
     workspaceOf(sessionId: string): string | undefined;
     readRepository(workspace: string): Promise<RepositoryFacts>;
     /** A focused re-read of one candidate, used immediately before a removal. */
-    readCandidate(workspace: string, path: string, expectedCommonDir?: string): Promise<CandidateRead | undefined>;
+    readCandidate(workspace: string, path: string, expectedCommonDir?: string, expectedCommonId?: string): Promise<CandidateRead | undefined>;
     /** One bounded status-only inventory at a checkout path. */
     readonly readStatus?: (path: string) => Promise<{
         readonly changed: readonly ChangedFile[];
@@ -247,6 +252,8 @@ export interface WorktreeRoutesHost {
     /** The workspace registry; tests and hosts without it register the base routes only. */
     readonly views?: WorktreeViews;
 }
+/** Whether the Host can review and confirm a force delete for this row. */
+export declare function rowConfirmable(row: PlannedWorktree, facts: WorktreeFacts | undefined, baseCommit: string | undefined, liveAgents: number): boolean;
 /**
  * The sha256 of the exact head, its branch ref or detached state, the full
  * commits outside the base branch, the content of every changed file (a symlink
@@ -254,7 +261,7 @@ export interface WorktreeRoutesHost {
  * paths. A new path, new working content, an index-only change, another commit,
  * a changed head, or a detach/rebranch changes it.
  */
-export declare function worktreeFingerprint(facts: WorktreeFacts, baseCommit: string): Promise<{
+export declare function worktreeFingerprint(facts: WorktreeFacts, baseCommit: string, git?: GitOptions): Promise<{
     fingerprint: string;
     commits: readonly string[];
     commitsComplete: boolean;

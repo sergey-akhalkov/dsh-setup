@@ -212,7 +212,9 @@ describe('machine-local report store', () => {
     expect(await store.write(report(AT))).toBe(true)
     same = false
     expect(await store.list()).toEqual([])
-    expect(store.failure?.message).toContain('identity changed')
+    // A read diagnostic never replaces the write-failure record.
+    expect(store.failure).toBeUndefined()
+    expect(store.readFailure?.message).toContain('identity changed')
   })
 
   it('refuses a store root inside a checkout', async () => {
@@ -270,5 +272,120 @@ describe('machine-local report store', () => {
     expect(store.failure?.message).toContain('identity changed')
     const names = await readdir(storeDirectory(root))
     expect(names.filter((name) => name.includes('.tmp'))).toEqual([])
+  })
+
+  it('keeps the stored write failure when a later history read fails', async () => {
+    const root = await newDirectory()
+    let same = true
+    const store = storeFor(root, 'repo-a', async () => same)
+    same = false
+    expect(await store.write(report(AT))).toBe(false)
+    const written = store.failure
+    expect(written?.message).toContain('identity changed')
+    expect(await store.list()).toEqual([])
+    expect(store.failure).toBe(written)
+    expect(store.readFailure).toBeDefined()
+  })
+
+  it('lets the first identity check succeed and discards legacy records on a later mismatch', async () => {
+    const primary = await newDirectory()
+    const root = await newDirectory()
+    const legacy = join(primary, '.dsh', 'worktrees', 'reports')
+    await mkdir(legacy, { recursive: true })
+    await writeFile(
+      join(legacy, reportName(new Date(AT))),
+      JSON.stringify(report(AT, 'legacy')),
+      'utf8',
+    )
+    const directory = storeDirectory(root)
+    await mkdir(directory, { recursive: true })
+    const current = report(AT + 1, 'startup')
+    await writeFile(join(directory, reportName(new Date(AT + 1))), JSON.stringify(current), 'utf8')
+    let checks = 0
+    const store = new ReportStore(primary, {
+      root,
+      repositoryId: 'repo-a',
+      verify: async () => {
+        checks += 1
+        return checks < 3
+      },
+    })
+    const listed = await store.list()
+    // The machine-local report stays; the legacy record is discarded.
+    expect(listed).toHaveLength(1)
+    expect(listed[0]?.trigger).toBe('startup')
+    expect(store.readFailure?.message).toContain('legacy')
+  })
+
+  it('refuses a checkout registered around the store after enrolment', async () => {
+    const checkout = await newDirectory()
+    const root = join(checkout, 'state-reports')
+    const store = new ReportStore(checkout, {
+      root,
+      repositoryId: 'repo-a',
+      refreshCheckouts: async () => [checkout],
+    })
+    expect(await store.write(report(AT))).toBe(false)
+    expect(store.failure?.message).toContain('inside a checkout')
+  })
+
+  it('refuses disk access when the checkout boundaries cannot be refreshed', async () => {
+    const root = await newDirectory()
+    const store = new ReportStore('/repo/primary', {
+      root,
+      repositoryId: 'repo-a',
+      refreshCheckouts: async () => {
+        throw new Error('the checkout listing failed')
+      },
+    })
+    expect(await store.write(report(AT))).toBe(false)
+    expect(store.failure?.message).toContain('boundaries could not be verified')
+    expect(await store.list()).toEqual([])
+  })
+
+  it('publishes a first report beneath a host-state junction', async ({ skip }) => {
+    const real = await newDirectory()
+    const link = await newDirectory()
+    const linked = join(link, 'state')
+    try {
+      await symlink(real, linked, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      skip()
+      return
+    }
+    const store = new ReportStore('/repo/primary', {
+      root: join(linked, 'worktree-reports'),
+      repositoryId: 'repo-a',
+    })
+    expect(await store.write(report(AT))).toBe(true)
+    expect(await store.list()).toHaveLength(1)
+  })
+
+  it('refuses a legacy report directory that resolves outside the primary', async ({ skip }) => {
+    const primary = await newDirectory()
+    const sibling = await newDirectory()
+    const legacy = join(primary, '.dsh', 'worktrees', 'reports')
+    await mkdir(join(primary, '.dsh', 'worktrees'), { recursive: true })
+    await mkdir(join(sibling, '.dsh', 'worktrees', 'reports'), { recursive: true })
+    await writeFile(
+      join(sibling, '.dsh', 'worktrees', 'reports', reportName(new Date(AT))),
+      JSON.stringify(report(AT)),
+      'utf8',
+    )
+    try {
+      await symlink(
+        join(sibling, '.dsh', 'worktrees', 'reports'),
+        legacy,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      )
+    } catch {
+      skip()
+      return
+    }
+    const listed = await new ReportStore(primary, {
+      root: await newDirectory(),
+      repositoryId: 'repo-a',
+    }).list()
+    expect(listed).toEqual([])
   })
 })
