@@ -33,7 +33,7 @@ guidance](serena.md) trigger, which add about 0.2k tokens each per step; with bo
 cost is about 2.4k. The table above counts only the two contributions this page owns.
 
 The contract is a hard budget, not a preference: `packages/plugin-working-principles/test/budget.test.ts`
-fails when the registered section (contract plus its footer) exceeds 1575 estimated tokens, where a
+fails when the registered section (contract plus its footer) exceeds 1,500 estimated tokens, where a
 token is estimated as one quarter of the UTF-8 byte count. Raise the budget only as a deliberate
 decision, because it is paid on every step of every session.
 
