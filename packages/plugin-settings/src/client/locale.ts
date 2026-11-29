@@ -64,6 +64,8 @@ export const EN: Readonly<Record<string, string>> = {
     'The Hindsight server address, server mode, autostart switch, and export timers: the export timer is created during apply, and the machine-local hindsight-export.json overrides them.',
   fileOnlyGoalSwitches:
     'The goal-continuity checkpoint enable, automation, and periodic switches: they install tools, guards, and listeners during apply.',
+  fileOnlyCheckpointMaxBlocks:
+    'The goal-continuity checkpoint.maxBlocks refusal cap: the shipped composition sets checkpoint.automation: false, so the active close is the workflows retro, whose settings.maxBlocks owns the refusal budget; a goal-continuity edit reaches no consumer.',
   fileOnlyWatchdogs:
     'The goal-continuity idle watchdog timers: the timer is created only when its initial value is positive.',
   fileOnlyMirrored:
@@ -104,6 +106,8 @@ export const EN: Readonly<Record<string, string>> = {
   formResetting: 'Resetting…',
   formDiscard: 'Discard changes',
   formSaved: 'Saved and applied to the running plugin.',
+  applyReadOnly:
+    'The profile became read-only while applying; this row was not written and its draft is kept.',
   formNoChanges: 'No change to save.',
   formConflict:
     'Another writer changed this row. The stored value is unchanged and your draft is kept.',
@@ -129,9 +133,9 @@ export const EN: Readonly<Record<string, string>> = {
   importButton: 'Import settings',
   helpTitle: 'How import and export work',
   helpExport:
-    'Export writes only the portable explicit values of these rows. Secrets, expressions, lists, maps, and disabled fields are excluded and counted.',
+    'Export writes only the portable explicit values of these rows. Secrets the Host reports, expressions, lists, maps, and disabled fields are excluded and counted. On DSH 0.2.2-rc.5 the Host can drop an ancestor secret role around volatile children, so a child under a secret parent may be exported (issue #29); every role the Host preserves stays excluded.',
   importHint:
-    'Import applies only the values the file names and never removes a value; a re-import of an export is a no-op. Each row is written atomically, and a rejected row does not block the others. Import preserves effective values, not stored override records: if the write makes a row equal to its inherited config, the Host may drop the stored explicit-default records, and their effective values are unchanged.',
+    'Import applies only the values the file names and never emits an unset; a re-import of an export is a no-op. Each row is written atomically, and a rejected row does not block the others. On DSH 0.2.2-rc.5 the Host may drop an unnamed sibling property of a volatile object when it rebuilds the row (issue #29). Import preserves effective values, not stored override records: if the write makes a row equal to its inherited config, the Host may drop the stored explicit-default records, and their effective values are unchanged.',
   importChosen: 'Selected file: {name}',
   importInvalid: 'The file was not applied: {reason}',
   importMissingFile: 'Choose a JSON settings file first.',
@@ -156,6 +160,7 @@ export const EN: Readonly<Record<string, string>> = {
   footerBusy: 'Applying changes now.',
   statusClean: 'No unsaved changes.',
   statusUnsaved: '{count} row(s) with unsaved changes.',
+  statusUnsavedRows: '{count} row(s) with unsaved changes: {names}.',
   statusApplying: 'Applying changes…',
   statusApplyingRow: 'Applying {name}…',
   statusApplied: 'Last applied: {count} row(s).',

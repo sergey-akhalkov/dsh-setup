@@ -290,11 +290,16 @@ export function buildFormModel(namespace: NamespaceView): FormModel {
     }
     return count
   }
+  // The projection can hand an empty object for an inherited-only hidden root;
+  // only a stored value counts as an exclusion.
+  const hiddenRootStored =
+    namespace.user !== undefined &&
+    !(isPlainObject(namespace.user) && Object.keys(namespace.user).length === 0)
   const hiddenExcluded =
     root === undefined
       ? 0
       : root.meta?.hidden === true
-        ? secretAt(secrets, []) || !hasPath(namespace.user, []) || isExpression(namespace.user)
+        ? secretAt(secrets, []) || !hiddenRootStored || isExpression(namespace.user)
           ? 0
           : 1
         : countHidden(root, [])

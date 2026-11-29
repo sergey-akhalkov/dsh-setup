@@ -664,7 +664,7 @@ const configSchema: ReturnType<typeof z.object> = z.object({
     enabled: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.enabled),
     minToolCalls: z.natural().default(DEFAULT_CHECKPOINT_CONFIG.minToolCalls),
     requireWrite: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.requireWrite),
-    maxBlocks: boundedInteger('maxBlocks').default(DEFAULT_CHECKPOINT_CONFIG.maxBlocks).volatile(),
+    maxBlocks: boundedInteger('maxBlocks').default(DEFAULT_CHECKPOINT_CONFIG.maxBlocks),
     enforceParallel: z.boolean().default(DEFAULT_CHECKPOINT_CONFIG.enforceParallel),
     maxMessageChars: boundedInteger('maxMessageChars')
       .default(DEFAULT_CHECKPOINT_CONFIG.maxMessageChars)
@@ -679,14 +679,18 @@ const configSchema: ReturnType<typeof z.object> = z.object({
 })
 
 /**
- * Cordis's schema hook. Four decision-time fields are volatile, so a settings
+ * Cordis's schema hook. Three decision-time fields are volatile, so a settings
  * write updates them in place: `defaultOnPending` is read per ask answer, and
- * `checkpoint.maxBlocks`, `maxMessageChars`, and `laneStaleCheckpoints` are
- * read per checkpoint close and request. The remaining fields stay ordinary
- * because changing them at runtime cannot be honored (registration-bound
- * switches, mirrored thresholds, timers), and `resolveConfig` still validates
- * every value fail-loud at load. The wrapper refuses an explicit null that a
- * schema default would otherwise turn into the default value.
+ * `checkpoint.maxMessageChars` and `laneStaleCheckpoints` are read per
+ * checkpoint close and request. `checkpoint.maxBlocks` stays ordinary: the
+ * shipped composition sets `checkpoint.automation: false`, so the active close
+ * is the workflows `retro` run, whose cached `settings.maxBlocks` owns the
+ * refusal budget, and a goal-continuity live edit would reach no consumer. The
+ * remaining fields stay ordinary because changing them at runtime cannot be
+ * honored (registration-bound switches, mirrored thresholds, timers), and
+ * `resolveConfig` still validates every value fail-loud at load. The wrapper
+ * refuses an explicit null that a schema default would otherwise turn into the
+ * default value.
  */
 export const Config: ReturnType<typeof z.object> = new Proxy(configSchema, {
   apply(target, thisArg, args: [unknown, unknown?]) {

@@ -25,8 +25,8 @@ interface FakeBehaviour {
   readonly mutate?: (call: FakeCall, index: number) => Promise<boolean> | boolean
   /** Per-row current writability, as each controller reports it. */
   readonly writable?: (id: string) => boolean
-  /** Per-row current effective values, as each controller snapshot reports them. */
-  readonly value?: (id: string) => unknown
+  /** The current mirror entries the unchanged re-read consults. */
+  readonly namespaces?: () => readonly { readonly ns: string; readonly value: unknown }[]
   /** Current profile writability, as the describe snapshot reports it. */
   readonly profileWritable?: () => boolean
   /** A forced fresh read, as the installed mirror's `load` performs. */
@@ -54,19 +54,18 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
     status: behaviour.initialStatus ?? ('ready' as 'idle' | 'ready'),
     error: null as string | null,
   }
-  const snapshot = (writable: boolean, id: string): ConfigFormSnapshotLike => ({
+  const snapshot = (writable: boolean): ConfigFormSnapshotLike => ({
     revision: state.reloaded
       ? (behaviour.afterFreshRevision ?? behaviour.afterRevision ?? behaviour.revision ?? 3)
       : (behaviour.afterRevision ?? behaviour.revision ?? 3),
     writable,
-    ...(behaviour.value === undefined ? {} : { value: behaviour.value(id) }),
   })
   return {
     forms: {
       get(id: string) {
         reads.push(id)
         return {
-          getSnapshot: () => snapshot(behaviour.writable?.(id) ?? true, id),
+          getSnapshot: () => snapshot(behaviour.writable?.(id) ?? true),
           async mutate(ops: readonly SettingsOp[], revision?: number): Promise<boolean> {
             const call = { id, ops, ...(revision === undefined ? {} : { revision }) }
             calls.push(call)
@@ -82,14 +81,9 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
             ? {
                 writable: behaviour.profileWritable?.() ?? true,
                 hasDocument: true,
-                namespaces: [
-                  {
-                    ns: 'dsh-setup-worktrees',
-                    schema: {},
-                    value: undefined,
-                    revision: 3,
-                  },
-                ],
+                namespaces: (
+                  behaviour.namespaces?.() ?? [{ ns: 'dsh-setup-worktrees', value: undefined }]
+                ).map((entry) => ({ ...entry, schema: {}, revision: 3 })),
               }
             : undefined,
         }),
@@ -380,7 +374,9 @@ describe('apply-only import', () => {
   })
 
   it('writes nothing for an unchanged re-import of an export', async () => {
-    const { forms, calls } = fakeForms({ value: () => ({ ...VALUE, count: 7 }) })
+    const { forms, calls } = fakeForms({
+      namespaces: () => [{ ns: 'dsh-setup-worktrees', value: { ...VALUE, count: 7 } }],
+    })
     const row = settingsRow({ user: { count: 7 }, value: { ...VALUE, count: 7 } })
     const exported = JSON.stringify({
       version: 1,
@@ -398,7 +394,10 @@ describe('apply-only import', () => {
     let later = { ...VALUE, count: 3 }
     let releaseFirst: ((accepted: boolean) => void) | undefined
     const fake = fakeForms({
-      value: (id) => (id === 'dsh-setup-b' ? later : { ...VALUE }),
+      namespaces: () => [
+        { ns: 'dsh-setup-a', value: { ...VALUE } },
+        { ns: 'dsh-setup-b', value: later },
+      ],
       mutate: (call) => {
         if (call.id === 'dsh-setup-a') {
           return new Promise<boolean>((resolve) => {
@@ -432,6 +431,69 @@ describe('apply-only import', () => {
       },
     ])
     expect(fake.calls.map((call) => call.id)).toEqual(['dsh-setup-a'])
+  })
+
+  it('reports a conflict when an unchanged row leaves the mirror during an earlier write', async () => {
+    let removed = false
+    let releaseFirst: ((accepted: boolean) => void) | undefined
+    const fake = fakeForms({
+      namespaces: () =>
+        removed
+          ? [{ ns: 'dsh-setup-a', value: { ...VALUE } }]
+          : [
+              { ns: 'dsh-setup-a', value: { ...VALUE } },
+              { ns: 'dsh-setup-b', value: { ...VALUE } },
+            ],
+      mutate: (call) => {
+        if (call.id === 'dsh-setup-a') {
+          return new Promise<boolean>((resolve) => {
+            releaseFirst = resolve
+          })
+        }
+        return true
+      },
+    })
+    const rows = [settingsRow({ ns: 'dsh-setup-a' }), settingsRow({ ns: 'dsh-setup-b' })]
+    const pending = importSettings(
+      fake.forms,
+      rows,
+      doc({
+        'dsh-setup-a': { count: 7 },
+        'dsh-setup-b': { count: 3 },
+      }),
+    )
+    // Row b is removed while the a write is in flight.
+    removed = true
+    releaseFirst?.(true)
+    const outcome = await pending
+    if (!outcome.ok) throw new Error('unexpected refusal')
+    expect(outcome.results).toEqual([
+      { id: 'dsh-setup-a', status: 'applied' },
+      {
+        id: 'dsh-setup-b',
+        status: 'rejected',
+        classification: 'conflict',
+        reason: 'the row changed after the page read it',
+      },
+    ])
+    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-setup-a'])
+  })
+
+  it('treats -0 and 0 as the same unchanged value with no mutation', async () => {
+    const fake = fakeForms({
+      namespaces: () => [{ ns: 'dsh-setup-worktrees', value: { ...VALUE, count: 0 } }],
+    })
+    const row = settingsRow({ user: { count: 0 }, value: { ...VALUE, count: 0 } })
+    const outcome = await importSettings(
+      fake.forms,
+      [row],
+      '{"version":1,"settings":{"dsh-setup-worktrees":{"count":-0}}}',
+    )
+    expect(outcome).toEqual({
+      ok: true,
+      results: [{ id: 'dsh-setup-worktrees', status: 'unchanged' }],
+    })
+    expect(fake.calls).toEqual([])
   })
 
   it('rechecks writability before each row and keeps completed results', async () => {
@@ -670,6 +732,55 @@ describe('apply-only import', () => {
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results[0]).toMatchObject({ status: 'unconfirmed' })
     expect(outcome.results[0]?.reason).toContain('timeout')
+  })
+
+  it('refuses an unchanged row when a lost write leaves the snapshot stale', async () => {
+    let failed = false
+    // Row b changed in the profile while the refresh failed; the only readable
+    // value is the stale mirror, so the import must refuse, not report unchanged.
+    const held = { ...VALUE, count: 3 }
+    const forms: ConfigFormsLike = {
+      get: (id) => ({
+        getSnapshot: () => ({ revision: 3, writable: true }),
+        async mutate() {
+          if (id === 'dsh-setup-a') throw new Error('timeout')
+          return true
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error: failed ? 'refresh failed' : null,
+          view: {
+            writable: true,
+            hasDocument: true,
+            namespaces: [
+              { ns: 'dsh-setup-a', schema: {}, value: undefined, revision: 3 },
+              { ns: 'dsh-setup-b', schema: {}, value: held, revision: 3 },
+            ],
+          },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+        load: async () => {
+          failed = true
+          throw new Error('offline')
+        },
+      }),
+    }
+    const outcome = await importSettings(
+      forms,
+      [settingsRow({ ns: 'dsh-setup-a' }), settingsRow({ ns: 'dsh-setup-b' })],
+      doc({ 'dsh-setup-a': { count: 7 }, 'dsh-setup-b': { count: 3 } }),
+    )
+    if (!outcome.ok) throw new Error('unexpected refusal')
+    expect(outcome.results[0]).toMatchObject({ id: 'dsh-setup-a', status: 'unconfirmed' })
+    expect(outcome.results[1]).toEqual({
+      id: 'dsh-setup-b',
+      status: 'rejected',
+      classification: 'refused',
+      reason: 'the settings snapshot is stale and could not be refreshed',
+    })
   })
 
   it('rejects a non-integral step value before any mutation', async () => {

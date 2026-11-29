@@ -27,9 +27,11 @@ import { CheckpointHarness, type CheckpointHarnessOptions } from './checkpoint-h
 import { noticeText } from './harness.js'
 
 /**
- * The four converted fields are Schema volatile references read at decision
- * time: an ask assumption, a checkpoint close refusal, and the checkpoint
- * request all re-read them, so a settings edit needs no remount.
+ * The three converted fields are Schema volatile references read at decision
+ * time: an ask assumption and the checkpoint close/request re-read them, so a
+ * settings edit needs no remount. `checkpoint.maxBlocks` stays ordinary: the
+ * shipped composition sets `checkpoint.automation: false`, so the workflows
+ * `retro` run's cached `settings.maxBlocks` owns the refusal budget.
  */
 
 /** A mutable reference with the Schema volatile protocol. */
@@ -98,20 +100,6 @@ describe('volatile goal-continuity fields', () => {
     pending.push(created.cleanup)
     return created.harness
   }
-
-  it('re-reads checkpoint.maxBlocks on the next close refusal', async () => {
-    let maxBlocks = 10
-    const harness = await create({
-      config: { checkpoint: { maxBlocks: reference(() => maxBlocks) } } as never,
-    })
-    workingTurn(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(1)
-    maxBlocks = 1
-    await harness.turnStopping()
-    expect(harness.injected).toHaveLength(1)
-    expect(noticeText(harness.injected[0] as never)).toContain('UNCHECKED')
-  })
 
   it('re-reads checkpoint.maxMessageChars on the next close request', async () => {
     let maxMessageChars = 200
@@ -238,7 +226,7 @@ describe('volatile goal-continuity fields', () => {
     const bounded = Config({
       checkpoint: { maxBlocks: 0, maxMessageChars: 200, laneStaleCheckpoints: 1 },
     })
-    expect(bounded.checkpoint.maxBlocks.get()).toBe(0)
+    expect(bounded.checkpoint.maxBlocks).toBe(0)
     expect(bounded.checkpoint.maxMessageChars.get()).toBe(200)
     expect(bounded.checkpoint.laneStaleCheckpoints.get()).toBe(1)
     for (const [field, value] of [
@@ -267,33 +255,28 @@ describe('volatile goal-continuity fields', () => {
 
   it('resolves every converted field from its live reference', () => {
     let defaultOnPending = true
-    let maxBlocks = 3
     let maxMessageChars = 1200
     let laneStaleCheckpoints = 2
     const resolved = resolveConfig({
       defaultOnPending: reference(() => defaultOnPending),
       checkpoint: {
-        maxBlocks: reference(() => maxBlocks),
         maxMessageChars: reference(() => maxMessageChars),
         laneStaleCheckpoints: reference(() => laneStaleCheckpoints),
       },
     })
     expect([
       resolved.defaultOnPending,
-      resolved.checkpoint.maxBlocks,
       resolved.checkpoint.maxMessageChars,
       resolved.checkpoint.laneStaleCheckpoints,
-    ]).toEqual([true, 3, 1200, 2])
+    ]).toEqual([true, 1200, 2])
     defaultOnPending = false
-    maxBlocks = 5
     maxMessageChars = 400
     laneStaleCheckpoints = 7
     expect([
       resolved.defaultOnPending,
-      resolved.checkpoint.maxBlocks,
       resolved.checkpoint.maxMessageChars,
       resolved.checkpoint.laneStaleCheckpoints,
-    ]).toEqual([false, 5, 400, 7])
+    ]).toEqual([false, 400, 7])
   })
 })
 
@@ -353,10 +336,9 @@ describe('standalone projection', () => {
     }
   }
 
-  it('projects exactly the four live fields without the setup bundle', () => {
+  it('projects exactly the three live fields without the setup bundle', () => {
     expect(projected).toEqual([
       'checkpoint.laneStaleCheckpoints',
-      'checkpoint.maxBlocks',
       'checkpoint.maxMessageChars',
       'defaultOnPending',
     ])
@@ -372,7 +354,7 @@ describe('standalone projection', () => {
     expect(installed.resolveConfig({})).toEqual(DEFAULT_CONFIG)
   })
 
-  it('never projects a registration-bound, mirrored, or timer field', () => {
+  it('never projects a registration-bound, mirrored, timer, or shipped-file-only field', () => {
     for (const excluded of [
       'enabled',
       'watchdogSeconds',
@@ -386,6 +368,10 @@ describe('standalone projection', () => {
       'checkpoint.enforceParallel',
       'checkpoint.stepInterval',
       'checkpoint.bottleneckAge',
+      // The shipped composition sets checkpoint.automation false, so the
+      // workflows retro owns the active close and its settings.maxBlocks is
+      // the refusal budget; a goal-continuity edit would reach no consumer.
+      'checkpoint.maxBlocks',
     ]) {
       expect(projected).not.toContain(excluded)
     }

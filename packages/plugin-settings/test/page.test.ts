@@ -264,6 +264,25 @@ function secretNamespace(): NamespaceView {
   })
 }
 
+/** A file-only row whose map container holds one configured secret. */
+function nestedSecretFileNamespace(): NamespaceView {
+  return namespaceView({
+    ns: 'dsh-setup-vault',
+    schema: {
+      uid: 800,
+      refs: {
+        '800': { type: 'object', meta: {}, dict: { table: 801 } },
+        '801': { type: 'dict', meta: { default: {} }, inner: 802 },
+        '802': { type: 'string', meta: { role: 'secret' } },
+      },
+    },
+    secrets: [{ path: ['table', 'token'], set: true }],
+    user: { table: { token: 'configured' } },
+    value: { table: { token: 'configured' } },
+    base: {},
+  })
+}
+
 describe('settings page states', () => {
   it('lists a live row with its display name, row id, explicit marker, and status', () => {
     const tree = renderPage(
@@ -301,6 +320,9 @@ describe('settings page states', () => {
   it('shows the empty state when the mirror exposes no setup namespace', () => {
     const tree = renderPage(mirrorOf([]), noopForms)
     expect(textOf(tree)).toContain(t('listEmpty'))
+    // The file-only guidance stays reachable on a successful empty read.
+    expect(textOf(tree)).toContain(t('groupFile'))
+    expect(textOf(tree)).toContain(t('fileOnlySweepAt'))
   })
 
   it('groups every known row into a live section and a profile-file section', () => {
@@ -375,6 +397,8 @@ describe('settings page states', () => {
     expect(fileGroup?.props.open).toBe(true)
     expect(textOf(tree)).toContain('Question timeout')
     expect(textOf(tree)).not.toContain('Worktrees')
+    // A search that matches only profile-file cards keeps the category guidance.
+    expect(textOf(tree)).toContain(t('fileOnlySweepAt'))
   })
 
   it('shows the empty state with a clear-search action and restores the rows', () => {
@@ -420,6 +444,21 @@ describe('settings page states', () => {
     expect(textOf(tree)).toContain(t('statusUnsaved', { count: 1 }))
   })
 
+  it('names every staged row in the toolbar status, including a search-hidden row', () => {
+    const namespaces = [namespaceView(), namespaceView({ ns: 'dsh-setup-workflows' })]
+    let tree = renderPage(mirrorOf(namespaces), noopForms)
+    setInput(tree, 'dsh-setup-dsh-setup-workflows-count', '9')
+    tree = renderPage(mirrorOf(namespaces), noopForms)
+    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
+    tree = renderPage(mirrorOf(namespaces), noopForms)
+    setInput(tree, 'dsh-setup-search', 'workflows')
+    tree = renderPage(mirrorOf(namespaces), noopForms)
+    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')).toBeUndefined()
+    expect(textOf(tree)).toContain(
+      t('statusUnsavedRows', { count: 2, names: 'Workflows, Worktrees' }),
+    )
+  })
+
   it('keeps the profile-file guidance when no profile-file row is exposed', () => {
     const tree = renderPage(mirrorOf([namespaceView()]), noopForms)
     const group = walk(tree).find(
@@ -433,6 +472,26 @@ describe('settings page states', () => {
     expect(
       walk(group).filter((el) => el.type === 'article' && el.props['data-status'] === 'file'),
     ).toEqual([])
+  })
+
+  it('shows a nested configured secret on a file-only card and omits it from export', () => {
+    const namespace = nestedSecretFileNamespace()
+    const tree = renderPage(mirrorOf([namespace]), noopForms)
+    const text = textOf(tree)
+    expect(text).toContain(t('formNestedSecrets'))
+    expect(text).toContain('table.token')
+    expect(text).toContain(t('formSecretConfigured'))
+    const row = settingsRow({
+      ns: namespace.ns,
+      schema: namespace.schema,
+      secrets: namespace.secrets,
+      user: namespace.user,
+      value: namespace.value,
+      base: namespace.base,
+    })
+    const exported = exportDocument(settingsViewOf([row]))
+    expect(exported.document.settings).toEqual({})
+    expect(exported.excluded).toBe(2)
   })
 
   it('opens the profile-file section when a search names a row in it', () => {
@@ -507,6 +566,11 @@ describe('settings page states', () => {
     expect(textOf(tree)).toContain(t('helpTitle'))
     expect(textOf(tree)).toContain(t('helpExport'))
     expect(textOf(tree)).toContain(t('importHint'))
+    // The help qualifies both accepted Host exceptions under issue #29.
+    expect(textOf(tree)).toContain('DSH 0.2.2-rc.5')
+    expect(textOf(tree)).toContain('issue #29')
+    expect(textOf(tree)).toContain('ancestor secret role')
+    expect(textOf(tree)).toContain('unnamed sibling property')
     expect(
       walk(tree).find((el) => el.type === 'summary' && el.props.children === t('helpTitle')),
     ).toBeDefined()
@@ -619,6 +683,54 @@ describe('settings page states', () => {
     expect(button(tree, t('applying'))?.props.disabled).toBe(true)
     release?.(true)
     await flush()
+  })
+
+  it('rechecks writability before each row and keeps the skipped draft', async () => {
+    let writable = true
+    let release: ((accepted: boolean) => void) | undefined
+    const calls: string[] = []
+    const namespaces = [namespaceView(), namespaceView({ ns: 'dsh-setup-workflows' })]
+    const forms: ConfigFormsLike = {
+      get: (id) => ({
+        getSnapshot: () => ({ revision: 3, writable }),
+        mutate: async () => {
+          calls.push(id)
+          if (id === 'dsh-setup-workflows') {
+            return new Promise<boolean>((resolve) => {
+              release = resolve
+            })
+          }
+          return true
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error: null,
+          view: { writable, hasDocument: true, namespaces },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+      }),
+    }
+    let tree = renderPage(mirrorOf(namespaces), forms)
+    setInput(tree, 'dsh-setup-dsh-setup-workflows-count', '9')
+    tree = renderPage(mirrorOf(namespaces), forms)
+    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
+    tree = renderPage(mirrorOf(namespaces), forms)
+    click(tree, t('applyChanges'))
+    // The first row's write is in flight when the profile turns read-only.
+    writable = false
+    release?.(true)
+    await flush()
+    tree = renderPage(mirrorOf(namespaces), forms)
+    expect(calls).toEqual(['dsh-setup-workflows'])
+    // The skipped row receives no write, keeps its draft, and is named.
+    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('9')
+    expect(textOf(tree)).toContain(t('applyReadOnly'))
+    expect(textOf(tree)).toContain(t('statusApplyFailed', { names: 'Worktrees' }))
+    // The completed row's draft is cleared.
+    expect(inputById(tree, 'dsh-setup-dsh-setup-workflows-count')?.props.value).toBe('3')
   })
 
   it('uses the draft revision as the reset precondition', async () => {
@@ -1203,6 +1315,9 @@ describe('settings page states', () => {
     expect(textOf(tree)).toContain(t('statusFile'))
     expect(textOf(tree)).toContain(t('rowReasonSecret'))
     expect(textOf(tree)).not.toContain('hunter2')
+    // A root secret stays marker-free; only a nested container secret shows a
+    // presence marker.
+    expect(textOf(tree)).not.toContain(t('formNestedSecrets'))
     const file = {
       text: async () =>
         JSON.stringify({ version: 1, settings: { 'dsh-setup-secret': { count: 7 } } }),
@@ -1700,6 +1815,22 @@ describe('file-only note', () => {
       note: ['checkpoint enable', 'automation', 'periodic'],
       detail: ['checkpoint enable', 'automation', 'periodic'],
       design: ['checkpoint.enabled', 'automation', 'periodic'],
+    },
+    {
+      name: 'goal-continuity checkpoint.maxBlocks refusal cap',
+      note: [
+        'checkpoint.maxBlocks',
+        'checkpoint.automation: false',
+        'workflows retro',
+        'settings.maxBlocks',
+      ],
+      detail: [
+        'checkpoint.maxBlocks',
+        'checkpoint.automation: false',
+        'workflows retro',
+        'settings.maxBlocks',
+      ],
+      design: ['checkpoint.maxBlocks', 'automation: false', 'retro', 'settings.maxBlocks'],
     },
     {
       name: 'goal-continuity idle watchdog timers',
