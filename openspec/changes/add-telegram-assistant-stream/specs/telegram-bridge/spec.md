@@ -47,25 +47,36 @@ forwarded.
 
 ### Requirement: Streaming delivery limits
 
-A streamed message SHALL use the same `maxTextChars` trimming and audience gate as a completion, and
-SHALL consume one message from the group rate budget. A send and each retry MUST resolve an active,
-unarchived topic mapping; an ineligible mapping cancels the send instead of falling back to the
-General topic.
-
-#### Scenario: Oversized assistant message is trimmed
-
-- **WHEN** one assistant text message exceeds the configured cap
-- **THEN** its forwarded message is trimmed and marked like a completion
+A streamed message SHALL use the audience gate and SHALL consume one message from the group rate
+budget. Forwarding SHALL start when the assistant event arrives, not when the turn ends, and SHALL be
+delivered as group slots allow. A parse-entities plain-text fallback SHALL reserve its own group slot.
+A send and each retry MUST resolve an active, unarchived mapping; an ineligible mapping cancels the
+send instead of falling back to the General topic.
 
 #### Scenario: Every streamed message costs one rate-budget slot
 
 - **WHEN** a turn streams several assistant messages
 - **THEN** each message occupies one slot of the shared group queue
 
+#### Scenario: A short turn ends while its text waits for a slot
+
+- **WHEN** a turn ends while its streamed text is still queued for a group slot
+- **THEN** the text is delivered once and the completion is suppressed behind it
+
+#### Scenario: Plain fallback reserves a slot
+
+- **WHEN** Telegram rejects the formatted message with a parse-entities error
+- **THEN** the one plain-text retry waits for its own group slot
+
 #### Scenario: Topic replacement is honored
 
 - **WHEN** the topic's thread was replaced before the queued assistant message is dispatched
 - **THEN** the message is sent to the replacement thread
+
+#### Scenario: Recovering topic receives queued text
+
+- **WHEN** no thread exists at arrival but the topic activates before the outbox slot dispatches
+- **THEN** the queued text is sent to the newly active thread
 
 #### Scenario: Archived while queued is cancelled
 
@@ -79,13 +90,10 @@ General topic.
 
 ### Requirement: Formatted delivery
 
-Assistant-streamed text and turn completions SHALL be sent with Telegram `parse_mode: HTML`. The
-bridge SHALL escape `&`, `<`, and `>` in plain text and convert only `**bold**`/`__bold__` to `<b>`,
-`*italic*`/`_italic_` to `<i>`, backtick spans to `<code>`, fenced blocks to `<pre>`, `~~strike~~` to
-`<s>`, and `[label](url)` to an anchor when the URL is HTTP(S). Every other construct SHALL remain
-literal. Approval, question, and notice messages MUST NOT be formatted. The configured
-`maxTextChars` SHALL limit the visible text, not the added HTML tags. If Telegram rejects the entity
-markup, the message SHALL be retried once as plain text with the tags stripped.
+Assistant-streamed text and turn completions SHALL be sent with Telegram `parse_mode: HTML`. Plain
+`&`, `<`, and `>` SHALL be escaped, and only the supported Markdown markers become entities; every
+other construct SHALL remain literal. Approval, question, and notice messages MUST NOT be formatted,
+including an error notice retained until its topic activates.
 
 #### Scenario: Assistant Markdown becomes entities
 
@@ -97,38 +105,70 @@ markup, the message SHALL be retried once as plain text with the tags stripped.
 - **WHEN** assistant text contains a literal `<b>` tag or an ampersand
 - **THEN** the message displays the escaped characters rather than parsing them as entities
 
-#### Scenario: Entity rejection falls back once
-
-- **WHEN** Telegram rejects the formatted message with a parse-entities error
-- **THEN** one plain-text retry carries the visible text with the tags stripped
-
 #### Scenario: Actionable messages stay unformatted
 
 - **WHEN** the bridge sends an approval, question, or notice
 - **THEN** that send has no `parse_mode`
 
+### Requirement: Formatter boundaries
+
+Emphasis SHALL use matched delimiters with word boundaries, so `MAX_TEXT_CHARS` and `**alpha__` stay
+literal. Image syntax SHALL stay literal, a code-labeled link SHALL render the label, and HTTP(S)
+links SHALL allow balanced parentheses in the URL.
+
+#### Scenario: Mismatched and intraword markers stay literal
+
+- **WHEN** text contains `**alpha__`, `snake_case_name`, or `MAX_TEXT_CHARS`
+- **THEN** the markers are emitted as plain text
+
+#### Scenario: Images and code-labeled links
+
+- **WHEN** text contains `![alt](https://example.com/i.png)` or ``[`code`](https://example.com)``
+- **THEN** the image stays literal and the link renders its code label
+
+#### Scenario: Balanced parentheses in a URL
+
+- **WHEN** a link target is `https://en.wikipedia.org/wiki/Foo_(bar)`
+- **THEN** the anchor carries the complete URL
+
+### Requirement: Formatted text cap
+
+`maxTextChars` SHALL limit the visible text after markup parsing, so a short label with a long URL
+survives. Genuinely oversized formatted text SHALL be trimmed with whole entities preserved and tags
+balanced, and marked when trimmed.
+
+#### Scenario: Short label with a long URL survives
+
+- **WHEN** a link's visible label fits the cap but its URL source is longer than the cap
+- **THEN** the complete anchor is sent
+
+#### Scenario: Oversized formatted text is trimmed
+
+- **WHEN** the visible formatted text exceeds the cap
+- **THEN** it is trimmed, marked, and every opened entity is closed
+
 ### Requirement: Streaming under suspension
 
-Delivery eligibility SHALL be checked when the assistant event arrives. A message observed while
-delivery is suspended MUST be refused immediately, recorded for its turn, and warned about even when
-the session has no topic; it MUST NOT be queued. A send refused at dispatch, or when the first topic
-lookup returns no thread, SHALL be recorded the same way. Refused text MUST NOT be replayed after
-delivery resumes.
+Delivery eligibility SHALL be checked when the event arrives and again before the handler awaits the
+first topic lookup. A message observed while delivery is suspended MUST be refused immediately,
+recorded for its turn, and warned about even when the session has no topic; it MUST NOT be queued. A
+send refused at dispatch or at the first lookup SHALL be recorded the same way. Refused text MUST NOT
+be replayed after delivery resumes.
 
 #### Scenario: Suspension at arrival is explicit
 
 - **WHEN** an assistant text message arrives while delivery is suspended and the session has no topic
 - **THEN** it is not sent, one warning is recorded, and it is not replayed after resume
 
+#### Scenario: Gate closes before the first lookup and reopens before resume
+
+- **WHEN** the gate closes before the handler's first topic lookup and reopens before the handler runs
+- **THEN** the message is recorded as refused with a warning and the turn-end completion sends nothing
+
 #### Scenario: Suspension at dispatch is recorded
 
 - **WHEN** the gate closes after arrival but before the queued send dispatches
 - **THEN** the refused send is recorded and the turn-end completion does not replay it
-
-#### Scenario: Gate closes before the first topic lookup
-
-- **WHEN** the gate closes between arrival and the handler's first topic lookup, so no thread returns
-- **THEN** the message is recorded as refused with a warning and is not replayed after resume
 
 #### Scenario: Resume immediately before turn end sends nothing
 
@@ -137,9 +177,9 @@ delivery resumes.
 
 ### Requirement: Ambiguous send outcomes
 
-A send that fails with a forbidden error or whose transport outcome is unknown after a network timeout
-SHALL be recorded for its turn as refused or uncertain respectively, and warned about. Neither a
-duplicate event nor the turn-end completion MUST resend such an identity.
+A send that fails with a forbidden error, a network failure, or an ambiguous HTTP 5xx SHALL be recorded
+for its turn as refused or uncertain respectively, and warned about. Neither a duplicate event nor the
+turn-end completion MUST resend such an identity.
 
 #### Scenario: Forbidden send is refused
 
@@ -148,20 +188,97 @@ duplicate event nor the turn-end completion MUST resend such an identity.
 
 #### Scenario: Unknown transport outcome is not resent
 
-- **WHEN** a send fails with a network timeout that may have reached Telegram
-- **THEN** the identity is recorded as uncertain with a warning, and neither a duplicate event nor the
-  completion resends it
+- **WHEN** a send fails with a network timeout or a 504 that may have reached Telegram
+- **THEN** the identity is recorded as uncertain with a warning, a duplicate event makes no second
+  attempt, and the completion resends nothing
+
+### Requirement: Title adoption
+
+Every observed root-session event SHALL adopt the current host title on an existing active topic
+through the quiet rename path, keeping its working/idle marker. A missing or fallback title MUST NOT
+overwrite a stored real title, and an archived topic MUST NOT be renamed.
+
+#### Scenario: Untitled topic is promoted
+
+- **WHEN** a session's topic was created untitled and the host later supplies a title
+- **THEN** the next event renames the topic to the live title with its current marker
+
+#### Scenario: Adoption keeps the idle marker
+
+- **WHEN** a title is adopted and the turn ends before the edit is confirmed
+- **THEN** the idle rename carries the adopted title, not the old one
+
+#### Scenario: Archived topic is never renamed
+
+- **WHEN** a title change arrives after the topic was archived
+- **THEN** the stored title changes and no rename is sent
+
+### Requirement: Title normalization and retry
+
+Topic creation, the recorded retry, and every rename SHALL render a missing, empty, or legacy stored
+`Session ...` title as `Untitled`. A title edit skipped or failed while delivery was closed SHALL be
+retried on the next eligible event, and the stored title SHALL update only after Telegram accepts it.
+
+#### Scenario: Legacy stored title is renamed as Untitled
+
+- **WHEN** a stored topic title is a bare `Session abc12345` fragment
+- **THEN** its next quiet rename uses `Untitled`
+
+#### Scenario: Suspended title edit is retried
+
+- **WHEN** a title change is observed while delivery is suspended
+- **THEN** the next eligible event applies the edit and only then updates the stored title
+
+### Requirement: Reload scope
+
+Handled-identity suppression SHALL be scoped to one observer lifetime. After a mid-turn reload, a
+turn-end completion MAY resend the final assistant text once, including text delivered, refused, or
+left uncertain before the reload. Inbound journal entries and topic mappings are durable; the
+outbound queue and handled identities are memory only.
+
+#### Scenario: Refused and uncertain text may repeat once after reload
+
+- **WHEN** the observer is replaced mid-turn and the turn then ends
+- **THEN** the completion may carry the final text once, including a pre-reload refused or uncertain
+  message
+
+### Requirement: Completion delivery eligibility
+
+A completion observed while delivery is suspended at turn-end arrival MUST be refused with a warning
+and MUST NOT be retained. A completion whose topic is missing while delivery is enabled SHALL be
+retained and flushed exactly once when the topic activates; a later suspension SHALL leave it
+unflushed.
+
+#### Scenario: Suspended turn-end completion is refused
+
+- **WHEN** the gate is closed when the turn-end event arrives and delivery resumes before the handler
+- **THEN** no completion is sent or retained
+
+#### Scenario: Missing topic completion is retained
+
+- **WHEN** the turn ends while delivery is enabled and the session's topic is not yet active
+- **THEN** the completion is retained and flushed once the topic activates
 
 ## MODIFIED Requirements
 
 ### Requirement: Completion and error notifications
 
-A completed root-session turn MUST NOT send a completion message whose final assistant message
-identity was already delivered, refused, or left with an uncertain transport outcome during the turn.
-Otherwise it SHALL send at most one new message in its topic with the final assistant text, bounded to
-the configured cap and marked when trimmed, and SHALL keep the established fallback when the turn has
-no assistant text. An error SHALL send one message naming the session, and a paired `agent/error` and
-turn-end error MUST produce one message.
+A completed root-session turn with an eligible, unhandled final assistant message SHALL send exactly
+one completion message in its topic with that final text, bounded to the configured cap and marked
+when trimmed. It MUST NOT send when that identity was already delivered, refused, or left uncertain by
+this observer. A turn without assistant text SHALL keep the established fallback, and an error SHALL
+keep its single paired message.
+
+#### Scenario: Completion notifies once
+
+- **WHEN** a root session completes a turn with an eligible final assistant message that this
+  observer has not handled
+- **THEN** exactly one completion message carries that text in its topic
+
+#### Scenario: Oversized text is trimmed
+
+- **WHEN** the final text exceeds the configured cap
+- **THEN** it is trimmed and marked
 
 #### Scenario: Delivered final text is not repeated
 
@@ -182,11 +299,6 @@ turn-end error MUST produce one message.
 
 - **WHEN** a root session completes a turn without assistant text
 - **THEN** one fallback completion message marks the turn in its topic
-
-#### Scenario: Oversized completion is trimmed
-
-- **WHEN** the final text exceeds the configured cap
-- **THEN** it is trimmed and marked
 
 #### Scenario: Paired failure is one message
 

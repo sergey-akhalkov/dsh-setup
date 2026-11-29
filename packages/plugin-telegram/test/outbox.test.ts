@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { stripTelegramHtml } from '../src/host/format.js'
 import { Outbox, TRIM_MARKER, trimText } from '../src/host/outbox.js'
 import { TelegramError } from '../src/host/telegram-client.js'
 import { FakeClock, FakeTelegram, networkError } from './support/fakes.js'
@@ -169,6 +170,70 @@ describe('outbound queue', () => {
     expect(telegram.sent).toHaveLength(2)
     expect(telegram.sent[1]?.parseMode).toBeUndefined()
     expect(telegram.sent[1]?.text).toBe('bold <b>literal</b>')
+  })
+
+  it('keeps a short link label with a long URL under the cap', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    const url = `https://example.com/${'a'.repeat(200)}`
+    await outbox.send(1, `see [docs](${url})`, { format: 'html', maxChars: 20 })
+    const sent = telegram.sent.at(-1)
+    expect(sent?.text).toContain(`<a href="${url}">docs</a>`)
+    expect([...stripTelegramHtml(sent?.text ?? '')].length).toBeLessThanOrEqual(20)
+  })
+
+  it('trims genuinely oversized formatted text into valid entities', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    await outbox.send(1, `**${'bold '.repeat(40)}**`, { format: 'html', maxChars: 40 })
+    const text = telegram.sent.at(-1)?.text ?? ''
+    expect([...stripTelegramHtml(text)].length).toBeLessThanOrEqual(40)
+    expect(text.endsWith(TRIM_MARKER)).toBe(true)
+    const opens = [...text.matchAll(/<(b|i|s|code|pre|a)\b/gu)].length
+    const closes = [...text.matchAll(/<\/(b|i|s|code|pre|a)>/gu)].length
+    expect(opens).toBe(closes)
+  })
+
+  it('reserves a group slot for the plain fallback after a parse error', async () => {
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    const outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 3000,
+      now: clock.now,
+      sleep: clock.sleep,
+    })
+    telegram.sendErrors.push(
+      new TelegramError('bad-request', "Bad Request: can't parse entities: bad markup"),
+    )
+    await outbox.send(1, '**bold**', { format: 'html' })
+    expect(telegram.sent).toHaveLength(1)
+    expect(telegram.sent[0]?.at).toBeGreaterThanOrEqual(3000)
+  })
+
+  it('rechecks the shared deadline after a wait wakes', async () => {
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    let outbox: Outbox
+    let firstSleep = true
+    const sleep = async (ms: number): Promise<void> => {
+      clock.time += ms
+      if (firstSleep) {
+        firstSleep = false
+        outbox.deferGroup(5000)
+      }
+    }
+    outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 3000,
+      now: clock.now,
+      sleep,
+    })
+    await outbox.send(1, 'first')
+    await outbox.send(1, 'second')
+    expect(telegram.sent[1]?.at).toBeGreaterThanOrEqual(8000)
   })
 
   it('reports a permanent send failure and drops jobs after a group switch', async () => {

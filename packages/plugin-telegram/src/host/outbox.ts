@@ -3,7 +3,12 @@
  * short-term per-chat spacing, `retry_after`, coalesced topic-name edits,
  * typing actions, and text trimming.
  */
-import { formatTelegramHtml, isParseEntitiesError, stripTelegramHtml } from './format.js'
+import {
+  formatTelegramHtml,
+  isParseEntitiesError,
+  stripTelegramHtml,
+  trimFormattedHtml,
+} from './format.js'
 import type { InlineKeyboard, TelegramMessage } from './telegram-client.js'
 import { TelegramError } from './telegram-client.js'
 
@@ -190,9 +195,7 @@ export class Outbox {
     } = {},
   ): Promise<TelegramMessage> {
     const parseHtml = options.format === 'html'
-    // Trim the visible source first; HTML tags must never consume the visible cap.
-    const trimmed = trimText(text, options.maxChars ?? 3500)
-    const prepared = parseHtml ? formatTelegramHtml(trimmed) : trimmed
+    const prepared = this.prepare(text, options.maxChars ?? 3500, parseHtml)
     const generation = this.generation
     const force = options.force === true
     return this.enqueue(async () => {
@@ -231,8 +234,7 @@ export class Outbox {
     } = {},
   ): Promise<boolean> {
     const parseHtml = options.format === 'html'
-    const trimmed = trimText(text, options.maxChars ?? 3500)
-    const prepared = parseHtml ? formatTelegramHtml(trimmed) : trimmed
+    const prepared = this.prepare(text, options.maxChars ?? 3500, parseHtml)
     const generation = this.generation
     const force = options.force === true
     return this.enqueue(async () => {
@@ -562,11 +564,24 @@ export class Outbox {
     }
   }
 
-  /** Reserve one send slot for the group budget. */
+  /** Reserve one send slot for the group budget, rechecking a moved deadline. */
   private async gate(): Promise<void> {
-    const wait = this.nextAllowedAt - this.now()
-    if (wait > 0) await this.sleep(wait)
+    for (;;) {
+      const deadline = this.nextAllowedAt
+      const wait = deadline - this.now()
+      if (wait > 0) await this.sleep(wait)
+      // Another job can publish retry_after while this one sleeps.
+      if (this.nextAllowedAt <= deadline) break
+    }
     this.nextAllowedAt = this.now() + this.minIntervalMs
+  }
+
+  /** Trim the visible text, parsing markup first so tags never consume the cap. */
+  private prepare(text: string, maxChars: number, parseHtml: boolean): string {
+    if (!parseHtml) return trimText(text, maxChars)
+    if (maxChars <= 0) return ''
+    const marker = maxChars < [...TRIM_MARKER].length ? '…' : TRIM_MARKER
+    return trimFormattedHtml(formatTelegramHtml(text), maxChars, marker)
   }
 
   /** Apply `retry_after` to the shared group deadline. */
@@ -615,10 +630,10 @@ export class Outbox {
         })
       } catch (error) {
         if (parseHtml && !parseFallback && isParseEntitiesError(error)) {
-          // Telegram rejected the entity markup: resend the visible text once.
+          // Telegram rejected the entity markup: resend the visible text once,
+          // through the normal group gate so the fallback reserves its own slot.
           parseHtml = false
           parseFallback = true
-          attempts = 0
           text = stripTelegramHtml(text)
           continue
         }

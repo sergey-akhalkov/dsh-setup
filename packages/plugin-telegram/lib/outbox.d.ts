@@ -141,8 +141,10 @@ export declare class Outbox {
     idle(): Promise<void>;
     private enqueue;
     private pump;
-    /** Reserve one send slot for the group budget. */
+    /** Reserve one send slot for the group budget, rechecking a moved deadline. */
     private gate;
+    /** Trim the visible text, parsing markup first so tags never consume the cap. */
+    private prepare;
     /** Apply `retry_after` to the shared group deadline. */
     private applyFailurePolicy;
     private sendWithRetry;

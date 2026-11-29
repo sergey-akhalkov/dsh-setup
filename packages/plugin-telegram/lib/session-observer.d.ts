@@ -19,6 +19,8 @@ export declare class SessionObserver {
     private readonly openTurns;
     private readonly notifiedErrorTurns;
     private readonly streamed;
+    /** Highest turn whose end was handled per session; stale events never reopen it. */
+    private readonly closedTurns;
     /** One ordered chain per session: a stalled session never blocks another. */
     private readonly queues;
     /** The latest completion retained while the session's topic is not active. */
@@ -60,6 +62,8 @@ export declare class SessionObserver {
     /** The keyed handled-message state for one turn; another turn keeps its own. */
     private streamedTurn;
     private streamedKey;
+    /** Whether a turn's end was already handled for this session. */
+    private isClosedTurn;
     /**
      * Keep the latest completion and trigger the creation whose success flushes it,
      * so a mapping left `creating` by a reload or a failed retry still delivers.

@@ -35,3 +35,22 @@ state field, so no shared contract is serialized before the lane starts.
 - [x] 5.3 Record an uncertain identity on a network send failure, warn, and suppress duplicate-event and completion resends; test a transport that may have accepted the message before timing out.
 - [x] 5.4 Record a forbidden send as refused so the completion does not replay it after rights return, and test 403 → rights restored → turn end.
 - [x] 5.5 Retain the formatting choice with a retained completion and flush error notices as plain text; test a Markdown-shaped error retained before topic activation.
+
+## 6. Turn-boundary hardening — `packages/plugin-telegram/src/host/session-observer.ts`, `packages/plugin-telegram/src/host/topics.ts`, `packages/plugin-telegram/test/topics-observer.test.ts`, `packages/plugin-telegram/test/support/fakes.ts`
+
+- [x] 6.1 Key handled identities by session and turn, ignore events for closed turns behind a per-session watermark, and never resend from a repeated turn end or a late duplicate.
+- [x] 6.2 Read delivery eligibility before the first topic lookup so a gate closed at the lookup and reopened before resume still records the refusal with a warning.
+- [x] 6.3 Queue no-thread text through the live resolver, consult the workspace archive registry before creation or replacement, and send agent errors through the live resolver instead of a captured thread.
+- [x] 6.4 Capture delivery eligibility at turn-end arrival, refuse a suspended completion with its cleanup, and treat an ambiguous 5xx like a network outcome for suppression.
+- [x] 6.5 Test closed-turn duplicates, fast resume, topic recovery before the FIFO slot, suspended turn-end completions, 5xx uncertainty, archived-session creation, live-thread agent errors, reload scope for refused and uncertain text, and a short turn ending during a slot wait.
+
+## 7. Title adoption and legacy normalization — `packages/plugin-telegram/src/host/topics.ts`, `packages/plugin-telegram/test/topics-observer.test.ts`, `openspec/changes/add-telegram-assistant-stream/specs/telegram-bridge/spec.md`
+
+- [x] 7.1 Normalize legacy stored titles through `displayTitle` in every topic name, adopt the live title while keeping the marker, retry a gated or failed edit on the next eligible event, and update the stored title only after Telegram accepts it.
+- [x] 7.2 Test suspended-title retry, idle rename with the adopted title, legacy stored title rename, and the no-rename archived rule.
+
+## 8. Formatter and cap — `packages/plugin-telegram/src/host/format.ts`, `packages/plugin-telegram/src/host/outbox.ts`, `packages/plugin-telegram/test/format.test.ts`, `packages/plugin-telegram/test/outbox.test.ts`
+
+- [x] 8.1 Convert only matched, word-bounded emphasis, keep images and mismatched markers literal, render code-labeled links, and allow balanced parentheses in HTTP(S) URLs.
+- [x] 8.2 Apply `maxTextChars` to the rendered visible text so a short label with a long URL survives, trim oversized rendered text with whole entities and closed tags, reserve a group slot for the plain fallback, and recheck a moved shared deadline after each wake.
+- [x] 8.3 Test the supported and literal formatter pairs, images and code-labeled links, balanced URLs, short-label-long-URL, oversized rendered trimming, fallback slot use, and deadline recheck.
