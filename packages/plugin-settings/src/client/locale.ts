@@ -156,6 +156,8 @@ export const EN: Readonly<Record<string, string>> = {
   applying: 'Applying…',
   discardAll: 'Discard',
   footerNoChanges: 'No unsaved changes to apply.',
+  footerReady: '{count} row(s) ready to apply.',
+  footerReadOnly: 'Read-only profile: Apply changes and Discard are disabled.',
   footerInvalid: 'Fix the invalid value in {names}.',
   footerBusy: 'Applying changes now.',
   statusClean: 'No unsaved changes.',

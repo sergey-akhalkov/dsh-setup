@@ -220,6 +220,14 @@ function fileInput(tree: unknown): El {
   return input
 }
 
+function footerOf(tree: unknown): El | undefined {
+  return walk(tree).find((el) => el.type === 'footer' && el.props.className === 'dsh-setup-footer')
+}
+
+function footerStatusOf(tree: unknown): El | undefined {
+  return walk(footerOf(tree)).find((el) => el.type === 'p' && el.props.role === 'status')
+}
+
 function fireFile(tree: unknown, file: unknown, value = 'selected'): { value: string } {
   const target = { files: [file], value }
   ;(fileInput(tree).props.onChange as (event: { target: typeof target }) => void)({ target })
@@ -423,12 +431,7 @@ describe('settings page states', () => {
     expect(button(tree, t('importButton'))?.props.disabled).toBe(true)
     expect(button(tree, t('exportButton'))?.props.disabled).toBe(false)
     expect(fileInput(tree).props.disabled).toBe(true)
-    expect(
-      walk(tree).find(
-        (el) =>
-          el.type === 'p' && el.props.role === 'status' && el.props.children === t('readOnly'),
-      ),
-    ).toBeDefined()
+    expect(footerStatusOf(tree)?.props.children).toBe(t('footerReadOnly'))
   })
 
   it('keeps a staged draft and disables Discard when the profile turns read-only', () => {
@@ -441,7 +444,8 @@ describe('settings page states', () => {
     click(tree, t('discardAll'))
     tree = renderPage(mirrorOf([namespaceView()], false), noopForms)
     expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('7')
-    expect(textOf(tree)).toContain(t('statusUnsaved', { count: 1 }))
+    expect(textOf(tree)).toContain(t('statusUnsavedRows', { count: 1, names: 'Worktrees' }))
+    expect(footerStatusOf(tree)?.props.children).toBe(t('footerReadOnly'))
   })
 
   it('names every staged row in the toolbar status, including a search-hidden row', () => {
@@ -585,7 +589,7 @@ describe('settings page states', () => {
     let tree = renderPage(mirrorOf([namespaceView()]), forms)
     setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '7')
     tree = renderPage(mirrorOf([namespaceView()]), forms)
-    expect(textOf(tree)).toContain(t('statusUnsaved', { count: 1 }))
+    expect(textOf(tree)).toContain(t('statusUnsavedRows', { count: 1, names: 'Worktrees' }))
     expect(textOf(tree)).toContain(t('unsaved'))
     click(tree, t('applyChanges'))
     await flush()
@@ -604,7 +608,7 @@ describe('settings page states', () => {
     await flush()
     tree = renderPage(mirrorOf([namespaceView()]), forms)
     expect(textOf(tree)).toContain(t('formConflict'))
-    expect(textOf(tree)).toContain(t('statusUnsaved', { count: 1 }))
+    expect(textOf(tree)).toContain(t('statusApplyFailed', { names: 'Worktrees' }))
     expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('7')
   })
 
@@ -1187,7 +1191,7 @@ describe('settings page states', () => {
     tree = renderPage(snapshot, forms)
     expect(textOf(tree)).toContain('connection lost')
     expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('9')
-    expect(textOf(tree)).toContain(t('statusUnsaved', { count: 1 }))
+    expect(textOf(tree)).toContain(t('statusApplyFailed', { names: 'Worktrees' }))
   })
 
   it('keeps a dirty draft after an unconfirmed reset', async () => {
@@ -1271,12 +1275,41 @@ describe('settings page states', () => {
     expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.value).toBe('3')
   })
 
-  it('shows the footer no-changes reason when nothing is staged', () => {
+  it('renders one footer status line with the secondary and primary actions in order', () => {
     const tree = renderPage(mirrorOf([namespaceView()]), noopForms)
-    expect(button(tree, t('applyChanges'))?.props.disabled).toBe(true)
+    const footer = footerOf(tree)
+    expect(footer).toBeDefined()
+    const statuses = walk(footer).filter((el) => el.type === 'p' && el.props.role === 'status')
+    expect(statuses).toHaveLength(1)
+    expect(statuses[0]?.props.children).toBe(t('statusClean'))
+    expect(textOf(tree)).not.toContain(t('footerNoChanges'))
+    const actions = walk(footer).find((el) => el.props.className === 'dsh-setup-footer-actions')
+    expect(actions).toBeDefined()
+    expect(
+      walk(actions)
+        .filter((el) => el.type === 'Button')
+        .map((el) => el.props.children),
+    ).toEqual([t('discardAll'), t('applyChanges')])
     expect(button(tree, t('discardAll'))?.props.disabled).toBe(true)
-    expect(textOf(tree)).toContain(t('footerNoChanges'))
-    expect(textOf(tree)).toContain(t('statusClean'))
+    expect(button(tree, t('applyChanges'))?.props.disabled).toBe(true)
+    // One footer contract: 32px controls, an 8px gap, vertical padding, and a
+    // spacer keeping the last row clear of the sticky footer.
+    expect(PAGE_CSS).toMatch(/\.dsh-setup-footer-actions\s*\{[^}]*gap:\s*8px/)
+    expect(PAGE_CSS).toMatch(/\.dsh-setup-footer-actions\s*>\s*button\s*\{[^}]*height:\s*32px/)
+    expect(PAGE_CSS).toMatch(/\.dsh-setup-footer-spacer\s*\{[^}]*height:\s*72px/)
+    expect(PAGE_CSS).toMatch(/\.dsh-setup-footer\s*\{[^}]*padding:\s*12px 0/)
+  })
+
+  it('shows the ready count in the single footer status line', () => {
+    let tree = renderPage(mirrorOf([namespaceView()]), noopForms)
+    setInput(tree, 'dsh-setup-dsh-setup-worktrees-count', '9')
+    tree = renderPage(mirrorOf([namespaceView()]), noopForms)
+    expect(footerStatusOf(tree)?.props.children).toBe(t('footerReady', { count: 1 }))
+    expect(
+      walk(footerOf(tree)).filter((el) => el.type === 'p' && el.props.role === 'status'),
+    ).toHaveLength(1)
+    expect(button(tree, t('discardAll'))?.props.disabled).toBe(false)
+    expect(button(tree, t('applyChanges'))?.props.disabled).toBe(false)
   })
 
   it('exports the last successful snapshot after a failed refresh, including read-only', () => {
