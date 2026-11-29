@@ -93,7 +93,14 @@ describe('cli pre-flight', () => {
 describe('cli decisions through an injected spawn', () => {
   const target = fileURLToPath(new URL('./verify-runtime.test.ts', import.meta.url))
   const fake =
-    (options: { status?: number; empty?: boolean; emptyResults?: boolean } = {}) =>
+    (
+      options: {
+        status?: number
+        empty?: boolean
+        emptyResults?: boolean
+        caseStatus?: string
+      } = {},
+    ) =>
     (_command: string, args: readonly string[]): { status: number } => {
       // Take measurable time so a small positive budget is genuinely exceeded.
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
@@ -111,7 +118,7 @@ describe('cli decisions through an injected spawn', () => {
                       name: target,
                       startTime: 0,
                       endTime: 1,
-                      assertionResults: [{ status: 'passed' }],
+                      assertionResults: [{ status: options.caseStatus ?? 'passed' }],
                     },
                   ],
           }),
@@ -127,6 +134,9 @@ describe('cli decisions through an injected spawn', () => {
     expect(run([], fake({ status: 1 }))).toBe(1)
     expect(run([], fake({ empty: true }))).toBe(1)
     expect(run([], fake({ emptyResults: true }))).toBe(1)
+    // A named file whose cases were only skipped or only todo never ran a case.
+    expect(run([], fake({ caseStatus: 'skipped' }))).toBe(1)
+    expect(run([], fake({ caseStatus: 'todo' }))).toBe(1)
     expect(run(['--budget', '0.001'], fake())).toBe(1)
     expect(run(['--budget', '600'], fake())).toBe(0)
   })
