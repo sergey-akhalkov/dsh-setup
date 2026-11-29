@@ -157,9 +157,15 @@ export class TopicManager {
             this.renameArchived(topic);
         }
     }
-    /** The current thread id for one session, resolved at notification send time. */
+    /**
+     * The thread id for a notification send, resolved at dispatch: only an active,
+     * unarchived mapping may receive session text.
+     */
     currentThreadId(sessionId) {
-        return this.record(sessionId)?.threadId ?? undefined;
+        const topic = this.record(sessionId);
+        if (topic === undefined || topic.status !== 'active' || topic.archived)
+            return undefined;
+        return topic.threadId ?? undefined;
     }
     renameArchived(topic) {
         const threadId = topic.threadId;

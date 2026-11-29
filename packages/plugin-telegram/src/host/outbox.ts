@@ -148,6 +148,11 @@ export class Outbox {
     return this.chatId
   }
 
+  /** Whether the delivery gate is open; a message refused here must not be queued. */
+  get deliveryEnabled(): boolean {
+    return !this.closed && this.isEnabled()
+  }
+
   /** Send one new message, trimming it to the configured cap. */
   send(
     threadId: number | undefined,
@@ -174,16 +179,29 @@ export class Outbox {
     const trimmed = trimText(text, options.maxChars ?? 3500)
     const generation = this.generation
     const force = options.force === true
-    return this.enqueue(
-      async () =>
-        await this.sendWithRetry(threadId, trimmed, options.replyMarkup, generation, force),
-      force,
-    )
+    return this.enqueue(async () => {
+      const sent = await this.sendWithRetry(
+        threadId,
+        trimmed,
+        options.replyMarkup,
+        generation,
+        force,
+      )
+      if (sent === undefined) {
+        throw new TelegramError(
+          'suspended',
+          'the topic is no longer eligible; the send was cancelled',
+        )
+      }
+      return sent
+    }, force)
   }
 
   /**
    * Send one new message whose topic is resolved when the job actually runs, so
    * a quiet rename that repaired a missing thread is visible to the completion.
+   * An undefined resolution cancels the send: session text never falls back to
+   * the group's General topic or to an archived mapping.
    */
   sendResolved(
     resolveThread: () => number | undefined,
@@ -193,13 +211,22 @@ export class Outbox {
       readonly maxChars?: number
       readonly force?: boolean
     } = {},
-  ): Promise<void> {
+  ): Promise<boolean> {
     const trimmed = trimText(text, options.maxChars ?? 3500)
     const generation = this.generation
     const force = options.force === true
     return this.enqueue(async () => {
       const threadId = resolveThread()
-      await this.sendWithRetry(threadId, trimmed, options.replyMarkup, generation, force)
+      if (threadId === undefined) return false
+      const sent = await this.sendWithRetry(
+        threadId,
+        trimmed,
+        options.replyMarkup,
+        generation,
+        force,
+        resolveThread,
+      )
+      return sent !== undefined
     }, force)
   }
 
@@ -537,13 +564,20 @@ export class Outbox {
     markup: InlineKeyboard | null | undefined,
     generation: number,
     force: boolean,
-  ): Promise<TelegramMessage> {
+    revalidate?: () => number | undefined,
+  ): Promise<TelegramMessage | undefined> {
     let threadId = requestedThreadId
     let replaced = false
     let attempts = 0
     for (;;) {
       if (attempts > 0) await this.gate()
       attempts += 1
+      // The mapping can be archived or replaced while a retry waits.
+      if (revalidate !== undefined) {
+        const current = revalidate()
+        if (current === undefined) return undefined
+        threadId = current
+      }
       if (this.closed || generation !== this.generation) {
         throw new TelegramError('suspended', 'the group binding changed; the send was dropped')
       }

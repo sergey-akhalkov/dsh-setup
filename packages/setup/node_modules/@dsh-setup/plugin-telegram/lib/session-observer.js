@@ -1,9 +1,12 @@
-import { assistantTextMessageOf, assistantTextOfTurn, errorMessageOf, isRootSession, turnEndOf, } from './surfaces.js';
+import { assistantTextMessageOf, assistantTextMessageOfTurn, errorMessageOf, isRootSession, turnEndOf, } from './surfaces.js';
+import { TelegramError } from './telegram-client.js';
 /** Observes root sessions only; subagent and fork children stay silent. */
 export class SessionObserver {
     options;
     openTurns = new Map();
     notifiedErrorTurns = new Map();
+    // shortcut: handled identities live for one live turn; a mid-turn reload can
+    // repeat the final text at turn end, upgrade to a durable cursor if that matters.
     streamed = new Map();
     /** One ordered chain per session: a stalled session never blocks another. */
     queues = new Map();
@@ -25,6 +28,11 @@ export class SessionObserver {
     /** Observe one session event; handlers stay ordered per session and errors stay contained. */
     observe(session, event) {
         if (this.stopped || !isRootSession(session))
+            return;
+        // Arrival-time gate: refusing before the per-session queue keeps a message
+        // observed while delivery was closed from sending after the gate reopens.
+        const message = assistantTextMessageOf(event);
+        if (message !== undefined && this.refuseSuspended(session.id, message))
             return;
         this.enqueue(session.id, () => this.handle(session, event), `session event handling failed for ${session.id}`);
     }
@@ -81,7 +89,7 @@ export class SessionObserver {
         // The retained turn has ended, so the freshly linked topic starts idle.
         this.options.topics.rename(sessionId, 'idle');
         void this.options.outbox
-            .sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? target, text, {
+            .sendResolved(() => this.options.topics.currentThreadId(sessionId), text, {
             maxChars: this.options.maxTextChars,
         })
             .catch((error) => {
@@ -145,11 +153,14 @@ export class SessionObserver {
         const streamed = this.streamed.get(sessionId);
         this.streamed.delete(sessionId);
         if (end.kind === 'completed') {
-            const text = assistantTextOfTurn(session.snapshotEvents(), end.turn) ??
-                '(the turn completed without assistant text)';
-            // The turn's last assistant text already reached its topic as its own message.
-            if (streamed?.turn === end.turn && streamed.lastText === text)
+            const final = assistantTextMessageOfTurn(session.snapshotEvents(), end.turn);
+            const text = final?.text ?? '(the turn completed without assistant text)';
+            // A message this turn already delivered or refused is never repeated here.
+            if (final !== undefined &&
+                streamed?.turn === end.turn &&
+                (streamed.delivered.has(final.messageId) || streamed.refused.has(final.messageId))) {
                 return;
+            }
             await this.sendCompletion(sessionId, text, title);
             return;
         }
@@ -169,22 +180,50 @@ export class SessionObserver {
             this.retainCompletion(sessionId, text, title);
             return;
         }
-        await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? threadId, text, { maxChars: this.options.maxTextChars });
+        await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), text, { maxChars: this.options.maxTextChars });
     }
     /** Forward one assistant text message, at most once per message identity. */
     async forwardAssistantText(sessionId, threadId, message) {
+        const streamed = this.streamedTurn(sessionId, message.turn);
+        if (streamed.delivered.has(message.messageId) || streamed.refused.has(message.messageId))
+            return;
         if (threadId === undefined)
             return;
+        try {
+            const sent = await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), message.text, { maxChars: this.options.maxTextChars });
+            if (sent)
+                streamed.delivered.add(message.messageId);
+        }
+        catch (error) {
+            // The gate can close after arrival but before this queued send dispatches.
+            if (error instanceof TelegramError && error.code === 'suspended') {
+                streamed.refused.add(message.messageId);
+                this.options.warn?.(`assistant message refused for ${sessionId}: ${errorMessageOf(error)}`);
+                return;
+            }
+            throw error;
+        }
+    }
+    /** Record a message observed while delivery is closed; true when it was refused. */
+    refuseSuspended(sessionId, message) {
+        if (this.options.outbox.deliveryEnabled)
+            return false;
+        const streamed = this.streamedTurn(sessionId, message.turn);
+        const known = streamed.delivered.has(message.messageId) || streamed.refused.has(message.messageId);
+        if (!known) {
+            streamed.refused.add(message.messageId);
+            this.options.warn?.(`assistant message refused for ${sessionId}: delivery is suspended`);
+        }
+        return true;
+    }
+    /** The handled-message state for one turn; a new turn starts empty. */
+    streamedTurn(sessionId, turn) {
         const current = this.streamed.get(sessionId);
-        const streamed = current !== undefined && current.turn === message.turn
-            ? current
-            : { turn: message.turn, forwarded: new Set() };
-        this.streamed.set(sessionId, streamed);
-        if (streamed.forwarded.has(message.messageId))
-            return;
-        streamed.forwarded.add(message.messageId);
-        await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? threadId, message.text, { maxChars: this.options.maxTextChars });
-        streamed.lastText = message.text;
+        if (current !== undefined && current.turn === turn)
+            return current;
+        const next = { turn, delivered: new Set(), refused: new Set() };
+        this.streamed.set(sessionId, next);
+        return next;
     }
     /**
      * Keep the latest completion and trigger the creation whose success flushes it,

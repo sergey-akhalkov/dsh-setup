@@ -10,32 +10,37 @@ turn completes. The owner asked to see each assistant text message as it happens
 ## What Changes
 
 - Forward every `assistant/message` session event of a root session that carries assistant text as
-  its own new message in that session's topic, in event order, while the turn runs. Only text blocks
-  are forwarded; tool-call blocks, tool results, and command events never reach the group.
+  its own new message in that session's topic, in event order, while the turn runs. Only string text
+  blocks are forwarded; tool-call blocks, tool results, command events, reasoning blocks, and
+  non-string text never reach the group.
 - Deduplicate by assistant message identity: one message produces one Telegram message even when the
-  same event is observed twice.
-- Keep the turn-end completion for text that was not streamed (the no-text fallback), and suppress
-  the completion when it would repeat the last streamed text.
-- Send streamed text through the existing topic resolution, outbox queue, audience gate, group rate
-  budget, `maxTextChars` trimming, suspension, and archive behavior. No new configuration or state.
-- Update the user documentation for the new behavior.
+  same event is observed twice, and an ID-less event never collides with an explicit `seq:`-shaped id.
+- Check delivery eligibility when the assistant event arrives; a message observed while delivery is
+  suspended is refused with a warning (even without a topic) and is never queued or replayed.
+- Require an active, unarchived topic mapping at dispatch and before each retry; a queued message or
+  retry is cancelled instead of reaching an archived thread or the General topic.
+- Keep the turn-end completion for text that was not streamed (including the no-text fallback), and
+  suppress the completion when this turn already delivered or refused that message identity.
+- Send streamed text through the existing outbox queue, audience gate, group rate budget, and
+  `maxTextChars` trimming. No new configuration or durable state.
+- Update the user documentation, including the mid-turn reload limit and the rate-budget cost.
 
 ## Capabilities
 
 ### Modified Capabilities
 
 - `telegram-bridge`: assistant text now arrives as one message per assistant message during the turn,
-  and the completion no longer repeats text that was already streamed.
+  a suspended message is refused once and never replayed, an archived mapping accepts no queued text,
+  and the completion no longer repeats a message this turn already handled.
 
 ## Impact
 
-- `packages/plugin-telegram/src/host/session-observer.ts` and `surfaces.ts`, with their tests.
+- `packages/plugin-telegram/src/host/session-observer.ts`, `surfaces.ts`, `outbox.ts`, and
+  `topics.ts`, with their tests.
 - `docs/telegram.md`, `docs/plugins.md`, the plugin README and package description, and the root
   README row.
-- A new delta spec under `openspec/changes/add-telegram-assistant-stream/specs/telegram-bridge/`.
-- Stacked on the open `add-telegram-bridge` change: the `telegram-bridge` capability is not yet in
-  the main specs, so this change's delta contains only ADDED requirements. Archive order is
-  `add-telegram-bridge` first; the added "Streamed completion suppression" requirement then
-  supersedes the completion-repeat clause in that change's "Completion and error notifications".
-- Message volume per turn grows; delivery stays within the existing group rate budget. No DSH core,
-  session format, or Telegram API change.
+- The delta spec under `openspec/changes/add-telegram-assistant-stream/specs/telegram-bridge/` now
+  MODIFIES the parent's "Completion and error notifications" requirement, so `add-telegram-bridge`
+  archives first and this change second.
+- Message volume per turn grows; every streamed message consumes one slot of the existing group rate
+  budget. No DSH core, session format, or Telegram API change.

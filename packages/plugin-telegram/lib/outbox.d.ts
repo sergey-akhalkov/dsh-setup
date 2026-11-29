@@ -76,6 +76,8 @@ export declare class Outbox {
     dispose(): void;
     /** The group currently served. */
     get groupId(): number;
+    /** Whether the delivery gate is open; a message refused here must not be queued. */
+    get deliveryEnabled(): boolean;
     /** Send one new message, trimming it to the configured cap. */
     send(threadId: number | undefined, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;
@@ -91,12 +93,14 @@ export declare class Outbox {
     /**
      * Send one new message whose topic is resolved when the job actually runs, so
      * a quiet rename that repaired a missing thread is visible to the completion.
+     * An undefined resolution cancels the send: session text never falls back to
+     * the group's General topic or to an archived mapping.
      */
     sendResolved(resolveThread: () => number | undefined, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;
         readonly maxChars?: number;
         readonly force?: boolean;
-    }): Promise<void>;
+    }): Promise<boolean>;
     /** Edit one message through the same gate, group budget, and trimming rule. */
     editMessage(messageId: number, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;

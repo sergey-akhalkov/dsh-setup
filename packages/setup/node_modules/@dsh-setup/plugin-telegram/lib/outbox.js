@@ -90,6 +90,10 @@ export class Outbox {
     get groupId() {
         return this.chatId;
     }
+    /** Whether the delivery gate is open; a message refused here must not be queued. */
+    get deliveryEnabled() {
+        return !this.closed && this.isEnabled();
+    }
     /** Send one new message, trimming it to the configured cap. */
     send(threadId, text, options = {}) {
         return this.sendMessage(threadId, text, options).then(() => undefined);
@@ -99,11 +103,19 @@ export class Outbox {
         const trimmed = trimText(text, options.maxChars ?? 3500);
         const generation = this.generation;
         const force = options.force === true;
-        return this.enqueue(async () => await this.sendWithRetry(threadId, trimmed, options.replyMarkup, generation, force), force);
+        return this.enqueue(async () => {
+            const sent = await this.sendWithRetry(threadId, trimmed, options.replyMarkup, generation, force);
+            if (sent === undefined) {
+                throw new TelegramError('suspended', 'the topic is no longer eligible; the send was cancelled');
+            }
+            return sent;
+        }, force);
     }
     /**
      * Send one new message whose topic is resolved when the job actually runs, so
      * a quiet rename that repaired a missing thread is visible to the completion.
+     * An undefined resolution cancels the send: session text never falls back to
+     * the group's General topic or to an archived mapping.
      */
     sendResolved(resolveThread, text, options = {}) {
         const trimmed = trimText(text, options.maxChars ?? 3500);
@@ -111,7 +123,10 @@ export class Outbox {
         const force = options.force === true;
         return this.enqueue(async () => {
             const threadId = resolveThread();
-            await this.sendWithRetry(threadId, trimmed, options.replyMarkup, generation, force);
+            if (threadId === undefined)
+                return false;
+            const sent = await this.sendWithRetry(threadId, trimmed, options.replyMarkup, generation, force, resolveThread);
+            return sent !== undefined;
         }, force);
     }
     /** Edit one message through the same gate, group budget, and trimming rule. */
@@ -440,7 +455,7 @@ export class Outbox {
         if (error.code === 'forbidden')
             this.onForbidden?.(error);
     }
-    async sendWithRetry(requestedThreadId, text, markup, generation, force) {
+    async sendWithRetry(requestedThreadId, text, markup, generation, force, revalidate) {
         let threadId = requestedThreadId;
         let replaced = false;
         let attempts = 0;
@@ -448,6 +463,13 @@ export class Outbox {
             if (attempts > 0)
                 await this.gate();
             attempts += 1;
+            // The mapping can be archived or replaced while a retry waits.
+            if (revalidate !== undefined) {
+                const current = revalidate();
+                if (current === undefined)
+                    return undefined;
+                threadId = current;
+            }
             if (this.closed || generation !== this.generation) {
                 throw new TelegramError('suspended', 'the group binding changed; the send was dropped');
             }

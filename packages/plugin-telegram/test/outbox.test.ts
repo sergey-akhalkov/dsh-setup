@@ -53,6 +53,40 @@ describe('outbound queue', () => {
     expect(clock.time).toBeGreaterThanOrEqual(7000)
   })
 
+  it('cancels a resolved send whose mapping is no longer usable', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    await expect(outbox.sendResolved(() => undefined, 'cancelled')).resolves.toBe(false)
+    expect(telegram.sent).toEqual([])
+  })
+
+  it('cancels a resolved send when its mapping leaves active before a retry', async () => {
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    let release: (() => void) | undefined
+    const outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 0,
+      now: clock.now,
+      sleep: () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        }),
+    })
+    let threadId: number | undefined = 10
+    telegram.sendErrors.push(new TelegramError('rate-limited', 'limited', 5000))
+    const pending = outbox.sendResolved(() => threadId, 'retried then cancelled')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(release).toBeDefined()
+    threadId = undefined
+    release?.()
+    await expect(pending).resolves.toBe(false)
+    expect(telegram.sent).toEqual([])
+    // The first attempt reached Telegram; the cancelled retry did not.
+    expect(telegram.sendAttempts).toBe(1)
+  })
+
   it('coalesces topic-name edits to the latest name and its callback', async () => {
     const { outbox, telegram } = makeOutbox(0)
     let first = 0

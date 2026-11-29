@@ -30,6 +30,10 @@ export function turnEndOf(event) {
         errorCode: typeof code === 'string' ? code : undefined,
     };
 }
+/** Whether a content block is text with a string body; object bodies are ignored. */
+function isTextBlock(block) {
+    return isRecord(block) && block.type === 'text' && typeof block.text === 'string';
+}
 /** Read one `assistant/message` event's text, or undefined when it carries none. */
 export function assistantTextMessageOf(event) {
     if (event.type !== 'assistant/message' || !isRecord(event.data))
@@ -41,27 +45,32 @@ export function assistantTextMessageOf(event) {
     if (!Array.isArray(message.content))
         return undefined;
     const text = message.content
-        .filter((block) => isRecord(block) && block.type === 'text')
+        .filter(isTextBlock)
         .map((block) => block.text)
         .join('\n')
         .trim();
     if (text === '')
         return undefined;
     const id = message.id;
-    const messageId = typeof id === 'string' && id !== '' ? id : `seq:${String(event.seq)}`;
+    // Distinct namespaces: an explicit id "seq:7" can never collide with a fallback.
+    const messageId = typeof id === 'string' && id !== '' ? `id:${id}` : `seq:${String(event.seq)}`;
     return { turn, messageId, text };
 }
-/** Read the assistant text of one turn, last message first. */
-export function assistantTextOfTurn(events, turn) {
+/** Read the last assistant text message of one turn, or undefined when it has none. */
+export function assistantTextMessageOfTurn(events, turn) {
     for (let index = events.length - 1; index >= 0; index -= 1) {
         const event = events[index];
         if (event === undefined)
             continue;
         const message = assistantTextMessageOf(event);
         if (message?.turn === turn)
-            return message.text;
+            return message;
     }
     return undefined;
+}
+/** Read the assistant text of one turn, last message first. */
+export function assistantTextOfTurn(events, turn) {
+    return assistantTextMessageOfTurn(events, turn)?.text;
 }
 /** The last open turn recorded in a session log, or undefined when closed. */
 export function openTurnOf(events) {
