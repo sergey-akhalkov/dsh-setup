@@ -51,6 +51,36 @@ and `maxTextChars` trimming as a completion.
 - **WHEN** the topic's thread was replaced before the queued assistant message is dispatched
 - **THEN** the message is sent to the replacement thread
 
+### Requirement: Formatted delivery
+
+Assistant-streamed text and turn completions SHALL be sent with Telegram `parse_mode: HTML`. The
+bridge SHALL escape `&`, `<`, and `>` in plain text and convert only `**bold**`/`__bold__` to `<b>`,
+`*italic*`/`_italic_` to `<i>`, backtick spans to `<code>`, fenced blocks to `<pre>`, `~~strike~~` to
+`<s>`, and `[label](url)` to an anchor when the URL is HTTP(S). Every other construct SHALL remain
+literal. Approval, question, and notice messages MUST NOT be formatted. The configured
+`maxTextChars` SHALL limit the visible text, not the added HTML tags. If Telegram rejects the entity
+markup, the message SHALL be retried once as plain text with the tags stripped.
+
+#### Scenario: Assistant Markdown becomes entities
+
+- **WHEN** an assistant message contains bold, inline code, a fence, italic, strike, and an HTTP link
+- **THEN** the Telegram send carries the corresponding HTML entities and `parse_mode: HTML`
+
+#### Scenario: Literal HTML stays literal
+
+- **WHEN** assistant text contains a literal `<b>` tag or an ampersand
+- **THEN** the message displays the escaped characters rather than parsing them as entities
+
+#### Scenario: Entity rejection falls back once
+
+- **WHEN** Telegram rejects the formatted message with a parse-entities error
+- **THEN** one plain-text retry carries the visible text with the tags stripped
+
+#### Scenario: Actionable messages stay unformatted
+
+- **WHEN** the bridge sends an approval, question, or notice
+- **THEN** that send has no `parse_mode`
+
 ### Requirement: Streamed completion suppression
 
 A completed turn MUST NOT send a completion message that repeats the last assistant text already

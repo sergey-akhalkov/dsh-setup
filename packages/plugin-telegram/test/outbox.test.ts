@@ -121,6 +121,22 @@ describe('outbound queue', () => {
     expect(telegram.sent).toHaveLength(0)
   })
 
+  it('sends assistant HTML and falls back to stripped plain text on a parse error', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    await outbox.send(1, '**bold** <b>literal</b>', { format: 'html' })
+    const formatted = telegram.sent.at(-1)
+    expect(formatted?.parseMode).toBe('HTML')
+    expect(formatted?.text).toBe('<b>bold</b> &lt;b&gt;literal&lt;/b&gt;')
+
+    telegram.sendErrors.push(
+      new TelegramError('bad-request', "Bad Request: can't parse entities: bad markup"),
+    )
+    await outbox.send(1, '**bold** <b>literal</b>', { format: 'html' })
+    expect(telegram.sent).toHaveLength(2)
+    expect(telegram.sent[1]?.parseMode).toBeUndefined()
+    expect(telegram.sent[1]?.text).toBe('bold <b>literal</b>')
+  })
+
   it('reports a permanent send failure and drops jobs after a group switch', async () => {
     const { outbox, telegram } = makeOutbox(0)
     telegram.sendErrors.push(networkError())

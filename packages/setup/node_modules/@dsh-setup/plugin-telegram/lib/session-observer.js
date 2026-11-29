@@ -83,6 +83,7 @@ export class SessionObserver {
         void this.options.outbox
             .sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? target, text, {
             maxChars: this.options.maxTextChars,
+            format: 'html',
         })
             .catch((error) => {
             this.options.warn?.(`completion delivery failed: ${errorMessageOf(error)}`);
@@ -150,7 +151,7 @@ export class SessionObserver {
             // The turn's last assistant text already reached its topic as its own message.
             if (streamed?.turn === end.turn && streamed.lastText === text)
                 return;
-            await this.sendCompletion(sessionId, text, title);
+            await this.sendCompletion(sessionId, text, title, true);
             return;
         }
         if (end.kind !== 'error')
@@ -163,13 +164,13 @@ export class SessionObserver {
         await this.sendCompletion(sessionId, `❌ Session error (${sessionName(sessionId, title)})${reason}`, title);
     }
     /** Send to the live thread now, or retain one completion until the topic activates. */
-    async sendCompletion(sessionId, text, title) {
+    async sendCompletion(sessionId, text, title, format = false) {
         const threadId = this.threadFor(sessionId);
         if (threadId === undefined) {
             this.retainCompletion(sessionId, text, title);
             return;
         }
-        await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? threadId, text, { maxChars: this.options.maxTextChars });
+        await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? threadId, text, { maxChars: this.options.maxTextChars, ...(format ? { format: 'html' } : {}) });
     }
     /** Forward one assistant text message, at most once per message identity. */
     async forwardAssistantText(sessionId, threadId, message) {
@@ -183,7 +184,7 @@ export class SessionObserver {
         if (streamed.forwarded.has(message.messageId))
             return;
         streamed.forwarded.add(message.messageId);
-        await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? threadId, message.text, { maxChars: this.options.maxTextChars });
+        await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId) ?? threadId, message.text, { maxChars: this.options.maxTextChars, format: 'html' });
         streamed.lastText = message.text;
     }
     /**

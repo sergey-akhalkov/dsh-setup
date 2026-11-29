@@ -58,6 +58,17 @@ describe('session observation and topics', () => {
     expect(harness.telegram.topicEdits.at(-1)?.name).toBe('💤 Long task')
   })
 
+  it('formats streamed assistant text and turn completions as HTML', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Formatted')
+    session.push(turnStart(1)).push(assistant(1, '**streamed**'))
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    expect(harness.telegram.sent.at(-1)?.parseMode).toBe('HTML')
+    expect(harness.telegram.sent.at(-1)?.text).toBe('<b>streamed</b>')
+  })
+
   it('correlates a paired agent error and turn-end error into one message', async () => {
     const harness = createHarness()
     const session = harness.sessions.add(new FakeSession('session-a'))

@@ -1,3 +1,9 @@
+/**
+ * One FIFO outbound queue per group: about twenty messages per minute, the
+ * short-term per-chat spacing, `retry_after`, coalesced topic-name edits,
+ * typing actions, and text trimming.
+ */
+import { formatTelegramHtml, isParseEntitiesError, stripTelegramHtml } from './format.js';
 import { TelegramError } from './telegram-client.js';
 /** The marker appended when a message is trimmed to the configured cap. */
 export const TRIM_MARKER = '\n\n[… trimmed]';
@@ -100,22 +106,27 @@ export class Outbox {
     }
     /** Send one new message and return Telegram's message identity. */
     sendMessage(threadId, text, options = {}) {
+        const parseHtml = options.format === 'html';
+        // Trim the visible source first; HTML tags must never consume the visible cap.
         const trimmed = trimText(text, options.maxChars ?? 3500);
+        const prepared = parseHtml ? formatTelegramHtml(trimmed) : trimmed;
         const generation = this.generation;
         const force = options.force === true;
-        return this.enqueue(async () => await this.sendWithRetry(threadId, trimmed, options.replyMarkup, generation, force), force);
+        return this.enqueue(async () => await this.sendWithRetry(threadId, prepared, options.replyMarkup, generation, force, parseHtml), force);
     }
     /**
      * Send one new message whose topic is resolved when the job actually runs, so
      * a quiet rename that repaired a missing thread is visible to the completion.
      */
     sendResolved(resolveThread, text, options = {}) {
+        const parseHtml = options.format === 'html';
         const trimmed = trimText(text, options.maxChars ?? 3500);
+        const prepared = parseHtml ? formatTelegramHtml(trimmed) : trimmed;
         const generation = this.generation;
         const force = options.force === true;
         return this.enqueue(async () => {
             const threadId = resolveThread();
-            await this.sendWithRetry(threadId, trimmed, options.replyMarkup, generation, force);
+            await this.sendWithRetry(threadId, prepared, options.replyMarkup, generation, force, parseHtml);
         }, force);
     }
     /** Edit one message through the same gate, group budget, and trimming rule. */
@@ -444,10 +455,11 @@ export class Outbox {
         if (error.code === 'forbidden')
             this.onForbidden?.(error);
     }
-    async sendWithRetry(requestedThreadId, text, markup, generation, force) {
+    async sendWithRetry(requestedThreadId, text, markup, generation, force, parseHtml = false) {
         let threadId = requestedThreadId;
         let replaced = false;
         let attempts = 0;
+        let parseFallback = false;
         for (;;) {
             if (attempts > 0)
                 await this.gate();
@@ -462,9 +474,18 @@ export class Outbox {
                 return await this.client.sendMessage(this.chatId, text, {
                     ...(threadId === undefined ? {} : { threadId }),
                     ...(markup === undefined ? {} : { replyMarkup: markup }),
+                    ...(parseHtml ? { parseMode: 'HTML' } : {}),
                 });
             }
             catch (error) {
+                if (parseHtml && !parseFallback && isParseEntitiesError(error)) {
+                    // Telegram rejected the entity markup: resend the visible text once.
+                    parseHtml = false;
+                    parseFallback = true;
+                    attempts = 0;
+                    text = stripTelegramHtml(text);
+                    continue;
+                }
                 if (error instanceof TelegramError && error.code === 'rate-limited') {
                     this.applyFailurePolicy(error);
                     continue;
