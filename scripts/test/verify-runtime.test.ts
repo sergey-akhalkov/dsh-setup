@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -176,7 +176,9 @@ it('orders the printed timings slowest first and refuses a foreign report', () =
   const spawn = (_command: string, args: readonly string[]): { status: number } => {
     const flag = args.find((value) => value.startsWith('--outputFile='))
     const output = flag?.slice('--outputFile='.length)
-    const requested = args[args.length - 1] as string
+    // The overlay config names the requested file; the CLI passes no positional filter.
+    const overlay = args[args.indexOf('--config') + 1] as string
+    const requested = readFileSync(overlay, 'utf8').includes('verify-runtime.test.ts') ? slow : fast
     const name = foreign ? slow : requested
     if (output !== undefined) {
       writeFileSync(

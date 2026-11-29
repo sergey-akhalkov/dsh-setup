@@ -32,9 +32,17 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { rootDir } from './lib/workspace.ts'
 
@@ -262,10 +270,25 @@ export function main(argv: readonly string[], deps: CliDeps = { spawn: spawnSync
       // A fresh report path per file: a child that exits 0 without writing one must not inherit the
       // previous child's report.
       const reportFile = join(scratch, `vitest-${String(index)}.json`)
+      // Pin test.include to this exact file: a positional filter matches by substring, so asking
+      // for a.test.ts can also run a.test.ts.extra.test.ts and charge its time to the first file.
+      mkdirSync(join(rootDir, '.tmp'), { recursive: true })
+      const overlay = join(rootDir, '.tmp', `vitest-${String(index)}.config.mjs`)
+      const baseConfig = new URL('../vitest.config.ts', import.meta.url).href
+      const include = relative(rootDir, file).replaceAll('\\', '/')
+      writeFileSync(
+        overlay,
+        [
+          `import base from ${JSON.stringify(baseConfig)}`,
+          `export default { ...base, root: ${JSON.stringify(rootDir.replaceAll('\\', '/'))}, test: { ...base.test, include: [${JSON.stringify(include)}] } }`,
+          '',
+        ].join('\n'),
+        'utf8',
+      )
       const began = clock()
       const result = deps.spawn(
         process.execPath,
-        [vitest, 'run', '--reporter=json', `--outputFile=${reportFile}`, file],
+        [vitest, 'run', '--reporter=json', `--outputFile=${reportFile}`, '--config', overlay],
         { cwd: rootDir, stdio: 'inherit' },
       )
       const seconds = Number(clock() - began) / 1e9
