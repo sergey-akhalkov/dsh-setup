@@ -470,9 +470,9 @@ function entryKey(entry: ReviewEntry): string {
 }
 
 /**
- * The closest control the session header still renders when the seat unmounts.
- * The walk starts above the trigger and skips the open panel, whose controls go
- * away with the seat.
+ * The closest control the session header still renders when the seat unmounts:
+ * the next control after the seat, else the previous one, skipping the open
+ * panel whose controls go away with the seat.
  */
 function survivingHeaderControl(
   trigger: HTMLElement | null,
@@ -480,9 +480,22 @@ function survivingHeaderControl(
 ): HTMLElement | undefined {
   let container = trigger?.parentElement ?? null
   while (container !== null) {
-    for (const control of container.querySelectorAll<HTMLElement>('button:not(:disabled)')) {
-      if (control === trigger || menu?.contains(control) === true) continue
-      return control
+    const controls = [...container.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+    const usable = new Set(
+      controls.filter((control) => control !== trigger && menu?.contains(control) !== true),
+    )
+    const index = trigger === null ? -1 : controls.indexOf(trigger)
+    if (index >= 0) {
+      for (let at = index + 1; at < controls.length; at += 1) {
+        const control = controls[at]
+        if (control !== undefined && usable.has(control)) return control
+      }
+      for (let at = index - 1; at >= 0; at -= 1) {
+        const control = controls[at]
+        if (control !== undefined && usable.has(control)) return control
+      }
+    } else {
+      for (const control of controls) if (usable.has(control)) return control
     }
     container = container.parentElement
   }

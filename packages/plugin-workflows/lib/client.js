@@ -14685,9 +14685,22 @@ window.__ModuleLoader__.load({
     function survivingHeaderControl(trigger, menu) {
       let container = trigger?.parentElement ?? null;
       while (container !== null) {
-        for (const control of container.querySelectorAll("button:not(:disabled)")) {
-          if (control === trigger || menu?.contains(control) === true) continue;
-          return control;
+        const controls = [...container.querySelectorAll("button:not(:disabled)")];
+        const usable = new Set(
+          controls.filter((control) => control !== trigger && menu?.contains(control) !== true)
+        );
+        const index2 = trigger === null ? -1 : controls.indexOf(trigger);
+        if (index2 >= 0) {
+          for (let at = index2 + 1; at < controls.length; at += 1) {
+            const control = controls[at];
+            if (control !== void 0 && usable.has(control)) return control;
+          }
+          for (let at = index2 - 1; at >= 0; at -= 1) {
+            const control = controls[at];
+            if (control !== void 0 && usable.has(control)) return control;
+          }
+        } else {
+          for (const control of controls) if (usable.has(control)) return control;
         }
         container = container.parentElement;
       }
