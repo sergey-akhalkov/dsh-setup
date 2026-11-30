@@ -1088,6 +1088,14 @@ function boundedInteger(bounds) {
 export function reviewAutostartAllows(explicit, autostart) {
     return explicit || autostart !== false;
 }
+/**
+ * Whether an automatic start may activate this step: only a review step needs
+ * autostart. A workflow that collects evidence first still starts with autostart
+ * off, and the review guard applies when it reaches its review step.
+ */
+export function reviewAdmissionAllows(activated, explicit, autostart) {
+    return activated?.executor !== 'review' || reviewAutostartAllows(explicit, autostart);
+}
 const configSchema = z.object({
     allowIntent: z.boolean().default(false),
     maxRuns: z.natural().default(DEFAULT_MAX_RUNS),
@@ -2848,6 +2856,7 @@ export function apply(ctx, config = {}) {
                                             auth,
                                             definition,
                                             step: reviewStepOf(definition),
+                                            activationStep: definition.steps[0],
                                             context,
                                             explicit: false,
                                             cancelled,
@@ -3065,6 +3074,7 @@ export function apply(ctx, config = {}) {
                                     auth,
                                     definition,
                                     step: reviewStepOf(definition),
+                                    activationStep: definition.steps[0],
                                     context,
                                     explicit: false,
                                     ...(() => {
@@ -5978,9 +5988,11 @@ export function apply(ctx, config = {}) {
     const startOrResumeReview = async (input) => {
         // The shipped setup disables automatic review starts: a change event or a
         // turn close leaves the unit due and the close gate names the explicit start.
-        // Only a review step is guarded: verify/retro still run on their own close.
-        if (input.step?.executor === 'review' &&
-            !reviewAutostartAllows(input.explicit, config.reviewAutostart)) {
+        // Admission follows the executor the run activates first, so a workflow that
+        // collects evidence before reviewing still starts with autostart off; the
+        // review guard applies when the run reaches its review step.
+        const activated = input.activationStep ?? input.step;
+        if (!reviewAdmissionAllows(activated, input.explicit, config.reviewAutostart)) {
             return { kind: 'skipped' };
         }
         const entryGeneration = sessionGeneration(input.sessionId);
@@ -6794,6 +6806,7 @@ export function apply(ctx, config = {}) {
                                 auth,
                                 definition,
                                 step: definition.steps.find((step) => step.executor === 'review'),
+                                activationStep: definition.steps[0],
                                 context,
                                 explicit: false,
                                 cancelled,

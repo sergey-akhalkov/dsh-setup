@@ -102,6 +102,12 @@ export interface WorkflowsConfig {
 /** Whether a start may run a reviewer: explicit always, automatic only when enabled. */
 export declare function reviewAutostartAllows(explicit: boolean, autostart: boolean | undefined): boolean;
 /**
+ * Whether an automatic start may activate this step: only a review step needs
+ * autostart. A workflow that collects evidence first still starts with autostart
+ * off, and the review guard applies when it reaches its review step.
+ */
+export declare function reviewAdmissionAllows(activated: Step | undefined, explicit: boolean, autostart: boolean | undefined): boolean;
+/**
  * Cordis's schema hook. The review budget and timeout are volatile, so an
  * admission, retry, or attempt re-reads them through `resolveReviewQueue` /
  * `resolveReviewTimeoutSource` without a remount. The structural fields stay

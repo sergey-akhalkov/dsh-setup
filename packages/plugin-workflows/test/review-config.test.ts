@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { Config, reviewAutostartAllows } from '../src/host/index.ts'
+import type { Step } from '../src/host/definitions.ts'
+import { Config, reviewAdmissionAllows, reviewAutostartAllows } from '../src/host/index.ts'
 import {
   DEFAULT_REVIEW_QUEUE,
   DEFAULT_REVIEW_TIMEOUT_MS,
@@ -17,6 +18,16 @@ describe('review autostart', () => {
     expect(reviewAutostartAllows(false, undefined)).toBe(true)
     expect(reviewAutostartAllows(false, true)).toBe(true)
     expect(reviewAutostartAllows(false, false)).toBe(false)
+  })
+
+  it('admits a non-review first step while autostart is disabled', () => {
+    const step = (executor: Step['executor']): Step => ({ id: 's', title: 'S', executor })
+    // Evidence before review: the run starts and the guard waits for the review.
+    expect(reviewAdmissionAllows(step('tool'), false, false)).toBe(true)
+    expect(reviewAdmissionAllows(step('review'), false, false)).toBe(false)
+    expect(reviewAdmissionAllows(undefined, false, false)).toBe(true)
+    expect(reviewAdmissionAllows(step('review'), true, false)).toBe(true)
+    expect(reviewAdmissionAllows(step('review'), false, true)).toBe(true)
   })
 
   it('defaults the plugin switch to true', () => {
