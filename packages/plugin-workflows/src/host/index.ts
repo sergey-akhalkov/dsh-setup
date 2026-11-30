@@ -99,7 +99,7 @@ import { defaultGit, implementationFingerprint, worktreeDigest } from './git.js'
 import { WorkflowHealth } from './health.js'
 import { HostAuth } from './host-auth.js'
 import { advanceIntake } from './intake.js'
-import { readInvolvement, writeInvolvement } from './involvement.js'
+import { readInvolvement, readInvolvementResult, writeInvolvement } from './involvement.js'
 import {
   Journal,
   type JournalInput,
@@ -6206,7 +6206,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const key = `${workspace}\u0000${session}`
         if (reconciledRestored.has(key)) continue
         let failed = false
-        const changes = await readInvolvement(workspace, session).catch(() => undefined)
+        const changes = await readInvolvementResult(workspace, session)
         if (changes === undefined) continue
         for (const change of changes) {
           if (!CHANGE_NAME.test(change)) continue

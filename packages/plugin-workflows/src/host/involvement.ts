@@ -19,6 +19,17 @@ export async function readInvolvement(
   workspace: string,
   session: string,
 ): Promise<readonly string[]> {
+  return (await readInvolvementResult(workspace, session)) ?? []
+}
+
+/**
+ * The session's involved changes; undefined when the record exists but could not
+ * be read, so a caller can retry instead of treating it as an empty record.
+ */
+export async function readInvolvementResult(
+  workspace: string,
+  session: string,
+): Promise<readonly string[] | undefined> {
   if (!SESSION_ID.test(session)) return []
   try {
     const value = JSON.parse(await readFile(involvementPath(workspace, session), 'utf8')) as {
@@ -32,8 +43,8 @@ export async function readInvolvement(
         ),
       ),
     ]
-  } catch {
-    return []
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? [] : undefined
   }
 }
 

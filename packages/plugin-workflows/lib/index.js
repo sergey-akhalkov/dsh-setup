@@ -23,7 +23,7 @@ import { defaultGit, implementationFingerprint, worktreeDigest } from './git.js'
 import { WorkflowHealth } from './health.js';
 import { HostAuth } from './host-auth.js';
 import { advanceIntake } from './intake.js';
-import { readInvolvement, writeInvolvement } from './involvement.js';
+import { readInvolvement, readInvolvementResult, writeInvolvement } from './involvement.js';
 import { Journal, MAX_RECORD_BYTES, toolResultText, workflowsDirectory, } from './journal.js';
 import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
 import { writeProgressNote } from './notes.js';
@@ -5112,7 +5112,7 @@ export function apply(ctx, config = {}) {
                 if (reconciledRestored.has(key))
                     continue;
                 let failed = false;
-                const changes = await readInvolvement(workspace, session).catch(() => undefined);
+                const changes = await readInvolvementResult(workspace, session);
                 if (changes === undefined)
                     continue;
                 for (const change of changes) {

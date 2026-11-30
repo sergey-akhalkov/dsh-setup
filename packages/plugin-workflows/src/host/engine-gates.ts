@@ -27,8 +27,8 @@ import {
   heldSerialTail,
   type NumberedTaskLine,
   numberedTasks,
-  sectionSelector,
   sectionSelectable,
+  sectionSelector,
   type TaskLaneView,
   taskLanes,
   taskSections,
@@ -407,6 +407,9 @@ function runCoveredIds(run: ReviewUnitRun): string[] {
   const covered = Array.isArray(context.taskIds)
     ? context.taskIds.filter((entry): entry is string => typeof entry === 'string')
     : []
+  // A section run names the section by record id in taskId; only an individual
+  // task run's taskId is covered work.
+  if (Array.isArray(context.taskIds)) return covered
   if (typeof context.taskId === 'string' && !covered.includes(context.taskId)) {
     covered.push(context.taskId)
   }
@@ -415,8 +418,14 @@ function runCoveredIds(run: ReviewUnitRun): string[] {
 
 /** Whether one open run covers every checked task of the unit as it is now. */
 function coversUnit(run: ReviewUnitRun, unit: ReviewUnit): boolean {
-  const ids = runCoveredIds(run)
-  return unit.covered.every((task) => ids.includes(task.id))
+  const ids = new Set(runCoveredIds(run))
+  // A section unit is covered only at its exact checked set; a per-task unit
+  // stays contained in a live run.
+  if (unit.section !== undefined) {
+    const wanted = unit.covered.map((task) => task.id)
+    return ids.size === wanted.length && wanted.every((id) => ids.has(id))
+  }
+  return unit.covered.every((task) => ids.has(task.id))
 }
 
 /**

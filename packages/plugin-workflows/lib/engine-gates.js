@@ -9,7 +9,7 @@ import { defaultGit, worktreeDigest } from './git.js';
 import { notePathFor, readProgressNote } from './notes.js';
 import { reviewerBinding, taskReviewCoverage, } from './parity.js';
 import { concentratedClassText } from './review.js';
-import { checkedTaskIds, heldSerialTail, numberedTasks, sectionSelector, sectionSelectable, taskLanes, taskSections, unfinishedPreambleTasks, } from './tasks.js';
+import { checkedTaskIds, heldSerialTail, numberedTasks, sectionSelectable, sectionSelector, taskLanes, taskSections, unfinishedPreambleTasks, } from './tasks.js';
 import { normalizedWorkspacePath } from './write-attribution.js';
 /** The plan markdown of one change, or undefined when it is unreadable. */
 async function readPlan(workspace, change) {
@@ -311,6 +311,10 @@ function runCoveredIds(run) {
     const covered = Array.isArray(context.taskIds)
         ? context.taskIds.filter((entry) => typeof entry === 'string')
         : [];
+    // A section run names the section by record id in taskId; only an individual
+    // task run's taskId is covered work.
+    if (Array.isArray(context.taskIds))
+        return covered;
     if (typeof context.taskId === 'string' && !covered.includes(context.taskId)) {
         covered.push(context.taskId);
     }
@@ -318,8 +322,14 @@ function runCoveredIds(run) {
 }
 /** Whether one open run covers every checked task of the unit as it is now. */
 function coversUnit(run, unit) {
-    const ids = runCoveredIds(run);
-    return unit.covered.every((task) => ids.includes(task.id));
+    const ids = new Set(runCoveredIds(run));
+    // A section unit is covered only at its exact checked set; a per-task unit
+    // stays contained in a live run.
+    if (unit.section !== undefined) {
+        const wanted = unit.covered.map((task) => task.id);
+        return ids.size === wanted.length && wanted.every((id) => ids.has(id));
+    }
+    return unit.covered.every((task) => ids.has(task.id));
 }
 /**
  * The one-line lane unit: the section key with its covered and missing task

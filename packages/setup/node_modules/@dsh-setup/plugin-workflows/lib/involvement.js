@@ -12,6 +12,13 @@ export function involvementPath(workspace, session) {
     return join(workspace, '.dsh', 'workflows', 'involvement', `${session}.json`);
 }
 export async function readInvolvement(workspace, session) {
+    return (await readInvolvementResult(workspace, session)) ?? [];
+}
+/**
+ * The session's involved changes; undefined when the record exists but could not
+ * be read, so a caller can retry instead of treating it as an empty record.
+ */
+export async function readInvolvementResult(workspace, session) {
     if (!SESSION_ID.test(session))
         return [];
     try {
@@ -22,8 +29,8 @@ export async function readInvolvement(workspace, session) {
             ...new Set(value.changes.filter((entry) => typeof entry === 'string' && CHANGE_NAME.test(entry))),
         ];
     }
-    catch {
-        return [];
+    catch (error) {
+        return error.code === 'ENOENT' ? [] : undefined;
     }
 }
 export async function writeInvolvement(workspace, session, changes) {
