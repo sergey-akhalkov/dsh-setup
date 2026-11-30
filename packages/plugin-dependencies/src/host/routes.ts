@@ -10,7 +10,7 @@ import { INVENTORY } from './inventory.generated.js'
 import type { Inventory, InventoryRow } from './inventory.js'
 import { type PresenceEnvironment, systemPresenceEnvironment } from './presence.js'
 import { CheckBudget, type Fetcher, sourceLink } from './sources.js'
-import { validHttpsUrl, validVersionText } from './version.js'
+import { validHttpsUrl, validTagText, validVersionText } from './version.js'
 
 /** The route the Client registration starts and the page reads. */
 export const DEPENDENCIES_ROUTE = '/api/plugins/dsh-setup-dependencies/list'
@@ -100,12 +100,25 @@ function safeLink(candidate: string | null | undefined, row: InventoryRow): stri
   return sourceLink(row) ?? null
 }
 
+/**
+ * The checked latest value inside the wire contract. An upstream value that is
+ * too long or the wrong shape for the row becomes unavailable at the row rather
+ * than rejecting the whole snapshot at the Client decoder.
+ */
+function safeLatest(candidate: string | null, shape: InventoryRow['shape']): string | null {
+  if (candidate === null || candidate.length > 100) return null
+  if (shape === 'presence') return null
+  if (shape === 'commit') return validTagText(candidate) ? candidate : null
+  return validVersionText(candidate) ? candidate : null
+}
+
 function wireRows(inventory: Inventory, outcome: CheckOutcome | undefined): WireRow[] {
   const results = new Map((outcome?.rows ?? []).map((row) => [row.id, row]))
   return inventory.rows.map((row) => {
     const result = results.get(row.id) ?? fallbackRow(row)
     return {
       ...result,
+      latest: safeLatest(result.latest, row.shape),
       releaseUrl: safeLink(result.releaseUrl, row),
       name: row.name,
       group: row.group,

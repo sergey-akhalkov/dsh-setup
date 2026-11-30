@@ -119,7 +119,7 @@ export const INVENTORY = {
                 "command": "pnpm openspec:update --version {target}",
                 "followUp": [
                     "Set the `openspec-assets` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
-                    "Set the `openspec-cli` entry in the same inventory and the documented install command in `docs/install.md` to `{target}`.",
+                    "Set the `openspec-cli` entry, its `prerequisiteCoverage` command (`npm install -g @fission-ai/openspec@{target}`), and the documented install command in `docs/install.md` to `{target}`.",
                     "Run `pnpm gen` and `pnpm build`.",
                     "Run `pnpm validate:repo`.",
                     "Commit the regenerated assets and lock, then release the version."
@@ -146,8 +146,9 @@ export const INVENTORY = {
                 "command": "npm install -g @fission-ai/openspec@{target}",
                 "followUp": [
                     "Set the `openspec-cli` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
-                    "Update the documented command in `docs/install.md` to the same version.",
-                    "Run `pnpm validate:repo`."
+                    "Set the `openspec-assets` entry in the same inventory to `{target}` and run `pnpm openspec:update --version {target}` so the vendored assets and lock match.",
+                    "Update the documented command in `docs/install.md` and the `prerequisiteCoverage` command to `npm install -g @fission-ai/openspec@{target}`.",
+                    "Run `pnpm gen`, `pnpm build`, and `pnpm validate:repo`."
                 ]
             },
             "risk": "The CLI and the vendored skills must stay one version; a mismatch changes the skill behavior.",
@@ -413,6 +414,7 @@ export const INVENTORY = {
                 "command": "Edit the `@openai/codex` pin to {target} in `packages/plugin-codex-subagent/package.json` and `NOTICE`, then run `pnpm install`",
                 "followUp": [
                     "Set the `openai-codex` entry in `packages/plugin-dependencies/dependencies.yml` to `{target}` before regenerating.",
+                    "Set the bundled `@openai/codex` version of the `codex-fork` row and its NOTICE to `{target}`.",
                     "Run `pnpm build`, `pnpm gen`, and `pnpm validate:repo`.",
                     "Verify the bundled platform binary runs the fork provider."
                 ]

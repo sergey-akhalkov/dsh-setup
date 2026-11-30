@@ -8,7 +8,12 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import type { Context } from '@deepseek-ai/cordis'
-import { createDependenciesRoute, DEPENDENCIES_ROUTE, type FetchRoute } from './routes.js'
+import {
+  createDependenciesRoute,
+  DEPENDENCIES_ROUTE,
+  type DependenciesRouteOptions,
+  type FetchRoute,
+} from './routes.js'
 import { validVersionText } from './version.js'
 
 /** Cordis plugin name, equal to the package name. */
@@ -47,11 +52,11 @@ export function resolveRuntimeVersion(): string | undefined {
   return undefined
 }
 
-function registerRoute(ctx: Context): boolean {
+function registerRoute(ctx: Context, options: DependenciesRouteOptions): boolean {
   const connection = ctx.get('connection') as ConnectionService | undefined
   const registry = connection?.fetch
   if (registry === undefined || typeof registry.register !== 'function') return false
-  const host = createDependenciesRoute({ runtimeVersion: resolveRuntimeVersion() })
+  const host = createDependenciesRoute({ runtimeVersion: resolveRuntimeVersion(), ...options })
   if (typeof ctx.effect === 'function') ctx.effect(() => registry.register(host.route))
   else registry.register(host.route)
   return true
@@ -60,11 +65,13 @@ function registerRoute(ctx: Context): boolean {
 /**
  * Register the list route once the Host Connection service exists. A CLI, TUI,
  * or ACP host keeps the row inert; a Web host waits through cordis `inject`.
+ * @param ctx - the Host plugin context.
+ * @param options - test seams forwarded to the route factory.
  */
-export function apply(ctx: Context): void {
-  if (registerRoute(ctx)) return
+export function apply(ctx: Context, options: DependenciesRouteOptions = {}): void {
+  if (registerRoute(ctx, options)) return
   if (typeof ctx.inject !== 'function') return
   ctx.inject(['connection'], (serviceCtx) => {
-    registerRoute(serviceCtx)
+    registerRoute(serviceCtx, options)
   })
 }

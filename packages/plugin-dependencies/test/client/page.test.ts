@@ -396,7 +396,8 @@ describe('page states', () => {
         shape: 'release',
         state: 'decision',
         name: 'Decision',
-        target: '2.0.0',
+        target: null,
+        latest: '2.0.0',
       }),
       wire({ id: 'unknown', shape: 'release', state: 'could-not-check', name: 'Unknown' }),
     ]
@@ -581,7 +582,8 @@ describe('row anatomy and interaction', () => {
       shape: 'release',
       state: 'decision',
       name: 'Decision',
-      target: '2.0.0',
+      target: null,
+      latest: '2.0.0',
     })
     const { tree } = renderView(ready([decision]))
     const reason = must(
@@ -797,7 +799,8 @@ describe('row anatomy and interaction', () => {
       shape: 'release',
       state: 'decision',
       name: 'Decision',
-      target: '2.0.0',
+      target: null,
+      latest: '2.0.0',
     })
     const render = renderView(ready([decision]), {
       availability: { available: false, reason: 'Open a session first.' },
@@ -828,7 +831,8 @@ describe('row anatomy and interaction', () => {
       shape: 'release',
       state: 'decision',
       name: 'Decision',
-      target: '2.0.0',
+      target: null,
+      latest: '2.0.0',
     })
     const handoff = fakeHandoff()
     const render = renderView(ready([decision]), { handoff })
@@ -871,7 +875,8 @@ describe('row anatomy and interaction', () => {
       shape: 'release',
       state: 'decision',
       name: 'Decision',
-      target: '2.0.0',
+      target: null,
+      latest: '2.0.0',
     })
     const handoff = fakeHandoff()
     const render = renderView(ready([decision]), { handoff })
@@ -941,7 +946,8 @@ describe('row anatomy and interaction', () => {
       state: 'decision',
       name: 'Commit',
       current: 'a'.repeat(40),
-      target: 'v2.0.0',
+      target: null,
+      latest: 'v2.0.0',
     })
     const render = renderView(ready([{ ...diverged, group: 'bundled' }]))
     const disclosure = must(

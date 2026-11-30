@@ -362,11 +362,11 @@ window.__ModuleLoader__.load({
       return { text, lines, count: selected.length };
     }
     function decisionDraft(row) {
-      if (row.state !== "decision" || row.target === null || !validVersionText(row.target))
+      if (row.state !== "decision" || row.latest === null || !validVersionText(row.latest))
         return void 0;
       const range = row.range === null ? "the same major series" : row.range;
       return [
-        `Assess the newer release ${row.target} of ${row.name}.`,
+        `Assess the newer release ${row.latest} of ${row.name}.`,
         `It is outside the declared range (${range}); decide whether to widen the range or stay pinned.`,
         "If it is safe, update the owning document and the dependency inventory, then re-run the check. Do not install or change anything yet."
       ].join(" ");

@@ -84,7 +84,8 @@ describe('release rows', () => {
     })
     const result = resultFor(outcome, 'scoped')
     expect(result.state).toBe('decision')
-    expect(result.target).toBe('3.19.0')
+    expect(result.target).toBeNull()
+    expect(result.latest).toBe('3.19.0')
     expect(calls).toHaveLength(1)
   })
 
@@ -229,10 +230,12 @@ describe('commit rows', () => {
     })
     const result = resultFor(outcome, 'design')
     expect(result.state).toBe('decision')
+    expect(result.target).toBeNull()
+    expect(result.latest).toBe('v2.0.0')
     expect(result.detail).toContain('v2.0.0')
   })
 
-  it('reports could not check for an incomplete comparison', async () => {
+  it('reports could not check for an incomplete comparison but keeps the observed tag', async () => {
     const { outcome } = await check([design], {
       [GITHUB_RELEASES]: [
         { tag_name: 'v2.0.0', html_url: 'https://github.com/o/r/releases/tag/v2.0.0' },
@@ -240,7 +243,25 @@ describe('commit rows', () => {
       [ref]: { object: { type: 'commit', sha: COMMIT } },
       [compare]: new Response('busy', { status: 503 }),
     })
-    expect(resultFor(outcome, 'design').state).toBe('could-not-check')
+    const result = resultFor(outcome, 'design')
+    expect(result.state).toBe('could-not-check')
+    expect(result.target).toBeNull()
+    expect(result.latest).toBe('v2.0.0')
+  })
+
+  it('keeps the observed tag when the tag object cannot be resolved', async () => {
+    const { outcome } = await check([design], {
+      [GITHUB_RELEASES]: [
+        { tag_name: 'v3.1.0', html_url: 'https://github.com/o/r/releases/tag/v3.1.0' },
+      ],
+      'https://api.github.com/repos/o/r/git/ref/tags/v3.1.0': new Response('busy', {
+        status: 503,
+      }),
+    })
+    const result = resultFor(outcome, 'design')
+    expect(result.state).toBe('could-not-check')
+    expect(result.latest).toBe('v3.1.0')
+    expect(result.target).toBeNull()
   })
 
   it('never follows a redirect', async () => {
@@ -352,7 +373,8 @@ describe('commit rows', () => {
       previous: null,
     })
     expect(decoded?.rows).toHaveLength(2)
-    expect(decoded?.rows.find((entry) => entry.id === 'design')?.target).toBe('release/november')
+    expect(decoded?.rows.find((entry) => entry.id === 'design')?.target).toBeNull()
+    expect(decoded?.rows.find((entry) => entry.id === 'design')?.latest).toBe('release/november')
     expect(decoded?.rows.find((entry) => entry.id === 'healthy')?.state).toBe('update')
   })
 })
@@ -626,7 +648,7 @@ describe('request and time budgets', () => {
     expect(result.detail).toContain('unavailable')
   })
 
-  it('stops scheduling filesystem probes after the shared deadline', async () => {
+  it('starts no further filesystem probe while the first one is pending', async () => {
     let probes = 0
     const uv = row({
       id: 'uv',
@@ -647,26 +669,62 @@ describe('request and time budgets', () => {
         platform: 'win32',
         env: { PATH: 'a;b;c', PATHEXT: '.EXE' },
         home: 'home',
-        async stat() {
+        stat() {
           probes += 1
-          await new Promise((resolve) => {
-            setTimeout(resolve, 10)
-          })
-          return { isFile: () => false }
+          return new Promise(() => {})
         },
       },
       now: () => NOW,
     })
     expect(resultFor(outcome, 'uv').state).toBe('could-not-check')
     await new Promise((resolve) => {
-      setTimeout(resolve, 120)
+      setTimeout(resolve, 80)
     })
-    const settled = probes
-    await new Promise((resolve) => {
-      setTimeout(resolve, 60)
+    expect(probes).toBe(1)
+  })
+
+  it('keeps a completed version result while the presence lookup stalls', async () => {
+    const library = row({
+      id: 'library',
+      shape: 'release',
+      pinned: '1.0.0',
+      source: { kind: 'npm', package: 'library' },
+      presence: { command: 'library', locations: ['path'] },
     })
-    expect(probes).toBe(settled)
-    expect(settled).toBeLessThan(5)
+    const uv = row({
+      id: 'uv',
+      shape: 'presence',
+      source: { kind: 'github', repository: 'o/uv' },
+      presence: { command: 'uv', locations: ['path'] },
+    })
+    const network = fakeFetch({
+      'https://registry.npmjs.org/library': { versions: { '1.0.0': {}, '1.1.0': {} } },
+    })
+    const budget = new CheckBudget({
+      fetcher: network.fetcher,
+      totalMs: 40,
+      perRequestMs: 1_000,
+      now: () => NOW.getTime(),
+    })
+    const outcome = await runCheck({
+      inventory: inventory([library, uv]),
+      budget,
+      runtimes: RUNNERS,
+      presence: {
+        platform: 'win32',
+        env: { PATH: 'bin', PATHEXT: '.EXE' },
+        home: 'home',
+        stat: () => new Promise(() => {}),
+      },
+      now: () => NOW,
+    })
+    const result = resultFor(outcome, 'library')
+    expect(result.state).toBe('update')
+    expect(result.target).toBe('1.1.0')
+    expect(result.presence?.state).toBe('could-not-check')
+    expect(resultFor(outcome, 'uv').state).toBe('could-not-check')
+    expect(network.calls).toHaveLength(1)
+    expect(outcome.complete).toBe(false)
   })
 
   it('keeps a range row local while a stalled body cannot answer', async () => {

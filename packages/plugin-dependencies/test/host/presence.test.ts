@@ -87,15 +87,41 @@ describe('presence lookup', () => {
     ).toBe('installed')
   })
 
-  it('uses the roaming AppData uv tool root when nothing is configured', () => {
+  it('uses the installer explicit names under the roaming AppData uv tool root', () => {
     const environment = withEnv({ APPDATA: 'roaming', LOCALAPPDATA: 'local' })
     expect(candidatesFor('hindsight-embed', 'uv-tool-venv', environment)).toEqual([
       'roaming\\uv\\tools\\hindsight-embed\\Scripts\\hindsight-embed.exe',
-      'roaming\\uv\\tools\\hindsight-embed\\Scripts\\hindsight-embed.cmd',
       'roaming\\uv\\tools\\hindsight-embed\\bin\\hindsight-embed',
     ])
-    expect(candidatesFor('hindsight-embed', 'uv-tool-bin', environment)[0]).toBe(
+    expect(candidatesFor('hindsight-embed', 'uv-tool-bin', environment)).toEqual([
+      'home\\.local\\bin\\hindsight-embed.exe',
       'home\\.local\\bin\\hindsight-embed',
+    ])
+  })
+
+  it('does not let a restricted PATHEXT hide an installer executable', async () => {
+    const environment = withEnv({ PATH: 'bin', PATHEXT: '.CMD' })
+    expect(candidatesFor('hindsight-embed', 'home-bin', environment)).toEqual([
+      'home\\.local\\bin\\hindsight-embed.exe',
+    ])
+    expect(candidatesFor('hindsight-embed', 'uv-tool-bin', environment)).toContain(
+      'home\\.local\\bin\\hindsight-embed.exe',
+    )
+    const found = presenceEnvironment({
+      home: HOME,
+      env: { PATH: 'bin', PATHEXT: '.CMD' },
+      files: [`${HOME}\\.local\\bin\\hindsight-embed.exe`],
+    })
+    expect((await resolvePresence('hindsight-embed', locations('home-bin'), found)).state).toBe(
+      'installed',
+    )
+    const pathOnly = presenceEnvironment({
+      home: HOME,
+      env: { PATH: 'bin', PATHEXT: '.CMD' },
+      files: ['bin\\hindsight-embed.exe'],
+    })
+    expect((await resolvePresence('hindsight-embed', locations('path'), pathOnly)).state).toBe(
+      'not-installed',
     )
   })
 
@@ -112,7 +138,10 @@ describe('presence lookup', () => {
 
   it('derives the uv bin directory from XDG_DATA_HOME', () => {
     const environment = withEnv({ PATH: '', XDG_DATA_HOME: 'data-home' })
-    expect(candidatesFor('uv', 'uv-tool-bin', environment)[0]).toBe('data-home\\..\\bin\\uv')
+    expect(candidatesFor('uv', 'uv-tool-bin', environment)).toEqual([
+      'data-home\\..\\bin\\uv.exe',
+      'data-home\\..\\bin\\uv',
+    ])
   })
 
   it('finds a uv venv executable with PATH and home-bin empty', async () => {

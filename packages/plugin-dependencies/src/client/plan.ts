@@ -213,13 +213,13 @@ export function updatePlan(rows: readonly WireRow[], selection: ReadonlySet<stri
   return { text, lines, count: selected.length }
 }
 
-/** The decision-row assessment draft; undefined when the target is not a display-safe version. */
+/** The decision-row assessment draft; undefined when the checked latest value is not display-safe. */
 export function decisionDraft(row: WireRow): string | undefined {
-  if (row.state !== 'decision' || row.target === null || !validVersionText(row.target))
+  if (row.state !== 'decision' || row.latest === null || !validVersionText(row.latest))
     return undefined
   const range = row.range === null ? 'the same major series' : row.range
   return [
-    `Assess the newer release ${row.target} of ${row.name}.`,
+    `Assess the newer release ${row.latest} of ${row.name}.`,
     `It is outside the declared range (${range}); decide whether to widen the range or stay pinned.`,
     'If it is safe, update the owning document and the dependency inventory, then re-run the check. Do not install or change anything yet.',
   ].join(' ')

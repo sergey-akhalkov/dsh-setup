@@ -161,6 +161,21 @@ function workspaceManifests(repo: RepoSource): WorkspaceManifest[] {
 }
 
 /** A row keyed by the third-party package it describes. */
+/** True when the command appears as complete tokens, not inside a longer token. */
+function containsCommand(document: string, command: string): boolean {
+  const token = /[A-Za-z0-9_@./-]/u
+  let index = document.indexOf(command)
+  while (index !== -1) {
+    const before = index === 0 ? '' : (document[index - 1] ?? '')
+    const after = document[index + command.length] ?? ''
+    if ((before === '' || !token.test(before)) && (after === '' || !token.test(after))) {
+      return true
+    }
+    index = document.indexOf(command, index + 1)
+  }
+  return false
+}
+
 function rowForPackage(rows: readonly InventoryRow[], name: string): InventoryRow[] {
   return rows.filter((row) => {
     if (row.source.kind === 'npm' || row.source.kind === 'pypi') return row.source.package === name
@@ -332,13 +347,13 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
   // 3. Setup owner-default pins: each `name==version` or `name@version` has a row.
   const defaultsText = repo.read('packages/setup/defaults.yml')
   if (defaultsText !== undefined) {
-    let pins = new Set<string>()
+    let pins = new Map<string, PinRegistry>()
     try {
       pins = collectDefaultsPins(parseYaml(defaultsText))
     } catch (error) {
       fail(`packages/setup/defaults.yml: ${error instanceof Error ? error.message : String(error)}`)
     }
-    for (const pin of pins) {
+    for (const [pin, registry] of pins) {
       const separator = pin.lastIndexOf('@')
       const name = pin.slice(0, separator)
       const version = pin.slice(separator + 1)
@@ -352,6 +367,13 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
         continue
       }
       for (const row of matching) {
+        // `name==version` is a PyPI install; `name@version` is npm. A row on
+        // the other registry would check the wrong upstream.
+        if (row.source.kind !== registry) {
+          fail(
+            `packages/setup/defaults.yml: pin ${name} is a ${registry} install, row "${row.id}" uses the ${row.source.kind} registry`,
+          )
+        }
         if (row.pinned !== version) {
           fail(
             `packages/setup/defaults.yml: pin ${name} ${version} disagrees with row "${row.id}" pin ${row.pinned ?? 'none'}`,
@@ -553,6 +575,11 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
         `production dependency ${name}: row "${row.id}" owner ${row.owner.document} does not declare it`,
       )
     }
+    if (byPackage.length === 1 && row.source.kind !== 'npm') {
+      fail(
+        `production dependency ${name}: row "${row.id}" uses the ${row.source.kind} registry, not npm`,
+      )
+    }
     for (const version of versions) {
       if (byPackage.length === 1) {
         const declaredVersionRange = normalizeRange(version)
@@ -658,9 +685,9 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
     const document = repo.read(entry.document)
     if (document === undefined) {
       fail(`prerequisite coverage "${entry.id}": ${entry.document} is missing`)
-    } else if (!document.includes(entry.command)) {
+    } else if (!containsCommand(document, entry.command)) {
       fail(
-        `prerequisite coverage "${entry.id}": ${entry.document} no longer contains its command "${entry.command}"`,
+        `prerequisite coverage "${entry.id}": ${entry.document} no longer contains its command "${entry.command}" as complete tokens`,
       )
     }
   }
@@ -757,6 +784,11 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
         )
       }
       for (const row of matching) {
+        if (row.source.kind !== 'pypi') {
+          fail(
+            `install.ps1: ${toolName} is installed from PyPI, row "${row.id}" uses the ${row.source.kind} registry`,
+          )
+        }
         if (row.pinned !== toolVersion) {
           fail(
             `install.ps1: $ToolVersion ${toolVersion} disagrees with row "${row.id}" pin ${row.pinned ?? 'none'}`,
@@ -798,6 +830,16 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
       }
     }
     const hostNames = new Set(inventory.exclusions.host.map((entry) => entry.name))
+    for (const entry of inventory.exclusions.host) {
+      if (entry.name.trim() === '' || entry.reason.trim() === '') {
+        fail('exclusions.host: every host requirement needs a name and a reason')
+      }
+    }
+    // The installer refuses to run without Windows PowerShell; the inventory
+    // must name it instead of pretending the machine lacks the requirement.
+    if (!hostNames.has('Windows PowerShell 5.1+')) {
+      fail('exclusions.host: the Windows PowerShell 5.1+ host requirement is missing')
+    }
     for (const row of rows) {
       if (hostNames.has(row.id) || hostNames.has(row.name)) {
         fail(`host requirement exclusion also appears as row "${row.id}"`)
@@ -821,11 +863,18 @@ function formatRange(range: ReturnType<typeof normalizeRange>): string {
 const PIN_TEXT =
   /(?<![@\w])(@?[A-Za-z0-9][A-Za-z0-9._/-]*)(?:==|@)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/gu
 
-/** Collect install pins from parsed YAML scalar values, never raw text/comments. */
-function collectDefaultsPins(value: unknown, pins = new Set<string>()): Set<string> {
+/** The registry a defaults install syntax names: `==` is PyPI, `@` is npm. */
+type PinRegistry = 'npm' | 'pypi'
+
+/** Collect install pins and their registry from parsed YAML scalars, never raw text. */
+function collectDefaultsPins(
+  value: unknown,
+  pins = new Map<string, PinRegistry>(),
+): Map<string, PinRegistry> {
   if (typeof value === 'string') {
     for (const match of value.matchAll(PIN_TEXT)) {
-      pins.add(`${match[1] ?? ''}@${match[2] ?? ''}`)
+      const key = `${match[1] ?? ''}@${match[2] ?? ''}`
+      if (!pins.has(key)) pins.set(key, match[0].includes('==') ? 'pypi' : 'npm')
     }
     return pins
   }

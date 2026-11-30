@@ -62,7 +62,7 @@ function baseInventory(): Inventory {
     ],
     exclusions: {
       build: [{ package: 'typescript', reason: 'Compiler only.' }],
-      host: [],
+      host: [{ name: 'Windows PowerShell 5.1+', reason: 'Shell requirement.' }],
     },
     rows: [
       row({
@@ -625,6 +625,49 @@ describe('dependency inventory agreement', () => {
     })
     expect(problems(baseFiles(), inventory).join('\n')).toContain(
       'provenance row "openspec-assets" must name the locked GitHub repository',
+    )
+  })
+
+  it('fails when the Windows PowerShell host exclusion is missing', () => {
+    const inventory = {
+      ...baseInventory(),
+      exclusions: { ...baseInventory().exclusions, host: [] },
+    }
+    expect(problems(baseFiles(), inventory).join('\n')).toContain(
+      'Windows PowerShell 5.1+ host requirement is missing',
+    )
+  })
+
+  it('requires each prerequisite command as complete tokens', () => {
+    const files = {
+      ...baseFiles(),
+      'docs/install.md': (baseFiles()['docs/install.md'] ?? '').replace('ffmpeg', 'ffmpegx'),
+    }
+    expect(problems(files).join('\n')).toContain('prerequisite coverage "ffmpeg"')
+  })
+
+  it('fails when a production dependency row names another registry', () => {
+    const inventory = replaceRow(baseInventory(), 'yaml', {
+      source: { kind: 'pypi', package: 'yaml' },
+    })
+    expect(problems(baseFiles(), inventory).join('\n')).toContain('uses the pypi registry, not npm')
+  })
+
+  it('fails when a defaults PyPI pin row names another registry', () => {
+    const inventory = replaceRow(baseInventory(), 'serena-agent', {
+      source: { kind: 'npm', package: 'serena-agent' },
+    })
+    expect(problems(baseFiles(), inventory).join('\n')).toContain(
+      'pin serena-agent is a pypi install, row "serena-agent" uses the npm registry',
+    )
+  })
+
+  it('fails when the installer-owned row names another registry', () => {
+    const inventory = replaceRow(baseInventory(), 'hindsight-embed', {
+      source: { kind: 'npm', package: 'hindsight-embed' },
+    })
+    expect(problems(baseFiles(), inventory).join('\n')).toContain(
+      'installed from PyPI, row "hindsight-embed" uses the npm registry',
     )
   })
 

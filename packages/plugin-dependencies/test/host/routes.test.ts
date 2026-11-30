@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
+import { decodeSnapshot } from '../../src/client/wire.ts'
 import type { CheckOutcome } from '../../src/host/check.ts'
+import { apply } from '../../src/host/index.ts'
 import type { InventoryRow } from '../../src/host/inventory.ts'
-import { createDependenciesRoute, DEPENDENCIES_ROUTE } from '../../src/host/routes.ts'
+import {
+  createDependenciesRoute,
+  DEPENDENCIES_ROUTE,
+  type FetchRoute,
+} from '../../src/host/routes.ts'
 import { failingFetch, fakeFetch, inventory, presenceEnvironment, row } from './fixture.ts'
 
 const NOW = new Date('2026-11-28T12:00:00.000Z')
@@ -190,6 +196,149 @@ describe('dependencies list route', () => {
     expect(cliRow?.state).toBe('update')
     expect(cliRow?.presence?.state).toBe('installed')
     expect(payload.rows.find((entry) => entry.id === 'uv')?.state).toBe('installed')
+  })
+
+  it('keeps the previous successful snapshot while exposing fresh rows when presence turns indeterminate', async () => {
+    let now = Date.parse('2026-11-28T00:00:00.000Z')
+    let denied = false
+    const libraryRow = row({
+      id: 'library',
+      shape: 'release',
+      pinned: '1.0.0',
+      source: { kind: 'npm', package: 'library' },
+    })
+    const uv = row({
+      id: 'uv',
+      shape: 'presence',
+      source: { kind: 'github', repository: 'o/uv' },
+      presence: { command: 'uv', locations: ['path'] },
+    })
+    const network = fakeFetch({
+      'https://registry.npmjs.org/library': { versions: { '1.0.0': {}, '1.1.0': {} } },
+    })
+    const host = createDependenciesRoute({
+      inventory: inventory([libraryRow, uv]),
+      fetcher: network.fetcher,
+      now: () => now,
+      presence: {
+        platform: 'win32',
+        env: { PATH: 'bin', PATHEXT: '.EXE' },
+        home: 'home',
+        async stat() {
+          if (denied) {
+            const error = new Error('access denied') as NodeJS.ErrnoException
+            error.code = 'EACCES'
+            throw error
+          }
+          return { isFile: () => true }
+        },
+      },
+    })
+    const first = await host.read()
+    expect(first.rows.find((entry) => entry.id === 'uv')?.state).toBe('installed')
+    expect(first.previous).toBeNull()
+
+    denied = true
+    now += 60_000
+    const second = await host.refresh()
+    expect(second.checkedAt).toBe(new Date(now).toISOString())
+    expect(second.lastAttemptFailed).toBe(true)
+    expect(second.rows.find((entry) => entry.id === 'uv')?.state).toBe('could-not-check')
+    expect(second.rows.find((entry) => entry.id === 'library')?.state).toBe('update')
+    expect(second.previous?.checkedAt).toBe(first.checkedAt)
+    expect(second.previous?.rows.find((entry) => entry.id === 'uv')?.state).toBe('installed')
+  })
+
+  it('sanitizes an over-long upstream latest value at the row instead of rejecting the snapshot', async () => {
+    const long = `2.0.0-${'a'.repeat(120)}`
+    const longRow = row({
+      id: 'long',
+      shape: 'release',
+      pinned: '1.0.0',
+      source: { kind: 'npm', package: 'long' },
+    })
+    const healthy = row({
+      id: 'healthy',
+      shape: 'release',
+      pinned: '1.0.0',
+      source: { kind: 'npm', package: 'healthy' },
+    })
+    const host = createDependenciesRoute({
+      inventory: inventory([longRow, healthy]),
+      fetcher: fakeFetch({
+        'https://registry.npmjs.org/long': { versions: { '1.0.0': {}, [long]: {} } },
+        'https://registry.npmjs.org/healthy': { versions: { '1.0.0': {}, '1.1.0': {} } },
+      }).fetcher,
+      now: () => NOW.getTime(),
+    })
+    const payload = await host.read()
+    const longWire = payload.rows.find((entry) => entry.id === 'long')
+    expect(longWire?.state).toBe('decision')
+    expect(longWire?.target).toBeNull()
+    expect(longWire?.latest).toBeNull()
+    expect(payload.rows.find((entry) => entry.id === 'healthy')?.latest).toBe('1.1.0')
+    const decoded = decodeSnapshot({
+      checkedAt: payload.checkedAt,
+      lastAttemptAt: payload.lastAttemptAt,
+      lastAttemptFailed: payload.lastAttemptFailed,
+      degraded: payload.degraded,
+      rows: payload.rows,
+      previous: payload.previous,
+    })
+    expect(decoded?.rows).toHaveLength(2)
+    expect(decoded?.rows.find((entry) => entry.id === 'healthy')?.state).toBe('update')
+  })
+
+  it('registers the literal GET route and serves read and refresh through the registry', async () => {
+    const registered: FetchRoute[] = []
+    let checks = 0
+    const ctx = {
+      get(name: string): unknown {
+        if (name !== 'connection') return undefined
+        return {
+          fetch: {
+            register(route: FetchRoute) {
+              registered.push(route)
+              return () => {}
+            },
+          },
+        }
+      },
+      effect(callback: () => () => void) {
+        callback()
+        return () => {}
+      },
+    }
+    apply(ctx as never, {
+      inventory: inventory([library()]),
+      now: () => NOW.getTime(),
+      evaluate: async () => {
+        checks += 1
+        return checks === 1
+          ? outcome('2026-11-28T00:00:00.000Z')
+          : outcome('2026-11-28T00:01:00.000Z')
+      },
+    })
+    expect(registered).toHaveLength(1)
+    const route = registered[0] as FetchRoute
+    expect(route.path).toBe('/api/plugins/dsh-setup-dependencies/list')
+    expect(route.path).toBe(DEPENDENCIES_ROUTE)
+    expect(route.methods).toEqual(['GET'])
+
+    const first = await route.fetch(new Request(`http://local.test${route.path}`))
+    expect(first.status).toBe(200)
+    expect(((await first.json()) as { checkedAt: string }).checkedAt).toBe(
+      '2026-11-28T00:00:00.000Z',
+    )
+    const refreshed = await route.fetch(new Request(`http://local.test${route.path}?refresh=1`))
+    expect(((await refreshed.json()) as { checkedAt: string }).checkedAt).toBe(
+      '2026-11-28T00:01:00.000Z',
+    )
+    expect(checks).toBe(2)
+    const post = await route.fetch(
+      new Request(`http://local.test${route.path}`, { method: 'POST' }),
+    )
+    expect(post.status).toBe(405)
   })
 
   it('keeps the previous snapshot when a later check fails', async () => {

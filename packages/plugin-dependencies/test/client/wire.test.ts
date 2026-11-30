@@ -42,28 +42,38 @@ describe('list payload decoder', () => {
     expect(decoded?.rows[0]?.id).toBe('library')
   })
 
-  it('accepts slash- and plus-containing decision tags on commit rows', () => {
+  it('accepts slash- and plus-containing latest tags on commit rows', () => {
     for (const tag of ['release/november', 'v1.0.0+build.1']) {
       const decoded = decodeSnapshot(
-        payload([validRow({ shape: 'commit', state: 'decision', current: COMMIT, target: tag })]),
+        payload([
+          validRow({
+            shape: 'commit',
+            state: 'decision',
+            current: COMMIT,
+            target: null,
+            latest: tag,
+          }),
+        ]),
       )
-      expect(decoded?.rows[0]?.target).toBe(tag)
+      expect(decoded?.rows[0]?.latest).toBe(tag)
+      expect(decoded?.rows[0]?.target).toBeNull()
     }
   })
 
-  it('accepts a commit row whose decision target is a release tag', () => {
+  it('accepts a commit row whose latest value is a release tag', () => {
     const decoded = decodeSnapshot(
       payload([
         validRow({
           shape: 'commit',
           state: 'decision',
           current: COMMIT,
-          target: 'v2.0.0',
+          target: null,
+          latest: 'v2.0.0',
           tag: 'v2.0.0',
         }),
       ]),
     )
-    expect(decoded?.rows[0]?.target).toBe('v2.0.0')
+    expect(decoded?.rows[0]?.latest).toBe('v2.0.0')
   })
 
   it('rejects an unknown state or shape', () => {
