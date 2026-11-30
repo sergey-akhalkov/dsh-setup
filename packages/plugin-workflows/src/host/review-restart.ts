@@ -1,6 +1,6 @@
 import type { Definition, Step } from './definitions.js'
 import { reviewIdentityOf, reviewStoreOf } from './definitions.js'
-import { readWorkspaceFile } from './evidence.js'
+import { MAX_REVIEW_RECORD_BYTES, readWorkspaceFile } from './evidence.js'
 import { localRecordError } from './projection.js'
 import { pendingStep } from './resume.js'
 import { localReviewRecordPath, reviewPhase, reviewUnitKey } from './review.js'
@@ -82,9 +82,9 @@ export async function readUnitReviewRecord(
     return undefined
   }
   try {
-    // The same bounded, workspace-contained reader ordinary verification uses:
-    // a linked or oversized record must never become publication proof.
-    const read = await readWorkspaceFile(workspace, path)
+    // The publisher's own bound: a record it accepted, however large, is still
+    // publication proof for recovery and resume.
+    const read = await readWorkspaceFile(workspace, path, MAX_REVIEW_RECORD_BYTES)
     if (read === undefined) return undefined
     const raw = JSON.parse(read.text) as unknown
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined

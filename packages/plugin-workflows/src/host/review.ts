@@ -16,6 +16,7 @@ import {
 import {
   currentSpecDigest,
   type EvidenceContext,
+  MAX_REVIEW_RECORD_BYTES,
   readWorkspaceFile,
   reviewDigest,
   verifyEvidence,
@@ -1170,13 +1171,6 @@ export type ReviewWrite =
   | { readonly ok: true; readonly path: string }
   | { readonly ok: false; readonly error: string }
 
-/**
- * The bound shared by the local publisher and the settlement reader: a record
- * the publisher writes must stay readable for reuse. Ordinary evidence reads
- * keep the smaller 256 KiB bound.
- */
-export const MAX_REVIEW_RECORD_BYTES = 4 * 1024 * 1024
-
 /** Write the local review record; the path is derived from the record. */
 export async function writeLocalReviewRecord(
   workspace: string,
@@ -1872,6 +1866,9 @@ export async function readSettledReviewRound(input: {
   const record = raw as ReviewRecord
   if (record.change !== input.change || record.scope !== spec.scope) return undefined
   if (record.rule !== reviewIdentityOf(input.definition, input.step)) return undefined
+  // A record at the unit's path for another phase is a different round: it must
+  // never suppress this phase's trigger.
+  if (record.phase !== reviewPhase(spec.scope, spec.phase)) return undefined
   if (spec.scope === 'task' && record.taskId !== input.recordId) return undefined
   if (record.verdict === 'ERROR' && !isTerminalReviewError(record.failureClass)) return undefined
   if (spec.scope === 'task') {
@@ -2179,9 +2176,27 @@ function priorFindingsOf(value: unknown): PriorFindings | undefined {
 
 /** The unit's own latest record, when it is a FINDINGS record this change can focus. */
 async function priorFindingsFor(input: ReviewRunInput): Promise<PriorFindings | undefined> {
+  const spec = input.step.review
+  if (spec === undefined) return undefined
   try {
-    const raw = await readFile(join(input.context.workspace, reviewRecordPathOf(input)), 'utf8')
-    return priorFindingsOf(JSON.parse(raw))
+    // The prior inventory enters the provider prompt: a linked or out-of-unit
+    // record must never supply it, so read through the workspace-contained
+    // reader and prove the full unit identity first.
+    const read = await readWorkspaceFile(
+      input.context.workspace,
+      reviewRecordPathOf(input),
+      MAX_REVIEW_RECORD_BYTES,
+    )
+    if (read === undefined) return undefined
+    const value: unknown = JSON.parse(read.text)
+    if (!isRecord(value) || localRecordError(value) !== undefined) return undefined
+    if (value.rule !== reviewIdentityOf(input.definition, input.step)) return undefined
+    if (value.change !== input.change) return undefined
+    if (value.scope !== spec.scope) return undefined
+    if (value.phase !== reviewPhase(spec.scope, spec.phase)) return undefined
+    const taskId = input.prepared.section?.recordId ?? input.task?.id
+    if (spec.scope === 'task' && value.taskId !== taskId) return undefined
+    return priorFindingsOf(value)
   } catch {
     return undefined
   }
@@ -2757,6 +2772,19 @@ export async function publishReviewOutcome(
     verdict: result.verdict,
     findings: result.findings,
     ...(result.previous === undefined ? {} : { previous: result.previous }),
+  }
+  // The verdict is checked against its own record bound before anything is
+  // committed: a verdict too large to publish is unusable output, not a bare
+  // write failure, so it persists a bounded terminal ERROR with its class.
+  const serializedBytes = Buffer.byteLength(jsonText(published), 'utf8')
+  if (serializedBytes > MAX_REVIEW_RECORD_BYTES) {
+    return await writeErrorRecord(
+      input,
+      recordWithThread,
+      `the review verdict is ${String(serializedBytes)} bytes, over the ${String(MAX_REVIEW_RECORD_BYTES)}-byte record bound; return fewer or shorter findings`,
+      'invalid-output',
+      now,
+    )
   }
   if (published.scope === 'task' && published.verdict === 'PASS') {
     // The committed approval is written first; a failed publish publishes no PASS.

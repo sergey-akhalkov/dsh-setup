@@ -171,6 +171,13 @@ export declare function describeEvidence(value: Evidence, context: EvidenceConte
 /** Verify one evidence contract; an `all` returns the first failing item. */
 export declare function verifyEvidence(value: Evidence, context: EvidenceContext, item?: string): Promise<EvidenceCheck>;
 /**
+ * The bound shared by the review publisher and every thread that must keep its
+ * verdicts readable (recovery, evidence verification, status, settlement): a
+ * record the publisher accepts must stay reusable. Ordinary evidence reads keep
+ * the smaller 256 KiB default.
+ */
+export declare const MAX_REVIEW_RECORD_BYTES: number;
+/**
  * Read a file only when it stays inside the workspace; undefined otherwise.
  * `maxBytes` is the byte bound; ordinary evidence keeps the 256 KiB default.
  */
@@ -178,5 +185,11 @@ export declare function readWorkspaceFile(workspace: string, path: string, maxBy
     text: string;
     bytes: number;
 } | undefined>;
+/**
+ * Whether a workspace-contained regular file exists at the relative path. A
+ * present but unreadable publication is not absence: recovery must not fall
+ * back to an older portable record over it.
+ */
+export declare function workspaceFileExists(workspace: string, path: string): Promise<boolean>;
 /** The workspace-relative display path; never an absolute machine path. */
 export declare function workspaceRelative(workspace: string, path: string): string;

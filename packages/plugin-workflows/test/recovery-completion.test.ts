@@ -590,6 +590,84 @@ describe('review recovery classes', () => {
     expect(againReview?.at).toBe(firstAt)
   })
 
+  it('settles a large published FINDINGS record instead of its older portable PASS', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await approvedWorkspace()
+    const findings = Array.from({ length: 60 }, (_, index) => ({
+      severity: 'P1',
+      class: 'state-persistence',
+      title: `finding ${String(index)} ${'t'.repeat(1_900)}`,
+      evidence: 'e'.repeat(2_000),
+      fix: 'f'.repeat(2_000),
+    }))
+    const run = await crashedReview(workspace, { verdict: 'FINDINGS', findings })
+    const activations: string[] = []
+    apply(
+      fakeHost(workspace, {
+        subagents: {
+          getProvider: () => ({ capabilities: { agentOptions: false } }),
+          startActivation: async () => {
+            activations.push('started')
+            throw new Error('a settled FINDINGS must not start a reviewer')
+          },
+        },
+      }).ctx as never,
+      { reviewers: { codex: { provider: 'codex-subagent' } } },
+    )
+    // The published record is above the ordinary 256 KiB evidence bound; it is
+    // still the unit's publication and must outrank the older portable PASS.
+    const settled = await waitForRun(workspace, run.id, (current) => current.status === 'blocked')
+    const review = settled.steps.find((step) => step.id === 'review')
+    expect(review?.state).toBe('blocked')
+    expect(review?.reason).toContain('FINDINGS')
+    expect(activations).toEqual([])
+  })
+
+  it('does not settle a portable PASS over a present but unreadable local publication', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await approvedWorkspace()
+    const run = await crashedReview(workspace, { verdict: 'FINDINGS' })
+    const recordPath = join(
+      workspace,
+      '.dsh',
+      'workflows',
+      'records',
+      'task-review',
+      'auth',
+      'tasks',
+      `${sectionRecordId('1')}.json`,
+    )
+    // Above the publisher's own bound: the record cannot be read, but it exists.
+    // Recovery must treat that as a publication, never as absence.
+    await writeFile(
+      recordPath,
+      `${JSON.stringify({
+        definition: 'task-review',
+        rule: 'task-review',
+        change: 'auth',
+        phase: 'task',
+        scope: 'task',
+        taskId: sectionRecordId('1'),
+        taskIds: [TASK_ID],
+        digest: 'a'.repeat(64),
+        verdict: 'FINDINGS',
+        findings: [],
+        target: { provider: 'codex-subagent' },
+        reviewer: 'codex',
+        runId: run.id,
+        time: '2026-11-28T00:00:00.000Z',
+        pad: 'x'.repeat(5 * 1024 * 1024),
+      })}\n`,
+      'utf8',
+    )
+    apply(fakeHost(workspace).ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+    })
+    const settled = await waitForRun(workspace, run.id, (current) => current.status !== 'running')
+    expect(settled.status).toBe('interrupted')
+    expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('open')
+  })
+
   it('keeps a retryable start ERROR retry-eligible instead of blocking it', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await plainWorkspace()

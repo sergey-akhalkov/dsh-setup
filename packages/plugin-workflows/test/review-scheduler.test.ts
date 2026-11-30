@@ -1444,6 +1444,141 @@ describe('review scheduler retries and publication', () => {
     scheduler.dispose()
   })
 
+  it('settles an explicit queued retry from a PASS published during backoff and consumes it', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const statuses: ReviewSettlementStatus[] = []
+    const persisted: WorkflowRun[] = []
+    let calls = 0
+    const scheduler = new ReviewScheduler(
+      limitsFor({ maxAttempts: 2, baseDelayMs: 200, maxDelayMs: 200 }),
+      {
+        persistRun: async (_workspace, run) => {
+          persisted.push(run)
+          return run
+        },
+        discardSnapshot: async () => undefined,
+        onSettled: (status) => statuses.push(status),
+      },
+    )
+    const base = requestFor(root, digest, {
+      runner: {
+        run: async () => {
+          calls += 1
+          throw new Error('active child limit reached')
+        },
+      },
+    })
+    const request = {
+      ...base,
+      run: { ...base.run, context: { ...base.run.context, explicitReview: true } },
+    }
+    await scheduler.enqueue({
+      workspace: root,
+      run: request.run,
+      request,
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    await waitFor(async () => calls === 1)
+    const written = await writeLocalReviewRecord(root, {
+      definition: 'spec-review',
+      rule: 'spec-review',
+      change: 'auth',
+      phase: 'spec',
+      scope: 'whole',
+      digest: reviewDigest({ scope: 'whole', specDigest: digest }),
+      verdict: 'PASS',
+      findings: [],
+      target: { provider: 'codex-subagent' },
+      reviewer: 'codex',
+      time: new Date().toISOString(),
+    })
+    expect(written.ok).toBe(true)
+    await waitFor(async () => persisted.length === 1, 5_000)
+    // The matching PASS settles the explicit retry before the provider starts,
+    // and the explicit bypass is consumed with the settled round.
+    expect(calls).toBe(1)
+    expect(persisted[0]?.steps[0]?.state).toBe('done')
+    expect(persisted[0]?.context.explicitReviewConsumed).toBe(true)
+    expect(statuses[0]).toMatchObject({ state: 'completed', verdict: 'PASS' })
+    scheduler.dispose()
+  })
+
+  it('does not report PASS when the step contract rejects the stored record', async () => {
+    const { root } = await reviewWorkspace()
+    const specDigest = 'a'.repeat(64)
+    const section: SectionReview = {
+      key: '1',
+      title: '1. Engine',
+      recordId: sectionRecordId('1'),
+      covered: [{ id: TASK_ID, number: '1.1', text: 'Task' }],
+      unchecked: [],
+    }
+    const digest = sectionReviewDigest(section, specDigest, undefined)
+    const statuses: ReviewSettlementStatus[] = []
+    const persisted: WorkflowRun[] = []
+    let calls = 0
+    const scheduler = new ReviewScheduler(
+      limitsFor({ maxAttempts: 2, baseDelayMs: 250, maxDelayMs: 250 }),
+      {
+        persistRun: async (_workspace, run) => {
+          persisted.push(run)
+          return run
+        },
+        discardSnapshot: async () => undefined,
+        onSettled: (status) => statuses.push(status),
+      },
+    )
+    // The run's context omits `taskIds`, so the section record's coverage cannot
+    // satisfy the step contract even though the record itself is a PASS.
+    const request = taskRequestFor(root, specDigest, {
+      context: { workspace: root, values: { name: 'auth', taskId: section.recordId } },
+      prepared: { specDigest, section },
+      runner: {
+        run: async () => {
+          calls += 1
+          throw new Error('active child limit reached')
+        },
+      },
+    })
+    await scheduler.enqueue({
+      workspace: root,
+      run: request.run,
+      request,
+      rule: 'task-review',
+      change: 'auth',
+      taskId: section.recordId,
+      digest,
+    })
+    await waitFor(async () => calls === 1)
+    const written = await writeLocalReviewRecord(root, {
+      definition: 'task-review',
+      rule: 'task-review',
+      change: 'auth',
+      phase: 'task',
+      scope: 'task',
+      taskId: section.recordId,
+      section: section.key,
+      sectionTitle: section.title,
+      taskIds: [TASK_ID],
+      digest,
+      verdict: 'PASS',
+      findings: [],
+      target: { provider: 'codex-subagent' },
+      reviewer: 'codex',
+      time: new Date().toISOString(),
+    })
+    expect(written.ok).toBe(true)
+    await waitFor(async () => persisted.length === 1, 5_000)
+    expect(calls).toBe(1)
+    expect(persisted[0]?.steps[0]?.state).toBe('blocked')
+    // Verification refused the PASS, so the panel must not report one.
+    expect(statuses[0]?.state).toBe('failed')
+    expect(statuses[0]?.verdict).toBeUndefined()
+    scheduler.dispose()
+  })
+
   it('settles a permanent permission failure without retrying and keeps its diagnostic', async () => {
     const { root, digest } = await reviewWorkspace()
     await mkdir(join(root, '.dsh'), { recursive: true })

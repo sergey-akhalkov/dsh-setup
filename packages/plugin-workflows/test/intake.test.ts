@@ -21,7 +21,11 @@ import { evaluateTurnClose } from '../src/host/gates.ts'
 import { HostAuth } from '../src/host/host-auth.ts'
 import { advanceIntake } from '../src/host/intake.ts'
 import { issueCompletionReceipt, readReceipt } from '../src/host/receipts.ts'
-import { provisionalReviewSteps } from '../src/host/review.ts'
+import {
+  concentratedClassText,
+  concentratedFindingClasses,
+  provisionalReviewSteps,
+} from '../src/host/review.ts'
 import {
   createRun,
   setRunStatus,
@@ -793,6 +797,50 @@ describe('change-intake engine', () => {
     expect(review?.reason).toContain('workflows(action: "start"')
     expect(review?.reason).toContain(`task: "${setup.taskId}"`)
     expect(review?.reason).not.toContain('next close retries')
+    expect(result.waiting?.stepId).toBe('review')
+  })
+
+  it('preserves an unchanged terminal task-scope ERROR instead of reopening it', async () => {
+    const setup = await taskErrorSetup('invalid-output')
+    const classes =
+      concentratedClassText(
+        concentratedFindingClasses([{ class: 'missing-test' }, { class: 'missing-test' }]),
+      ) ?? ''
+    const original =
+      'the original terminal review text; the close is allowed with the failure visible'
+    const settled = settleStep(setup.run, 'review', 'failed', {
+      at: 1_500,
+      reason: original,
+      evidence: { kind: 'record', path: setup.recordPath, digest: setup.digest },
+      failureClass: 'invalid-output',
+      settlement: { verdict: 'ERROR', findings: 2, classes },
+    })
+    let reviewStarts = 0
+    const result = await advanceIntake({
+      run: settled,
+      definition: setup.definition,
+      values: { name: 'auth', taskId: setup.taskId },
+      evidenceContext: {
+        workspace: setup.workspace,
+        values: { name: 'auth', taskId: setup.taskId },
+      },
+      owned: new OwnedCalls(),
+      installedLegacy: new Set(),
+      now: 2_000,
+      reviewStep: async () => {
+        reviewStarts += 1
+        return undefined
+      },
+    })
+    // The advance checks the stored terminal verdict before reopening: the
+    // unchanged settlement keeps its failed state, reason, and timestamp.
+    expect(reviewStarts).toBe(0)
+    expect(result.completed).toBe(false)
+    const review = result.run.steps.find((step) => step.id === 'review')
+    expect(review?.state).toBe('failed')
+    expect(review?.at).toBe(1_500)
+    expect(review?.reason).toBe(original)
+    expect(result.run.updatedAt).toBe(1_500)
     expect(result.waiting?.stepId).toBe('review')
   })
 

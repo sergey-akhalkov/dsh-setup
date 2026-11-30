@@ -215,6 +215,11 @@ export declare class ReviewScheduler {
         active: number;
         attempts: number;
     };
+    /** The live queued retry facts of one run, for a lifecycle write's merge. */
+    attemptFacts(runId: string): {
+        readonly attempts?: number;
+        readonly failureClass?: FailureClass;
+    };
     dispose(): void;
     /** Wait out a disposed reviewer child, then release its snapshot and lease. */
     private discardAfterTeardown;

@@ -2,7 +2,7 @@ import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { CHANGE_NAME } from './command-parse.js'
 import type { Definition, Step } from './definitions.js'
-import { currentSpecDigest, readWorkspaceFile } from './evidence.js'
+import { currentSpecDigest, MAX_REVIEW_RECORD_BYTES, readWorkspaceFile } from './evidence.js'
 import { isInside } from './fs-change.js'
 import {
   checkedTaskLines,
@@ -198,10 +198,12 @@ async function readSpecState(
   change: string,
   currentDigest: string | undefined,
 ): Promise<SpecState | null> {
-  // The gate's own reader: a linked or oversized record is not evidence.
+  // The gate's own reader: a linked record is not evidence, and a published
+  // record stays readable at the publisher's own bound.
   const record = await readWorkspaceFile(
     workspace,
     `.dsh/workflows/records/spec-review/${change}/spec.json`,
+    MAX_REVIEW_RECORD_BYTES,
   )
   if (record === undefined) {
     // A fresh clone has no local record; absence is not a failed review.
@@ -592,8 +594,8 @@ export function createSettledReviewCache(options: SettledReviewCacheOptions): Se
  * The durable settled tail: terminal review records under
  * `.dsh/workflows/records/**`, selected by settlement time, deduplicated by run
  * id and bounded to MAX_RETAINED_REVIEWS. The read is tolerant and stays inside
- * the workspace; a malformed, linked, or oversized record is skipped, and a
- * disk-derived identity that looks like a path is never returned.
+ * the workspace; a malformed, linked, or above-the-publisher-bound record is
+ * skipped, and a disk-derived identity that looks like a path is never returned.
  */
 export async function settledFromRecords(
   workspace: string,
@@ -607,6 +609,7 @@ export async function settledFromRecords(
       const read = await readWorkspaceFile(
         workspace,
         relative(workspace, file).replaceAll('\\', '/'),
+        MAX_REVIEW_RECORD_BYTES,
       )
       if (read === undefined) continue
       const raw: unknown = JSON.parse(read.text)

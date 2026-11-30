@@ -227,12 +227,18 @@ describe('recovery record reader', () => {
   const step = reviewDefinition.steps[0]
   if (step === undefined) throw new Error('test step missing')
 
-  it('rejects an oversized record that ordinary verification would refuse', async () => {
+  it('reads a record up to the shared publisher bound and rejects one above it', async () => {
     const workspace = await tempWorkspace()
     const path = join(workspace, recordPath())
     await mkdir(join(path, '..'), { recursive: true })
-    const record = `${JSON.stringify(validRecord())}${' '.repeat(300 * 1024)}`
-    await writeFile(path, record, 'utf8')
+    // A 300 KiB record is below the publisher's own 4 MiB bound: recovery must
+    // accept it as publication proof.
+    await writeFile(path, `${JSON.stringify(validRecord())}${' '.repeat(300 * 1024)}`, 'utf8')
+    expect(
+      await readUnitReviewRecord(workspace, reviewDefinition, step, 'auth', TASK_ID),
+    ).toBeDefined()
+    // Above that bound the publisher cannot have accepted it.
+    await writeFile(path, `${JSON.stringify(validRecord())}${' '.repeat(5 * 1024 * 1024)}`, 'utf8')
     expect(
       await readUnitReviewRecord(workspace, reviewDefinition, step, 'auth', TASK_ID),
     ).toBeUndefined()

@@ -545,7 +545,7 @@ async function recordCheck(evidence, context, item) {
         record = preloaded;
     }
     else {
-        const read = await readWorkspaceFile(context.workspace, path.text);
+        const read = await readWorkspaceFile(context.workspace, path.text, MAX_REVIEW_RECORD_BYTES);
         if (read === undefined) {
             return failure('missing-file', `the record "${path.text}" is missing or escapes the workspace`, path.text, item);
         }
@@ -1193,6 +1193,13 @@ export async function verifyEvidence(value, context, item) {
     }
 }
 /**
+ * The bound shared by the review publisher and every thread that must keep its
+ * verdicts readable (recovery, evidence verification, status, settlement): a
+ * record the publisher accepts must stay reusable. Ordinary evidence reads keep
+ * the smaller 256 KiB default.
+ */
+export const MAX_REVIEW_RECORD_BYTES = 4 * 1024 * 1024;
+/**
  * Read a file only when it stays inside the workspace; undefined otherwise.
  * `maxBytes` is the byte bound; ordinary evidence keeps the 256 KiB default.
  */
@@ -1213,6 +1220,26 @@ export async function readWorkspaceFile(workspace, path, maxBytes = 256 * 1024) 
     }
     catch {
         return undefined;
+    }
+}
+/**
+ * Whether a workspace-contained regular file exists at the relative path. A
+ * present but unreadable publication is not absence: recovery must not fall
+ * back to an older portable record over it.
+ */
+export async function workspaceFileExists(workspace, path) {
+    const structural = safeRelativePath(path, undefined);
+    if (structural !== undefined)
+        return false;
+    try {
+        const root = await realpath(workspace);
+        const target = await realpath(join(root, path));
+        if (!isInside(root, target))
+            return false;
+        return (await stat(target)).isFile();
+    }
+    catch {
+        return false;
     }
 }
 /** The workspace-relative display path; never an absolute machine path. */

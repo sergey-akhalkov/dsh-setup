@@ -664,6 +664,35 @@ describe('runReviewStep', () => {
     expect(settled?.reason).not.toContain('retries the review')
   })
 
+  it('persists a bounded invalid-output ERROR for a verdict over the record bound', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const findings = Array.from({ length: 800 }, (_, index) => ({
+      severity: 'P1',
+      class: 'missing-test',
+      title: `finding ${String(index)} ${'t'.repeat(1_900)}`,
+      evidence: 'e'.repeat(2_000),
+      fix: 'f'.repeat(2_000),
+    }))
+    const result = await invoke(
+      root,
+      runnerFor(fenced({ digest: TASK_DIGEST, verdict: 'FINDINGS', findings })),
+    )
+    // A verdict too large for its own record is unusable output: the unit gets
+    // a bounded terminal ERROR record with its class, never a recordless failure.
+    expect(result.record?.verdict).toBe('ERROR')
+    expect(result.record?.failureClass).toBe('invalid-output')
+    expect(result.error).toContain('record bound')
+    const record = JSON.parse(await readFile(join(root, taskRecordPath()), 'utf8')) as ReviewRecord
+    expect(record.verdict).toBe('ERROR')
+    expect(record.failureClass).toBe('invalid-output')
+    expect(String(record.error)).toContain('record bound')
+    const step = result.run.steps[0]
+    expect(step?.state).toBe('failed')
+    expect(step?.reason).toContain('(invalid-output)')
+    expect(step?.reason).toContain('no automatic retry')
+  })
+
   it('publishes no PASS when the committed approval cannot be written', async () => {
     const root = await workspace()
     roots.push(root)
@@ -777,6 +806,89 @@ describe('focused re-review', () => {
     ) as Record<string, unknown>
     expect(Object.keys(approval)).not.toContain('previous')
     expect(Object.keys(approval)).not.toContain('reviewedTree')
+  })
+
+  it('ignores prior findings from a record outside this unit identity', async () => {
+    const root = await workspace()
+    roots.push(root)
+    // Wrong rule and phase at the unit's own path: the raw read would have
+    // copied its findings into the focused prompt.
+    await writeRecordFile(root, taskRecordPath(), {
+      ...settledTaskRecord({
+        digest: reviewDigest({ scope: 'task', specDigest: DIGEST }),
+        reviewedTree: TREE_BEFORE,
+      }),
+      rule: 'integration-review',
+      phase: 'integration',
+    })
+    let prompt = ''
+    const result = await invoke(
+      root,
+      {
+        run: async (request) => {
+          prompt = request.prompt
+          return {
+            childId: 'child-1',
+            completed: true,
+            text: fenced({ digest: focusedDigest(TREE_AFTER), verdict: 'PASS', findings: [] }),
+          }
+        },
+      },
+      {
+        prepared: { specDigest: DIGEST, tree: TREE_AFTER },
+        runGit: fakeGit().runGit,
+        renderPrompt: renderReviewPrompt,
+      },
+    )
+    expect(result.run.steps[0]?.state).toBe('done')
+    expect(prompt).toContain('## Native review')
+    expect(prompt).not.toMatch(/^## Previous findings$/mu)
+  })
+
+  it('does not copy prior findings from a record linked outside the workspace', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const outside = await mkdtemp(join(tmpdir(), 'workflows-prior-outside-'))
+    roots.push(outside)
+    await writeRecordFile(
+      outside,
+      `${TASK_ID}.json`,
+      settledTaskRecord({
+        digest: reviewDigest({ scope: 'task', specDigest: DIGEST }),
+        reviewedTree: TREE_BEFORE,
+      }),
+    )
+    const tasks = join(root, '.dsh', 'workflows', 'records', 'task-review', 'auth', 'tasks')
+    await mkdir(join(tasks, '..'), { recursive: true })
+    await symlink(outside, tasks, 'junction')
+    let prompt = ''
+    let started = 0
+    const result = await invoke(
+      root,
+      {
+        run: async (request) => {
+          started += 1
+          prompt = request.prompt
+          return {
+            childId: 'child-1',
+            completed: true,
+            text: fenced({ digest: focusedDigest(TREE_AFTER), verdict: 'PASS', findings: [] }),
+          }
+        },
+      },
+      {
+        prepared: { specDigest: DIGEST, tree: TREE_AFTER },
+        runGit: fakeGit().runGit,
+        renderPrompt: renderReviewPrompt,
+      },
+    )
+    expect(started).toBe(1)
+    expect(prompt).toContain('## Native review')
+    expect(prompt).not.toMatch(/^## Previous findings$/mu)
+    // The linked record store refuses the publication and writes nothing
+    // outside the workspace.
+    expect(result.error).toContain('link')
+    expect((await readdir(outside)).sort()).toEqual([`${TASK_ID}.json`])
   })
 
   it('fails loud when the complete prior-finding inventory exceeds the prompt limit', async () => {
@@ -2499,7 +2611,7 @@ describe('whole-scope snapshot review', () => {
     // The same unit key resumes the thread; a whole-scope round is never a
     // focused diff round, even after a prior FINDINGS.
     expect(prompt).toContain(`- Review key: ${key}`)
-    expect(prompt).not.toContain('## Previous findings')
+    expect(prompt).not.toMatch(/^## Previous findings$/mu)
     expect(prompt).not.toContain('also return `previous`')
     expect(result.record?.verdict).toBe('PASS')
     await discardReviewSnapshot(root, key, defaultGit)
@@ -3015,6 +3127,25 @@ describe('settled review round', () => {
         digests: [DIGEST],
       }),
     ).toMatchObject({ verdict: 'FINDINGS', digest: DIGEST })
+    // A record at this path for another phase is a different round: it must not
+    // suppress the spec trigger at the same digest.
+    await writeRecordFile(root, path, {
+      ...settledTaskRecord({ digest: DIGEST, verdict: 'FINDINGS' }),
+      definition: 'spec-review',
+      rule: 'spec-review',
+      phase: 'integration',
+      scope: 'whole',
+      taskId: undefined,
+    })
+    expect(
+      await readSettledReviewRound({
+        workspace: root,
+        definition,
+        step,
+        change: 'auth',
+        digests: [DIGEST],
+      }),
+    ).toBeUndefined()
   })
 })
 

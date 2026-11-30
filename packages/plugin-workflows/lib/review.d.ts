@@ -329,12 +329,6 @@ export type ReviewWrite = {
     readonly ok: false;
     readonly error: string;
 };
-/**
- * The bound shared by the local publisher and the settlement reader: a record
- * the publisher writes must stay readable for reuse. Ordinary evidence reads
- * keep the smaller 256 KiB bound.
- */
-export declare const MAX_REVIEW_RECORD_BYTES: number;
 /** Write the local review record; the path is derived from the record. */
 export declare function writeLocalReviewRecord(workspace: string, record: ReviewRecord, cancelled?: () => boolean): Promise<ReviewWrite>;
 /** Write the committed approval before the local record; a task PASS only. */

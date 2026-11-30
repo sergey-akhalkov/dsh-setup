@@ -96,6 +96,68 @@ export interface IntakeAdvanceResult {
   readonly receiptError?: string
 }
 
+/**
+ * Whether a failed review step already carries the unchanged terminal ERROR it
+ * settled on. Reopening that step would discard its settlement and rewrite the
+ * reason and timestamp for the same publication.
+ */
+async function unchangedTerminalError(
+  run: WorkflowRun,
+  step: Step,
+  input: IntakeAdvanceInput,
+): Promise<boolean> {
+  if (step.review?.scope !== 'task') return false
+  const contract = errorContractOf(step.evidence ?? { kind: 'declaration' })
+  if (contract === undefined) return false
+  // The verification above and the record read must describe one publication.
+  const existing = await verifyEvidence(contract, input.evidenceContext)
+  if (!existing.ok) return false
+  const stored = run.steps.find((entry) => entry.id === step.id)
+  if (
+    stored?.evidence?.kind !== 'record' ||
+    stored.evidence.path !== existing.evidence.path ||
+    stored.evidence.digest !== existing.evidence.digest
+  ) {
+    return false
+  }
+  const name = input.evidenceContext.values.name
+  const taskId = input.evidenceContext.values.taskId
+  const record =
+    typeof name === 'string'
+      ? await readUnitReviewRecord(
+          input.evidenceContext.workspace,
+          input.definition,
+          step,
+          name,
+          typeof taskId === 'string' ? taskId : undefined,
+        )
+      : undefined
+  if (
+    record === undefined ||
+    record.verdict !== 'ERROR' ||
+    !isTerminalReviewError(record.failureClass) ||
+    record.digest !== stored.evidence.digest
+  ) {
+    return false
+  }
+  if (
+    stored.failureClass !== undefined &&
+    record.failureClass !== undefined &&
+    record.failureClass !== stored.failureClass
+  ) {
+    return false
+  }
+  const findings = Array.isArray(record.findings)
+    ? (record.findings as Array<{ class?: unknown }>)
+    : []
+  const classes = concentratedClassText(concentratedFindingClasses(findings)) ?? ''
+  return (
+    stored.settlement?.verdict === 'ERROR' &&
+    stored.settlement.findings === findings.length &&
+    stored.settlement.classes === classes
+  )
+}
+
 /** The first step that is not done, with its state; failed steps stop the walk. */
 function firstPending(
   run: WorkflowRun,
@@ -305,8 +367,12 @@ export async function advanceIntake(input: IntakeAdvanceInput): Promise<IntakeAd
     } else if (pending.state === 'failed' && pending.step.executor === 'review' && !reviewRetried) {
       // A failed review step is provisional: the close was allowed, nothing
       // approved or completed, and this advance retries the review exactly once.
+      // An unchanged terminal ERROR is already settled: keep its failed state,
+      // reason, and timestamp instead of reopening it only to re-settle.
       reviewRetried = true
-      run = settleStep(run, pending.step.id, 'open', { at })
+      if (!(await unchangedTerminalError(run, pending.step, input))) {
+        run = settleStep(run, pending.step.id, 'open', { at })
+      }
     } else if (
       pending.state === 'failed' ||
       pending.state === 'cancelled' ||
@@ -553,8 +619,12 @@ export async function advanceIntake(input: IntakeAdvanceInput): Promise<IntakeAd
               currentSettlement.findings === signature.findings &&
               currentSettlement.classes === signature.classes
             // An unchanged settlement keeps its reason and timestamp, even when
-            // another formatter produced the first text.
-            if (existingStep?.state === 'blocked' && sameSettlement) {
+            // another formatter produced the first text. Both provisional
+            // `failed` and surfaced `blocked` steps are settled states.
+            if (
+              (existingStep?.state === 'blocked' || existingStep?.state === 'failed') &&
+              sameSettlement
+            ) {
               return { run, completed: false, waiting: waitingFor(step, stepContext) }
             }
             const failureClass =
