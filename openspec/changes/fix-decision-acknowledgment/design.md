@@ -42,8 +42,9 @@ but deliberately does not fabricate an authenticated decision, so the next close
 ## Risk posture
 
 - Deployment: one owner-controlled harness home; every goal and ask belongs to that owner.
-- Trusted authority: only an explicit owner `update_goal resume` call (the documented `/goal
-  resume`) may release an answered-ask hold; automatic supervisor resumes and rejected/stale
+- Trusted authority: only the documented owner `/goal resume` command with its explicit `resume`
+  subcommand may release an answered-ask hold; the `update_goal resume` tool is not an accepted
+  alias (a negative case), and automatic supervisor resumes and rejected/stale
   resumes are excluded.
 - In posture: an answered hold released for the wrong ask or a pending ask is P0; an acknowledgment
   written for a supervisor resume is P0; a release that hides a still-pending second ask is P0;

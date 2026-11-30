@@ -4,10 +4,10 @@
 
 When continuation is withheld for an answered ask with no amended checkpoint, a successful explicit
 owner `/goal resume` SHALL write a replayable acknowledgment scoped to the goal, the ask named by
-the persisted hold, and that ask's observed answer event, covering that ask only. It SHALL admit no
-new round while any other wait remains; otherwise the acknowledgment persists while continuation
-stays withheld. An automatic or stale resume, a newer answer, another ask or goal, and a remaining
-wait MUST NOT release.
+the persisted hold, and that ask's observed answer event, covering that ask only, and SHALL persist
+it in every case. If another wait remains, the goal finishes disarmed with zero new rounds; if this
+was the last wait, the resume releases the hold and the resumed round runs. An automatic or stale
+resume, a newer answer, another ask or goal, and a remaining wait MUST NOT release.
 
 #### Scenario: The resumed round settles without re-holding
 
