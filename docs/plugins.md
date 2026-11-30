@@ -174,7 +174,7 @@ spike are in [telegram.md](telegram.md).
 | `chatId`         | —        | Numeric private forum group id (negative)                                                                                 |
 | `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                              |
 | `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                           |
-| `maxTextChars`   | `3500`   | Assistant-message/notice cap, capped at 4096                                                                              |
+| `maxTextChars`   | `3500`   | Per-part assistant-message/completion budget; longer text is split, capped at 4096                                        |
 | `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome                                                                      |
 | `questionTtlMs`  | `900000` | How long an actionable question message stays answerable                                                                  |
 

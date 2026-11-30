@@ -34,9 +34,11 @@ configuration, and durable replay of messages dropped during suspension or after
   mid-turn reload the turn-end completion may repeat the final text once — including text delivered,
   refused, or left uncertain before the reload. The inbound journal and topic mappings are durable;
   the outbound queue and handled identities are not.
-- **Rate budget:** each streamed assistant message is one message against the group budget (about
-  twenty per minute); forwarding starts at the assistant event and delivery is ordered as group slots
-  allow, so a short turn can end while its text still waits. No extra throttle is added.
+- **Rate budget:** each streamed assistant message, and each part of a message split over the cap, is
+  one message against the group budget (about twenty per minute); forwarding starts at the assistant
+  event and delivery is ordered as group slots allow, so a short turn can end while its text still
+  waits. No extra throttle is added. A gate close or an inactive mapping between parts keeps the
+  delivered parts and cancels the rest, so a split is never replayed from its first part.
 - **Mis-delivery:** topic resolution at dispatch requires an active, unarchived mapping, so a queued
   message or retry is cancelled instead of reaching an archived thread or the group's General topic.
   The audience gate is unchanged.
@@ -109,13 +111,16 @@ them.
 
 Assistant text and turn completions are rendered through one formatter (`format.ts`): plain text is
 escaped first and only matched, word-bounded markers become Telegram entities, so literal HTML,
-images, intraword underscores, and mismatched delimiters stay literal. Links allow balanced
-parentheses and a code label renders its label. The visible cap is applied after parsing: a short
-label with a long URL survives, and genuinely oversized rendered text is trimmed with whole entities
-and closed tags. A parse-entities rejection resends the stripped visible text once through the normal
-group gate, reserving its own slot. Approval, question, and notice sends pass no format and remain
-plain: a completion retained while its topic activates keeps its formatting choice with its text, so
-an error notice is flushed plain while a completed-turn text is flushed as HTML.
+images, intraword underscores, and mismatched delimiters stay literal. ATX headings at a line start
+are scanned in the same source-order pass and become `<b>` lines. Links allow balanced parentheses and
+a code label renders its label. The visible budget is applied after parsing: a short label with a long
+URL survives, and genuinely oversized rendered text is split at paragraph, line, or hard character
+boundaries, with open tags closed and reopened per part; each part is one outbox send and one group
+slot. The trim marker remains only for single-message sends that cannot be split. A parse-entities
+rejection resends the stripped visible text of that part once through the normal group gate, reserving
+its own slot. Approval, question, and notice sends pass no format and remain plain: a completion
+retained while its topic activates keeps its formatting choice with its text, so an error notice is
+flushed plain while a completed-turn text is flushed as HTML.
 
 ### 7. Title adoption
 

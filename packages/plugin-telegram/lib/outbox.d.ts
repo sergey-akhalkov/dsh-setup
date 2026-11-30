@@ -93,8 +93,9 @@ export declare class Outbox {
     /**
      * Send one new message whose topic is resolved when the job actually runs, so
      * a quiet rename that repaired a missing thread is visible to the completion.
-     * An undefined resolution cancels the send: session text never falls back to
-     * the group's General topic or to an archived mapping.
+     * Text over the cap is sent as ordered parts, each its own group slot; an
+     * undefined resolution cancels the remaining parts and session text never
+     * falls back to the group's General topic or to an archived mapping.
      */
     sendResolved(resolveThread: () => number | undefined, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;
@@ -145,8 +146,10 @@ export declare class Outbox {
     private pump;
     /** Reserve one send slot for the group budget, rechecking after every wake. */
     private gate;
-    /** Trim the visible text, parsing markup first so tags never consume the cap. */
+    /** Trim the visible text for a single-message send, parsing markup first so tags never consume the cap. */
     private prepare;
+    /** Split session text into cap-sized parts; each part is one Telegram send. */
+    private prepareParts;
     /** Apply `retry_after` to the shared group deadline. */
     private applyFailurePolicy;
     private sendWithRetry;

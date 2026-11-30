@@ -11,6 +11,19 @@ export declare function formatTelegramHtml(text: string): string;
  * closed tags and counts against the budget.
  */
 export declare function trimFormattedHtml(html: string, maxChars: number, marker: string): string;
+/**
+ * Split rendered HTML into ordered messages within a visible-character budget.
+ * A paragraph boundary wins, then a line boundary, then a hard split inside a
+ * long line; open tags close at the cut and reopen on the next part, and a tag,
+ * entity, or surrogate pair is never cut. N parts are N outbox sends.
+ */
+export declare function splitFormattedHtml(html: string, maxChars: number): string[];
+/**
+ * Split plain text into ordered messages within a visible-character budget, at
+ * paragraph then line boundaries, with a hard split inside a long line. Unicode
+ * code points stay whole; N parts are N outbox sends.
+ */
+export declare function splitPlainText(text: string, maxChars: number): string[];
 /** Remove Telegram's supported entities, restoring the visible plain text. */
 export declare function stripTelegramHtml(html: string): string;
 /** Whether a Telegram bad-request means the HTML entities could not be parsed. */

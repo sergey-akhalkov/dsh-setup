@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { Outbox } from '../src/host/outbox.js'
+import { stripTelegramHtml } from '../src/host/format.js'
+import { Outbox, TRIM_MARKER } from '../src/host/outbox.js'
 import { renderPanel } from '../src/host/router.js'
 import { SessionObserver } from '../src/host/session-observer.js'
 import { TelegramClient, TelegramError } from '../src/host/telegram-client.js'
@@ -142,7 +143,7 @@ describe('session observation and topics', () => {
     expect(harness.state.state.topics['session-child']).toBeUndefined()
   })
 
-  it('sends one trimmed completion message and renames the topic quietly', async () => {
+  it('splits an oversized streamed message into ordered messages and renames the topic quietly', async () => {
     const harness = createHarness({ maxTextChars: 100 })
     const session = harness.sessions.add(new FakeSession('session-a'))
     harness.titles.titles.set('session-a', 'Long task')
@@ -153,10 +154,15 @@ describe('session observation and topics', () => {
     for (const event of session.events) harness.observer.observe(session, event)
     await harness.observer.idle()
     await harness.outbox.idle()
-    const sent = harness.telegram.lastTo(harness.telegram.topics[0]?.threadId)
-    expect(sent?.text).toContain('[… trimmed]')
-    expect([...(sent?.text ?? '')].length).toBeLessThanOrEqual(100)
-    expect(harness.telegram.sent).toHaveLength(1)
+    const sent = harness.telegram.sent
+    expect(sent).toHaveLength(3)
+    expect(sent.every((message) => message.parseMode === 'HTML')).toBe(true)
+    expect(sent.some((message) => message.text.includes(TRIM_MARKER))).toBe(false)
+    expect(sent.map((message) => stripTelegramHtml(message.text)).join('')).toBe('r'.repeat(300))
+    expect(sent.every((message) => stripTelegramHtml(message.text).length <= 100)).toBe(true)
+    expect(sent.every((message) => message.threadId === harness.telegram.topics[0]?.threadId)).toBe(
+      true,
+    )
     expect(harness.telegram.topicEdits.at(-1)?.name).toBe('💤 Long task')
   })
 

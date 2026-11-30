@@ -196,6 +196,40 @@ describe('outbound queue', () => {
     expect(opens).toBe(closes)
   })
 
+  it('splits oversized resolved session text into ordered parts without trimming', async () => {
+    const { outbox, telegram, clock } = makeOutbox(3000)
+    const source = '**bold** '.repeat(20)
+    await outbox.sendResolved(() => 7, source, { maxChars: 50, format: 'html' })
+    const sent = telegram.sent
+    expect(sent).toHaveLength(2)
+    expect(sent.every((message) => message.parseMode === 'HTML')).toBe(true)
+    expect(sent.every((message) => message.threadId === 7)).toBe(true)
+    expect(sent.some((message) => message.text.includes(TRIM_MARKER))).toBe(false)
+    expect(sent.map((message) => stripTelegramHtml(message.text)).join('')).toBe('bold '.repeat(20))
+    for (const message of sent) {
+      expect(stripTelegramHtml(message.text).length).toBeLessThanOrEqual(50)
+      const opens = [...message.text.matchAll(/<b>/gu)].length
+      const closes = [...message.text.matchAll(/<\/b>/gu)].length
+      expect(opens).toBe(closes)
+    }
+    // N parts cost N group slots.
+    for (let index = 1; index < sent.length; index += 1) {
+      expect((sent[index]?.at ?? 0) - (sent[index - 1]?.at ?? 0)).toBeGreaterThanOrEqual(3000)
+    }
+    expect(clock.time).toBeGreaterThanOrEqual(3000 * (sent.length - 1))
+  })
+
+  it('splits oversized resolved plain text at line boundaries', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    await outbox.sendResolved(() => 3, 'x'.repeat(25), { maxChars: 10 })
+    expect(telegram.sent.map((message) => message.text)).toEqual([
+      'x'.repeat(10),
+      'x'.repeat(10),
+      'x'.repeat(5),
+    ])
+    expect(telegram.sent.every((message) => message.parseMode === undefined)).toBe(true)
+  })
+
   it('reserves a group slot for the plain fallback after a parse error', async () => {
     const clock = new FakeClock()
     const telegram = new FakeTelegram()

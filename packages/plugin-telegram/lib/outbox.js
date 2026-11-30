@@ -1,9 +1,9 @@
 /**
  * One FIFO outbound queue per group: about twenty messages per minute, the
  * short-term per-chat spacing, `retry_after`, coalesced topic-name edits,
- * typing actions, and text trimming.
+ * typing actions, and session-text splitting.
  */
-import { formatTelegramHtml, isParseEntitiesError, stripTelegramHtml, trimFormattedHtml, } from './format.js';
+import { formatTelegramHtml, isParseEntitiesError, splitFormattedHtml, splitPlainText, stripTelegramHtml, trimFormattedHtml, } from './format.js';
 import { TelegramError } from './telegram-client.js';
 /** The marker appended when a message is trimmed to the configured cap. */
 export const TRIM_MARKER = '\n\n[… trimmed]';
@@ -125,20 +125,46 @@ export class Outbox {
     /**
      * Send one new message whose topic is resolved when the job actually runs, so
      * a quiet rename that repaired a missing thread is visible to the completion.
-     * An undefined resolution cancels the send: session text never falls back to
-     * the group's General topic or to an archived mapping.
+     * Text over the cap is sent as ordered parts, each its own group slot; an
+     * undefined resolution cancels the remaining parts and session text never
+     * falls back to the group's General topic or to an archived mapping.
      */
     sendResolved(resolveThread, text, options = {}) {
         const parseHtml = options.format === 'html';
-        const prepared = this.prepare(text, options.maxChars ?? 3500, parseHtml);
+        const prepared = this.prepareParts(text, options.maxChars ?? 3500, parseHtml);
         const generation = this.generation;
         const force = options.force === true;
         return this.enqueue(async () => {
+            if (prepared.length === 0)
+                return false;
             const threadId = resolveThread();
             if (threadId === undefined)
                 return false;
-            const sent = await this.sendWithRetry(threadId, prepared, options.replyMarkup, generation, force, parseHtml, resolveThread);
-            return sent !== undefined;
+            let delivered = 0;
+            for (const [index, part] of prepared.entries()) {
+                // The pump reserves the first slot; every later part reserves its own.
+                if (index > 0)
+                    await this.gate();
+                const last = index === prepared.length - 1;
+                let sent;
+                try {
+                    sent = await this.sendWithRetry(threadId, part, last ? options.replyMarkup : undefined, generation, force, parseHtml, resolveThread);
+                }
+                catch (error) {
+                    // A deferred close after some parts landed must not retain and replay
+                    // them; delivered parts stand and the identity stays handled.
+                    if (delivered > 0 &&
+                        error instanceof TelegramError &&
+                        (error.code === 'suspended' || error.code === 'thread-not-found')) {
+                        return true;
+                    }
+                    throw error;
+                }
+                if (sent === undefined)
+                    return delivered > 0;
+                delivered += 1;
+            }
+            return true;
         }, force);
     }
     /** Edit one message through the same gate, group budget, and trimming rule. */
@@ -467,7 +493,7 @@ export class Outbox {
         }
         this.nextAllowedAt = this.now() + this.minIntervalMs;
     }
-    /** Trim the visible text, parsing markup first so tags never consume the cap. */
+    /** Trim the visible text for a single-message send, parsing markup first so tags never consume the cap. */
     prepare(text, maxChars, parseHtml) {
         if (!parseHtml)
             return trimText(text, maxChars);
@@ -475,6 +501,14 @@ export class Outbox {
             return '';
         const marker = maxChars < [...TRIM_MARKER].length ? '…' : TRIM_MARKER;
         return trimFormattedHtml(formatTelegramHtml(text), maxChars, marker);
+    }
+    /** Split session text into cap-sized parts; each part is one Telegram send. */
+    prepareParts(text, maxChars, parseHtml) {
+        if (maxChars <= 0)
+            return [];
+        if (!parseHtml)
+            return splitPlainText(text, maxChars);
+        return splitFormattedHtml(formatTelegramHtml(text), maxChars);
     }
     /** Apply `retry_after` to the shared group deadline. */
     applyFailurePolicy(error) {

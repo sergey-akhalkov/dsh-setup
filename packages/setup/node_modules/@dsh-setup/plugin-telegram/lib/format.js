@@ -68,6 +68,33 @@ function findImageEnd(text, start) {
 function findFenceEnd(text, start) {
     return text.indexOf('```', start + 3);
 }
+/**
+ * An ATX heading that starts at a line's first character: one to six `#`s
+ * followed by a space, tab, or the line end. The optional closing hash run is
+ * removed; an empty heading stays literal so it cannot become an empty message.
+ */
+function headingAt(text, index) {
+    if (index !== 0 && text[index - 1] !== '\n')
+        return undefined;
+    let width = 0;
+    while (width < 7 && text[index + width] === '#')
+        width += 1;
+    if (width === 0 || width > 6)
+        return undefined;
+    const after = text[index + width];
+    if (after !== undefined && after !== ' ' && after !== '\t' && after !== '\n')
+        return undefined;
+    const newline = text.indexOf('\n', index);
+    const end = newline === -1 ? text.length : newline;
+    const content = text
+        .slice(index + width, end)
+        .replace(/^[ \t]+/u, '')
+        .replace(/[ \t]+#+[ \t]*$/u, '')
+        .replace(/[ \t]+$/u, '');
+    if (content === '')
+        return undefined;
+    return { content, end };
+}
 /** A link label: inline code shows its body; every other marker stays literal. */
 function linkLabel(label) {
     return label.replace(INLINE_CODE, (_match, body) => body);
@@ -80,12 +107,25 @@ function linkLabel(label) {
  * inline formatting applies to its label only. The latest unmatched `[` owns a
  * link label, and a bracket that closes without a destination spends it.
  */
-function protectSpans(text, protect) {
+function protectSpans(text, protect, headings = true) {
     const out = [];
     // The latest unmatched `[` and the output length before it.
     let opener;
     let index = 0;
     while (index < text.length) {
+        if (headings && text[index] === '#') {
+            const heading = headingAt(text, index);
+            if (heading !== undefined) {
+                // The body is scanned as inline content so its links and code spans stay
+                // protected and its emphasis is formatted later, while the bold tags
+                // resolve after emphasis so they are not escaped.
+                out.push(protect('<b>'));
+                out.push(protectSpans(heading.content, protect, false));
+                out.push(protect('</b>'));
+                index = heading.end;
+                continue;
+            }
+        }
         if (text.startsWith('```', index)) {
             const close = findFenceEnd(text, index);
             if (close !== -1) {
@@ -339,6 +379,167 @@ export function trimFormattedHtml(html, maxChars, marker) {
     for (const name of openTags.reverse())
         out += `</${name}>`;
     return `${out}${marker}`;
+}
+/** Telegram's per-message visible-text limit, in UTF-16 code units. */
+const TELEGRAM_TEXT_LIMIT = 4096;
+/** Tokenize rendered HTML without splitting a tag, an entity, or a surrogate pair. */
+function tokenizeHtml(html) {
+    const tokens = [];
+    let index = 0;
+    while (index < html.length) {
+        const char = html[index];
+        if (char === '<') {
+            const end = html.indexOf('>', index);
+            if (end !== -1) {
+                tokens.push({ text: html.slice(index, end + 1), visible: 0, newline: false });
+                index = end + 1;
+                continue;
+            }
+        }
+        if (char === '&') {
+            const end = html.indexOf(';', index);
+            if (end !== -1 && end - index <= 10) {
+                tokens.push({ text: html.slice(index, end + 1), visible: 1, newline: false });
+                index = end + 1;
+                continue;
+            }
+        }
+        const code = html.codePointAt(index);
+        if (code === undefined)
+            break;
+        const text = String.fromCodePoint(code);
+        tokens.push({ text, visible: text.length, newline: text === '\n' });
+        index += text.length;
+    }
+    return tokens;
+}
+/** Apply one tag token to the open-entity stack. */
+function updateOpenTags(stack, token) {
+    if (!token.text.startsWith('<'))
+        return;
+    const name = /^<\/?([a-z]+)/i.exec(token.text)?.[1]?.toLowerCase();
+    if (name === undefined || !CLOSEABLE_TAGS.has(name))
+        return;
+    if (token.text.startsWith('</')) {
+        for (let at = stack.length - 1; at >= 0; at -= 1) {
+            if (stack[at]?.name === name) {
+                stack.splice(at, 1);
+                return;
+            }
+        }
+        return;
+    }
+    if (!token.text.endsWith('/>'))
+        stack.push({ name, open: token.text });
+}
+/** Render one part, reopening the tags carried from the previous part and closing its own. */
+function renderHtmlPart(tokens, start, end, openAtStart, openAtEnd) {
+    let part = '';
+    for (const tag of openAtStart)
+        part += tag.open;
+    for (let index = start; index < end; index += 1)
+        part += tokens[index]?.text ?? '';
+    for (let index = openAtEnd.length - 1; index >= 0; index -= 1) {
+        part += `</${openAtEnd[index]?.name ?? ''}>`;
+    }
+    return part;
+}
+/**
+ * Split rendered HTML into ordered messages within a visible-character budget.
+ * A paragraph boundary wins, then a line boundary, then a hard split inside a
+ * long line; open tags close at the cut and reopen on the next part, and a tag,
+ * entity, or surrogate pair is never cut. N parts are N outbox sends.
+ */
+export function splitFormattedHtml(html, maxChars) {
+    if (maxChars <= 0)
+        return [];
+    const budget = Math.min(maxChars, TELEGRAM_TEXT_LIMIT);
+    const tokens = tokenizeHtml(html);
+    let total = 0;
+    for (const token of tokens)
+        total += token.visible;
+    if (total <= budget)
+        return [html];
+    const parts = [];
+    let start = 0;
+    let openAtStart = [];
+    while (start < tokens.length) {
+        let visible = 0;
+        let index = start;
+        let fitEnd = start;
+        let fitOpen = [...openAtStart];
+        const open = [...openAtStart];
+        let paragraph;
+        let line;
+        while (index < tokens.length) {
+            const token = tokens[index];
+            if (token === undefined)
+                break;
+            // Always consume the first visible token, even when it alone exceeds a tiny budget.
+            if (visible > 0 && token.visible > 0 && visible + token.visible > budget)
+                break;
+            visible += token.visible;
+            updateOpenTags(open, token);
+            index += 1;
+            fitEnd = index;
+            fitOpen = [...open];
+            if (token.newline) {
+                const candidate = { end: index, open: [...open] };
+                if (tokens[index - 2]?.newline === true)
+                    paragraph = candidate;
+                else
+                    line = candidate;
+            }
+        }
+        const chosen = paragraph ?? line;
+        const end = chosen?.end ?? fitEnd;
+        if (end <= start)
+            break;
+        parts.push(renderHtmlPart(tokens, start, end, openAtStart, chosen?.open ?? fitOpen));
+        start = end;
+        openAtStart = [...(chosen?.open ?? fitOpen)];
+    }
+    return parts;
+}
+/**
+ * Split plain text into ordered messages within a visible-character budget, at
+ * paragraph then line boundaries, with a hard split inside a long line. Unicode
+ * code points stay whole; N parts are N outbox sends.
+ */
+export function splitPlainText(text, maxChars) {
+    if (maxChars <= 0)
+        return [];
+    const budget = Math.min(maxChars, TELEGRAM_TEXT_LIMIT);
+    if (text.length <= budget)
+        return [text];
+    const parts = [];
+    let start = 0;
+    while (start < text.length) {
+        let index = start;
+        let width = 0;
+        let paragraph = -1;
+        let line = -1;
+        while (index < text.length) {
+            const code = text.codePointAt(index);
+            if (code === undefined)
+                break;
+            const char = String.fromCodePoint(code);
+            // Always consume the first code point, even when it alone exceeds a tiny budget.
+            if (width > 0 && width + char.length > budget)
+                break;
+            width += char.length;
+            index += char.length;
+            if (char === '\n') {
+                line = index;
+                if (index - 2 >= start && text.charCodeAt(index - 2) === 10)
+                    paragraph = index;
+            }
+        }
+        const cut = paragraph > start ? paragraph : line > start ? line : Math.max(index, start + 1);
+        parts.push(text.slice(start, cut));
+        start = cut;
+    }
+    return parts;
 }
 /** Remove Telegram's supported entities, restoring the visible plain text. */
 export function stripTelegramHtml(html) {
