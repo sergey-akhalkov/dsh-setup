@@ -7373,7 +7373,11 @@ export function apply(ctx, config = {}) {
                         // Re-read after the awaits, then apply only synchronous filters.
                         let due = dueReviewsByWorkspace.get(workspace) ?? [];
                         for (const change of closeChanges) {
-                            due = forgetDueReviews(due, change, 'tasks');
+                            // A failed plan read must not erase the lane it previously
+                            // reported: keep the cached obligation until evaluation succeeds.
+                            if (planStates.get(change) !== 'unknown') {
+                                due = forgetDueReviews(due, change, 'tasks');
+                            }
                             // An integration row is due only while the change's task list is
                             // complete; reopening or deleting the list retires the cached row.
                             if (planStates.get(change) === 'complete')

@@ -599,10 +599,10 @@ export function createWorkflowRoutes(services) {
                     const title = entry.title === undefined
                         ? undefined
                         : sanitizeReviewTextForWorkspace(entry.title, workspace, 80) || undefined;
-                    // The stored command is relative and bounded; the secret redaction
-                    // would cut a valid section selector in half ("Cookie:" headings), and
-                    // only user-authored plan text can appear here.
-                    const command = entry.command.length > 0 && entry.command.length <= 4096 ? entry.command : '';
+                    // The stored command can embed user-authored plan text, which may carry
+                    // a machine path; keep the redaction. The selector needs a resolvable
+                    // bounded identifier before it can be served intact.
+                    const command = sanitizeReviewTextForWorkspace(entry.command, workspace, 4096);
                     if (command === '')
                         continue;
                     due.push({
