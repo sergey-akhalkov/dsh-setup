@@ -3774,12 +3774,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   definition.settings.gate === 'review' &&
                   reviewStepOf(definition)?.review?.scope !== 'task' &&
                   contextName !== undefined &&
-                  !claimBatchUnit(
-                    workspace,
-                    definition.id,
-                    `change:${contextName}`,
-                    event.batch,
-                  )
+                  !claimBatchUnit(workspace, definition.id, `change:${contextName}`, event.batch)
                 ) {
                   return { ok: false, reason: 'the unit already started in this batch' }
                 }
@@ -9626,7 +9621,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 if (
                   !skippedWholeScope.has(
                     skippedWholeScopeKey(workspace, payload.turn, name, definition.id),
-                  ) || dispatchFailure !== undefined
+                  ) ||
+                  dispatchFailure !== undefined
                 ) {
                   continue
                 }

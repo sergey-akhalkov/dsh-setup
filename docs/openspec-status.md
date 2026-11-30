@@ -1334,4 +1334,3 @@ acknowledgment states in the second-ask scenario, replay evidence not bound to t
 a resume clearing a hold without a subject match, the bounded acknowledgment ledger, and the
 owner-entry naming). They are parked in issue #32 until `fix-review-autostart` is archived; no
 review rounds run on that change meanwhile.
-

@@ -20,9 +20,11 @@ describe('review autostart', () => {
   })
 
   it('defaults the plugin switch to true', () => {
-    const parsed = (Config as unknown as (value: Record<string, unknown>) => {
-      readonly reviewAutostart?: boolean
-    })({})
+    const parsed = (
+      Config as unknown as (value: Record<string, unknown>) => {
+        readonly reviewAutostart?: boolean
+      }
+    )({})
     expect(parsed.reviewAutostart).toBe(true)
   })
 })

@@ -8079,7 +8079,8 @@ export function apply(ctx, config = {}) {
                             // trigger evaluation actually skipped (autostart off), never a
                             // retained panel row and never a failed start, which keeps its
                             // own bounded refusal below.
-                            if (!skippedWholeScope.has(skippedWholeScopeKey(workspace, payload.turn, name, definition.id)) || dispatchFailure !== undefined) {
+                            if (!skippedWholeScope.has(skippedWholeScopeKey(workspace, payload.turn, name, definition.id)) ||
+                                dispatchFailure !== undefined) {
                                 continue;
                             }
                             steer(`the close is refused: the ${definition.id} review for "${name}" is due and has not started; start it with ${reviewStartCommand(name, definition.id)}`);
