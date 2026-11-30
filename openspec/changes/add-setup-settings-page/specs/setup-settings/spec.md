@@ -24,6 +24,7 @@ The Harness SHALL present a `DSH setup` section in Settings that lists every act
 
 - **WHEN** a setup row declares no editable field, or every declared field is disabled by its schema
 - **THEN** the section lists it under `Managed in the profile file` with a `Profile file` status chip and a one-line reason, and renders no field control for it, while a row whose declared field currently holds an expression stays in Live settings read-only
+- **AND** a row that moves there while a lost reset acknowledgement is pending keeps that unconfirmed notice and its read-only Retry, which re-reads without mutating
 
 #### Scenario: Foreign rows are omitted
 
@@ -136,7 +137,7 @@ Resetting a row SHALL submit one revision-guarded mutation immediately, with an 
 
 - **WHEN** a reset is written but its acknowledgement is lost
 - **THEN** the card offers Retry, and Retry re-reads the row without issuing another mutation or claiming why the acknowledgement was lost
-- **AND** Retry reports inherited values as in effect only when a successful fresh read contains the row and verifies every path the reset named at its inherited value or absent as required, while a failed read or a named path that is now read-only keeps the reset unconfirmed with Retry available
+- **AND** Retry reports inherited values as in effect only when a successful fresh read contains the row and every path the reset named is still an editable scalar at its inherited value (or verified absent as required), while a failed read, a path that is no longer editable (an expression, a schema-disabled field, or a path the row no longer exposes), or the row moving to the profile-file group keeps the reset unconfirmed with its read-only Retry available
 
 ### Requirement: Revision-guarded writes
 

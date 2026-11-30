@@ -87,7 +87,7 @@ import {
   SettingsPage,
 } from '../src/client/page.tsx'
 import { exportDocument } from '../src/client/portable.ts'
-import { mirrorOf, namespaceView, settingsRow, settingsViewOf, VALUE } from './fixtures.ts'
+import { mirrorOf, namespaceView, SCHEMA, settingsRow, settingsViewOf, VALUE } from './fixtures.ts'
 
 const t = (key: string, params?: Record<string, unknown>): string => translate(EN, key, params)
 
@@ -1318,7 +1318,7 @@ describe('immediate writes', () => {
     expect(calls).toBe(1)
   })
 
-  it('does not report a lost reset as inherited when its targeted field became an expression', async () => {
+  it('keeps a lost reset unconfirmed when its targeted field became an expression', async () => {
     let calls = 0
     let current = namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })
     const targetedExpression = namespaceView({
@@ -1356,11 +1356,116 @@ describe('immediate writes', () => {
     click(tree, t('retry'))
     await flush()
     tree = renderPage(initial, forms)
-    expect(textOf(tree)).toContain(t('resetRecoveredPending'))
+    expect(textOf(tree)).toContain(t('resetRecoveredUnconfirmed'))
+    expect(textOf(tree)).not.toContain(t('resetRecoveredPending'))
     expect(textOf(tree)).not.toContain(t('resetRecoveredDone'))
     expect(button(tree, t('retry'))).toBeDefined()
+    expect(button(tree, t('retry'))?.props.disabled).toBe(false)
     click(tree, t('retry'))
     await flush()
+    expect(calls).toBe(1)
+  })
+
+  it('keeps a lost reset unconfirmed when its targeted field became schema-disabled', async () => {
+    let calls = 0
+    let current = namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })
+    const disabledCount = {
+      ...SCHEMA,
+      refs: {
+        ...SCHEMA.refs,
+        '12': { ...SCHEMA.refs['12'], meta: { ...SCHEMA.refs['12'].meta, disabled: true } },
+      },
+    }
+    const disabledRow = namespaceView({
+      schema: disabledCount,
+      user: undefined,
+      // The disabled field reads the inherited count; only its editability changed.
+      value: { ...VALUE, count: 3 },
+    })
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision: 3, writable: true }),
+        async mutate() {
+          calls += 1
+          throw new Error('timeout')
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error: null,
+          view: { writable: true, hasDocument: true, namespaces: [current] },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+        load: async () => {
+          // Another writer's schema update disabled the only targeted scalar.
+          current = disabledRow
+        },
+      }),
+    }
+    const initial = mirrorOf([namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })])
+    let tree = renderPage(initial, forms)
+    click(tree, t('formReset'))
+    await flush()
+    tree = renderPage(initial, forms)
+    click(tree, t('retry'))
+    await flush()
+    tree = renderPage(initial, forms)
+    expect(textOf(tree)).toContain(t('resetRecoveredUnconfirmed'))
+    expect(textOf(tree)).not.toContain(t('resetRecoveredPending'))
+    expect(textOf(tree)).not.toContain(t('resetRecoveredDone'))
+    expect(button(tree, t('retry'))).toBeDefined()
+    expect(button(tree, t('retry'))?.props.disabled).toBe(false)
+    click(tree, t('retry'))
+    await flush()
+    expect(calls).toBe(1)
+  })
+
+  it('keeps a lost reset retry when the row moves to the profile-file group', async () => {
+    let calls = 0
+    let reads = 0
+    const explicit = namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })
+    // Every remaining field is read-only, so the row leaves the live list.
+    const moved = fileNamespace({ ns: 'dsh-setup-worktrees' })
+    let current = explicit
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision: 3, writable: true }),
+        async mutate() {
+          calls += 1
+          throw new Error('timeout')
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error: null,
+          view: { writable: true, hasDocument: true, namespaces: [current] },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+        load: async () => {
+          reads += 1
+          current = moved
+        },
+      }),
+    }
+    let tree = renderPage(mirrorOf([explicit]), forms)
+    click(tree, t('formReset'))
+    await flush()
+    // The displayed mirror advances: the row is now a profile-file row.
+    tree = renderPage(mirrorOf([moved]), forms)
+    expect(textOf(tree)).toContain(t('formResetUnconfirmed', { message: 'timeout' }))
+    expect(button(tree, t('retry'))).toBeDefined()
+    expect(button(tree, t('retry'))?.props.disabled).toBe(false)
+    click(tree, t('retry'))
+    await flush()
+    tree = renderPage(mirrorOf([moved]), forms)
+    expect(textOf(tree)).toContain(t('resetRecoveredUnconfirmed'))
+    expect(button(tree, t('retry'))).toBeDefined()
+    expect(button(tree, t('retry'))?.props.disabled).toBe(false)
+    expect(reads).toBeGreaterThan(1)
     expect(calls).toBe(1)
   })
 
