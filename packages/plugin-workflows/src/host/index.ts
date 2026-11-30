@@ -196,12 +196,14 @@ import {
   specInputs,
 } from './review-snapshot.js'
 import {
+  createSettledReviewCache,
   MAX_RETAINED_REVIEWS,
   mergeSettledReviews,
   type ReviewFeed,
   type ReviewLiveCandidate,
   type ReviewSettledEntry,
   type ReviewSettlementFacts,
+  retainSettledReview,
   live as reviewStatusLive,
   settled as reviewStatusSettled,
   summaries as reviewStatusSummaries,
@@ -5197,39 +5199,40 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       return merged
     })
   const settledReviewsByWorkspace = new Map<string, readonly ReviewSettledEntry[]>()
-  /** The durable record scan is cached briefly; a 4s poll must not re-read the tail each time. */
-  const DURABLE_REVIEW_TTL_MS = 5_000
-  const durableReviewsByWorkspace = new Map<
-    string,
-    { readonly at: number; readonly entries: readonly ReviewSettledEntry[] }
-  >()
-  const durableReviewsFor = async (
+  /**
+   * The durable record scan is cached briefly; a 4s poll must not re-read the
+   * tail each time, and a discarded run is hidden from the cache and from a scan
+   * already in flight.
+   */
+  const durableReviews = createSettledReviewCache({
+    read: (workspace, definitions) => settledFromRecords(workspace, definitions),
+  })
+  const durableReviewsFor = (
     workspace: string,
     definitions: readonly Definition[],
-  ): Promise<readonly ReviewSettledEntry[]> => {
-    const cached = durableReviewsByWorkspace.get(workspace)
-    const now = Date.now()
-    if (cached !== undefined && now - cached.at < DURABLE_REVIEW_TTL_MS) return cached.entries
-    const entries = await settledFromRecords(workspace, definitions).catch(
-      () => [] as readonly ReviewSettledEntry[],
-    )
-    durableReviewsByWorkspace.set(workspace, { at: now, entries })
-    return entries
-  }
+  ): Promise<readonly ReviewSettledEntry[]> =>
+    durableReviews
+      .entriesFor(workspace, definitions)
+      .catch(() => [] as readonly ReviewSettledEntry[])
   /** Retain one settlement until the owner clears it; a repeated run id replaces its row. */
   const rememberSettledFacts = (workspace: string, facts: ReviewSettlementFacts): void => {
     const entry = reviewStatusSettled(workspace, facts, definitionsByWorkspace.get(workspace) ?? [])
     if (entry === undefined) return
-    const previous = settledReviewsByWorkspace.get(workspace) ?? []
-    const next = [entry, ...previous.filter((row) => row.runId !== entry.runId)].sort(
-      (left, right) => Date.parse(right.since) - Date.parse(left.since),
+    settledReviewsByWorkspace.set(
+      workspace,
+      retainSettledReview(settledReviewsByWorkspace.get(workspace) ?? [], entry),
     )
-    settledReviewsByWorkspace.set(workspace, next.slice(0, MAX_RETAINED_REVIEWS))
   }
   const rememberSettledReview = (status: ReviewSettlementStatus): void => {
     // A fenced or discarded run carries no verdict for the panel: never retain a
-    // stale PASS from its predecessor.
-    if (status.state === 'discarded') return
+    // stale PASS from its predecessor, and drop any cached copy immediately.
+    if (status.state === 'discarded') {
+      durableReviews.discard(status.run.id)
+      const previous = settledReviewsByWorkspace.get(status.workspace) ?? []
+      const next = previous.filter((row) => row.runId !== status.run.id)
+      if (next.length !== previous.length) settledReviewsByWorkspace.set(status.workspace, next)
+      return
+    }
     const verdict = status.verdict
     if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR') return
     rememberSettledFacts(status.workspace, {

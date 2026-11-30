@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { type Definition, loadShippedDefinitions } from '../src/host/definitions.ts'
 import { currentSpecDigest } from '../src/host/evidence.ts'
 import {
+  createSettledReviewCache,
   live,
   MAX_RETAINED_REVIEWS,
   mergeSettledReviews,
@@ -13,6 +14,7 @@ import {
   type ReviewLiveEntry,
   type ReviewLiveSource,
   type ReviewSettledEntry,
+  retainSettledReview,
   reviewSummary,
   settled,
   settledFromRecords,
@@ -683,4 +685,205 @@ describe('durable settled reviews', () => {
     )
     expect(merged.map((entry) => entry.runId)).toEqual(['run-b', 'run-a'])
   })
+})
+
+describe('retained review selection and disk safety', () => {
+  function row(runId: string, overrides: Partial<ReviewSettledEntry> = {}): ReviewSettledEntry {
+    return {
+      session: 'session-1',
+      runId,
+      change: CHANGE,
+      definition: 'spec-review',
+      unit: 'spec',
+      title: 'Whole-spec review',
+      state: 'settled',
+      attempt: 1,
+      since: '2026-11-18T20:00:00.000Z',
+      verdict: 'PASS',
+      findings: 0,
+      classes: [],
+      settledAt: '2026-11-18T20:00:00.000Z',
+      ...overrides,
+    }
+  }
+
+  it('selects the retained tail by settlement time, not run start', () => {
+    const late = row('run-late', {
+      since: '2026-11-18T18:00:00.000Z',
+      settledAt: '2026-11-18T22:00:00.000Z',
+    })
+    const laterStarted = row('run-later-started', {
+      since: '2026-11-18T21:00:00.000Z',
+      settledAt: '2026-11-18T21:30:00.000Z',
+    })
+    expect(retainSettledReview([laterStarted], late, 2).map((entry) => entry.runId)).toEqual([
+      'run-late',
+      'run-later-started',
+    ])
+    // The cap keeps the newest settlement, even though it started first.
+    expect(retainSettledReview([late], laterStarted, 1).map((entry) => entry.runId)).toEqual([
+      'run-late',
+    ])
+  })
+
+  it('hides a discarded run from a scan already in flight', async () => {
+    let release: ((entries: readonly ReviewSettledEntry[]) => void) | undefined
+    const cache = createSettledReviewCache({
+      read: () =>
+        new Promise<readonly ReviewSettledEntry[]>((resolve) => {
+          release = resolve
+        }),
+      now: () => 0,
+    })
+    const pending = cache.entriesFor('/workspace', shipped)
+    cache.discard('run-discarded')
+    release?.([row('run-discarded'), row('run-kept')])
+    const entries = await pending
+    expect(entries.map((entry) => entry.runId)).toEqual(['run-kept'])
+    // The warm cache serves the filtered result, never the discarded PASS.
+    const warm = await cache.entriesFor('/workspace', shipped)
+    expect(warm.map((entry) => entry.runId)).toEqual(['run-kept'])
+  })
+
+  it('drops a discarded run from a warm cache without rescanning', async () => {
+    let reads = 0
+    const cache = createSettledReviewCache({
+      read: async () => {
+        reads += 1
+        return [row('run-a'), row('run-b')]
+      },
+      now: () => 0,
+    })
+    await cache.entriesFor('/workspace', shipped)
+    cache.discard('run-a')
+    const entries = await cache.entriesFor('/workspace', shipped)
+    expect(entries.map((entry) => entry.runId)).toEqual(['run-b'])
+    expect(reads).toBe(1)
+  })
+
+  it('restores only the latest record of one unit after a restart', async () => {
+    const workspace = await tempWorkspace()
+    const path = '.dsh/workflows/records/spec-review/auth/spec.json'
+    await writeJson(workspace, path, {
+      definition: 'spec-review',
+      rule: 'spec-review',
+      change: 'auth',
+      phase: 'spec',
+      scope: 'whole',
+      verdict: 'FINDINGS',
+      findings: [{ severity: 'P1', class: 'missing-test', title: 't', evidence: 'e', fix: 'f' }],
+      digest: 'a'.repeat(64),
+      session: 'session-1',
+      runId: 'run-first',
+      time: '2026-11-18T20:00:00.000Z',
+    })
+    await writeJson(workspace, path, {
+      definition: 'spec-review',
+      rule: 'spec-review',
+      change: 'auth',
+      phase: 'spec',
+      scope: 'whole',
+      verdict: 'PASS',
+      findings: [],
+      digest: 'b'.repeat(64),
+      session: 'session-1',
+      runId: 'run-second',
+      time: '2026-11-18T21:00:00.000Z',
+    })
+    const entries = await settledFromRecords(workspace, shipped)
+    expect(entries.map((entry) => entry.runId)).toEqual(['run-second'])
+    expect(entries[0]?.verdict).toBe('PASS')
+  })
+
+  it('keeps valid history beside a malformed record', async () => {
+    const workspace = await tempWorkspace()
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/valid/spec.json',
+      recordValue('c'.repeat(64), {
+        change: 'valid',
+        runId: 'run-valid',
+        session: 'session-1',
+        time: '2026-11-18T21:00:00.000Z',
+      }),
+    )
+    // A null finding would throw the class summary; the file is skipped.
+    await writeJson(workspace, '.dsh/workflows/records/spec-review/bad/spec.json', {
+      ...recordValue('d'.repeat(64), { change: 'bad', runId: 'run-bad' }),
+      findings: [null],
+    })
+    await writeArtifact(workspace, '.dsh/workflows/records/spec-review/broken/spec.json', '{')
+    const entries = await settledFromRecords(workspace, shipped)
+    expect(entries.map((entry) => entry.runId)).toEqual(['run-valid'])
+  })
+
+  it('skips a disk record whose identity looks like a path', async () => {
+    const workspace = await tempWorkspace()
+    const pathShaped = join(workspace, 'secret', 'run.json')
+    for (const [change, identity] of [
+      ['path-run', { runId: pathShaped }],
+      ['path-session', { session: pathShaped }],
+      ['path-definition', { definition: pathShaped }],
+    ] as const) {
+      await writeJson(
+        workspace,
+        `.dsh/workflows/records/spec-review/${change}/spec.json`,
+        recordValue('e'.repeat(64), {
+          change,
+          runId: `run-${change}`,
+          session: 'session-1',
+          time: '2026-11-18T21:00:00.000Z',
+          ...identity,
+        }),
+      )
+    }
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/valid/spec.json',
+      recordValue('f'.repeat(64), {
+        change: 'valid',
+        runId: 'run-valid',
+        session: 'session-1',
+        time: '2026-11-18T21:00:00.000Z',
+      }),
+    )
+    const entries = await settledFromRecords(workspace, shipped)
+    expect(entries.map((entry) => entry.runId)).toEqual(['run-valid'])
+    expect(JSON.stringify(entries)).not.toContain('secret')
+  })
+
+  it('reads the newest record beyond the first 1,000 traversal entries', async () => {
+    const workspace = await tempWorkspace()
+    const old = new Date('2026-11-18T20:00:00.000Z')
+    const newest = new Date('2026-11-19T20:00:00.000Z')
+    const writeFiller = async (index: number): Promise<void> => {
+      const change = `change-${String(index).padStart(4, '0')}`
+      const path = `.dsh/workflows/records/spec-review/${change}/spec.json`
+      await writeJson(workspace, path, {
+        ...recordValue('0'.repeat(64), {
+          change,
+          runId: `run-${String(index)}`,
+          session: 'session-1',
+          time: old.toISOString(),
+        }),
+      })
+      await utimes(join(workspace, path), old, old)
+    }
+    // More than the 1,000-file read budget, all traversed before zzz-late.
+    for (let index = 0; index < 1_000; index += 1) await writeFiller(index)
+    const path = '.dsh/workflows/records/spec-review/zzz-late/spec.json'
+    await writeJson(
+      workspace,
+      path,
+      recordValue('9'.repeat(64), {
+        change: 'zzz-late',
+        runId: 'run-newest',
+        session: 'session-1',
+        time: newest.toISOString(),
+      }),
+    )
+    await utimes(join(workspace, path), newest, newest)
+    const entries = await settledFromRecords(workspace, shipped)
+    expect(entries[0]?.runId).toBe('run-newest')
+  }, 180_000)
 })

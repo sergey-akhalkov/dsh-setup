@@ -4,7 +4,7 @@ import { loadShippedDefinitions } from './definitions.js';
 import { isInside } from './fs-change.js';
 import { sessionRuns } from './projection.js';
 import { redactPayload, redactValue } from './redact.js';
-import { sanitizeReviewTextForWorkspace, } from './review-status.js';
+import { sanitizeReviewTextForWorkspace, validReviewIdentity, } from './review-status.js';
 /**
  * The read-only Workflows API. Routes are registered through the carrier-neutral
  * `connection.fetch` registry the OpenSpec panel uses; the carrier owns owner
@@ -552,6 +552,13 @@ export function createWorkflowRoutes(services) {
                     // review; the live array wins so the panel never lists it twice.
                     if (liveIds.has(entry.runId) || settled.some((row) => row.runId === entry.runId))
                         continue;
+                    // Disk-derived identities are validated by the read model; re-check
+                    // them here so a malformed producer cannot leak a workspace path.
+                    if (!validReviewIdentity(entry.runId) ||
+                        !validReviewIdentity(entry.definition) ||
+                        (entry.session !== '' && !validReviewIdentity(entry.session))) {
+                        continue;
+                    }
                     const label = entry.label === undefined
                         ? undefined
                         : sanitizeReviewTextForWorkspace(entry.label, workspace, 80) || undefined;

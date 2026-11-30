@@ -38,10 +38,14 @@ export function orderReviews(entries: readonly ReviewEntry[]): ReviewEntry[] {
   })
 }
 
-/** Dismissal is bound to the row's status, so a settled successor reappears. */
+/**
+ * Dismissal is bound to the row's status, so a settled successor reappears. A
+ * settled row uses run id plus verdict, the identity its in-memory and durable
+ * forms share, so a restart never changes a dismissed row's signature.
+ */
 export function reviewSignature(entry: ReviewEntry): string {
   return entry.state === 'settled'
-    ? `${entry.runId ?? ''}|settled|${entry.verdict}|${entry.settledAt}`
+    ? `${entry.runId ?? ''}|settled|${entry.verdict}`
     : `${entry.runId ?? ''}|${entry.state}|${String(entry.attempt)}`
 }
 

@@ -1101,6 +1101,24 @@ describe('live review route', () => {
     expect(unknown).toEqual({ status: 200, body: { live: [], settled: [] } })
   })
 
+  it('omits a settled row whose identity contains the workspace path', async () => {
+    const { value, feeds } = await liveSetup()
+    const workspacePath = value.workspaceOne
+    feeds.set(value.workspaceOne, {
+      live: [],
+      settled: [
+        settledEntry('s1', { runId: workspacePath }),
+        settledEntry('s1', { runId: 'run-path-session', session: workspacePath }),
+        settledEntry('s1', { runId: 'run-path-definition', definition: workspacePath }),
+        settledEntry('s1', { runId: 'run-ok' }),
+      ],
+    })
+    const response = await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=s1' })
+    expect(response.status).toBe(200)
+    expect((response.body as ReviewFeed).settled.map((row) => row.runId)).toEqual(['run-ok'])
+    expect(JSON.stringify(response.body)).not.toContain(workspacePath)
+  })
+
   it('refuses an ambiguous request, the session cap, and a non-GET method', async () => {
     const { value, calls } = await liveSetup()
     const refuse = (query: string): Promise<{ status: number; body: unknown }> =>

@@ -13857,7 +13857,7 @@ window.__ModuleLoader__.load({
       });
     }
     function reviewSignature(entry) {
-      return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}|${entry.settledAt}` : `${entry.runId ?? ""}|${entry.state}|${String(entry.attempt)}`;
+      return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.state}|${String(entry.attempt)}`;
     }
     var MAX_DISMISSED = 200;
     function parseDismissed(raw) {
@@ -13873,9 +13873,6 @@ window.__ModuleLoader__.load({
       } catch {
         return [];
       }
-    }
-    function serializeDismissed(dismissed) {
-      return JSON.stringify([...dismissed].slice(-MAX_DISMISSED));
     }
     function visibleReviews(entries, dismissed) {
       return entries.filter((entry) => !dismissed.has(reviewSignature(entry)));
@@ -13953,6 +13950,7 @@ window.__ModuleLoader__.load({
 
     // packages/plugin-workflows/src/client/review-dismissed.ts
     var REVIEW_DISMISSED_STORAGE_KEY = "dsh-setup-workflows-reviews-dismissed";
+    var REVIEW_DISMISSED_STORAGE_PREFIX = `${REVIEW_DISMISSED_STORAGE_KEY}:`;
     var listeners = /* @__PURE__ */ new Set();
     function storage() {
       try {
@@ -13961,9 +13959,27 @@ window.__ModuleLoader__.load({
         return void 0;
       }
     }
+    function readEntries(store2) {
+      const entries = [];
+      for (let index2 = 0; index2 < store2.length; index2 += 1) {
+        const key = store2.key(index2);
+        if (key === null || !key.startsWith(REVIEW_DISMISSED_STORAGE_PREFIX)) continue;
+        const signature = key.slice(REVIEW_DISMISSED_STORAGE_PREFIX.length);
+        if (signature === "") continue;
+        const at = Number(store2.getItem(key));
+        entries.push({ signature, at: Number.isFinite(at) ? at : 0 });
+      }
+      return entries;
+    }
     function readDismissed() {
       try {
-        return parseDismissed(storage()?.getItem(REVIEW_DISMISSED_STORAGE_KEY));
+        const store2 = storage();
+        if (store2 === void 0) return [];
+        const legacy = parseDismissed(store2.getItem(REVIEW_DISMISSED_STORAGE_KEY));
+        const entries = readEntries(store2).sort((left, right) => left.at - right.at);
+        return [.../* @__PURE__ */ new Set([...legacy, ...entries.map((entry) => entry.signature)])].slice(
+          -MAX_DISMISSED
+        );
       } catch {
         return [];
       }
@@ -13974,7 +13990,20 @@ window.__ModuleLoader__.load({
     }
     function writeDismissed(dismissed) {
       try {
-        storage()?.setItem(REVIEW_DISMISSED_STORAGE_KEY, serializeDismissed(dismissed));
+        const store2 = storage();
+        if (store2 === void 0) return;
+        const at = String(Date.now());
+        for (const signature of dismissed) {
+          const key = `${REVIEW_DISMISSED_STORAGE_PREFIX}${signature}`;
+          if (store2.getItem(key) === null) store2.setItem(key, at);
+        }
+        const entries = readEntries(store2).sort((left, right) => left.at - right.at);
+        const keep = new Set(entries.slice(-MAX_DISMISSED).map((entry) => entry.signature));
+        for (const entry of entries) {
+          if (!keep.has(entry.signature)) {
+            store2.removeItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${entry.signature}`);
+          }
+        }
       } catch {
       }
     }
@@ -13990,7 +14019,10 @@ window.__ModuleLoader__.load({
       };
     }
     function dismissedFromStorageEvent(event) {
-      return event.key === null || event.key === REVIEW_DISMISSED_STORAGE_KEY ? readDismissed() : void 0;
+      const key = event.key;
+      if (key === null || key === REVIEW_DISMISSED_STORAGE_KEY) return readDismissed();
+      if (key?.startsWith(REVIEW_DISMISSED_STORAGE_PREFIX)) return readDismissed();
+      return void 0;
     }
 
     // packages/plugin-workflows/src/client/review-mark.tsx
@@ -14318,6 +14350,7 @@ window.__ModuleLoader__.load({
       const rootRef = (0, import_react9.useRef)(null);
       const triggerRef = (0, import_react9.useRef)(null);
       const menuRef = (0, import_react9.useRef)(null);
+      const pendingFocusRef = (0, import_react9.useRef)(null);
       const activityId = (0, import_react9.useId)();
       const panelId = `${activityId}-panel`;
       const view = reviewTriggerView(props.entries, dismissed, t);
@@ -14409,14 +14442,29 @@ window.__ModuleLoader__.load({
       (0, import_react9.useEffect)(() => {
         if (view.count === 0 && open) changeOpen(false);
       }, [view.count, open, changeOpen]);
+      (0, import_react9.useEffect)(() => {
+        if (view.count !== 0) {
+          pendingFocusRef.current = null;
+          return;
+        }
+        const target = pendingFocusRef.current;
+        pendingFocusRef.current = null;
+        target?.focus();
+      }, [view.count]);
       const dismiss = (entry) => {
         const next = new Set(dismissed);
         next.add(reviewSignature(entry));
+        if (rows.length === 1 && rows[0] === entry) {
+          pendingFocusRef.current = survivingHeaderControl(triggerRef.current);
+        }
         publishDismissed(next);
       };
       const clearFinished = () => {
         const next = new Set(dismissed);
         for (const entry of finished) next.add(reviewSignature(entry));
+        if (finished.length === rows.length) {
+          pendingFocusRef.current = survivingHeaderControl(triggerRef.current);
+        }
         publishDismissed(next);
       };
       const focusFirstRow = () => {
@@ -14633,6 +14681,13 @@ window.__ModuleLoader__.load({
     }
     function entryKey(entry) {
       return entry.runId ?? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}`;
+    }
+    function survivingHeaderControl(trigger) {
+      const parent = trigger?.parentElement;
+      if (parent === null || parent === void 0) return void 0;
+      const controls = [...parent.querySelectorAll("button:not(:disabled)")];
+      const index2 = controls.indexOf(trigger);
+      return controls[index2 + 1] ?? (index2 > 0 ? controls[index2 - 1] : void 0);
     }
     var PANEL_CSS = `
     .dsh-wf-reviews { position: relative; display: inline-flex; align-items: center; }
