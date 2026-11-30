@@ -4,10 +4,10 @@
 
 Every distinct review SHALL be admitted immediately: the engine MUST NOT impose a concurrency limit,
 a waiting list, or an admission timeout on review runs, and a review start MUST NOT be refused
-because the generic open-run limit is reached. When `reviewAutostart` is true, every due unit of one
-close SHALL start in the same pass, and one debounced change batch SHALL start at most one run per
-due unit, skipping a unit whose settled record still matches its unit digest. When
-`reviewAutostart` is false, neither a change event nor a turn close SHALL start a review run: the
+because the generic open-run limit is reached. When `reviewAutostart` is true, every eligible due unit
+that no current matching verdict covers SHALL start in the same pass, and one debounced change batch
+SHALL start at most one run per due unit, skipping a unit whose settled record still matches its unit
+digest. When `reviewAutostart` is false, neither a change event nor a turn close SHALL start a review run: the
 engine still evaluates the due units, the review panel reports a due unit that has no run, and the
 close gate keeps its bounded steering naming the explicit `workflows` start call. Only reviews that
 share one unit's provider thread SHALL serialize. A provider active-child limit SHALL defer an
@@ -43,6 +43,11 @@ attempt as a transient failure, not as an engine queue.
 
 - **WHEN** `reviewAutostart` is true and two changed paths in one debounced batch select the same unit
 - **THEN** one review run starts for that unit, and a later batch where it is due again may start another
+
+#### Scenario: Enabled close starts only eligible units
+
+- **WHEN** `reviewAutostart` is true and one close has a fresh due unit and a unit with a matching settled `FINDINGS` or terminal `ERROR`
+- **THEN** the fresh unit starts exactly one round, the settled unit stays due with its explicit start, and no second reviewer starts for it
 
 ### Requirement: Owned task-review gate
 
@@ -125,8 +130,8 @@ the panel reports it without a run, and the close steer names the explicit `work
 
 #### Scenario: ERROR closes an intermediate turn but does not approve
 
-- **WHEN** the review returns `ERROR`
-- **THEN** the unit stays unapproved, the next close starts another round, and the turn may close only as a waiting close once that round is live
+- **WHEN** the review returns `ERROR` and `reviewAutostart` is true
+- **THEN** the unit stays unapproved, the next close starts another round, and the turn may close only as a waiting close once that round is live; when `reviewAutostart` is false the unit stays due and the close names its explicit start
 
 #### Scenario: PASS approves
 
@@ -504,8 +509,8 @@ engine starts no round automatically: the due unit is reported with its explicit
 
 #### Scenario: Verdict-less attempt is not settled
 
-- **WHEN** a review run was interrupted, cancelled, or failed to start before any verdict
-- **THEN** its unit stays eligible and the next close starts one fresh round, superseding the predecessor as the restart rule already requires
+- **WHEN** a review run was interrupted, cancelled, or failed to start before any verdict and `reviewAutostart` is true
+- **THEN** its unit stays eligible and the next close starts one fresh round, superseding the predecessor as the restart rule already requires; when `reviewAutostart` is false the unit stays due and the close names its explicit start
 
 ### Requirement: Settled verdict surfacing
 
