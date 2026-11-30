@@ -139,7 +139,7 @@ mappings MUST NOT be evicted, and a subagent session or fork child MUST get no t
 
 #### Scenario: A root session gets one topic on its first message
 
-- **WHEN** a root session is observed and then delivers its first assistant message
+- **WHEN** a root session without a live topic delivers its first assistant message
 - **THEN** exactly one topic is created immediately before that send and its thread id is stored
 
 #### Scenario: A turn start creates the working topic

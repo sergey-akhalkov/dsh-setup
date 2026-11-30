@@ -196,7 +196,15 @@ export class SessionObserver {
       return
     }
     const queue = this.pendingCompletions.get(sessionId)
-    if (queue === undefined || queue.length === 0) return
+    if (queue === undefined || queue.length === 0) {
+      // A topic activated after a suspended turn start with no retained text still
+      // gets the working typing marker for that still-open turn.
+      if (this.options.outbox.deliveryEnabled && this.openTurns.get(sessionId) !== undefined) {
+        const current = this.options.topics.currentThreadId(sessionId)
+        if (current !== undefined) this.options.outbox.startTyping(current, sessionId)
+      }
+      return
+    }
     if (!this.options.outbox.deliveryEnabled) return
     const target = threadId ?? this.options.topics.currentThreadId(sessionId)
     if (target === undefined) {
@@ -354,9 +362,10 @@ export class SessionObserver {
           this.openTurns.set(sessionId, this.highestStarted(sessionId) ?? turn)
         }
         if (threadId === undefined && this.options.outbox.deliveryEnabled) {
-          const topic = await this.options.topics.ensure(sessionId, title)
+          await this.options.topics.ensure(sessionId, title)
           if (this.stopped) return
-          threadId = topic?.threadId ?? undefined
+          // Re-read the live mapping: an archive during creation must not get typing.
+          threadId = this.options.topics.currentThreadId(sessionId)
         }
         if (threadId !== undefined) {
           this.options.topics.rename(sessionId, 'working')
@@ -503,6 +512,12 @@ export class SessionObserver {
         // that activates the topic before the FIFO slot still delivers the text.
         await this.options.topics.ensure(sessionId)
         if (this.stopped) return
+        // Creation can outlive an archive or a delivery close: never send then.
+        if (this.options.topics.isArchived(sessionId)) return
+        if (!this.options.outbox.deliveryEnabled) {
+          this.recordRefusal(sessionId, streamed, message.messageId, 'delivery is suspended')
+          return
+        }
       }
       // Queue through the live resolver so a topic that activates before the FIFO
       // slot is not lost; an undefined resolution cancels instead of misrouting.

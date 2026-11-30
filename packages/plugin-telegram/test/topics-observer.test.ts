@@ -249,8 +249,11 @@ describe('session observation and topics', () => {
     const session = harness.sessions.add(new FakeSession('session-a'))
     harness.titles.titles.set('session-a', 'Early topic')
     harness.observer.observe(session, event('user/message', { role: 'user' }))
+    harness.observer.observe(session, event('step/start', { turn: 1 }))
     await harness.observer.idle()
+    await harness.outbox.idle()
     expect(harness.telegram.topics).toEqual([])
+    expect(harness.telegram.createAttempts).toBe(0)
     harness.observer.observe(session, turnStart(1))
     await harness.observer.idle()
     await harness.outbox.idle()
@@ -259,10 +262,65 @@ describe('session observation and topics', () => {
     expect(harness.state.state.topics['session-a']?.status).toBe('active')
     // The working marker is a rename/typing only: the topic gets no empty message.
     expect(harness.telegram.sent).toEqual([])
-    harness.observer.observe(session, event('step/start', { turn: 1 }))
+  })
+
+  it('starts no typing when the session is archived while turn-start creation is pending', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Archive race')
+    let release: ((value: { message_thread_id: number; name: string }) => void) | undefined
+    harness.telegram.createForumTopic = () =>
+      new Promise((resolve) => {
+        release = resolve
+      })
+    harness.observer.observe(session, turnStart(1))
+    await waitFor(() => release !== undefined)
+    harness.observer.archive('session-a')
+    release?.({ message_thread_id: 7, name: 'late topic' })
     await harness.observer.idle()
     await harness.outbox.idle()
-    expect(harness.telegram.topics).toHaveLength(1)
+    expect(harness.telegram.actions).toEqual([])
+    expect(harness.state.state.topics['session-a']?.archived).toBe(true)
+  })
+
+  it('refuses the first text when delivery closes while its creation is pending', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Suspended creation')
+    let release: ((value: { message_thread_id: number; name: string }) => void) | undefined
+    harness.telegram.createForumTopic = () =>
+      new Promise((resolve) => {
+        release = resolve
+      })
+    const message = assistant(1, 'arrived before the close')
+    harness.observer.observe(session, message)
+    await waitFor(() => release !== undefined)
+    harness.state.setAudience(false, 'suspended')
+    release?.({ message_thread_id: 7, name: 'late topic' })
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.warnings.some((line) => line.includes('suspended'))).toBe(true)
+  })
+
+  it('starts typing on first-text activation for a turn that started while suspended', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Suspended turn')
+    harness.state.setAudience(false, 'suspended')
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    expect(harness.telegram.topics).toEqual([])
+    harness.state.setAudience(true)
+    const message = assistant(1, 'first text after resume')
+    harness.observer.observe(session, message)
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    const record = harness.state.state.topics['session-a']
+    expect(record?.status).toBe('active')
+    expect(harness.telegram.actions.some((action) => action.threadId === record?.threadId)).toBe(
+      true,
+    )
   })
 
   it('creates exactly one topic and sends when the first assistant text arrives', async () => {

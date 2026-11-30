@@ -70,8 +70,9 @@ member.
 
 ### 4. Topics are created with a durable in-progress state
 
-`createForumTopic` is called only from the topic manager, and only for a first content send, a
-retained completion, an explicit retry, or a panel selection. The manager writes `creating` before
+`createForumTopic` is called only from the topic manager, and only for the first root `turn/start`, a
+first content send, a retained completion, an explicit retry, or a panel selection. The manager
+writes `creating` before
 the call and `active` with the returned thread id after it. The name is formatted from the title with room
 for the state marker and truncated to Telegram's 128-character limit. An unknown outcome (network
 loss, host exit) is retried at most once, at the next start or after connectivity recovers in the
