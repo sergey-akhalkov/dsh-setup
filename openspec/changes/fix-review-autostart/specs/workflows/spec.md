@@ -10,8 +10,15 @@ SHALL start at most one run per due unit, skipping a unit whose settled record s
 digest. When `reviewAutostart` is false, neither a change event nor a turn close SHALL start a review run: the
 engine still evaluates the due units, the review panel reports a due unit that has no run, and the
 close gate keeps its bounded steering naming the explicit `workflows` start call. Only reviews that
-share one unit's provider thread SHALL serialize. A provider active-child limit SHALL defer an
-attempt as a transient failure, not as an engine queue.
+share one unit's provider thread SHALL serialize. A due row SHALL carry its obligation identity — the
+covered checked-task ids for a task or section unit and the reviewed-inputs digest for a whole-scope
+unit — and a live or settled review SHALL cover it only at that identity, never by observation
+timestamps. A due unit SHALL be attributed to every session that observed it. A failed evaluation
+SHALL keep the previously reported due rows and name a bounded close diagnostic; a successful
+evaluation SHALL replace them, including when its result is empty. A start command SHALL carry a
+bounded section selector that the explicit start resolves, and every advertised command SHALL fit the
+explicit-start bound while automatic dispatch SHALL be sized by the fields it stores. A provider
+active-child limit SHALL defer an attempt as a transient failure, not as an engine queue.
 
 #### Scenario: All due lanes start together
 
@@ -49,6 +56,31 @@ attempt as a transient failure, not as an engine queue.
 - **WHEN** `reviewAutostart` is true and one close has a fresh due unit and a unit with a matching settled `FINDINGS` or terminal `ERROR`
 - **THEN** the fresh unit starts exactly one round, the settled unit stays due with its explicit start, and no second reviewer starts for it
 
+#### Scenario: Failed evaluation keeps the obligation
+
+- **WHEN** the lane evaluation fails after the plan was read
+- **THEN** the previously reported due rows stay, the close refusal names a bounded diagnostic for them, and no row is dropped without a PASS
+
+#### Scenario: Older settlement never hides a due unit
+
+- **WHEN** a retained `PASS` was recorded at an older reviewed-inputs digest or an older covered set and a due unit is observed at the current identity, including after a backward clock adjustment
+- **THEN** the due row stays visible with its explicit start and the older record does not cover it
+
+#### Scenario: Two sessions see one due unit
+
+- **WHEN** two sessions observe the same outstanding due unit and neither has started it
+- **THEN** each session's feed still reports the unit and its explicit start
+
+#### Scenario: Advertised command resolves
+
+- **WHEN** a due unit's section heading is long or carries text a redaction would rewrite, and the advertised command is executed as returned
+- **THEN** it starts exactly that section and the response carries no user-authored heading text
+
+#### Scenario: One bound per mode
+
+- **WHEN** a section fits automatic dispatch but its advertised explicit command would exceed the context bound
+- **THEN** automatic dispatch still starts one section run, and the panel offers only the per-task starts that fit
+
 ### Requirement: Owned task-review gate
 
 When `task-review` is `own`, the workflow SHALL start the review through the review executor only when
@@ -71,6 +103,13 @@ checked task. The workflow SHALL start every due unit of a change in one pass, i
 
 When `reviewAutostart` is false, every automatic start above is skipped: the due unit stays due,
 the panel reports it without a run, and the close steer names the explicit `workflows` start.
+
+A plan created after the watcher baseline SHALL count every checked task as newly checked, and
+outstanding due units SHALL be restored from persisted involvement and the active changes before
+the first panel read after a restart. A start SHALL be admitted by the executor the run activates
+first, with the review guard applied when the workflow reaches its review step. A parked intake
+refusal SHALL name the spec-review start, and an oversized section's per-task refusal SHALL carry
+that task's settlement.
 #### Scenario: Review is started
 
 - **WHEN** a unit has no current `PASS`, the workflow is `own`, no live run covers it, and its latest terminal record does not match its current reviewed inputs
@@ -110,6 +149,31 @@ the panel reports it without a run, and the close steer names the explicit `work
 
 - **WHEN** a task-review run for the same change and unit is open in a live session
 - **THEN** no second run starts for that unit
+
+#### Scenario: Created plan is new work
+
+- **WHEN** a plan is created after the watcher baseline with an already checked section
+- **THEN** its due row appears before any close, and the section start is offered
+
+#### Scenario: Restart serves the outstanding row
+
+- **WHEN** the host restarts while an integration review is due but not started, and the first panel read follows
+- **THEN** the row and its explicit start are served from persisted involvement
+
+#### Scenario: Evidence step starts with autostart disabled
+
+- **WHEN** a definition collects evidence before its review step and `reviewAutostart` is false
+- **THEN** the evidence step starts and no reviewer starts until an explicit review start
+
+#### Scenario: Intake names its spec review
+
+- **WHEN** an intake run parks at its owned spec-review step with no verdict and no live reviewer
+- **THEN** its refusal names the spec-review start, and executing that command advances the intake after its `PASS`
+
+#### Scenario: Oversized task keeps its verdict
+
+- **WHEN** an oversized section is refused per task and one covered task already settled `FINDINGS` at the current inputs
+- **THEN** that task's refusal names the verdict, digest, record, and fresh-round action
 
 #### Scenario: Dispatch failure is bounded
 

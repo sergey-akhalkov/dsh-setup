@@ -22,6 +22,43 @@ has a live review or a current PASS and names the exact explicit start command.
 4. The setting is owner default config, restated in `packages/setup/defaults.yml` (a patch replaces
    the whole `config` object) and documented in `docs/workflows.md`.
 
+## Review remediation (round 3)
+
+The section 1 and section 2 task reviews settled on `FINDINGS` twice (14 → 16 and 10 → 11,
+with repeated classes `state-persistence`, `stale-input` and `api-contract`). A repeated class
+means the model, not one line, is wrong, so this section replaces the due-row model instead of
+adding another guard per path.
+
+1. **Due rows are derived, not cached.** A due row is one projection of one evaluation result:
+   the close and the watcher replace a change's task-review due rows only from a completed
+   `reviewUnits` result (an empty result replaces them with nothing). A failed evaluation keeps
+   the previous rows and adds a bounded close diagnostic instead of refusing with nothing.
+2. **Coverage is identity, never wall-clock.** A row carries its obligation identity: the
+   covered checked-task ids for a task or section unit, the reviewed-inputs digest for a
+   whole-scope unit. A settlement covers a due row only at that identity, so a backward clock
+   cannot hide a due unit.
+3. **One observation per obligation.** A row keeps its first observation time while its identity
+   is unchanged, so a dismissal survives an unchanged close; expanded coverage is a new
+   obligation. A row is attributed to every session that observed it and served to each of them.
+4. **One bounded selector.** Every start command carries the section's record id — the same id
+   the due row and the record path already use — and `workflows start` resolves it back to the
+   section, keeping the section key in the run context so persisted keys, threads and records
+   do not move. Commands never embed user-authored heading text, so redaction can neither
+   truncate nor re-target a command.
+5. **One bound per mode.** Automatic dispatch is sized by the fields it stores; every advertised
+   command and every explicit start is sized with the explicit-start fields. The watcher, the
+   close, the panel route and the explicit start call the same helper, so no mode offers a
+   command another mode rejects. A section that fits automatic dispatch keeps one automatic run
+   even when only its per-task starts fit the explicit bound.
+6. **Scope and lifetime.** The skipped-unit marker includes the session; a batch claim is
+   released when every dispatch of that batch has finished; a plan created after the watcher
+   baseline counts every checked task as newly checked; outstanding due units are restored from
+   persisted involvement before the first panel read after a restart.
+7. **Admission and refusal details.** A start is admitted by the executor the run activates
+   first, and the review guard applies when the workflow reaches its review step. A parked
+   intake refusal names the spec-review start. An oversized section's per-task refusal carries
+   that task's own settlement.
+
 ## Risk posture
 
 - Deployment: one owner-controlled profile; no secrets or destructive actions.
@@ -35,3 +72,7 @@ has a live review or a current PASS and names the exact explicit start command.
 - With autostart off, a forgotten explicit start leaves the change unapproved; the close gate and
   the panel are the reminders, and neither is silent.
 - A profile that relied on automatic starts keeps them by setting `reviewAutostart: true`.
+- The due row now depends on the obligation identity: when the inputs cannot be read the
+  previous rows and a diagnostic stand in, so the panel can be stale but never silent.
+- The selector is the section record id, so a section whose heading text changes keeps its
+  identity and a command never carries plan text.
