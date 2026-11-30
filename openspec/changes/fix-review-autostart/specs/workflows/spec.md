@@ -163,7 +163,7 @@ that task's settlement.
 #### Scenario: Restart serves the outstanding row
 
 - **WHEN** the host restarts while an integration review is due but not started, and the first panel read follows
-- **THEN** the row and its explicit start are served from persisted involvement
+- **THEN** the row and its explicit start are served from persisted involvement within the observing session
 
 #### Scenario: Automatic admission treats a shrunk section as an overlap
 
