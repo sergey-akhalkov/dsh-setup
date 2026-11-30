@@ -5,6 +5,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/host/index.js'
 import {
+  assistant,
   FakeController,
   FakeGateway,
   FakeSession,
@@ -179,7 +180,10 @@ describe('telegram plugin entry point', () => {
       JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, unknown>
 
     const session = new FakeSession('session-a')
+    const message = assistant(1, 'startup message')
+    session.push(turnStart(1), message)
     dispatch(host, 'session/event', session, turnStart(1))
+    dispatch(host, 'session/event', session, message)
     await waitFor(() => {
       const topics = readState().topics as Record<string, { status?: string }> | undefined
       return topics?.['session-a']?.status === 'active'

@@ -81,3 +81,13 @@ Owned: `packages/plugin-telegram/test/**` and the generated output.
 - [ ] 7.1 Run `pnpm install --frozen-lockfile`, `pnpm build` before the final `pnpm gen`, then `pnpm check`, `pnpm validate:repo`, `pnpm validate:composition`, and `pnpm validate:installer`; commit the generated output. (Full `pnpm check` deferred to the lead per the concurrent-review instruction; `pnpm install --frozen-lockfile`, typecheck, lint, build, focused tests, and the three validators passed.)
 - [x] 7.2 Run the packaged-host acceptance in a throwaway `DSH_HOME` with synthetic credentials: load the vendored setup plugin entry, rewrite `fetch` for `api.telegram.org` to a local fake Telegram server, bind by the owner's `/start`, create one topic, and assert a completion send with disabled link previews and no warnings. The real-bot live matrix stays task 2.1.
 - [x] 7.3 Confirm `pnpm gen:check` passes and a fresh `pnpm build` leaves `git diff --exit-code` clean.
+
+## 8. Lazy topic creation
+
+Owned: `packages/plugin-telegram/src/host/session-observer.ts`,
+`packages/plugin-telegram/test/topics-observer.test.ts`,
+`openspec/changes/add-telegram-bridge/specs/telegram-bridge/spec.md`, `docs/telegram.md`.
+
+- [x] 8.1 Remove the eager topic creation on the first observed session event: a title, `turn/start`, and `step/start` only update an existing active topic (title, marker, typing), and the first assistant text creates the topic lazily inside its send when no live thread exists; keep the completion/activation creation path for retained content and the explicit `/sessions` selection creation, with one topic per root session, `creating` persisted before the API call, the unknown-outcome retry, and every suspension and archive rule unchanged.
+- [x] 8.2 Test that session start, a title, `turn/start`, and `step/start` create no topic; the first assistant text creates exactly one topic and sends in it; an existing topic is reused and never recreated; a completion without a topic follows the recovery creation; and update the tests that assumed eager creation to deliver the first message where the assertion is about an existing topic.
+- [x] 8.3 Update the "One topic per root session" requirement and scenario, the design rationale, and the `docs/telegram.md` Topics paragraph to lazy creation on the first delivered message or explicit selection.

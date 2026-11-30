@@ -45,8 +45,10 @@ stop; one bot per machine; no inbound exposure; inert without configuration.
 
 A topic is the session's home: its name carries the title and state, notifications land there, and
 `message_thread_id` routes a reply to exactly that session. Topics give per-session mute and
-separate history. A topic with no mapping (a cold session chosen from the panel) is created on
-selection, so routing exists before the first event.
+separate history. A topic is created lazily — on the owner's selection of a cold session in the
+panel, or immediately before the session's first assistant message is delivered — so creating a
+session, observing a title, or starting a turn never leaves an empty topic in the group. A title or
+turn event that arrives before the first message updates only an existing topic.
 
 ### 2. Long polling with a contiguous offset
 
@@ -67,8 +69,9 @@ member.
 
 ### 4. Topics are created with a durable in-progress state
 
-`createForumTopic` is called only from the topic manager, which writes `creating` before the call
-and `active` with the returned thread id after it. The name is formatted from the title with room
+`createForumTopic` is called only from the topic manager, and only for a first content send, a
+retained completion, an explicit retry, or a panel selection. The manager writes `creating` before
+the call and `active` with the returned thread id after it. The name is formatted from the title with room
 for the state marker and truncated to Telegram's 128-character limit. An unknown outcome (network
 loss, host exit) is retried at most once, at the next start or after connectivity recovers in the
 same host, and the retry is recorded as consumed before it is issued, so a crash during the retry

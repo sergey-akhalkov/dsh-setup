@@ -6,6 +6,7 @@ import { StateStore, UPDATE_CURSOR_RESET_MS } from '../src/host/state.js'
 import { questionStateFrom, requestInEvents } from '../src/host/surfaces.js'
 import { TelegramError } from '../src/host/telegram-client.js'
 import {
+  assistant,
   callbackUpdate,
   createHarness,
   event,
@@ -1063,10 +1064,11 @@ describe('audience and admission recovery', () => {
     expect(harness.state.isDeliveryEnabled()).toBe(true)
   })
 
-  it('starts no typing when the observer resolves a topic after unload', async () => {
+  it('starts no typing or send when the topic creation settles after unload', async () => {
     const harness = createHarness()
     await harness.bridge.start()
-    await readyTopic(harness)
+    harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Late create')
     let release: (() => void) | undefined
     const original = harness.topics.ensure.bind(harness.topics)
     harness.topics.ensure = (sessionId, title) =>
@@ -1074,12 +1076,15 @@ describe('audience and admission recovery', () => {
         release = () => resolve(original(sessionId, title))
       })
     const session = harness.sessions.get('session-a') as FakeSession
-    harness.observer.observe(session, turnStart(1))
+    const message = assistant(1, 'after unload')
+    session.push(message)
+    harness.observer.observe(session, message)
     await waitForCondition(() => release !== undefined)
     harness.bridge.stop()
     release?.()
     await harness.observer.idle()
     expect(harness.telegram.actions).toHaveLength(0)
+    expect(harness.telegram.sent).toEqual([])
   })
 
   it('does not execute an action restored below the committed offset', async () => {
@@ -1434,13 +1439,17 @@ describe('additional security regressions', () => {
     expect(harness.state.state.boundChatId).toBe(-200)
     harness.sessions.add(new FakeSession('session-a'))
     harness.titles.titles.set('session-a', 'New group')
-    harness.observer.observe(harness.sessions.get('session-a') as FakeSession, turnStart(1))
+    const session = harness.sessions.get('session-a') as FakeSession
+    const message = assistant(1, 'new group message')
+    session.push(message)
+    harness.observer.observe(session, message)
     await harness.observer.idle()
+    await harness.outbox.idle()
     const record = harness.state.state.topics['session-a']
     expect(record?.threadId).toBe(10)
-    await harness.outbox.send(record?.threadId ?? undefined, 'new group message')
     const completion = harness.telegram.lastTo(10)
     expect(completion?.chatId).toBe(-200)
+    expect(completion?.text).toBe('new group message')
     expect(harness.telegram.sent.every((message) => message.chatId === -200)).toBe(true)
   })
 

@@ -258,20 +258,16 @@ export class SessionObserver {
         const end = turnEndOf(event);
         if (end === undefined) {
             const message = assistantTextMessageOf(event);
-            // Read the gate before the possibly cold topic lookup: a gate closed at that
-            // lookup, or one that toggled since arrival, must refuse even if it reopens
-            // before the await resumes.
+            // A gate closed at arrival, or one that toggled before this handler ran,
+            // refuses the message before its lazy topic creation and send.
             if (message !== undefined && (!this.options.outbox.deliveryEnabled || suspensionChanged)) {
                 // The title on a refused event is still adopted for the next eligible one.
                 this.options.topics.syncTitle(sessionId, title, 'working');
                 this.recordRefusal(sessionId, this.streamedTurn(sessionId, message.turn), message.messageId, 'delivery is suspended');
                 return;
             }
-            // Ensure the topic on the session's first observed event, even before turn/start.
-            const topic = await this.options.topics.ensure(sessionId, title);
-            // The unload may have happened while a cold topic lookup was in flight.
-            if (this.stopped)
-                return;
+            // No topic is created here: session start, titles, turn/start, and step/start
+            // must stay empty until the first content arrives (see forwardAssistantText).
             const started = this.startedTurnsFor(sessionId);
             const openTurn = this.openTurns.get(sessionId);
             const marker = event.type === 'turn/start' ||
@@ -281,7 +277,7 @@ export class SessionObserver {
                 ? 'working'
                 : 'idle';
             this.options.topics.syncTitle(sessionId, title, marker);
-            const threadId = topic?.threadId ?? undefined;
+            const threadId = this.options.topics.currentThreadId(sessionId);
             if (event.type === 'turn/start') {
                 const turn = readTurn(event);
                 if (turn !== undefined) {
@@ -417,6 +413,14 @@ export class SessionObserver {
             return;
         }
         try {
+            if (this.options.topics.currentThreadId(sessionId) === undefined) {
+                // The first message is the first content: create the topic right before
+                // this send. A creation that cannot link now stays queued, so a retry
+                // that activates the topic before the FIFO slot still delivers the text.
+                await this.options.topics.ensure(sessionId);
+                if (this.stopped)
+                    return;
+            }
             // Queue through the live resolver so a topic that activates before the FIFO
             // slot is not lost; an undefined resolution cancels instead of misrouting.
             const sent = await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), message.text, { maxChars: this.options.maxTextChars, format: 'html' });

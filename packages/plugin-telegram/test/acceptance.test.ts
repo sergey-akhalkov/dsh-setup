@@ -259,11 +259,6 @@ describe('packaged-host acceptance', () => {
 
       session.push(turnStart(1))
       dispatch(host, 'session/event', session, turnStart(1))
-      await waitFor(() => {
-        const topics = readState().topics as Record<string, { status?: string }> | undefined
-        return topics?.['session-a']?.status === 'active'
-      })
-
       session.push(assistantMessage('packaged completion'))
       dispatch(host, 'session/event', session, assistantMessage('packaged completion'))
       session.push(turnEnd(1))
