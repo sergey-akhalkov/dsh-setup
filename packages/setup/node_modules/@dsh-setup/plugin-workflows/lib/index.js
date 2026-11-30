@@ -4481,6 +4481,14 @@ export function apply(ctx, config = {}) {
         if (entry === undefined)
             return;
         settledReviewsByWorkspace.set(workspace, retainSettledReview(settledReviewsByWorkspace.get(workspace) ?? [], entry));
+        // The verdict ends the unit's current due obligation: a later evaluation that
+        // finds it due again starts a fresh row (and a fresh dismissal signature).
+        const retained = dueReviewsByWorkspace.get(workspace) ?? [];
+        const next = retained.filter((row) => row.change !== entry.change ||
+            row.definition !== entry.definition ||
+            row.unit !== entry.unit);
+        if (next.length !== retained.length)
+            dueReviewsByWorkspace.set(workspace, next);
     };
     const rememberSettledReview = (status) => {
         // A fenced or discarded run carries no verdict for the panel: never retain a
@@ -4710,13 +4718,9 @@ export function apply(ctx, config = {}) {
         const durable = await durableReviewsFor(workspace, definitions);
         const settled = mergeSettledReviews(settledReviewsByWorkspace.get(workspace) ?? [], durable, MAX_RETAINED_REVIEWS);
         // Only the due rows no run or verdict already covers: an explicit start
-        // turns its unit into a live row instead of keeping both. A covered row ends
-        // its obligation, so a later due evaluation starts a fresh stamp instead of
-        // inheriting the pre-verdict one.
-        const retained = dueReviewsByWorkspace.get(workspace) ?? [];
-        const due = uncoveredDueReviews(retained, live, settled);
-        if (due.length !== retained.length)
-            dueReviewsByWorkspace.set(workspace, due);
+        // turns its unit into a live row instead of keeping both. The read stays
+        // pure; the obligation ends when its settlement is recorded.
+        const due = uncoveredDueReviews(dueReviewsByWorkspace.get(workspace) ?? [], live, settled);
         return { live, settled, ...(due.length === 0 ? {} : { due }) };
     }
     const advanceRun = async (workspace, run, definition, agent, auth, installedLegacy, enabledLegacy, turn, capturedGeneration, capturedSessionGeneration, stop, cancelled) => {
