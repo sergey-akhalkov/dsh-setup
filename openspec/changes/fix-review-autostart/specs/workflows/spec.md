@@ -58,7 +58,9 @@ per-task unit. It SHALL accept a matching `PASS` as intermediate turn-close evid
 the close while the unit's latest record is `FINDINGS`, `ERROR`, or missing; a `FINDINGS` or `ERROR`
 record MUST leave the unit due and the next close SHALL advance or start the round on the same unit
 key only when the record does not match the unit's current reviewed inputs; a matching terminal
-record stays due with its explicit retry. Before advancing any nonterminal task-review run it SHALL compare the run's checked task id with
+verdict stays due with its explicit retry. Digest-based suppression SHALL apply only to settled
+verdicts: an exhausted transport attempt that delivered no verdict remains eligible for a fresh
+round at the same digest when automatic starts are enabled. Before advancing any nonterminal task-review run it SHALL compare the run's checked task id with
 `openspec/changes/<change>/tasks.md` and cancel the run as `superseded` when the id is absent, regardless
 of which step is pending, and MUST NOT start a second run for the same unit while a live-session run for
 that unit is open. A failed review start SHALL remain retryable across closes and MUST NOT become
@@ -117,7 +119,7 @@ the panel reports it without a run, and the close steer names the explicit `work
 #### Scenario: Exhausted dispatch is terminal
 
 - **WHEN** the transport retries for one attempt are exhausted and `reviewAutostart` is true
-- **THEN** an `ERROR` is recorded and the run may fail, but the unit stays due and the next close starts a new round; the obligation never becomes terminal
+- **THEN** an `ERROR` is recorded and the run may fail, but the unit stays due and the next close starts a new round at the same digest because no verdict was delivered; the obligation never becomes terminal. A matching terminal invalid-output `ERROR` keeps the explicit retry instead
 
 #### Scenario: Failed step resumes
 
