@@ -18,7 +18,13 @@ import {
   tagNamesLane,
 } from './lanes.js'
 import type { ConcentratedClassSummary } from './review.js'
-import { type NumberedTaskLine, sectionSelectable, taskLanes, taskSections } from './tasks.js'
+import {
+  type NumberedTaskLine,
+  sectionRecordId,
+  sectionSelectable,
+  taskLanes,
+  taskSections,
+} from './tasks.js'
 
 /**
  * The release-bound retirement parity: the tracked report, its template
@@ -891,7 +897,7 @@ export function reviewUnitText(
     return clampUnitText(head, action(`task: "${task.id}"`))
   }
   const head = `section "${clipped(section.key, 40)}" (${clipped(section.title, 60)}) is one review unit; missing a ${rule} PASS/ERROR record: ${boundedNumbers(unit.missing)}`
-  return clampUnitText(head, action(`section: "${section.key}"`))
+  return clampUnitText(head, action(`section: "${sectionRecordId(section.key)}"`))
 }
 
 export interface TaskReviewCoverage {

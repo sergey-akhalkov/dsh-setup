@@ -625,9 +625,27 @@ function sectionUnitIdentity(change, unit) {
         sectionTitle: section.title,
         taskIds: unit.covered.map((task) => task.id),
     };
-    // The explicit-start bound reserves its own context fields, so a section the
-    // panel offers is always one the explicit start accepts.
-    return reviewContextWithinBound({ ...identity, explicitReview: true }) ? identity : undefined;
+    // Automatic dispatch is sized by the fields the run stores: a section that
+    // fits the automatic bound stays one run even when only its per-task starts
+    // fit the explicit-start bound.
+    return reviewContextWithinBound(identity) ? identity : undefined;
+}
+/**
+ * Whether a section's one-run identity also fits the explicit-start bound, so a
+ * panel command can name the section instead of its per-task starts.
+ */
+function sectionCommandFits(change, unit) {
+    const section = unit.section;
+    if (section === undefined)
+        return false;
+    return reviewContextWithinBound({
+        name: change,
+        taskId: sectionRecordId(section.key),
+        section: section.key,
+        sectionTitle: section.title,
+        taskIds: unit.covered.map((task) => task.id),
+        explicitReview: true,
+    });
 }
 /**
  * The live task-review runs that cover a unit as it is now. A normal section
@@ -1822,7 +1840,7 @@ export function apply(ctx, config = {}) {
                 const selector = definition.settings.gate !== 'review'
                     ? ''
                     : typeof run.context.section === 'string' && run.context.section !== ''
-                        ? `, section: ${JSON.stringify(run.context.section)}`
+                        ? `, section: ${JSON.stringify(sectionRecordId(run.context.section))}`
                         : recordId === undefined
                             ? ''
                             : `, task: ${JSON.stringify(recordId)}`;
@@ -2816,33 +2834,55 @@ export function apply(ctx, config = {}) {
                                         const dueSection = typeof context.section === 'string' ? context.section : undefined;
                                         const dueTask = dueTaskId === undefined ? undefined : taskOf(workspace, capture, dueTaskId);
                                         const dueCovered = coveredTaskIds(context);
-                                        recordDueReview(workspace, {
-                                            session: input.session,
-                                            change: capture,
-                                            definition: definition.id,
-                                            unit: 'tasks',
-                                            ...(dueCovered.length === 0 ? {} : { covered: dueCovered }),
-                                            ...(dueSection !== undefined
-                                                ? { unitKey: `section:${sectionRecordId(dueSection)}` }
-                                                : dueTaskId === undefined
-                                                    ? {}
-                                                    : { unitKey: `task:${dueTaskId}` }),
-                                            ...(dueSection !== undefined
-                                                ? {
-                                                    label: typeof context.sectionTitle === 'string'
-                                                        ? context.sectionTitle
-                                                        : dueSection,
-                                                }
-                                                : dueTask === undefined
-                                                    ? {}
-                                                    : { label: `${dueTask.number} ${dueTask.text}` }),
-                                            title: definition.name,
-                                            command: reviewStartCommand(capture, definition.id, dueSection !== undefined
-                                                ? `section: ${JSON.stringify(dueSection)}`
-                                                : dueTaskId === undefined
-                                                    ? undefined
-                                                    : `task: ${JSON.stringify(dueTaskId)}`),
-                                        });
+                                        // A section whose explicit command exceeds the bound is
+                                        // offered as its per-task starts, never as a command the
+                                        // explicit start would reject.
+                                        if (dueSection !== undefined &&
+                                            !reviewContextWithinBound({ ...context, explicitReview: true })) {
+                                            for (const task of await refreshedMissingOf(dueSection, [])) {
+                                                const row = taskOf(workspace, capture, task.id);
+                                                recordDueReview(workspace, {
+                                                    session: input.session,
+                                                    change: capture,
+                                                    definition: definition.id,
+                                                    unit: 'tasks',
+                                                    unitKey: `task:${task.id}`,
+                                                    ...(row === undefined ? {} : { label: `${row.number} ${row.text}` }),
+                                                    title: definition.name,
+                                                    covered: [task.id],
+                                                    command: reviewStartCommand(capture, definition.id, `task: ${JSON.stringify(task.id)}`),
+                                                });
+                                            }
+                                        }
+                                        else {
+                                            recordDueReview(workspace, {
+                                                session: input.session,
+                                                change: capture,
+                                                definition: definition.id,
+                                                unit: 'tasks',
+                                                ...(dueCovered.length === 0 ? {} : { covered: dueCovered }),
+                                                ...(dueSection !== undefined
+                                                    ? { unitKey: `section:${sectionRecordId(dueSection)}` }
+                                                    : dueTaskId === undefined
+                                                        ? {}
+                                                        : { unitKey: `task:${dueTaskId}` }),
+                                                ...(dueSection !== undefined
+                                                    ? {
+                                                        label: typeof context.sectionTitle === 'string'
+                                                            ? context.sectionTitle
+                                                            : dueSection,
+                                                    }
+                                                    : dueTask === undefined
+                                                        ? {}
+                                                        : { label: `${dueTask.number} ${dueTask.text}` }),
+                                                title: definition.name,
+                                                command: reviewStartCommand(capture, definition.id, dueSection !== undefined
+                                                    ? `section: ${JSON.stringify(sectionRecordId(dueSection))}`
+                                                    : dueTaskId === undefined
+                                                        ? undefined
+                                                        : `task: ${JSON.stringify(dueTaskId)}`),
+                                            });
+                                        }
                                     }
                                     // Coverage is the returned run's persisted selection, not the
                                     // section's original ids: a refreshed start can drop a task
@@ -7503,10 +7543,12 @@ export function apply(ctx, config = {}) {
                                 // one keeps its first observation in `retainDueReview`.
                                 since: new Date(journal.time()).toISOString(),
                             };
-                            // An oversized section dispatches per task: one due row per
-                            // missing task with its own selector, never the rejected section
-                            // command or only the first task.
-                            if (unit.section !== undefined && !sectionRun) {
+                            // An oversized section — or one whose explicit command cannot fit
+                            // while its automatic run can — dispatches per task: one due row
+                            // per missing task with its own selector, never the rejected
+                            // section command or only the first task.
+                            if (unit.section !== undefined &&
+                                (!sectionRun || !sectionCommandFits(change, unit))) {
                                 return unit.missing.map((task) => ({
                                     ...row,
                                     unitKey: `task:${task.id}`,
@@ -7539,7 +7581,7 @@ export function apply(ctx, config = {}) {
                                         : unit.covered.map((entry) => entry.id),
                                     command: reviewStartCommand(change, taskReview.id, section === undefined
                                         ? `task: ${JSON.stringify(String(task?.id))}`
-                                        : `section: ${JSON.stringify(section.key)}`),
+                                        : `section: ${JSON.stringify(sectionRecordId(section.key))}`),
                                 },
                             ];
                         };

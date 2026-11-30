@@ -2870,7 +2870,9 @@ describe('due review feed', () => {
         (await readFeed()).due?.find((entry) => entry.change === 'auth' && entry.unit === 'tasks')
       await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
       expect(host.digests).toHaveLength(0)
-      expect(String((await taskRow())?.command)).toContain('section: "1"')
+      expect(String((await taskRow())?.command)).toContain(
+        `section: ${JSON.stringify(sectionRecordId('1'))}`,
+      )
       // The plan becomes unreadable. A current whole-spec PASS keeps the spec
       // gate silent, so the failed lane evaluation is the obligation under test.
       await rm(join(workspace, 'openspec/changes/auth/tasks.md'))
@@ -2901,7 +2903,9 @@ describe('due review feed', () => {
       const steers = host.steers.join('\n')
       expect(steers).toContain('could not be re-evaluated')
       expect(steers).toContain('1 due unit(s) remain')
-      expect(String((await taskRow())?.command)).toContain('section: "1"')
+      expect(String((await taskRow())?.command)).toContain(
+        `section: ${JSON.stringify(sectionRecordId('1'))}`,
+      )
       expect(host.digests).toHaveLength(0)
     } finally {
       for (const release of host.releases) release()

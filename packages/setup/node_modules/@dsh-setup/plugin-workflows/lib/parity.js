@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveOwnership, } from './definitions.js';
 import { adHocLaneFingerprint, LANE_ID, PLAN_LANE_ID, planHeadingFingerprint, startTagsOf, tagNamesLane, } from './lanes.js';
-import { sectionSelectable, taskLanes, taskSections } from './tasks.js';
+import { sectionRecordId, sectionSelectable, taskLanes, taskSections, } from './tasks.js';
 /**
  * The release-bound retirement parity: the tracked report, its template
  * hashes, the verify settings contract, and the legacy decisions the owned
@@ -656,7 +656,7 @@ export function reviewUnitText(change, unit, options = {}) {
         return clampUnitText(head, action(`task: "${task.id}"`));
     }
     const head = `section "${clipped(section.key, 40)}" (${clipped(section.title, 60)}) is one review unit; missing a ${rule} PASS/ERROR record: ${boundedNumbers(unit.missing)}`;
-    return clampUnitText(head, action(`section: "${section.key}"`));
+    return clampUnitText(head, action(`section: "${sectionRecordId(section.key)}"`));
 }
 /**
  * The working-tree portable approval match the archive gate applies: rule,

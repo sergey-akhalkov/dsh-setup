@@ -3373,7 +3373,7 @@ describe('stored verdict settlement', () => {
       now: 2_000,
     })
     const reason = blocked.steps.find((entry) => entry.id === 'review')?.reason ?? ''
-    expect(reason).toContain('section: "1"')
+    expect(reason).toContain(`section: "${sectionRecordId('1')}"`)
     expect(reason).not.toContain(`task: "${sectionId}"`)
   })
 

@@ -1323,11 +1323,11 @@ describe('the review unit steer', () => {
     expect(text).toContain('covered checked tasks 1.1, 1.2, 1.3')
     expect(text).toContain('missing a task-review PASS: 1.1, 1.2, 1.3')
     expect(text).toContain(
-      'workflows(action: "start", definitionId: "task-review", change: "change-a", section: "1")',
+      `workflows(action: "start", definitionId: "task-review", change: "change-a", section: "${sectionRecordId('1')}")`,
     )
   })
 
-  it('serializes a quoted section selector as a parseable JSON string', () => {
+  it('uses a bounded record id as the selector for a quoted heading', () => {
     const task = { id: '0123456789abcdef', number: '1.1', text: 'Task', checked: true }
     const key = '1. "Quoted" lane'
     const text = reviewUnitText('change-a', {
@@ -1335,7 +1335,9 @@ describe('the review unit steer', () => {
       covered: [task],
       missing: [task],
     })
-    expect(text).toContain(`section: ${JSON.stringify(key)}`)
+    expect(text).toContain(`section: ${JSON.stringify(sectionRecordId(key))}`)
+    // The user-authored heading never enters the command the owner executes.
+    expect(text).not.toContain(JSON.stringify(key))
   })
 
   it('keeps a settled verdict, digest, and action when the task text is long', () => {
@@ -1360,7 +1362,7 @@ describe('the review unit steer', () => {
     expect(text.length).toBeLessThanOrEqual(900)
   })
 
-  it('keeps a settled section verdict and a near-limit selector intact', () => {
+  it('keeps a settled section verdict and a bounded selector intact', () => {
     const long = 'Section '.repeat(90).trim()
     const task = { id: '0123456789abcdef', number: '1.1', text: 'Task', checked: true }
     const unit: ReviewUnit = {
@@ -1379,7 +1381,9 @@ describe('the review unit steer', () => {
     expect(text).toContain(
       'record .dsh/workflows/records/task-review/change-a/tasks/0123456789abcdef.json',
     )
-    expect(text).toContain(`section: "${long}"`)
+    // A heading of any length narrows to its record id in the action.
+    expect(text).toContain(`section: "${sectionRecordId(long)}"`)
+    expect(text).not.toContain(JSON.stringify(long))
     expect(text.length).toBeLessThanOrEqual(5000)
   })
 
@@ -1529,7 +1533,7 @@ describe('the review unit steer', () => {
     expect(text).toContain('covered checked tasks 1.1, 1.2, 1.3')
     expect(text).toContain('missing a task-review PASS: 1.1, 1.2, 1.3')
     expect(text).toContain(
-      'workflows(action: "start", definitionId: "task-review", change: "change-a", section: "1")',
+      `workflows(action: "start", definitionId: "task-review", change: "change-a", section: "${sectionRecordId('1')}")`,
     )
   })
 
@@ -1613,7 +1617,7 @@ describe('the review unit steer', () => {
     if (first === undefined) throw new Error('no review unit was selected')
     const text = reviewUnitText('change-a', first)
     expect(text).toContain(
-      'workflows(action: "start", definitionId: "task-review", change: "change-a", section: "1")',
+      `workflows(action: "start", definitionId: "task-review", change: "change-a", section: "${sectionRecordId('1')}")`,
     )
     expect(text).toContain('and 20 more')
     expect(text.length).toBeLessThan(600)
@@ -1627,7 +1631,7 @@ describe('the review unit steer', () => {
     const text = reviewUnitText('change-a', unit)
     expect(text).toContain('section "2" (2. Focused re-review')
     expect(text).toContain(
-      'workflows(action: "start", definitionId: "task-review", change: "change-a", section: "2")',
+      `workflows(action: "start", definitionId: "task-review", change: "change-a", section: "${sectionRecordId('2')}")`,
     )
     // The turn-close steer and the status both deliver the line; the action
     // must survive the 470-character head bound.
@@ -1642,7 +1646,7 @@ describe('the review unit steer', () => {
     expect(completion?.ok).toBe(false)
     expect(completion?.text).toContain('2.1, 2.2, 2.3, 2.4')
     expect(completion?.text).toContain(
-      'workflows(action: "start", definitionId: "task-review", change: "change-a", section: "2")',
+      `workflows(action: "start", definitionId: "task-review", change: "change-a", section: "${sectionRecordId('2')}")`,
     )
     // The gate bounds the delivered note to 600 characters; the action must survive.
     expect(completion?.text?.length ?? 0).toBeLessThanOrEqual(600)
@@ -1690,7 +1694,7 @@ describe('the review unit steer', () => {
     expect(completion?.text).toContain('section "1" (1. Engine')
     expect(completion?.text).toContain('missing a task-review PASS/ERROR record: 1.1, 1.2')
     expect(completion?.text).toContain(
-      'workflows(action: "start", definitionId: "task-review", change: "change-a", section: "1")',
+      `workflows(action: "start", definitionId: "task-review", change: "change-a", section: "${sectionRecordId('1')}")`,
     )
   })
 })

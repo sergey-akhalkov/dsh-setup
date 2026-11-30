@@ -356,7 +356,9 @@ export function resolveTaskSection(markdown: string, wanted: string, change: str
       (title !== '' && bare.toLowerCase() === lower) ||
       (number !== undefined && number === needle) ||
       (number !== undefined && wildcard?.[1] === number) ||
-      (title === '' && lower === 'untitled')
+      (title === '' && lower === 'untitled') ||
+      // The bounded selector a panel command carries is the section record id.
+      sectionRecordId(section.key) === wanted.trim()
     )
   })
   if (matches.length === 0) {

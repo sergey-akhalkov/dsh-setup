@@ -34,6 +34,7 @@ describe('section selectors', () => {
       '1.x',
       '1.*',
       'Compose the profile (lane 1, owns `packages/plugin-workflows/**`)',
+      sectionRecordId('1'),
     ]) {
       const section = resolveTaskSection(SECTIONS, selector, 'auth')
       expect(section.key, selector).toBe('1')

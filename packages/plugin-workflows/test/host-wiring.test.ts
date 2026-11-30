@@ -5,6 +5,7 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'no
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { sectionRecordId } from '../src/host/tasks.ts'
 
 const parityMock = vi.hoisted(() => ({
   active: false,
@@ -4574,7 +4575,7 @@ describe('turn-close lane dispatch', () => {
     expect(text).toContain('due review unit(s)')
     // An unsettled uncovered unit keeps the ordinary start action.
     expect(text).toContain(
-      'workflows(action: "start", definitionId: "task-review", change: "auth", section: "2")',
+      `workflows(action: "start", definitionId: "task-review", change: "auth", section: "${sectionRecordId('2')}")`,
     )
   })
 })

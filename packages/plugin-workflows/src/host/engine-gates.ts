@@ -27,6 +27,7 @@ import {
   heldSerialTail,
   type NumberedTaskLine,
   numberedTasks,
+  sectionRecordId,
   sectionSelectable,
   type TaskLaneView,
   taskLanes,
@@ -473,7 +474,7 @@ export function reviewUnitText(
     settledNote === undefined
       ? `section "${clipped(section.key, 40)}" (${clipped(section.title, 60)}) is one lane unit; covered checked tasks ${boundedNumbers(unit.covered)}; missing a ${rule} PASS: ${boundedNumbers(unit.missing)}`
       : `section "${clipped(section.key, 40)}" ${settledNote}${classSuffix}; "${clipped(section.title, 60)}"; covered checked tasks ${boundedNumbers(unit.covered)}`
-  const selector = `section: ${JSON.stringify(section.key)}`
+  const selector = `section: ${JSON.stringify(sectionRecordId(section.key))}`
   return settled === undefined
     ? clampUnitText(head, action(selector))
     : clampSettledUnitText(head, action(selector))

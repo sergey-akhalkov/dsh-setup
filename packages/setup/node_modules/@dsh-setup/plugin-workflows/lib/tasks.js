@@ -278,7 +278,9 @@ export function resolveTaskSection(markdown, wanted, change) {
             (title !== '' && bare.toLowerCase() === lower) ||
             (number !== undefined && number === needle) ||
             (number !== undefined && wildcard?.[1] === number) ||
-            (title === '' && lower === 'untitled'));
+            (title === '' && lower === 'untitled') ||
+            // The bounded selector a panel command carries is the section record id.
+            sectionRecordId(section.key) === wanted.trim());
     });
     if (matches.length === 0) {
         throw new Error(`section "${wanted}" was not found in change "${change}"; available sections: ${sections.map((section) => sectionLabel(section)).join('; ') || '(none)'}`);
