@@ -116,6 +116,8 @@ export declare class Outbox {
      */
     editTopicName(threadId: number, name: string, options?: {
         readonly onSuccess?: () => void;
+        /** Rechecked at dispatch, so an archived session receives no ordinary rename. */
+        readonly shouldRun?: () => boolean;
     }): void;
     /** Release one edit job's scheduling slot; a rejected job must not block recovery. */
     private finishEditJob;

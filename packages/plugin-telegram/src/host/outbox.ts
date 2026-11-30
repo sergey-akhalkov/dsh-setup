@@ -97,7 +97,7 @@ export class Outbox {
   private readonly editJobs = new Map<number, number>()
   private readonly pendingEdits = new Map<
     number,
-    { readonly name: string; readonly onSuccess?: () => void }
+    { readonly name: string; readonly onSuccess?: () => void; readonly shouldRun?: () => boolean }
   >()
   private readonly scheduledEdits = new Set<number>()
   private readonly lastTypingAt = new Map<number, number>()
@@ -292,12 +292,17 @@ export class Outbox {
   editTopicName(
     threadId: number,
     name: string,
-    options: { readonly onSuccess?: () => void } = {},
+    options: {
+      readonly onSuccess?: () => void
+      /** Rechecked at dispatch, so an archived session receives no ordinary rename. */
+      readonly shouldRun?: () => boolean
+    } = {},
   ): void {
     if (this.closed || !this.isEnabled()) return
     this.pendingEdits.set(threadId, {
       name,
       ...(options.onSuccess === undefined ? {} : { onSuccess: options.onSuccess }),
+      ...(options.shouldRun === undefined ? {} : { shouldRun: options.shouldRun }),
     })
     if (this.scheduledEdits.has(threadId)) return
     this.scheduledEdits.add(threadId)
@@ -310,6 +315,8 @@ export class Outbox {
         let next = this.pendingEdits.get(target)
         while (next !== undefined) {
           this.pendingEdits.delete(target)
+          // Eligibility is rechecked immediately before each ordinary rename.
+          if (next.shouldRun !== undefined && !next.shouldRun()) return
           await this.gate()
           // A newer name may have arrived while this job waited for its slot.
           const latest = this.pendingEdits.get(target)
@@ -317,6 +324,7 @@ export class Outbox {
             this.pendingEdits.delete(target)
             next = latest
           }
+          if (next.shouldRun !== undefined && !next.shouldRun()) return
           if (this.closed || generation !== this.generation) return
           if (!this.isEnabled()) return
           try {
@@ -372,6 +380,7 @@ export class Outbox {
     const key = this.pendingEdits.has(target) ? target : threadId
     this.editTopicName(key, pending.name, {
       ...(pending.onSuccess === undefined ? {} : { onSuccess: pending.onSuccess }),
+      ...(pending.shouldRun === undefined ? {} : { shouldRun: pending.shouldRun }),
     })
   }
 

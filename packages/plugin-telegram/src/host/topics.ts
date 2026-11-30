@@ -183,13 +183,17 @@ export class TopicManager {
    * accepts the edit, so a gated or failed edit retries on the next eligible event.
    */
   syncTitle(sessionId: string, title: string | undefined, state: 'working' | 'idle'): void {
-    if (isFallbackTitle(title)) return
     if (this.isArchived(sessionId)) return
+    const pending = this.pendingTitles.get(sessionId)
+    if (isFallbackTitle(title)) {
+      // An adopted title still retries when the next event carries no fresh title.
+      if (pending !== undefined) this.queueTitleEdit(sessionId, pending.title, pending.state)
+      return
+    }
     const next = displayTitle(title)
     const topic = this.record(sessionId)
     if (topic === undefined || topic.archived || topic.threadId === null) return
     if (topic.status !== 'active') return
-    const pending = this.pendingTitles.get(sessionId)
     if (pending === undefined && topic.title === next) return
     if (pending !== undefined && pending.title === next && pending.state === state) {
       // A retry of the same pending edit after a gated skip.
@@ -216,6 +220,7 @@ export class TopicManager {
           record.updatedAt = this.now()
         })
       },
+      shouldRun: () => !this.isArchived(sessionId),
     })
   }
 
@@ -233,7 +238,9 @@ export class TopicManager {
       this.queueTitleEdit(sessionId, pending.title, state)
       return
     }
-    this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, state))
+    this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, state), {
+      shouldRun: () => !this.isArchived(sessionId),
+    })
   }
 
   /** Mark one session archived: persist the marker even while delivery is gated. */
@@ -258,13 +265,11 @@ export class TopicManager {
     }
   }
 
-  /**
-   * The thread id for a notification send, resolved at dispatch: only an active,
-   * unarchived mapping may receive session text.
-   */
+  /** The thread id for a notification send, resolved at dispatch: an active mapping only. */
   currentThreadId(sessionId: string): number | undefined {
+    if (this.isArchived(sessionId)) return undefined
     const topic = this.record(sessionId)
-    if (topic === undefined || topic.status !== 'active' || topic.archived) return undefined
+    if (topic === undefined || topic.status !== 'active') return undefined
     return topic.threadId ?? undefined
   }
 

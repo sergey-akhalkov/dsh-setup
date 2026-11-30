@@ -147,17 +147,21 @@ export class TopicManager {
      * accepts the edit, so a gated or failed edit retries on the next eligible event.
      */
     syncTitle(sessionId, title, state) {
-        if (isFallbackTitle(title))
-            return;
         if (this.isArchived(sessionId))
             return;
+        const pending = this.pendingTitles.get(sessionId);
+        if (isFallbackTitle(title)) {
+            // An adopted title still retries when the next event carries no fresh title.
+            if (pending !== undefined)
+                this.queueTitleEdit(sessionId, pending.title, pending.state);
+            return;
+        }
         const next = displayTitle(title);
         const topic = this.record(sessionId);
         if (topic === undefined || topic.archived || topic.threadId === null)
             return;
         if (topic.status !== 'active')
             return;
-        const pending = this.pendingTitles.get(sessionId);
         if (pending === undefined && topic.title === next)
             return;
         if (pending !== undefined && pending.title === next && pending.state === state) {
@@ -187,6 +191,7 @@ export class TopicManager {
                     record.updatedAt = this.now();
                 });
             },
+            shouldRun: () => !this.isArchived(sessionId),
         });
     }
     /** Rename an active topic with the state icon on a quiet edit. */
@@ -206,7 +211,9 @@ export class TopicManager {
             this.queueTitleEdit(sessionId, pending.title, state);
             return;
         }
-        this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, state));
+        this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, state), {
+            shouldRun: () => !this.isArchived(sessionId),
+        });
     }
     /** Mark one session archived: persist the marker even while delivery is gated. */
     archive(sessionId) {
@@ -232,13 +239,12 @@ export class TopicManager {
             this.renameArchived(topic);
         }
     }
-    /**
-     * The thread id for a notification send, resolved at dispatch: only an active,
-     * unarchived mapping may receive session text.
-     */
+    /** The thread id for a notification send, resolved at dispatch: an active mapping only. */
     currentThreadId(sessionId) {
+        if (this.isArchived(sessionId))
+            return undefined;
         const topic = this.record(sessionId);
-        if (topic === undefined || topic.status !== 'active' || topic.archived)
+        if (topic === undefined || topic.status !== 'active')
             return undefined;
         return topic.threadId ?? undefined;
     }

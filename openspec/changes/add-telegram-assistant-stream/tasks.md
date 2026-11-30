@@ -48,6 +48,7 @@ state field, so no shared contract is serialized before the lane starts.
 - [x] 6.8 Check the closed-turn watermark inside the queued agent-error handler and at arrival, refuse a suspended agent error once without retaining it, and test a late paired error and a suspended pair through resume.
 - [x] 6.9 Keep a newer turn's open state, typing, working marker, and /stop target when an older turn ends, and test the overlap before turn two ends.
 - [x] 6.10 Restore the standalone-error guarantee and its scenario in the completed completion requirement.
+- [x] 6.11 Apply the generation-change refusal only to streamed assistant text; a no-text turn end keeps arrival eligibility plus the outbox dispatch gate, and test an open-close-open toggle that still sends exactly one fallback.
 
 ## 7. Title adoption and legacy normalization — `packages/plugin-telegram/src/host/topics.ts`, `packages/plugin-telegram/test/topics-observer.test.ts`, `openspec/changes/add-telegram-assistant-stream/specs/telegram-bridge/spec.md`
 
@@ -68,3 +69,13 @@ state field, so no shared contract is serialized before the lane starts.
 
 - [x] 9.1 Retain completions per session and turn with their formatting, drain them in turn order exactly once on activation, and defer rather than delete them when delivery closes before or during a drain.
 - [x] 9.2 Flush deferred completions when delivery resumes and test two retained turns draining in order plus a suspension between retention and activation.
+
+## 10. Review pass on the merged branch — `packages/plugin-telegram/src/host/{session-observer,topics,outbox,surfaces,title,format}.ts`, `packages/plugin-telegram/test/{topics-observer,format}.test.ts`
+
+- [x] 10.1 Resolve every dispatch and retry through the active, unarchived mapping including the workspace archive registry; recheck ordinary title/marker eligibility at dispatch while keeping the archive-marker edit eligible.
+- [x] 10.2 Track outstanding turns by identity so overlapping starts and an older end below a newer watermark each settle once; an older end still syncs a supplied title with the newer turn's marker.
+- [x] 10.3 Decide error notices per session and turn so interleaved pairs share one sent/retained/refused decision and never replay after resume.
+- [x] 10.4 Keep a retained queue head on a suspended send, a missing-thread repair that closes delivery, or a cancelled dispatch; remove only the attempted identity after a settle; choose retain-vs-send with the active resolver; derive the activation marker and typing from the open turn; test bridge-driven recovery.
+- [x] 10.5 Match only bare or legacy-id `Session` titles as fallbacks, preserve real titles such as `Session timeout investigation`, and retry a pending adopted title even when the next event has no fresh title.
+- [x] 10.6 Protect inline code from image syntax leakage, allow balanced brackets in image alt text, validate link destinations fully, keep single-line fence bodies, and support nested emphasis in both orders.
+- [x] 10.7 Test the 504 accepted-then-uncertain path through the real `TelegramClient` with a fake fetch, plus the bridge recovery flush and the two-retained-turn repair path.

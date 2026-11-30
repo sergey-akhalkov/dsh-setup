@@ -72,18 +72,23 @@ export function assistantTextMessageOfTurn(events, turn) {
 export function assistantTextOfTurn(events, turn) {
     return assistantTextMessageOfTurn(events, turn)?.text;
 }
-/** The last open turn recorded in a session log, or undefined when closed. */
+/** The highest turn that started and has not ended in a session log. */
 export function openTurnOf(events) {
-    let open;
+    const open = new Set();
     for (const event of events) {
         if (!isRecord(event.data) || typeof event.data.turn !== 'number')
             continue;
         if (event.type === 'turn/start')
-            open = event.data.turn;
+            open.add(event.data.turn);
         else if (event.type === 'turn/end')
-            open = undefined;
+            open.delete(event.data.turn);
     }
-    return open;
+    let highest;
+    for (const turn of open) {
+        if (highest === undefined || turn > highest)
+            highest = turn;
+    }
+    return highest;
 }
 /** Whether a session is a root session (not a subagent child or fork child). */
 export function isRootSession(session) {

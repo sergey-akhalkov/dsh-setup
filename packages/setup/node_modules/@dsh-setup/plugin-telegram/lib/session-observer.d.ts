@@ -19,7 +19,10 @@ export interface SessionObserverOptions {
 export declare class SessionObserver {
     private readonly options;
     private readonly openTurns;
-    private readonly notifiedErrorTurns;
+    /** Turns that started and have not ended, per session (overlap-safe). */
+    private readonly startedTurns;
+    /** Per-turn error decisions so interleaved pairs share one notice. */
+    private readonly errorDecisions;
     private readonly streamed;
     /** Highest turn whose end was handled per session; stale events never reopen it. */
     private readonly closedTurns;
@@ -53,6 +56,8 @@ export declare class SessionObserver {
      * remaining queue for the next activation or delivery resume.
      */
     flushCompletion(sessionId: string, threadId?: number): void;
+    /** Remove the exact attempted entry, keeping a same-turn replacement queued. */
+    private removeRetained;
     /** Retry every retained completion, e.g. after delivery resumes. */
     flushCompletions(): void;
     /** Wait until every per-session queue settles (tests and shutdown). */
@@ -71,8 +76,16 @@ export declare class SessionObserver {
     /** The keyed handled-message state for one turn; another turn keeps its own. */
     private streamedTurn;
     private streamedKey;
-    /** Whether a turn's end was already handled for this session. */
-    private isClosedTurn;
+    /** The started-turn set for one session. */
+    private startedTurnsFor;
+    /** The highest still-open turn for one session. */
+    private highestStarted;
+    /** A turn is stale when it never started (or already ended) below the watermark. */
+    private isStaleTurn;
+    private errorDecision;
+    /** Claim one turn's error decision; false when it was already decided. */
+    private decideError;
+    private pruneErrorDecisions;
     /**
      * Keep the latest completion per turn and trigger the creation whose success
      * flushes it, so a mapping left `creating` by a reload or a failed retry still

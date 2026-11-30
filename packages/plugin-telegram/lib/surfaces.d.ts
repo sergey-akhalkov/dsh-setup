@@ -199,7 +199,7 @@ export declare function assistantTextMessageOf(event: SessionEventLike): Assista
 export declare function assistantTextMessageOfTurn(events: readonly SessionEventLike[], turn: number): AssistantTextMessage | undefined;
 /** Read the assistant text of one turn, last message first. */
 export declare function assistantTextOfTurn(events: readonly SessionEventLike[], turn: number): string | undefined;
-/** The last open turn recorded in a session log, or undefined when closed. */
+/** The highest turn that started and has not ended in a session log. */
 export declare function openTurnOf(events: readonly SessionEventLike[]): number | undefined;
 /** Whether a session is a root session (not a subagent child or fork child). */
 export declare function isRootSession(session: SessionLike): boolean;

@@ -175,6 +175,7 @@ export class Outbox {
         this.pendingEdits.set(threadId, {
             name,
             ...(options.onSuccess === undefined ? {} : { onSuccess: options.onSuccess }),
+            ...(options.shouldRun === undefined ? {} : { shouldRun: options.shouldRun }),
         });
         if (this.scheduledEdits.has(threadId))
             return;
@@ -188,6 +189,9 @@ export class Outbox {
                 let next = this.pendingEdits.get(target);
                 while (next !== undefined) {
                     this.pendingEdits.delete(target);
+                    // Eligibility is rechecked immediately before each ordinary rename.
+                    if (next.shouldRun !== undefined && !next.shouldRun())
+                        return;
                     await this.gate();
                     // A newer name may have arrived while this job waited for its slot.
                     const latest = this.pendingEdits.get(target);
@@ -195,6 +199,8 @@ export class Outbox {
                         this.pendingEdits.delete(target);
                         next = latest;
                     }
+                    if (next.shouldRun !== undefined && !next.shouldRun())
+                        return;
                     if (this.closed || generation !== this.generation)
                         return;
                     if (!this.isEnabled())
@@ -257,6 +263,7 @@ export class Outbox {
         const key = this.pendingEdits.has(target) ? target : threadId;
         this.editTopicName(key, pending.name, {
             ...(pending.onSuccess === undefined ? {} : { onSuccess: pending.onSuccess }),
+            ...(pending.shouldRun === undefined ? {} : { shouldRun: pending.shouldRun }),
         });
     }
     /** Show typing once, throttled per topic (direct calls outside a tracked turn). */
