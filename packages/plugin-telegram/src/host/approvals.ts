@@ -4,6 +4,7 @@
  * inert late clicks, unknown-send retry on its own timer, and outage liveness.
  */
 
+import { TELEGRAM_TEXT_LIMIT } from './format.js'
 import type { Outbox } from './outbox.js'
 import { OUTCOME } from './outcome.js'
 import { actionableBudgetFits, actionMarker, fitSettlementText } from './router.js'
@@ -16,6 +17,9 @@ import { TopicCreationFailedError } from './topics.js'
 export interface ApprovalClient {
   answerCallbackQuery(callbackQueryId: string, text?: string): Promise<boolean>
 }
+
+/** The bridge unloaded while a live GUI answerer still owns the call. */
+const APPROVAL_STOPPED = new Error('approval bridge stopped')
 
 /** One approval offer. */
 interface ApprovalOffer {
@@ -145,11 +149,21 @@ export class ApprovalBroker {
     // and it releases the caller before any Telegram I/O settles.
     let claimed: ApprovalOutcomeLike | undefined
     let releaseClaim: (() => void) | undefined
+    const deadline = (this.options.now?.() ?? Date.now()) + this.options.approvalWaitMs
     const claimWait = new Promise<void>((resolve) => {
       releaseClaim = resolve
     })
     const claim = (outcome: ApprovalOutcomeLike): boolean => {
       if (claimed !== undefined) return false
+      // A delayed event loop must not grant a substantive decision after the
+      // admission deadline; GUI and Telegram share this handler.
+      if (
+        outcome !== 'unavailable' &&
+        outcome !== 'cancelled' &&
+        (this.options.now?.() ?? Date.now()) >= deadline
+      ) {
+        outcome = 'unavailable'
+      }
       claimed = outcome
       if (outcome !== 'unavailable') expired = false
       // Every admitted call records its terminal decision, even after the
@@ -296,7 +310,13 @@ export class ApprovalBroker {
                 | { kind: 'error'; error: unknown }
             }
           | { kind: 'delivery'; delivered: boolean }
-        >[] = [offered.then((outcome) => ({ kind: 'outcome' as const, outcome }))]
+          | { kind: 'stopped'; error: unknown }
+        >[] = [
+          offered.then(
+            (outcome) => ({ kind: 'outcome' as const, outcome }),
+            (error: unknown) => ({ kind: 'stopped' as const, error }),
+          ),
+        ]
         if (downstreamSettled === undefined) {
           racers.push(gui.then((result) => ({ kind: 'gui' as const, result })))
         }
@@ -307,6 +327,21 @@ export class ApprovalBroker {
         if (first.kind === 'outcome') {
           this.settled.set(callRef, first.outcome)
           return first.outcome
+        }
+        if (first.kind === 'stopped') {
+          // The bridge retired its copy; a live GUI keeps the caller attached to
+          // the downstream result with the deadline/liveness wait.
+          if (first.error === APPROVAL_STOPPED) {
+            return await this.settleWithoutMessage(
+              downstream,
+              downstreamSettled,
+              'unavailable',
+              claimWait,
+              claim,
+              () => claimed,
+            )
+          }
+          throw first.error
         }
         if (first.kind === 'gui') {
           if (first.result.kind === 'error') continue
@@ -494,7 +529,7 @@ export class ApprovalBroker {
       // Every part carries the call marker, so a reply to any scope part stays
       // actionable; the keyboard is enabled only after the whole scope landed.
       const parts =
-        [...text].length <= this.options.maxTextChars
+        [...text].length <= this.options.maxTextChars && text.length <= TELEGRAM_TEXT_LIMIT
           ? [text]
           : splitApprovalParts(text, marker, this.options.maxTextChars)
       const startIndex = Math.min(resumeIndex, parts.length - 1)
@@ -507,7 +542,13 @@ export class ApprovalBroker {
           const message = await this.options.outbox.sendMessage(
             offer.threadId,
             parts[index] ?? '',
-            { maxChars: this.options.maxTextChars },
+            {
+              maxChars: this.options.maxTextChars,
+              shouldRun: () => offer.state === 'open' && this.pending.get(offer.callRef) === offer,
+              onRepairedThread: (threadId) => {
+                offer.threadId = threadId
+              },
+            },
           )
           const redirected = message.message_thread_id
           if (typeof redirected === 'number' && redirected !== offer.threadId) {
@@ -583,18 +624,42 @@ export class ApprovalBroker {
     messageId: number,
     text: string,
   ): Promise<boolean> {
-    for (let attempt = 0; ; attempt += 1) {
+    let unknownRetried = false
+    for (;;) {
+      // A delayed activation retry must never restore buttons after a decision.
+      if (offer.state !== 'open') return true
       try {
-        await this.options.outbox.editMessage(messageId, text, {
+        const edited = await this.options.outbox.editMessage(messageId, text, {
           maxChars: this.options.maxTextChars,
           replyMarkup: approvalKeyboard(offer),
+          shouldRun: () => offer.state === 'open' && this.pending.get(offer.callRef) === offer,
         })
-        offer.keyboardMessageId = messageId
-        return true
+        if (edited === true) {
+          offer.keyboardMessageId = messageId
+          return true
+        }
+        // A dispatch-time cancellation is a settlement race, not a failure.
+        if (offer.state !== 'open') return true
+        this.options.logger?.warn('approval keyboard activation was cancelled')
+        return false
       } catch (error) {
-        if (attempt === 0 && error instanceof TelegramError && error.code === 'rate-limited') {
+        if (error instanceof TelegramError && error.code === 'rate-limited') {
           await this.sleep(error.retryAfterMs ?? 1000)
           continue
+        }
+        if (
+          !unknownRetried &&
+          error instanceof TelegramError &&
+          (error.code === 'network' || error.code === 'server')
+        ) {
+          // An unknown activation outcome is retried once on the same call.
+          unknownRetried = true
+          await this.sleep(this.options.actionableRetryMs ?? 5000)
+          continue
+        }
+        if (offer.state !== 'open') {
+          await this.reconcileLateCopy(offer)
+          return true
         }
         this.options.logger?.warn(
           `approval keyboard not enabled: ${error instanceof Error ? error.message : 'unknown error'}`,
@@ -624,7 +689,7 @@ export class ApprovalBroker {
       this.options.maxTextChars,
     )
     if (edited === undefined) return
-    for (let attempt = 0; ; attempt += 1) {
+    for (;;) {
       try {
         await this.options.outbox.editMessage(target, edited, {
           maxChars: this.options.maxTextChars,
@@ -632,8 +697,8 @@ export class ApprovalBroker {
         })
         return
       } catch (error) {
-        // The recorded decision is authoritative; only a 429 earns one retry.
-        if (attempt === 0 && error instanceof TelegramError && error.code === 'rate-limited') {
+        // The recorded decision is authoritative; successive 429s keep it pending.
+        if (error instanceof TelegramError && error.code === 'rate-limited') {
           await this.sleep(error.retryAfterMs ?? 1000)
           continue
         }
@@ -642,11 +707,20 @@ export class ApprovalBroker {
     }
   }
 
-  /** Release waiters and fail closed before the store is revoked. */
+  /** Retire Telegram copies and hand a live GUI's call back before the store closes. */
   stop(): void {
     for (const offer of [...this.pending.values()]) {
       if (offer.claim?.('unavailable') === true) continue
       this.pending.delete(offer.callRef)
+      // Retire the Telegram copy even while the GUI answerer keeps the call.
+      void this.editNotice(offer, OUTCOME.approvalExpired).catch(() => undefined)
+      if (this.options.hasLiveClient()) {
+        this.settled.set(offer.callRef, 'unavailable')
+        offer.state = 'expired'
+        offer.decision = 'unavailable'
+        offer.reject(APPROVAL_STOPPED)
+        continue
+      }
       this.settled.set(offer.callRef, 'unavailable')
       offer.state = 'expired'
       offer.decision = 'unavailable'
@@ -659,16 +733,30 @@ export class ApprovalBroker {
 function splitApprovalParts(text: string, marker: string, maxChars: number): string[] {
   const body = text.endsWith(marker) ? text.slice(0, text.length - marker.length).trimEnd() : text
   const tail = `\n${marker}`
-  // Leave the final part room for the marker; every part stays within the cap.
-  const chunkSize = Math.max(16, maxChars - [...tail].length - 1)
-  const characters = [...body]
-  const parts: string[] = []
-  for (let offset = 0; offset < characters.length; offset += chunkSize) {
-    parts.push(characters.slice(offset, offset + chunkSize).join(''))
+  // Every part reserves the complete marker under both the configured code-point
+  // cap and Telegram's UTF-16 ceiling, so a trim can never drop the condition.
+  const charBudget = Math.max(1, maxChars - [...tail].length)
+  const unitBudget = Math.max(1, TELEGRAM_TEXT_LIMIT - tail.length)
+  const chunks: string[] = []
+  let current: string[] = []
+  let chars = 0
+  let units = 0
+  for (const character of [...body]) {
+    const width = character.length
+    if (current.length > 0 && (chars + 1 > charBudget || units + width > unitBudget)) {
+      chunks.push(current.join(''))
+      current = []
+      chars = 0
+      units = 0
+    }
+    current.push(character)
+    chars += 1
+    units += width
   }
+  if (current.length > 0) chunks.push(current.join(''))
   // Every scope part carries the marker so a reply to any of them stays
   // actionable instead of falling through to the session-prompt path.
-  return parts.map((part) => `${part}${tail}`)
+  return chunks.map((part) => `${part}${tail}`)
 }
 
 /** Render the approval text with its call marker. */

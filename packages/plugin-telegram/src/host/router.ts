@@ -4,6 +4,7 @@
  * replies, and render the General-topic session picker.
  */
 
+import { TELEGRAM_TEXT_LIMIT } from './format.js'
 import { TRIM_MARKER } from './outbox.js'
 import { OUTCOME } from './outcome.js'
 import type { TopicRecord } from './state.js'
@@ -43,10 +44,23 @@ const SETTLEMENT_OUTCOME_RESERVE = 24
  * a visible settlement outcome later. Smaller caps decline the offer entirely.
  */
 export function actionableBudgetFits(marker: string, maxChars: number): boolean {
+  const fixed = `${TRIM_MARKER}\n${marker}`
   return (
-    maxChars >=
-    [...TRIM_MARKER].length + [...marker].length + SETTLEMENT_OUTCOME_RESERVE + ACTIONABLE_BODY_MIN
+    maxChars >= [...fixed].length + SETTLEMENT_OUTCOME_RESERVE + ACTIONABLE_BODY_MIN &&
+    fixed.length + SETTLEMENT_OUTCOME_RESERVE + ACTIONABLE_BODY_MIN <= TELEGRAM_TEXT_LIMIT
   )
+}
+
+/** Fit a body to one code-point and one UTF-16 unit budget, keeping surrogates whole. */
+function fitBody(body: string, charRoom: number, unitRoom: number): string {
+  const kept: string[] = []
+  let units = 0
+  for (const character of [...body]) {
+    if (kept.length >= charRoom || units + character.length > unitRoom) break
+    kept.push(character)
+    units += character.length
+  }
+  return kept.join('')
 }
 
 function bodyWithoutMarker(text: string, marker: string): string {
@@ -63,12 +77,14 @@ export function fitActionableText(
   marker: string,
   maxChars: number,
 ): string | undefined {
-  if ([...text].length <= maxChars) return text
+  if ([...text].length <= maxChars && text.length <= TELEGRAM_TEXT_LIMIT) return text
   if (!actionableBudgetFits(marker, maxChars)) return undefined
   const body = bodyWithoutMarker(text, marker)
   const suffix = `${TRIM_MARKER}\n${marker}`
-  const room = Math.max(0, maxChars - [...suffix].length)
-  return `${[...body.trimEnd()].slice(0, room).join('')}${suffix}`
+  // Reserve the complete marker under both limits; a UTF-16 cut must not strip it.
+  const charRoom = Math.max(0, maxChars - [...suffix].length)
+  const unitRoom = Math.max(0, TELEGRAM_TEXT_LIMIT - suffix.length)
+  return `${fitBody(body.trimEnd(), charRoom, unitRoom)}${suffix}`
 }
 
 /**
@@ -211,14 +227,14 @@ export function classifyMessage(message: TelegramMessage, context: RoutingContex
   const text = message.text
   if (text === undefined) return { kind: 'ignore' }
   const command = parseCommand(text)
-  // A command addressed to another bot is inert here; it must not bind, stop, or
-  // cancel anything in this group.
-  if (command !== undefined && !addressedToBot(command, context.botUsername)) {
-    return { kind: 'ignore' }
-  }
+  // An addressee check waits until after actionable-quote classification: a
+  // command-shaped text quoted at this bot may still be an answer.
+  const addresseeOk = command === undefined || addressedToBot(command, context.botUsername)
   const activeBinding = context.boundChatId !== undefined && context.boundChatId === context.chatId
   // The pre-binding exception: the owner's /start in the configured group binds it.
-  if (command?.command === 'start' && !activeBinding) return { kind: 'start' }
+  if (command?.command === 'start' && !activeBinding) {
+    return addresseeOk ? { kind: 'start' } : { kind: 'ignore' }
+  }
   // A changed chat id keeps the old binding: only /start in the configured chat is served.
   if (context.boundChatId !== undefined && context.boundChatId !== context.chatId) {
     return { kind: 'ignore' }
@@ -260,6 +276,8 @@ export function classifyMessage(message: TelegramMessage, context: RoutingContex
       quotedMessageId: quoted.message_id,
     }
   }
+  // A command for another bot is inert after the actionable-quote path.
+  if (!addresseeOk) return { kind: 'ignore' }
   if (command?.command === 'start') return { kind: 'start' }
   if (command?.command === 'sessions') return { kind: 'sessions' }
   if (command?.command === 'stop') {

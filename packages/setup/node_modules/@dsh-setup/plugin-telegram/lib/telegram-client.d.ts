@@ -77,6 +77,8 @@ export interface TelegramUpdate {
     readonly callback_query?: TelegramCallbackQuery;
     readonly chat_member?: TelegramChatMemberUpdated;
     readonly my_chat_member?: TelegramChatMemberUpdated;
+    /** A membership payload the client could not read; delivery must close. */
+    readonly malformed_membership?: true;
 }
 /** One `getUpdates` page at most; a full page that stalls is a monitoring risk. */
 export declare const UPDATE_PAGE_LIMIT = 100;

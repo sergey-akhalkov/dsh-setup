@@ -56,6 +56,8 @@ export declare class SessionObserver {
      * still owns the completion and clears this marker.
      */
     private recordTurnEndAtArrival;
+    /** Whether a turn already reported its end before its handler ran. */
+    private endedBeforeHandler;
     /** The highest started turn that has not reported its end yet. */
     private highestOpenStarted;
     /** Archive one topic quietly; called by the workspace notification and startup reconcile. */

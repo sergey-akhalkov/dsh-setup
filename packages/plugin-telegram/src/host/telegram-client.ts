@@ -102,6 +102,8 @@ export interface TelegramUpdate {
   readonly callback_query?: TelegramCallbackQuery
   readonly chat_member?: TelegramChatMemberUpdated
   readonly my_chat_member?: TelegramChatMemberUpdated
+  /** A membership payload the client could not read; delivery must close. */
+  readonly malformed_membership?: true
 }
 
 /** One `getUpdates` page at most; a full page that stalls is a monitoring risk. */
@@ -262,7 +264,8 @@ export class TelegramClient {
       result.is_bot !== true ||
       typeof result.id !== 'number' ||
       !Number.isSafeInteger(result.id) ||
-      result.id <= 0
+      result.id <= 0 ||
+      (result.username !== undefined && typeof result.username !== 'string')
     ) {
       throw new TelegramError('bad-request', 'getMe: malformed bot identity')
     }
@@ -323,7 +326,11 @@ export class TelegramClient {
     // advances but drop the unreadable membership payload instead of poisoning the
     // page (bridge.ts would otherwise read a missing user id).
     return result.map((update) => {
-      if (!isMembershipPayloadValid(update)) return { update_id: update.update_id }
+      // An unreadable membership payload is a monitoring failure, not an update
+      // to acknowledge: keep its id and mark it so the bridge closes delivery.
+      if (!isMembershipPayloadValid(update)) {
+        return { update_id: update.update_id, malformed_membership: true as const }
+      }
       return update
     }) as TelegramUpdate[]
   }
@@ -356,7 +363,8 @@ export class TelegramClient {
       result.message_id <= 0 ||
       !isRecord(result.chat) ||
       typeof result.chat.id !== 'number' ||
-      !Number.isSafeInteger(result.chat.id)
+      !Number.isSafeInteger(result.chat.id) ||
+      result.chat.id !== chatId
     ) {
       throw new TelegramError('network', 'sendMessage: no valid receipt')
     }

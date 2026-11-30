@@ -92,6 +92,8 @@ export declare class Outbox {
      * job reserves its next slot in place instead of enqueueing behind itself.
      */
     reserveSlot(): Promise<void>;
+    /** A missing-thread repair may reserve its next slot in place, not behind itself. */
+    reserveRepairSlot(): Promise<void>;
     /** Send one new message, trimming it to the configured cap. */
     send(threadId: number | undefined, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;
@@ -105,6 +107,10 @@ export declare class Outbox {
         readonly maxChars?: number;
         readonly force?: boolean;
         readonly format?: 'html';
+        /** Rechecked at dispatch: a decided/retired copy must not receive the send. */
+        readonly shouldRun?: () => boolean;
+        /** Persist a repaired destination before the redirected send dispatches. */
+        readonly onRepairedThread?: (threadId: number) => void;
     }): Promise<TelegramMessage>;
     /**
      * Send one new message whose topic is resolved when the job actually runs, so
@@ -123,6 +129,8 @@ export declare class Outbox {
         /** The text is already Telegram HTML (a carried part), not Markdown source. */
         readonly html?: boolean;
         readonly single?: boolean;
+        readonly shouldRun?: () => boolean;
+        readonly onRepairedThread?: (threadId: number) => void;
     }): Promise<number>;
     /** Edit one message through the same gate, group budget, and trimming rule. */
     editMessage(messageId: number, text: string, options?: {
@@ -138,6 +146,7 @@ export declare class Outbox {
      */
     editTopicName(threadId: number, name: string, options?: {
         readonly onSuccess?: () => void;
+        readonly onFailure?: () => void;
         /** Rechecked at dispatch, so an archived session receives no ordinary rename. */
         readonly shouldRun?: () => boolean;
     }): void;

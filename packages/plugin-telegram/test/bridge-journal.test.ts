@@ -7,6 +7,7 @@ import {
   isValidPromptText,
   Journal,
 } from '../src/host/journal.js'
+import { UPDATE_RETENTION_MS } from '../src/host/poll.js'
 import { renderPanel } from '../src/host/router.js'
 import { StateStore, UPDATE_CURSOR_RESET_MS } from '../src/host/state.js'
 import { questionStateFrom, requestInEvents } from '../src/host/surfaces.js'
@@ -372,6 +373,7 @@ describe('inbound routing and journaled admission', () => {
         offset: 21,
         kind: 'command',
         command: 'stop',
+        addresseeValidated: true,
         status: 'staged',
         createdAt: 0,
         sessionId: 'session-a',
@@ -591,6 +593,7 @@ describe('startup delivery gate and durable page handling', () => {
         offset: 2,
         kind: 'command',
         command: 'start',
+        addresseeValidated: true,
         status: 'staged',
         createdAt: 0,
         args: { chatId: -999 },
@@ -606,6 +609,7 @@ describe('startup delivery gate and durable page handling', () => {
         offset: 3,
         kind: 'command',
         command: 'start',
+        addresseeValidated: true,
         status: 'staged',
         createdAt: 0,
         args: { chatId: harness.chatId },
@@ -992,6 +996,7 @@ describe('audience and admission recovery', () => {
         offset: 2,
         kind: 'command',
         command: 'start',
+        addresseeValidated: true,
         status: 'staged',
         createdAt: 0,
         args: { chatId: -200 },
@@ -1229,6 +1234,7 @@ describe('audience and admission recovery', () => {
         offset: 3,
         kind: 'command',
         command: 'start',
+        addresseeValidated: true,
         status: 'staged',
         createdAt: 0,
         args: { chatId: -200 },
@@ -1768,6 +1774,7 @@ describe('additional security regressions', () => {
         offset: 2,
         kind: 'command',
         command: 'stop',
+        addresseeValidated: true,
         status: 'staged',
         createdAt: 0,
         sessionId: 'session-a',
@@ -1928,6 +1935,7 @@ describe('additional security regressions', () => {
         offset: 2,
         kind: 'command',
         command: 'start',
+        addresseeValidated: true,
         status: 'staged',
         createdAt: 0,
         args: { chatId: -200 },
@@ -2339,6 +2347,243 @@ describe('additional security regressions', () => {
       message.text.includes('Archive reconcile'),
     )
     expect(report?.text).toContain(`${String(total)} delivered`)
+  })
+
+  it('consumes a legacy staged reply without provenance with a superseded notice', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const threadId = await readyTopic(harness)
+    harness.state.save((state) => {
+      state.questions['abcdef12'] = {
+        callRef: 'abcdef12',
+        callId: 'call-1',
+        sessionId: 'session-a',
+        threadId,
+        copyId: 'abcdef',
+        messageId: 5,
+        messageIds: [5],
+        questions: [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }], multiSelect: false }],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+      state.inbox.push({
+        stream: 0,
+        updateId: 1,
+        offset: 2,
+        kind: 'command',
+        command: 'reply',
+        status: 'staged',
+        createdAt: 0,
+        threadId,
+        sessionId: 'session-a',
+        args: { callRef: 'abcdef12', copyId: 'abcdef', text: 'late answer' },
+      })
+    })
+    await harness.bridge.drain()
+    expect(harness.userQuestions.answers).toHaveLength(0)
+    expect(harness.telegram.sent.some((message) => message.text.includes('superseded'))).toBe(true)
+  })
+
+  it('refuses a legacy staged /start that predates addressee validation', async () => {
+    const harness = createHarness({ chatId: -200, boundChatId: -100 })
+    harness.state.stage([
+      {
+        stream: 0,
+        updateId: 1,
+        offset: 2,
+        kind: 'command',
+        command: 'start',
+        status: 'staged',
+        createdAt: 0,
+        args: { chatId: -200 },
+      },
+    ])
+    await harness.bridge.drain()
+    expect(harness.state.state.boundChatId).toBe(-100)
+    expect(harness.state.state.inbox).toEqual([])
+    expect(harness.telegram.topics).toEqual([])
+  })
+
+  it('classifies a command-shaped actionable quote before the bot addressee', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const threadId = await readyTopic(harness)
+    harness.state.save((state) => {
+      state.questions['abcdef12'] = {
+        callRef: 'abcdef12',
+        callId: 'call-1',
+        sessionId: 'session-a',
+        threadId,
+        copyId: 'ffffff',
+        messageId: 5,
+        messageIds: [5],
+        questions: [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }], multiSelect: false }],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, {
+        text: '/stop@other_bot',
+        threadId,
+        chatId: harness.chatId,
+        replyTo: { text: 'Pick [#abcdef12.abcdef]', threadId, messageId: 5 },
+      }),
+    ])
+    expect(harness.telegram.sent.some((message) => message.text.includes('superseded'))).toBe(true)
+  })
+
+  it('derives a cold continued call from its stored question event', async () => {
+    const harness = createHarness()
+    const cold = harness.sessionQuery.add(
+      new FakeSession('cold-session', {
+        events: [event('tool/result', { result: { pending: true, callId: 'call-cold' } }, 1)],
+      }),
+    )
+    harness.controller.agents.set('cold-session', { id: 'cold-session', session: cold })
+    const answerLate = createAnswerLate({
+      controller: harness.controller,
+      sessions: new FakeSessions(),
+      userQuestions: {
+        answer: () => true,
+      },
+      sessionQuery: harness.sessionQuery,
+    })
+    await expect(
+      answerLate('cold-session', 'call-cold', { answers: [{ id: 'q1', selected: ['Yes'] }] }),
+    ).resolves.toBe('answered')
+  })
+
+  it('keeps a reply retryable when the cached closure predates the stored ask', async () => {
+    const harness = createHarness()
+    harness.controller.items = [
+      {
+        sessionId: 'cold-session',
+        updatedAt: 100,
+        projections: {
+          values: { userQuestions: { active: [], settled: [{ callId: 'call-cold' }] } },
+        },
+      },
+    ]
+    const cold = harness.sessionQuery.add(
+      new FakeSession('cold-session', {
+        events: [event('tool/result', { result: { pending: true, callId: 'call-cold' } }, 200)],
+      }),
+    )
+    harness.controller.agents.set('cold-session', { id: 'cold-session', session: cold })
+    const answerLate = createAnswerLate({
+      controller: harness.controller,
+      sessions: new FakeSessions(),
+      userQuestions: {
+        answer: () => true,
+      },
+      sessionQuery: harness.sessionQuery,
+    })
+    await expect(
+      answerLate('cold-session', 'call-cold', { answers: [{ id: 'q1', selected: ['Yes'] }] }),
+    ).resolves.toBe('error')
+  })
+
+  it('keeps a failed archive reconciliation from releasing journal replay', async () => {
+    const harness = createHarness()
+    const threadId = await readyTopic(harness)
+    harness.state.stage([
+      {
+        stream: 0,
+        updateId: 1,
+        offset: 2,
+        kind: 'prompt',
+        status: 'staged',
+        createdAt: 0,
+        text: 'gated prompt',
+        sessionId: 'session-a',
+        threadId,
+        requestId: 'telegram-900-0-1',
+      },
+    ])
+    let fail = true
+    Object.defineProperty(harness.workspace, 'archivedSessionIds', {
+      configurable: true,
+      get() {
+        if (fail) throw new Error('registry unavailable')
+        return []
+      },
+    })
+    await harness.bridge.start()
+    expect(harness.state.state.deliverySuspended).toBe(true)
+    expect(harness.state.state.inbox).toHaveLength(1)
+    fail = false
+    await waitForCondition(() => harness.state.isDeliveryEnabled(), 3000)
+    await harness.bridge.drain()
+    await waitForCondition(() => harness.controller.prompts.length === 1)
+    expect(harness.state.state.inbox).toEqual([])
+  })
+
+  it('closes delivery on an unreadable membership update and advances its id', async () => {
+    const harness = createHarness()
+    await harness.bridge.handleUpdates([{ update_id: 1, malformed_membership: true }])
+    expect(harness.state.state.deliverySuspended).toBe(true)
+    expect(harness.state.state.offset).toBe(2)
+  })
+
+  it('polls from the committed cursor when active and the staging cursor when binding-only', async () => {
+    const active = createHarness({ startPolling: true })
+    let activeOffset: number | undefined
+    active.telegram.getUpdates = (offset) => {
+      activeOffset = offset
+      return new Promise(() => undefined)
+    }
+    active.state.save((state) => {
+      state.offset = 40
+      state.uncommittedOffset = 90
+      state.lastUpdateAt = active.clock.time
+    })
+    void active.bridge.start()
+    await waitForCondition(() => activeOffset !== undefined)
+    expect(activeOffset).toBe(40)
+    active.bridge.stop()
+
+    const bindingOnly = createHarness({
+      chatId: -100,
+      boundChatId: -200,
+      startPolling: true,
+    })
+    let bindingOffset: number | undefined
+    bindingOnly.telegram.getUpdates = (offset) => {
+      bindingOffset = offset
+      return new Promise(() => undefined)
+    }
+    bindingOnly.state.save((state) => {
+      state.offset = 40
+      state.uncommittedOffset = 90
+      state.lastUpdateAt = bindingOnly.clock.time
+    })
+    void bindingOnly.bridge.start()
+    await waitForCondition(() => bindingOffset !== undefined)
+    expect(bindingOffset).toBe(90)
+    bindingOnly.bridge.stop()
+  })
+
+  it('treats a lower membership id after a delivery delay as a cursor reset', async () => {
+    const harness = createHarness()
+    harness.state.save((state) => {
+      state.offset = 500
+      state.lastUpdateAt = -(UPDATE_CURSOR_RESET_MS - UPDATE_RETENTION_MS) - 1
+    })
+    await harness.bridge.handleUpdates([
+      memberUpdate(499, {
+        kind: 'chat_member',
+        userId: 77,
+        status: 'member',
+        chatId: harness.chatId,
+      }),
+    ])
+    expect(harness.state.state.stream).toBe(1)
+    expect(harness.state.state.deliverySuspended).toBe(true)
   })
 
   it('routes a superseded copy and a retired record to their notices', async () => {

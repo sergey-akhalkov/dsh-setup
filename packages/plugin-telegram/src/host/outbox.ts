@@ -130,6 +130,8 @@ export class Outbox {
       readonly name: string
       readonly seq: number
       readonly onSuccess?: () => void
+      /** The name was abandoned without reaching Telegram; retry scheduling clears. */
+      readonly onFailure?: () => void
       readonly shouldRun?: () => boolean
     }
   >()
@@ -209,6 +211,11 @@ export class Outbox {
    * job reserves its next slot in place instead of enqueueing behind itself.
    */
   async reserveSlot(): Promise<void> {
+    await this.enqueue(async () => undefined)
+  }
+
+  /** A missing-thread repair may reserve its next slot in place, not behind itself. */
+  async reserveRepairSlot(): Promise<void> {
     if (this.inJob > 0) {
       await this.gate()
       return
@@ -239,6 +246,10 @@ export class Outbox {
       readonly maxChars?: number
       readonly force?: boolean
       readonly format?: 'html'
+      /** Rechecked at dispatch: a decided/retired copy must not receive the send. */
+      readonly shouldRun?: () => boolean
+      /** Persist a repaired destination before the redirected send dispatches. */
+      readonly onRepairedThread?: (threadId: number) => void
     } = {},
   ): Promise<TelegramMessage> {
     const parseHtml = options.format === 'html'
@@ -246,6 +257,9 @@ export class Outbox {
     const generation = this.generation
     const force = options.force === true
     return this.enqueue(async () => {
+      if (options.shouldRun !== undefined && !options.shouldRun()) {
+        throw new TelegramError('suspended', 'the actionable copy is no longer current')
+      }
       const sent = await this.sendWithRetry(
         threadId,
         prepared,
@@ -253,6 +267,9 @@ export class Outbox {
         generation,
         force,
         parseHtml,
+        undefined,
+        options.shouldRun,
+        options.onRepairedThread,
       )
       if (sent === undefined) {
         throw new TelegramError(
@@ -284,6 +301,8 @@ export class Outbox {
       /** The text is already Telegram HTML (a carried part), not Markdown source. */
       readonly html?: boolean
       readonly single?: boolean
+      readonly shouldRun?: () => boolean
+      readonly onRepairedThread?: (threadId: number) => void
     } = {},
   ): Promise<number> {
     const parseHtml = options.format === 'html' || options.html === true
@@ -307,12 +326,14 @@ export class Outbox {
     return this.enqueue(
       async () => {
         if (prepared.length === 0) return 0
+        if (options.shouldRun !== undefined && !options.shouldRun()) return 0
         const threadId = resolveThread()
         if (threadId === undefined) return 0
         let delivered = 0
         for (const [index, part] of prepared.entries()) {
           // The pump reserves the first slot; every later part reserves its own.
           if (index > 0) await this.gate()
+          if (options.shouldRun !== undefined && !options.shouldRun()) return delivered
           const last = index === prepared.length - 1
           let sent: TelegramMessage | undefined
           try {
@@ -324,6 +345,8 @@ export class Outbox {
               force,
               parseHtml,
               resolveThread,
+              options.shouldRun,
+              options.onRepairedThread,
             )
           } catch (error) {
             // An accepted prefix stands: never resend it from a later recovery.
@@ -402,15 +425,20 @@ export class Outbox {
     name: string,
     options: {
       readonly onSuccess?: () => void
+      readonly onFailure?: () => void
       /** Rechecked at dispatch, so an archived session receives no ordinary rename. */
       readonly shouldRun?: () => boolean
     } = {},
   ): void {
-    if (this.closed || !this.isEnabled()) return
+    if (this.closed || !this.isEnabled()) {
+      options.onFailure?.()
+      return
+    }
     this.pendingEdits.set(threadId, {
       name,
       seq: ++this.editSeq,
       ...(options.onSuccess === undefined ? {} : { onSuccess: options.onSuccess }),
+      ...(options.onFailure === undefined ? {} : { onFailure: options.onFailure }),
       ...(options.shouldRun === undefined ? {} : { shouldRun: options.shouldRun }),
     })
     if (this.scheduledEdits.has(threadId)) return
@@ -425,7 +453,10 @@ export class Outbox {
         while (next !== undefined) {
           this.pendingEdits.delete(target)
           // Eligibility is rechecked immediately before each ordinary rename.
-          if (next.shouldRun !== undefined && !next.shouldRun()) return
+          if (next.shouldRun !== undefined && !next.shouldRun()) {
+            next.onFailure?.()
+            return
+          }
           await this.gate()
           // A newer name may have arrived while this job waited for its slot.
           const latest = this.pendingEdits.get(target)
@@ -433,9 +464,14 @@ export class Outbox {
             this.pendingEdits.delete(target)
             next = latest
           }
-          if (next.shouldRun !== undefined && !next.shouldRun()) return
-          if (this.closed || generation !== this.generation) return
-          if (!this.isEnabled()) return
+          if (next.shouldRun !== undefined && !next.shouldRun()) {
+            next.onFailure?.()
+            return
+          }
+          if (this.closed || generation !== this.generation || !this.isEnabled()) {
+            next.onFailure?.()
+            return
+          }
           try {
             await this.client.editForumTopic(this.chatId, target, next.name)
             // The callback belongs to the name that actually reached Telegram.
@@ -448,6 +484,7 @@ export class Outbox {
             ) {
               const replacement = await this.onThreadMissing(target)
               if (replacement === undefined) {
+                next.onFailure?.()
                 this.report(error, 'topic rename')
               } else {
                 // Carry only the newest queued name across the replacement: a later
@@ -467,6 +504,7 @@ export class Outbox {
               this.applyFailurePolicy(error)
               if (!this.pendingEdits.has(target)) this.pendingEdits.set(target, next)
             } else {
+              next.onFailure?.()
               this.report(error, 'topic rename')
             }
           }
@@ -494,6 +532,7 @@ export class Outbox {
     const key = this.pendingEdits.has(target) ? target : threadId
     this.editTopicName(key, pending.name, {
       ...(pending.onSuccess === undefined ? {} : { onSuccess: pending.onSuccess }),
+      ...(pending.onFailure === undefined ? {} : { onFailure: pending.onFailure }),
       ...(pending.shouldRun === undefined ? {} : { shouldRun: pending.shouldRun }),
     })
   }
@@ -739,6 +778,8 @@ export class Outbox {
     force: boolean,
     parseHtml = false,
     revalidate?: () => number | undefined,
+    shouldRun?: () => boolean,
+    onRepairedThread?: (threadId: number) => void,
   ): Promise<TelegramMessage | undefined> {
     let threadId = requestedThreadId
     let replaced = false
@@ -752,6 +793,9 @@ export class Outbox {
         const current = revalidate()
         if (current === undefined) return undefined
         threadId = current
+      }
+      if (shouldRun !== undefined && !shouldRun()) {
+        throw new TelegramError('suspended', 'the actionable copy is no longer current')
       }
       if (this.closed || generation !== this.generation) {
         throw new TelegramError('suspended', 'the group binding changed; the send was dropped')
@@ -788,6 +832,9 @@ export class Outbox {
           replaced = true
           const replacement = await this.onThreadMissing(threadId)
           if (replacement !== undefined) {
+            // Persist the repaired destination before the redirected send leaves,
+            // so a reply from it is accepted even if this response is lost.
+            onRepairedThread?.(replacement)
             threadId = replacement
             continue
           }
