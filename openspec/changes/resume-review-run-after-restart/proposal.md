@@ -21,13 +21,13 @@ of the existing create path.
   suppresses the unit; a competing start returns the live winner. The resumed section or task
   selection is rebound to the current checked coverage, and the trigger start is awaited before its
   outcome and dedupe key are recorded.
-- On the first event after a host load, the host SHALL adopt each resumable, verdict-less
-  `interrupted` review run of its workspace exactly once: it re-dispatches the run through the same
-  resume seam (same run id, same lock, the resume selection and live-coverage checks), so a host
-  reload or restart no longer strands the round until the next user start. The adoption is bounded
-  (one attempt per run per load, the queue's own retry/backoff applies), keeps an explicit round's
-  explicit semantics so `reviewAutostart: false` does not suppress it, and never touches a run the
-  user stopped (`cancelled`).
+- On the first eligible event tied to a live turn of the run's owning session, and while the run is
+  still resumable, the host SHALL adopt each resumable, verdict-less `interrupted` review run of its
+  workspace: it re-dispatches the run through the same resume seam (same run id, same lock, the resume
+  selection and live-coverage checks), so a host reload or restart no longer strands the round until
+  the next user start. The bound is at most one adoption attempt per run per load (the queue's own
+  retry/backoff applies); an explicit round keeps its explicit semantics so `reviewAutostart: false`
+  does not suppress it, and a run the user stopped (`cancelled`) is never touched.
 - The existing fallback SHALL remain: when no run is resumable, the start creates a fresh run and
   the restart cleanup settles the non-resumable predecessor `cancelled` with the bounded reason and
   publishes no record. A round whose authoritative record names the run as publisher is not

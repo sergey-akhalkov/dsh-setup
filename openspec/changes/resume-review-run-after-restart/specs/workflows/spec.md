@@ -43,10 +43,15 @@ lock wait MUST prevent the resume write and the dispatch and leave the authentic
 - **WHEN** a filesystem event carries only the owning session's attributed id while that session has no live turn
 - **THEN** the attempt stays available until the owner's next live turn
 
-#### Scenario: A user stop is final
+#### Scenario: A run cancelled before load stays cancelled
 
-- **WHEN** the run was cancelled by the user before the load, or the owning turn stops while adoption waits for the run lock
-- **THEN** no resume write and no reviewer activation happen, and the authenticated run stays `interrupted`
+- **WHEN** the run was cancelled by the user before the load
+- **THEN** the adoption makes no resume write, starts no reviewer, and leaves the run `cancelled`
+
+#### Scenario: A stop during the lock wait leaves the run interrupted
+
+- **WHEN** the owning turn stops while adoption of an interrupted run waits for the run lock
+- **THEN** the adoption makes no resume write, starts no reviewer, and leaves the authenticated run `interrupted`
 
 ### Requirement: Ordinary starts outrank adoption
 
