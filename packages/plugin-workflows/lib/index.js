@@ -627,7 +627,7 @@ function sectionUnitIdentity(change, unit) {
     };
     // The explicit-start bound reserves its own context fields, so a section the
     // panel offers is always one the explicit start accepts.
-    return reviewContextWithinBound(identity) ? identity : undefined;
+    return reviewContextWithinBound({ ...identity, explicitReview: true }) ? identity : undefined;
 }
 /**
  * The live task-review runs that cover a unit as it is now. A normal section
@@ -2935,7 +2935,7 @@ export function apply(ctx, config = {}) {
                                         // payload: over the limit the unit falls back per task. The
                                         // explicit-start bound reserves its extra context fields, so
                                         // the disabled close never offers a selector that start rejects.
-                                        if (!reviewContextWithinBound(context)) {
+                                        if (!reviewContextWithinBound({ ...context, explicitReview: true })) {
                                             for (const task of await refreshedMissingOf(section.key, unit.missing)) {
                                                 await startTask(task.id);
                                             }
@@ -5747,7 +5747,7 @@ export function apply(ctx, config = {}) {
                 sectionTitle: resolved.title,
                 taskIds: ids,
             };
-            if (!reviewContextWithinBound(context)) {
+            if (!reviewContextWithinBound({ ...context, explicitReview: true })) {
                 const reason = `section "${resolved.key}" of change "${input.change}" is over the ${String(MAX_CONTEXT_BYTES)}-byte context limit; split the section or review tasks individually`;
                 return input.explicit ? { kind: 'refused', reason } : { kind: 'overflow', ids };
             }
@@ -8304,7 +8304,7 @@ export function apply(ctx, config = {}) {
             sectionTitle: section.title,
             taskIds: section.covered.map((entry) => entry.id),
         };
-        if (!reviewContextWithinBound(identity)) {
+        if (!reviewContextWithinBound({ ...identity, explicitReview: true })) {
             throw new Error(`section "${section.key}" of change "${change}" is over the ${String(MAX_CONTEXT_BYTES)}-byte context limit; split the section or review tasks individually`);
         }
         return identity;
@@ -8376,7 +8376,7 @@ export function apply(ctx, config = {}) {
                     // The selection helper bounds the request before the explicit flag:
                     // check the complete signed context that will be created, including
                     // the consumed flag a publication appends.
-                    if (!reviewContextWithinBound(context)) {
+                    if (!reviewContextWithinBound({ ...context, explicitReview: true })) {
                         const label = typeof context.section === 'string'
                             ? `section "${context.section}"`
                             : `task "${String(context.taskId ?? '')}"`;
