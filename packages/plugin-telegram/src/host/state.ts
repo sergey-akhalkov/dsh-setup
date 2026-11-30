@@ -430,6 +430,8 @@ export class StateStore {
    * this host verified the audience. Only a fresh `setAudience(true)` opens it.
    */
   private audienceActive = false
+  /** Bumped on every delivery-gate transition; observers detect a closed window. */
+  private deliveryGeneration = 0
   /** A retiring plugin instance may no longer write bridge state. */
   private revoked = false
 
@@ -580,6 +582,7 @@ export class StateStore {
   revoke(): void {
     this.revoked = true
     this.audienceActive = false
+    this.deliveryGeneration += 1
   }
 
   /** Whether this instance has been retired (writes are no longer durable). */
@@ -587,11 +590,17 @@ export class StateStore {
     return this.revoked
   }
 
+  /** The current delivery-gate generation; a change means the gate transitioned. */
+  deliveryEpoch(): number {
+    return this.deliveryGeneration
+  }
+
   /** Close the in-memory delivery gate without requiring a disk write. */
   closeGate(reason: string): void {
     this.audienceActive = false
     this.current.deliverySuspended = true
     this.current.suspensionReason = reason
+    this.deliveryGeneration += 1
   }
 
   /** Re-establish the Telegram read cursor without discarding staged actions. */
@@ -618,6 +627,7 @@ export class StateStore {
   /** Persist the binding before any session content is served. */
   bind(chatId: number): void {
     this.audienceActive = false
+    this.deliveryGeneration += 1
     this.save((state) => {
       state.boundChatId = chatId
       state.boundAt = this.now()
@@ -632,6 +642,7 @@ export class StateStore {
 
   /** Persist the audience verification result and delivery gate. */
   setAudience(verified: boolean, reason?: string): void {
+    const wasEnabled = this.isDeliveryEnabled()
     if (verified) {
       const now = this.now()
       this.save((state) => {
@@ -641,15 +652,16 @@ export class StateStore {
         delete state.suspensionReason
       })
       this.audienceActive = true
-      return
+    } else {
+      this.audienceActive = false
+      this.save((state) => {
+        state.audienceVerifiedAt = undefined
+        state.audienceExpiresAt = undefined
+        state.deliverySuspended = true
+        state.suspensionReason = reason ?? 'audience not verified'
+      })
     }
-    this.audienceActive = false
-    this.save((state) => {
-      state.audienceVerifiedAt = undefined
-      state.audienceExpiresAt = undefined
-      state.deliverySuspended = true
-      state.suspensionReason = reason ?? 'audience not verified'
-    })
+    if (wasEnabled !== this.isDeliveryEnabled()) this.deliveryGeneration += 1
   }
 
   /**
@@ -787,6 +799,7 @@ export class StateStore {
   settleForRebind(): { readonly delivered: number; readonly skipped: number } {
     let report = { delivered: 0, skipped: 0 }
     this.audienceActive = false
+    this.deliveryGeneration += 1
     this.save((state) => {
       let receiptDelivered = 0
       let receiptSkipped = 0
@@ -832,6 +845,7 @@ export class StateStore {
   ): { readonly delivered: number; readonly skipped: number } {
     let report = { delivered: 0, skipped: 0 }
     this.audienceActive = false
+    this.deliveryGeneration += 1
     this.save((state) => {
       let receiptDelivered = 0
       let receiptSkipped = 0

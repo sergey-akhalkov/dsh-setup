@@ -8,6 +8,7 @@ import {
   assistant,
   createHarness,
   event,
+  type FakeClock,
   FakeSession,
   networkError,
   questionReply,
@@ -1004,9 +1005,11 @@ describe('assistant text streaming', () => {
     session.push(turnStart(2), second)
     harness.observer.observe(session, turnStart(2))
     harness.observer.observe(session, second)
+    // Resume after refusing turn two but before either end is observed; both
+    // ends queue behind turn one's held send.
+    harness.state.setAudience(true)
     harness.observer.observe(session, turnEnd(1))
     harness.observer.observe(session, turnEnd(2))
-    harness.state.setAudience(true)
     release?.()
     await harness.observer.idle()
     await harness.outbox.idle()
@@ -1252,7 +1255,10 @@ describe('assistant text streaming', () => {
     }
     const blocker = harness.outbox.send(firstThread, 'blocker')
     await waitFor(() => attempts === 1)
+    const spy = vi.spyOn(harness.outbox, 'sendResolved')
     harness.observer.observeAgentError({ session }, 1, new Error('late error'))
+    // The error send must be queued against the original mapping before it moves.
+    await waitFor(() => spy.mock.calls.length > 0)
     const replacement = await harness.topics.replaceMissingThread('session-a')
     release?.()
     await blocker
@@ -1362,18 +1368,36 @@ describe('assistant text streaming', () => {
   })
 
   it('delivers a short turn in group-slot order while its end is already queued', async () => {
-    const harness = createHarness({ minIntervalMs: 3000 })
+    let release: (() => void) | undefined
+    let clock: FakeClock | undefined
+    let blocked = false
+    const sleep = async (ms: number): Promise<void> => {
+      if (clock !== undefined) clock.time += ms
+      if (blocked) return
+      blocked = true
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+    }
+    const harness = createHarness({ minIntervalMs: 3000, sleep })
+    clock = harness.clock
     const session = harness.sessions.add(new FakeSession('session-a'))
     harness.titles.titles.set('session-a', 'Short turn')
-    harness.observer.observe(session, turnStart(1))
-    await harness.observer.idle()
+    const record = await harness.topics.ensure('session-a', 'Short turn')
+    const threadId = record?.threadId ?? 0
+    // Occupy the slot to make the turn's send wait for the next one.
+    await harness.outbox.send(threadId, 'blocker')
     const message = assistant(1, 'short turn text', 15)
-    session.push(message, turnEnd(1))
+    session.push(message)
     harness.observer.observe(session, message)
+    // The turn end is observed while the message still waits for its slot.
+    await waitFor(() => release !== undefined)
+    session.push(turnEnd(1))
     harness.observer.observe(session, turnEnd(1))
+    release?.()
     await harness.observer.idle()
     await harness.outbox.idle()
-    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['short turn text'])
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['blocker', 'short turn text'])
     const trace = harness.telegram.trace
     const send = trace.find((entry) => entry.kind === 'send' && entry.text === 'short turn text')
     expect(send?.at).toBeGreaterThanOrEqual(3000)
@@ -1382,6 +1406,349 @@ describe('assistant text streaming', () => {
       .map((entry) => entry.kind === 'topic-edit' && entry.name === '💤 Short turn')
       .lastIndexOf(true)
     expect(idleRename).toBeGreaterThan(lastSend)
+  })
+
+  it('skips a known-archived session before it consumes a group slot', async () => {
+    const harness = createHarness({ minIntervalMs: 3000 })
+    const archived = harness.sessions.add(new FakeSession('session-a'))
+    const active = harness.sessions.add(new FakeSession('session-b'))
+    harness.titles.titles.set('session-b', 'Active')
+    await harness.topics.ensure('session-b', 'Active')
+    harness.state.save((state) => {
+      state.topics['session-a'] = {
+        sessionId: 'session-a',
+        threadId: 11,
+        title: 'Archived',
+        status: 'active',
+        retryConsumed: true,
+        replacements: 0,
+        archived: true,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    const archivedMessage = assistant(1, 'archived text', 15)
+    archived.push(archivedMessage)
+    harness.observer.observe(archived, archivedMessage)
+    const activeMessage = assistant(1, 'active text', 25)
+    active.push(activeMessage)
+    harness.observer.observe(active, activeMessage)
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    // The archived event must not reserve the slot that would delay the send.
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['active text'])
+    expect(harness.telegram.sent[0]?.at).toBe(0)
+  })
+
+  it('cancels a retry through currentThreadId when the mapping fails during the wait', async () => {
+    let release: (() => void) | undefined
+    let clock: FakeClock | undefined
+    const sleep = async (ms: number): Promise<void> => {
+      if (clock !== undefined) clock.time += ms
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+    }
+    const harness = createHarness({ sleep })
+    clock = harness.clock
+    harness.titles.titles.set('session-a', 'Retry cancel')
+    const record = await harness.topics.ensure('session-a', 'Retry cancel')
+    const threadId = record?.threadId ?? 0
+    harness.telegram.sendErrors.push(new TelegramError('rate-limited', 'limited', 5000))
+    const pending = harness.outbox.sendResolved(
+      () => harness.topics.currentThreadId('session-a'),
+      'retry cancel',
+    )
+    await waitFor(() => release !== undefined)
+    harness.state.save((state) => {
+      const target = state.topics['session-a']
+      if (target !== undefined) target.status = 'failed'
+    })
+    expect(harness.topics.currentThreadId('session-a')).toBeUndefined()
+    release?.()
+    await expect(pending).resolves.toBe(false)
+    expect(harness.telegram.sendAttempts).toBe(1)
+    expect(harness.state.state.topics['session-a']?.threadId).toBe(threadId)
+    expect(harness.telegram.sent).toEqual([])
+  })
+
+  it('records a refusal when delivery closes after the message entered the outbox', async () => {
+    const harness = createHarness()
+    const target = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-b', 'Holder')
+    harness.titles.titles.set('session-a', 'Target')
+    await harness.topics.ensure('session-b', 'Holder')
+    await harness.topics.ensure('session-a', 'Target')
+    const holderThread = harness.topics.currentThreadId('session-b') ?? 0
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = harness.telegram.sendMessage.bind(harness.telegram)
+    let attempts = 0
+    harness.telegram.sendMessage = async (...args) => {
+      attempts += 1
+      if (attempts === 1) await gate
+      return send(...args)
+    }
+    const blocker = harness.outbox.send(holderThread, 'blocker')
+    await waitFor(() => attempts === 1)
+    const spy = vi.spyOn(harness.outbox, 'sendResolved')
+    const message = assistant(1, 'suspended dispatch', 15)
+    target.push(message)
+    harness.observer.observe(target, message)
+    // The send is already in the outbox with delivery open when the gate closes.
+    await waitFor(() => spy.mock.calls.length > 0)
+    harness.state.setAudience(false, 'suspended')
+    release?.()
+    await blocker
+    await harness.observer.idle()
+    expect(harness.warnings.some((line) => line.includes('suspended'))).toBe(true)
+    harness.state.setAudience(true)
+    harness.observer.observe(target, turnEnd(1))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.filter((sent) => sent.text === 'suspended dispatch')).toEqual([])
+  })
+
+  it('keeps the working marker after a reload for a turn recovered from history', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Old title')
+    await harness.topics.ensure('session-a', 'Old title')
+    session.push(turnStart(1))
+    harness.titles.titles.set('session-a', 'New title')
+    const reloaded = new SessionObserver({
+      topics: harness.topics,
+      outbox: harness.outbox,
+      maxTextChars: 4096,
+      titleFor: () => 'New title',
+      warn: (line) => harness.warnings.push(line),
+      suspension: () => harness.state.deliveryEpoch(),
+    })
+    reloaded.observe(session, event('step/end', { turn: 1 }))
+    await reloaded.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.topicEdits.at(-1)?.name).toBe('⏳ New title')
+  })
+
+  it('never edits a title for a session archived in the workspace registry', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'First title')
+    await harness.topics.ensure('session-a', 'First title')
+    const before = harness.telegram.topicEdits.length
+    harness.workspace.archivedSessionIds = ['session-a']
+    harness.titles.titles.set('session-a', 'After archive')
+    harness.observer.observe(session, event('step/end', { turn: 1 }))
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.topicEdits.slice(before)).toEqual([])
+  })
+
+  it('keeps the title confirmation when a marker rename coalesces the same title', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Old title')
+    const record = await harness.topics.ensure('session-a', 'Old title')
+    const threadId = record?.threadId ?? 0
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = harness.telegram.sendMessage.bind(harness.telegram)
+    let attempts = 0
+    harness.telegram.sendMessage = async (...args) => {
+      attempts += 1
+      if (attempts === 1) await gate
+      return send(...args)
+    }
+    void harness.outbox.send(threadId, 'blocker')
+    await waitFor(() => attempts === 1)
+    harness.titles.titles.set('session-a', 'New title')
+    harness.observer.observe(session, event('step/start', { turn: 1 }))
+    // End the turn while the title edit still waits, then drain once.
+    harness.observer.observe(session, turnEnd(1))
+    release?.()
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.topicEdits.at(-1)?.name).toBe('💤 New title')
+    expect(harness.state.state.topics['session-a']?.title).toBe('New title')
+  })
+
+  it('retains two turn completions and drains them in order on activation', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Queued turns')
+    harness.state.save((state) => {
+      state.topics['session-a'] = {
+        sessionId: 'session-a',
+        threadId: null,
+        title: 'Queued turns',
+        status: 'creating',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    session.push(
+      turnStart(1),
+      assistant(1, 'turn one', 15, 'queued-one'),
+      turnEnd(1),
+      turnStart(2),
+      assistant(2, 'turn two', 25, 'queued-two'),
+      turnEnd(2),
+    )
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    await harness.topics.runRecordedRetries()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['turn one', 'turn two'])
+  })
+
+  it('defers a retained completion while suspended and flushes it on resume', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Deferred completion')
+    harness.state.save((state) => {
+      state.topics['session-a'] = {
+        sessionId: 'session-a',
+        threadId: null,
+        title: 'Deferred completion',
+        status: 'creating',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    session.push(turnStart(1), assistant(1, 'deferred text', 15), turnEnd(1))
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    harness.state.setAudience(false, 'suspended')
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record === undefined) return
+      record.status = 'active'
+      record.threadId = 10
+    })
+    harness.observer.flushCompletion('session-a')
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+    harness.state.setAudience(true)
+    harness.observer.flushCompletions()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['deferred text'])
+  })
+
+  it('refuses when the gate toggled between arrival and the first lookup', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    const message = assistant(1, 'toggled gate', 15)
+    session.push(message)
+    // Arrival sees an open gate; a close and reopen land before the handler.
+    harness.observer.observe(session, message)
+    harness.state.setAudience(false, 'suspended')
+    harness.state.setAudience(true)
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.warnings.some((line) => line.includes('suspended'))).toBe(true)
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+  })
+
+  it('ignores a late agent error for a turn closed by a newer error', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Late error')
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    harness.observer.observeAgentError({ session }, 1, new Error('first boom'))
+    session.push(turnEnd(1, 'error', { message: 'first boom' }))
+    harness.observer.observe(session, turnEnd(1, 'error', { message: 'first boom' }))
+    await harness.observer.idle()
+    harness.observer.observe(session, turnStart(2))
+    harness.observer.observeAgentError({ session }, 2, new Error('second boom'))
+    session.push(turnEnd(2, 'error', { message: 'second boom' }))
+    harness.observer.observe(session, turnEnd(2, 'error', { message: 'second boom' }))
+    await harness.observer.idle()
+    const before = harness.telegram.sent.length
+    harness.observer.observeAgentError({ session }, 1, new Error('late first boom'))
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toHaveLength(before)
+  })
+
+  it('refuses a paired agent error while suspended and never flushes it after resume', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Suspended error')
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    harness.state.setAudience(false, 'suspended')
+    harness.observer.observeAgentError({ session }, 1, new Error('suspended boom'))
+    session.push(turnEnd(1, 'error', { message: 'suspended boom' }))
+    harness.observer.observe(session, turnEnd(1, 'error', { message: 'suspended boom' }))
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.warnings.filter((line) => line.includes('error notice refused'))).toHaveLength(1)
+    harness.state.setAudience(true)
+    harness.observer.flushCompletions()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+  })
+
+  it('ending an older turn keeps a newer turn open', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Overlap')
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = harness.telegram.sendMessage.bind(harness.telegram)
+    let attempts = 0
+    harness.telegram.sendMessage = async (...args) => {
+      attempts += 1
+      if (attempts === 1) await gate
+      return send(...args)
+    }
+    const first = assistant(1, 'turn one text', 15, 'overlap-one')
+    session.push(first)
+    harness.observer.observe(session, first)
+    await waitFor(() => attempts === 1)
+    // Turn two starts and turn one ends while turn one's send is still held.
+    harness.observer.observe(session, turnStart(2))
+    harness.observer.observe(session, turnEnd(1))
+    release?.()
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.observer.openTurn('session-a')).toBe(2)
+    expect(harness.telegram.topicEdits.at(-1)?.name.startsWith('⏳')).toBe(true)
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['turn one text'])
+    const second = assistant(2, 'turn two text', 25, 'overlap-two')
+    session.push(second, turnEnd(2))
+    harness.observer.observe(session, second)
+    harness.observer.observe(session, turnEnd(2))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.observer.openTurn('session-a')).toBeUndefined()
+    expect(harness.telegram.topicEdits.at(-1)?.name.startsWith('💤')).toBe(true)
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual([
+      'turn one text',
+      'turn two text',
+    ])
   })
 })
 /** Poll a condition with real time; the observer queues are microtask-driven. */

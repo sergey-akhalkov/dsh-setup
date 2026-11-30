@@ -1,4 +1,4 @@
-import { assistantTextMessageOf, assistantTextMessageOfTurn, errorMessageOf, isRootSession, turnEndOf, } from './surfaces.js';
+import { assistantTextMessageOf, assistantTextMessageOfTurn, errorMessageOf, isRootSession, openTurnOf, turnEndOf, } from './surfaces.js';
 import { TelegramError } from './telegram-client.js';
 import { displayTitle } from './title.js';
 /** Observes root sessions only; subagent and fork children stay silent. */
@@ -15,6 +15,8 @@ export class SessionObserver {
     queues = new Map();
     /** The latest completion retained while the session's topic is not active. */
     pendingCompletions = new Map();
+    /** Sessions whose retained queue is currently draining. */
+    flushing = new Set();
     stopped = false;
     constructor(options) {
         this.options = options;
@@ -45,31 +47,57 @@ export class SessionObserver {
         if (end !== undefined && this.isClosedTurn(session.id, end.turn))
             return;
         // Delivery state at turn-end arrival decides whether the completion may send.
+        const suspensionAtArrival = this.options.suspension?.();
         const closedAtArrival = end !== undefined && !this.options.outbox.deliveryEnabled;
-        this.enqueue(session.id, () => this.handle(session, event, closedAtArrival), `session event handling failed for ${session.id}`);
+        this.enqueue(session.id, () => this.handle(session, event, closedAtArrival, suspensionAtArrival), `session event handling failed for ${session.id}`);
     }
     /** Observe an `agent/error` outside the turn-end path. */
     observeAgentError(agent, turn, error) {
         if (this.stopped || !isRootSession(agent.session))
             return;
         const sessionId = agent.session.id;
+        // A late agent error for a closed turn must not add a notice after a newer turn.
+        if (this.isClosedTurn(sessionId, turn))
+            return;
+        const suspensionAtArrival = this.options.suspension?.();
+        // Arrival eligibility: a suspended error notice is refused once and never retained.
+        if (!this.options.outbox.deliveryEnabled) {
+            this.refuseErrorNotice(sessionId, turn);
+            return;
+        }
         this.enqueue(sessionId, async () => {
             if (this.stopped)
                 return;
+            if (this.isClosedTurn(sessionId, turn))
+                return;
+            const suspensionChanged = suspensionAtArrival !== undefined && this.options.suspension?.() !== suspensionAtArrival;
+            if (!this.options.outbox.deliveryEnabled || suspensionChanged) {
+                this.refuseErrorNotice(sessionId, turn);
+                return;
+            }
             // The marker claims the turn: the notice is sent now or retained once.
             if (this.notifiedErrorTurns.get(sessionId) === turn)
                 return;
             this.notifiedErrorTurns.set(sessionId, turn);
             const title = this.options.titleFor(sessionId);
+            if (this.options.topics.isArchived(sessionId))
+                return;
             const text = `❌ Session error (${sessionName(title)}): ${errorMessageOf(error)}`;
             this.options.topics.syncTitle(sessionId, title, this.openTurns.has(sessionId) ? 'working' : 'idle');
             const threadId = this.threadFor(sessionId);
             if (threadId === undefined) {
-                this.retainCompletion(sessionId, text, title);
+                this.retainCompletion(sessionId, turn, text, title);
                 return;
             }
             await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), text, { maxChars: this.options.maxTextChars });
         }, `agent error handling failed for ${sessionId}`);
+    }
+    /** Claim and warn one refused agent-error notice, once per turn. */
+    refuseErrorNotice(sessionId, turn) {
+        if (this.notifiedErrorTurns.get(sessionId) === turn)
+            return;
+        this.notifiedErrorTurns.set(sessionId, turn);
+        this.options.warn?.(`error notice refused for ${sessionId}: delivery is suspended`);
     }
     /** Archive one topic quietly; called by the workspace notification and startup reconcile. */
     archive(sessionId) {
@@ -86,29 +114,63 @@ export class SessionObserver {
         }
     }
     /**
-     * Send the completion retained while the session's topic was not active; the
-     * topic manager calls this once a creation links a thread.
+     * Drain the completions retained while the session's topic was not active, in
+     * turn order and exactly once. A suspended or still-missing topic keeps the
+     * remaining queue for the next activation or delivery resume.
      */
     flushCompletion(sessionId, threadId) {
-        if (this.stopped)
+        if (this.stopped || this.flushing.has(sessionId))
             return;
-        const retained = this.pendingCompletions.get(sessionId);
-        if (retained === undefined)
+        const queue = this.pendingCompletions.get(sessionId);
+        if (queue === undefined || queue.length === 0)
             return;
         const target = threadId ?? this.options.topics.currentThreadId(sessionId);
-        if (target === undefined)
+        if (target === undefined || !this.options.outbox.deliveryEnabled)
             return;
-        this.pendingCompletions.delete(sessionId);
-        // The retained turn has ended, so the freshly linked topic starts idle.
+        this.flushing.add(sessionId);
+        // The retained turns have ended, so the freshly linked topic starts idle.
         this.options.topics.rename(sessionId, 'idle');
-        void this.options.outbox
-            .sendResolved(() => this.options.topics.currentThreadId(sessionId), retained.text, {
-            maxChars: this.options.maxTextChars,
-            ...(retained.format ? { format: 'html' } : {}),
-        })
-            .catch((error) => {
-            this.options.warn?.(`completion delivery failed: ${errorMessageOf(error)}`);
+        void (async () => {
+            while (queue.length > 0 && !this.stopped) {
+                if (this.options.topics.isArchived(sessionId))
+                    return;
+                if (!this.options.outbox.deliveryEnabled)
+                    return;
+                const retained = queue[0];
+                if (retained === undefined)
+                    return;
+                let sent;
+                try {
+                    sent = await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), retained.text, {
+                        maxChars: this.options.maxTextChars,
+                        ...(retained.format ? { format: 'html' } : {}),
+                    });
+                }
+                catch (error) {
+                    if (error instanceof TelegramError && error.code === 'suspended')
+                        return;
+                    // An unknown outcome is never retried automatically to avoid a duplicate.
+                    this.options.warn?.(`completion delivery failed: ${errorMessageOf(error)}`);
+                    queue.shift();
+                    continue;
+                }
+                queue.shift();
+                if (!sent)
+                    continue;
+            }
+        })().finally(() => {
+            this.flushing.delete(sessionId);
+            const remaining = this.pendingCompletions.get(sessionId);
+            if (remaining !== undefined && remaining.length === 0) {
+                this.pendingCompletions.delete(sessionId);
+            }
         });
+    }
+    /** Retry every retained completion, e.g. after delivery resumes. */
+    flushCompletions() {
+        for (const sessionId of [...this.pendingCompletions.keys()]) {
+            this.flushCompletion(sessionId);
+        }
     }
     /** Wait until every per-session queue settles (tests and shutdown). */
     async idle() {
@@ -127,11 +189,12 @@ export class SessionObserver {
                 this.queues.delete(sessionId);
         });
     }
-    async handle(session, event, closedAtArrival = false) {
+    async handle(session, event, closedAtArrival = false, suspensionAtArrival) {
         if (this.stopped)
             return;
         const sessionId = session.id;
         const title = this.options.titleFor(sessionId);
+        const suspensionChanged = suspensionAtArrival !== undefined && this.options.suspension?.() !== suspensionAtArrival;
         const eventTurn = readTurn(event);
         if (eventTurn !== undefined && this.isClosedTurn(sessionId, eventTurn))
             return;
@@ -139,8 +202,9 @@ export class SessionObserver {
         if (end === undefined) {
             const message = assistantTextMessageOf(event);
             // Read the gate before the possibly cold topic lookup: a gate closed at that
-            // lookup must refuse even if it reopens before the await resumes.
-            if (message !== undefined && !this.options.outbox.deliveryEnabled) {
+            // lookup, or one that toggled since arrival, must refuse even if it reopens
+            // before the await resumes.
+            if (message !== undefined && (!this.options.outbox.deliveryEnabled || suspensionChanged)) {
                 this.recordRefusal(sessionId, this.streamedTurn(sessionId, message.turn), message.messageId, 'delivery is suspended');
                 return;
             }
@@ -149,10 +213,16 @@ export class SessionObserver {
             // The unload may have happened while a cold topic lookup was in flight.
             if (this.stopped)
                 return;
+            // After a reload the local open-turn map is empty; recover the running turn
+            // from the session history so a marker edit never reports idle mid-turn.
+            const openTurn = this.openTurns.get(sessionId) ??
+                (event.type === 'turn/start' ? undefined : openTurnOf(session.snapshotEvents()));
+            if (openTurn !== undefined)
+                this.openTurns.set(sessionId, openTurn);
             const marker = event.type === 'turn/start' ||
                 event.type === 'step/start' ||
                 message !== undefined ||
-                this.openTurns.has(sessionId)
+                openTurn !== undefined
                 ? 'working'
                 : 'idle';
             this.options.topics.syncTitle(sessionId, title, marker);
@@ -180,17 +250,23 @@ export class SessionObserver {
             this.streamed.delete(this.streamedKey(sessionId, end.turn));
             return;
         }
-        // A turn end never waits for a creation: the thread is read synchronously, and
-        // a completion retained while the mapping is not active flushes on activation.
-        this.openTurns.delete(sessionId);
-        this.options.outbox.stopTyping(this.threadFor(sessionId), sessionId);
-        // A title change observed at turn end keeps the idle marker.
-        this.options.topics.syncTitle(sessionId, title, 'idle');
-        this.options.topics.rename(sessionId, 'idle');
+        // A later turn that started before this end arrives keeps its activity: only
+        // the ending turn's own marker/typing/open state is cleared.
+        const openTurn = this.openTurns.get(sessionId) ?? openTurnOf(session.snapshotEvents());
+        const endsCurrent = openTurn === undefined || end.turn >= openTurn;
+        if (endsCurrent) {
+            this.openTurns.delete(sessionId);
+            this.options.outbox.stopTyping(this.threadFor(sessionId), sessionId);
+            // A title change observed at turn end keeps the idle marker.
+            this.options.topics.syncTitle(sessionId, title, 'idle');
+            this.options.topics.rename(sessionId, 'idle');
+        }
         const streamed = this.streamed.get(this.streamedKey(sessionId, end.turn));
         this.streamed.delete(this.streamedKey(sessionId, end.turn));
         // Close the turn before any send so a duplicate end cannot run it twice.
-        this.closedTurns.set(sessionId, end.turn);
+        const closed = this.closedTurns.get(sessionId) ?? -1;
+        this.closedTurns.set(sessionId, Math.max(closed, end.turn));
+        const suspendedAtEnd = closedAtArrival || suspensionChanged;
         if (end.kind === 'completed') {
             const final = assistantTextMessageOfTurn(session.snapshotEvents(), end.turn);
             const text = final?.text ?? '(the turn completed without assistant text)';
@@ -201,11 +277,11 @@ export class SessionObserver {
                 handled(streamed, final.messageId)) {
                 return;
             }
-            if (closedAtArrival) {
+            if (suspendedAtEnd) {
                 this.options.warn?.(`completion refused for ${sessionId}: delivery is suspended`);
                 return;
             }
-            await this.sendCompletion(sessionId, text, title, true);
+            await this.sendCompletion(sessionId, end.turn, text, title, true);
             return;
         }
         if (end.kind !== 'error')
@@ -214,24 +290,30 @@ export class SessionObserver {
         if (this.notifiedErrorTurns.get(sessionId) === end.turn)
             return;
         this.notifiedErrorTurns.set(sessionId, end.turn);
-        if (closedAtArrival) {
+        if (suspendedAtEnd) {
             this.options.warn?.(`completion refused for ${sessionId}: delivery is suspended`);
             return;
         }
         const reason = end.errorText === undefined ? '' : `: ${end.errorText}`;
-        await this.sendCompletion(sessionId, `❌ Session error (${sessionName(title)})${reason}`, title);
+        await this.sendCompletion(sessionId, end.turn, `❌ Session error (${sessionName(title)})${reason}`, title);
     }
     /** Send to the live thread now, or retain one completion until the topic activates. */
-    async sendCompletion(sessionId, text, title, format = false) {
+    async sendCompletion(sessionId, turn, text, title, format = false) {
+        if (this.options.topics.isArchived(sessionId))
+            return;
         const threadId = this.threadFor(sessionId);
         if (threadId === undefined) {
-            this.retainCompletion(sessionId, text, title, format);
+            this.retainCompletion(sessionId, turn, text, title, format);
             return;
         }
         await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), text, { maxChars: this.options.maxTextChars, ...(format ? { format: 'html' } : {}) });
     }
     /** Forward one assistant text message, at most once per message identity. */
     async forwardAssistantText(sessionId, message) {
+        // A known-archived session must not consume a group slot for a send the
+        // resolver would immediately cancel; an archive after enqueue still cancels.
+        if (this.options.topics.isArchived(sessionId))
+            return;
         const streamed = this.streamedTurn(sessionId, message.turn);
         if (handled(streamed, message.messageId))
             return;
@@ -300,14 +382,21 @@ export class SessionObserver {
         return closed !== undefined && turn <= closed;
     }
     /**
-     * Keep the latest completion and trigger the creation whose success flushes it,
-     * so a mapping left `creating` by a reload or a failed retry still delivers.
-     * shortcut: only the latest turn is retained while a topic is inactive.
+     * Keep the latest completion per turn and trigger the creation whose success
+     * flushes it, so a mapping left `creating` by a reload or a failed retry still
+     * delivers. The queue drains in turn order once the topic is active.
      */
-    retainCompletion(sessionId, text, title, format = false) {
-        if (this.options.topics.record(sessionId)?.archived === true)
+    retainCompletion(sessionId, turn, text, title, format = false) {
+        if (this.options.topics.isArchived(sessionId))
             return;
-        this.pendingCompletions.set(sessionId, { text, format });
+        const queue = this.pendingCompletions.get(sessionId) ?? [];
+        const existing = queue.findIndex((entry) => entry.turn === turn);
+        if (existing >= 0)
+            queue[existing] = { turn, text, format };
+        else
+            queue.push({ turn, text, format });
+        queue.sort((left, right) => left.turn - right.turn);
+        this.pendingCompletions.set(sessionId, queue);
         void this.options.topics
             .ensure(sessionId, title)
             .then((topic) => {

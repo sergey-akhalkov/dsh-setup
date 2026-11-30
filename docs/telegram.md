@@ -65,12 +65,15 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   that retry succeeds, select the session in `/sessions`, keep the topic that receives the
   confirmation, and delete the unlinked duplicate. If the retry outcome is unknown again, use
   **Retry topic** in `/sessions` first, then confirm the linked topic before deleting any
-  duplicates.
+  duplicates. A session the bridge already knows is archived is skipped before it can reserve a group
+  slot, and a failed mapping cancels a queued retry without losing its numeric thread id.
 - **Titles.** Every observed event adopts the current host title on an existing active topic through
   the quiet rename path, keeping its `⏳`/`💤` marker; a missing, empty, or legacy stored
   `Session ...` title renders as `Untitled` in creation, retries, and renames, never overwrites a real
-  stored title, and never renames an archived topic. A title edit skipped while delivery is suspended
-  is retried on the next eligible event, and the stored title updates only after Telegram accepts it.
+  stored title, and never renames an archived topic. After a reload the running turn is recovered from
+  the session history, so an unmatched step never reports idle. A title edit skipped while delivery is
+  suspended is retried on the next eligible event, and the stored title updates only after Telegram
+  accepts it. A session the workspace registry says archived gets no title or marker edit.
 - **Notifications.** Each assistant text message is forwarded as its own new message in the session's
   topic as the event arrives, not batched at turn end, in order and once per assistant message. Only
   string text blocks are forwarded; tool calls, tool results, command payloads, and reasoning stay
@@ -78,20 +81,23 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   does not repeat a message this turn already delivered, refused, or left with an uncertain transport
   outcome, and a turn that produced no assistant text still sends the fallback message. A completion
   observed while delivery is suspended is refused and not retained; a completion whose topic is
-  missing while delivery is enabled is retained until the topic activates. An error sends one message;
-  a paired `agent/error` and turn-end error produce one. Status changes are renames; Telegram documents
-  no notification for an edit, and the member-side quiet-rename observation is still unverified (see
-  Live verification).
+  missing while delivery is enabled is retained per turn, with its formatting, and drained once in turn
+  order when the topic activates or delivery resumes. Ending an older turn never clears a newer turn's
+  open state, typing, or working marker. An error sends one message; a paired `agent/error` and
+  turn-end error produce one, while a suspended or late paired error is refused once (or ignored) and
+  never retained. Status changes are renames; Telegram documents no notification for an edit, and the
+  member-side quiet-rename observation is still unverified (see Live verification).
 - **Formatted delivery.** Streamed assistant text and turn completions are sent as Telegram HTML:
-  plain `&`, `<`, and `>` are escaped, and only matched, word-bounded `**bold**`/`__bold__`,
-  `*italic*`/`_italic_`, backtick code, triple-backtick fences, `~~strike~~`, and HTTP(S)
-  `[label](url)` links become entities. Images and every other construct, including unsupported
-  Markdown, literal HTML, `MAX_TEXT_CHARS`, and `**alpha__`, stay literal; a code-labeled link renders
-  its label, and a URL may contain balanced parentheses. `maxTextChars` limits the visible text, not
-  the tags: a short label with a long URL survives, and genuinely oversized text is trimmed with whole
-  entities preserved. If Telegram rejects the entities, the message is retried once as plain text with
-  the tags stripped, through the normal group queue. Approval, question, and notice messages are never
-  formatted, including an error notice retained until its topic activates.
+  plain `&`, `<`, and `>` are escaped, and only complete, equal-width, word-bounded
+  `**bold**`/`__bold__`, `*italic*`/`_italic_`, backtick code, triple-backtick fences, `~~strike~~`,
+  and HTTP(S) `[label](url)` links become entities. Identifiers such as `MAX_TEXT_CHARS`, `**alpha__`,
+  and `слово_раз_два` stay literal; crossed or unequal markers never produce a crossed entity; images
+  stay literal as a whole span; a code-labeled link renders its visible code text as a single anchor
+  entity with the full URL, and URLs may contain balanced parentheses. `maxTextChars` limits the
+  visible text, not the tags: a short label with a long URL survives, and genuinely oversized text is
+  trimmed with whole entities preserved. If Telegram rejects the entities, the message is retried once
+  as plain text with the tags stripped, through the normal group queue. Approval, question, and notice
+  messages are never formatted, including an error notice retained until its topic activates.
 - **Questions and approvals.** A single single-select question resolves on the option press; a custom
   reply resolves a single-question call; a multi-select or multi-question call resolves on a complete
   batch. An approval-intent question shows its scope detail before any action and refuses free text.
@@ -153,6 +159,9 @@ data, and a missing or unparsable file starts from defaults.
 - A 403, a network failure, or an ambiguous HTTP 5xx counts as handled: the bridge warns, and that
   message is not resent by a later duplicate event or by the turn-end completion. An uncertain outcome
   trades a possible lost message for never posting it twice.
+- An agent error that arrives while delivery is suspended is refused once and not retained; a late
+  agent error for an already-closed turn is ignored. A retained completion queue waits through a
+  suspension and drains once, in turn order, after delivery resumes or its topic activates.
 - The completion's duplicate suppression is in memory for the running observer. A mid-turn host reload
   can therefore repeat once the final assistant text, including text that was delivered, refused, or
   left uncertain before the reload: the inbound journal and topic mappings are durable, but the

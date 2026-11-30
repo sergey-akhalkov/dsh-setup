@@ -70,10 +70,12 @@ describe('outbound queue', () => {
       chatId: -100,
       minIntervalMs: 0,
       now: clock.now,
-      sleep: () =>
-        new Promise<void>((resolve) => {
+      sleep: (ms) => {
+        clock.time += ms
+        return new Promise<void>((resolve) => {
           release = resolve
-        }),
+        })
+      },
     })
     let threadId: number | undefined = 10
     telegram.sendErrors.push(new TelegramError('rate-limited', 'limited', 5000))
@@ -139,10 +141,12 @@ describe('outbound queue', () => {
       chatId: -100,
       minIntervalMs: 3000,
       now: clock.now,
-      sleep: () =>
-        new Promise((resolve) => {
+      sleep: (ms) => {
+        clock.time += ms
+        return new Promise((resolve) => {
           releaseSleep = resolve
-        }),
+        })
+      },
     })
     telegram.sendErrors.push(new TelegramError('rate-limited', 'slow down', 3000))
     const pending = outbox.send(7, 'old group')
@@ -234,6 +238,34 @@ describe('outbound queue', () => {
     await outbox.send(1, 'first')
     await outbox.send(1, 'second')
     expect(telegram.sent[1]?.at).toBeGreaterThanOrEqual(8000)
+  })
+
+  it('rechecks after an early wake before reserving a slot', async () => {
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    let outbox: Outbox
+    let calls = 0
+    const sleep = async (ms: number): Promise<void> => {
+      calls += 1
+      if (calls === 1) {
+        clock.time += ms - 1000
+        outbox.deferGroup(5000)
+      } else {
+        clock.time += ms
+      }
+    }
+    outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 3000,
+      now: clock.now,
+      sleep,
+    })
+    await outbox.send(1, 'first')
+    await outbox.send(1, 'second')
+    expect(calls).toBeGreaterThanOrEqual(2)
+    expect(telegram.sent[1]?.at).toBeGreaterThanOrEqual(7000)
   })
 
   it('reports a permanent send failure and drops jobs after a group switch', async () => {

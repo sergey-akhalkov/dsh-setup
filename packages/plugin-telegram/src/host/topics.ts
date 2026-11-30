@@ -89,11 +89,18 @@ export class TopicManager {
     return Object.values(this.options.state.state.topics)
   }
 
+  /** Whether the session is known archived, from its record or the workspace registry. */
+  isArchived(sessionId: string): boolean {
+    return (
+      this.record(sessionId)?.archived === true || this.options.isArchived?.(sessionId) === true
+    )
+  }
+
   /** Read or create the topic for one session; an archived or failed one is not recreated. */
   async ensure(sessionId: string, title?: string): Promise<TopicRecord | undefined> {
     if (this.options.isRoot?.(sessionId) === false) return undefined
     // An evicted mapping must not recreate a topic for a workspace-archived session.
-    if (this.options.isArchived?.(sessionId) === true) return undefined
+    if (this.isArchived(sessionId)) return undefined
     const existing = this.record(sessionId)
     if (existing !== undefined) {
       if (existing.status === 'active' && !existing.archived) return existing
@@ -124,7 +131,7 @@ export class TopicManager {
     if (chatId === undefined) return
     for (const topic of this.records()) {
       if (topic.status !== 'creating' || topic.archived) continue
-      if (this.options.isArchived?.(topic.sessionId) === true) continue
+      if (this.isArchived(topic.sessionId)) continue
       // A creation already in flight must not consume the recorded retry.
       if (this.creating.has(topic.sessionId)) continue
       // A gated run neither creates nor consumes the retry.
@@ -151,7 +158,7 @@ export class TopicManager {
   async explicitRetry(sessionId: string): Promise<TopicRecord | undefined> {
     if (this.options.canAct?.() === false) return undefined
     if (this.options.isRoot?.(sessionId) === false) return undefined
-    if (this.options.isArchived?.(sessionId) === true) return undefined
+    if (this.isArchived(sessionId)) return undefined
     const chatId = this.options.chatId()
     if (chatId === undefined) return undefined
     const topic = this.record(sessionId)
@@ -177,6 +184,7 @@ export class TopicManager {
    */
   syncTitle(sessionId: string, title: string | undefined, state: 'working' | 'idle'): void {
     if (isFallbackTitle(title)) return
+    if (this.isArchived(sessionId)) return
     const next = displayTitle(title)
     const topic = this.record(sessionId)
     if (topic === undefined || topic.archived || topic.threadId === null) return
@@ -214,13 +222,18 @@ export class TopicManager {
   /** Rename an active topic with the state icon on a quiet edit. */
   rename(sessionId: string, state: 'working' | 'idle'): void {
     if (this.options.canAct?.() === false) return
+    if (this.isArchived(sessionId)) return
     const topic = this.record(sessionId)
     if (topic === undefined || topic.archived || topic.threadId === null) return
-    // An adopted title not yet confirmed still owns the next quiet rename.
+    // An adopted title not yet confirmed still owns the next quiet rename, and
+    // its confirmation callback must survive the outbox's name coalescing.
     const pending = this.pendingTitles.get(sessionId)
-    if (pending !== undefined) pending.state = state
-    const title = pending?.title ?? topic.title
-    this.options.outbox.editTopicName(topic.threadId, topicName(title, state))
+    if (pending !== undefined) {
+      pending.state = state
+      this.queueTitleEdit(sessionId, pending.title, state)
+      return
+    }
+    this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, state))
   }
 
   /** Mark one session archived: persist the marker even while delivery is gated. */
@@ -285,7 +298,7 @@ export class TopicManager {
   async replaceMissingThread(sessionId: string): Promise<TopicRecord | undefined> {
     if (this.options.canAct?.() === false) return undefined
     if (this.options.isRoot?.(sessionId) === false) return undefined
-    if (this.options.isArchived?.(sessionId) === true) return undefined
+    if (this.isArchived(sessionId)) return undefined
     this.pendingTitles.delete(sessionId)
     const topic = this.record(sessionId)
     if (topic === undefined || topic.archived) return undefined
@@ -336,7 +349,7 @@ export class TopicManager {
     const record = this.record(sessionId)
     if (record === undefined) return undefined
     // Re-check the live gate, archive registry, and binding right before the API call.
-    if (this.options.isArchived?.(sessionId) === true) return undefined
+    if (this.isArchived(sessionId)) return undefined
     if (this.options.canAct?.() === false) return undefined
     if (this.options.chatId() !== chatId) return undefined
     let updated: TopicRecord | undefined

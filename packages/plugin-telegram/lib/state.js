@@ -323,6 +323,8 @@ export class StateStore {
      * this host verified the audience. Only a fresh `setAudience(true)` opens it.
      */
     audienceActive = false;
+    /** Bumped on every delivery-gate transition; observers detect a closed window. */
+    deliveryGeneration = 0;
     /** A retiring plugin instance may no longer write bridge state. */
     revoked = false;
     constructor(path, now = Date.now) {
@@ -468,16 +470,22 @@ export class StateStore {
     revoke() {
         this.revoked = true;
         this.audienceActive = false;
+        this.deliveryGeneration += 1;
     }
     /** Whether this instance has been retired (writes are no longer durable). */
     isRevoked() {
         return this.revoked;
+    }
+    /** The current delivery-gate generation; a change means the gate transitioned. */
+    deliveryEpoch() {
+        return this.deliveryGeneration;
     }
     /** Close the in-memory delivery gate without requiring a disk write. */
     closeGate(reason) {
         this.audienceActive = false;
         this.current.deliverySuspended = true;
         this.current.suspensionReason = reason;
+        this.deliveryGeneration += 1;
     }
     /** Re-establish the Telegram read cursor without discarding staged actions. */
     resetUpdateCursor(firstUpdateId, now) {
@@ -502,6 +510,7 @@ export class StateStore {
     /** Persist the binding before any session content is served. */
     bind(chatId) {
         this.audienceActive = false;
+        this.deliveryGeneration += 1;
         this.save((state) => {
             state.boundChatId = chatId;
             state.boundAt = this.now();
@@ -515,6 +524,7 @@ export class StateStore {
     }
     /** Persist the audience verification result and delivery gate. */
     setAudience(verified, reason) {
+        const wasEnabled = this.isDeliveryEnabled();
         if (verified) {
             const now = this.now();
             this.save((state) => {
@@ -524,15 +534,18 @@ export class StateStore {
                 delete state.suspensionReason;
             });
             this.audienceActive = true;
-            return;
         }
-        this.audienceActive = false;
-        this.save((state) => {
-            state.audienceVerifiedAt = undefined;
-            state.audienceExpiresAt = undefined;
-            state.deliverySuspended = true;
-            state.suspensionReason = reason ?? 'audience not verified';
-        });
+        else {
+            this.audienceActive = false;
+            this.save((state) => {
+                state.audienceVerifiedAt = undefined;
+                state.audienceExpiresAt = undefined;
+                state.deliverySuspended = true;
+                state.suspensionReason = reason ?? 'audience not verified';
+            });
+        }
+        if (wasEnabled !== this.isDeliveryEnabled())
+            this.deliveryGeneration += 1;
     }
     /**
      * Extend the monitoring deadline from the successful fetch time, never from a
@@ -667,6 +680,7 @@ export class StateStore {
     settleForRebind() {
         let report = { delivered: 0, skipped: 0 };
         this.audienceActive = false;
+        this.deliveryGeneration += 1;
         this.save((state) => {
             let receiptDelivered = 0;
             let receiptSkipped = 0;
@@ -712,6 +726,7 @@ export class StateStore {
     rebind(chatId, authorizingOffset, outcomes = new Map()) {
         let report = { delivered: 0, skipped: 0 };
         this.audienceActive = false;
+        this.deliveryGeneration += 1;
         this.save((state) => {
             let receiptDelivered = 0;
             let receiptSkipped = 0;

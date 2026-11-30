@@ -90,10 +90,13 @@ keeps its single paired message.
 thread only for an active, unarchived mapping; an undefined resolution cancels the send and resolves
 the call to `false`, so session text never falls back to the General topic. Without a thread at
 arrival the text is still queued through that live resolver, so a topic that activates before the FIFO
-slot is not lost; a gated arrival is refused before the lookup instead. The workspace archive registry
-is consulted before any creation or replacement, so an evicted mapping never recreates an archived
-topic. Streamed text goes through the same outbox gate, group rate budget, and formatting cap as a
-completion, and a missing-thread replacement is still honored.
+slot is not lost; a gated arrival is refused before the lookup instead, and a known-archived session
+is skipped before enqueue so its cancelled send reserves no group slot. A mapping that becomes failed
+during a retry keeps its numeric thread id but resolves no current thread, so the retry cancels after
+its one attempt. The workspace archive registry is consulted before any creation or replacement, so an
+evicted mapping never recreates an archived topic. Streamed text goes through the same outbox gate,
+group rate budget, and formatting cap as a completion, and a missing-thread replacement is still
+honored.
 
 ### 5. Ordering
 

@@ -38,12 +38,16 @@ export class TopicManager {
     records() {
         return Object.values(this.options.state.state.topics);
     }
+    /** Whether the session is known archived, from its record or the workspace registry. */
+    isArchived(sessionId) {
+        return (this.record(sessionId)?.archived === true || this.options.isArchived?.(sessionId) === true);
+    }
     /** Read or create the topic for one session; an archived or failed one is not recreated. */
     async ensure(sessionId, title) {
         if (this.options.isRoot?.(sessionId) === false)
             return undefined;
         // An evicted mapping must not recreate a topic for a workspace-archived session.
-        if (this.options.isArchived?.(sessionId) === true)
+        if (this.isArchived(sessionId))
             return undefined;
         const existing = this.record(sessionId);
         if (existing !== undefined) {
@@ -82,7 +86,7 @@ export class TopicManager {
         for (const topic of this.records()) {
             if (topic.status !== 'creating' || topic.archived)
                 continue;
-            if (this.options.isArchived?.(topic.sessionId) === true)
+            if (this.isArchived(topic.sessionId))
                 continue;
             // A creation already in flight must not consume the recorded retry.
             if (this.creating.has(topic.sessionId))
@@ -114,7 +118,7 @@ export class TopicManager {
             return undefined;
         if (this.options.isRoot?.(sessionId) === false)
             return undefined;
-        if (this.options.isArchived?.(sessionId) === true)
+        if (this.isArchived(sessionId))
             return undefined;
         const chatId = this.options.chatId();
         if (chatId === undefined)
@@ -144,6 +148,8 @@ export class TopicManager {
      */
     syncTitle(sessionId, title, state) {
         if (isFallbackTitle(title))
+            return;
+        if (this.isArchived(sessionId))
             return;
         const next = displayTitle(title);
         const topic = this.record(sessionId);
@@ -187,15 +193,20 @@ export class TopicManager {
     rename(sessionId, state) {
         if (this.options.canAct?.() === false)
             return;
+        if (this.isArchived(sessionId))
+            return;
         const topic = this.record(sessionId);
         if (topic === undefined || topic.archived || topic.threadId === null)
             return;
-        // An adopted title not yet confirmed still owns the next quiet rename.
+        // An adopted title not yet confirmed still owns the next quiet rename, and
+        // its confirmation callback must survive the outbox's name coalescing.
         const pending = this.pendingTitles.get(sessionId);
-        if (pending !== undefined)
+        if (pending !== undefined) {
             pending.state = state;
-        const title = pending?.title ?? topic.title;
-        this.options.outbox.editTopicName(topic.threadId, topicName(title, state));
+            this.queueTitleEdit(sessionId, pending.title, state);
+            return;
+        }
+        this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, state));
     }
     /** Mark one session archived: persist the marker even while delivery is gated. */
     archive(sessionId) {
@@ -264,7 +275,7 @@ export class TopicManager {
             return undefined;
         if (this.options.isRoot?.(sessionId) === false)
             return undefined;
-        if (this.options.isArchived?.(sessionId) === true)
+        if (this.isArchived(sessionId))
             return undefined;
         this.pendingTitles.delete(sessionId);
         const topic = this.record(sessionId);
@@ -313,7 +324,7 @@ export class TopicManager {
         if (record === undefined)
             return undefined;
         // Re-check the live gate, archive registry, and binding right before the API call.
-        if (this.options.isArchived?.(sessionId) === true)
+        if (this.isArchived(sessionId))
             return undefined;
         if (this.options.canAct?.() === false)
             return undefined;

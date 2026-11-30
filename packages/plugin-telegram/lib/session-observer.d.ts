@@ -12,6 +12,8 @@ export interface SessionObserverOptions {
     readonly maxTextChars: number;
     readonly titleFor: (sessionId: string) => string | undefined;
     readonly warn?: (message: string) => void;
+    /** Delivery-gate generation; a change between arrival and lookup means suspension. */
+    readonly suspension?: () => number;
 }
 /** Observes root sessions only; subagent and fork children stay silent. */
 export declare class SessionObserver {
@@ -25,6 +27,8 @@ export declare class SessionObserver {
     private readonly queues;
     /** The latest completion retained while the session's topic is not active. */
     private readonly pendingCompletions;
+    /** Sessions whose retained queue is currently draining. */
+    private readonly flushing;
     private stopped;
     constructor(options: SessionObserverOptions);
     /** Invalidate pending observer work on unload; no side effect may start after. */
@@ -37,15 +41,20 @@ export declare class SessionObserver {
     observeAgentError(agent: {
         readonly session: SessionLike;
     }, turn: number, error: unknown): void;
+    /** Claim and warn one refused agent-error notice, once per turn. */
+    private refuseErrorNotice;
     /** Archive one topic quietly; called by the workspace notification and startup reconcile. */
     archive(sessionId: string): void;
     /** Reconcile every stored topic against the archive registry before the journal drain. */
     reconcileArchived(archivedSessionIds: readonly string[]): void;
     /**
-     * Send the completion retained while the session's topic was not active; the
-     * topic manager calls this once a creation links a thread.
+     * Drain the completions retained while the session's topic was not active, in
+     * turn order and exactly once. A suspended or still-missing topic keeps the
+     * remaining queue for the next activation or delivery resume.
      */
     flushCompletion(sessionId: string, threadId?: number): void;
+    /** Retry every retained completion, e.g. after delivery resumes. */
+    flushCompletions(): void;
     /** Wait until every per-session queue settles (tests and shutdown). */
     idle(): Promise<void>;
     /** Append one handler to its session's ordered chain and forget the chain when idle. */
@@ -65,9 +74,9 @@ export declare class SessionObserver {
     /** Whether a turn's end was already handled for this session. */
     private isClosedTurn;
     /**
-     * Keep the latest completion and trigger the creation whose success flushes it,
-     * so a mapping left `creating` by a reload or a failed retry still delivers.
-     * shortcut: only the latest turn is retained while a topic is inactive.
+     * Keep the latest completion per turn and trigger the creation whose success
+     * flushes it, so a mapping left `creating` by a reload or a failed retry still
+     * delivers. The queue drains in turn order once the topic is active.
      */
     private retainCompletion;
     /** The live thread of one session; an archived mapping accepts no text. */

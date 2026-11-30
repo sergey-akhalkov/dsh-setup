@@ -100,6 +100,7 @@ export function apply(ctx, config = {}) {
         maxTextChars: resolvedConfig.maxTextChars,
         titleFor,
         warn: (message) => logger.warn(message),
+        suspension: () => state.deliveryEpoch(),
     });
     observerRef = observer;
     const eligible = () => state.isDeliveryEnabled() && state.state.boundChatId === resolvedConfig.chatId;

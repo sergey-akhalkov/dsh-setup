@@ -622,6 +622,8 @@ export class Bridge {
             }
             this.options.topics.retryPendingArchiveRenames();
             await this.flushPendingNotices();
+            // Completions retained while the topic was inactive may now flush too.
+            this.options.observer.flushCompletions();
             const report = this.options.state.state.pendingRebindReport;
             if (report !== undefined && !this.reportSending) {
                 this.reportSending = true;

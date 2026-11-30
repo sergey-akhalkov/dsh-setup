@@ -43,7 +43,7 @@ describe('Telegram assistant formatting', () => {
       '![alt](https://example.com/i.png)',
     )
     expect(formatTelegramHtml('[`code`](https://example.com)')).toBe(
-      '<a href="https://example.com"><code>code</code></a>',
+      '<a href="https://example.com">code</a>',
     )
   })
 
@@ -57,5 +57,37 @@ describe('Telegram assistant formatting', () => {
     expect(trimFormattedHtml('<b>alpha</b> &amp; beta', 8, '…')).toBe('<b>alpha</b> &amp;…')
     expect(trimFormattedHtml('<i>abcdefgh</i>', 5, '…')).toBe('<i>abcd</i>…')
     expect(trimFormattedHtml('<b>alpha</b>', 10, '…')).toBe('<b>alpha</b>')
+  })
+
+  it('rejects unequal delimiter runs', () => {
+    expect(formatTelegramHtml('**alpha*')).toBe('**alpha*')
+    expect(formatTelegramHtml('*alpha**')).toBe('*alpha**')
+    expect(formatTelegramHtml('__alpha_')).toBe('__alpha_')
+  })
+
+  it('keeps Unicode intraword underscores literal', () => {
+    expect(formatTelegramHtml('слово_раз_два')).toBe('слово_раз_два')
+    expect(formatTelegramHtml('_акцент_')).toBe('<i>акцент</i>')
+  })
+
+  it('preserves whole image spans with markers in alt text and URL', () => {
+    expect(formatTelegramHtml('![a *b* c](https://example.com/_x_/y.png)')).toBe(
+      '![a *b* c](https://example.com/_x_/y.png)',
+    )
+  })
+
+  it('keeps crossed emphasis from producing crossed entities', () => {
+    expect(formatTelegramHtml('**one _two** three_')).toBe('<b>one _two</b> three_')
+    expect(formatTelegramHtml('**valid _nested_ text**')).toBe('<b>valid <i>nested</i> text</b>')
+  })
+
+  it('lets the valid inner link win after a stray opener', () => {
+    expect(formatTelegramHtml('Type [ then open [docs](https://example.com)')).toBe(
+      'Type [ then open <a href="https://example.com">docs</a>',
+    )
+  })
+
+  it('does not collide with private-use text in the source', () => {
+    expect(formatTelegramHtml('\uE0000\uE001 **bold**')).toBe('\uE0000\uE001 <b>bold</b>')
   })
 })

@@ -142,6 +142,8 @@ export declare class StateStore {
      * this host verified the audience. Only a fresh `setAudience(true)` opens it.
      */
     private audienceActive;
+    /** Bumped on every delivery-gate transition; observers detect a closed window. */
+    private deliveryGeneration;
     /** A retiring plugin instance may no longer write bridge state. */
     private revoked;
     constructor(path: string, now?: () => number);
@@ -167,6 +169,8 @@ export declare class StateStore {
     revoke(): void;
     /** Whether this instance has been retired (writes are no longer durable). */
     isRevoked(): boolean;
+    /** The current delivery-gate generation; a change means the gate transitioned. */
+    deliveryEpoch(): number;
     /** Close the in-memory delivery gate without requiring a disk write. */
     closeGate(reason: string): void;
     /** Re-establish the Telegram read cursor without discarding staged actions. */

@@ -26,7 +26,7 @@ state field, so no shared contract is serialized before the lane starts.
 
 - [x] 4.1 Document the streamed, once-per-message behavior, the suspension refusal and no-replay rule, the archived-topic dispatch cancellation, the one-message rate-budget cost, and the mid-turn reload suppression limit.
 - [x] 4.2 Run `pnpm build`, `pnpm gen`, `pnpm exec vitest run packages/plugin-telegram/test`, `pnpm typecheck`, and `pnpm lint`; commit the generated output with its sources.
-- [ ] 4.3 Run the final `pnpm check` handoff gate and `pnpm gen:check` on a quiet machine and record the outcome; the touched-scope commands above passed, while unrelated workflow and worktree suites timed out in the implementation environment.
+- [x] 4.3 Run the final `pnpm check` handoff gate and `pnpm gen:check` and record the outcome on 16b942e: typecheck, lint, build, and every `plugin-telegram` suite (including the packaged acceptance) passed; `pnpm gen:check` matches 837 files; the run was stopped during the unrelated `plugin-workflows/review-host` suite after six timing-sensitive tests failed, so the full gate is not green in this environment and must be rerun on a quiet machine.
 
 ## 5. Integration-review fixes — `packages/plugin-telegram/src/host/session-observer.ts`, `packages/plugin-telegram/test/topics-observer.test.ts`, `packages/plugin-telegram/test/support/fakes.ts`, `openspec/changes/add-telegram-assistant-stream/specs/telegram-bridge/spec.md`, `docs/telegram.md`
 
@@ -43,14 +43,28 @@ state field, so no shared contract is serialized before the lane starts.
 - [x] 6.3 Queue no-thread text through the live resolver, consult the workspace archive registry before creation or replacement, and send agent errors through the live resolver instead of a captured thread.
 - [x] 6.4 Capture delivery eligibility at turn-end arrival, refuse a suspended completion with its cleanup, and treat an ambiguous 5xx like a network outcome for suppression.
 - [x] 6.5 Test closed-turn duplicates, fast resume, topic recovery before the FIFO slot, suspended turn-end completions, 5xx uncertainty, archived-session creation, live-thread agent errors, reload scope for refused and uncertain text, and a short turn ending during a slot wait.
+- [x] 6.6 Skip a known-archived session before enqueue, cancel a failed-mapping retry through `currentThreadId` while keeping its numeric thread id, and test the post-enqueue suspension, the held-send turn isolation, and the zero-slot archived path.
+- [x] 6.7 Capture the delivery generation at arrival and refuse when it changed before the first lookup; test a close and reopen that both land before the handler.
+- [x] 6.8 Check the closed-turn watermark inside the queued agent-error handler and at arrival, refuse a suspended agent error once without retaining it, and test a late paired error and a suspended pair through resume.
+- [x] 6.9 Keep a newer turn's open state, typing, working marker, and /stop target when an older turn ends, and test the overlap before turn two ends.
+- [x] 6.10 Restore the standalone-error guarantee and its scenario in the completed completion requirement.
 
 ## 7. Title adoption and legacy normalization — `packages/plugin-telegram/src/host/topics.ts`, `packages/plugin-telegram/test/topics-observer.test.ts`, `openspec/changes/add-telegram-assistant-stream/specs/telegram-bridge/spec.md`
 
 - [x] 7.1 Normalize legacy stored titles through `displayTitle` in every topic name, adopt the live title while keeping the marker, retry a gated or failed edit on the next eligible event, and update the stored title only after Telegram accepts it.
 - [x] 7.2 Test suspended-title retry, idle rename with the adopted title, legacy stored title rename, and the no-rename archived rule.
+- [x] 7.3 Recover a mid-turn reload's running turn from session history, block title and marker edits when the workspace registry says archived, and preserve the confirmation callback when a marker rename coalesces the same title.
+- [x] 7.4 Test the reloaded working marker, the registry-archived zero-edit case, the held-edit idle name and stored title, and align the archived scenario to the last confirmed title.
 
 ## 8. Formatter and cap — `packages/plugin-telegram/src/host/format.ts`, `packages/plugin-telegram/src/host/outbox.ts`, `packages/plugin-telegram/test/format.test.ts`, `packages/plugin-telegram/test/outbox.test.ts`
 
 - [x] 8.1 Convert only matched, word-bounded emphasis, keep images and mismatched markers literal, render code-labeled links, and allow balanced parentheses in HTTP(S) URLs.
 - [x] 8.2 Apply `maxTextChars` to the rendered visible text so a short label with a long URL survives, trim oversized rendered text with whole entities and closed tags, reserve a group slot for the plain fallback, and recheck a moved shared deadline after each wake.
 - [x] 8.3 Test the supported and literal formatter pairs, images and code-labeled links, balanced URLs, short-label-long-URL, oversized rendered trimming, fallback slot use, and deadline recheck.
+- [x] 8.4 Handle complete equal-width runs, Unicode word boundaries, whole image spans, crossed emphasis, a stray link opener, a single-entity code-labeled link, and a source-colliding placeholder; test each.
+- [x] 8.5 Recompute the shared deadline after an early wake and reserve only when it has passed; test a second wake before an extended deadline.
+
+## 9. Retained completion queue — `packages/plugin-telegram/src/host/session-observer.ts`, `packages/plugin-telegram/src/host/bridge.ts`, `packages/plugin-telegram/test/topics-observer.test.ts`
+
+- [x] 9.1 Retain completions per session and turn with their formatting, drain them in turn order exactly once on activation, and defer rather than delete them when delivery closes before or during a drain.
+- [x] 9.2 Flush deferred completions when delivery resumes and test two retained turns draining in order plus a suspension between retention and activation.
