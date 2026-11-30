@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { reviewAutostartAllows } from '../src/host/index.ts'
+import { Config, reviewAutostartAllows } from '../src/host/index.ts'
 import {
   DEFAULT_REVIEW_QUEUE,
   DEFAULT_REVIEW_TIMEOUT_MS,
@@ -17,6 +17,13 @@ describe('review autostart', () => {
     expect(reviewAutostartAllows(false, undefined)).toBe(true)
     expect(reviewAutostartAllows(false, true)).toBe(true)
     expect(reviewAutostartAllows(false, false)).toBe(false)
+  })
+
+  it('defaults the plugin switch to true', () => {
+    const parsed = (Config as unknown as (value: Record<string, unknown>) => {
+      readonly reviewAutostart?: boolean
+    })({})
+    expect(parsed.reviewAutostart).toBe(true)
   })
 })
 

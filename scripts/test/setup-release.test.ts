@@ -68,6 +68,7 @@ describe('setup release composition', () => {
     expect(workflows.reviewQueue).toMatchObject({ enabled: true, maxAttempts: 3 })
     expect((workflows.reviewQueue as Record<string, unknown>).waitTimeoutMs).toBeUndefined()
     expect((workflows.reviewQueue as Record<string, unknown>).concurrency).toBeUndefined()
+    expect(workflows.reviewAutostart).toBe(false)
     expect((workflows.reviewQueue as Record<string, unknown>).maxQueued).toBeUndefined()
     const parsed = parse(await loadPatch()) as Array<{ insert?: PatchRow[] }> | PatchRow[]
     const rows = parsed.flatMap((entry) => ('insert' in entry ? (entry.insert ?? []) : []))
