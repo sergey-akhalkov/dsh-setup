@@ -45,8 +45,8 @@ pnpm validate:repo
 pnpm dogfood                 # Windows: verify install.ps1 against a copy of the live desktop profile
 ```
 
-An intermediate commit runs a narrow check on the touched package; one full `pnpm check` is the
-release gate after shared-code changes. A change after a passing gate needs a fresh gate; a
+An intermediate commit and a plugin-only handoff run the narrow checks; one full `pnpm check` is the
+shared-code and release gate. A change after a passing gate needs a fresh gate; a
 verdict-only round runs nothing. `.github/workflows/validate.yml` runs on a push to `main`, a PR, or
 manual dispatch; a lane branch without a PR runs no CI, so its local scoped checks are authoritative.
 **Never build while a live review runs**: the dev host reloads the rebuilt plugin, interrupts its

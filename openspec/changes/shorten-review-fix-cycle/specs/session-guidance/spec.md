@@ -4,19 +4,21 @@
 
 ### Requirement: Verification cost per round
 
-The always-on working contract SHALL state that an intermediate commit runs a narrow check, a lane
-handoff runs one full gate covering that handoff's revision, a longer check is launched once and observed
-on the same handle, and a configured verification command outranks this cadence.
+The always-on working contract SHALL state that an intermediate commit runs a narrow check, a handoff
+runs one gate covering that handoff's revision (the full repository gate for a shared-code handoff,
+the narrow scoped check for a plugin-only handoff), a longer check is launched once and observed on the
+same handle, and a configured verification command outranks this cadence.
 
 #### Scenario: Narrow check per intermediate commit
 
 - **WHEN** a turn commits an intermediate fix inside one lane
 - **THEN** the contract directs the check for that lane's touched paths, not the full repository gate
 
-#### Scenario: Full gate per handoff
+#### Scenario: Handoff gate matches the handoff
 
 - **WHEN** a lane is handed to review or integration
-- **THEN** the contract directs one full repository gate for that handoff and does not repeat it per commit
+- **THEN** the contract directs the full repository gate for a shared-code handoff and the narrow
+  scoped check for a plugin-only handoff, and does not repeat it per commit
 
 #### Scenario: The gate covers its revision
 
@@ -42,6 +44,11 @@ on the same handle, and a configured verification command outranks this cadence.
 
 - **WHEN** a blocking check reaches the tool timeout and moves to a background job
 - **THEN** the contract treats the move as an in-progress check rather than a failed verification
+
+#### Scenario: A configured command moves to the background
+
+- **WHEN** a configured verification command starts in the foreground and the executor moves it to a background job at the tool timeout
+- **THEN** the agent observes that job to completion, keeps the gate unsatisfied by the background result, and allows one foreground retry with a sufficient timeout, or reports the gate unmet when no foreground run can complete
 
 ## MODIFIED Requirements
 

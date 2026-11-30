@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "shorten-review-fix-cycle",
+  "scope": "task",
+  "taskId": "b450e21f23417249",
+  "digest": "32cdcca851b1eb0112297f01fda126000518b19829a3a0de72b342780c2c5600",
+  "worktreeDigest": "72c93f9134d6688cbf441cb045a22f9962e1397ded08cf8e0cf4966c648ab7b0",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-11-30T23:46:13.504Z"
+}

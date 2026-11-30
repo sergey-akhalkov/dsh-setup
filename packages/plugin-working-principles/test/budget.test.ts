@@ -295,7 +295,8 @@ describe('always-on contract budget', () => {
       ' ',
     )
     expect(claims).toContain('Check cost: a narrow check per commit')
-    expect(claims).toContain('one full gate at the first handoff')
+    expect(claims).toContain('one full gate at a shared-code handoff')
+    expect(claims).toContain('a plugin-only handoff keeps the narrow check')
     expect(claims).toContain('a configured command outranks')
   })
 })

@@ -26,8 +26,9 @@ every commit. This change closes the verification-cost gap and bounds the suites
 ## What Changes
 
 - The always-on contract SHALL state one new rule for verification cost: a narrow check per intermediate
-  commit, one full gate per handoff on that handoff's revision, a longer check launched once and observed
-  on the same handle, and a configured verification command taking precedence over that cadence.
+  commit, one gate per handoff on that handoff's revision (the full repository gate for shared code, the
+  narrow scoped check otherwise), a longer check launched once and observed on the same handle, and a
+  configured verification command taking precedence over that cadence.
 - The contributor gate documentation SHALL state the same split, so the documented command and the
   contract agree.
 - The suites that dominate a round SHALL be bounded and measured, so the narrow check stays cheap and a

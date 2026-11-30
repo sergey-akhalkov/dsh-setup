@@ -57,7 +57,8 @@ trade a real rule for a duplicate of an existing one.
 ### D3: Verification cost is a contract and contributor-guide concern
 
 `pnpm check` is prescribed by `AGENTS.md` and `docs/contributing.md`, so the split (narrow per
-intermediate commit, full per lane handoff) is edited in the same three places that state the command.
+intermediate commit, full for a shared-code handoff, narrow for a plugin-only handoff) is edited in the
+same three places that state the command.
 A spec requirement states the agent behavior; the docs state the command. Two homes, one rule, no new
 mechanism.
 
@@ -81,17 +82,19 @@ rounds, they are missing evidence.
 A profile that requires a foreground command after a code write would otherwise be unsatisfiable by the
 new cadence: `Owned verification` accepts only a foreground zero-exit result, so a successful background
 run of `pnpm check` proves nothing there. The contract therefore carries one clause — narrow per commit,
-one full gate per handoff on its revision, one launch of a long check, configured command outranks — and
-its 140 bytes are an approved addition inside the 6 300-byte ceiling; the timeout-transition sentence
-added at review still leaves the final rendered contract at 5 949 bytes, 351 bytes under the ceiling
-and well under the 1 575-token budget. The revision clause is what stops the repeated full gates
-without weakening the evidence.
+one full gate for a shared-code handoff or the narrow check for a plugin-only handoff on its revision,
+one launch of a long check, configured command outranks — and its added bytes stay inside the
+6 300-byte ceiling; the final registered section at its largest policy rendering measures 6 216 bytes
+(1 554 estimated tokens), 84 bytes under the ceiling and well under the 1 575-token budget. A
+configured command that the executor moves to the background keeps the gate unmet: the agent observes
+that job and retries once in the foreground with enough timeout, or reports the gate unmet. The
+revision clause is what stops the repeated full gates without weakening the evidence.
 
 ## Risks / Trade-offs
 
-- A narrow check can miss cross-package breakage → the full gate still runs once per lane handoff, and CI
-  runs it on a pull request or a `main` push. A lane branch without a pull request relies on the local
-  handoff gate, which task 2.1 states.
+- A narrow check can miss cross-package breakage → the full gate still runs once per shared-code
+  handoff, and CI runs it on a pull request or a `main` push. A lane branch without a pull request
+  relies on the local handoff gate, which task 2.1 states.
 - Contract text can exceed the 6 300-byte section budget → the budget test measures the largest provider
   value, and the added rule is an addition inside the approved ceiling.
 - Bounding a suite can weaken it → assertions stay; only the fixture cost changes, and the suite keeps its
