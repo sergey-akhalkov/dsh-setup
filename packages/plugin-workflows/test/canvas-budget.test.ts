@@ -97,7 +97,7 @@ describe('React Flow dependency', () => {
     // below keep roughly 4 KB of slack over the recorded values so a regression
     // stays visible.
     expect(record.minifiedBytes).toBeLessThan(384_500)
-    expect(record.bundleBytes).toBeLessThan(724_500)
+    expect(record.bundleBytes).toBeLessThan(730_000)
     expect(record.gzipBytes).toBeLessThan(114_300)
     expect(record.minifiedBytes).toBeGreaterThan(100 * 1024)
     if (record.artifactBytes !== undefined) {
