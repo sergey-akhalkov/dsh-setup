@@ -971,6 +971,17 @@ async function reviewCloseStatus(workspace, change, definition, step, run, openR
             return { uncovered: [], live: [run.id] };
         if (siblingLiveRunId !== undefined)
             return { uncovered: [], live: [siblingLiveRunId] };
+        // A parked review step with no verdict and no live reviewer is an obligation,
+        // not a live review: the close names the explicit start the owner runs.
+        if (step.executor === 'review') {
+            return {
+                uncovered: [
+                    `the ${definition.id} review step "${step.id}" has not started; start it with ${reviewStartCommand(change, retryReviewDefinitionId(definition))}`,
+                ],
+                live: [],
+                ...(dispatchFailure === undefined ? {} : { failure: dispatchFailure }),
+            };
+        }
         return undefined;
     }
     const units = await reviewUnits(workspace, change, taskUnitSettlementOf(workspace, definition, step));
@@ -8314,7 +8325,11 @@ export function apply(ctx, config = {}) {
                                     const taskUnit = { covered: entry.covered, missing: [task] };
                                     if (liveUnitRuns(name, taskUnit, taskOpenRuns, false).length > 0)
                                         continue;
-                                    dueUnit = taskUnit;
+                                    // The expanded task carries its own settlement, so its
+                                    // refusal names the verdict, digest, record, and retry.
+                                    const settlement = await settledUnitOf(name, taskUnit);
+                                    dueUnit =
+                                        settlement === undefined ? taskUnit : { ...taskUnit, settled: settlement };
                                     break;
                                 }
                                 if (dueUnit !== undefined)
