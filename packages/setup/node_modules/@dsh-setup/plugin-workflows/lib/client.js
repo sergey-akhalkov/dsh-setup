@@ -14048,6 +14048,9 @@ window.__ModuleLoader__.load({
     function openReviewEntries(entries) {
       return entries.filter((entry) => entry.state !== "settled");
     }
+    function markEntry(entries) {
+      return entries.find((entry) => entry.state !== "waiting");
+    }
     function reviewMarkView(entry, t) {
       if (entry.state === "waiting") {
         return {
@@ -14311,11 +14314,10 @@ window.__ModuleLoader__.load({
     }
     var MARK_CSS = `
     .dsh-wf-review-mark { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none; }
-    .dsh-wf-review-ring { box-sizing: border-box; width: 12px; height: 12px; border: 1.5px solid var(--dsw-alias-label-secondary); border-radius: 50%; }
     `;
     function SidebarReviewMark(props) {
       const entries = useLiveReviews(props.sessionId);
-      const entry = entries[0];
+      const entry = markEntry(entries);
       if (entry === void 0) return null;
       const view = reviewMarkView(entry, props.t);
       return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(
@@ -14328,7 +14330,7 @@ window.__ModuleLoader__.load({
           title: view.tooltip,
           children: [
             /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("style", { children: MARK_CSS }),
-            view.waiting ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dsh-wf-review-ring", "aria-hidden": "true" }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives10.StateDot, { state: "ongoing", size: 14 })
+            /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives10.StateDot, { state: "ongoing", size: 14 })
           ]
         }
       );

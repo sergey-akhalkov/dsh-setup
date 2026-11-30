@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  markEntry,
   openReviewEntries,
   reviewMarkView,
   sameEntries,
@@ -88,5 +89,12 @@ describe('session review mark', () => {
     expect(openReviewEntries([settled])).toEqual([])
     // The header feed still sees it; only the live sidebar mark filters it out.
     expect(openReviewEntries([entry(), settled])).toEqual([entry()])
+  })
+
+  it('leaves an idle session mark-free for a waiting review', () => {
+    expect(markEntry([entry({ state: 'waiting' })])).toBeUndefined()
+    const running = entry({ state: 'live', runId: 'run-live' })
+    expect(markEntry([entry({ state: 'waiting' }), running])).toBe(running)
+    expect(markEntry([entry({ state: 'starting' })])?.state).toBe('starting')
   })
 })

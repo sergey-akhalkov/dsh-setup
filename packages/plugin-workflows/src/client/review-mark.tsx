@@ -2,6 +2,7 @@ import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import { type ReactNode, useEffect, useState } from 'react'
 import {
   type LiveReviewState,
+  markEntry,
   openReviewEntries,
   reviewMarkView,
   sameEntries,
@@ -16,10 +17,9 @@ import {
 
 /**
  * The session row's review mark: the shell's own ongoing state dot while a review
- * the session owns is starting or running, and a static hollow ring while it
- * waits on a covering review. The seat renders only on an idle row, so it never
- * competes with the turn spinner; the mark is non-interactive and carries its
- * meaning in the accessible name and the tooltip.
+ * the session owns is starting or running. A waiting review has no work in this
+ * session, so an idle row shows no mark for it; the mark is non-interactive and
+ * carries its meaning in the accessible name and the tooltip.
  */
 
 const store = createLiveReviewStore(
@@ -70,7 +70,6 @@ export function useLiveReviews(
 
 const MARK_CSS = `
 .dsh-wf-review-mark { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none; }
-.dsh-wf-review-ring { box-sizing: border-box; width: 12px; height: 12px; border: 1.5px solid var(--dsw-alias-label-secondary); border-radius: 50%; }
 `
 
 /** The `sidebar.session.row.leading` occupant: absent unless this session holds a review. */
@@ -79,7 +78,7 @@ export function SidebarReviewMark(props: {
   readonly t: (key: string) => string
 }): ReactNode {
   const entries = useLiveReviews(props.sessionId)
-  const entry = entries[0]
+  const entry = markEntry(entries)
   if (entry === undefined) return null
   const view = reviewMarkView(entry, props.t)
   return (
@@ -91,11 +90,7 @@ export function SidebarReviewMark(props: {
       title={view.tooltip}
     >
       <style>{MARK_CSS}</style>
-      {view.waiting ? (
-        <span className="dsh-wf-review-ring" aria-hidden="true" />
-      ) : (
-        <StateDot state="ongoing" size={14} />
-      )}
+      <StateDot state="ongoing" size={14} />
     </span>
   )
 }

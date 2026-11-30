@@ -67,6 +67,14 @@ export function openReviewEntries(entries: readonly ReviewEntry[]): readonly Liv
   return entries.filter((entry): entry is LiveReviewEntry => entry.state !== 'settled')
 }
 
+/**
+ * The one review the session-row mark may show: a starting or running review.
+ * A waiting review has no work in this session, so an idle row shows no mark.
+ */
+export function markEntry(entries: readonly LiveReviewEntry[]): LiveReviewEntry | undefined {
+  return entries.find((entry) => entry.state !== 'waiting')
+}
+
 export interface ReviewMarkView {
   /** The accessible name: `Review running: <unit>` or `Waiting for review: <unit>`. */
   readonly label: string
