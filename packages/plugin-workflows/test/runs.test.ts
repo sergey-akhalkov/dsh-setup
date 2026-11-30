@@ -45,6 +45,7 @@ import {
   pruneRuns,
   readAuthenticatedRun,
   requestStep,
+  reviewContextWithinBound,
   runLimitExceeded,
   runPath,
   runsDirectory,
@@ -506,6 +507,12 @@ describe('run limits and scoping', () => {
     expect(Buffer.byteLength(JSON.stringify(bounded), 'utf8')).toBeLessThan(200)
     const small = { name: 'auth' }
     expect(boundContext(small)).toEqual(small)
+    // Automatic and explicit starts size the same unit differently: the explicit
+    // form reserves its consumed marker, which can be the last few bytes.
+    const base = { name: 'auth', taskIds: ['a'.repeat(200)] }
+    const limit = Buffer.byteLength(JSON.stringify(base), 'utf8')
+    expect(reviewContextWithinBound(base, limit)).toBe(true)
+    expect(reviewContextWithinBound({ ...base, explicitReview: true }, limit)).toBe(false)
     const created = createRun({
       definition: 'change-intake',
       trigger: 'tool.pre-execute',

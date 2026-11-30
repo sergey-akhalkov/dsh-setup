@@ -9,6 +9,7 @@ import {
   resolveTaskSection,
   sectionCoverage,
   sectionRecordId,
+  sectionSelectable,
   taskIdOf,
 } from '../src/host/tasks.ts'
 
@@ -48,6 +49,17 @@ describe('section selectors', () => {
       ).toEqual(['Unchecked follow-up'])
     }
     expect(sectionRecordId('1')).toMatch(/^[0-9a-f]{16}$/u)
+  })
+
+  it('keeps unnumbered headings distinct by their record id', () => {
+    const plan = '# Tasks\n\n## Alpha lane\n\n- [x] 1.1 A\n\n## Beta lane\n\n- [x] 1.2 B\n'
+    const alpha = resolveTaskSection(plan, sectionRecordId('Alpha lane'), 'auth')
+    const beta = resolveTaskSection(plan, sectionRecordId('Beta lane'), 'auth')
+    expect(alpha.title).toBe('Alpha lane')
+    expect(beta.title).toBe('Beta lane')
+    // A duplicate unnumbered heading is ambiguous and never selectable.
+    const duplicate = '# Tasks\n\n## Same lane\n\n- [x] 1.1 A\n\n## Same lane\n\n- [x] 1.2 B\n'
+    expect(sectionSelectable(duplicate, 'Same lane')).toBe(false)
   })
 
   it('rejects an unknown section and a section with no checked task', () => {

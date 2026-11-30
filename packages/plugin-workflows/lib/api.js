@@ -586,11 +586,15 @@ export function createWorkflowRoutes(services) {
                 // form stays session-attributed, and its start command is user-facing
                 // text that must not carry the workspace path off the host.
                 for (const entry of feed.due ?? []) {
-                    if (single === undefined && !sessions.has(entry.session))
+                    // Every session that observed the obligation sees it, not only the one
+                    // whose evaluation recorded it last.
+                    const rowSessions = entry.sessions ?? [entry.session];
+                    if (single === undefined && !rowSessions.some((session) => sessions.has(session)))
                         continue;
                     if (!validReviewIdentity(entry.change) ||
                         !validReviewIdentity(entry.definition) ||
-                        (entry.session !== '' && !validReviewIdentity(entry.session))) {
+                        (entry.session !== '' && !validReviewIdentity(entry.session)) ||
+                        rowSessions.some((session) => !validReviewIdentity(session))) {
                         continue;
                     }
                     const label = entry.label === undefined
@@ -599,9 +603,8 @@ export function createWorkflowRoutes(services) {
                     const title = entry.title === undefined
                         ? undefined
                         : sanitizeReviewTextForWorkspace(entry.title, workspace, 80) || undefined;
-                    // The stored command can embed user-authored plan text, which may carry
-                    // a machine path; keep the redaction. The selector needs a resolvable
-                    // bounded identifier before it can be served intact.
+                    // The command carries a bounded record id, so redaction cannot rewrite
+                    // or truncate its selector; it stays as defense in depth.
                     const command = sanitizeReviewTextForWorkspace(entry.command, workspace, 4096);
                     if (command === '')
                         continue;
