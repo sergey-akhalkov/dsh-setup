@@ -828,13 +828,18 @@ describe('retained review selection and disk safety', () => {
       await writeJson(
         workspace,
         `.dsh/workflows/records/spec-review/${change}/spec.json`,
-        recordValue('e'.repeat(64), {
-          change,
-          runId: `run-${change}`,
-          session: 'session-1',
-          time: '2026-11-18T21:00:00.000Z',
-          ...identity,
-        }),
+        recordValue(
+          'e'.repeat(64),
+          Object.assign(
+            {
+              change,
+              runId: `run-${change}`,
+              session: 'session-1',
+              time: '2026-11-18T21:00:00.000Z',
+            },
+            identity,
+          ),
+        ),
       )
     }
     await writeJson(

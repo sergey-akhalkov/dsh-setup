@@ -203,7 +203,7 @@ export function ReviewsControl(props: {
     const next = new Set(dismissed)
     next.add(reviewSignature(entry))
     if (rows.length === 1 && rows[0] === entry) {
-      pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current)
+      pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current) ?? null
     }
     publishDismissed(next)
   }
@@ -212,7 +212,7 @@ export function ReviewsControl(props: {
     const next = new Set(dismissed)
     for (const entry of finished) next.add(reviewSignature(entry))
     if (finished.length === rows.length) {
-      pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current)
+      pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current) ?? null
     }
     publishDismissed(next)
   }
