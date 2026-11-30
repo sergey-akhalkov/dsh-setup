@@ -2,7 +2,7 @@
  * Root-session observation: topic lifecycle, completion and error
  * notifications, turn tracking for /stop, and archive reconciliation input.
  */
-import type { Outbox } from './outbox.js';
+import { type Outbox } from './outbox.js';
 import { type SessionEventLike, type SessionLike } from './surfaces.js';
 import type { TopicManager } from './topics.js';
 /** Observer seams. */

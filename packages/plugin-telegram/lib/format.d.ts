@@ -5,10 +5,12 @@
  */
 /** Convert the supported Markdown subset to Telegram HTML. */
 export declare function formatTelegramHtml(text: string): string;
+/** Telegram's per-message visible-text limit, in UTF-16 code units. */
+export declare const TELEGRAM_TEXT_LIMIT = 4096;
 /**
- * Trim rendered HTML to a visible-character budget, keeping tags and entities
- * whole and closing any tag open at the cut. The marker is appended after the
- * closed tags and counts against the budget.
+ * Trim rendered HTML to a visible-character and UTF-16 budget, keeping tags and
+ * entities whole, closing any tag open at the cut, and preserving surrogate
+ * pairs. The marker is appended after the closed tags and counts as well.
  */
 export declare function trimFormattedHtml(html: string, maxChars: number, marker: string): string;
 /**

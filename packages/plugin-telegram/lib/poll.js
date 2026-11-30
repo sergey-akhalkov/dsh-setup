@@ -60,8 +60,9 @@ export class PollLoop {
                 this.options.onGap?.();
             }
             const offset = this.options.currentOffset();
+            const staging = this.options.stagingOffset?.() ?? offset;
             const reset = this.options.shouldResetCursor?.() === true;
-            const updates = await this.options.getUpdates(reset ? undefined : offset === 0 ? undefined : offset, this.options.pollTimeoutSec, controller.signal);
+            const updates = await this.options.getUpdates(reset ? undefined : staging === 0 ? undefined : staging, this.options.pollTimeoutSec, controller.signal);
             const fetchedAt = this.now();
             const previousSuccess = this.lastSuccessAt;
             this.lastSuccessAt = fetchedAt;

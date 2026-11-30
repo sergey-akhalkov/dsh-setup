@@ -665,7 +665,7 @@ describe('startup delivery gate and durable page handling', () => {
         text: '/stop',
         threadId,
         chatId: harness.chatId,
-        replyTo: { text: 'Pick [#abcdef12.abcdef]' },
+        replyTo: { text: 'Pick [#abcdef12.abcdef]', messageId: 5 },
       }),
     ])
     expect(harness.controller.cancelled).toEqual([])
@@ -1551,7 +1551,7 @@ describe('additional security regressions', () => {
         text: '/stop',
         threadId,
         chatId: harness.chatId,
-        replyTo: { text: 'Pick [#abcdef12.abcdef]' },
+        replyTo: { text: 'Pick [#abcdef12.abcdef]', messageId: 5 },
       }),
     ])
     expect(harness.controller.cancelled).toEqual([])
@@ -2096,7 +2096,7 @@ describe('additional security regressions', () => {
         text: 'the real answer',
         threadId,
         chatId: harness.chatId,
-        replyTo: { text: 'Pick [#abcdef12.abcdef]', threadId },
+        replyTo: { text: 'Pick [#abcdef12.abcdef]', threadId, messageId: 5 },
       }),
     ])
     expect(harness.userQuestions.answers).toHaveLength(1)
@@ -2215,5 +2215,193 @@ describe('additional security regressions', () => {
     )
     expect(isAbsentSessionError({ message: 'session abc was not found' })).toBe(true)
     expect(isInvalidRequestError({ code: 'request/invalid', message: 'bad' })).toBe(true)
+  })
+
+  it('closes the gate from the member count before the next lookup completes', async () => {
+    const harness = createHarness()
+    harness.telegram.memberCount = 3
+    let lookups = 0
+    harness.telegram.getChatMember = async () => {
+      lookups += 1
+      throw new Error('the membership lookup must not run')
+    }
+    await expect(harness.bridge.verifyAudience()).resolves.toBe(false)
+    expect(lookups).toBe(0)
+    expect(harness.state.state.deliverySuspended).toBe(true)
+    await expect(harness.outbox.send(undefined, 'not sent')).rejects.toMatchObject({
+      code: 'suspended',
+    })
+    expect(harness.telegram.sent.some((message) => message.text === 'not sent')).toBe(false)
+  })
+
+  it('answers a cold continued call from the controller projection without a pending lookup', async () => {
+    const harness = createHarness()
+    const cold = harness.sessionQuery.add(new FakeSession('cold-session'))
+    harness.controller.items = [
+      {
+        sessionId: 'cold-session',
+        projections: {
+          values: { userQuestions: { active: [{ callId: 'call-cold', state: 'continued' }] } },
+        },
+      },
+    ]
+    harness.controller.agents.set('cold-session', { id: 'cold-session', session: cold })
+    const answers: string[] = []
+    const answerLate = createAnswerLate({
+      controller: harness.controller,
+      sessions: new FakeSessions(),
+      userQuestions: {
+        answer: (_agent, callId) => {
+          answers.push(callId)
+          return true
+        },
+      },
+      sessionQuery: harness.sessionQuery,
+    })
+    const answer = { answers: [{ id: 'q1', selected: ['Yes'] }] }
+    await expect(answerLate('cold-session', 'call-cold', answer)).resolves.toBe('answered')
+    expect(answers).toEqual(['call-cold'])
+    // An exact recorded answer in the cold log closes the call before attachment.
+    cold.push(questionReply('call-cold'))
+    await expect(answerLate('cold-session', 'call-cold', answer)).resolves.toBe('closed')
+  })
+
+  it('re-resolves a cold session title and running state for a selection', async () => {
+    const harness = createHarness()
+    harness.controller.items = [{ sessionId: 'cold-session', running: false }]
+    harness.sessionQuery.add(new FakeSession('cold-session'))
+    harness.titles.titles.set('cold-session', 'Cold Idle')
+    await harness.bridge.handleUpdates([callbackUpdate(1, 'sel:cold-session')])
+    expect(harness.telegram.topics[0]?.name).toBe('💤 Cold Idle')
+    expect(harness.telegram.sent.some((message) => message.text.includes('now follows'))).toBe(true)
+  })
+
+  it('does not confirm a selection whose mapping was archived during creation', async () => {
+    const harness = createHarness()
+    harness.controller.items = [{ sessionId: 'cold-session' }]
+    harness.sessionQuery.add(new FakeSession('cold-session'))
+    harness.titles.titles.set('cold-session', 'Cold Archived')
+    const original = harness.topics.ensure.bind(harness.topics)
+    harness.topics.ensure = async (...args) => {
+      const topic = await original(...args)
+      harness.topics.archive(args[0])
+      return topic
+    }
+    await harness.bridge.handleUpdates([callbackUpdate(1, 'sel:cold-session')])
+    const texts = harness.telegram.sent.map((message) => message.text)
+    expect(texts.some((text) => text.includes('now follows'))).toBe(false)
+    expect(texts.some((text) => text.includes('archived'))).toBe(true)
+  })
+
+  it('opens a new stream after a quiet week even when the reused id is not lower', async () => {
+    const harness = createHarness()
+    harness.state.save((state) => {
+      state.offset = 10
+      state.lastUpdateAt = harness.clock.time - UPDATE_CURSOR_RESET_MS - 1
+    })
+    await harness.bridge.handleUpdates([messageUpdate(12, { fromId: 999 })])
+    expect(harness.state.state.stream).toBe(1)
+    expect(harness.state.state.offset).toBe(13)
+  })
+
+  it('counts every recovered outcome before receipts are evicted at the cap', async () => {
+    const harness = createHarness()
+    const total = 105
+    const ids = Array.from({ length: total }, (_value, index) => `s-${String(index)}`)
+    harness.workspace.archivedSessionIds = ids
+    harness.sessionQuery.inspectSession = async (sessionId, read) =>
+      read(
+        new FakeSession(sessionId, {
+          events: [
+            event('user/message', {
+              role: 'user',
+              source: { kind: 'user', rpcId: `req-${sessionId}` },
+            }),
+          ],
+        }),
+      )
+    harness.state.stage(
+      ids.map((sessionId, index) => ({
+        stream: 0,
+        updateId: index + 1,
+        offset: index + 2,
+        kind: 'prompt' as const,
+        status: 'staged' as const,
+        createdAt: 0,
+        text: 'recovered',
+        sessionId,
+        threadId: 10 + index,
+        requestId: `req-${sessionId}`,
+      })),
+    )
+    await harness.bridge.start()
+    const report = harness.telegram.sent.find((message) =>
+      message.text.includes('Archive reconcile'),
+    )
+    expect(report?.text).toContain(`${String(total)} delivered`)
+  })
+
+  it('routes a superseded copy and a retired record to their notices', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.titles.titles.set('session-a', 'Stale replies')
+    const threadId = await readyTopic(harness, 'session-a', 'Stale replies')
+    harness.state.save((state) => {
+      state.questions['abcdef12'] = {
+        callRef: 'abcdef12',
+        callId: 'call-1',
+        sessionId: 'session-a',
+        threadId,
+        copyId: 'ffffff',
+        messageId: 5,
+        questions: [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }], multiSelect: false }],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    // The quoted copy is superseded by the recorded copy id.
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, {
+        text: 'answer to the old copy',
+        threadId,
+        chatId: harness.chatId,
+        replyTo: { text: 'Pick [#abcdef12.abcdef]', threadId, messageId: 5 },
+      }),
+    ])
+    expect(harness.telegram.sent.some((message) => message.text.includes('superseded'))).toBe(true)
+    expect(harness.userQuestions.answers).toHaveLength(0)
+    // A verified quote of the wrong message identity is stale too.
+    await harness.bridge.handleUpdates([
+      messageUpdate(2, {
+        text: 'answer the wrong message',
+        threadId,
+        chatId: harness.chatId,
+        replyTo: { text: 'Pick [#abcdef12.ffffff]', threadId, messageId: 4 },
+      }),
+    ])
+    expect(harness.userQuestions.answers).toHaveLength(0)
+    expect(
+      harness.telegram.sent.filter((message) => message.text.includes('superseded')),
+    ).toHaveLength(2)
+    // A retired record still earns its closed notice instead of silence.
+    harness.state.save((state) => {
+      delete state.questions['abcdef12']
+    })
+    await harness.bridge.handleUpdates([
+      messageUpdate(3, {
+        text: 'late answer',
+        threadId,
+        chatId: harness.chatId,
+        replyTo: { text: 'Pick [#abcdef12.ffffff]', threadId, messageId: 5 },
+      }),
+    ])
+    expect(harness.telegram.sent.some((message) => message.text.includes('no longer open'))).toBe(
+      true,
+    )
+    expect(harness.userQuestions.answers).toHaveLength(0)
   })
 })

@@ -96,7 +96,9 @@ export function openTurnOf(events) {
 }
 /** Whether a session is a root session (not a subagent child or fork child). */
 export function isRootSession(session) {
-    return session.header.origin !== 'subagent' && session.header.isSeeded !== true;
+    return (session.header.origin !== 'subagent' &&
+        session.header.isSeeded !== true &&
+        session.header.parentSession === undefined);
 }
 /** The tool-call id a session event settles, for late-question checks. */
 export function settledQuestionCallOf(event) {

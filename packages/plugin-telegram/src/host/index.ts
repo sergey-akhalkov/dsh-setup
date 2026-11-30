@@ -32,7 +32,7 @@ import type {
 } from './surfaces.js'
 import { isRootSession, questionStateFrom } from './surfaces.js'
 import { TelegramClient } from './telegram-client.js'
-import { TopicCreationFailedError, TopicManager } from './topics.js'
+import { TopicCreationFailedError, TopicExcludedError, TopicManager } from './topics.js'
 
 /** Cordis plugin name, equal to the package name. */
 export const name = '@dsh-setup/plugin-telegram'
@@ -92,6 +92,16 @@ export function createAnswerLate(
     let projection: unknown = deps.userQuestions.pending?.(sessionId, callId)
     if (projection !== undefined) {
       projection = { ...(projection as Record<string, unknown>), callId }
+    } else {
+      // The optional per-call lookup can be absent after a restart; the controller
+      // list projection is affirmative continuation evidence too.
+      try {
+        const listed = await deps.controller.list({})
+        projection = listed.items.find((item) => item.sessionId === sessionId)?.projections?.values
+          ?.userQuestions
+      } catch {
+        projection = undefined
+      }
     }
     const live = deps.sessions.get(sessionId)
     if (live !== undefined) {
@@ -241,9 +251,13 @@ export function apply(ctx: Context, config: Config = {}): void {
       (session !== undefined && !isRootSession(session)) ||
       topics.isArchived(sessionId) ||
       workspaceRegistry?.archivedSessionIds.includes(sessionId) === true
-    if (excluded) return undefined
+    if (excluded) {
+      // The brokers pass the downstream answer through unchanged for this class.
+      throw new TopicExcludedError(`the session ${sessionId} has no Telegram destination`)
+    }
     throw new TopicCreationFailedError(`topic creation failed for ${sessionId}`)
   }
+  const activeThread = (sessionId: string): number | undefined => topics.currentThreadId(sessionId)
   const answerLate = createAnswerLate({
     controller,
     sessions,
@@ -258,6 +272,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     isEligible: eligible,
     hasLiveClient: () => typertGateway?.hasLiveClient() ?? false,
     ensureTopic,
+    activeThread,
     answerLate,
     questionTtlMs: resolvedConfig.questionTtlMs,
     maxTextChars: resolvedConfig.maxTextChars,
@@ -271,6 +286,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     isEligible: eligible,
     hasLiveClient: () => typertGateway?.hasLiveClient() ?? false,
     ensureTopic,
+    activeThread,
     approvalWaitMs: resolvedConfig.approvalWaitMs,
     maxTextChars: resolvedConfig.maxTextChars,
     logger: logger as BridgeLogger,

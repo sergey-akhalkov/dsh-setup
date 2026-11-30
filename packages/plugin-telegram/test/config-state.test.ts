@@ -640,6 +640,80 @@ describe('durable bridge state', () => {
     expect(complete.boundChatId).toBe(-100)
   })
 
+  it('retires deferred archive renames on a rebind and an owner change', () => {
+    const store = new StateStore(tempPath())
+    store.confirmIdentity(900, 42)
+    store.bind(-100)
+    store.save((state) => {
+      state.archiveRenames.old = { threadId: 7, title: 'old title', updatedAt: 1 }
+    })
+    store.rebind(-200, { stream: 0, updateId: 5, offset: 6 })
+    expect(store.state.archiveRenames).toEqual({})
+    store.save((state) => {
+      state.archiveRenames.stale = { threadId: 7, title: 'stale title', updatedAt: 1 }
+    })
+    store.confirmIdentity(900, 43)
+    expect(store.state.archiveRenames).toEqual({})
+  })
+
+  it('preserves later-stream entries and the current cursor for an older /start', () => {
+    const store = new StateStore(tempPath())
+    store.confirmIdentity(900, 42)
+    store.bind(-100)
+    store.save((state) => {
+      state.stream = 1
+      state.offset = 50
+      state.uncommittedOffset = 60
+      state.inbox = [
+        {
+          stream: 0,
+          updateId: 10,
+          offset: 11,
+          kind: 'command',
+          command: 'start',
+          status: 'staged',
+          createdAt: 0,
+          args: { chatId: -200 },
+        },
+        {
+          stream: 1,
+          updateId: 60,
+          offset: 61,
+          kind: 'command',
+          command: 'sessions',
+          status: 'staged',
+          createdAt: 0,
+        },
+      ]
+    })
+    store.rebind(-200, { stream: 0, updateId: 10, offset: 11 })
+    expect(store.state.stream).toBe(1)
+    expect(store.state.offset).toBe(50)
+    expect(store.state.inbox.map((entry) => entry.command)).toEqual(['sessions'])
+    expect(store.state.uncommittedOffset).toBe(61)
+  })
+
+  it('restores an active mapping without a thread as a retryable failure', () => {
+    const parsed = parseState({
+      version: 1,
+      topics: {
+        broken: { sessionId: 'broken', threadId: null, title: 'Broken', status: 'active' },
+      },
+    })
+    expect(parsed.topics.broken?.status).toBe('failed')
+    expect(parsed.topics.broken?.lastError).toContain('no thread')
+  })
+
+  it('retires a legacy pending notice without a provable group binding', () => {
+    const parsed = parseState({
+      version: 1,
+      pendingNotices: [{ text: 'legacy unscoped' }, { text: 'scoped', chatId: -100, threadId: 5 }],
+    })
+    expect(parsed.pendingNotices).toHaveLength(1)
+    expect(parsed.pendingNotices[0]?.chatId).toBe(-100)
+    expect(parsed.pendingNotices[0]?.text).toBe('scoped')
+  })
+
   it('preserves the last update time across a bind and a rebind', () => {
     const store = new StateStore(tempPath())
     store.save((state) => {

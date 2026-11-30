@@ -34,6 +34,8 @@ export declare function fitSettlementText(original: string, outcome: string, mar
 export interface ParsedCommand {
     readonly command: string;
     readonly args: readonly string[];
+    /** The `@username` addressee, kept so a command for another bot stays inert. */
+    readonly addressee?: string;
 }
 /** Parse `/command args`; undefined for ordinary text. */
 export declare function parseCommand(text: string): ParsedCommand | undefined;
@@ -58,6 +60,8 @@ export type MessageAction = {
     readonly marker: ActionMarker;
     readonly text: string;
     readonly threadId: number;
+    /** The quoted bot message id, persisted so a replay can verify the copy. */
+    readonly quotedMessageId: number;
 } | {
     readonly kind: 'prompt';
     readonly sessionId: string;
@@ -76,6 +80,8 @@ export interface RoutingContext {
     readonly boundChatId: number | undefined;
     /** The verified bot user id; a quoted marker must come from this bot. */
     readonly botId?: number;
+    /** The verified bot username; a command for another bot is inert. */
+    readonly botUsername?: string;
     readonly topics: readonly TopicRecord[];
 }
 /** The call reference encoded in one actionable callback payload. */

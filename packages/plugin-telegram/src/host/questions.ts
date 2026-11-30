@@ -52,6 +52,8 @@ export interface QuestionBrokerOptions {
   readonly ensureTopic: (
     sessionId: string,
   ) => Promise<{ readonly threadId: number | null } | undefined>
+  /** The live active unarchived thread; absent means no Telegram copy may land. */
+  readonly activeThread?: (sessionId: string) => number | undefined
   readonly answerLate: (
     sessionId: string,
     callId: string,
@@ -834,11 +836,19 @@ export class QuestionBroker {
       return Promise.reject(signal.reason)
     }
     if (topicError !== undefined && !(topicError instanceof TopicCreationFailedError)) {
+      // An excluded session has no Telegram destination by policy: pass the
+      // downstream answer through unchanged instead of declaring an outage.
       return downstream
     }
-    if (topicError !== undefined || topic === undefined || topic.threadId === null) {
+    if (topicError !== undefined) {
       return await this.settleWithoutOffer(gui, guiResult, signal)
     }
+    if (topic === undefined || topic.threadId === null) return downstream
+    // Re-resolve the live active unarchived mapping; an archive during the lookup
+    // must not leave a detached offer pointing at a retired thread.
+    const activeThread = this.options.activeThread?.(agent.session.id)
+    if (this.options.activeThread !== undefined && activeThread === undefined) return downstream
+    const threadId = activeThread ?? topic.threadId
     // Expire overdue continued records before their slots count against the cap.
     this.pruneExpired()
     const openCount = Object.values(this.options.state.state.questions).filter(
@@ -862,7 +872,7 @@ export class QuestionBroker {
       callRef,
       callId: this.callIdOf(request) ?? `telegram-question-${callRef}`,
       sessionId: agent.session.id,
-      threadId: topic.threadId,
+      threadId,
       copyId,
       messageId: null,
       questions: request.questions.map(serializeQuestion),
@@ -1006,11 +1016,14 @@ export class QuestionBroker {
     const copyId = this.generateId(6)
     if (!actionableBudgetFits(actionMarker(callRef, copyId), this.options.maxTextChars)) return
     if (this.options.chatId() === undefined) return
+    // The session may have been archived while the lookup was detached.
+    const activeThread = this.options.activeThread?.(agent.session.id)
+    if (this.options.activeThread !== undefined && activeThread === undefined) return
     const record: QuestionRecord = {
       callRef,
       callId: this.callIdOf(request) ?? `telegram-question-${callRef}`,
       sessionId: agent.session.id,
-      threadId: topic.threadId,
+      threadId: activeThread ?? topic.threadId,
       copyId,
       messageId: null,
       questions: request.questions.map(serializeQuestion),
@@ -1180,13 +1193,23 @@ export class QuestionBroker {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       // A rollback may have detached the captured record; the durable copy wins.
       if (this.currentCopy(record.callRef, record.copyId) === undefined) return true
+      // The active unarchived mapping is authoritative at dispatch; an archive
+      // that landed after the lookup must not receive the question.
+      const activeThread = this.options.activeThread?.(record.sessionId)
+      if (this.options.activeThread !== undefined && activeThread === undefined) {
+        this.retireRecord(record)
+        return false
+      }
+      if (activeThread !== undefined) record.threadId = activeThread
       const parts = renderQuestionParts(record, this.options.maxTextChars)
       let firstId: number | null = null
       let keyboardId: number | null = null
+      // Creation can repair a missing thread; the accepted copy follows its real thread.
+      let deliveredThread: number | null = null
       let failed: unknown
       for (const part of parts) {
         if (this.currentCopy(record.callRef, record.copyId) === undefined) {
-          await this.reconcileDelivery(record, firstId, keyboardId)
+          await this.reconcileDelivery(record, firstId, keyboardId, deliveredThread)
           return true
         }
         // Reserve room for the full marker so a cap cannot strip the call identity.
@@ -1204,22 +1227,24 @@ export class QuestionBroker {
           if (part.keyboard !== undefined && keyboardId === null) {
             keyboardId = message.message_id
           }
+          // A thread repair can redirect the send; the accepted copy lives there.
+          deliveredThread = message.message_thread_id ?? record.threadId
         } catch (error) {
           failed = error
           break
         }
         if (this.currentCopy(record.callRef, record.copyId) === undefined) {
           // A settlement or rollback raced the send: reconcile the accepted part and stop.
-          await this.reconcileDelivery(record, firstId, keyboardId)
+          await this.reconcileDelivery(record, firstId, keyboardId, deliveredThread)
           return true
         }
       }
       if (this.currentCopy(record.callRef, record.copyId) === undefined) {
-        await this.reconcileDelivery(record, firstId, keyboardId)
+        await this.reconcileDelivery(record, firstId, keyboardId, deliveredThread)
         return true
       }
       if (failed === undefined) {
-        await this.reconcileDelivery(record, firstId, keyboardId)
+        await this.reconcileDelivery(record, firstId, keyboardId, deliveredThread)
         return true
       }
       if (
@@ -1254,11 +1279,12 @@ export class QuestionBroker {
     return false
   }
 
-  /** Save the accepted part ids and retrieve any settlement that waited for them. */
+  /** Save the accepted part ids, their real destination thread, and any settlement. */
   private async reconcileDelivery(
     record: QuestionRecord,
     firstId: number | null,
     keyboardId: number | null,
+    deliveredThread: number | null,
   ): Promise<void> {
     const target = keyboardId ?? firstId
     if (target === null) {
@@ -1266,12 +1292,17 @@ export class QuestionBroker {
       this.deferredSettlements.delete(record.callRef)
       return
     }
+    // The outbox may have repaired the topic; a reply from the actual copy's
+    // thread must still match the recorded destination.
+    const threadId = deliveredThread ?? record.threadId
     record.messageId = target
+    record.threadId = threadId
     record.updatedAt = this.now()
     this.options.state.save((state) => {
       const current = state.questions[record.callRef]
       if (current === undefined || current.copyId !== record.copyId) return
       current.messageId = target
+      current.threadId = threadId
       current.updatedAt = this.now()
     })
     await this.flushDeferredSettlement(record.callRef, target)

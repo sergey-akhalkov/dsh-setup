@@ -22,6 +22,8 @@ export interface ApprovalBrokerOptions {
     readonly ensureTopic: (sessionId: string) => Promise<{
         readonly threadId: number | null;
     } | undefined>;
+    /** The live active unarchived thread; absent means no Telegram copy may land. */
+    readonly activeThread?: (sessionId: string) => number | undefined;
     readonly approvalWaitMs: number;
     readonly maxTextChars: number;
     readonly actionableRetryMs?: number;

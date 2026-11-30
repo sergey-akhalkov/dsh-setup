@@ -37,7 +37,7 @@ import type { TopicManager } from './topics.js'
 
 /** The client surface the bridge itself uses. */
 export interface BridgeClient {
-  getMe(): Promise<{ readonly id: number }>
+  getMe(): Promise<{ readonly id: number; readonly username?: string }>
   getChatMemberCount(chatId: number): Promise<number>
   getChatMember(
     chatId: number,
@@ -101,6 +101,7 @@ export class Bridge {
   private readonly sleep: (ms: number) => Promise<void>
   private poll: PollLoop | undefined
   private botId: number | undefined
+  private botUsername: string | undefined
   private started = false
   private stopped = false
   private mode: 'inactive' | 'active' | 'binding-only' | 'stopped' = 'inactive'
@@ -119,7 +120,9 @@ export class Bridge {
   private prepassRunning = false
   private reportSending = false
   private noticeSeq = 0
-  private startupArchiveReconciled = false
+  /** One shared reconciliation pass; complete only after its writes and report. */
+  private archiveReconcile: Promise<void> | undefined
+  private archiveReconciled = false
   /** Binding-mismatch prompts deferred for durable reconciliation this drain. */
   private readonly deferredThisDrain = new Set<string>()
 
@@ -154,6 +157,7 @@ export class Bridge {
         const me = await this.options.client.getMe()
         if (this.stopped) return
         botId = me.id
+        this.botUsername = me.username
         break
       } catch (error) {
         if (this.stopped) return
@@ -204,6 +208,7 @@ export class Bridge {
       if (verified) {
         if (this.stopped) return
         this.options.topics.retryPendingArchiveRenames()
+        this.options.topics.retryPendingTitles()
         await this.options.topics.runRecordedRetries()
         if (this.stopped) return
         await this.drain()
@@ -253,12 +258,13 @@ export class Bridge {
     // Telegram may abandon its update-id sequence after a long quiet period. A
     // page that steps backwards after that window opens a new stream; the old
     // stream's staged actions stay durable and are replayed by the drain.
+    // A quiet week is the reset signal; Telegram may reuse or raise the numeric
+    // ids, so a lower first id is not required (a reused id could hide a change).
     const reset =
       firstUpdateId !== undefined &&
       this.options.state.state.offset > 0 &&
       previousUpdateAt !== undefined &&
-      now - previousUpdateAt > UPDATE_CURSOR_RESET_MS &&
-      firstUpdateId < this.options.state.state.offset
+      now - previousUpdateAt > UPDATE_CURSOR_RESET_MS
     if (reset && firstUpdateId !== undefined) {
       this.options.state.startStream(firstUpdateId, now)
       this.options.state.closeGate('update cursor reset after a quiet week')
@@ -679,6 +685,16 @@ export class Bridge {
     let bot: { readonly status: string; readonly user?: { readonly id: number } }
     try {
       count = await this.options.client.getChatMemberCount(bound)
+      if (this.stopped) return 'transient'
+      if (epoch !== this.audienceEpoch || seq < this.audienceAppliedSeq) return 'transient'
+      // The count alone proves an ineligible audience: close the gate now instead
+      // of leaving delivery open through the two membership lookups.
+      if (count !== 2) {
+        this.audienceAppliedSeq = seq
+        this.invalidateAudienceChecks()
+        await this.suspend(OUTCOME.extraMember)
+        return 'restricted'
+      }
       owner = await this.options.client.getChatMember(bound, this.options.config.ownerId)
       bot = await this.options.client.getChatMember(bound, this.botId)
     } catch (error) {
@@ -729,11 +745,9 @@ export class Bridge {
       this.stalledFullPageOffset = undefined
       if (wasSuspended && !quiet) await this.notice(undefined, OUTCOME.audienceRestored)
       // Archive renames and deferred notices that waited for the gate go out now.
-      if (!this.startupArchiveReconciled) {
-        this.startupArchiveReconciled = true
-        await this.reconcileArchives()
-      }
+      await this.reconcileArchives()
       this.options.topics.retryPendingArchiveRenames()
+      this.options.topics.retryPendingTitles()
       await this.flushPendingNotices()
       // Completions retained while the topic was inactive may now flush too.
       this.options.observer.flushCompletions()
@@ -751,8 +765,7 @@ export class Bridge {
     }
     if (seq < this.audienceAppliedSeq) return 'transient'
     this.audienceAppliedSeq = seq
-    const reason =
-      count !== 2 ? OUTCOME.extraMember : !ownerPresent ? OUTCOME.ownerMissing : OUTCOME.demoted
+    const reason = !ownerPresent ? OUTCOME.ownerMissing : OUTCOME.demoted
     // A newer restriction invalidates any older check still in flight.
     this.invalidateAudienceChecks()
     await this.suspend(reason)
@@ -779,6 +792,7 @@ export class Bridge {
             this.settleRestorationEntries()
             await this.reconcileArchives()
             this.options.topics.retryPendingArchiveRenames()
+            this.options.topics.retryPendingTitles()
             this.startRecordedTopicRetries()
             this.requestDrain()
           }
@@ -821,7 +835,7 @@ export class Bridge {
     const chatId = this.options.state.state.boundChatId
     if (chatId === undefined) return
     for (const notice of [...this.options.state.state.pendingNotices]) {
-      if (notice.chatId !== undefined && notice.chatId !== chatId) {
+      if (notice.chatId !== chatId) {
         // Old-group notices never cross a rebind.
         this.options.state.save((state) => {
           state.pendingNotices = state.pendingNotices.filter((item) => item.id !== notice.id)
@@ -846,11 +860,13 @@ export class Bridge {
       return
     }
     const chatId = this.options.state.state.boundChatId
+    // An unbound notice has no provable destination; never queue an unscoped one.
+    if (chatId === undefined) return
     this.noticeSeq += 1
     this.options.state.save((state) => {
       state.pendingNotices.push({
         id: `${String(this.now())}-${String(this.noticeSeq)}`,
-        ...(chatId === undefined ? {} : { chatId }),
+        chatId,
         ...(threadId === undefined ? {} : { threadId }),
         text,
         createdAt: this.now(),
@@ -885,6 +901,10 @@ export class Bridge {
       getUpdates: (offset, timeoutSec, signal) =>
         this.options.client.getUpdates(offset, timeoutSec, signal),
       currentOffset: () => this.options.state.state.offset,
+      // A durable staging cursor advances past actions that are already journaled,
+      // so a blocked prefix cannot pin polling below a later /start.
+      stagingOffset: () =>
+        Math.max(this.options.state.state.offset, this.options.state.state.uncommittedOffset),
       shouldResetCursor: () => {
         const state = this.options.state.state
         return (
@@ -1037,6 +1057,7 @@ export class Bridge {
       chatId: this.options.config.chatId,
       boundChatId: this.options.state.state.boundChatId,
       ...(this.botId === undefined ? {} : { botId: this.botId }),
+      ...(this.botUsername === undefined ? {} : { botUsername: this.botUsername }),
       topics: Object.values(this.options.state.state.topics),
     }
     const action = classifyMessage(message, context)
@@ -1068,24 +1089,22 @@ export class Bridge {
         }
       case 'reply': {
         const record = this.options.state.state.questions[action.marker.callRef]
-        // The marker alone never routes: the quoted copy must be the recorded
-        // question's current copy in its own thread, or the update is consumed.
-        if (
-          record === undefined ||
-          record.copyId !== action.marker.copyId ||
-          record.threadId !== action.threadId
-        ) {
+        // The quoted marker must belong to the recorded copy's thread when a record
+        // exists. A superseded copy or a retired record routes to the broker so it
+        // can send the stale/closed notice instead of silently consuming the reply.
+        if (record !== undefined && record.threadId !== action.threadId) {
           return { kind: 'ignore' }
         }
         return {
           kind: 'command',
           command: 'reply',
           threadId: action.threadId,
-          sessionId: record.sessionId,
+          ...(record === undefined ? {} : { sessionId: record.sessionId }),
           args: {
             callRef: action.marker.callRef,
             copyId: action.marker.copyId,
             text: action.text,
+            quotedMessageId: action.quotedMessageId,
           },
         }
       }
@@ -1174,6 +1193,22 @@ export class Bridge {
         const text = entry.args?.text
         if (typeof callRef !== 'string' || typeof copyId !== 'string' || typeof text !== 'string') {
           return
+        }
+        // A replay must revalidate the staged source thread and the quoted message:
+        // a repaired copy lives in its real thread, while a lost send response has
+        // no recorded message id and keeps marker-only recognition.
+        const record = this.options.state.state.questions[callRef]
+        if (record !== undefined) {
+          if (entry.threadId !== undefined && record.threadId !== entry.threadId) {
+            await this.notice(entry.threadId, OUTCOME.questionSuperseded)
+            return
+          }
+          const quoted =
+            typeof entry.args?.quotedMessageId === 'number' ? entry.args.quotedMessageId : undefined
+          if (record.messageId !== null && quoted !== undefined && quoted !== record.messageId) {
+            await this.notice(entry.threadId, OUTCOME.questionSuperseded)
+            return
+          }
         }
         if (this.options.approvals.decisionOf(callRef) !== undefined) {
           await this.notice(entry.threadId, OUTCOME.approvalRefused)
@@ -1381,12 +1416,23 @@ export class Bridge {
       await this.notice(threadId, OUTCOME.selectionArchived)
       return
     }
-    const topic = await this.options.topics.ensure(sessionId, row.title)
+    const topic = await this.options.topics.ensure(
+      sessionId,
+      row.title,
+      row.running ? 'working' : 'idle',
+    )
     if (topic === undefined || topic.threadId === null) {
       await this.notice(threadId, 'This session has no live topic yet; retry from /sessions.')
       return
     }
-    await this.notice(topic.threadId, OUTCOME.selectionLinked)
+    // Re-resolve the active unarchived mapping: an archive during creation must
+    // not get a "now follows" confirmation.
+    const live = this.options.topics.currentThreadId(sessionId)
+    if (live === undefined) {
+      await this.notice(threadId, OUTCOME.selectionArchived)
+      return
+    }
+    await this.notice(live, OUTCOME.selectionLinked)
   }
 
   private async sendPanel(threadId: number | undefined, offset = 0): Promise<void> {
@@ -1411,22 +1457,26 @@ export class Bridge {
       if (item.origin === 'subagent' || item.parentSessionId !== undefined) continue
       const live = this.options.sessions?.get(item.sessionId)
       if (live !== undefined && !isRootSession(live)) continue
-      // A cold summary may lack the fork marker; read the stored header instead.
+      // A cold summary may lack the fork marker and the title; read the stored
+      // header and the session-title service through the cold inspection.
+      let coldTitle: string | undefined
       if (live === undefined && this.options.sessionQuery !== undefined) {
-        let root: boolean
+        let cold: { readonly root: boolean; readonly title?: string }
         try {
-          root = await this.options.sessionQuery.inspectSession(item.sessionId, (session) =>
-            isRootSession(session),
-          )
+          cold = await this.options.sessionQuery.inspectSession(item.sessionId, (session) => {
+            const title = this.options.sessionTitle?.get(session)?.title
+            return { root: isRootSession(session), ...(title === undefined ? {} : { title }) }
+          })
         } catch {
           // No positive root evidence: do not create a topic for a cold fork.
           continue
         }
-        if (!root) continue
+        if (!cold.root) continue
+        coldTitle = cold.title
       }
       const topic = this.options.topics.record(item.sessionId)
       const title = displayTitle(
-        (live === undefined ? undefined : this.options.sessionTitle?.get(live)?.title) ??
+        (live === undefined ? coldTitle : this.options.sessionTitle?.get(live)?.title) ??
           topic?.title,
         item.sessionId,
       )
@@ -1441,8 +1491,28 @@ export class Bridge {
     return rows
   }
 
+  /**
+   * Share one archive reconciliation pass and mark it complete only after it
+   * succeeds; a failed pass stays retryable on the next verification.
+   */
+  private reconcileArchives(): Promise<void> {
+    if (this.archiveReconciled) return Promise.resolve()
+    if (this.archiveReconcile !== undefined) return this.archiveReconcile
+    const pass = this.runArchiveReconcile()
+      .then(() => {
+        this.archiveReconciled = true
+      })
+      .catch((error: unknown) => {
+        this.options.logger.warn(`archive reconciliation failed: ${messageOf(error)}`)
+      })
+    this.archiveReconcile = pass
+    return pass.finally(() => {
+      if (this.archiveReconcile === pass) this.archiveReconcile = undefined
+    })
+  }
+
   /** Reconcile stored topics and journal receipts against the archive registry. */
-  private async reconcileArchives(): Promise<void> {
+  private async runArchiveReconcile(): Promise<void> {
     const archivedIds = this.options.workspaceRegistry?.archivedSessionIds ?? []
     if (archivedIds.length === 0) return
     const archived = new Set(archivedIds)
@@ -1471,27 +1541,38 @@ export class Bridge {
         'This session was archived; its queued prompt was skipped.',
       )
     }
-    this.options.state.advance()
-    // Count each settled archived update once, whether retired just now or earlier
-    // (a blocked prefix can leave a recovered entry in the inbox).
-    const seen = new Set<string>()
+    // Count each recovered outcome once and BEFORE advance() evicts receipts; the
+    // report and its settlement land in one write.
+    const reported = new Set(this.options.state.state.archiveReported)
+    const fresh: string[] = []
     let delivered = 0
     let skipped = 0
     for (const entry of [...this.options.state.state.inbox, ...this.options.state.state.receipts]) {
       if (entry.kind !== 'prompt' || entry.sessionId === undefined) continue
       if (!archived.has(entry.sessionId)) continue
+      if (entry.outcome !== 'delivered' && entry.outcome !== 'skipped') continue
       const key = entryKey(entry.stream, entry.updateId)
-      if (seen.has(key)) continue
-      seen.add(key)
+      if (reported.has(key) || fresh.includes(key)) continue
+      fresh.push(key)
       if (entry.outcome === 'delivered') delivered += 1
-      else if (entry.outcome === 'skipped') skipped += 1
+      else skipped += 1
     }
-    if (delivered + skipped > 0) {
-      await this.notice(
-        undefined,
-        `Archive reconcile: ${String(delivered)} delivered, ${String(skipped)} skipped.`,
-      )
+    if (fresh.length > 0) {
+      const chatId = this.options.state.state.boundChatId
+      this.noticeSeq += 1
+      const id = `${String(this.now())}-archive-${String(this.noticeSeq)}`
+      const text = `Archive reconcile: ${String(delivered)} delivered, ${String(skipped)} skipped.`
+      this.options.state.save((state) => {
+        // Retire the report only after confirmed delivery: the pending notice and
+        // its reported keys are durable together.
+        state.archiveReported.push(...fresh)
+        if (chatId !== undefined) {
+          state.pendingNotices.push({ id, chatId, text, createdAt: this.now() })
+        }
+      })
+      await this.flushPendingNotices()
     }
+    this.options.state.advance()
   }
 
   private outboxGroup(chatId: number): void {

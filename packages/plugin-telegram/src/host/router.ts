@@ -107,17 +107,27 @@ function truncateText(text: string, limit: number): string {
 export interface ParsedCommand {
   readonly command: string
   readonly args: readonly string[]
+  /** The `@username` addressee, kept so a command for another bot stays inert. */
+  readonly addressee?: string
 }
 
 /** Parse `/command args`; undefined for ordinary text. */
 export function parseCommand(text: string): ParsedCommand | undefined {
-  const match = /^\/([A-Za-z][A-Za-z0-9_-]*)(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$/.exec(text.trim())
+  const match = /^\/([A-Za-z][A-Za-z0-9_-]*)(?:@([A-Za-z0-9_]+))?(?:\s+(.*))?$/.exec(text.trim())
   if (match === null || match[1] === undefined) return undefined
-  const rest = match[2]?.trim() ?? ''
+  const rest = match[3]?.trim() ?? ''
   return {
     command: match[1].toLowerCase(),
     args: rest === '' ? [] : rest.split(/\s+/),
+    ...(match[2] === undefined ? {} : { addressee: match[2] }),
   }
+}
+
+/** Whether one command is addressed to this bot (an absent addressee is universal). */
+function addressedToBot(command: ParsedCommand, botUsername: string | undefined): boolean {
+  if (command.addressee === undefined) return true
+  if (botUsername === undefined) return false
+  return command.addressee.toLowerCase() === botUsername.toLowerCase()
 }
 
 /** One numbered line of a multi-question reply. */
@@ -159,6 +169,8 @@ export type MessageAction =
       readonly marker: ActionMarker
       readonly text: string
       readonly threadId: number
+      /** The quoted bot message id, persisted so a replay can verify the copy. */
+      readonly quotedMessageId: number
     }
   | {
       readonly kind: 'prompt'
@@ -176,6 +188,8 @@ export interface RoutingContext {
   readonly boundChatId: number | undefined
   /** The verified bot user id; a quoted marker must come from this bot. */
   readonly botId?: number
+  /** The verified bot username; a command for another bot is inert. */
+  readonly botUsername?: string
   readonly topics: readonly TopicRecord[]
 }
 
@@ -197,6 +211,11 @@ export function classifyMessage(message: TelegramMessage, context: RoutingContex
   const text = message.text
   if (text === undefined) return { kind: 'ignore' }
   const command = parseCommand(text)
+  // A command addressed to another bot is inert here; it must not bind, stop, or
+  // cancel anything in this group.
+  if (command !== undefined && !addressedToBot(command, context.botUsername)) {
+    return { kind: 'ignore' }
+  }
   const activeBinding = context.boundChatId !== undefined && context.boundChatId === context.chatId
   // The pre-binding exception: the owner's /start in the configured group binds it.
   if (command?.command === 'start' && !activeBinding) return { kind: 'start' }
@@ -232,8 +251,14 @@ export function classifyMessage(message: TelegramMessage, context: RoutingContex
       ? parseActionMarker(quoted.text)
       : undefined
   if (marker !== undefined) {
-    if (threadId === undefined) return { kind: 'ignore' }
-    return { kind: 'reply', marker, text: text.trim(), threadId }
+    if (threadId === undefined || quoted === undefined) return { kind: 'ignore' }
+    return {
+      kind: 'reply',
+      marker,
+      text: text.trim(),
+      threadId,
+      quotedMessageId: quoted.message_id,
+    }
   }
   if (command?.command === 'start') return { kind: 'start' }
   if (command?.command === 'sessions') return { kind: 'sessions' }

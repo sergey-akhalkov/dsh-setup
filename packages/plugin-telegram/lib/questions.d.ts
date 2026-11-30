@@ -29,6 +29,8 @@ export interface QuestionBrokerOptions {
     readonly ensureTopic: (sessionId: string) => Promise<{
         readonly threadId: number | null;
     } | undefined>;
+    /** The live active unarchived thread; absent means no Telegram copy may land. */
+    readonly activeThread?: (sessionId: string) => number | undefined;
     readonly answerLate: (sessionId: string, callId: string, answer: AskUserQuestionAnswerLike) => Promise<'answered' | 'closed' | 'error'>;
     readonly questionTtlMs: number;
     readonly maxTextChars: number;
@@ -117,7 +119,7 @@ export declare class QuestionBroker {
     /** The current persisted record when it is still open for this exact copy. */
     private currentCopy;
     private deliver;
-    /** Save the accepted part ids and retrieve any settlement that waited for them. */
+    /** Save the accepted part ids, their real destination thread, and any settlement. */
     private reconcileDelivery;
     private isExpired;
     /** Apply the copy TTL to continued records before their slots count at the cap. */
