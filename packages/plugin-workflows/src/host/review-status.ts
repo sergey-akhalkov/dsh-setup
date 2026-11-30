@@ -266,7 +266,7 @@ export const MAX_RETAINED_REVIEWS = 200
 const MAX_DISCARDED_REVIEWS = 500
 
 /** Longest disk-derived identity a review feed row may carry. */
-const MAX_IDENTITY = 200
+const MAX_IDENTITY = 255
 
 /**
  * A disk-derived `runId`, `session`, or `definition` is one bounded token with no

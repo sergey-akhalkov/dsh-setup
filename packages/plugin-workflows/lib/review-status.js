@@ -73,7 +73,7 @@ export const MAX_RETAINED_REVIEWS = 200;
 /** Most discarded run ids remembered so a cached scan cannot resurrect one. */
 const MAX_DISCARDED_REVIEWS = 500;
 /** Longest disk-derived identity a review feed row may carry. */
-const MAX_IDENTITY = 200;
+const MAX_IDENTITY = 255;
 /**
  * A disk-derived `runId`, `session`, or `definition` is one bounded token with no
  * path or control character: a malformed record must never carry the workspace
