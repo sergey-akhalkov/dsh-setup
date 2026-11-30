@@ -766,38 +766,10 @@ function taskUnitSettlementOf(workspace, definition, step) {
     return async (change, unit) => {
         if (!CHANGE_NAME.test(change))
             return undefined;
-        // An oversized section dispatches per task: resolve each missing task's own
-        // record so its findings are not missed by the section-level lookup.
+        // An oversized section dispatches per task and has no shared identity: each
+        // task is its own unit and resolves its own record, so the section itself
+        // never settles as a whole (one task's verdict must not hide its siblings).
         if (unit.section !== undefined && sectionUnitIdentity(change, unit) === undefined) {
-            const digests = await currentReviewUnitDigests({
-                workspace,
-                change,
-                step,
-                runGit: defaultGit,
-            }).catch(() => []);
-            for (const task of unit.missing) {
-                const settled = await readSettledReviewRound({
-                    workspace,
-                    definition,
-                    step,
-                    change,
-                    recordId: task.id,
-                });
-                if (settled === undefined || settled.verdict === 'PASS')
-                    continue;
-                if (!digests.includes(settled.digest))
-                    continue;
-                const classes = concentratedFindingClasses(settled.record.findings);
-                return {
-                    verdict: settled.verdict,
-                    digest: settled.digest,
-                    recordPath: settled.recordPath,
-                    ...(settled.record.failureClass === undefined
-                        ? {}
-                        : { failureClass: settled.record.failureClass }),
-                    ...(classes.classes.length === 0 ? {} : { classes }),
-                };
-            }
             return undefined;
         }
         const recordId = unit.section === undefined ? unit.missing[0]?.id : sectionRecordId(unit.section.key);
@@ -1269,7 +1241,9 @@ export function apply(ctx, config = {}) {
         if (automaticBatchClaims.get(key) === batch)
             return false;
         automaticBatchClaims.set(key, batch);
-        if (automaticBatchClaims.size > 512) {
+        // A batch may dispatch hundreds of units; evicting a claim mid-batch would
+        // let the same unit start twice, so the bound only protects against unbounded growth.
+        if (automaticBatchClaims.size > 4096) {
             const oldest = automaticBatchClaims.keys().next().value;
             if (oldest !== undefined)
                 automaticBatchClaims.delete(oldest);
@@ -2803,9 +2777,9 @@ export function apply(ctx, config = {}) {
                                     if (stopped())
                                         return { ok: false, reason: 'the turn was stopped' };
                                     const batchUnitKey = typeof context.section === 'string'
-                                        ? `section:${context.section}`
+                                        ? `${String(context.name ?? '')}\u0000section:${context.section}`
                                         : typeof context.taskId === 'string'
-                                            ? `task:${context.taskId}`
+                                            ? `${String(context.name ?? '')}\u0000task:${context.taskId}`
                                             : undefined;
                                     if (batchUnitKey !== undefined &&
                                         !claimBatchUnit(workspace, definition.id, batchUnitKey, event.batch)) {
@@ -2956,8 +2930,10 @@ export function apply(ctx, config = {}) {
                                             taskIds: unit.covered.map((task) => task.id),
                                         };
                                         // The section identity is a required run key, not prompt
-                                        // payload: over the limit the unit falls back per task.
-                                        if (Buffer.byteLength(JSON.stringify(context), 'utf8') > MAX_CONTEXT_BYTES) {
+                                        // payload: over the limit the unit falls back per task. The
+                                        // explicit-start bound reserves its extra context fields, so
+                                        // the disabled close never offers a selector that start rejects.
+                                        if (!reviewContextWithinBound(context)) {
                                             for (const task of await refreshedMissingOf(section.key, unit.missing)) {
                                                 await startTask(task.id);
                                             }
