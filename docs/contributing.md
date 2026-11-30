@@ -71,17 +71,19 @@ Useful environment variables: `DSH_CLI` (CLI command to use instead of `pnpm dlx
 
 ### Verification cadence and measured baseline
 
-An intermediate commit runs a narrow check on its touched paths:
-`pnpm exec biome check <touched-files>` (add `--write` to fix only those files),
-`pnpm exec vitest run <file>`, or `pnpm test:runtime <file>`. `pnpm typecheck` is read-only and
-project-wide, so it can accompany them; `pnpm lint:fix` rewrites every file and is not a narrow check.
-One full `pnpm check` runs at a lane handoff on the revision it covers. A code or shipped-asset
-change after a passing gate needs a fresh gate; a verdict-only round changes neither and runs
-nothing.
+An intermediate commit and a completed change run the narrow checks for the touched package or
+module: `pnpm exec biome check <touched-files>` (add `--write` to fix only those files),
+`pnpm exec vitest run packages/plugin-<name>/test` (or `<file>`), and `pnpm typecheck`. `pnpm typecheck`
+is read-only and project-wide, so it is cheap enough to accompany them; `pnpm lint:fix` rewrites
+every file and is not a narrow check. One full `pnpm check` is the release gate (inside `pnpm validate`
+and repeated by CI) and runs earlier only when a change touches shared code (`scripts/**`, root
+configs, `packages/setup/**`) or a task explicitly requires it. A code or shipped-asset change after a
+passing gate needs a fresh gate; a verdict-only round changes neither and runs nothing.
 
 `.github/workflows/validate.yml` runs only on a push to `main`, a pull request, or manual dispatch, so
-a lane branch without a pull request gets no run and the local handoff gate is its authority; a
-command the profile requires in the foreground wins over this cadence.
+a lane branch without a pull request gets no run and its local scoped checks are its authority; the
+release gate is the local full run, and a command the profile requires in the foreground wins over
+this cadence.
 
 `pnpm test:runtime <file>` is the per-file Vitest runtime reporter: it prints seconds per file, slowest
 first, and succeeds only when Vitest exited 0, every requested file was measured, and every file is
