@@ -466,7 +466,20 @@ export function localRecordError(record: Record<string, unknown>): string | unde
     return 'field "findings" must be a list of P0/P1 findings'
   }
   if (record.verdict === 'PASS' && record.findings.length > 0) {
-    return 'a PASS record must have zero findings'
+    // A PASS may restate deferred prior P1s only: each restated finding names an
+    // open P1 confirmation on the same record.
+    const previous = Array.isArray(record.previous) ? record.previous : []
+    const deferredOk = record.findings.every((finding) => {
+      const confirmation = previous.find((entry) => entry.id === finding.previousId)
+      return (
+        finding.severity === 'P1' &&
+        confirmation?.status === 'open' &&
+        confirmation?.severity === 'P1'
+      )
+    })
+    if (!deferredOk) {
+      return 'a PASS record may carry only a deferred prior P1 restated once'
+    }
   }
   if (record.verdict === 'FINDINGS' && record.findings.length === 0) {
     return 'a FINDINGS record must have at least one finding'

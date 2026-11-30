@@ -183,6 +183,12 @@ async function taskReviewRecord(workspace, change, taskId, verdicts) {
             time: record.time,
             verdict: record.verdict,
             findings: record.findings.length,
+            deferredOnly: record.findings.every((finding) => {
+                if (typeof finding !== 'object' || finding === null)
+                    return false;
+                const entry = finding;
+                return entry.severity === 'P1' && typeof entry.previousId === 'string';
+            }),
             ...(record.failureClass === undefined ? {} : { failureClass: record.failureClass }),
         });
     }
@@ -196,7 +202,7 @@ async function taskReviewRecord(workspace, change, taskId, verdicts) {
     const current = matches[0];
     if (!verdicts.includes(current.verdict))
         return false;
-    if (current.verdict === 'PASS' && current.findings !== 0)
+    if (current.verdict === 'PASS' && current.findings !== 0 && !current.deferredOnly)
         return false;
     if (current.verdict === 'ERROR' &&
         (current.failureClass === 'reviewed-inputs-changed' ||

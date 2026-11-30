@@ -172,6 +172,8 @@ export interface ReviewFinding {
   readonly title: string
   readonly evidence: string
   readonly fix: string
+  /** A restated deferred prior finding: the confirmation it belongs to. */
+  readonly previousId?: string
 }
 
 /** A focused re-review confirms every prior finding by its stable per-record id. */
@@ -698,10 +700,10 @@ export function parseReviewVerdict(
       title: sanitizeReviewText(raw.title),
       evidence: sanitizeReviewText(raw.evidence),
       fix: sanitizeReviewText(raw.fix),
+      ...(typeof raw.previousId === 'string' ? { previousId: raw.previousId } : {}),
     })
   }
   let previous: ReviewConfirmation[] | undefined
-  let restatedFindings = 0
   if (priorIds !== undefined) {
     const rawPrevious = value.previous
     if (!Array.isArray(rawPrevious)) {
@@ -800,15 +802,26 @@ export function parseReviewVerdict(
         }
       }
     }
-    restatedFindings = [...named.values()].reduce((total, count) => total + count, 0)
   }
-  if (verdict === 'PASS' && findings.length > restatedFindings) {
+  if (verdict === 'PASS' && findings.length > 0) {
     // A PASS adds no new findings. It may restate deferred prior P1s so the
-    // focused re-review keeps their ids alive without turning into FINDINGS.
-    return {
-      ok: false,
-      error:
-        'verdict PASS requires zero new P0/P1 findings; only a deferred prior P1 may be restated',
+    // focused re-review keeps their ids alive without turning into FINDINGS:
+    // each restated finding is a P1 that matches an open P1 confirmation.
+    const deferredOk = findings.every((finding) => {
+      if (finding.previousId === undefined) return false
+      const confirmation = (previous ?? []).find((entry) => entry.id === finding.previousId)
+      return (
+        finding.severity === 'P1' &&
+        confirmation?.status === 'open' &&
+        confirmation.severity === 'P1'
+      )
+    })
+    if (!deferredOk) {
+      return {
+        ok: false,
+        error:
+          'verdict PASS requires zero new P0/P1 findings; only a deferred prior P1 may be restated',
+      }
     }
   }
   if (verdict === 'FINDINGS' && findings.length === 0) {

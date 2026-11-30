@@ -110,17 +110,27 @@ blocking finding:
 ```
 
 On a focused re-review, add `previous` with exactly one entry per prior id listed in the prompt.
-`PASS` requires every entry `closed` and no new finding:
+`PASS` requires every prior `P0` closed; an open `P1` may stay open and is restated once in
+`findings`, with `previousId` and `severity` `P1`:
 
 ```json
 {
   "digest": "<the digest given in the task>",
   "verdict": "PASS",
   "previous": [
-    { "id": "f1", "status": "closed",`n      "severity": "P1" },
-    { "id": "f2", "status": "closed",`n      "severity": "P1" }
+    { "id": "f1", "status": "closed" },
+    { "id": "f2", "status": "open", "severity": "P1" }
   ],
-  "findings": []
+  "findings": [
+    {
+      "severity": "P1",
+      "class": "missing-test",
+      "title": "Deferred prior observation",
+      "evidence": "file:line and the concrete failure",
+      "fix": "schedule it",
+      "previousId": "f2"
+    }
+  ]
 }
 ```
 
@@ -132,12 +142,12 @@ id; a finding with no `previousId` is a new finding from the diff:
   "digest": "<the digest given in the task>",
   "verdict": "FINDINGS",
   "previous": [
-    { "id": "f1", "status": "open" },
-    { "id": "f2", "status": "closed",`n      "severity": "P1" }
+    { "id": "f1", "status": "open", "severity": "P0" },
+    { "id": "f2", "status": "closed" }
   ],
   "findings": [
     {
-      "severity": "P1",
+      "severity": "P0",
       "class": "missing-test",
       "title": "Short failure title",
       "evidence": "file:line and the concrete failure",

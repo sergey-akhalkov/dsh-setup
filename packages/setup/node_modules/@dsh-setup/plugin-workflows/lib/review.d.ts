@@ -74,6 +74,8 @@ export interface ReviewFinding {
     readonly title: string;
     readonly evidence: string;
     readonly fix: string;
+    /** A restated deferred prior finding: the confirmation it belongs to. */
+    readonly previousId?: string;
 }
 /** A focused re-review confirms every prior finding by its stable per-record id. */
 export interface ReviewConfirmation {
