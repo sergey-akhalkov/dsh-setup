@@ -18,22 +18,27 @@ all three behaviors.
   group-queue slot, the configured text cap, and the existing plain-text fallback. Skip prompts the
   bridge itself admitted from Telegram (its reserved request-id namespace), bridge commands, retried
   prompts, question replies, subagent and fork sessions, and anything observed while delivery is
-  suspended or the topic is archived; a skipped echo is never queued or replayed.
+  suspended or the topic is archived; a skipped echo is never queued or replayed. A durable
+  per-session watermark keeps a delivered or refused prompt from being echoed again after an
+  observer reload; an echo claimed just before a crash may be lost rather than repeated.
 - Add `/new <idea>` in the General topic: create a new ordinary root session through the live Host's
   session-creation API, create and link its forum topic, and admit the idea to it. The command is
-  journaled like every other staged action; it reuses its own created session on a replay and admits
-  the idea at most once. Empty input gets a usage notice, a create/topic/prompt failure gets one
-  notice, and a host without the creation method gets an honest refusal naming
-  `sessionController.create`. A `/panel` button is optional in the request and is not part of this
-  change.
+  journaled like every other staged action; it records the session id the Host returns before
+  admitting the idea, verifies durable admission on a replay, and sends the confirmation only after
+  admission. An ambiguous creation sends one recovery notice and never re-creates or admits the
+  idea; a `/new` topic whose creation outcome is unknown suppresses automatic recreation and is
+  resolved by the owner. Empty input gets a usage notice, a definite failure gets one notice, and a
+  host without the creation method gets an honest refusal naming `sessionController.create`. A
+  `/panel` button is optional in the request and is not part of this change.
 - Make the binding per instance: a required machine-local `instanceId` joins the bot id, owner id,
   and chat id in the persisted binding; routing records, questions, queued sends, and the journal are
   scoped to that binding. One instance owns one bot token and one private group, so each machine has
   its own bot and group. A pre-existing single-`chatId` state is adopted once at startup only when
-  its bot id, owner id, and group id all match; a foreign-instance or changed binding suspends
-  delivery until the owner sends `/start` in the configured group. The shared-token and single-bridge
-  routing alternatives are rejected: Telegram allows one `getUpdates` consumer per bot, and a single
-  polling process would make each machine depend on the other's host.
+  its bot id, owner id, and group id are all present and match, compared before any identity write;
+  a missing or foreign binding is not adopted and requires `/start`. The shared-token and
+  single-bridge routing alternatives are rejected: Telegram allows one `getUpdates` consumer per bot,
+  a second host only observes a 409 backoff, and a single polling process would make each machine
+  depend on the other's host. Two distinct bots in one group fail the audience check.
 - Update `docs/telegram.md` (owner echo, `/new`, multiple machines, `instanceId`, and migration),
   the package README, and `docs/plugins.md`; add focused tests beside each module. No DSH core,
   session-format, or dependency change.
@@ -60,7 +65,9 @@ None.
 - The generated `packages/plugin-telegram/cordis.patch.yml`, `lib/**`, and the vendored setup output
   after the implementation build; no generated file is part of this proposal commit.
 - Machine-local configuration gains `instanceId`; the token, owner id, chat id, and instance id stay
-  out of the repository, logs, and fixtures. No new dependency.
+  out of the repository, logs, and fixtures. The state file gains a per-session owner-echo watermark
+  and the `/new` creation/topic/admission/confirmation state without a state-version bump. No new
+  dependency.
 - Explicitly out of scope: the optional `/panel` new-session button, media, multiple owners, session
   deletion, automatic provisioning of a bot token or group, and a shared-token or single-bridge
   multi-host deployment.
