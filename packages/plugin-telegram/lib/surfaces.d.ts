@@ -217,6 +217,12 @@ export declare function requestInEvents(events: readonly SessionEventLike[], req
  * unrelated tool calls with the same id are never evidence.
  */
 export declare function questionProjectionState(projection: unknown, callId: string): 'open' | 'continued' | 'closed' | undefined;
+/**
+ * Whether the stored log proves one exact call continued past its foreground ask.
+ * The timed ask is journaled as `{pending:true, callId}`; a structural scan keeps
+ * the proof independent of the list projection cache.
+ */
+export declare function questionContinuedInLog(events: readonly SessionEventLike[], callId: string): boolean;
 /** A recorded question answer for the exact call (not an unrelated same-id tool). */
 export declare function questionSettledInLog(events: readonly SessionEventLike[], callId: string): boolean;
 /**

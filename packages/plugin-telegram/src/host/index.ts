@@ -30,7 +30,12 @@ import type {
   UserQuestionsLike,
   WorkspaceRegistryLike,
 } from './surfaces.js'
-import { isRootSession, questionStateFrom } from './surfaces.js'
+import {
+  isRootSession,
+  questionContinuedInLog,
+  questionSettledInLog,
+  questionStateFrom,
+} from './surfaces.js'
 import { TelegramClient } from './telegram-client.js'
 import { TopicCreationFailedError, TopicExcludedError, TopicManager } from './topics.js'
 
@@ -90,6 +95,7 @@ export function createAnswerLate(
     callId: string,
   ): Promise<'open' | 'continued' | 'closed' | 'indeterminate'> => {
     let projection: unknown = deps.userQuestions.pending?.(sessionId, callId)
+    let cachedAt: number | undefined
     if (projection !== undefined) {
       projection = { ...(projection as Record<string, unknown>), callId }
     } else {
@@ -97,32 +103,44 @@ export function createAnswerLate(
       // list projection is affirmative continuation evidence too.
       try {
         const listed = await deps.controller.list({})
-        projection = listed.items.find((item) => item.sessionId === sessionId)?.projections?.values
-          ?.userQuestions
+        const row = listed.items.find((item) => item.sessionId === sessionId)
+        projection = row?.projections?.values?.userQuestions
+        cachedAt = row?.updatedAt
       } catch {
         projection = undefined
       }
     }
-    const live = deps.sessions.get(sessionId)
-    if (live !== undefined) {
-      const state = questionStateFrom(projection, live.snapshotEvents(), callId)
-      // An unreadable projection must not close a call that may still be open.
-      return state === 'unknown' ? 'indeterminate' : state
+    // A cache miss falls back to the exact call as recorded in the session log;
+    // a stale cached "closed" must not outlive a newer stored event.
+    const derive = (
+      events: readonly SessionEventLike[],
+    ): 'open' | 'continued' | 'closed' | 'indeterminate' => {
+      const state = questionStateFrom(projection, events, callId)
+      if (state === 'unknown') {
+        return questionContinuedInLog(events, callId) ? 'continued' : 'indeterminate'
+      }
+      if (
+        state === 'closed' &&
+        cachedAt !== undefined &&
+        !questionSettledInLog(events, callId) &&
+        events.some((event) => event.time > cachedAt)
+      ) {
+        return 'indeterminate'
+      }
+      return state
     }
+    const live = deps.sessions.get(sessionId)
+    if (live !== undefined) return derive(live.snapshotEvents())
     const query = deps.sessionQuery
     if (query !== undefined) {
       try {
-        const state = await query.inspectSession(sessionId, (session) =>
-          questionStateFrom(projection, session.snapshotEvents(), callId),
-        )
-        return state === 'unknown' ? 'indeterminate' : state
+        return await query.inspectSession(sessionId, (session) => derive(session.snapshotEvents()))
       } catch (error) {
         // A definitively missing stored session is terminal; a read failure is not.
         return isMissingStoredSession(error) ? 'closed' : 'indeterminate'
       }
     }
-    const state = questionStateFrom(projection, [], callId)
-    return state === 'unknown' ? 'indeterminate' : state
+    return derive([])
   }
   return async (sessionId, callId, answer) => {
     // Positive evidence from the durable projection before an agent is resolved:

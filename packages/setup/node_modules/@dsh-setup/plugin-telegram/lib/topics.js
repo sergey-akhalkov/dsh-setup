@@ -30,6 +30,8 @@ export class TopicManager {
     creating = new Map();
     /** Title updates not yet confirmed by Telegram, so a gated edit retries. */
     pendingTitles = new Map();
+    /** A title edit already queued for this session; verification must not duplicate it. */
+    inflightTitles = new Set();
     constructor(options) {
         this.options = options;
         this.now = options.now ?? Date.now;
@@ -79,8 +81,8 @@ export class TopicManager {
         if (chatId === undefined)
             return undefined;
         const resolvedTitle = this.resolveTitle(sessionId, title);
-        this.rememberCreating(sessionId, resolvedTitle);
-        return await this.startCreating(sessionId, chatId, false, state);
+        this.rememberCreating(sessionId, resolvedTitle, state);
+        return await this.startCreating(sessionId, chatId, false);
     }
     /** Run the one recorded automatic retry at startup or after connectivity recovers. */
     async runRecordedRetries() {
@@ -94,37 +96,45 @@ export class TopicManager {
                 continue;
             if (this.isArchived(topic.sessionId))
                 continue;
+            // The recorded retry must obey the same root-session policy as a new topic.
+            if (this.options.isRoot?.(topic.sessionId) === false) {
+                this.retireIneligible(topic.sessionId);
+                continue;
+            }
             // A creation already in flight must not consume the recorded retry.
             if (this.creating.has(topic.sessionId))
                 continue;
             // A gated run neither creates nor consumes the retry.
             if (this.options.canAct?.() === false || this.options.chatId() !== chatId)
                 return;
-            if (topic.retryConsumed) {
+            if (topic.retryConsumed && topic.unknownObserved !== true) {
                 await this.markFailed(topic.sessionId, 'topic creation retry outcome unknown');
                 continue;
             }
             try {
-                this.options.state.save((state) => {
-                    const record = state.topics[topic.sessionId];
-                    if (record === undefined)
-                        return;
-                    record.retryConsumed = true;
-                    record.updatedAt = this.now();
-                });
-            }
-            catch (error) {
-                // The retry was not recorded, so it stays retryable on the next pass.
-                this.options.warn?.(`topic retry not recorded: ${messageOf(error)}`);
-                continue;
-            }
-            try {
-                await this.startCreating(topic.sessionId, chatId, true, 'working');
+                await this.startCreating(topic.sessionId, chatId, true);
             }
             catch (error) {
                 // A create that failed to persist keeps the record for a later pass.
                 this.options.warn?.(`topic retry failed: ${messageOf(error)}`);
             }
+        }
+    }
+    /** Retire a pending creation that policy (child session) forbids. */
+    retireIneligible(sessionId) {
+        try {
+            this.options.state.save((state) => {
+                const record = state.topics[sessionId];
+                if (record === undefined)
+                    return;
+                record.status = 'failed';
+                record.lastError = 'the session is not a root session';
+                record.retryConsumed = true;
+                record.updatedAt = this.now();
+            });
+        }
+        catch {
+            // A failed write keeps the record pending for the next pass.
         }
     }
     /**
@@ -153,11 +163,10 @@ export class TopicManager {
             if (existing === undefined)
                 return;
             existing.status = 'creating';
-            existing.retryConsumed = true;
             existing.lastError = undefined;
             existing.updatedAt = this.now();
         });
-        return await this.startCreating(sessionId, chatId, true, 'working');
+        return await this.startCreating(sessionId, chatId, true);
     }
     /**
      * Adopt a later host title on an existing active topic. A real host title may
@@ -199,25 +208,29 @@ export class TopicManager {
         const threadId = this.record(sessionId)?.threadId;
         if (threadId === null || threadId === undefined)
             return;
+        this.inflightTitles.add(sessionId);
         this.options.outbox.editTopicName(threadId, topicName(title, state, sessionId), {
             onSuccess: () => {
+                this.inflightTitles.delete(sessionId);
                 const record = this.record(sessionId);
                 const pending = this.pendingTitles.get(sessionId);
                 if (record === undefined) {
                     // No mapping remains to confirm this title.
-                    if (pending?.title === title)
+                    if (pending?.title === title && pending.state === state) {
                         this.pendingTitles.delete(sessionId);
+                    }
                     return;
                 }
                 if (record.threadId !== threadId) {
                     // The acknowledgement belongs to a replaced thread; the title is still
                     // pending for the active replacement and the stored title stays its own.
-                    if (pending?.title === title)
+                    if (pending?.title === title && pending.state === state) {
                         this.queueTitleEdit(sessionId, pending.title, pending.state);
+                    }
                     return;
                 }
                 // An accepted title is stored for this mapping even while a newer one is
-                // pending; only the acknowledgement that matches the pending title clears it.
+                // pending; a stale marker never clears a newer title or marker decision.
                 this.options.state.save((current) => {
                     const target = current.topics[sessionId];
                     if (target === undefined || target.archived)
@@ -225,9 +238,15 @@ export class TopicManager {
                     target.title = title;
                     target.updatedAt = this.now();
                 });
-                if (pending?.title === title)
+                if (pending?.title === title && pending.state === state) {
                     this.pendingTitles.delete(sessionId);
+                }
+                else if (pending !== undefined) {
+                    // Keep the newer decision in flight; a working ack must not restore it.
+                    this.queueTitleEdit(sessionId, pending.title, pending.state);
+                }
             },
+            onFailure: () => this.inflightTitles.delete(sessionId),
             shouldRun: () => !this.isArchived(sessionId),
         });
     }
@@ -265,6 +284,7 @@ export class TopicManager {
     /** Mark one session archived: persist the marker even while delivery is gated. */
     archive(sessionId) {
         this.pendingTitles.delete(sessionId);
+        this.inflightTitles.delete(sessionId);
         const topic = this.options.state.archiveTopic(sessionId);
         if (topic === undefined)
             return undefined;
@@ -279,12 +299,27 @@ export class TopicManager {
         if (this.options.canAct?.() === false)
             return;
         for (const [sessionId, pending] of [...this.pendingTitles]) {
+            if (this.inflightTitles.has(sessionId))
+                continue;
             const topic = this.record(sessionId);
-            if (topic === undefined ||
-                topic.archived ||
-                topic.threadId === null ||
-                topic.status !== 'active') {
+            if (topic === undefined || topic.archived) {
                 this.pendingTitles.delete(sessionId);
+                continue;
+            }
+            if (topic.status === 'creating' || topic.threadId === null) {
+                // The marker waits for the replacement/creation to activate.
+                try {
+                    this.options.state.save((state) => {
+                        const record = state.topics[sessionId];
+                        if (record === undefined)
+                            return;
+                        record.desiredState = pending.state;
+                        record.updatedAt = this.now();
+                    });
+                }
+                catch {
+                    // Retried after the next verification.
+                }
                 continue;
             }
             this.queueTitleEdit(sessionId, pending.title, pending.state);
@@ -363,15 +398,24 @@ export class TopicManager {
             const record = state.topics[sessionId];
             if (record === undefined)
                 return;
+            // The consumption is durable before the request leaves; a crash cannot
+            // silently issue a third physical topic.
             record.replacements += 1;
             record.status = 'creating';
             record.threadId = null;
-            // A replacement is a fresh creation: it owns its own one-shot retry.
             record.retryConsumed = false;
+            record.unknownObserved = false;
+            record.lastAttempt = undefined;
             record.updatedAt = this.now();
         });
-        // The replacement's first unknown outcome stays retryable like an original.
-        const replacement = await this.startCreating(sessionId, chatId, false, 'working');
+        const replacement = await this.startCreating(sessionId, chatId, false, true);
+        const current = this.record(sessionId);
+        if (current?.status === 'creating' && current.lastAttempt === 'unknown') {
+            // A replacement whose response was lost must not issue a third topic; the
+            // explicit panel retry owns the next attempt.
+            await this.markFailed(sessionId, 'replacement creation outcome unknown; retry from /sessions');
+            return undefined;
+        }
         if (replacement?.threadId !== null && replacement?.threadId !== undefined) {
             // A running turn keeps showing typing on the new thread.
             this.options.outbox.retargetTyping(sessionId, replacement.threadId);
@@ -379,12 +423,12 @@ export class TopicManager {
         return replacement;
     }
     async startCreating(sessionId, chatId, 
-    /** This attempt already spent the mapping's one recorded retry. */
-    retryConsumed, state) {
+    /** Whether this attempt is the mapping's one recorded automatic retry. */
+    recordedRetry, repair = false) {
         const pending = this.creating.get(sessionId);
         if (pending !== undefined)
             return await pending;
-        const promise = this.create(sessionId, chatId, retryConsumed, state);
+        const promise = this.create(sessionId, chatId, recordedRetry, repair);
         this.creating.set(sessionId, promise);
         try {
             return await promise;
@@ -394,7 +438,7 @@ export class TopicManager {
                 this.creating.delete(sessionId);
         }
     }
-    async create(sessionId, chatId, retryConsumed, state) {
+    async create(sessionId, chatId, recordedRetry, repair) {
         const record = this.record(sessionId);
         if (record === undefined)
             return undefined;
@@ -404,7 +448,10 @@ export class TopicManager {
         try {
             // Topic creation spends the same group budget as every other send; an
             // ordinary creation waits its FIFO turn, a repair reserves in place.
-            await this.options.outbox.reserveSlot();
+            if (repair)
+                await this.options.outbox.reserveRepairSlot();
+            else
+                await this.options.outbox.reserveSlot();
             // Re-check the live gate, archive registry, binding, and generation after
             // the slot wait, immediately before the API call.
             if (this.isArchived(sessionId) ||
@@ -412,11 +459,22 @@ export class TopicManager {
                 this.options.chatId() !== chatId ||
                 this.options.state.deliveryEpoch() !== generation) {
                 // Nothing reached Telegram: the one recorded retry stays available.
-                if (retryConsumed)
+                if (recordedRetry)
                     this.restoreRetryAllowance(sessionId);
                 return undefined;
             }
-            const created = await this.options.client.createForumTopic(chatId, topicName(record.title, state, sessionId));
+            const desiredState = this.record(sessionId)?.desiredState ?? 'working';
+            // The unissued retry is consumed only immediately before the request.
+            if (recordedRetry) {
+                this.options.state.save((targetState) => {
+                    const target = targetState.topics[sessionId];
+                    if (target === undefined)
+                        return;
+                    target.retryConsumed = true;
+                    target.updatedAt = this.now();
+                });
+            }
+            const created = await this.options.client.createForumTopic(chatId, topicName(record.title, desiredState, sessionId));
             this.options.state.save((targetState) => {
                 const target = targetState.topics[sessionId];
                 if (target === undefined)
@@ -424,6 +482,8 @@ export class TopicManager {
                 target.threadId = created.message_thread_id;
                 target.status = 'active';
                 target.lastError = undefined;
+                target.lastAttempt = undefined;
+                target.unknownObserved = false;
                 // A record archived while its creation was in flight still needs the marker.
                 if (target.archived)
                     target.archiveRenamePending = true;
@@ -435,7 +495,7 @@ export class TopicManager {
             const code = error.code;
             if (code === 'suspended') {
                 // A closed gate during the slot wait is retryable, never an outage.
-                if (retryConsumed)
+                if (recordedRetry)
                     this.restoreRetryAllowance(sessionId);
                 return undefined;
             }
@@ -448,16 +508,31 @@ export class TopicManager {
                 // A definite 429 is not an unknown outcome: keep the cooldown shared and
                 // restore the retry allowance the attempt had consumed.
                 this.options.outbox.deferGroup(error.retryAfterMs ?? 1000);
-                if (retryConsumed)
+                this.recordAttempt(sessionId, 'rate-limited');
+                if (recordedRetry)
                     this.restoreRetryAllowance(sessionId);
                 return undefined;
             }
-            if (code === 'unknown-creation' && !retryConsumed) {
-                // Leave `creating`; the recorded retry runs at the next start or recovery.
+            if (code === 'unknown-creation') {
+                this.recordAttempt(sessionId, 'unknown');
+                // One genuinely lost response may be recovered once; a second unknown
+                // outcome (or a retry after a crash) fails closed for panel recovery.
+                const current = this.record(sessionId);
+                if (current?.unknownObserved !== true) {
+                    this.options.state.save((targetState) => {
+                        const target = targetState.topics[sessionId];
+                        if (target === undefined)
+                            return;
+                        target.unknownObserved = true;
+                        target.retryConsumed = false;
+                        target.updatedAt = this.now();
+                    });
+                    return undefined;
+                }
+                await this.markFailed(sessionId, 'creation outcome unknown again');
                 return undefined;
             }
-            const reason = code === 'unknown-creation' ? 'creation outcome unknown again' : 'creation failed';
-            await this.markFailed(sessionId, reason);
+            await this.markFailed(sessionId, 'creation failed');
             return undefined;
         }
         const linked = updated;
@@ -479,9 +554,9 @@ export class TopicManager {
         }
         return updated;
     }
-    rememberCreating(sessionId, title) {
-        this.options.state.save((state) => {
-            state.topics[sessionId] = {
+    rememberCreating(sessionId, title, state = 'working') {
+        this.options.state.save((targetState) => {
+            targetState.topics[sessionId] = {
                 sessionId,
                 threadId: null,
                 title,
@@ -490,10 +565,26 @@ export class TopicManager {
                 replacements: 0,
                 archived: false,
                 messageId: null,
+                desiredState: state,
                 createdAt: this.now(),
                 updatedAt: this.now(),
             };
         });
+    }
+    /** Persist the last definite creation outcome (never the unknown budget itself). */
+    recordAttempt(sessionId, attempt) {
+        try {
+            this.options.state.save((state) => {
+                const record = state.topics[sessionId];
+                if (record === undefined)
+                    return;
+                record.lastAttempt = attempt;
+                record.updatedAt = this.now();
+            });
+        }
+        catch {
+            // The next pass re-reads the durable record.
+        }
     }
     /** Give a blocked attempt's one-shot retry back; a failed write keeps it consumed. */
     restoreRetryAllowance(sessionId) {

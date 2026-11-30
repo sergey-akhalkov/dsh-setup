@@ -108,6 +108,13 @@ function readTopic(value) {
         updatedAt: isFiniteNumber(value.updatedAt) ? value.updatedAt : 0,
         ...(lastError === undefined ? {} : { lastError }),
         ...(value.archiveRenamePending === true ? { archiveRenamePending: true } : {}),
+        ...(value.unknownObserved === true ? { unknownObserved: true } : {}),
+        ...(value.lastAttempt === 'rate-limited' || value.lastAttempt === 'unknown'
+            ? { lastAttempt: value.lastAttempt }
+            : {}),
+        ...(value.desiredState === 'working' || value.desiredState === 'idle'
+            ? { desiredState: value.desiredState }
+            : {}),
     };
 }
 const COMMANDS = new Set([
@@ -173,6 +180,10 @@ export function readInboxEntry(value) {
         ...(typeof value.requestId === 'string' ? { requestId: value.requestId } : {}),
         ...(typeof value.command === 'string' ? { command: value.command } : {}),
         ...(typeof value.callbackData === 'string' ? { callbackData: value.callbackData } : {}),
+        ...(typeof value.sourceChatId === 'number' && Number.isSafeInteger(value.sourceChatId)
+            ? { sourceChatId: value.sourceChatId }
+            : {}),
+        ...(value.addresseeValidated === true ? { addresseeValidated: true } : {}),
         ...(isRecord(value.args)
             ? {
                 args: Object.fromEntries(Object.entries(value.args).filter((entry) => typeof entry[1] === 'string' || isFiniteNumber(entry[1]))),
@@ -258,6 +269,8 @@ function readQuestion(value) {
         threadId,
         copyId: value.copyId,
         messageId: isFiniteNumber(value.messageId) ? value.messageId : null,
+        messageIds: Array.isArray(value.messageIds) ? value.messageIds.filter(isPositiveId) : [],
+        ...(value.replyPending === true ? { replyPending: true } : {}),
         questions,
         selections,
         state: value.state,
@@ -290,6 +303,9 @@ export function parseState(raw) {
     else {
         delete state.boundAt;
     }
+    // A file that names a group but cannot restore its authorizing identity must
+    // not keep that group's thread routes.
+    const incompleteBinding = boundChatId !== undefined && boundChatId !== 0 && state.boundChatId === undefined;
     if (isStream(raw.stream))
         state.stream = raw.stream;
     if (isSafeId(raw.offset))
@@ -373,9 +389,8 @@ export function parseState(raw) {
             .slice(-MAX_CALLBACK_RECEIPTS);
     }
     if (Array.isArray(raw.archiveReported)) {
-        state.archiveReported = raw.archiveReported
-            .filter((value) => typeof value === 'string')
-            .slice(-MAX_SETTLED_RECEIPTS * 2);
+        // Reported identities outlive the capped receipts they describe.
+        state.archiveReported = raw.archiveReported.filter((value) => typeof value === 'string');
     }
     if (Array.isArray(raw.receipts)) {
         state.receipts = raw.receipts.flatMap((entry) => {
@@ -397,6 +412,13 @@ export function parseState(raw) {
     }
     state.deliveredSinceBind = Math.max(state.deliveredSinceBind, delivered);
     state.skippedSinceBind = Math.max(state.skippedSinceBind, skipped);
+    if (incompleteBinding) {
+        state.topics = {};
+        state.questions = {};
+        state.pendingNotices = [];
+        state.archiveRenames = {};
+        state.callbackReceipts = [];
+    }
     if (isFiniteNumber(raw.audienceVerifiedAt))
         state.audienceVerifiedAt = raw.audienceVerifiedAt;
     if (isFiniteNumber(raw.audienceExpiresAt))
@@ -518,19 +540,16 @@ export class StateStore {
             }
             delete state.topics[topic.sessionId];
         }
-        const renames = Object.entries(state.archiveRenames).sort(([, left], [, right]) => left.updatedAt - right.updatedAt);
-        for (const [sessionId] of renames.slice(0, Math.max(0, renames.length - MAX_ARCHIVED_TOPICS))) {
-            delete state.archiveRenames[sessionId];
-        }
+        // Deferred archive edits are not routing data: keep them until a successful
+        // edit or rebind retires them, even beyond the mapping cap.
         if (state.receipts.length > MAX_SETTLED_RECEIPTS) {
             state.receipts = state.receipts.slice(-MAX_SETTLED_RECEIPTS);
         }
         if (state.callbackReceipts.length > MAX_CALLBACK_RECEIPTS) {
             state.callbackReceipts = state.callbackReceipts.slice(-MAX_CALLBACK_RECEIPTS);
         }
-        if (state.archiveReported.length > MAX_SETTLED_RECEIPTS * 2) {
-            state.archiveReported = state.archiveReported.slice(-MAX_SETTLED_RECEIPTS * 2);
-        }
+        // Reported identities must outlive the receipts they describe, or an evicted
+        // receipt is reported a second time.
         const questions = Object.values(state.questions);
         if (questions.length > MAX_QUESTIONS) {
             const settled = questions
@@ -887,14 +906,16 @@ export class StateStore {
             let skipped = Math.max(state.skippedSinceBind, receiptSkipped);
             const kept = [];
             for (const entry of state.inbox) {
-                // Later-stream actions and later commands from the same page survive the
-                // rebind; everything older belongs to the retired group.
-                const belongsToNewGroup = entry.stream > authorizing.stream ||
-                    (entry.stream === authorizing.stream &&
-                        entry.updateId > authorizing.updateId &&
-                        entry.kind === 'command' &&
-                        entry.command !== 'membership');
-                if (belongsToNewGroup) {
+                // Same-page later commands survive; a later-stream action survives only
+                // when its staged source chat is the new group (legacy entries without
+                // provenance are retired rather than replayed into another group).
+                const samePageCommand = entry.stream === authorizing.stream &&
+                    entry.updateId > authorizing.updateId &&
+                    entry.kind === 'command' &&
+                    entry.command !== 'membership' &&
+                    (entry.sourceChatId === undefined || entry.sourceChatId === chatId);
+                const laterNewGroup = entry.stream > authorizing.stream && entry.sourceChatId === chatId;
+                if (samePageCommand || laterNewGroup) {
                     kept.push(entry);
                     continue;
                 }

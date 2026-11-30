@@ -87,9 +87,15 @@ interface PendingOffer {
   resolve(answer: AskUserQuestionAnswerLike): void
   reject(error: unknown): void
   /** The first substantive claim for this call; only its answer may be rendered. */
-  claim?: { readonly seq: number; readonly answer: AskUserQuestionAnswerLike }
+  claim?: {
+    readonly seq: number
+    readonly answer: AskUserQuestionAnswerLike
+    committed?: boolean
+  }
   readonly downstream: Promise<DownstreamResult>
   timer?: ReturnType<typeof setTimeout>
+  /** A send is in flight, so a settlement may still find its message identity. */
+  delivering?: boolean
 }
 
 /** A late answer that could not be delivered yet; its journal entry must stay staged. */
@@ -103,6 +109,8 @@ const MAX_FORM_OPTIONS = 30
 const QUESTION_EXPIRED = new Error('question expired')
 /** Foreground timeout marker: keep the record open and release our waiter. */
 const QUESTION_TIMED_OUT = new Error('question foreground timed out')
+/** The bridge unloaded while the GUI answerer is still alive. */
+const QUESTION_STOPPED = new Error('question bridge stopped')
 
 /** Serialize one model question for persistence and rendering. */
 export function serializeQuestion(question: QuestionLike): QuestionRecordItem {
@@ -490,7 +498,12 @@ export class QuestionBroker {
   }
 
   /** Handle a text reply to an actionable message; never returns an ordinary prompt. */
-  async handleReply(callRef: string, copyId: string, text: string): Promise<void> {
+  async handleReply(
+    callRef: string,
+    copyId: string,
+    text: string,
+    sourceMessageId?: number,
+  ): Promise<void> {
     const record = this.options.state.state.questions[callRef]
     if (record === undefined) {
       await this.noticeById(callRef, OUTCOME.questionClosed)
@@ -504,7 +517,10 @@ export class QuestionBroker {
       await this.notice(record.threadId, OUTCOME.questionClosed)
       return
     }
-    if (this.isExpired(record)) {
+    // A lost send response leaves messageId null; the verified quote identifies it.
+    if (sourceMessageId !== undefined) this.adoptSourceMessage(record, sourceMessageId)
+    // A timely answer already staged for retry keeps the record answerable past TTL.
+    if (this.isExpired(record) && record.replyPending !== true) {
       this.expire(record.callRef)
       await this.notice(record.threadId, OUTCOME.questionExpired)
       return
@@ -519,14 +535,14 @@ export class QuestionBroker {
       // Only a form shown with numbered instructions interprets numbering; an
       // ordinary single question keeps a literal "1. ..." custom answer.
       if (!formNeedsSplit(record, this.options.maxTextChars)) {
-        await this.resolve(record, {
+        await this.resolveReply(record, {
           answers: [{ id: question.id, selected: [], custom: text.trim() }],
         })
         return
       }
       const numbered = parseNumberedReply(text, 1)
       const entry = numbered?.[0]
-      await this.resolve(record, {
+      await this.resolveReply(record, {
         answers: [
           entry === undefined
             ? { id: question.id, selected: [], custom: text.trim() }
@@ -545,7 +561,32 @@ export class QuestionBroker {
       if (question === undefined) return { id: String(entry.index), selected: [] as string[] }
       return { id: question.id, ...selectionOf(question, entry.value) }
     })
-    await this.resolve(record, { answers })
+    await this.resolveReply(record, { answers })
+  }
+
+  /** Keep a timely text answer staged until it is delivered or confirmed closed. */
+  private async resolveReply(
+    record: QuestionRecord,
+    answer: AskUserQuestionAnswerLike,
+  ): Promise<void> {
+    try {
+      await this.resolve(record, answer)
+    } catch (error) {
+      if (error instanceof QuestionAnswerDeferredError && record.state === 'open') {
+        try {
+          this.options.state.save((state) => {
+            const target = state.questions[record.callRef]
+            if (target === undefined || target.copyId !== record.copyId) return
+            target.replyPending = true
+            target.updatedAt = this.now()
+          })
+          record.replyPending = true
+        } catch {
+          // The journal entry stays staged even when the marker write fails.
+        }
+      }
+      throw error
+    }
   }
 
   /** Commit the terminal state before any caller can observe its answer. */
@@ -558,10 +599,12 @@ export class QuestionBroker {
     if (this.options.state.isRevoked()) throw new Error('question state store revoked')
     record.state = finalState
     record.updatedAt = this.now()
+    delete record.replyPending
     this.options.state.save((state) => {
       const target = state.questions[record.callRef]
       if (target === undefined || target.copyId !== record.copyId) return
       target.state = finalState
+      delete target.replyPending
       target.updatedAt = this.now()
     })
   }
@@ -583,12 +626,13 @@ export class QuestionBroker {
     text: string,
     deferIfUnsent = true,
   ): Promise<void> {
-    if (record.messageId === null) {
-      // Only defer while a send can still return a message id.
+    const target = this.keyboardTarget(record)
+    if (target === null) {
+      // Defer only while a send can still return a message id.
       if (deferIfUnsent) this.deferredSettlements.set(record.callRef, text)
       return
     }
-    await this.editSettlement(record.callRef, record.messageId, text)
+    await this.editSettlement(record.callRef, target, text)
   }
 
   /** Edit one already-sent part with a settlement outcome, outcome space reserved. */
@@ -604,22 +648,23 @@ export class QuestionBroker {
     this.deferredSettlements.delete(callRef)
   }
 
-  /** Retry one terminal keyboard-removal edit after Telegram's 429 cooldown. */
-  private async editTerminal(messageId: number, text: string): Promise<void> {
-    for (let attempt = 0; ; attempt += 1) {
+  /** Retry one terminal keyboard-removal edit until it lands or fails permanently. */
+  private async editTerminal(messageId: number, text: string): Promise<boolean> {
+    for (;;) {
       try {
-        await this.options.outbox.editMessage(messageId, text, {
-          maxChars: this.options.maxTextChars,
-          replyMarkup: null,
-        })
-        return
+        return (
+          (await this.options.outbox.editMessage(messageId, text, {
+            maxChars: this.options.maxTextChars,
+            replyMarkup: null,
+          })) === true
+        )
       } catch (error) {
-        // The recorded answer is authoritative; only a rate limit earns a retry.
-        if (attempt === 0 && error instanceof TelegramError && error.code === 'rate-limited') {
+        // The recorded answer is authoritative; successive 429s keep the edit pending.
+        if (error instanceof TelegramError && error.code === 'rate-limited') {
           await this.sleep(error.retryAfterMs ?? 1000)
           continue
         }
-        return
+        return false
       }
     }
   }
@@ -662,7 +707,7 @@ export class QuestionBroker {
     }
   }
 
-  /** Claim one still-open offer for the first substantive answer; commit before release. */
+  /** Claim one still-open offer for the first substantive answer; release only on commit. */
   private claimOffer(
     pending: PendingOffer,
     answer: AskUserQuestionAnswerLike,
@@ -670,37 +715,87 @@ export class QuestionBroker {
   ): boolean {
     if (pending.claim !== undefined) return false
     if (this.pending.get(pending.record.callRef) !== pending) return false
-    // Commit before the claim is published or the caller released; a failed write
-    // leaves the offer in the map so a retry can still settle it.
-    this.commitSettlement(pending.record)
+    // Reserve the winning answer before the terminal write so competing answers
+    // are rejected while the write is retried; the caller stays attached.
     pending.claim = { seq: ++this.claimSeq, answer }
-    this.pending.delete(pending.record.callRef)
     if (pending.timer !== undefined) clearTimeout(pending.timer)
+    try {
+      this.commitSettlement(pending.record)
+    } catch {
+      this.scheduleClaimCommit(pending, source)
+      return true
+    }
+    this.publishClaim(pending, source)
+    return true
+  }
+
+  /** Retry the reserved winning answer's terminal write until it commits. */
+  private scheduleClaimCommit(pending: PendingOffer, source: 'gui' | 'telegram'): void {
+    const retry = (): void => {
+      if (this.options.state.isRevoked()) {
+        this.pending.delete(pending.record.callRef)
+        pending.reject(this.noProvider())
+        return
+      }
+      try {
+        this.commitSettlement(pending.record)
+      } catch {
+        const again = setTimeout(retry, this.options.livenessPollMs ?? 1000)
+        if (typeof again === 'object' && 'unref' in again) again.unref?.()
+        return
+      }
+      this.publishClaim(pending, source)
+    }
+    const timer = setTimeout(retry, this.options.livenessPollMs ?? 1000)
+    if (typeof timer === 'object' && 'unref' in timer) timer.unref?.()
+  }
+
+  /** Release the caller and render the committed settlement. */
+  private publishClaim(pending: PendingOffer, source: 'gui' | 'telegram'): void {
+    const answer = pending.claim?.answer
+    if (answer === undefined) return
+    if (pending.claim !== undefined) pending.claim.committed = true
+    const defer = pending.delivering === true
+    this.pending.delete(pending.record.callRef)
     pending.resolve(answer)
     const text =
       source === 'gui'
         ? `Answered in the Web GUI: ${describeAnswer(answer)}`
         : `Answered: ${describeAnswer(answer)}`
-    if (pending.record.messageId === null) {
-      this.deferredSettlements.set(pending.record.callRef, text)
-    } else {
-      void this.editSettlement(pending.record.callRef, pending.record.messageId, text).catch(
-        () => undefined,
-      )
+    this.renderSettlement(pending.record, text, defer)
+  }
+
+  /** Edit the current durable copy's keyboard part; defer only while a send runs. */
+  private renderSettlement(record: QuestionRecord, text: string, defer: boolean): void {
+    const target = this.keyboardTarget(record)
+    if (target === null) {
+      if (defer) this.deferredSettlements.set(record.callRef, text)
+      return
     }
-    return true
+    void this.editSettlement(record.callRef, target, text).catch(() => undefined)
+  }
+
+  /** The current durable copy's keyboard message, not a stale captured id. */
+  private keyboardTarget(record: QuestionRecord): number | null {
+    const current = this.options.state.state.questions[record.callRef]
+    if (current !== undefined && current.copyId === record.copyId && current.messageId !== null) {
+      return current.messageId
+    }
+    return record.messageId
   }
 
   /** Adopt the verified press's message id when the send response never returned one. */
   private adoptSourceMessage(record: QuestionRecord, sourceMessageId?: number): void {
     if (record.messageId !== null || sourceMessageId === undefined) return
     record.messageId = sourceMessageId
+    record.messageIds = [...new Set([...(record.messageIds ?? []), sourceMessageId])]
     record.updatedAt = this.now()
     try {
       this.options.state.save((state) => {
         const target = state.questions[record.callRef]
         if (target === undefined || target.copyId !== record.copyId) return
         target.messageId = sourceMessageId
+        target.messageIds = [...new Set([...(target.messageIds ?? []), sourceMessageId])]
         target.updatedAt = this.now()
       })
     } catch {
@@ -708,7 +803,17 @@ export class QuestionBroker {
     }
   }
 
-  private async resolve(record: QuestionRecord, answer: AskUserQuestionAnswerLike): Promise<void> {
+  /** Attach rejection handling before any acknowledgement wait can observe it. */
+  private resolve(record: QuestionRecord, answer: AskUserQuestionAnswerLike): Promise<void> {
+    const running = this.runResolve(record, answer)
+    void running.catch(() => undefined)
+    return running
+  }
+
+  private async runResolve(
+    record: QuestionRecord,
+    answer: AskUserQuestionAnswerLike,
+  ): Promise<void> {
     const pending = this.pending.get(record.callRef)
     if (pending !== undefined) {
       // A GUI answer observed first may already own the claim; its render wins.
@@ -724,12 +829,17 @@ export class QuestionBroker {
         await this.notice(record.threadId, OUTCOME.promptDeferred)
         throw new QuestionAnswerDeferredError('the answer could not be persisted yet')
       }
-      await this.applySettlementText(record, text)
+      // A late answer has no in-flight send; only an already-sent copy can be edited.
+      await this.applySettlementText(
+        record,
+        text,
+        this.pending.get(record.callRef)?.delivering === true,
+      )
       return
     }
     if (outcome === 'closed') {
       this.commitSettlement(record, 'expired')
-      await this.settleMessage(record, OUTCOME.questionClosed, 'expired')
+      await this.settleMessage(record, OUTCOME.questionClosed, 'expired', false)
       await this.notice(record.threadId, OUTCOME.questionClosed)
       return
     }
@@ -798,11 +908,15 @@ export class QuestionBroker {
     )
     // The GUI result and an abort must release the caller even while topic lookup
     // is held open; Telegram I/O can finish later without blocking the answer.
-    const first = await Promise.race([
+    let first = await Promise.race([
       topicLookup,
       gui.then((result) => ({ kind: 'gui' as const, result })),
       abortWait.then(() => ({ kind: 'abort' as const })),
     ])
+    // A GUI decline is not an answer: the lookup and cancellation still race.
+    while (first.kind === 'gui' && first.result.kind === 'error') {
+      first = await Promise.race([topicLookup, abortWait.then(() => ({ kind: 'abort' as const }))])
+    }
     const timedOutEarly = first.kind === 'abort' && isAskTimedOut(earlyAbort)
     if (first.kind === 'abort') {
       if (!timedOutEarly) return Promise.reject(earlyAbort)
@@ -822,11 +936,6 @@ export class QuestionBroker {
       topic = first.topic
     } else if (first.kind === 'error') {
       topicError = first.error
-    } else {
-      // Finish the one lookup instead of starting a second one.
-      const settled = await topicLookup
-      if (settled.kind === 'error') topicError = settled.error
-      else topic = settled.topic
     }
     if (signal?.aborted) {
       if (!isAskTimedOut(signal.reason)) return Promise.reject(signal.reason)
@@ -875,6 +984,7 @@ export class QuestionBroker {
       threadId,
       copyId,
       messageId: null,
+      messageIds: [],
       questions: request.questions.map(serializeQuestion),
       selections: request.questions.map(() => []),
       state: 'open',
@@ -917,8 +1027,9 @@ export class QuestionBroker {
     if (typeof offer.timer === 'object' && 'unref' in offer.timer) offer.timer.unref?.()
     this.pending.set(callRef, offer)
     claimOffer = (answer, source) => this.claimOffer(offer, answer, source)
-    // A GUI answer observed before the waiter was registered still wins.
-    if (guiResult?.kind === 'value' && claimOffer(guiResult.value, 'gui')) return guiResult.value
+    // A GUI answer observed before the waiter was registered still wins; the loop
+    // below releases the caller only once the reserved answer commits.
+    if (guiResult?.kind === 'value') claimOffer(guiResult.value, 'gui')
     if (signal !== undefined) {
       signal.addEventListener(
         'abort',
@@ -943,16 +1054,23 @@ export class QuestionBroker {
           this.pending.delete(callRef)
           if (offer.timer !== undefined) clearTimeout(offer.timer)
           pending.reject(signal.reason)
-          void this.applySettlementText(record, 'The question was cancelled.')
+          void this.applySettlementText(
+            record,
+            'The question was cancelled.',
+            offer.delivering === true,
+          ).catch(() => undefined)
         },
         { once: true },
       )
     }
-    const delivery = this.deliver(record)
+    offer.delivering = true
+    const delivery = this.deliver(record).finally(() => {
+      offer.delivering = false
+    })
     void delivery.catch(() => undefined)
     let deliveryDone = false
     for (;;) {
-      if (offer.claim !== undefined) return offer.claim.answer
+      if (offer.claim?.committed === true) return offer.claim.answer
       if (guiResult?.kind === 'value' && claimOffer(guiResult.value, 'gui')) return guiResult.value
       const racers: Promise<
         | { kind: 'answer'; value: AskUserQuestionAnswerLike }
@@ -980,6 +1098,7 @@ export class QuestionBroker {
         if (settled.error === QUESTION_EXPIRED) {
           return await this.expireOutcome(offer, guiResult, signal)
         }
+        if (settled.error === QUESTION_STOPPED) return await this.handBack(gui, signal)
         throw settled.error
       }
       if (settled.kind === 'gui') {
@@ -1026,6 +1145,7 @@ export class QuestionBroker {
       threadId: activeThread ?? topic.threadId,
       copyId,
       messageId: null,
+      messageIds: [],
       questions: request.questions.map(serializeQuestion),
       selections: request.questions.map(() => []),
       state: 'open',
@@ -1058,16 +1178,19 @@ export class QuestionBroker {
     // Commit before dropping the waiter; a failed write leaves the offer retryable.
     this.commitSettlement(record)
     const pending = this.pending.get(record.callRef)
+    const delivering = pending?.delivering === true
     if (pending !== undefined) {
       this.pending.delete(record.callRef)
       if (pending.timer !== undefined) clearTimeout(pending.timer)
     }
     const text = `Answered in the Web GUI: ${describeAnswer(value)}`
-    if (record.messageId === null) {
-      if (allowDefer) this.deferredSettlements.set(record.callRef, text)
+    const target = this.keyboardTarget(record)
+    if (target === null) {
+      // Only an in-flight send can still produce the keyboard's message id.
+      if (allowDefer && delivering) this.deferredSettlements.set(record.callRef, text)
       else this.deferredSettlements.delete(record.callRef)
     } else {
-      void this.editSettlement(record.callRef, record.messageId, text).catch(() => undefined)
+      void this.editSettlement(record.callRef, target, text).catch(() => undefined)
     }
     return value
   }
@@ -1133,6 +1256,27 @@ export class QuestionBroker {
     if (outcome === 'disconnected') throw this.noProvider()
     if (outcome.kind === 'error') throw outcome.error
     return outcome.value
+  }
+
+  /** Hand a stopped bridge's request back to the live GUI, preserving cancellation. */
+  private async handBack(
+    downstream: Promise<DownstreamResult>,
+    signal: AbortSignal | undefined,
+  ): Promise<AskUserQuestionAnswerLike> {
+    if (signal?.aborted) return Promise.reject(signal.reason)
+    let onAbort: (() => void) | undefined
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      if (signal === undefined) return
+      onAbort = () => reject(signal.reason)
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      const result = await Promise.race([downstream, cancelled])
+      if (result.kind === 'value') return result.value
+      throw result.error
+    } finally {
+      if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort)
+    }
   }
 
   /** One outage wait: a downstream answer, request cancellation, or disconnect. */
@@ -1204,14 +1348,21 @@ export class QuestionBroker {
       const parts = renderQuestionParts(record, this.options.maxTextChars)
       let firstId: number | null = null
       let keyboardId: number | null = null
-      // Creation can repair a missing thread; the accepted copy follows its real thread.
       let deliveredThread: number | null = null
+      const deliveredIds: number[] = []
       let failed: unknown
       for (const part of parts) {
         if (this.currentCopy(record.callRef, record.copyId) === undefined) {
-          await this.reconcileDelivery(record, firstId, keyboardId, deliveredThread)
+          await this.reconcileDelivery(record, firstId, keyboardId, deliveredThread, deliveredIds)
           return true
         }
+        // Revalidate the active unarchived mapping at every part dispatch.
+        const liveThread = this.options.activeThread?.(record.sessionId)
+        if (this.options.activeThread !== undefined && liveThread === undefined) {
+          this.retireRecord(record)
+          return false
+        }
+        if (liveThread !== undefined) record.threadId = liveThread
         // Reserve room for the full marker so a cap cannot strip the call identity.
         const text = fitActionableText(part.text, markerLine(record), this.options.maxTextChars)
         if (text === undefined) {
@@ -1222,29 +1373,43 @@ export class QuestionBroker {
           const message = await this.options.outbox.sendMessage(record.threadId, text, {
             ...(part.keyboard === undefined ? {} : { replyMarkup: part.keyboard }),
             maxChars: this.options.maxTextChars,
+            shouldRun: () => {
+              const latest = this.options.state.state.questions[record.callRef]
+              return latest?.state === 'open' && latest.copyId === record.copyId
+            },
+            onRepairedThread: (threadId) => {
+              // Persist the repaired destination before the redirected send leaves.
+              record.threadId = threadId
+              this.persistThread(record, threadId)
+            },
           })
           if (firstId === null) firstId = message.message_id
           if (part.keyboard !== undefined && keyboardId === null) {
             keyboardId = message.message_id
           }
-          // A thread repair can redirect the send; the accepted copy lives there.
-          deliveredThread = message.message_thread_id ?? record.threadId
+          deliveredIds.push(message.message_id)
+          const actualThread = message.message_thread_id ?? record.threadId
+          if (actualThread !== record.threadId) {
+            record.threadId = actualThread
+            this.persistThread(record, actualThread)
+          }
+          deliveredThread = actualThread
         } catch (error) {
           failed = error
           break
         }
         if (this.currentCopy(record.callRef, record.copyId) === undefined) {
           // A settlement or rollback raced the send: reconcile the accepted part and stop.
-          await this.reconcileDelivery(record, firstId, keyboardId, deliveredThread)
+          await this.reconcileDelivery(record, firstId, keyboardId, deliveredThread, deliveredIds)
           return true
         }
       }
       if (this.currentCopy(record.callRef, record.copyId) === undefined) {
-        await this.reconcileDelivery(record, firstId, keyboardId, deliveredThread)
+        await this.reconcileDelivery(record, firstId, keyboardId, deliveredThread, deliveredIds)
         return true
       }
       if (failed === undefined) {
-        await this.reconcileDelivery(record, firstId, keyboardId, deliveredThread)
+        await this.reconcileDelivery(record, firstId, keyboardId, deliveredThread, deliveredIds)
         return true
       }
       if (
@@ -1279,12 +1444,27 @@ export class QuestionBroker {
     return false
   }
 
-  /** Save the accepted part ids, their real destination thread, and any settlement. */
+  /** Persist one copy's real destination thread before a redirected send leaves. */
+  private persistThread(record: QuestionRecord, threadId: number): void {
+    try {
+      this.options.state.save((state) => {
+        const current = state.questions[record.callRef]
+        if (current === undefined || current.copyId !== record.copyId) return
+        current.threadId = threadId
+        current.updatedAt = this.now()
+      })
+    } catch {
+      // The in-memory copy still routes this attempt; the next write reconciles it.
+    }
+  }
+
+  /** Save every accepted part id, their real destination thread, and any settlement. */
   private async reconcileDelivery(
     record: QuestionRecord,
     firstId: number | null,
     keyboardId: number | null,
     deliveredThread: number | null,
+    deliveredIds: readonly number[],
   ): Promise<void> {
     const target = keyboardId ?? firstId
     if (target === null) {
@@ -1295,14 +1475,17 @@ export class QuestionBroker {
     // The outbox may have repaired the topic; a reply from the actual copy's
     // thread must still match the recorded destination.
     const threadId = deliveredThread ?? record.threadId
+    const messageIds = deliveredIds.length > 0 ? [...new Set(deliveredIds)] : [target]
     record.messageId = target
     record.threadId = threadId
+    record.messageIds = messageIds
     record.updatedAt = this.now()
     this.options.state.save((state) => {
       const current = state.questions[record.callRef]
       if (current === undefined || current.copyId !== record.copyId) return
       current.messageId = target
       current.threadId = threadId
+      current.messageIds = messageIds
       current.updatedAt = this.now()
     })
     await this.flushDeferredSettlement(record.callRef, target)
@@ -1315,7 +1498,9 @@ export class QuestionBroker {
   /** Apply the copy TTL to continued records before their slots count at the cap. */
   private pruneExpired(): void {
     for (const record of Object.values(this.options.state.state.questions)) {
-      if (record.state !== 'open' || !this.isExpired(record)) continue
+      if (record.state !== 'open' || record.replyPending === true || !this.isExpired(record)) {
+        continue
+      }
       try {
         this.expire(record.callRef)
       } catch (error) {
@@ -1329,6 +1514,8 @@ export class QuestionBroker {
   private expire(callRef: string): void {
     const record = this.options.state.state.questions[callRef]
     if (record === undefined || record.state !== 'open') return
+    // A timely answer awaiting delivery keeps the copy retryable past its TTL.
+    if (record.replyPending === true) return
     try {
       record.state = 'expired'
       record.updatedAt = this.now()
@@ -1355,7 +1542,8 @@ export class QuestionBroker {
       this.pending.delete(callRef)
       pending.reject(QUESTION_EXPIRED)
     }
-    if (record.messageId === null) {
+    const target = this.keyboardTarget(record)
+    if (target === null) {
       this.deferredSettlements.set(callRef, OUTCOME.questionExpired)
       return
     }
@@ -1369,18 +1557,37 @@ export class QuestionBroker {
       this.options.maxTextChars,
     )
     if (edited === undefined) return
-    void this.editTerminal(record.messageId, edited)
+    void this.editTerminal(target, edited).catch(() => false)
   }
 
-  /** Release foreground waiters and retire offers before the store is revoked. */
+  /** Release/retire offers before the store is revoked; a live GUI keeps the caller. */
   stop(): void {
     for (const offer of [...this.pending.values()]) {
       if (offer.timer !== undefined) clearTimeout(offer.timer)
+      if (offer.claim !== undefined) {
+        // A reserved winning answer still owes its terminal write.
+        try {
+          this.commitSettlement(offer.record)
+          this.publishClaim(offer, 'gui')
+        } catch {
+          this.pending.delete(offer.record.callRef)
+          offer.reject(this.noProvider())
+        }
+        continue
+      }
       this.pending.delete(offer.record.callRef)
       try {
         this.commitSettlement(offer.record, 'expired')
       } catch {
         // The store is already unavailable; the waiter still must not hang.
+      }
+      // Retire the Telegram copy before handing the caller back to the GUI.
+      const target = this.keyboardTarget(offer.record)
+      if (target !== null)
+        void this.editTerminal(target, OUTCOME.questionExpired).catch(() => false)
+      if (this.options.hasLiveClient()) {
+        offer.reject(QUESTION_STOPPED)
+        continue
       }
       offer.reject(this.noProvider())
     }

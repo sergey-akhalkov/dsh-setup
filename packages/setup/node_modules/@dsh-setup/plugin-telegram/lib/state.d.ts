@@ -33,6 +33,12 @@ export interface TopicRecord {
     lastError?: string;
     /** A quiet archive rename still awaits a successful edit. */
     archiveRenamePending?: boolean;
+    /** One response-lost recovery was already granted for this mapping. */
+    unknownObserved?: boolean;
+    /** The last creation outcome that was a definite refusal, not a lost response. */
+    lastAttempt?: 'rate-limited' | 'unknown';
+    /** The marker a cold selection asked for, kept across a recorded retry. */
+    desiredState?: 'working' | 'idle';
 }
 /** One journaled update action. Prompts carry the exact text and target. */
 export interface InboxEntry {
@@ -50,6 +56,10 @@ export interface InboxEntry {
     requestId?: string;
     command?: string;
     callbackData?: string;
+    /** The chat the update came from; a rebind retires another group's actions. */
+    sourceChatId?: number;
+    /** A staged command already passed the bot addressee check in this version. */
+    addresseeValidated?: boolean;
     args?: Readonly<Record<string, string | number>>;
     outcome?: 'delivered' | 'skipped' | 'invalid' | 'failed';
     notice?: string;
@@ -76,6 +86,10 @@ export interface QuestionRecord {
     /** Only the current copy may answer; a retry writes a new copy id. */
     copyId: string;
     messageId: number | null;
+    /** Every message carrying this copy's marker (multipart forms). */
+    messageIds: number[];
+    /** A timely answer is staged and must be retried until terminal. */
+    replyPending?: boolean;
     readonly questions: readonly QuestionRecordItem[];
     /** Selected labels per question, parallel to `questions`. */
     selections: string[][];

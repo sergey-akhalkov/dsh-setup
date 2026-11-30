@@ -683,6 +683,7 @@ describe('durable bridge state', () => {
           command: 'sessions',
           status: 'staged',
           createdAt: 0,
+          sourceChatId: -200,
         },
       ]
     })
@@ -712,6 +713,79 @@ describe('durable bridge state', () => {
     expect(parsed.pendingNotices).toHaveLength(1)
     expect(parsed.pendingNotices[0]?.chatId).toBe(-100)
     expect(parsed.pendingNotices[0]?.text).toBe('scoped')
+  })
+
+  it('discards binding-scoped routes when a named binding cannot be restored', () => {
+    const parsed = parseState({
+      version: 1,
+      boundChatId: -100,
+      offset: 5,
+      topics: {
+        s: { sessionId: 's', threadId: 7, title: 'Old route', status: 'active' },
+      },
+      pendingNotices: [{ text: 'old route', chatId: -100 }],
+      archiveRenames: { s: { threadId: 7, title: 'Old route', updatedAt: 0 } },
+    })
+    expect(parsed.boundChatId).toBeUndefined()
+    expect(parsed.topics).toEqual({})
+    expect(parsed.pendingNotices).toEqual([])
+    expect(parsed.archiveRenames).toEqual({})
+  })
+
+  it('keeps deferred archive edits beyond the routing cap and reported identities', () => {
+    const store = new StateStore(tempPath())
+    store.save((state) => {
+      for (let index = 0; index < 101; index += 1) {
+        state.archiveRenames[`session-${String(index)}`] = {
+          threadId: 100 + index,
+          title: `Archived ${String(index)}`,
+          updatedAt: index,
+        }
+      }
+      state.archiveReported = Array.from({ length: 300 }, (_value, index) => `0:${String(index)}`)
+    })
+    expect(Object.keys(store.state.archiveRenames)).toHaveLength(101)
+    expect(store.state.archiveReported).toHaveLength(300)
+    const reopened = new StateStore(store.path)
+    expect(Object.keys(reopened.state.archiveRenames)).toHaveLength(101)
+    expect(reopened.state.archiveReported).toHaveLength(300)
+  })
+
+  it('retires later-stream actions staged from the old group on rebind', () => {
+    const store = new StateStore(tempPath())
+    store.confirmIdentity(900, 42)
+    store.bind(-100)
+    store.save((state) => {
+      state.stream = 1
+      state.offset = 1
+      state.inbox = [
+        {
+          stream: 1,
+          updateId: 5,
+          offset: 6,
+          kind: 'callback',
+          callbackData: 'panel',
+          status: 'staged',
+          createdAt: 0,
+          sourceChatId: -100,
+        },
+        {
+          stream: 0,
+          updateId: 1,
+          offset: 2,
+          kind: 'command',
+          command: 'start',
+          addresseeValidated: true,
+          status: 'staged',
+          createdAt: 0,
+          sourceChatId: -200,
+          args: { chatId: -200 },
+        },
+      ]
+    })
+    store.rebind(-200, { stream: 0, updateId: 1, offset: 2 })
+    expect(store.state.inbox).toEqual([])
+    expect(store.state.boundChatId).toBe(-200)
   })
 
   it('preserves the last update time across a bind and a rebind', () => {

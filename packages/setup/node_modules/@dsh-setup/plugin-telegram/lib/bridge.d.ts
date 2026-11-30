@@ -6,7 +6,7 @@
 import type { ApprovalBroker } from './approvals.js';
 import { type Journal } from './journal.js';
 import type { Outbox } from './outbox.js';
-import type { QuestionBroker } from './questions.js';
+import { type QuestionBroker } from './questions.js';
 import type { SessionObserver } from './session-observer.js';
 import { type StateStore } from './state.js';
 import type { AgentsLike, BridgeLogger, SessionControllerLike, SessionQueryLike, SessionsLike, SessionTitleLike, TypertGatewayLike, WorkspaceRegistryLike } from './surfaces.js';
@@ -96,8 +96,12 @@ export declare class Bridge {
     /** One shared reconciliation pass; complete only after its writes and report. */
     private archiveReconcile;
     private archiveReconciled;
+    /** One serialized pending-notice dispatch. */
+    private noticeFlush;
     /** Binding-mismatch prompts deferred for durable reconciliation this drain. */
     private readonly deferredThisDrain;
+    /** Actions already handled in this drain; a blocked prefix must not loop them. */
+    private readonly processedThisDrain;
     constructor(options: BridgeOptions);
     /** `active` once bound and verified, `binding-only` while waiting to bind. */
     get stateMode(): string;
@@ -166,6 +170,7 @@ export declare class Bridge {
     private refreshStalledMonitoring;
     /** Deliver notices deferred while delivery was gated; retire only after an ack. */
     private flushPendingNotices;
+    private runPendingNotices;
     /** Send a notice now, or retain it durably until verification reopens delivery. */
     private deliverNotice;
     private requestDrain;

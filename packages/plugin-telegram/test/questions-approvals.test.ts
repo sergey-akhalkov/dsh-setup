@@ -2057,6 +2057,339 @@ describe('section 4 rework regressions', () => {
     await expect(pending).resolves.toEqual(answer)
   })
 
+  it('refuses a substantive approval decision after the admission deadline', async () => {
+    const harness = createHarness({ approvalWaitMs: 1000 })
+    const pending = harness.approvals.onRequest(
+      approvalRequest(harness, 'deadline check'),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.edited.some((edit) => edit.keyboard !== undefined))
+    const enabled = harness.telegram.edited.find((edit) => edit.keyboard !== undefined)
+    const marker = parseActionMarker(enabled?.text)
+    harness.clock.time = 2000
+    await harness.approvals.handleCallback(
+      'cb',
+      marker?.callRef ?? '',
+      marker?.copyId ?? '',
+      'allow',
+    )
+    await expect(pending).resolves.toBe('unavailable')
+  })
+
+  it('fits an emoji-heavy approval against both limits before enabling Allow', async () => {
+    const harness = createHarness({ maxTextChars: 4096 })
+    const pending = harness.approvals.onRequest(
+      approvalRequest(harness, `${'😀'.repeat(2100)} FINAL CONDITION`),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.edited.some((edit) => edit.keyboard !== undefined))
+    const enabled = harness.telegram.edited.find((edit) => edit.keyboard !== undefined)
+    expect(enabled?.text).toContain('FINAL CONDITION')
+    expect(enabled?.text).toContain('[#')
+    const scoped = harness.telegram.sent.filter((message) => parseActionMarker(message.text))
+    expect(scoped.some((message) => message.text.includes('FINAL CONDITION'))).toBe(true)
+    expect(scoped.every((message) => message.text.length <= 4096)).toBe(true)
+    void pending
+  })
+
+  it('retries a keyboard activation whose first outcome was unknown', async () => {
+    const harness = createHarness()
+    harness.telegram.editErrors.push(networkError())
+    harness.approvals.onRequest(
+      approvalRequest(harness, 'unknown keyboard'),
+      () => new Promise(() => undefined),
+    )
+    await waitFor(() => harness.telegram.edited.some((edit) => edit.keyboard !== undefined))
+    const enabled = harness.telegram.edited.find((edit) => edit.keyboard !== undefined)
+    expect(parseActionMarker(enabled?.text)?.callRef).toBeDefined()
+  })
+
+  it('keeps a terminal keyboard removal pending across two rate limits', async () => {
+    const harness = createHarness()
+    const request = questionRequest(harness, [
+      { id: 'q1', question: 'Pick', options: [{ label: 'A' }] },
+    ])
+    const pending = harness.questions.onRequest(request, () => new Promise(() => undefined))
+    await waitFor(() => Object.values(harness.state.state.questions)[0]?.messageId != null)
+    const record = Object.values(harness.state.state.questions)[0]
+    harness.telegram.editErrors.push(
+      new TelegramError('rate-limited', 'limited', 1),
+      new TelegramError('rate-limited', 'limited', 1),
+    )
+    await harness.questions.handleReply(record?.callRef ?? '', record?.copyId ?? '', 'A')
+    await waitFor(() => harness.telegram.edited.some((edit) => edit.keyboard === null))
+    expect(harness.state.state.questions[record?.callRef ?? '']?.state).toBe('settled')
+    void pending
+  })
+
+  it('accepts a reply quoting any delivered part of the current copy', async () => {
+    const harness = createHarness({ maxTextChars: 90 })
+    const request = questionRequest(harness, [
+      { id: 'q1', question: 'Long question', detail: 'detail '.repeat(40) },
+    ])
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const pending = harness.questions.onRequest(request, () => downstream.promise)
+    await waitFor(
+      () => (Object.values(harness.state.state.questions)[0]?.messageIds.length ?? 0) > 1,
+    )
+    const record = Object.values(harness.state.state.questions)[0]
+    const firstId = record?.messageIds[0] ?? 0
+    const firstPart = harness.telegram.sent.find((message) => message.messageId === firstId)
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, {
+        text: 'answer to the first part',
+        threadId: record?.threadId,
+        chatId: harness.chatId,
+        replyTo: {
+          text: firstPart?.text ?? '',
+          threadId: record?.threadId,
+          messageId: firstId,
+        },
+      }),
+    ])
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: [], custom: 'answer to the first part' }],
+    })
+  })
+
+  it('reserves a winning GUI answer while its terminal write is retried', async () => {
+    const harness = createHarness()
+    const request = questionRequest(harness, [
+      { id: 'q1', question: 'Retry write', options: [{ label: 'A' }] },
+    ])
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const pending = harness.questions.onRequest(request, () => downstream.promise)
+    await waitFor(() => Object.values(harness.state.state.questions)[0]?.messageId != null)
+    const answer = { answers: [{ id: 'q1', selected: ['A'] }] }
+    mkdirSync(`${harness.path}.tmp`)
+    let settled = false
+    void pending.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      },
+    )
+    downstream.resolve(answer)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(settled).toBe(false)
+    rmdirSync(`${harness.path}.tmp`)
+    await expect(pending).resolves.toEqual(answer)
+  })
+
+  it('hands a live GUI answer back when the bridge stops', async () => {
+    const harness = createHarness()
+    harness.gateway.live = true
+    const request = questionRequest(harness, [
+      { id: 'q1', question: 'Stop handback', options: [{ label: 'A' }] },
+    ])
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const pending = harness.questions.onRequest(request, () => downstream.promise)
+    await waitFor(() => Object.values(harness.state.state.questions)[0]?.messageId != null)
+    let settled = false
+    void pending.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      },
+    )
+    harness.bridge.stop()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(settled).toBe(false)
+    const answer = { answers: [{ id: 'q1', selected: ['A'] }] }
+    downstream.resolve(answer)
+    await expect(pending).resolves.toEqual(answer)
+  })
+
+  it('persists the repaired destination before the redirected question send returns', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Redirected question')
+    await harness.topics.ensure('session-a', 'Redirected question')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const original = harness.telegram.sendMessage.bind(harness.telegram)
+    let sends = 0
+    harness.telegram.sendMessage = async (...args) => {
+      sends += 1
+      if (sends === 1) return Promise.reject(threadMissingError())
+      if (sends === 2) await gate
+      return original(...args)
+    }
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const pending = harness.questions.onRequest(
+      { agent: { id: 'session-a', session }, questions: [{ id: 'q1', question: 'Pick' }] },
+      () => downstream.promise,
+    )
+    await waitFor(() => {
+      const record = Object.values(harness.state.state.questions)[0]
+      return record !== undefined && record.threadId !== 10
+    })
+    const record = Object.values(harness.state.state.questions)[0]
+    expect(record?.threadId).not.toBe(10)
+    release?.()
+    await waitFor(() => record?.messageId != null)
+    await harness.questions.handleReply(record?.callRef ?? '', record?.copyId ?? '', 'answer')
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: [], custom: 'answer' }],
+    })
+  })
+
+  it('releases a declined question at its timeout while the same lookup persists the offer', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    const original = harness.topics.ensure.bind(harness.topics)
+    let releaseLookup: (() => void) | undefined
+    harness.topics.ensure = ((sessionId, title, state) =>
+      new Promise((resolve) => {
+        releaseLookup = () => {
+          void original(sessionId, title, state).then(resolve)
+        }
+      })) as typeof harness.topics.ensure
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const signal = new AbortController()
+    const pending = harness.questions.onRequest(
+      {
+        agent: { id: 'session-a', session },
+        questions: [{ id: 'q1', question: 'Decline', options: [{ label: 'A' }] }],
+        signal: signal.signal,
+      },
+      () => downstream.promise,
+    )
+    downstream.reject(new Error('the GUI declined'))
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    signal.abort({ code: 'ASK_TIMED_OUT' })
+    await expect(pending).rejects.toMatchObject({ code: 'ASK_TIMED_OUT' })
+    releaseLookup?.()
+    await waitFor(() => Object.keys(harness.state.state.questions).length === 1)
+    expect(harness.telegram.sent.some((message) => message.text.includes('Decline'))).toBe(true)
+  })
+
+  it('keeps a timely text answer retryable past the copy TTL', async () => {
+    const harness = createHarness({ questionTtlMs: 10 })
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Retry reply')
+    await harness.topics.ensure('session-a', 'Retry reply')
+    const threadId = harness.state.state.topics['session-a']?.threadId ?? 0
+    harness.state.save((state) => {
+      state.questions.retry = {
+        callRef: 'retry',
+        callId: 'call-retry',
+        sessionId: 'session-a',
+        threadId,
+        copyId: 'copy12',
+        messageId: 5,
+        messageIds: [5],
+        questions: [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }], multiSelect: false }],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    const outcomes: ('error' | 'answered')[] = ['error', 'answered']
+    harness.lateAnswer = async () => outcomes.shift() ?? 'answered'
+    await expect(harness.questions.handleReply('retry', 'copy12', 'answer')).rejects.toBeInstanceOf(
+      QuestionAnswerDeferredError,
+    )
+    harness.clock.time = 1000
+    harness.questions.reconcileExpiry()
+    expect(harness.state.state.questions.retry?.state).toBe('open')
+    expect(harness.state.state.questions.retry?.replyPending).toBe(true)
+    await harness.questions.handleReply('retry', 'copy12', 'answer')
+    expect(harness.state.state.questions.retry?.state).toBe('settled')
+  })
+
+  it('keeps a deferred late answer from stalling an independent call', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Deferred drain')
+    const threadId = await harness.topics
+      .ensure('session-a', 'Deferred drain')
+      .then((topic) => topic?.threadId ?? 0)
+    const makeRecord = (callRef: string, callId: string, copyId: string) => ({
+      callRef,
+      callId,
+      sessionId: 'session-a',
+      threadId,
+      copyId,
+      messageId: 5,
+      messageIds: [5],
+      questions: [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }], multiSelect: false }],
+      selections: [[]],
+      state: 'open' as const,
+      createdAt: 0,
+      updatedAt: 0,
+    })
+    harness.state.save((state) => {
+      state.questions.deferred = makeRecord('deferred', 'call-deferred', 'copy12')
+      state.questions.ready = makeRecord('ready', 'call-ready', 'copy13')
+      state.inbox = [
+        {
+          stream: 0,
+          updateId: 1,
+          offset: 2,
+          kind: 'command',
+          command: 'reply',
+          status: 'staged',
+          createdAt: 0,
+          threadId,
+          sourceChatId: harness.chatId,
+          sessionId: 'session-a',
+          args: { callRef: 'deferred', copyId: 'copy12', text: 'late', quotedMessageId: 5 },
+        },
+        {
+          stream: 0,
+          updateId: 2,
+          offset: 3,
+          kind: 'command',
+          command: 'reply',
+          status: 'staged',
+          createdAt: 0,
+          threadId,
+          sourceChatId: harness.chatId,
+          sessionId: 'session-a',
+          args: { callRef: 'ready', copyId: 'copy13', text: 'now', quotedMessageId: 5 },
+        },
+      ]
+    })
+    harness.lateAnswer = async (_sessionId, callId) =>
+      callId === 'call-deferred' ? 'error' : 'answered'
+    await harness.bridge.drain()
+    expect(harness.state.state.questions.ready?.state).toBe('settled')
+    expect(harness.state.state.questions.deferred?.state).toBe('open')
+    expect(harness.state.state.inbox.some((entry) => entry.updateId === 1)).toBe(true)
+    void session
+  })
+
+  it('keeps the call marker when a Unicode answer body hits both limits', async () => {
+    const harness = createHarness({ maxTextChars: 4096 })
+    const request = questionRequest(harness, [{ id: 'q1', question: `${'😀'.repeat(2100)} final` }])
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const pending = harness.questions.onRequest(request, () => downstream.promise)
+    await waitFor(() => harness.telegram.sent.length > 0)
+    const sent = firstMarker(harness)
+    expect(sent.text.length).toBeLessThanOrEqual(4096)
+    const record = Object.values(harness.state.state.questions)[0]
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, {
+        text: 'answer',
+        threadId: record?.threadId,
+        chatId: harness.chatId,
+        replyTo: { text: sent.text, threadId: record?.threadId, messageId: sent.messageId },
+      }),
+    ])
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: [], custom: 'answer' }],
+    })
+  })
+
   it('cancels an approval restart when the repaired mapping is archived', async () => {
     const harness = createHarness({ maxTextChars: 120 })
     const originalSend = harness.telegram.sendMessage.bind(harness.telegram)

@@ -133,6 +133,10 @@ export class Outbox {
      * job reserves its next slot in place instead of enqueueing behind itself.
      */
     async reserveSlot() {
+        await this.enqueue(async () => undefined);
+    }
+    /** A missing-thread repair may reserve its next slot in place, not behind itself. */
+    async reserveRepairSlot() {
         if (this.inJob > 0) {
             await this.gate();
             return;
@@ -150,7 +154,10 @@ export class Outbox {
         const generation = this.generation;
         const force = options.force === true;
         return this.enqueue(async () => {
-            const sent = await this.sendWithRetry(threadId, prepared, options.replyMarkup, generation, force, parseHtml);
+            if (options.shouldRun !== undefined && !options.shouldRun()) {
+                throw new TelegramError('suspended', 'the actionable copy is no longer current');
+            }
+            const sent = await this.sendWithRetry(threadId, prepared, options.replyMarkup, generation, force, parseHtml, undefined, options.shouldRun, options.onRepairedThread);
             if (sent === undefined) {
                 throw new TelegramError('suspended', 'the topic is no longer eligible; the send was cancelled');
             }
@@ -191,6 +198,8 @@ export class Outbox {
         return this.enqueue(async () => {
             if (prepared.length === 0)
                 return 0;
+            if (options.shouldRun !== undefined && !options.shouldRun())
+                return 0;
             const threadId = resolveThread();
             if (threadId === undefined)
                 return 0;
@@ -199,10 +208,12 @@ export class Outbox {
                 // The pump reserves the first slot; every later part reserves its own.
                 if (index > 0)
                     await this.gate();
+                if (options.shouldRun !== undefined && !options.shouldRun())
+                    return delivered;
                 const last = index === prepared.length - 1;
                 let sent;
                 try {
-                    sent = await this.sendWithRetry(threadId, part, last ? options.replyMarkup : undefined, generation, force, parseHtml, resolveThread);
+                    sent = await this.sendWithRetry(threadId, part, last ? options.replyMarkup : undefined, generation, force, parseHtml, resolveThread, options.shouldRun, options.onRepairedThread);
                 }
                 catch (error) {
                     // An accepted prefix stands: never resend it from a later recovery.
@@ -256,12 +267,15 @@ export class Outbox {
      * `onSuccess` runs for each name that actually reached Telegram.
      */
     editTopicName(threadId, name, options = {}) {
-        if (this.closed || !this.isEnabled())
+        if (this.closed || !this.isEnabled()) {
+            options.onFailure?.();
             return;
+        }
         this.pendingEdits.set(threadId, {
             name,
             seq: ++this.editSeq,
             ...(options.onSuccess === undefined ? {} : { onSuccess: options.onSuccess }),
+            ...(options.onFailure === undefined ? {} : { onFailure: options.onFailure }),
             ...(options.shouldRun === undefined ? {} : { shouldRun: options.shouldRun }),
         });
         if (this.scheduledEdits.has(threadId))
@@ -277,8 +291,10 @@ export class Outbox {
                 while (next !== undefined) {
                     this.pendingEdits.delete(target);
                     // Eligibility is rechecked immediately before each ordinary rename.
-                    if (next.shouldRun !== undefined && !next.shouldRun())
+                    if (next.shouldRun !== undefined && !next.shouldRun()) {
+                        next.onFailure?.();
                         return;
+                    }
                     await this.gate();
                     // A newer name may have arrived while this job waited for its slot.
                     const latest = this.pendingEdits.get(target);
@@ -286,12 +302,14 @@ export class Outbox {
                         this.pendingEdits.delete(target);
                         next = latest;
                     }
-                    if (next.shouldRun !== undefined && !next.shouldRun())
+                    if (next.shouldRun !== undefined && !next.shouldRun()) {
+                        next.onFailure?.();
                         return;
-                    if (this.closed || generation !== this.generation)
+                    }
+                    if (this.closed || generation !== this.generation || !this.isEnabled()) {
+                        next.onFailure?.();
                         return;
-                    if (!this.isEnabled())
-                        return;
+                    }
                     try {
                         await this.client.editForumTopic(this.chatId, target, next.name);
                         // The callback belongs to the name that actually reached Telegram.
@@ -303,6 +321,7 @@ export class Outbox {
                             this.onThreadMissing !== undefined) {
                             const replacement = await this.onThreadMissing(target);
                             if (replacement === undefined) {
+                                next.onFailure?.();
                                 this.report(error, 'topic rename');
                             }
                             else {
@@ -326,6 +345,7 @@ export class Outbox {
                                 this.pendingEdits.set(target, next);
                         }
                         else {
+                            next.onFailure?.();
                             this.report(error, 'topic rename');
                         }
                     }
@@ -355,6 +375,7 @@ export class Outbox {
         const key = this.pendingEdits.has(target) ? target : threadId;
         this.editTopicName(key, pending.name, {
             ...(pending.onSuccess === undefined ? {} : { onSuccess: pending.onSuccess }),
+            ...(pending.onFailure === undefined ? {} : { onFailure: pending.onFailure }),
             ...(pending.shouldRun === undefined ? {} : { shouldRun: pending.shouldRun }),
         });
     }
@@ -592,7 +613,7 @@ export class Outbox {
         if (error.code === 'forbidden')
             this.onForbidden?.(error);
     }
-    async sendWithRetry(requestedThreadId, text, markup, generation, force, parseHtml = false, revalidate) {
+    async sendWithRetry(requestedThreadId, text, markup, generation, force, parseHtml = false, revalidate, shouldRun, onRepairedThread) {
         let threadId = requestedThreadId;
         let replaced = false;
         let attempts = 0;
@@ -607,6 +628,9 @@ export class Outbox {
                 if (current === undefined)
                     return undefined;
                 threadId = current;
+            }
+            if (shouldRun !== undefined && !shouldRun()) {
+                throw new TelegramError('suspended', 'the actionable copy is no longer current');
             }
             if (this.closed || generation !== this.generation) {
                 throw new TelegramError('suspended', 'the group binding changed; the send was dropped');
@@ -642,6 +666,9 @@ export class Outbox {
                     replaced = true;
                     const replacement = await this.onThreadMissing(threadId);
                     if (replacement !== undefined) {
+                        // Persist the repaired destination before the redirected send leaves,
+                        // so a reply from it is accepted even if this response is lost.
+                        onRepairedThread?.(replacement);
                         threadId = replacement;
                         continue;
                     }

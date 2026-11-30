@@ -82,7 +82,9 @@ export declare class QuestionBroker {
     /** Handle the Done press for a multi-select or multi-question batch. */
     handleDone(callbackQueryId: string, callRef: string, copyId: string, sourceMessageId?: number): Promise<void>;
     /** Handle a text reply to an actionable message; never returns an ordinary prompt. */
-    handleReply(callRef: string, copyId: string, text: string): Promise<void>;
+    handleReply(callRef: string, copyId: string, text: string, sourceMessageId?: number): Promise<void>;
+    /** Keep a timely text answer staged until it is delivered or confirmed closed. */
+    private resolveReply;
     /** Commit the terminal state before any caller can observe its answer. */
     private commitSettlement;
     /** Record the terminal state and edit the part that carries the keyboard. */
@@ -91,16 +93,26 @@ export declare class QuestionBroker {
     private applySettlementText;
     /** Edit one already-sent part with a settlement outcome, outcome space reserved. */
     private editSettlement;
-    /** Retry one terminal keyboard-removal edit after Telegram's 429 cooldown. */
+    /** Retry one terminal keyboard-removal edit until it lands or fails permanently. */
     private editTerminal;
     /** Reconcile a settlement that arrived before the keyboard part's id was known. */
     private flushDeferredSettlement;
     private editForm;
-    /** Claim one still-open offer for the first substantive answer; commit before release. */
+    /** Claim one still-open offer for the first substantive answer; release only on commit. */
     private claimOffer;
+    /** Retry the reserved winning answer's terminal write until it commits. */
+    private scheduleClaimCommit;
+    /** Release the caller and render the committed settlement. */
+    private publishClaim;
+    /** Edit the current durable copy's keyboard part; defer only while a send runs. */
+    private renderSettlement;
+    /** The current durable copy's keyboard message, not a stale captured id. */
+    private keyboardTarget;
     /** Adopt the verified press's message id when the send response never returned one. */
     private adoptSourceMessage;
+    /** Attach rejection handling before any acknowledgement wait can observe it. */
     private resolve;
+    private runResolve;
     private offer;
     /** Continue the one topic lookup after a foreground timeout and persist its offer. */
     private persistDetachedOffer;
@@ -111,6 +123,8 @@ export declare class QuestionBroker {
     private settleAfterDeliveryFailure;
     /** Terminal handling when no Telegram question can exist (failed creation). */
     private settleWithoutOffer;
+    /** Hand a stopped bridge's request back to the live GUI, preserving cancellation. */
+    private handBack;
     /** One outage wait: a downstream answer, request cancellation, or disconnect. */
     private waitForOutage;
     /** Retire the current persisted record, respecting its copy identity. */
@@ -119,13 +133,15 @@ export declare class QuestionBroker {
     /** The current persisted record when it is still open for this exact copy. */
     private currentCopy;
     private deliver;
-    /** Save the accepted part ids, their real destination thread, and any settlement. */
+    /** Persist one copy's real destination thread before a redirected send leaves. */
+    private persistThread;
+    /** Save every accepted part id, their real destination thread, and any settlement. */
     private reconcileDelivery;
     private isExpired;
     /** Apply the copy TTL to continued records before their slots count at the cap. */
     private pruneExpired;
     private expire;
-    /** Release foreground waiters and retire offers before the store is revoked. */
+    /** Release/retire offers before the store is revoked; a live GUI keeps the caller. */
     stop(): void;
     private notice;
     private noticeById;

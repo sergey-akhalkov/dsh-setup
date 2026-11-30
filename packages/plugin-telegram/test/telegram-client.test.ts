@@ -274,7 +274,7 @@ describe('Telegram client over a local fake server', () => {
     servers.push(server)
     const client = new TelegramClient({ token: 'token', baseUrl: server.url })
     const updates = await client.getUpdates(undefined, 1)
-    expect(updates[0]).toEqual({ update_id: 7 })
+    expect(updates[0]).toEqual({ update_id: 7, malformed_membership: true })
     expect(updates[1]?.my_chat_member?.new_chat_member.user.id).toBe(900)
   })
 

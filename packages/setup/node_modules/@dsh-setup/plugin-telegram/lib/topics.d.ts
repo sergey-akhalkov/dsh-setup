@@ -57,6 +57,8 @@ export declare class TopicManager {
     private readonly creating;
     /** Title updates not yet confirmed by Telegram, so a gated edit retries. */
     private readonly pendingTitles;
+    /** A title edit already queued for this session; verification must not duplicate it. */
+    private readonly inflightTitles;
     constructor(options: TopicManagerOptions);
     /** The stored mapping for one session. */
     record(sessionId: string): TopicRecord | undefined;
@@ -70,6 +72,8 @@ export declare class TopicManager {
     state?: 'working' | 'idle'): Promise<TopicRecord | undefined>;
     /** Run the one recorded automatic retry at startup or after connectivity recovers. */
     runRecordedRetries(): Promise<void>;
+    /** Retire a pending creation that policy (child session) forbids. */
+    private retireIneligible;
     /**
      * An explicit owner retry from the panel. It is allowed only for a currently
      * failed, unarchived mapping; a pending or recovered mapping is returned as is
@@ -106,6 +110,8 @@ export declare class TopicManager {
     private startCreating;
     private create;
     private rememberCreating;
+    /** Persist the last definite creation outcome (never the unknown budget itself). */
+    private recordAttempt;
     /** Give a blocked attempt's one-shot retry back; a failed write keeps it consumed. */
     private restoreRetryAllowance;
     private markFailed;

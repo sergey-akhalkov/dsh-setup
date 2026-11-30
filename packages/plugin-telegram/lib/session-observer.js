@@ -127,11 +127,11 @@ export class SessionObserver {
      * still owns the completion and clears this marker.
      */
     recordTurnEndAtArrival(sessionId, turn) {
-        // No local turn map means recovery and its typing refresher happen in the
-        // queued handler; there is nothing to stop yet.
+        // Record the end even when no handler has created the local turn map yet; a
+        // short turn observed in one batch must not start typing before its end runs.
+        this.endedAtArrival.add(this.streamedKey(sessionId, turn));
         if (this.startedTurns.get(sessionId) === undefined)
             return;
-        this.endedAtArrival.add(this.streamedKey(sessionId, turn));
         const remaining = this.highestOpenStarted(sessionId);
         if (remaining === undefined) {
             this.openTurns.delete(sessionId);
@@ -139,6 +139,10 @@ export class SessionObserver {
             return;
         }
         this.openTurns.set(sessionId, remaining);
+    }
+    /** Whether a turn already reported its end before its handler ran. */
+    endedBeforeHandler(sessionId, turn) {
+        return this.endedAtArrival.has(this.streamedKey(sessionId, turn));
     }
     /** The highest started turn that has not reported its end yet. */
     highestOpenStarted(sessionId) {
@@ -238,20 +242,25 @@ export class SessionObserver {
                 }
                 catch (error) {
                     if (error instanceof PartialSendError) {
-                        // A definitive rejection carries the first undelivered part; the
+                        // A definitive rejection carries every undelivered part in order; the
                         // accepted prefix is never replayed, even when the code is deferred.
-                        const next = error.remaining[0];
-                        if (next === undefined) {
+                        const next = error.remaining.join('');
+                        if (next === '') {
                             this.removeRetained(queue, attempted);
                             continue;
                         }
-                        queue[0] = {
-                            turn: attempted.turn,
-                            text: next,
-                            format: false,
-                            single: attempted.single,
-                            preparedHtml: true,
-                        };
+                        // Replace the exact attempted entry; a same-turn replacement queued
+                        // while the send was awaited must keep its own text.
+                        const at = queue.indexOf(attempted);
+                        if (at >= 0) {
+                            queue[at] = {
+                                turn: attempted.turn,
+                                text: next,
+                                format: false,
+                                single: attempted.single,
+                                preparedHtml: true,
+                            };
+                        }
                         return;
                     }
                     // A suspension or a confirmed missing-thread shutdown keeps the head; the
@@ -355,9 +364,11 @@ export class SessionObserver {
             let threadId = this.options.topics.currentThreadId(sessionId);
             if (event.type === 'turn/start') {
                 const turn = readTurn(event);
+                const endedEarly = turn !== undefined && this.endedBeforeHandler(sessionId, turn);
                 if (turn !== undefined) {
                     started.add(turn);
-                    this.openTurns.set(sessionId, this.highestStarted(sessionId) ?? turn);
+                    if (!endedEarly)
+                        this.openTurns.set(sessionId, this.highestStarted(sessionId) ?? turn);
                 }
                 if (threadId === undefined && this.options.outbox.deliveryEnabled) {
                     await this.options.topics.ensure(sessionId, title);
@@ -366,7 +377,7 @@ export class SessionObserver {
                     // Re-read the live mapping: an archive during creation must not get typing.
                     threadId = this.options.topics.currentThreadId(sessionId);
                 }
-                if (threadId !== undefined) {
+                if (threadId !== undefined && !endedEarly) {
                     this.options.topics.rename(sessionId, 'working');
                     this.options.outbox.startTyping(threadId, sessionId);
                 }
@@ -483,8 +494,8 @@ export class SessionObserver {
             // A definitive rejection after an accepted prefix keeps only its suffix,
             // even when the code itself is deferred.
             if (error instanceof PartialSendError) {
-                const next = error.remaining[0];
-                if (next === undefined)
+                const next = error.remaining.join('');
+                if (next === '')
                     return;
                 this.retainCompletion(sessionId, turn, next, title, false, single, true);
                 return;
@@ -543,11 +554,15 @@ export class SessionObserver {
         }
         catch (error) {
             if (error instanceof PartialSendError) {
-                // The accepted prefix is delivered; carry only the first undelivered part,
-                // even when the rejection code itself is deferred.
+                // A part refused while delivery is closed is never replayed after resume.
+                if (error.code === 'suspended' || error.code === 'forbidden') {
+                    this.recordRefusal(sessionId, streamed, message.messageId, errorMessageOf(error));
+                    return;
+                }
+                // The accepted prefix is delivered; carry every undelivered part in order.
                 streamed.delivered.add(message.messageId);
-                const next = error.remaining[0];
-                if (next !== undefined) {
+                const next = error.remaining.join('');
+                if (next !== '') {
                     this.retainCompletion(sessionId, message.turn, next, this.options.titleFor(sessionId), false, false, true);
                 }
                 return;

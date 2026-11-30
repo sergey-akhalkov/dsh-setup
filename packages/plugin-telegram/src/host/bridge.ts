@@ -8,8 +8,8 @@ import type { ApprovalBroker } from './approvals.js'
 import { isValidPromptText, type Journal } from './journal.js'
 import type { Outbox } from './outbox.js'
 import { OUTCOME } from './outcome.js'
-import { PollLoop } from './poll.js'
-import type { QuestionBroker } from './questions.js'
+import { PollLoop, UPDATE_RETENTION_MS } from './poll.js'
+import { QuestionAnswerDeferredError, type QuestionBroker } from './questions.js'
 import type { PanelRow } from './router.js'
 import { classifyCallback, classifyMessage, parseCallbackCallRef, renderPanel } from './router.js'
 import type { SessionObserver } from './session-observer.js'
@@ -123,8 +123,12 @@ export class Bridge {
   /** One shared reconciliation pass; complete only after its writes and report. */
   private archiveReconcile: Promise<void> | undefined
   private archiveReconciled = false
+  /** One serialized pending-notice dispatch. */
+  private noticeFlush: Promise<void> | undefined
   /** Binding-mismatch prompts deferred for durable reconciliation this drain. */
   private readonly deferredThisDrain = new Set<string>()
+  /** Actions already handled in this drain; a blocked prefix must not loop them. */
+  private readonly processedThisDrain = new Set<string>()
 
   constructor(private readonly options: BridgeOptions) {
     this.now = options.now ?? Date.now
@@ -258,13 +262,14 @@ export class Bridge {
     // Telegram may abandon its update-id sequence after a long quiet period. A
     // page that steps backwards after that window opens a new stream; the old
     // stream's staged actions stay durable and are replayed by the drain.
-    // A quiet week is the reset signal; Telegram may reuse or raise the numeric
-    // ids, so a lower first id is not required (a reused id could hide a change).
+    // Telegram may deliver an update up to its retention window late, so the
+    // local quiet span can undercount the server's. Use the delay-adjusted edge;
+    // a reused or higher id is not proof against a reset either.
     const reset =
       firstUpdateId !== undefined &&
       this.options.state.state.offset > 0 &&
       previousUpdateAt !== undefined &&
-      now - previousUpdateAt > UPDATE_CURSOR_RESET_MS
+      now - previousUpdateAt > UPDATE_CURSOR_RESET_MS - UPDATE_RETENTION_MS
     if (reset && firstUpdateId !== undefined) {
       this.options.state.startStream(firstUpdateId, now)
       this.options.state.closeGate('update cursor reset after a quiet week')
@@ -312,6 +317,7 @@ export class Bridge {
     }
     this.draining = true
     this.deferredThisDrain.clear()
+    this.processedThisDrain.clear()
     try {
       do {
         this.drainAgain = false
@@ -326,10 +332,15 @@ export class Bridge {
     for (;;) {
       if (this.stopped) return
       const state = this.options.state.state
-      const first = state.inbox[0]
+      // A deferred action stays durable but independent later calls still run;
+      // the committed cursor only advances across a settled prefix.
+      const first = state.inbox.find(
+        (entry) =>
+          !this.deferredThisDrain.has(entryKey(entry.stream, entry.updateId)) &&
+          !this.processedThisDrain.has(entryKey(entry.stream, entry.updateId)),
+      )
       if (first === undefined) return
-      // A deferred old-group prompt stays durable but does not block the drain.
-      if (this.deferredThisDrain.has(entryKey(first.stream, first.updateId))) return
+      this.processedThisDrain.add(entryKey(first.stream, first.updateId))
       if (first.stream === state.stream && first.updateId < state.offset) {
         // A restored current-stream action below the committed cursor already ran.
         this.options.state.save((current) => {
@@ -378,6 +389,12 @@ export class Bridge {
           })
         }
       } catch (error) {
+        if (error instanceof QuestionAnswerDeferredError) {
+          // Keep the timely reply staged, but do not stall unrelated actions.
+          this.deferredThisDrain.add(entryKey(first.stream, first.updateId))
+          this.options.logger.warn(`staged action deferred: ${messageOf(error)}`)
+          continue
+        }
         this.options.logger.warn(`staged action deferred: ${messageOf(error)}`)
         return
       }
@@ -745,7 +762,15 @@ export class Bridge {
       this.stalledFullPageOffset = undefined
       if (wasSuspended && !quiet) await this.notice(undefined, OUTCOME.audienceRestored)
       // Archive renames and deferred notices that waited for the gate go out now.
-      await this.reconcileArchives()
+      try {
+        await this.reconcileArchives()
+      } catch (error) {
+        // A failed archive write must not release journal replay: keep delivery
+        // closed and retry the whole pass on the next verification.
+        this.options.logger.warn(`archive reconciliation failed: ${messageOf(error)}`)
+        this.options.state.closeGate('archive reconciliation failed')
+        return 'transient'
+      }
       this.options.topics.retryPendingArchiveRenames()
       this.options.topics.retryPendingTitles()
       await this.flushPendingNotices()
@@ -790,7 +815,13 @@ export class Bridge {
           if (result === 'transient') continue
           if (result === 'verified') {
             this.settleRestorationEntries()
-            await this.reconcileArchives()
+            try {
+              await this.reconcileArchives()
+            } catch (error) {
+              this.options.logger.warn(`archive reconciliation failed: ${messageOf(error)}`)
+              this.options.state.closeGate('archive reconciliation failed')
+              return
+            }
             this.options.topics.retryPendingArchiveRenames()
             this.options.topics.retryPendingTitles()
             this.startRecordedTopicRetries()
@@ -831,7 +862,17 @@ export class Bridge {
   }
 
   /** Deliver notices deferred while delivery was gated; retire only after an ack. */
-  private async flushPendingNotices(): Promise<void> {
+  private flushPendingNotices(): Promise<void> {
+    // One serialized pass: concurrent verifications must not send duplicates.
+    if (this.noticeFlush !== undefined) return this.noticeFlush
+    const pass = this.runPendingNotices().finally(() => {
+      if (this.noticeFlush === pass) this.noticeFlush = undefined
+    })
+    this.noticeFlush = pass
+    return pass
+  }
+
+  private async runPendingNotices(): Promise<void> {
     const chatId = this.options.state.state.boundChatId
     if (chatId === undefined) return
     for (const notice of [...this.options.state.state.pendingNotices]) {
@@ -904,13 +945,15 @@ export class Bridge {
       // A durable staging cursor advances past actions that are already journaled,
       // so a blocked prefix cannot pin polling below a later /start.
       stagingOffset: () =>
-        Math.max(this.options.state.state.offset, this.options.state.state.uncommittedOffset),
+        this.mode === 'binding-only'
+          ? Math.max(this.options.state.state.offset, this.options.state.state.uncommittedOffset)
+          : this.options.state.state.offset,
       shouldResetCursor: () => {
         const state = this.options.state.state
         return (
           state.offset > 0 &&
           state.lastUpdateAt !== undefined &&
-          this.now() - state.lastUpdateAt > UPDATE_CURSOR_RESET_MS
+          this.now() - state.lastUpdateAt > UPDATE_CURSOR_RESET_MS - UPDATE_RETENTION_MS
         )
       },
       handlePage: async (updates) => {
@@ -969,12 +1012,28 @@ export class Bridge {
   }
 
   private stage(update: TelegramUpdate, stream: number): InboxEntry {
+    // Provenance survives a replay: a later-stream action from another chat must
+    // not be replayed into the newly bound group.
+    const sourceChatId =
+      update.message?.chat.id ??
+      update.callback_query?.message?.chat.id ??
+      update.chat_member?.chat.id ??
+      update.my_chat_member?.chat.id
     const base = {
       stream,
       updateId: update.update_id,
       offset: update.update_id + 1,
       status: 'staged' as const,
       createdAt: this.now(),
+      ...(sourceChatId === undefined ? {} : { sourceChatId }),
+    }
+    if (update.malformed_membership === true) {
+      return {
+        ...base,
+        kind: 'command',
+        command: 'membership',
+        args: { malformed: 1 },
+      }
     }
     if (update.message !== undefined)
       return { ...base, ...this.stageMessage(update.message, update.update_id, stream) }
@@ -1067,22 +1126,25 @@ export class Bridge {
         return {
           kind: 'command',
           command: 'start',
+          addresseeValidated: true,
           args: { chatId: message.chat.id },
         }
       case 'sessions':
         return {
           kind: 'command',
           command: 'sessions',
+          addresseeValidated: true,
           ...(message.message_thread_id === undefined
             ? {}
             : { threadId: message.message_thread_id }),
         }
       case 'panel':
-        return { kind: 'command', command: 'panel' }
+        return { kind: 'command', command: 'panel', addresseeValidated: true }
       case 'stop':
         return {
           kind: 'command',
           command: 'stop',
+          addresseeValidated: true,
           sessionId: action.sessionId,
           threadId: action.threadId,
           args: this.stopArgs(action.sessionId),
@@ -1141,13 +1203,23 @@ export class Bridge {
       this.stats.foreignChats += 1
       return { kind: 'ignore' }
     }
+    const userId = update.new_chat_member?.user?.id
+    const status = update.new_chat_member?.status
+    if (typeof userId !== 'number' || !Number.isSafeInteger(userId) || userId <= 0) {
+      // An unreadable membership update is a monitoring failure: close delivery
+      // and require a fresh audience check instead of acknowledging it as ignored.
+      return { kind: 'command', command: 'membership', args: { malformed: 1 } }
+    }
+    if (typeof status !== 'string') {
+      return { kind: 'command', command: 'membership', args: { malformed: 1 } }
+    }
     return {
       kind: 'command',
       command: 'membership',
       args: {
         membership: kind,
-        status: update.new_chat_member.status,
-        userId: update.new_chat_member.user.id,
+        status,
+        userId,
         isMember:
           update.new_chat_member.is_member === true
             ? 1
@@ -1175,6 +1247,15 @@ export class Bridge {
     }
     if (entry.kind === 'callback') return await this.executeCallback(entry)
     if (entry.kind !== 'command') return
+    // A command staged before addressee validation cannot prove it was addressed
+    // to this bot; only a fresh owner command may bind or cancel.
+    if (
+      (entry.command === 'start' || entry.command === 'stop') &&
+      entry.addresseeValidated !== true
+    ) {
+      await this.notice(entry.threadId, OUTCOME.legacyCommand)
+      return
+    }
     switch (entry.command) {
       case 'start':
         return await this.bindOrResume(entry)
@@ -1205,16 +1286,27 @@ export class Bridge {
           }
           const quoted =
             typeof entry.args?.quotedMessageId === 'number' ? entry.args.quotedMessageId : undefined
-          if (record.messageId !== null && quoted !== undefined && quoted !== record.messageId) {
-            await this.notice(entry.threadId, OUTCOME.questionSuperseded)
-            return
+          if (record.messageId !== null) {
+            const ids =
+              (record.messageIds?.length ?? 0) > 0 ? (record.messageIds ?? []) : [record.messageId]
+            // A staged reply without provenance cannot prove it quotes this copy;
+            // a verified quote must name one of the current copy's messages.
+            if (quoted === undefined || !ids.includes(quoted)) {
+              await this.notice(entry.threadId, OUTCOME.questionSuperseded)
+              return
+            }
           }
         }
         if (this.options.approvals.decisionOf(callRef) !== undefined) {
           await this.notice(entry.threadId, OUTCOME.approvalRefused)
           return
         }
-        await this.options.questions.handleReply(callRef, copyId, text)
+        await this.options.questions.handleReply(
+          callRef,
+          copyId,
+          text,
+          typeof entry.args?.quotedMessageId === 'number' ? entry.args.quotedMessageId : undefined,
+        )
         return
       }
       case 'membership':
@@ -1318,9 +1410,11 @@ export class Bridge {
         )
       }
       const report = this.options.state.rebind(configured, entry, outcomes)
+      console.error('REBOUND')
       this.outboxGroup(configured)
       this.mode = 'active'
       await this.verifyAudience()
+      console.error('REBOUND VERIFIED')
       await this.notice(
         undefined,
         `${OUTCOME.rebindReport} Delivered: ${String(report.delivered)}, skipped: ${String(report.skipped)}.`,
@@ -1356,6 +1450,10 @@ export class Bridge {
     readonly suspension?: string
     readonly verify?: boolean
   } {
+    if (entry.args?.malformed === 1) {
+      // The page proved membership monitoring is unreliable; a fresh check is due.
+      return { suspension: OUTCOME.audienceFailed }
+    }
     const kind = entry.args?.membership
     const status = entry.args?.status
     const userId = entry.args?.userId
@@ -1425,14 +1523,14 @@ export class Bridge {
       await this.notice(threadId, 'This session has no live topic yet; retry from /sessions.')
       return
     }
-    // Re-resolve the active unarchived mapping: an archive during creation must
-    // not get a "now follows" confirmation.
-    const live = this.options.topics.currentThreadId(sessionId)
-    if (live === undefined) {
-      await this.notice(threadId, OUTCOME.selectionArchived)
-      return
-    }
-    await this.notice(live, OUTCOME.selectionLinked)
+    // Resolve the active unarchived mapping at dispatch: an archive while the
+    // confirmation waits must cancel it instead of targeting a dead thread.
+    const sent = await this.options.outbox
+      .sendResolved(() => this.options.topics.currentThreadId(sessionId), OUTCOME.selectionLinked, {
+        maxChars: this.options.config.maxTextChars,
+      })
+      .catch(() => 0)
+    if (sent === 0) await this.notice(threadId, OUTCOME.selectionArchived)
   }
 
   private async sendPanel(threadId: number | undefined, offset = 0): Promise<void> {
@@ -1498,13 +1596,10 @@ export class Bridge {
   private reconcileArchives(): Promise<void> {
     if (this.archiveReconciled) return Promise.resolve()
     if (this.archiveReconcile !== undefined) return this.archiveReconcile
-    const pass = this.runArchiveReconcile()
-      .then(() => {
-        this.archiveReconciled = true
-      })
-      .catch((error: unknown) => {
-        this.options.logger.warn(`archive reconciliation failed: ${messageOf(error)}`)
-      })
+    // The failure reaches the caller, which keeps delivery closed and retries.
+    const pass = this.runArchiveReconcile().then(() => {
+      this.archiveReconciled = true
+    })
     this.archiveReconcile = pass
     return pass.finally(() => {
       if (this.archiveReconcile === pass) this.archiveReconcile = undefined

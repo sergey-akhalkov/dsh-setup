@@ -61,7 +61,7 @@ export declare class ApprovalBroker {
     /** A copy that lands after a decision/expiry shows the recorded outcome. */
     private reconcileLateCopy;
     private editNotice;
-    /** Release waiters and fail closed before the store is revoked. */
+    /** Retire Telegram copies and hand a live GUI's call back before the store closes. */
     stop(): void;
 }
 /** Render the approval text with its call marker. */

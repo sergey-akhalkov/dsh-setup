@@ -392,6 +392,27 @@ export function questionProjectionState(
   return undefined
 }
 
+/**
+ * Whether the stored log proves one exact call continued past its foreground ask.
+ * The timed ask is journaled as `{pending:true, callId}`; a structural scan keeps
+ * the proof independent of the list projection cache.
+ */
+export function questionContinuedInLog(
+  events: readonly SessionEventLike[],
+  callId: string,
+): boolean {
+  const seen = (value: unknown, depth: number): boolean => {
+    if (depth > 8 || value === null || typeof value !== 'object') return false
+    if (Array.isArray(value)) return value.some((item) => seen(item, depth + 1))
+    const record = value as Record<string, unknown>
+    if (record.callId === callId && (record.pending === true || record.state === 'continued')) {
+      return true
+    }
+    return Object.values(record).some((item) => seen(item, depth + 1))
+  }
+  return events.some((event) => seen(event.data, 0))
+}
+
 /** A recorded question answer for the exact call (not an unrelated same-id tool). */
 export function questionSettledInLog(events: readonly SessionEventLike[], callId: string): boolean {
   return events.some((event) => {
