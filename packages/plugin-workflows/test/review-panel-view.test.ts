@@ -239,7 +239,7 @@ describe('review panel due units', () => {
   it('keeps a due row dismissal bound to its unit identity', () => {
     const entry = due()
     expect(reviewSignature(entry)).toBe(
-      'due|session-1|add-reviews-panel|integration-review|integration|',
+      'due|session-1|add-reviews-panel|integration-review|integration||',
     )
     expect(visibleReviews([entry], new Set([reviewSignature(entry)]))).toEqual([])
     // A different due unit of the same change stays visible.

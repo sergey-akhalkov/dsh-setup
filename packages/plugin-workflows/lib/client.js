@@ -13862,7 +13862,7 @@ window.__ModuleLoader__.load({
     }
     function reviewSignature(entry) {
       if (entry.state === "due") {
-        return `due|${entry.session}|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ""}`;
+        return `due|${entry.session}|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ""}|${entry.since ?? ""}`;
       }
       return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.state}|${String(entry.attempt)}`;
     }
@@ -14769,7 +14769,7 @@ window.__ModuleLoader__.load({
     }
     function entryKey(entry) {
       if (entry.state === "due") {
-        return `due:${entry.session}:${entry.change}:${entry.definition}:${entry.unit}:${entry.label ?? ""}`;
+        return `due:${entry.session}:${entry.change}:${entry.definition}:${entry.unit}:${entry.unitKey ?? entry.label ?? ""}`;
       }
       return entry.runId ?? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}`;
     }

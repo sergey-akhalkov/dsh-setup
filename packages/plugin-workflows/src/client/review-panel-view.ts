@@ -48,7 +48,9 @@ export function orderReviews(entries: readonly ReviewEntry[]): ReviewEntry[] {
  */
 export function reviewSignature(entry: ReviewEntry): string {
   if (entry.state === 'due') {
-    return `due|${entry.session}|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ''}`
+    // An obligation is distinct again when a new evaluation observes it due: the
+    // observation stamp changes, so an old dismissal never hides the successor.
+    return `due|${entry.session}|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ''}|${entry.since ?? ''}`
   }
   return entry.state === 'settled'
     ? `${entry.runId ?? ''}|settled|${entry.verdict}`

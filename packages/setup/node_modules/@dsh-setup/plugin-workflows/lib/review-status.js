@@ -16,16 +16,15 @@ export function reviewStartCommand(change, definition, selector) {
     const target = `definitionId: "${definition}", change: "${change}"`;
     return `workflows(action: "start", ${target}${selector === undefined ? '' : `, ${selector}`})`;
 }
-/** Most due units one workspace remembers; the panel lists only uncovered ones. */
-export const MAX_DUE_REVIEWS = 1000;
 /** One due unit's stable identity; labels only separate untagged units. */
 function dueReviewKey(entry) {
     return [entry.change, entry.definition, entry.unit, entry.unitKey ?? entry.label ?? ''].join('\u0000');
 }
 /** Replace one unit's due row in the bounded tail: the last evaluation wins. */
-export function retainDueReview(previous, entry, cap = MAX_DUE_REVIEWS) {
+export function retainDueReview(previous, entry) {
     const key = dueReviewKey(entry);
-    return [entry, ...previous.filter((row) => dueReviewKey(row) !== key)].slice(0, cap);
+    // Every outstanding unit stays reachable until it starts or ceases to be due.
+    return [entry, ...previous.filter((row) => dueReviewKey(row) !== key)];
 }
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */
 export function forgetDueReviews(previous, change, unit) {

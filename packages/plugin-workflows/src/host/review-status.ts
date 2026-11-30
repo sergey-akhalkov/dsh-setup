@@ -138,9 +138,6 @@ export function reviewStartCommand(change: string, definition: string, selector?
   return `workflows(action: "start", ${target}${selector === undefined ? '' : `, ${selector}`})`
 }
 
-/** Most due units one workspace remembers; the panel lists only uncovered ones. */
-export const MAX_DUE_REVIEWS = 1000
-
 /** One due unit's stable identity; labels only separate untagged units. */
 function dueReviewKey(
   entry: Pick<ReviewDueEntry, 'change' | 'definition' | 'unit' | 'unitKey' | 'label'>,
@@ -154,10 +151,10 @@ function dueReviewKey(
 export function retainDueReview(
   previous: readonly ReviewDueEntry[],
   entry: ReviewDueEntry,
-  cap = MAX_DUE_REVIEWS,
 ): ReviewDueEntry[] {
   const key = dueReviewKey(entry)
-  return [entry, ...previous.filter((row) => dueReviewKey(row) !== key)].slice(0, cap)
+  // Every outstanding unit stays reachable until it starts or ceases to be due.
+  return [entry, ...previous.filter((row) => dueReviewKey(row) !== key)]
 }
 
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */

@@ -9,7 +9,6 @@ import {
   createSettledReviewCache,
   forgetDueReviews,
   live,
-  MAX_DUE_REVIEWS,
   MAX_RETAINED_REVIEWS,
   mergeSettledReviews,
   type ReviewDueEntry,
@@ -970,11 +969,12 @@ describe('due review units', () => {
     }
     expect(forgetDueReviews([...two, spec], CHANGE, 'tasks')).toEqual([spec])
     expect(forgetDueReviews(two, 'another-change', 'tasks')).toEqual(two)
-    let capped: readonly ReviewDueEntry[] = []
-    for (let index = 0; index < MAX_DUE_REVIEWS + 5; index += 1) {
-      capped = retainDueReview(capped, task(`${String(index)}. Bounded`))
+    // Every outstanding unit stays reachable: no cap drops an older row.
+    let kept: readonly ReviewDueEntry[] = []
+    for (let index = 0; index < 1_205; index += 1) {
+      kept = retainDueReview(kept, task(`${String(index)}. Kept`))
     }
-    expect(capped).toHaveLength(MAX_DUE_REVIEWS)
+    expect(kept).toHaveLength(1_205)
   })
 
   it('hides a due unit once a live or settled row covers it', () => {

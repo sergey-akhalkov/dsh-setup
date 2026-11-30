@@ -479,7 +479,7 @@ export function ReviewsControl(props: {
 
 function entryKey(entry: ReviewEntry): string {
   if (entry.state === 'due') {
-    return `due:${entry.session}:${entry.change}:${entry.definition}:${entry.unit}:${entry.label ?? ''}`
+    return `due:${entry.session}:${entry.change}:${entry.definition}:${entry.unit}:${entry.unitKey ?? entry.label ?? ''}`
   }
   return (
     entry.runId ?? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}`

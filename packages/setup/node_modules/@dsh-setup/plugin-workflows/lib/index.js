@@ -1241,12 +1241,11 @@ export function apply(ctx, config = {}) {
         if (automaticBatchClaims.get(key) === batch)
             return false;
         automaticBatchClaims.set(key, batch);
-        // A batch may dispatch hundreds of units; evicting a claim mid-batch would
-        // let the same unit start twice, so the bound only protects against unbounded growth.
-        if (automaticBatchClaims.size > 4096) {
-            const oldest = automaticBatchClaims.keys().next().value;
-            if (oldest !== undefined)
-                automaticBatchClaims.delete(oldest);
+        // An older batch cannot dispatch another event: release its whole batch at
+        // once, so an active batch is never evicted and the map stays bounded.
+        for (const [claimed, claimedBatch] of automaticBatchClaims) {
+            if (claimedBatch < batch)
+                automaticBatchClaims.delete(claimed);
         }
         return true;
     };
@@ -7334,14 +7333,16 @@ export function apply(ctx, config = {}) {
                             // complete; reopening the list retires the cached row.
                             const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`).catch(() => undefined);
                             const tasks = plan === undefined ? [] : numberedTasks(plan.text);
-                            if (tasks.some((task) => !task.checked)) {
+                            if (tasks.length === 0 || tasks.some((task) => !task.checked)) {
                                 due = forgetDueReviews(due, change, 'integration');
                                 // A skip recorded earlier in this turn no longer applies once
-                                // the list is reopened: the unit is not due at this close.
+                                // the list is reopened: retire only the integration obligation,
+                                // never the still-due spec marker.
                                 for (const key of [...skippedWholeScope]) {
                                     const parts = key.split('\u0000');
-                                    if (parts.length === 3 && parts[1] === change)
+                                    if (parts.length === 3 && parts[1] === change && parts[2] === 'integration-review') {
                                         skippedWholeScope.delete(key);
+                                    }
                                 }
                             }
                         }
