@@ -8793,9 +8793,18 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     : 'complete',
                 )
               }
-              // Scan first: a settlement that retires a row during the read must
-              // not be overwritten by the cached copy. A failed or empty listing
-              // keeps the rows instead of pruning them.
+              // Confirm which cached changes still exist before touching the map,
+              // so a settlement that lands during these reads is never overwritten.
+              const snapshot = dueReviewsByWorkspace.get(workspace) ?? []
+              const absent = new Set<string>()
+              for (const change of new Set(snapshot.map((row) => row.change))) {
+                const presence = await workspaceFilePresence(
+                  workspace,
+                  `openspec/changes/${change}`,
+                ).catch((): WorkspacePathPresence => 'unreadable')
+                if (presence === 'absent') absent.add(change)
+              }
+              // Re-read after the awaits, then apply only synchronous filters.
               let due = dueReviewsByWorkspace.get(workspace) ?? []
               for (const change of closeChanges) {
                 due = forgetDueReviews(due, change, 'tasks')
@@ -8826,19 +8835,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   }
                 }
               }
-              // A change that left the active set (archived or deleted) cannot be
-              // reviewed: verify each cached change's directory directly, so a
-              // successful empty listing (the sole change archived) prunes too,
-              // while an unreadable path keeps its row.
-              const present = new Set<string>()
-              for (const change of new Set(due.map((row) => row.change))) {
-                const presence = await workspaceFilePresence(
-                  workspace,
-                  `openspec/changes/${change}`,
-                ).catch((): WorkspacePathPresence => 'unreadable')
-                if (presence !== 'absent') present.add(change)
-              }
-              due = due.filter((row) => present.has(row.change))
+              due = due.filter((row) => !absent.has(row.change))
               dueReviewsByWorkspace.set(workspace, due)
               const taskReview = definitions.find((entry) => entry.id === 'task-review')
               if (taskReview === undefined) return
