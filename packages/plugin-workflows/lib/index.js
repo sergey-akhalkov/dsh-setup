@@ -604,7 +604,9 @@ function coveredTaskIds(context) {
     const covered = Array.isArray(context.taskIds)
         ? context.taskIds.filter((entry) => typeof entry === 'string')
         : [];
-    if (typeof context.taskId === 'string' && !covered.includes(context.taskId)) {
+    // A section run's taskId is its synthetic record id, not a covered task.
+    const section = typeof context.section === 'string' && context.section !== '';
+    if (!section && typeof context.taskId === 'string' && !covered.includes(context.taskId)) {
         covered.push(context.taskId);
     }
     return covered;
@@ -1000,18 +1002,24 @@ async function reviewCloseStatus(workspace, change, definition, step, run, openR
         }
         return undefined;
     }
-    const units = await reviewUnits(workspace, change, taskUnitSettlementOf(workspace, definition, step));
+    const settledUnitOf = taskUnitSettlementOf(workspace, definition, step);
+    const units = await reviewUnits(workspace, change, settledUnitOf);
     if (units === undefined)
         return undefined;
     const rule = reviewerBinding(workspace)?.taskRule;
     const live = [];
     const uncovered = [];
     for (const unit of units) {
-        // An oversized section has no section identity: expand it into per-task
-        // units so coverage and the refusal name the task, never the rejected
-        // section selector.
-        const expanded = unit.section !== undefined && sectionUnitIdentity(change, unit) === undefined
-            ? unit.missing.map((task) => ({ covered: unit.covered, missing: [task] }))
+        // A section whose advertised command would exceed the explicit-start bound
+        // expands into per-task units, each carrying its own settlement, so the
+        // refusal never prints a selector the explicit start rejects.
+        const expanded = unit.section !== undefined &&
+            (sectionUnitIdentity(change, unit) === undefined || !sectionCommandFits(change, unit))
+            ? await Promise.all(unit.missing.map(async (task) => {
+                const taskUnit = { covered: unit.covered, missing: [task] };
+                const settled = await settledUnitOf(change, taskUnit);
+                return settled === undefined ? taskUnit : { ...taskUnit, settled };
+            }))
             : [unit];
         for (const entryUnit of expanded) {
             const covering = liveUnitRuns(change, entryUnit, openRuns, sectionUnitIdentity(change, entryUnit) !== undefined);
@@ -8291,11 +8299,13 @@ export function apply(ctx, config = {}) {
                     recordDueReview(workspace, {
                         session: current.session,
                         change: dueChange,
-                        definition: definition.id,
+                        // The model-startable retry definition is what the refusal names.
+                        definition: retryReviewDefinitionId(definition),
                         unit: reviewStep.review?.phase === 'integration' ? 'integration' : 'spec',
-                        title: definition.name,
+                        title: definitions.find((entry) => entry.id === retryReviewDefinitionId(definition))
+                            ?.name ?? definition.name,
                         ...(scopeDigest === undefined ? {} : { digest: scopeDigest }),
-                        command: reviewStartCommand(dueChange, definition.id),
+                        command: reviewStartCommand(dueChange, retryReviewDefinitionId(definition)),
                     });
                 }
                 const completion = definition.id === 'task-review' && typeof current.context.name === 'string'
@@ -8487,7 +8497,12 @@ export function apply(ctx, config = {}) {
                         let dueUnit;
                         for (const entry of units) {
                             const identity = sectionUnitIdentity(name, entry);
-                            if (entry.section !== undefined && identity === undefined) {
+                            // The refusal offers a section command only when the explicit
+                            // start accepts it; otherwise it expands to the per-task rows.
+                            const offered = entry.section !== undefined &&
+                                identity !== undefined &&
+                                sectionCommandFits(name, entry);
+                            if (entry.section !== undefined && !offered) {
                                 for (const task of entry.missing) {
                                     if (!skippedDueUnits.has(`${name}\u0000task:${task.id}`))
                                         continue;

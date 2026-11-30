@@ -62,6 +62,15 @@ describe('section selectors', () => {
     expect(sectionSelectable(duplicate, 'Same lane')).toBe(false)
   })
 
+  it('resolves an advertised record id even when a heading text equals it', () => {
+    const advertised = sectionRecordId('Build')
+    const plan = `# Tasks\n\n## Build\n\n- [x] 1.1 A\n\n## ${advertised}\n\n- [x] 1.2 B\n`
+    const section = resolveTaskSection(plan, advertised, 'auth')
+    expect(section.title).toBe('Build')
+    // An unnumbered section's key is its title, so a rename is a new identity.
+    expect(sectionRecordId('Storage')).not.toBe(sectionRecordId('Persistence'))
+  })
+
   it('rejects an unknown section and a section with no checked task', () => {
     expect(() => resolveTaskSection(SECTIONS, '9', 'auth')).toThrow(
       /section "9" was not found in change "auth"; available sections/u,

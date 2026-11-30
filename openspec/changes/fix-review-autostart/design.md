@@ -74,5 +74,6 @@ adding another guard per path.
 - A profile that relied on automatic starts keeps them by setting `reviewAutostart: true`.
 - The due row now depends on the obligation identity: when the inputs cannot be read the
   previous rows and a diagnostic stand in, so the panel can be stale but never silent.
-- The selector is the section record id, so a section whose heading text changes keeps its
-  identity and a command never carries plan text.
+- The selector is the section record id, so a numbered section keeps its identity when its
+  heading text changes and a command never carries plan text. An unnumbered section's key is its
+  normalized title, so renaming it replaces its due row and command.

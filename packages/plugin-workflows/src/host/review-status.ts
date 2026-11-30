@@ -879,9 +879,15 @@ export async function settledFromRecords(
       // whole record is malformed rather than a partial row.
       if (!findings.every(isRecord)) continue
       const attempt = typeof raw.attempts === 'number' && raw.attempts >= 1 ? raw.attempts : 1
-      const coveredIds = coveredIdsOf(raw)
-      const digest = nonEmpty(raw.digest)
-      const scopeDigest = nonEmpty(raw.scopeDigest)
+      // Identity fields are disk-derived: only the published task-id and digest
+      // shapes reach the feed, so a malformed record cannot leak other text.
+      const coveredIds = coveredIdsOf(raw).filter((id) => /^[0-9a-f]{16}$/u.test(id))
+      const digestText = nonEmpty(raw.digest)
+      const digest =
+        digestText !== undefined && /^[0-9a-f]{64}$/u.test(digestText) ? digestText : undefined
+      const scopeText = nonEmpty(raw.scopeDigest)
+      const scopeDigest =
+        scopeText !== undefined && /^[0-9a-f]{64}$/u.test(scopeText) ? scopeText : undefined
       entries.push({
         session,
         runId,
