@@ -4,9 +4,8 @@
 
 An authenticated checkpoint decision SHALL name the dispatched `ask_user_question` call, or the
 public question id that call asked. When only the question id is supplied, the plugin SHALL resolve
-it to the latest dispatched ask in the session that asked that id, validate the answer from that
-call, and record the resolved call id. A decision that names a real call id keeps its current
-behavior.
+it to the latest dispatched ask that asked that id, validate its answer, and record that call id as
+canonical for the stored decision, the withholding subject, the notice, and the standalone close.
 
 #### Scenario: Decision names the public question id
 

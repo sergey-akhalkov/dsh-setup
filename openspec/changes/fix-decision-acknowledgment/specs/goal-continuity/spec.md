@@ -1,20 +1,25 @@
 ## ADDED Requirements
 
-### Requirement: Explicit resume releases an answered decision withholding
+### Requirement: Explicit resume acknowledges an answered decision
 
-When the goal is active and continuation is withheld because an answered `ask_user_question` has no
-amended `work_checkpoint`, an explicit `update_goal` resume SHALL release that withholding for the
-answered ask, record one notice naming the ask, and leave the goal armed. The resume MUST NOT
-fabricate a decision or release a still-pending ask; a different or stale goal id MUST NOT release
-the withholding.
+When continuation is withheld for an answered ask with no amended checkpoint, a successful explicit
+owner `update_goal resume` SHALL write a replayable acknowledgment scoped to the goal, ask, and
+answer digest and leave the goal armed. Continuation evidence SHALL treat it as coverage for that
+ask only; an automatic or stale resume, a newer answer, another ask or goal, and a remaining wait
+MUST NOT release.
 
-#### Scenario: Resume after an answered ask clears the pause
+#### Scenario: The resumed round settles without re-holding
 
-- **WHEN** the owner resumes a goal whose withholding subject is an answered ask and no amended
-  checkpoint recorded it
-- **THEN** the withholding is cleared, one notice names the ask, and the next round runs
+- **WHEN** the owner resumes after an answered ask and the resumed round settles with no amendment
+- **THEN** the acknowledgment covers that ask and the next close does not recreate the hold
 
-#### Scenario: Resume does not release a pending ask
+#### Scenario: An automatic resume does not release
 
-- **WHEN** the owner resumes a goal whose withholding subject is an ask that is still pending
-- **THEN** the withholding remains and the goal stays disarmed
+- **WHEN** the supervisor resumes the goal without an explicit owner resume
+- **THEN** the answered-ask hold remains and no acknowledgment is written
+
+#### Scenario: A still-pending second ask keeps the hold
+
+- **WHEN** one answered ask is acknowledged but another ask in the session is still pending
+- **THEN** the goal stays withheld until that second ask resolves
+

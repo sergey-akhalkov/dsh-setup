@@ -14,11 +14,17 @@ again — the owner sees the goal "paused all the time".
 
 - `work_checkpoint` resolves a decision by its public question `id` when the supplied `askCallId`
   is not a dispatched ask call: the plugin finds the latest ask in the session that asked that
-  question id, validates the answer from the session, and records the resolved call id.
-- An explicit goal `resume` clears the `answered-decision` withholding for that ask and records one
-  notice, so a resume is authoritative instead of being immediately overridden.
-- Regression tests cover both: a checkpoint with the question id only, and a resume after an
-  answered ask.
+  question id, validates the answer from the session, and records the resolved call id. The
+  resolved call id is canonical for the stored decision, the withholding subject, the notice, and
+  the standalone close's decision match.
+- A successful explicit owner resume writes a replayable acknowledgment scoped to the goal id, the
+  ask call id, and the observed-answer digest; continuation evidence honors it for that ask only, so
+  the next settled round does not recreate the hold. Automatic supervisor resumes, stale or rejected
+  resumes, a newer answer, a different ask, and a different goal do not release it.
+- Existing `user_decision` holds are recognized by goal, subject, and the session's current answer,
+  and every remaining wait is rechecked before the goal is armed.
+- Regression tests cover the alias (including two asks with the same question id), the replayable
+  acknowledgment, the automatic-resume refusal, and the pending-second-ask case.
 
 ## Impact
 
