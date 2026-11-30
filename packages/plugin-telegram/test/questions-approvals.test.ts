@@ -2130,10 +2130,10 @@ describe('section 4 rework regressions', () => {
     const downstream = deferred<AskUserQuestionAnswerLike>()
     const pending = harness.questions.onRequest(request, () => downstream.promise)
     await waitFor(
-      () => (Object.values(harness.state.state.questions)[0]?.messageIds.length ?? 0) > 1,
+      () => (Object.values(harness.state.state.questions)[0]?.messageIds?.length ?? 0) > 1,
     )
     const record = Object.values(harness.state.state.questions)[0]
-    const firstId = record?.messageIds[0] ?? 0
+    const firstId = record?.messageIds?.[0] ?? 0
     const firstPart = harness.telegram.sent.find((message) => message.messageId === firstId)
     await harness.bridge.handleUpdates([
       messageUpdate(1, {
@@ -2272,7 +2272,6 @@ describe('section 4 rework regressions', () => {
 
   it('keeps a timely text answer retryable past the copy TTL', async () => {
     const harness = createHarness({ questionTtlMs: 10 })
-    const session = harness.sessions.add(new FakeSession('session-a'))
     harness.titles.titles.set('session-a', 'Retry reply')
     await harness.topics.ensure('session-a', 'Retry reply')
     const threadId = harness.state.state.topics['session-a']?.threadId ?? 0

@@ -100,8 +100,8 @@ export interface QuestionRecord {
   /** Only the current copy may answer; a retry writes a new copy id. */
   copyId: string
   messageId: number | null
-  /** Every message carrying this copy's marker (multipart forms). */
-  messageIds: number[]
+  /** Every message carrying this copy's marker (multipart forms); absent in legacy records. */
+  messageIds?: number[]
   /** A timely answer is staged and must be retried until terminal. */
   replyPending?: boolean
   readonly questions: readonly QuestionRecordItem[]

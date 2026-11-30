@@ -656,6 +656,7 @@ describe('startup delivery gate and durable page handling', () => {
         threadId,
         copyId: 'abcdef',
         messageId: 5,
+        messageIds: [5],
         questions: [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }], multiSelect: false }],
         selections: [[]],
         state: 'open',
