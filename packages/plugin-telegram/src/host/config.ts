@@ -19,7 +19,7 @@ export interface Config {
   pollTimeoutSec?: number
   /** Quiet window before a typed prompt is admitted (default 400 ms). */
   debounceMs?: number
-  /** Completion message cap in characters (default 3500; Telegram allows 4096). */
+  /** Per-part assistant-message/completion budget in visible units (default 3500; Telegram allows 4096). */
   maxTextChars?: number
   /** Bounded approval wait before a fail-closed outcome (default 120000 ms). */
   approvalWaitMs?: number

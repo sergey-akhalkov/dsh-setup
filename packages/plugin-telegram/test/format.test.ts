@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { formatTelegramHtml, stripTelegramHtml, trimFormattedHtml } from '../src/host/format.js'
+import {
+  formatTelegramHtml,
+  splitFormattedHtml,
+  splitPlainText,
+  stripTelegramHtml,
+  trimFormattedHtml,
+} from '../src/host/format.js'
 import { TRIM_MARKER, trimText } from '../src/host/outbox.js'
 
 describe('Telegram assistant formatting', () => {
@@ -12,6 +18,28 @@ describe('Telegram assistant formatting', () => {
       '<a href="https://example.com/a?b=1&amp;c=2">docs</a>',
     )
     expect(formatTelegramHtml('[bad](javascript:alert(1))')).toBe('[bad](javascript:alert(1))')
+  })
+
+  it('renders ATX headings bold and keeps the line structure', () => {
+    expect(formatTelegramHtml('# One\n## Two\n### Three')).toBe(
+      '<b>One</b>\n<b>Two</b>\n<b>Three</b>',
+    )
+    expect(formatTelegramHtml('## Title ##')).toBe('<b>Title</b>')
+  })
+
+  it('keeps hashtags and headings inside protected spans literal', () => {
+    expect(formatTelegramHtml('#hashtag stays')).toBe('#hashtag stays')
+    expect(formatTelegramHtml('```\n# not a heading\n```')).toBe('<pre># not a heading\n</pre>')
+    expect(formatTelegramHtml('`# not a heading`')).toBe('<code># not a heading</code>')
+    expect(formatTelegramHtml('![# alt](https://example.com/i.png)')).toBe(
+      '![# alt](https://example.com/i.png)',
+    )
+  })
+
+  it('formats inline emphasis and links inside a heading', () => {
+    expect(formatTelegramHtml('## *soft* [docs](https://example.com)')).toBe(
+      '<b><i>soft</i> <a href="https://example.com">docs</a></b>',
+    )
   })
 
   it('escapes literal HTML and ampersands instead of parsing them', () => {
@@ -57,6 +85,57 @@ describe('Telegram assistant formatting', () => {
     expect(trimFormattedHtml('<b>alpha</b> &amp; beta', 8, '…')).toBe('<b>alpha</b> &amp;…')
     expect(trimFormattedHtml('<i>abcdefgh</i>', 5, '…')).toBe('<i>abcd</i>…')
     expect(trimFormattedHtml('<b>alpha</b>', 10, '…')).toBe('<b>alpha</b>')
+  })
+
+  it('splits rendered HTML at a paragraph boundary within the cap', () => {
+    const html = `${'a'.repeat(40)}\n\n${'b'.repeat(40)}`
+    const parts = splitFormattedHtml(html, 50)
+    expect(parts[0]).toBe(`${'a'.repeat(40)}\n\n`)
+    expect(parts.slice(1).join('')).toBe('b'.repeat(40))
+  })
+
+  it('hard-splits an unbreakable line and closes and reopens open tags', () => {
+    expect(splitFormattedHtml('x'.repeat(25), 10)).toEqual([
+      'x'.repeat(10),
+      'x'.repeat(10),
+      'x'.repeat(5),
+    ])
+    expect(splitFormattedHtml('<b>abcdefghij</b>', 4)).toEqual([
+      '<b>abcd</b>',
+      '<b>efgh</b>',
+      '<b>ij</b>',
+    ])
+    expect(splitFormattedHtml('&amp;'.repeat(3), 2)).toEqual(['&amp;&amp;', '&amp;'])
+    expect(splitFormattedHtml('<a href="https://example.com">abcdef</a>', 3)).toEqual([
+      '<a href="https://example.com">abc</a>',
+      '<a href="https://example.com">def</a>',
+    ])
+  })
+
+  it('counts UTF-16 units against the Telegram limit without cutting a pair', () => {
+    const emoji = '😀'
+    const parts = splitFormattedHtml(emoji.repeat(2049), 4096)
+    expect(parts.map((part) => part.length)).toEqual([4096, 2])
+    expect(parts.join('')).toBe(emoji.repeat(2049))
+  })
+
+  it('leaves text within the cap untouched and splits plain text at boundaries', () => {
+    const html = '<b>alpha</b> &amp; beta'
+    expect(splitFormattedHtml(html, 50)).toEqual([html])
+    expect(splitPlainText('short text', 50)).toEqual(['short text'])
+    expect(splitPlainText(`${'a'.repeat(40)}\n\n${'b'.repeat(40)}`, 50)).toEqual([
+      `${'a'.repeat(40)}\n\n`,
+      'b'.repeat(40),
+    ])
+    expect(splitPlainText(`${'a'.repeat(15)}\n${'b'.repeat(15)}`, 20)).toEqual([
+      `${'a'.repeat(15)}\n`,
+      'b'.repeat(15),
+    ])
+    expect(splitPlainText('x'.repeat(25), 10)).toEqual([
+      'x'.repeat(10),
+      'x'.repeat(10),
+      'x'.repeat(5),
+    ])
   })
 
   it('rejects unequal delimiter runs', () => {

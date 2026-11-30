@@ -51,7 +51,7 @@ arrives in the newly configured group.
 | `chatId`         | —        | Numeric private forum group id (negative)                                                                                 |
 | `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                              |
 | `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                           |
-| `maxTextChars`   | `3500`   | Assistant-message/notice cap, capped at 4096                                                                              |
+| `maxTextChars`   | `3500`   | Per-part assistant-message/completion budget; longer text is split, capped at 4096                                        |
 | `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome                                                                      |
 | `questionTtlMs`  | `900000` | How long an actionable question message stays answerable                                                                  |
 
@@ -75,9 +75,10 @@ presses are inert. Topic text is admitted through `sessionController.prompt` and
 admission; `/stop` cancels only the recorded current turn; `/sessions` opens the root-session picker.
 
 Assistant-message, completion, and notice sends, keyboard edits, and their retries share one group
-queue at about twenty messages per minute, honor `retry_after`, trim beyond the configured cap, and
-disable link previews for session text. Each streamed assistant message consumes one slot of that
-budget, so a busy turn can delay its own completion and error notices behind the queue. A failed
-approval edit can leave the previous keyboard visible until a later edit succeeds. The security
-model, profile override, limits, and the still-pending live transport spike are documented in the
-repository's `docs/telegram.md`.
+queue at about twenty messages per minute, honor `retry_after`, and disable link previews for session
+text. Assistant text over the configured cap is split into ordered parts instead of trimmed, so a
+message of N parts costs N slots; single-message actionable and notice text keeps the bounded trim.
+Each streamed assistant message and each split part consumes one slot of that budget, so a busy turn
+can delay its own completion and error notices behind the queue. A failed approval edit can leave the
+previous keyboard visible until a later edit succeeds. The security model, profile override, limits,
+and the still-pending live transport spike are documented in the repository's `docs/telegram.md`.

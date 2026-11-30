@@ -76,8 +76,8 @@ send instead of falling back to the General topic.
 
 #### Scenario: Every streamed message costs one rate-budget slot
 
-- **WHEN** a turn streams several assistant messages
-- **THEN** each message occupies one slot of the shared group queue
+- **WHEN** a turn streams several assistant messages, or one message over the cap
+- **THEN** each message and each split part occupies one slot of the shared group queue
 
 #### Scenario: A short turn ends while its text waits for a slot
 
@@ -128,9 +128,10 @@ send instead of falling back to the General topic.
 ### Requirement: Formatted delivery
 
 Assistant-streamed text and turn completions SHALL be sent with Telegram `parse_mode: HTML`. Plain
-`&`, `<`, and `>` SHALL be escaped, and only the supported Markdown markers become entities; every
-other construct SHALL remain literal. Approval, question, and notice messages MUST NOT be formatted,
-including an error notice retained until its topic activates.
+`&`, `<`, and `>` SHALL be escaped, and only the supported Markdown markers (emphasis, inline code,
+fences, strike, HTTP links, and ATX headings) become entities; every other construct SHALL remain
+literal. Approval, question, and notice messages MUST NOT be formatted, including an error notice
+retained until its topic activates.
 
 #### Scenario: Assistant Markdown becomes entities
 
@@ -146,6 +147,39 @@ including an error notice retained until its topic activates.
 
 - **WHEN** the bridge sends an approval, question, or notice
 - **THEN** that send has no `parse_mode`
+
+### Requirement: Markdown headings
+
+ATX headings (`#` through `######`) at the start of a line SHALL render as bold text. The marker run
+and an optional closing hash run are removed, inline emphasis and links inside the heading stay
+formatted, and the line break is preserved. A `#` that is not followed by a space or tab (such as
+`#hashtag`) is not a heading. A heading marker inside a code fence, inline code, an image, or a link
+destination SHALL stay literal.
+
+#### Scenario: Heading becomes bold
+
+- **WHEN** assistant text contains `## What to check`
+- **THEN** the message carries `<b>What to check</b>` on its own line
+
+#### Scenario: Deep heading becomes bold
+
+- **WHEN** assistant text contains `### Section`
+- **THEN** the message carries `<b>Section</b>`
+
+#### Scenario: Hashtag stays literal
+
+- **WHEN** a line starts with `#hashtag`
+- **THEN** the line is emitted literally and is not turned into a heading
+
+#### Scenario: Heading inside a fence stays literal
+
+- **WHEN** a line starting with `#` is inside a triple-backtick code fence
+- **THEN** the fence body keeps that line literal
+
+#### Scenario: Heading with inline markup
+
+- **WHEN** a heading contains emphasis or an HTTP link
+- **THEN** the heading is bold and its emphasis or anchor renders inside it
 
 ### Requirement: Formatter boundaries
 
@@ -211,19 +245,45 @@ emphasis MUST NOT emit a crossed entity.
 
 ### Requirement: Formatted text cap
 
-`maxTextChars` SHALL limit the visible text after markup parsing, so a short label with a long URL
-survives. Genuinely oversized formatted text SHALL be trimmed with whole entities preserved and tags
-closed in stack order, and marked when trimmed.
+`maxTextChars` SHALL be the per-part visible-text budget for streamed assistant text and turn
+completions, and Telegram's 4096 UTF-16-unit message limit SHALL bound each part as well. Text over
+the budget SHALL NOT be trimmed: it SHALL be split into ordered messages, at a paragraph boundary
+when one fits, otherwise at a line boundary, otherwise by a hard split inside a long unbreakable
+line. A tag, an entity, or a surrogate pair MUST NOT be cut; every tag open at a split SHALL be
+closed at the end of that part and reopened at the start of the next. Every part SHALL use the same
+group queue, one rate-budget slot per part, and ordinary text MUST NOT carry the trim marker. A
+single-message edit, approval, question, or notice that cannot be split keeps the existing bounded
+behavior.
 
 #### Scenario: Short label with a long URL survives
 
 - **WHEN** a link's visible label fits the cap but its URL source is longer than the cap
-- **THEN** the complete anchor is sent
+- **THEN** the complete anchor is sent in one part
 
-#### Scenario: Oversized formatted text is trimmed
+#### Scenario: Oversized formatted text is split
 
 - **WHEN** the visible formatted text exceeds the cap
-- **THEN** it is trimmed, marked, and every opened entity is closed in stack order
+- **THEN** it is sent as several ordered messages with no trim marker, each part within the cap
+
+#### Scenario: Split prefers a paragraph boundary
+
+- **WHEN** an oversized text has a paragraph boundary within the cap
+- **THEN** the first part ends at that boundary
+
+#### Scenario: Long line is hard-split
+
+- **WHEN** a line alone exceeds the cap
+- **THEN** the line is split at a character boundary without cutting a tag, entity, or surrogate pair
+
+#### Scenario: Tags stay balanced across parts
+
+- **WHEN** a split falls inside bold text, a link, or a fence
+- **THEN** each part closes the open entity and the next part reopens it
+
+#### Scenario: Each part costs one rate-budget slot
+
+- **WHEN** one assistant message is split into several parts
+- **THEN** every part occupies one slot of the shared group queue
 
 ### Requirement: Streaming under suspension
 
@@ -433,22 +493,22 @@ follow the currently open turn.
 ### Requirement: Completion and error notifications
 
 A completed root-session turn with an eligible, unhandled final assistant message SHALL send exactly
-one completion message in its topic with that final text, bounded to the configured cap and marked
-when trimmed. It MUST NOT send when that identity was already delivered, refused, or left uncertain by
-this observer. A turn without assistant text SHALL keep the established fallback. An error SHALL send
-exactly one message naming the session, and a paired `agent/error` and turn-end error MUST produce one
-message.
+one completion in its topic with that final text, split into cap-bounded ordered parts when it
+exceeds the budget. It MUST NOT send when that identity was already delivered, refused, or left
+uncertain by this observer. A turn without assistant text SHALL keep the established fallback. An
+error SHALL send exactly one message naming the session, and a paired `agent/error` and turn-end
+error MUST produce one message.
 
 #### Scenario: Completion notifies once
 
 - **WHEN** a root session completes a turn with an eligible final assistant message that this
   observer has not handled
-- **THEN** exactly one completion message carries that text in its topic
+- **THEN** exactly one completion carries that text in its topic
 
-#### Scenario: Oversized text is trimmed
+#### Scenario: Oversized text is split
 
 - **WHEN** the final text exceeds the configured cap
-- **THEN** it is trimmed and marked
+- **THEN** it is sent as ordered cap-bounded parts with no trim marker
 
 #### Scenario: Delivered final text is not repeated
 

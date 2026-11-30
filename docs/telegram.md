@@ -1,10 +1,10 @@
 # Telegram bridge
 
 `@dsh-setup/plugin-telegram` (row `dsh-setup-telegram`) mirrors DeepSeek Harness sessions into one
-private Telegram forum group: one topic per root session, one message per assistant text message plus
-error notices, inline keyboards for questions and approvals, and text typed in a topic going back to
-that session. It is Host-only and outbound-only — the bridge long-polls `getUpdates` over HTTPS and
-never opens a port or a public URL.
+private Telegram forum group: one topic per root session, assistant text messages and error notices
+in it (a message over the cap is split into ordered parts), inline keyboards for questions and
+approvals, and text typed in a topic going back to that session. It is Host-only and outbound-only —
+the bridge long-polls `getUpdates` over HTTPS and never opens a port or a public URL.
 
 The setup bundle ships the row **disabled**. It stays inert until the profile patch supplies the bot
 token, owner id, and group id and enables it.
@@ -78,37 +78,42 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   working marker. Every ordinary title/marker edit rechecks the archive registry at dispatch; a
   session the workspace registry says archived gets none, and every dispatch/retry resolves only an
   active, unarchived mapping.
-- **Notifications.** Each assistant text message is forwarded as its own new message in the session's
-  topic as the event arrives, not batched at turn end, in order and once per assistant message. Only
-  string text blocks are forwarded; tool calls, tool results, command payloads, and reasoning stay
-  local. A completed turn sends exactly one completion when its final message is still unhandled; it
-  does not repeat a message this turn already delivered, refused, or left with an uncertain transport
-  outcome, and a turn that produced no assistant text still sends the fallback message once. Ending an
+- **Notifications.** Each assistant text message is forwarded as one or more new messages in the
+  session's topic as the event arrives, not batched at turn end, in order and once per assistant
+  message; a message over `maxTextChars` is split into cap-bounded ordered parts. Only string text
+  blocks are forwarded; tool calls, tool results, command payloads, and reasoning stay local. A
+  completed turn sends exactly one completion when its final message is still unhandled; it does not
+  repeat a message this turn already delivered, refused, or left with an uncertain transport outcome,
+  and a turn that produced no assistant text still sends the fallback message once. Ending an
   outstanding older turn still sends its own fallback or error even below a newer closed-turn
   watermark, and an older end never clears a newer turn's open state, typing, or working marker; an
   older end still syncs a supplied title with the newer marker. A completion whose gate is closed at
   turn-end arrival is refused and not retained; one that was eligible at arrival but whose topic is
   missing or whose delivery closed before its handler is retained per turn, with its formatting, and
-  drained once in turn order when the topic activates or delivery resumes, keeping the queue head while
-  the mapping is inactive. An activation marker/typing follows the currently open turn. An error sends
-  one message; a paired `agent/error` and turn-end error produce one, with a per-turn decision, while a
-  suspended or late paired error is refused once (or ignored) and never retained. Status changes are
-  renames; Telegram documents no notification for an edit, and the member-side quiet-rename
-  observation is still unverified (see Live verification).
+  drained once in turn order when the topic activates or delivery resumes, keeping the queue head
+  while the mapping is inactive. An activation marker/typing follows the currently open turn. An
+  error sends one message; a paired `agent/error` and turn-end error produce one, with a per-turn
+  decision, while a suspended or late paired error is refused once (or ignored) and never retained.
+  Status changes are renames; Telegram documents no notification for an edit, and the member-side
+  quiet-rename observation is still unverified (see Live verification).
 - **Formatted delivery.** Streamed assistant text and turn completions are sent as Telegram HTML:
   plain `&`, `<`, and `>` are escaped, and only complete, equal-width, word-bounded
   `**bold**`/`__bold__`, `*italic*`/`_italic_`, backtick code, triple-backtick fences, `~~strike~~`,
-  and HTTP(S) `[label](url)` links become entities. Identifiers such as `MAX_TEXT_CHARS`, `**alpha__`,
-  and `слово_раз_два` stay literal; crossed or unequal markers never produce a crossed entity; nested
-  emphasis works in both orders; images stay literal as a whole span (balanced brackets allowed in alt
-  text, and image syntax inside inline code stays code); a malformed destination (whitespace or a
-  non-HTTP scheme) stays literal; a single-line triple-backtick fence keeps its body; a code-labeled
-  link renders its visible code text as a single anchor entity with the full URL, and URLs may contain
-  balanced parentheses. `maxTextChars` limits the visible text, not the tags: a short label with a long
-  URL survives, and genuinely oversized text is trimmed with whole entities preserved. If Telegram
-  rejects the entities, the message is retried once as plain text with the tags stripped, through the
-  normal group queue. Approval, question, and notice messages are never formatted, including an error
-  notice retained until its topic activates.
+  HTTP(S) `[label](url)` links, and ATX `#`..`######` headings at a line start become entities. A
+  heading renders as a bold line with its marker removed; `#hashtag`, an indented marker, and a
+  marker inside a code fence, inline code, image, or link destination stay literal. Identifiers such
+  as `MAX_TEXT_CHARS`, `**alpha__`, and `слово_раз_два` stay literal; crossed or unequal markers never
+  produce a crossed entity; nested emphasis works in both orders; images stay literal as a whole span
+  (balanced brackets allowed in alt text, and image syntax inside inline code stays code); a
+  malformed destination (whitespace or a non-HTTP scheme) stays literal; a single-line triple-backtick
+  fence keeps its body; a code-labeled link renders its visible code text as a single anchor entity
+  with the full URL, and URLs may contain balanced parentheses. `maxTextChars` limits each message's
+  visible text, not the tags: a short label with a long URL survives, and genuinely oversized text is
+  split into ordered parts at paragraph or line boundaries (with a hard split inside an unbreakable
+  line), closing and reopening open entities per part. If Telegram rejects the entities, that part is
+  retried once as plain text with the tags stripped, through the normal group queue. Approval,
+  question, and notice messages are never formatted, including an error notice retained until its
+  topic activates.
 - **Questions and approvals.** A single single-select question resolves on the option press; a custom
   reply resolves a single-question call; a multi-select or multi-question call resolves on a complete
   batch. An approval-intent question shows its scope detail before any action and refuses free text.
@@ -130,12 +135,14 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   completions, and notices is memory only and is not replayed after a restart.
 - **Rate limits and link previews.** Assistant-message, completion, and notice sends, keyboard edits,
   and their retries share one group queue at about twenty messages per minute with `retry_after`; a
-  429 delays subsequent operations, and text over the cap is trimmed. Forwarding starts at the
-  assistant event and is delivered as group slots allow, so a short turn can end while its text still
-  waits; each streamed message consumes one slot, and a plain-text parse fallback reserves its own.
-  A busy turn can therefore delay its own completion and error notices behind the queue. A failed
-  approval edit can leave the previous keyboard visible until a later edit succeeds. Every send and
-  edit carrying session text disables link previews, so a URL in a session result triggers no
+  429 delays subsequent operations, and text over the cap is split into cap-bounded ordered parts, so
+  a message of N parts costs N sends. Forwarding starts at the assistant event and is delivered as
+  group slots allow, so a short turn can end while its text still waits; each streamed message and
+  each split part consumes one slot, and a plain-text parse fallback reserves its own. A busy turn can
+  therefore delay its own completion and error notices behind the queue; a gate close or an inactive
+  mapping between parts keeps the delivered parts and cancels the rest instead of replaying them. A
+  failed approval edit can leave the previous keyboard visible until a later edit succeeds. Every send
+  and edit carrying session text disables link previews, so a URL in a session result triggers no
   Telegram-side fetch.
 
 ## Configuration
@@ -148,7 +155,7 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
 | `chatId`         | —        | Numeric private forum group id (negative)                                                                                 |
 | `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                              |
 | `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                           |
-| `maxTextChars`   | `3500`   | Assistant-message/notice cap, capped at 4096                                                                              |
+| `maxTextChars`   | `3500`   | Per-part visible-text budget for assistant messages and completions; longer text is split, capped at 4096                 |
 | `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome                                                                      |
 | `questionTtlMs`  | `900000` | How long an actionable question message stays answerable                                                                  |
 
@@ -181,9 +188,10 @@ data, and a missing or unparsable file starts from defaults.
   outbound queue and handled-message identities are not.
 - A `409 Conflict` means another process polls the same bot: stop that consumer. A `401` stops
   polling once; a `403` means the bot lost group rights. The token is never printed.
-- Telegram caps one message at 4096 characters and a topic name at 128. The bridge trims and marks
-  both; an oversized question form is split into bounded messages with stable numbers and one call
-  identity.
+- Telegram caps one message at 4096 UTF-16 units and a topic name at 128. The bridge splits streamed
+  assistant text and completions into cap-bounded parts without cutting a tag, entity, or surrogate
+  pair; it trims and marks a topic name and single-message actionable/notice text, and an oversized
+  question form is split into bounded messages with stable numbers and one call identity.
 - If the bridge is configured in the setup layer, a profile `cordis.patch.yml` value still wins. Do
   not install the setup bundle and an individual plugin bundle for the same plugin.
 
