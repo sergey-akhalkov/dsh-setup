@@ -98,6 +98,7 @@ describe('binding and audience', () => {
         updatedAt: 0,
       }
       state.receipts.push({
+        stream: 0,
         updateId: 10,
         offset: 11,
         kind: 'prompt',
@@ -240,6 +241,7 @@ describe('inbound routing and journaled admission', () => {
     const threadId = await readyTopic(harness)
     harness.state.stage([
       {
+        stream: 0,
         updateId: 5,
         offset: 6,
         kind: 'prompt',
@@ -584,6 +586,7 @@ describe('startup delivery gate and durable page handling', () => {
     const harness = createHarness({ bind: false })
     harness.state.stage([
       {
+        stream: 0,
         updateId: 1,
         offset: 2,
         kind: 'command',
@@ -598,6 +601,7 @@ describe('startup delivery gate and durable page handling', () => {
 
     harness.state.stage([
       {
+        stream: 0,
         updateId: 2,
         offset: 3,
         kind: 'command',
@@ -695,6 +699,7 @@ describe('startup delivery gate and durable page handling', () => {
     const threadId = await readyTopic(harness)
     harness.state.stage([
       {
+        stream: 0,
         updateId: 500,
         offset: 501,
         kind: 'prompt',
@@ -711,6 +716,7 @@ describe('startup delivery gate and durable page handling', () => {
     expect(harness.controller.prompts).toHaveLength(1)
 
     const entry = {
+      stream: 0,
       updateId: 600,
       offset: 601,
       kind: 'prompt' as const,
@@ -721,6 +727,7 @@ describe('startup delivery gate and durable page handling', () => {
       threadId,
       requestId: 'telegram-600',
     }
+
     harness.state.stage([entry])
     await expect(harness.journal.admit(entry)).resolves.toEqual({ kind: 'delivered' })
     // Crash after the flush, before the settle: the entry is still staged on disk.
@@ -872,6 +879,7 @@ describe('audience and admission recovery', () => {
     harness.sessions.flushResult = false
     harness.state.stage([
       {
+        stream: 0,
         updateId: 600,
         offset: 601,
         kind: 'prompt',
@@ -906,6 +914,7 @@ describe('audience and admission recovery', () => {
       Promise.reject({ code: 'SESSION_QUERY_SESSION_NOT_FOUND', message: 'not found' })
     harness.state.stage([
       {
+        stream: 0,
         updateId: 5,
         offset: 6,
         kind: 'prompt',
@@ -917,6 +926,7 @@ describe('audience and admission recovery', () => {
         requestId: 'telegram-900-5',
       },
       {
+        stream: 0,
         updateId: 6,
         offset: 7,
         kind: 'ignore',
@@ -977,6 +987,7 @@ describe('audience and admission recovery', () => {
     }) as typeof harness.sessionQuery.inspectSession
     harness.state.stage([
       {
+        stream: 0,
         updateId: 1,
         offset: 2,
         kind: 'command',
@@ -986,6 +997,7 @@ describe('audience and admission recovery', () => {
         args: { chatId: -200 },
       },
       {
+        stream: 0,
         updateId: 2,
         offset: 3,
         kind: 'prompt',
@@ -1013,6 +1025,7 @@ describe('audience and admission recovery', () => {
     harness.workspace.archivedSessionIds = ['session-a']
     harness.state.stage([
       {
+        stream: 0,
         updateId: 5,
         offset: 6,
         kind: 'prompt',
@@ -1199,6 +1212,7 @@ describe('audience and admission recovery', () => {
     }) as typeof harness.sessionQuery.inspectSession
     harness.state.stage([
       {
+        stream: 0,
         updateId: 1,
         offset: 2,
         kind: 'prompt',
@@ -1210,6 +1224,7 @@ describe('audience and admission recovery', () => {
         requestId: 'telegram-900-1',
       },
       {
+        stream: 0,
         updateId: 2,
         offset: 3,
         kind: 'command',
@@ -1271,6 +1286,7 @@ describe('audience and admission recovery', () => {
     await harness.bridge.start()
     harness.state.stage([
       {
+        stream: 0,
         updateId: 10,
         offset: 11,
         kind: 'ignore',
@@ -1298,6 +1314,7 @@ describe('audience and admission recovery', () => {
     await harness.bridge.start()
     harness.state.stage([
       {
+        stream: 0,
         updateId: 5,
         offset: 6,
         kind: 'ignore',
@@ -1424,6 +1441,7 @@ describe('audience and admission recovery', () => {
     }
     harness.state.stage([
       {
+        stream: 0,
         updateId: 5,
         offset: 6,
         kind: 'prompt',
@@ -1435,6 +1453,7 @@ describe('audience and admission recovery', () => {
         requestId: 'telegram-900-5',
       },
       {
+        stream: 0,
         updateId: 6,
         offset: 7,
         kind: 'prompt',
@@ -1620,6 +1639,7 @@ describe('additional security regressions', () => {
     )
     harness.state.stage([
       {
+        stream: 0,
         updateId: 5,
         offset: 6,
         kind: 'prompt',
@@ -1743,6 +1763,7 @@ describe('additional security regressions', () => {
     harness.titles.titles.set('session-a', 'Old stop')
     harness.state.stage([
       {
+        stream: 0,
         updateId: 1,
         offset: 2,
         kind: 'command',
@@ -1812,6 +1833,7 @@ describe('additional security regressions', () => {
     })
     const admitting = journal.admit({
       updateId: 1,
+      stream: 0,
       offset: 2,
       kind: 'prompt',
       status: 'staged',
@@ -1841,6 +1863,7 @@ describe('additional security regressions', () => {
     )
     harness.state.stage([
       {
+        stream: 0,
         updateId: 600,
         offset: 601,
         kind: 'prompt',
@@ -1900,6 +1923,7 @@ describe('additional security regressions', () => {
     await harness.bridge.start()
     harness.state.stage([
       {
+        stream: 0,
         updateId: 1,
         offset: 2,
         kind: 'command',

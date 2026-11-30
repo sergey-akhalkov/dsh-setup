@@ -657,6 +657,7 @@ describe('session observation and topics', () => {
     harness.workspace.archivedSessionIds = ['session-a']
     harness.state.stage([
       {
+        stream: 0,
         updateId: 500,
         offset: 501,
         kind: 'prompt',
@@ -682,6 +683,7 @@ describe('session observation and topics', () => {
     harness.workspace.archivedSessionIds = ['session-a']
     harness.state.save((state) => {
       state.receipts.push({
+        stream: 0,
         updateId: 600,
         offset: 601,
         kind: 'prompt',

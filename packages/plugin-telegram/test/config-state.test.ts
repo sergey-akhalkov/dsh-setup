@@ -274,6 +274,7 @@ describe('durable bridge state', () => {
     const store = new StateStore(tempPath())
     store.save((state) => {
       state.receipts.push({
+        stream: 0,
         updateId: 1,
         offset: 2,
         kind: 'prompt',
@@ -283,6 +284,7 @@ describe('durable bridge state', () => {
         createdAt: 0,
       })
       state.inbox.push({
+        stream: 0,
         updateId: 2,
         offset: 3,
         kind: 'prompt',
@@ -349,6 +351,7 @@ describe('durable bridge state', () => {
     const path = tempPath()
     const store = new StateStore(path)
     const entries: InboxEntry[] = Array.from({ length: 501 }, (_value, index) => ({
+      stream: 0,
       updateId: 1000 + index,
       offset: 1001 + index,
       kind: 'prompt',
@@ -432,6 +435,7 @@ describe('durable bridge state', () => {
     })
     store.stage([
       {
+        stream: 0,
         updateId: 1,
         offset: 2,
         kind: 'ignore',
