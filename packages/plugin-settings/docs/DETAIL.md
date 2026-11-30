@@ -49,13 +49,17 @@ the file-only note names their categories.
 - A committed field edit writes its row immediately through the shared
   `configForms.get(id).mutate` service, with one revision-fenced mutation for that user edit: a
   checkbox or choice writes on change, a text or number field stays local while typing and writes on
-  blur. The row's controls are disabled until the write settles. A conflict refreshes the mirror and
+  blur. The write carries the revision captured at the first local change, so a concurrent writer
+  produces a conflict instead of being overwritten. A field that receives focus and loses it without
+  a change writes nothing, so an absent optional value stays absent and has no export entry. The
+  row's controls are disabled until the write settles. A conflict refreshes the mirror and
   shows the conflict line; a refusal or unconfirmed outcome keeps the attempted value visible with
-  **Retry**. Returning a field to its current effective value before committing clears the local edit
+  **Retry**, which obeys the same read-only and importing guard as the field. Returning a field to its
+  current effective value before committing clears the local edit
   and writes nothing. There is no Apply, Discard, staged batch, sticky footer, or whole-page save, and
   the page keeps a normal viewport scroll.
-- When the profile is read-only, every field, reset, and import control is disabled with a read-only
-  line on each card; export remains available.
+- When the profile is read-only, every field, reset, import, and Retry control is disabled with a
+  read-only line on each card; export remains available.
 
 ## The visible layer is the limit
 
@@ -127,7 +131,10 @@ the record is gone.
 A reset uses the row's current revision as its fence, so a concurrent write is
 reported as a conflict instead of being overwritten. The refreshed mirror is the
 source of truth afterwards. A refused or unconfirmed reset leaves the reset
-action available for another try; there are no drafts to discard.
+action available for another try; there are no drafts to discard. When a reset's
+acknowledgement was lost, its Retry re-reads the row and reports whether the
+inherited values are now in effect, issuing no further mutation and naming no
+cause.
 A configured secret nested inside a read-only container is shown as a path-level
 configured marker, never as a value.
 

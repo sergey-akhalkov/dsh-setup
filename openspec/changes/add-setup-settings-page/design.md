@@ -75,8 +75,10 @@ absence in a placeholder, an absent literal choice gets an empty placeholder opt
 optional number to an absent effective value commits nothing, while clearing a number that still has
 an effective value stays invalid until corrected. A text or number edit stays local while typing and
 commits on blur; a checkbox or choice commits on change, so one user edit is one revision-fenced
-mutation. Returning a field to its effective value before committing clears the local edit and writes
-nothing. Discovery stops at a hidden schema root: the row stays known for import
+mutation. The write carries the revision read at the first local change, so a concurrent writer
+produces a conflict instead of being overwritten, and a field that is focused and blurred without a
+change writes nothing. Returning a field to its effective value before committing clears the local
+edit and writes nothing. Discovery stops at a hidden schema root: the row stays known for import
 classification and its stored value counts as an exclusion, but no child control is built. A hidden
 object root counts only when its projected user layer holds a stored value; an inherited-only empty
 object counts zero.
@@ -143,7 +145,9 @@ disappears, and it labels a field still recorded equal to its inherited value as
 
 A reset is immediate: it submits one mutation with the row's current revision and no drafts exist to
 discard. The card shows the reset status, a conflict refreshes the mirror, and a refusal leaves the
-reset action available for another try.
+reset action available for another try. When a reset's acknowledgement is lost, its Retry re-reads
+the row and reports whether inherited values are now in effect, issuing no further mutation and
+naming no cause.
 
 ### Export is the visible portable layer
 

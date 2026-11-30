@@ -76,7 +76,12 @@ Writing a listed field SHALL apply the new value to the running plugin without r
 #### Scenario: Text is committed on blur
 
 - **WHEN** the user types several characters into a text or number field
-- **THEN** the value stays local while typing and exactly one row write is issued when the field loses focus
+- **THEN** the value stays local while typing and exactly one row write is issued when the field loses focus, carrying the revision captured at the first local change so a concurrent writer causes a conflict instead of being overwritten
+
+#### Scenario: Untouched field writes nothing
+
+- **WHEN** a field receives focus and loses it without a change
+- **THEN** no write is issued, an absent optional value stays absent, and the export has no entry for it
 
 #### Scenario: Reverting before commit writes nothing
 
@@ -122,6 +127,11 @@ Resetting a row SHALL submit one revision-guarded mutation immediately, with an 
 - **WHEN** another writer advanced the row before the reset
 - **THEN** the reset is refused as a conflict, the page refreshes the mirror, and the card shows the current values
 
+#### Scenario: Lost reset acknowledgement is recoverable
+
+- **WHEN** a reset is written but its acknowledgement is lost
+- **THEN** the card offers Retry, and Retry re-reads the row and reports whether inherited values are now in effect without issuing another mutation or claiming why the acknowledgement was lost
+
 ### Requirement: Revision-guarded writes
 
 Every interactive save or reset SHALL carry the configuration revision the page read. A refused write MUST NOT overwrite the stored value; the page SHALL keep the attempted value visible with a Retry action when the write is refused or unconfirmed, report a conflict when the revision advanced and refresh the mirror, and report a generic refusal otherwise. The row's controls SHALL be disabled while its write is in flight.
@@ -139,7 +149,7 @@ Every interactive save or reset SHALL carry the configuration revision the page 
 #### Scenario: Other refusal is retryable
 
 - **WHEN** the write is refused and the revision did not advance
-- **THEN** the card reports the refusal, keeps the attempted value visible, and offers Retry
+- **THEN** the card reports the refusal, keeps the attempted value visible, and offers Retry, which obeys the same read-only and importing guard as the field and is disabled while the profile rejects writes
 
 #### Scenario: Submitted row stays fixed while pending
 

@@ -1222,18 +1222,24 @@ copies); the workflow checkpoint mirror and verify commands and reviewers; the w
 the MCP server fleet; and the observability rows and hypotheses.
 
 **Immediate writes and the value reset.** A committed field edit writes only its changed leaf path
-as one revision-fenced row mutation; there is no page-level batch. A conflict refreshes the mirror and
-shows the conflict line; a refused or unconfirmed write keeps the attempted value visible with Retry.
-A read-only profile disables every field, reset, and import while export remains available, with a
-read-only line on each card.
+as one revision-fenced row mutation; there is no page-level batch. A text or number field carries the
+revision read on its first local change, so a concurrent writer produces a conflict instead of being
+overwritten, and a field that was focused and blurred without a change writes nothing (an absent
+optional value stays absent and never appears in an export). A conflict refreshes the mirror and
+shows the conflict line; a refused or unconfirmed write keeps the attempted value visible with Retry,
+which obeys the same read-only and importing guard as the field. A read-only profile disables every
+field, reset, import, and Retry action, with a read-only line on each card, while export remains
+available.
 
 `Reset values` submits one mutation immediately, with `unset` operations naming every editable path
 the Host reports as non-secret that carries an explicit value. The Host resolves each path against the
 current inherited configuration, so the effective value becomes the current inherited value (a base
 change masked by an active override is adopted) or absent when the inherited layer has no value. A path
 the Host reports as secret is never named, so a configured secret stays configured. A reset conflict
-refreshes the mirror and shows the conflict. Reset is a value reset, not a row removal: the profile
-entry can remain, and a field still recorded equal to its inherited value is labelled
+refreshes the mirror and shows the conflict. When a reset's acknowledgement is lost, its Retry
+re-reads the row and reports whether inherited values are now in effect, without issuing another
+mutation or claiming a cause. Reset is a value reset, not a row removal: the profile entry can remain,
+and a field still recorded equal to its inherited value is labelled
 `Explicit default (same as inherited)`.
 
 **Export and apply-only import.** Export downloads `dsh-setup-settings.json`, a deterministic
