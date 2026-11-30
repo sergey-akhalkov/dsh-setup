@@ -244,17 +244,25 @@ describe('session observation and topics', () => {
     expect(harness.telegram.sent[0]?.text).toContain('Solo error')
   })
 
-  it('creates no topic on session start, titles, turn start, or step start before a message', async () => {
+  it('creates the topic on turn start but not on a session start, title, or step start', async () => {
     const harness = createHarness()
     const session = harness.sessions.add(new FakeSession('session-a'))
-    harness.titles.titles.set('session-a', 'No early topic')
+    harness.titles.titles.set('session-a', 'Early topic')
     harness.observer.observe(session, event('user/message', { role: 'user' }))
+    await harness.observer.idle()
+    expect(harness.telegram.topics).toEqual([])
     harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.topics).toHaveLength(1)
+    expect(harness.telegram.topics[0]?.name).toBe('⏳ Early topic')
+    expect(harness.state.state.topics['session-a']?.status).toBe('active')
+    // The working marker is a rename/typing only: the topic gets no empty message.
+    expect(harness.telegram.sent).toEqual([])
     harness.observer.observe(session, event('step/start', { turn: 1 }))
     await harness.observer.idle()
     await harness.outbox.idle()
-    expect(harness.telegram.topics).toEqual([])
-    expect(harness.state.state.topics).toEqual({})
+    expect(harness.telegram.topics).toHaveLength(1)
   })
 
   it('creates exactly one topic and sends when the first assistant text arrives', async () => {

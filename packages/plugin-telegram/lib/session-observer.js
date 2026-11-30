@@ -266,8 +266,8 @@ export class SessionObserver {
                 this.recordRefusal(sessionId, this.streamedTurn(sessionId, message.turn), message.messageId, 'delivery is suspended');
                 return;
             }
-            // No topic is created here: session start, titles, turn/start, and step/start
-            // must stay empty until the first content arrives (see forwardAssistantText).
+            // A title or step event only updates an existing topic; the start of a root
+            // turn creates it so an actively working session is visible immediately.
             const started = this.startedTurnsFor(sessionId);
             const openTurn = this.openTurns.get(sessionId);
             const marker = event.type === 'turn/start' ||
@@ -277,12 +277,18 @@ export class SessionObserver {
                 ? 'working'
                 : 'idle';
             this.options.topics.syncTitle(sessionId, title, marker);
-            const threadId = this.options.topics.currentThreadId(sessionId);
+            let threadId = this.options.topics.currentThreadId(sessionId);
             if (event.type === 'turn/start') {
                 const turn = readTurn(event);
                 if (turn !== undefined) {
                     started.add(turn);
                     this.openTurns.set(sessionId, this.highestStarted(sessionId) ?? turn);
+                }
+                if (threadId === undefined && this.options.outbox.deliveryEnabled) {
+                    const topic = await this.options.topics.ensure(sessionId, title);
+                    if (this.stopped)
+                        return;
+                    threadId = topic?.threadId ?? undefined;
                 }
                 if (threadId !== undefined) {
                     this.options.topics.rename(sessionId, 'working');

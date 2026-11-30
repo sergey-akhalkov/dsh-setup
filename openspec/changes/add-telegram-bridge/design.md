@@ -45,10 +45,11 @@ stop; one bot per machine; no inbound exposure; inert without configuration.
 
 A topic is the session's home: its name carries the title and state, notifications land there, and
 `message_thread_id` routes a reply to exactly that session. Topics give per-session mute and
-separate history. A topic is created lazily — on the owner's selection of a cold session in the
-panel, or immediately before the session's first assistant message is delivered — so creating a
-session, observing a title, or starting a turn never leaves an empty topic in the group. A title or
-turn event that arrives before the first message updates only an existing topic.
+separate history. A topic is created lazily — at the start of the session's first root turn, on the
+owner's selection of a cold session in the panel, or immediately before the first assistant message
+is delivered when no turn start was observed — so a session that never runs a turn never leaves an
+empty topic in the group. Observing a session start, a title, or a `step/start` updates only an
+existing topic.
 
 ### 2. Long polling with a contiguous offset
 

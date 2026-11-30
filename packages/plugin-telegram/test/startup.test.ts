@@ -203,8 +203,9 @@ describe('telegram plugin entry point', () => {
       turn: 3,
       error: new Error('boom'),
     })
-    // The shipped outbox paces the group, and a rename may hold the next slot.
-    await waitFor(() => sentTexts.some((text) => text.includes('boom')), 10_000)
+    // The shipped outbox paces the group at one job per three seconds: the turn
+    // start adds a typing action, and archive/creation add renames ahead of this one.
+    await waitFor(() => sentTexts.some((text) => text.includes('boom')), 20_000)
     const errors = sentTexts.filter((text) => text.includes('boom'))
     expect(errors).toHaveLength(1)
     expect(errors[0]).toContain('Untitled')

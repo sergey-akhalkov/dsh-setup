@@ -132,19 +132,24 @@ NOT open an inbound listener or a public URL. A `409 Conflict` MUST back off, a 
 ### Requirement: One topic per root session
 
 The bridge SHALL create at most one forum topic per root session, persisted as `creating` before the
-call and `active` with the thread id after it. A topic SHALL be created lazily, immediately before the
-first content send or when the owner selects the session in `/sessions`; observing a session start, a
-title, `turn/start`, or `step/start` MUST NOT create one. Live mappings MUST NOT be evicted, and a
-subagent session or fork child MUST get no topic.
+call and `active` with the thread id after it. A topic SHALL be created lazily, at the start of the
+session's first root turn, immediately before its first content send, or when the owner selects the
+session in `/sessions`; observing a session start, a title, or `step/start` MUST NOT create one. Live
+mappings MUST NOT be evicted, and a subagent session or fork child MUST get no topic.
 
 #### Scenario: A root session gets one topic on its first message
 
 - **WHEN** a root session is observed and then delivers its first assistant message
 - **THEN** exactly one topic is created immediately before that send and its thread id is stored
 
-#### Scenario: Session start creates no topic
+#### Scenario: A turn start creates the working topic
 
-- **WHEN** a root session emits title, turn-start, or step-start events before any assistant message
+- **WHEN** a root session starts a turn before any assistant message
+- **THEN** exactly one topic is created with the working marker and no empty message is sent
+
+#### Scenario: Session start and step start create no topic
+
+- **WHEN** a root session emits a title or `step/start` before any turn start or assistant message
 - **THEN** no topic is created and no empty topic is left in the group
 
 #### Scenario: An existing topic is reused
