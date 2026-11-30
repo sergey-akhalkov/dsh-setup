@@ -1404,7 +1404,7 @@ export function apply(ctx, config = {}) {
             const target = join(directoryReal, 'due.json');
             if (!isInside(workspaceReal, target))
                 return;
-            const temporary = `${target}.${String(process.pid)}.${String(Date.now())}.tmp`;
+            const temporary = `${target}.${String(process.pid)}.${randomUUID()}.tmp`;
             // Exclusive creation: an existing link at the name is never followed, and
             // a failed write leaves the previous cache in place.
             const handle = await open(temporary, 'wx').catch(() => undefined);
@@ -1413,7 +1413,9 @@ export function apply(ctx, config = {}) {
             try {
                 await handle.writeFile(`${JSON.stringify({ v: 1, rows })}\n`, 'utf8');
                 await handle.close();
-                await rename(temporary, target).catch(() => undefined);
+                const renamed = await rename(temporary, target).then(() => true, () => false);
+                if (!renamed)
+                    await rm(temporary, { force: true }).catch(() => undefined);
             }
             catch {
                 await handle.close().catch(() => undefined);
@@ -6354,7 +6356,8 @@ export function apply(ctx, config = {}) {
         const settledAtCurrentDigest = async (context) => {
             // Only a review being activated first may be suppressed by its record; a
             // workflow collecting evidence before its review still starts.
-            if (input.activationStep?.executor !== 'review')
+            const activation = input.activationStep ?? input.step;
+            if (activation?.executor !== 'review')
                 return false;
             const reviewStep = input.step;
             if (input.explicit || reviewStep?.review === undefined)
@@ -9009,14 +9012,16 @@ export function apply(ctx, config = {}) {
                                 resumedReviewUnits.get(`${workspace}\u0000${candidate.definition.id}\u0000${candidateKey}`) === candidate.id);
                         });
                         const covered = (candidate) => idsOf(candidate.context);
+                        const wantedSet = new Set(wanted);
                         const complete = live.find((candidate) => {
                             if (wanted.length === 0)
                                 return true;
                             const ids = new Set(covered(candidate));
-                            // A section start is reused only at its exact checked set; a task
-                            // start stays contained in a live section run.
+                            // A section start is reused only at its exact checked set (distinct
+                            // ids, so repeated task text cannot inflate the count); a task start
+                            // stays contained in a live section run.
                             if (context.section !== undefined) {
-                                return ids.size === wanted.length && wanted.every((id) => ids.has(id));
+                                return ids.size === wantedSet.size && [...wantedSet].every((id) => ids.has(id));
                             }
                             return wanted.every((id) => ids.has(id));
                         });
