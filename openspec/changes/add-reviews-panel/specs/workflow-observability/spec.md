@@ -5,12 +5,10 @@
 ### Requirement: Review header item
 
 The plugin SHALL render one session-header item showing `N reviews` (singular `1 review`) with the
-engine's subagent and background-job geometry: a 28px trigger, 12px typography and spacing, a 14px
-ongoing spinner while a visible review is starting or running (kept at narrow width), a static review
-glyph otherwise, and the same narrow-width collapse. The item SHALL render nothing when no visible
-review exists: no starting, live, or waiting review and no retained settled row. `N` SHALL be the
-live and waiting count when any exists, otherwise the retained settled count. Retained settled rows
-SHALL stay visible until dismissed or cleared. Click, Enter, and ArrowDown SHALL open the panel.
+subagent and background-job geometry: a 28px trigger, 12px type, a 14px spinner only while a review
+starts or runs, the static glyph otherwise, and the same narrow collapse. It SHALL render nothing —
+no text, no space — when no visible review exists. `N` SHALL be the live and waiting count when any
+exists, otherwise the retained settled count. Click, Enter, and ArrowDown SHALL open the panel.
 
 #### Scenario: Reviews render as the engine counters do
 
@@ -40,11 +38,11 @@ max-height values and MUST NOT rely on CSS `anchor()` or `position-anchor`.
 
 ### Requirement: Review panel rows
 
-The popover SHALL list the visible reviews newest-first. Each row SHALL name the unit or task under
-review on its first line, falling back to the review type when that label is absent, and the change
-plus the review type on a second muted line, plus a status chip for running, waiting, `PASS`,
-`FINDINGS`, or `ERROR`. Expanding a settled row SHALL show the verdict summary, finding count, and
-repeated finding classes.
+The popover SHALL list the visible reviews newest-first by run start time. Each row SHALL name the
+unit or task under review on its first line, falling back to the review type when that label is
+absent, and the change plus the review type on a second muted line, plus a status chip for running,
+waiting, `PASS`, `FINDINGS`, or `ERROR`. Expanding a settled row SHALL show the verdict summary,
+finding count, and repeated finding classes.
 
 #### Scenario: A settled review shows its verdict
 
@@ -76,50 +74,65 @@ The preview SHALL be present on live entries only and released when the review s
 
 ### Requirement: Review panel history
 
-The panel SHALL retain recent settlements from the host's bounded live tail and from the durable
-terminal review records under `.dsh/workflows/records/**`, newest settlement first, deduplicated by run
-id and bounded to 200. A discarded or fenced run MUST NOT surface as PASS, and a terminal ERROR
-written before scheduler admission SHALL be retained.
+The panel SHALL retain recent settlements from the host's live tail and the durable records under
+`.dsh/workflows/records/**`, selected by settlement time, deduplicated by run id, and bounded to 200.
+The durable store keeps one latest record per unit, so a restart restores the latest surviving
+settlement of each unit. A discarded or fenced run MUST NOT surface as PASS.
 
 #### Scenario: Finished reviews stay until cleared
 
 - **WHEN** a review settles while the panel is closed and the owner reopens it
-- **THEN** the settled review is still a row, newest first by start time, until the owner dismisses it or clears the finished tail
+- **THEN** the settled review is still a row until the owner dismisses it or clears the finished tail
+
+#### Scenario: A late settlement is retained
+
+- **WHEN** a review starts before more than 200 later-started reviews and settles after them
+- **THEN** its settlement is retained, because the retained tail is selected by settlement time
 
 #### Scenario: History survives a host restart
 
 - **WHEN** the host restarts and the session reopens its panel
-- **THEN** the terminal records on disk appear in the retained tail, newest settlement first
+- **THEN** the latest surviving terminal record of each unit appears in the retained tail
+
+#### Scenario: Two runs of one unit restart to the latest
+
+- **WHEN** one unit settles `FINDINGS` and then `PASS`, and the host restarts
+- **THEN** the retained tail carries the `PASS` settlement only, because the store keeps one record per unit
 
 ### Requirement: Review panel dismissals
 
 The owner's dismissals SHALL be remembered in the browser, merged with the latest persisted value,
 capped at 200, and synced across mounted controls; "Clear finished" SHALL hide every visible settled
-row, and a per-row dismiss SHALL hide that review. Dismissals SHALL be keyed by run id plus status.
-New reviews SHALL appear first.
+row, and a per-row dismiss SHALL hide that review. Dismissals SHALL be keyed by run id plus status,
+and the in-memory and durable forms of one settlement SHALL share one signature. Persisting one
+dismissal MUST NOT overwrite another tab's independent dismissal. New reviews SHALL appear first.
 
 #### Scenario: A cleared row reappears only on a status change
 
 - **WHEN** the owner dismisses a running review and that same review later settles
 - **THEN** the row reappears in its settled form, while a dismissed settled row stays hidden across polls
 
+#### Scenario: Two tabs dismiss different rows
+
+- **WHEN** two tabs dismiss different rows before either reloads
+- **THEN** both rows stay dismissed after a reload
+
 ### Requirement: Review panel accessibility
 
 The panel MUST support keyboard operation, a focus trap, Escape and outside-pointer dismissal,
-`aria-expanded`/`aria-controls`, and reduced motion. Opening SHALL move focus into the dialog — the
-first visible enabled control, or the dialog itself when empty or when its last row is cleared — and
-Tab/Shift+Tab SHALL cycle only visible enabled controls inside it. Escape SHALL close the panel and
-restore focus to the header item.
+`aria-expanded`/`aria-controls`, and reduced motion. Opening SHALL focus the first visible enabled
+control, and Tab/Shift+Tab SHALL cycle only visible enabled controls. Clearing or dismissing the last
+visible row SHALL close the panel and move focus to the nearest surviving session-header control.
 
 #### Scenario: Escape closes the panel
 
 - **WHEN** the open panel has focus and the owner presses Escape
 - **THEN** the panel closes and focus returns to the header item
 
-#### Scenario: Empty panel keeps focus
+#### Scenario: Clearing the last row returns to a surviving control
 
-- **WHEN** the panel is empty or its last row is cleared
-- **THEN** focus lands on the dialog itself and Tab/Shift+Tab do not leave it
+- **WHEN** the owner clears or dismisses the panel's last visible row
+- **THEN** the panel closes and focus moves to the nearest surviving control in the session header
 
 #### Scenario: Keyboard navigation moves between rows
 
@@ -154,15 +167,19 @@ entry naming the owning session; a bounded `sessions` list reports only those se
 MUST resolve each session to its workspace, MUST NOT return workspace paths, full prompts, findings
 text, or diffs, and MUST NOT steer, block a turn, or write review state. The response SHALL carry
 `live` (starting, live, or waiting entries) and `settled` (at most 200 retained settlements per
-workspace from the host tail and the durable `.dsh/workflows/records/**` files, newest settlement
-first, deduplicated by run id). A live entry MAY carry the installed definition title and a bounded
+workspace from the host tail and the durable `.dsh/workflows/records/**` files, selected by
+settlement time, deduplicated by run id; the durable files supply the latest surviving record of
+each unit). A live entry MAY carry the installed definition title and a bounded
 assignment preview of the running attempt; it MUST NOT carry the full prompt, prior findings, or
 diff. A settled entry SHALL carry the verdict, finding count, and repeated finding classes and
 counts, and MUST NOT carry `prompt`. Titles, labels, and the live preview SHALL be rendered through
-workspace-aware, credential-aware redaction with separate length caps. Every terminal record —
-including an ERROR written before scheduler admission and a scheduler timeout, teardown, or
-changed-input failure — SHALL be retained; a discarded or fenced run MUST NOT surface as PASS. A run
-present in `live` SHALL NOT also appear in `settled`.
+workspace-aware, credential-aware redaction with separate length caps. Disk-derived `runId`,
+`session`, and `definition` SHALL be validated against their producer formats before an entry is
+returned, and a malformed record SHALL be skipped without hiding the remaining history. Every
+terminal record — including an ERROR written before scheduler admission and a scheduler timeout,
+teardown, or changed-input failure — SHALL be retained; a discarded or fenced run MUST NOT surface as
+PASS, including from a cached or in-flight durable read. A run present in `live` SHALL NOT also
+appear in `settled`.
 
 #### Scenario: Live entries are reported
 
@@ -182,7 +199,22 @@ present in `live` SHALL NOT also appear in `settled`.
 #### Scenario: History survives a restart
 
 - **WHEN** the host has no in-memory settlement for an old review
-- **THEN** its durable record still appears in `settled`, ordered by settlement time
+- **THEN** the latest surviving durable record per unit still appears in `settled`, ordered by settlement time
+
+#### Scenario: A malformed record does not hide history
+
+- **WHEN** one durable record is malformed beside a valid settlement
+- **THEN** the valid row is still returned and the malformed file is skipped
+
+#### Scenario: A disk-derived identity is validated
+
+- **WHEN** a durable record carries a path-shaped `runId`, `session`, or `definition`
+- **THEN** its row is omitted and the serialized response contains no workspace path
+
+#### Scenario: A discarded run is hidden from a cached scan
+
+- **WHEN** a durable scan caches a PASS and the run is then fenced or discarded
+- **THEN** a read before the cache expires omits that settled row
 
 #### Scenario: A prompt preview is live-only
 

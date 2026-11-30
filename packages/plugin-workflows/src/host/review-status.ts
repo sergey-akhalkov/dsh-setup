@@ -152,8 +152,31 @@ const MAX_CLASSES = 3
 /** The documented bound on retained settlements in the review feed. */
 export const MAX_RETAINED_REVIEWS = 200
 
+/** Most discarded run ids remembered so a cached scan cannot resurrect one. */
+const MAX_DISCARDED_REVIEWS = 500
+
+/** Longest disk-derived identity a review feed row may carry. */
+const MAX_IDENTITY = 200
+
+/**
+ * A disk-derived `runId`, `session`, or `definition` is one bounded token with no
+ * path or control character: a malformed record must never carry the workspace
+ * path into the feed.
+ */
+export function validReviewIdentity(value: string): boolean {
+  if (value.length === 0 || value.length > MAX_IDENTITY) return false
+  if (value.includes('/') || value.includes('\\')) return false
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0
+    if (code < 0x20 || code === 0x7f) return false
+  }
+  return true
+}
+
 /** Bounds on the durable record scan behind the retained feed. */
 const MAX_RECORD_FILES = 1_000
+/** Files stat-ed before the read budget selects the newest 1,000 by modification time. */
+const MAX_RECORD_SCANNED = 10_000
 const MAX_RECORD_DEPTH = 6
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -434,20 +457,34 @@ export function settled(
   }
 }
 
+/**
+ * The record files the scan reads: the 1,000 most recently modified of up to
+ * 10,000 candidates, so a workspace whose newest settlement sits beyond the
+ * first 1,000 traversal entries still reports it.
+ */
 async function recordFiles(root: string): Promise<string[]> {
-  const files: string[] = []
+  const candidates: Array<{ readonly path: string; readonly at: number }> = []
   const walk = async (directory: string, depth: number): Promise<void> => {
-    if (depth > MAX_RECORD_DEPTH || files.length >= MAX_RECORD_FILES) return
+    if (depth > MAX_RECORD_DEPTH || candidates.length >= MAX_RECORD_SCANNED) return
     const entries = await readdir(directory, { withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
-      if (files.length >= MAX_RECORD_FILES) return
+      if (candidates.length >= MAX_RECORD_SCANNED) return
       const path = join(directory, entry.name)
-      if (entry.isDirectory()) await walk(path, depth + 1)
-      else if (entry.isFile() && entry.name.endsWith('.json')) files.push(path)
+      if (entry.isDirectory()) {
+        await walk(path, depth + 1)
+        continue
+      }
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+      const info = await stat(path).catch(() => undefined)
+      if (info === undefined) continue
+      candidates.push({ path, at: info.mtimeMs })
     }
   }
   await walk(root, 0)
-  return files
+  return candidates
+    .sort((left, right) => right.at - left.at)
+    .slice(0, MAX_RECORD_FILES)
+    .map((candidate) => candidate.path)
 }
 
 function recordDefinition(
@@ -480,10 +517,83 @@ export function mergeSettledReviews(
 }
 
 /**
+ * Retain one settlement in the bounded tail: one row per run id, selected by
+ * settlement time, so a review that started early and settled last stays.
+ */
+export function retainSettledReview(
+  previous: readonly ReviewSettledEntry[],
+  entry: ReviewSettledEntry,
+  cap = MAX_RETAINED_REVIEWS,
+): ReviewSettledEntry[] {
+  return [entry, ...previous.filter((row) => row.runId !== entry.runId)]
+    .sort((left, right) => Date.parse(right.settledAt) - Date.parse(left.settledAt))
+    .slice(0, cap)
+}
+
+/** The disk read a settled-review cache wraps; it may throw and cache nothing. */
+export interface SettledReviewCacheOptions {
+  readonly read: (
+    workspace: string,
+    definitions: readonly Definition[],
+  ) => Promise<readonly ReviewSettledEntry[]>
+  readonly ttlMs?: number
+  readonly now?: () => number
+}
+
+/** A briefly cached durable tail that can hide a run as soon as it is discarded. */
+export interface SettledReviewCache {
+  entriesFor(
+    workspace: string,
+    definitions: readonly Definition[],
+  ): Promise<readonly ReviewSettledEntry[]>
+  discard(runId: string): void
+}
+
+/**
+ * Cache the disk-backed tail for a few seconds, but never serve a run a fence or
+ * discard removed: the suppression set is applied to cached rows, a warm cache,
+ * and a scan already in flight when the discard lands.
+ */
+export function createSettledReviewCache(options: SettledReviewCacheOptions): SettledReviewCache {
+  const ttlMs = options.ttlMs ?? 5_000
+  const now = options.now ?? Date.now
+  const cache = new Map<
+    string,
+    { readonly at: number; readonly entries: readonly ReviewSettledEntry[] }
+  >()
+  const discarded = new Set<string>()
+  const hide = (entries: readonly ReviewSettledEntry[]): readonly ReviewSettledEntry[] =>
+    entries.filter((entry) => !discarded.has(entry.runId))
+  return {
+    async entriesFor(workspace, definitions) {
+      const cached = cache.get(workspace)
+      const at = now()
+      if (cached !== undefined && at - cached.at < ttlMs) return hide(cached.entries)
+      const entries = hide(await options.read(workspace, definitions))
+      cache.set(workspace, { at, entries })
+      return entries
+    },
+    discard(runId) {
+      discarded.add(runId)
+      if (discarded.size > MAX_DISCARDED_REVIEWS) {
+        const oldest = discarded.values().next().value
+        if (oldest !== undefined) discarded.delete(oldest)
+      }
+      for (const [workspace, cached] of cache) {
+        const entries = cached.entries.filter((entry) => entry.runId !== runId)
+        if (entries.length !== cached.entries.length)
+          cache.set(workspace, { at: cached.at, entries })
+      }
+    },
+  }
+}
+
+/**
  * The durable settled tail: terminal review records under
- * `.dsh/workflows/records/**`, newest settlement first, deduplicated by run id
- * and bounded to MAX_RETAINED_REVIEWS. The read is tolerant and stays inside the
- * workspace; a malformed, linked, or oversized record is skipped.
+ * `.dsh/workflows/records/**`, selected by settlement time, deduplicated by run
+ * id and bounded to MAX_RETAINED_REVIEWS. The read is tolerant and stays inside
+ * the workspace; a malformed, linked, or oversized record is skipped, and a
+ * disk-derived identity that looks like a path is never returned.
  */
 export async function settledFromRecords(
   workspace: string,
@@ -492,54 +602,63 @@ export async function settledFromRecords(
   const files = await recordFiles(join(workspace, '.dsh', 'workflows', 'records'))
   const entries: ReviewSettledEntry[] = []
   for (const file of files) {
-    const read = await readWorkspaceFile(workspace, relative(workspace, file).replaceAll('\\', '/'))
-    if (read === undefined) continue
-    let raw: unknown
+    // One malformed record never fails the scan or hides the valid history.
     try {
-      raw = JSON.parse(read.text)
-    } catch {
-      continue
-    }
-    if (!isRecord(raw)) continue
-    const verdict = raw.verdict
-    if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR') continue
-    const change = nonEmpty(raw.change)
-    const settledAt = nonEmpty(raw.time)
-    if (
-      change === undefined ||
-      !CHANGE_NAME.test(change) ||
-      settledAt === undefined ||
-      !Number.isFinite(Date.parse(settledAt))
-    ) {
-      continue
-    }
-    const key = nonEmpty(raw.definition) ?? nonEmpty(raw.rule) ?? 'review'
-    const definition = recordDefinition(definitions, raw)
-    const scope = raw.scope === 'task' ? 'task' : 'whole'
-    const taskId = nonEmpty(raw.taskId)
-    const section = nonEmpty(raw.section)
-    const phase = nonEmpty(raw.phase)
-    const unit = scope === 'task' ? 'tasks' : phase === 'integration' ? 'integration' : 'spec'
-    const label = nonEmpty(raw.sectionTitle) ?? taskId
-    const findings = Array.isArray(raw.findings) ? raw.findings : []
-    const attempt = typeof raw.attempts === 'number' && raw.attempts >= 1 ? raw.attempts : 1
-    entries.push({
-      session: nonEmpty(raw.session) ?? '',
-      runId:
-        nonEmpty(raw.runId) ?? `record:${key}:${change}:${phase ?? ''}:${taskId ?? section ?? ''}`,
-      change,
-      definition: key,
-      unit,
-      ...(label === undefined ? {} : { label }),
-      title: definition?.name ?? key,
-      state: 'settled',
-      attempt,
-      since: settledAt,
-      verdict,
-      findings: findings.length,
-      classes: concentratedFindingClasses(findings as readonly { class?: unknown }[]).classes,
-      settledAt,
-    })
+      const read = await readWorkspaceFile(
+        workspace,
+        relative(workspace, file).replaceAll('\\', '/'),
+      )
+      if (read === undefined) continue
+      const raw: unknown = JSON.parse(read.text)
+      if (!isRecord(raw)) continue
+      const verdict = raw.verdict
+      if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR') continue
+      const change = nonEmpty(raw.change)
+      const settledAt = nonEmpty(raw.time)
+      if (
+        change === undefined ||
+        !CHANGE_NAME.test(change) ||
+        settledAt === undefined ||
+        !Number.isFinite(Date.parse(settledAt))
+      ) {
+        continue
+      }
+      const key = nonEmpty(raw.definition) ?? nonEmpty(raw.rule) ?? 'review'
+      if (!validReviewIdentity(key)) continue
+      const session = nonEmpty(raw.session) ?? ''
+      if (session !== '' && !validReviewIdentity(session)) continue
+      const scope = raw.scope === 'task' ? 'task' : 'whole'
+      const taskId = nonEmpty(raw.taskId)
+      const section = nonEmpty(raw.section)
+      const phase = nonEmpty(raw.phase)
+      const runId =
+        nonEmpty(raw.runId) ?? `record:${key}:${change}:${phase ?? ''}:${taskId ?? section ?? ''}`
+      if (!validReviewIdentity(runId)) continue
+      const definition = recordDefinition(definitions, raw)
+      const unit = scope === 'task' ? 'tasks' : phase === 'integration' ? 'integration' : 'spec'
+      const label = nonEmpty(raw.sectionTitle) ?? taskId
+      const findings = Array.isArray(raw.findings) ? raw.findings : []
+      // A finding that is not an object would throw the class summary; the
+      // whole record is malformed rather than a partial row.
+      if (!findings.every(isRecord)) continue
+      const attempt = typeof raw.attempts === 'number' && raw.attempts >= 1 ? raw.attempts : 1
+      entries.push({
+        session,
+        runId,
+        change,
+        definition: key,
+        unit,
+        ...(label === undefined ? {} : { label }),
+        title: definition?.name ?? key,
+        state: 'settled',
+        attempt,
+        since: settledAt,
+        verdict,
+        findings: findings.length,
+        classes: concentratedFindingClasses(findings as readonly { class?: unknown }[]).classes,
+        settledAt,
+      })
+    } catch {}
   }
   const seen = new Set<string>()
   return entries

@@ -674,14 +674,38 @@ describe('review panel interaction', () => {
     expect(hasPanel(tree)).toBe(false)
     expect(document.activeElement?.className).toBe('dsh-wf-reviews-trigger')
 
-    // Clearing the last visible row removes the seat and its dialog.
+    // Clearing the last visible row removes the seat and its dialog; focus moves
+    // to the nearest surviving control in the session header.
     entries = [settled()]
     tree = runtime.flush(render)
     ;(trigger()?.props.onClick as (() => void) | undefined)?.()
     tree = runtime.flush(render)
+    const sibling = fakeNode(document, 'dsh-header-other')
+    const headerTrigger = (trigger()?.props.ref as { current?: FakeNode } | undefined)?.current
+    if (headerTrigger === undefined) throw new Error('the trigger ref is missing')
+    ;(headerTrigger as unknown as { parentElement: unknown }).parentElement = {
+      querySelectorAll: () => [headerTrigger, sibling],
+    }
     ;(byClass(tree, 'dsh-wf-reviews-clear')[0]?.props.onClick as (() => void) | undefined)?.()
     tree = runtime.flush(render)
     expect(trigger()).toBeUndefined()
     expect(hasPanel(tree)).toBe(false)
+    expect(document.activeElement).toBe(sibling)
+
+    // Dismissing the last row follows the same contract.
+    entries = [settled({ runId: 'run-last' })]
+    tree = runtime.flush(render)
+    ;(trigger()?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    const lastTrigger = (trigger()?.props.ref as { current?: FakeNode } | undefined)?.current
+    if (lastTrigger === undefined) throw new Error('the trigger ref is missing')
+    ;(lastTrigger as unknown as { parentElement: unknown }).parentElement = {
+      querySelectorAll: () => [lastTrigger, sibling],
+    }
+    ;(byClass(tree, 'dsh-wf-reviews-dismiss')[0]?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    expect(trigger()).toBeUndefined()
+    expect(hasPanel(tree)).toBe(false)
+    expect(document.activeElement).toBe(sibling)
   })
 })

@@ -73,6 +73,8 @@ export function ReviewsControl(props: {
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  /** Where focus goes when the seat itself disappears with its last row. */
+  const pendingFocusRef = useRef<HTMLElement | null>(null)
   const activityId = useId()
   const panelId = `${activityId}-panel`
 
@@ -185,15 +187,33 @@ export function ReviewsControl(props: {
     if (view.count === 0 && open) changeOpen(false)
   }, [view.count, open, changeOpen])
 
+  // Clearing the last row removes the seat and its dialog; focus moves to the
+  // nearest control the session header still renders.
+  useEffect(() => {
+    if (view.count !== 0) {
+      pendingFocusRef.current = null
+      return
+    }
+    const target = pendingFocusRef.current
+    pendingFocusRef.current = null
+    target?.focus()
+  }, [view.count])
+
   const dismiss = (entry: ReviewEntry): void => {
     const next = new Set(dismissed)
     next.add(reviewSignature(entry))
+    if (rows.length === 1 && rows[0] === entry) {
+      pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current)
+    }
     publishDismissed(next)
   }
 
   const clearFinished = (): void => {
     const next = new Set(dismissed)
     for (const entry of finished) next.add(reviewSignature(entry))
+    if (finished.length === rows.length) {
+      pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current)
+    }
     publishDismissed(next)
   }
 
@@ -447,6 +467,39 @@ function entryKey(entry: ReviewEntry): string {
   return (
     entry.runId ?? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}`
   )
+}
+
+/**
+ * The closest control the session header still renders when the seat unmounts:
+ * the next control after the seat, else the previous one, skipping the open
+ * panel whose controls go away with the seat.
+ */
+function survivingHeaderControl(
+  trigger: HTMLElement | null,
+  menu: HTMLElement | null,
+): HTMLElement | undefined {
+  let container = trigger?.parentElement ?? null
+  while (container !== null) {
+    const controls = [...container.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+    const usable = new Set(
+      controls.filter((control) => control !== trigger && menu?.contains(control) !== true),
+    )
+    const index = trigger === null ? -1 : controls.indexOf(trigger)
+    if (index >= 0) {
+      for (let at = index + 1; at < controls.length; at += 1) {
+        const control = controls[at]
+        if (control !== undefined && usable.has(control)) return control
+      }
+      for (let at = index - 1; at >= 0; at -= 1) {
+        const control = controls[at]
+        if (control !== undefined && usable.has(control)) return control
+      }
+    } else {
+      for (const control of controls) if (usable.has(control)) return control
+    }
+    container = container.parentElement
+  }
+  return undefined
 }
 
 const PANEL_CSS = `

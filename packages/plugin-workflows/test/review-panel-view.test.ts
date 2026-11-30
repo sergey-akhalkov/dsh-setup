@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
   mergeDismissed,
   publishDismissed,
+  REVIEW_DISMISSED_STORAGE_KEY,
+  readDismissed,
   subscribeDismissed,
 } from '../src/client/review-dismissed.ts'
 import {
@@ -46,6 +48,12 @@ const COPY: Record<string, string> = {
 }
 
 const t = (key: string): string => COPY[key] ?? key
+
+const ROOT = globalThis as { window?: unknown }
+
+afterEach(() => {
+  delete ROOT.window
+})
 
 function live(overrides: Partial<ReviewEntry> = {}): ReviewEntry {
   return {
@@ -196,6 +204,15 @@ describe('review dismissal', () => {
     ).toEqual([])
   })
 
+  it('keeps one settled signature across the in-memory and durable settlement', () => {
+    const inMemory = settled({ settledAt: '2026-11-29T19:01:00.000Z' })
+    const fromRecord = settled({ settledAt: '2026-11-29T20:30:00.000Z' })
+    expect(reviewSignature(inMemory)).toBe(reviewSignature(fromRecord))
+    expect(reviewSignature(settled({ runId: 'run-x', verdict: 'PASS' }))).not.toBe(
+      reviewSignature(settled({ runId: 'run-x', verdict: 'FINDINGS' })),
+    )
+  })
+
   it('round-trips the bounded persisted list and rejects malformed values', () => {
     expect(parseDismissed(null)).toEqual([])
     expect(parseDismissed('not json')).toEqual([])
@@ -249,5 +266,39 @@ describe('review dismissal sync', () => {
     expect(first).toHaveLength(before)
     expect(second.at(-1)).toContain('run-b|settled|PASS|t')
     offSecond()
+  })
+
+  it('keeps two tabs’ independent dismissals through a stale read', () => {
+    const values = new Map<string, string>()
+    let legacy = '[]'
+    let legacyReads = 0
+    const store = {
+      get length() {
+        return values.size
+      },
+      key: (index: number) => [...values.keys()][index] ?? null,
+      getItem(key: string) {
+        if (key === REVIEW_DISMISSED_STORAGE_KEY) {
+          legacyReads += 1
+          // The second tab read the whole list before either write landed.
+          return legacyReads === 2 ? '[]' : legacy
+        }
+        return values.get(key) ?? null
+      },
+      setItem(key: string, value: string) {
+        values.set(key, value)
+        if (key === REVIEW_DISMISSED_STORAGE_KEY) legacy = value
+      },
+      removeItem: (key: string) => {
+        values.delete(key)
+      },
+      clear: () => {
+        values.clear()
+      },
+    }
+    ROOT.window = { localStorage: store }
+    publishDismissed(new Set(['run-a|live|1']))
+    publishDismissed(new Set(['run-b|live|1']))
+    expect(new Set(readDismissed())).toEqual(new Set(['run-a|live|1', 'run-b|live|1']))
   })
 })

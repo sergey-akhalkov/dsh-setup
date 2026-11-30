@@ -77,15 +77,23 @@ in that window with a private check the plugin cannot perform. Therefore:
   `quiet` still resolves to parent delivery, and the owner default becomes `quiet` only for the
   probed version with a passing probe. A later supported host upgrade therefore needs a new probe.
 
-## Decision 3 — the live indicator is a header status seat
+## Decision 3 — the review header trigger counts the full feed
 
-The Client half registers one `conversation.session.header.actions` entry (`order: 15`, between the
-subagent count at 10 and background jobs at 20). It subscribes to the existing shared live-review
-store (`/api/workflows/reviews/live`, four-second poll) and renders a `role="status"` element with
-an ongoing dot and `Reviews · N` only while entries exist. It is not a button: the host exposes no
-command that opens the Workflows view from the header. The store's bounded read reserves the
-header's explicitly marked session in the next batch and rotates the remaining places, so no
-subscriber is starved; the indicator never adds a second poll and keeps its last state on failure.
+The Client half's `conversation.session.header.actions` entry (`order: 15`, between the subagent
+count at 10 and background jobs at 20) already owns this slot: its `ReviewHeader` occupant renders the
+`ReviewsControl` button that opens the review panel, and this change updates its count and ongoing
+state rather than adding a second status occupant. The trigger reads the existing shared review feed
+(`/api/workflows/reviews/live`, four-second poll) through `useReviewFeed`, the full feed the panel
+consumes; `useLiveReviews` drops settled entries, so it cannot keep a retained settled row on screen.
+The trigger shows `N reviews` (singular `1 review`): the live and waiting count when any exist,
+otherwise the retained settled count, and it renders nothing when no row is visible. The 14px ongoing
+spinner appears only while a review is starting or running; a waiting-only or settled-only set shows
+the static glyph. Click, Enter, and ArrowDown still open the panel, and the panel's measured
+placement, per-row dismissal, "Clear finished", focus trap, Escape and outside-pointer close, and
+accessible name stay as they are, so a retained settled row can still be opened and dismissed through
+the trigger. The store's bounded read reserves the header's explicitly marked session in the next
+batch and rotates the remaining places, so no subscriber is starved; the trigger never adds a second
+poll and keeps its last state on failure.
 
 ## Configuration
 

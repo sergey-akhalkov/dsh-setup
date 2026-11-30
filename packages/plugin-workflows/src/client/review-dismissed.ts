@@ -1,17 +1,28 @@
-import { MAX_DISMISSED, parseDismissed, serializeDismissed } from './review-panel-view.ts'
+import { MAX_DISMISSED, parseDismissed } from './review-panel-view.ts'
 
 /**
  * The review panel's dismissal store: the persisted run-id+status signatures and
- * the live subscribers, so two mounted header controls stay in sync and a second
- * tab's write is merged rather than overwritten. Storage access is guarded: a
- * blocked or absent store keeps the in-memory value.
+ * the live subscribers, so two mounted header controls stay in sync. Each
+ * signature is its own storage entry, so a second tab's independent dismissal
+ * cannot be overwritten by a read-modify-write of the whole list. Storage access
+ * is guarded: a blocked or absent store keeps the in-memory value.
  */
 
 export const REVIEW_DISMISSED_STORAGE_KEY = 'dsh-setup-workflows-reviews-dismissed'
+/** One storage entry per dismissal, appended to the legacy list key's name. */
+export const REVIEW_DISMISSED_STORAGE_PREFIX = `${REVIEW_DISMISSED_STORAGE_KEY}:`
+
+interface StorageLike {
+  readonly length: number
+  key(index: number): string | null
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+  removeItem(key: string): void
+}
 
 const listeners = new Set<(dismissed: readonly string[]) => void>()
 
-function storage(): Storage | undefined {
+function storage(): StorageLike | undefined {
   try {
     return typeof window === 'undefined' ? undefined : window.localStorage
   } catch {
@@ -19,10 +30,33 @@ function storage(): Storage | undefined {
   }
 }
 
+function readEntries(
+  store: StorageLike,
+): Array<{ readonly signature: string; readonly at: number }> {
+  const entries: Array<{ readonly signature: string; readonly at: number }> = []
+  for (let index = 0; index < store.length; index += 1) {
+    const key = store.key(index)
+    if (key === null || !key.startsWith(REVIEW_DISMISSED_STORAGE_PREFIX)) continue
+    const signature = key.slice(REVIEW_DISMISSED_STORAGE_PREFIX.length)
+    if (signature === '') continue
+    const at = Number(store.getItem(key))
+    entries.push({ signature, at: Number.isFinite(at) ? at : 0 })
+  }
+  return entries
+}
+
 /** The persisted signatures, oldest first; a malformed or blocked store reads empty. */
 export function readDismissed(): string[] {
   try {
-    return parseDismissed(storage()?.getItem(REVIEW_DISMISSED_STORAGE_KEY))
+    const store = storage()
+    if (store === undefined) return []
+    // The legacy whole-list key stays readable so old dismissals survive the
+    // switch to one entry per signature.
+    const legacy = parseDismissed(store.getItem(REVIEW_DISMISSED_STORAGE_KEY))
+    const entries = readEntries(store).sort((left, right) => left.at - right.at)
+    return [...new Set([...legacy, ...entries.map((entry) => entry.signature)])].slice(
+      -MAX_DISMISSED,
+    )
   } catch {
     return []
   }
@@ -37,9 +71,23 @@ export function mergeDismissed(
   return new Set(merged.slice(-MAX_DISMISSED))
 }
 
+/** Keep every existing entry's timestamp so the oldest signatures prune first. */
 function writeDismissed(dismissed: ReadonlySet<string>): void {
   try {
-    storage()?.setItem(REVIEW_DISMISSED_STORAGE_KEY, serializeDismissed(dismissed))
+    const store = storage()
+    if (store === undefined) return
+    const at = String(Date.now())
+    for (const signature of dismissed) {
+      const key = `${REVIEW_DISMISSED_STORAGE_PREFIX}${signature}`
+      if (store.getItem(key) === null) store.setItem(key, at)
+    }
+    const entries = readEntries(store).sort((left, right) => left.at - right.at)
+    const keep = new Set(entries.slice(-MAX_DISMISSED).map((entry) => entry.signature))
+    for (const entry of entries) {
+      if (!keep.has(entry.signature)) {
+        store.removeItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${entry.signature}`)
+      }
+    }
   } catch {
     // Dismissal memory is optional; the mounted controls still hide the rows.
   }
@@ -62,7 +110,8 @@ export function subscribeDismissed(listener: (dismissed: readonly string[]) => v
 
 /** A cross-tab storage event applies the latest persisted set. */
 export function dismissedFromStorageEvent(event: { key?: string | null }): string[] | undefined {
-  return event.key === null || event.key === REVIEW_DISMISSED_STORAGE_KEY
-    ? readDismissed()
-    : undefined
+  const key = event.key
+  if (key === null || key === REVIEW_DISMISSED_STORAGE_KEY) return readDismissed()
+  if (key?.startsWith(REVIEW_DISMISSED_STORAGE_PREFIX)) return readDismissed()
+  return undefined
 }

@@ -13,6 +13,7 @@ import {
   type ReviewLiveEntry,
   type ReviewSettledEntry,
   sanitizeReviewTextForWorkspace,
+  validReviewIdentity,
 } from './review-status.js'
 import type { Trigger } from './triggers.js'
 
@@ -646,6 +647,15 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
           // A settlement observed while its run still reads live is the same
           // review; the live array wins so the panel never lists it twice.
           if (liveIds.has(entry.runId) || settled.some((row) => row.runId === entry.runId)) continue
+          // Disk-derived identities are validated by the read model; re-check
+          // them here so a malformed producer cannot leak a workspace path.
+          if (
+            !validReviewIdentity(entry.runId) ||
+            !validReviewIdentity(entry.definition) ||
+            (entry.session !== '' && !validReviewIdentity(entry.session))
+          ) {
+            continue
+          }
           const label =
             entry.label === undefined
               ? undefined

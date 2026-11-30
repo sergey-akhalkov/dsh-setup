@@ -4,17 +4,22 @@
 
 ### Requirement: Live review header indicator
 
-The plugin SHALL contribute one read-only session-header indicator that shows an ongoing state and `N reviews` (singular `1 review`) while at least one review the session owns is visible: starting, live, or waiting, or a retained settled row. It SHALL render nothing when no review is visible. `N` SHALL be the live and waiting count when any exists, otherwise the retained settled count. The count SHALL appear in the indicator's accessible name and the live reviews in its tooltip.
+The plugin SHALL contribute one session-header review indicator: the review panel's trigger, showing `N reviews` (singular `1 review`). It SHALL render nothing when no review the session owns is visible. `N` SHALL be the live and waiting count when any exists, otherwise the retained settled count. The spinner SHALL show only while a review is starting or running; waiting-only and settled-only sets SHALL show the static glyph. Its accessible name and tooltip SHALL carry the count and states.
 
 #### Scenario: Live review shows the indicator
 
 - **WHEN** the session has at least one review that is starting, live, or waiting
-- **THEN** the header shows the ongoing state and `N reviews` with `N` the number of those reviews, and the accessible name names the states and the count
+- **THEN** the header shows `N reviews` with the ongoing spinner and `N` the number of those reviews, and the accessible name names the states and the count
+
+#### Scenario: Waiting-only reviews keep the static glyph
+
+- **WHEN** the session's only visible reviews are waiting
+- **THEN** the header shows `N reviews` without the ongoing spinner, and the accessible name names the waiting count
 
 #### Scenario: Retained settled rows keep the seat
 
 - **WHEN** no review is live or waiting and one retained settled review is visible
-- **THEN** the header shows `1 review` without an ongoing state
+- **THEN** the header shows `1 review` with the static glyph and no ongoing state
 
 #### Scenario: No visible review renders nothing
 

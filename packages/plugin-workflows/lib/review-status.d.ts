@@ -110,6 +110,12 @@ export interface WorkflowsReviewStatusService {
 }
 /** The documented bound on retained settlements in the review feed. */
 export declare const MAX_RETAINED_REVIEWS = 200;
+/**
+ * A disk-derived `runId`, `session`, or `definition` is one bounded token with no
+ * path or control character: a malformed record must never carry the workspace
+ * path into the feed.
+ */
+export declare function validReviewIdentity(value: string): boolean;
 /** One change's static review state; an unknown or unreadable change is undefined. */
 export declare function reviewSummary(workspace: string, change: string, 
 /** Test seam for the artifact digest read; production uses `currentSpecDigest`. */
@@ -144,9 +150,32 @@ export declare function settled(workspace: string, facts: ReviewSettlementFacts,
 /** Merge the in-memory tail with the durable records: first by run id wins, newest settlement first. */
 export declare function mergeSettledReviews(memory: readonly ReviewSettledEntry[], durable: readonly ReviewSettledEntry[], cap?: number): ReviewSettledEntry[];
 /**
+ * Retain one settlement in the bounded tail: one row per run id, selected by
+ * settlement time, so a review that started early and settled last stays.
+ */
+export declare function retainSettledReview(previous: readonly ReviewSettledEntry[], entry: ReviewSettledEntry, cap?: number): ReviewSettledEntry[];
+/** The disk read a settled-review cache wraps; it may throw and cache nothing. */
+export interface SettledReviewCacheOptions {
+    readonly read: (workspace: string, definitions: readonly Definition[]) => Promise<readonly ReviewSettledEntry[]>;
+    readonly ttlMs?: number;
+    readonly now?: () => number;
+}
+/** A briefly cached durable tail that can hide a run as soon as it is discarded. */
+export interface SettledReviewCache {
+    entriesFor(workspace: string, definitions: readonly Definition[]): Promise<readonly ReviewSettledEntry[]>;
+    discard(runId: string): void;
+}
+/**
+ * Cache the disk-backed tail for a few seconds, but never serve a run a fence or
+ * discard removed: the suppression set is applied to cached rows, a warm cache,
+ * and a scan already in flight when the discard lands.
+ */
+export declare function createSettledReviewCache(options: SettledReviewCacheOptions): SettledReviewCache;
+/**
  * The durable settled tail: terminal review records under
- * `.dsh/workflows/records/**`, newest settlement first, deduplicated by run id
- * and bounded to MAX_RETAINED_REVIEWS. The read is tolerant and stays inside the
- * workspace; a malformed, linked, or oversized record is skipped.
+ * `.dsh/workflows/records/**`, selected by settlement time, deduplicated by run
+ * id and bounded to MAX_RETAINED_REVIEWS. The read is tolerant and stays inside
+ * the workspace; a malformed, linked, or oversized record is skipped, and a
+ * disk-derived identity that looks like a path is never returned.
  */
 export declare function settledFromRecords(workspace: string, definitions: readonly Definition[]): Promise<ReviewSettledEntry[]>;
