@@ -28,7 +28,7 @@ on every earlier group because the contract asset change regenerates the vendore
 
 ## 4. Repository gate (serial, `resource:setup-generation`) — `packages/setup/**`, `pnpm-lock.yaml`
 
-- [ ] 4.1 Run `pnpm build`, `pnpm gen`, `pnpm check`, `pnpm gen:check`, `git diff --exit-code`, and `pnpm validate:repo`; verify every command exits 0 and the regenerated vendored contract asset is committed.
+- [x] 4.1 Run `pnpm build`, `pnpm gen`, `pnpm check`, `pnpm gen:check`, `git diff --exit-code`, and `pnpm validate:repo`; verify every command exits 0 and the regenerated vendored contract asset is committed.
 
 ### Workflow follow-up
 
