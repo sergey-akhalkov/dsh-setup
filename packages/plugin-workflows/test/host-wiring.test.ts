@@ -4575,7 +4575,7 @@ describe('turn-close lane dispatch', () => {
     expect(text).toContain('due review unit(s)')
     // An unsettled uncovered unit keeps the ordinary start action.
     expect(text).toContain(
-      `workflows(action: "start", definitionId: "task-review", change: "auth", section: "${sectionRecordId('2')}")`,
+      `workflows(action: "start", definitionId: "task-review", change: "auth", section: "id:${sectionRecordId('2')}")`,
     )
   })
 })

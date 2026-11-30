@@ -25,7 +25,7 @@ import {
   settleStep,
   writeRun,
 } from '../src/host/runs.ts'
-import { sectionRecordId, taskIdOf } from '../src/host/tasks.ts'
+import { sectionRecordId, sectionSelector, taskIdOf } from '../src/host/tasks.ts'
 
 /**
  * Host-level regression for the native review executor: a frozen task snapshot
@@ -2871,7 +2871,7 @@ describe('due review feed', () => {
       await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
       expect(host.digests).toHaveLength(0)
       expect(String((await taskRow())?.command)).toContain(
-        `section: ${JSON.stringify(sectionRecordId('1'))}`,
+        `section: ${JSON.stringify(sectionSelector('1'))}`,
       )
       // The plan becomes unreadable. A current whole-spec PASS keeps the spec
       // gate silent, so the failed lane evaluation is the obligation under test.
@@ -2904,7 +2904,7 @@ describe('due review feed', () => {
       expect(steers).toContain('could not be re-evaluated')
       expect(steers).toContain('1 due unit(s) remain')
       expect(String((await taskRow())?.command)).toContain(
-        `section: ${JSON.stringify(sectionRecordId('1'))}`,
+        `section: ${JSON.stringify(sectionSelector('1'))}`,
       )
       expect(host.digests).toHaveLength(0)
     } finally {

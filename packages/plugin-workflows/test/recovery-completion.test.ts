@@ -365,7 +365,7 @@ describe('review recovery classes', () => {
     // The structured settlement is persisted by the initial recovery, so the
     // first unchanged close reuses it instead of demoting the step to failed.
     expect(review?.settlement?.verdict).toBe('FINDINGS')
-    expect(settled.reason).toContain(`section: "${sectionRecordId('1')}"`)
+    expect(settled.reason).toContain(`section: "id:${sectionRecordId('1')}"`)
     expect(settled.reason).toContain('state-persistence (2)')
     expect(settled.reason).toContain('fix the findings so the reviewed digest moves')
     // The run belongs to the crashed session; its owning-session close must
@@ -466,7 +466,7 @@ describe('review recovery classes', () => {
     // close must not demote it to a recordless failed state.
     expect(settled.steps.find((step) => step.id === 'review')?.settlement?.verdict).toBe('ERROR')
     // The fresh-round remedy names the recovered section, not a bare change.
-    expect(settled.reason).toContain(`section: "${sectionRecordId('1')}"`)
+    expect(settled.reason).toContain(`section: "id:${sectionRecordId('1')}"`)
     // The run belongs to the crashed session; its owning-session close must
     // exercise the ordinary advance branch, not a foreign-session refusal.
     const ownerAgent = {
@@ -566,7 +566,7 @@ describe('review recovery classes', () => {
     // The reason and the signature describe the same current publication.
     expect(review?.reason).toContain('state-persistence (2)')
     expect(review?.reason).not.toContain('api-contract (2)')
-    expect(review?.reason).toContain(`section: "${sectionRecordId('1')}"`)
+    expect(review?.reason).toContain(`section: "id:${sectionRecordId('1')}"`)
     expect(review?.settlement).toMatchObject({ verdict: 'FINDINGS', findings: 2 })
     expect(review?.at).toBeGreaterThan(1_500)
     const firstReason = review?.reason

@@ -12,7 +12,7 @@ import { localRecordError } from './projection.js';
 import { classifyFailure } from './review-queue.js';
 import { reviewInputTree } from './review-snapshot.js';
 import { setRunStatus, settleStep } from './runs.js';
-import { sectionRecordId } from './tasks.js';
+import { sectionSelector } from './tasks.js';
 /**
  * The native review executor. It resolves a reviewer from the row's
  * `reviewers` map, renders a bundled instruction with the change, task and
@@ -1333,7 +1333,7 @@ export function reviewFreshRoundCommand(input) {
     const selector = input.definition.settings.gate !== 'review'
         ? ''
         : sectionKey !== undefined
-            ? `, section: ${JSON.stringify(sectionRecordId(sectionKey))}`
+            ? `, section: ${JSON.stringify(sectionSelector(sectionKey))}`
             : input.taskId === undefined
                 ? ''
                 : `, task: ${JSON.stringify(input.taskId)}`;

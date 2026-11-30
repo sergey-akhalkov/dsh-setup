@@ -10,6 +10,7 @@ import {
   sectionCoverage,
   sectionRecordId,
   sectionSelectable,
+  sectionSelector,
   taskIdOf,
 } from '../src/host/tasks.ts'
 
@@ -35,7 +36,7 @@ describe('section selectors', () => {
       '1.x',
       '1.*',
       'Compose the profile (lane 1, owns `packages/plugin-workflows/**`)',
-      sectionRecordId('1'),
+      sectionSelector('1'),
     ]) {
       const section = resolveTaskSection(SECTIONS, selector, 'auth')
       expect(section.key, selector).toBe('1')
@@ -53,8 +54,8 @@ describe('section selectors', () => {
 
   it('keeps unnumbered headings distinct by their record id', () => {
     const plan = '# Tasks\n\n## Alpha lane\n\n- [x] 1.1 A\n\n## Beta lane\n\n- [x] 1.2 B\n'
-    const alpha = resolveTaskSection(plan, sectionRecordId('Alpha lane'), 'auth')
-    const beta = resolveTaskSection(plan, sectionRecordId('Beta lane'), 'auth')
+    const alpha = resolveTaskSection(plan, sectionSelector('Alpha lane'), 'auth')
+    const beta = resolveTaskSection(plan, sectionSelector('Beta lane'), 'auth')
     expect(alpha.title).toBe('Alpha lane')
     expect(beta.title).toBe('Beta lane')
     // A duplicate unnumbered heading is ambiguous and never selectable.
@@ -63,7 +64,7 @@ describe('section selectors', () => {
   })
 
   it('resolves an advertised record id even when a heading text equals it', () => {
-    const advertised = sectionRecordId('Build')
+    const advertised = sectionSelector('Build')
     const plan = `# Tasks\n\n## Build\n\n- [x] 1.1 A\n\n## ${advertised}\n\n- [x] 1.2 B\n`
     const section = resolveTaskSection(plan, advertised, 'auth')
     expect(section.title).toBe('Build')

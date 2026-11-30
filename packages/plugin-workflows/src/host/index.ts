@@ -255,6 +255,7 @@ import {
   reviewOwnedPaths,
   sectionCoverage,
   sectionRecordId,
+  sectionSelector,
   type TaskSection,
   taskLanes,
   taskOf,
@@ -1059,7 +1060,7 @@ function taskDueRowsOf(
         `section:${sectionRecordId(section.key)}`,
         section.title,
         unit.covered.map((task) => task.id),
-        `section: ${JSON.stringify(sectionRecordId(section.key))}`,
+        `section: ${JSON.stringify(sectionSelector(section.key))}`,
       )
     } else if (section !== undefined) {
       for (const task of unit.missing) {
@@ -2607,7 +2608,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           definition.settings.gate !== 'review'
             ? ''
             : typeof run.context.section === 'string' && run.context.section !== ''
-              ? `, section: ${JSON.stringify(sectionRecordId(run.context.section))}`
+              ? `, section: ${JSON.stringify(sectionSelector(run.context.section))}`
               : recordId === undefined
                 ? ''
                 : `, task: ${JSON.stringify(recordId)}`
@@ -3915,7 +3916,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                             capture,
                             definition.id,
                             dueSection !== undefined
-                              ? `section: ${JSON.stringify(sectionRecordId(dueSection))}`
+                              ? `section: ${JSON.stringify(sectionSelector(dueSection))}`
                               : dueTaskId === undefined
                                 ? undefined
                                 : `task: ${JSON.stringify(dueTaskId)}`,
@@ -6075,7 +6076,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 unitKey: `section:${sectionRecordId(section.key)}`,
                 label: section.title,
                 covered: unit.covered.map((entry) => entry.id),
-                selector: `section: ${JSON.stringify(sectionRecordId(section.key))}`,
+                selector: `section: ${JSON.stringify(sectionSelector(section.key))}`,
               })
             } else if (section !== undefined) {
               for (const task of unit.missing) {
@@ -9486,7 +9487,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                       taskReview.id,
                       section === undefined
                         ? `task: ${JSON.stringify(String(task?.id))}`
-                        : `section: ${JSON.stringify(sectionRecordId(section.key))}`,
+                        : `section: ${JSON.stringify(sectionSelector(section.key))}`,
                     ),
                   },
                 ]

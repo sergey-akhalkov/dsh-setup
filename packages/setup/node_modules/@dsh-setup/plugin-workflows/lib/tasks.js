@@ -191,6 +191,14 @@ function sectionKeyOf(title) {
 export function sectionRecordId(key) {
     return createHash('sha256').update(`workflows-section-v1\u0000${key}`).digest('hex').slice(0, 16);
 }
+/**
+ * The bounded selector a panel command advertises: a distinct `id:` form, so a
+ * literal heading that happens to equal another section's record id keeps its
+ * own meaning for explicit starts.
+ */
+export function sectionSelector(key) {
+    return `id:${sectionRecordId(key)}`;
+}
 function sectionOf(title, tasks) {
     return {
         key: sectionKeyOf(title),
@@ -270,13 +278,12 @@ export function resolveTaskSection(markdown, wanted, change) {
     const needle = normalizeText(wanted);
     const lower = needle.toLowerCase();
     const wildcard = /^(\d+(?:\.\d+)*)\.(?:x|\*)$/iu.exec(needle);
-    // The bounded record-id form is unambiguous: a heading whose text happens to
-    // equal another section's record id must not make the advertised selector
-    // ambiguous, so record ids resolve alone and outrank the text forms.
-    const recordMatches = sections.filter((section) => sectionRecordId(section.key) === wanted.trim());
-    const matches = recordMatches.length > 0
-        ? recordMatches
-        : sections.filter((section) => {
+    // The advertised selector form is `id:<recordId>`, distinct from heading text:
+    // a heading that equals another section's record id keeps its literal meaning,
+    // and the `id:` form resolves by identity alone.
+    const idMatch = /^id:([0-9a-f]{16})$/u.exec(wanted.trim());
+    const matches = idMatch === null
+        ? sections.filter((section) => {
             const number = sectionNumber(section.title);
             const title = normalizeText(section.title);
             const bare = number === undefined
@@ -287,7 +294,8 @@ export function resolveTaskSection(markdown, wanted, change) {
                 (number !== undefined && number === needle) ||
                 (number !== undefined && wildcard?.[1] === number) ||
                 (title === '' && lower === 'untitled'));
-        });
+        })
+        : sections.filter((section) => sectionRecordId(section.key) === idMatch[1]);
     if (matches.length === 0) {
         throw new Error(`section "${wanted}" was not found in change "${change}"; available sections: ${sections.map((section) => sectionLabel(section)).join('; ') || '(none)'}`);
     }

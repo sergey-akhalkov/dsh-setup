@@ -40,7 +40,7 @@ import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeRe
 import { createSettledReviewCache, MAX_RETAINED_REVIEWS, mergeSettledReviews, reconcileDueReviews, retainDueReview, retainSettledReview, reviewStartCommand, live as reviewStatusLive, settled as reviewStatusSettled, summaries as reviewStatusSummaries, settledFromRecords, settledReviewCovers, uncoveredDueReviews, } from './review-status.js';
 import { addViolation, completeNotApplicable, createRun, DEFAULT_MAX_RUNS, incrementTurnBlocks, interruptEndedRun, isOpenRun, listAuthenticatedRuns, liveSlotCount, MAX_CONTEXT_BYTES, pruneRuns, readAuthenticatedRun, reviewContextWithinBound, runFailure, setRunStatus, settleStep, storedRuns, writeRun, writeRunSync, } from './runs.js';
 import { hostSubagentRunner as buildSubagentRunner } from './subagent-adapter.js';
-import { checkedTaskIds, findTaskOf, isTaskChecked, numberedTasks, resolveTaskSection, reviewOwnedPaths, sectionCoverage, sectionRecordId, taskLanes, taskOf, taskSections, } from './tasks.js';
+import { checkedTaskIds, findTaskOf, isTaskChecked, numberedTasks, resolveTaskSection, reviewOwnedPaths, sectionCoverage, sectionRecordId, sectionSelector, taskLanes, taskOf, taskSections, } from './tasks.js';
 import { executeWorkflowsTool } from './tools.js';
 import { askResultOutcome, checkpointRequired, classifyIntent, evaluateDefinitions, evaluateDefinitionTrigger, evaluateIntents, forgetSettledTriggerKey, intentDedupeKey, obligationDedupeKey, triggerCapture, triggerEventMatches, } from './triggers.js';
 import { attributedChangeNames } from './write-attribution.js';
@@ -675,7 +675,7 @@ function taskDueRowsOf(sessionId, change, title, units) {
             continue;
         const section = unit.section;
         if (section !== undefined && sectionCommandFits(change, unit)) {
-            add(`section:${sectionRecordId(section.key)}`, section.title, unit.covered.map((task) => task.id), `section: ${JSON.stringify(sectionRecordId(section.key))}`);
+            add(`section:${sectionRecordId(section.key)}`, section.title, unit.covered.map((task) => task.id), `section: ${JSON.stringify(sectionSelector(section.key))}`);
         }
         else if (section !== undefined) {
             for (const task of unit.missing) {
@@ -2000,7 +2000,7 @@ export function apply(ctx, config = {}) {
                 const selector = definition.settings.gate !== 'review'
                     ? ''
                     : typeof run.context.section === 'string' && run.context.section !== ''
-                        ? `, section: ${JSON.stringify(sectionRecordId(run.context.section))}`
+                        ? `, section: ${JSON.stringify(sectionSelector(run.context.section))}`
                         : recordId === undefined
                             ? ''
                             : `, task: ${JSON.stringify(recordId)}`;
@@ -3061,7 +3061,7 @@ export function apply(ctx, config = {}) {
                                                         : { label: `${dueTask.number} ${dueTask.text}` }),
                                                 title: definition.name,
                                                 command: reviewStartCommand(capture, definition.id, dueSection !== undefined
-                                                    ? `section: ${JSON.stringify(sectionRecordId(dueSection))}`
+                                                    ? `section: ${JSON.stringify(sectionSelector(dueSection))}`
                                                     : dueTaskId === undefined
                                                         ? undefined
                                                         : `task: ${JSON.stringify(dueTaskId)}`),
@@ -4984,7 +4984,7 @@ export function apply(ctx, config = {}) {
                                 unitKey: `section:${sectionRecordId(section.key)}`,
                                 label: section.title,
                                 covered: unit.covered.map((entry) => entry.id),
-                                selector: `section: ${JSON.stringify(sectionRecordId(section.key))}`,
+                                selector: `section: ${JSON.stringify(sectionSelector(section.key))}`,
                             });
                         }
                         else if (section !== undefined) {
@@ -7937,7 +7937,7 @@ export function apply(ctx, config = {}) {
                                         : unit.covered.map((entry) => entry.id),
                                     command: reviewStartCommand(change, taskReview.id, section === undefined
                                         ? `task: ${JSON.stringify(String(task?.id))}`
-                                        : `section: ${JSON.stringify(sectionRecordId(section.key))}`),
+                                        : `section: ${JSON.stringify(sectionSelector(section.key))}`),
                                 },
                             ];
                         };

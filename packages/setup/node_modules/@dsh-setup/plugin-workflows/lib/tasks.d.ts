@@ -74,6 +74,12 @@ export interface TaskSection {
  * task id. It is not a task id: the section record covers several tasks.
  */
 export declare function sectionRecordId(key: string): string;
+/**
+ * The bounded selector a panel command advertises: a distinct `id:` form, so a
+ * literal heading that happens to equal another section's record id keeps its
+ * own meaning for explicit starts.
+ */
+export declare function sectionSelector(key: string): string;
 /** Every level-2 section with its numbered tasks, checked or not; the untitled
  * leading group carries the tasks before the first heading. */
 export declare function taskSections(markdown: string): TaskSection[];
