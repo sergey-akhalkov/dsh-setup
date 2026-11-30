@@ -2595,6 +2595,73 @@ describe('assistant text streaming', () => {
     expect(reloaded.openTurn('session-a')).toBeUndefined()
     expect(harness.telegram.topicEdits.at(-1)?.name).toBe('💤 Live title')
   })
+
+  it('creates a topic on recovery for a completion retained before creation', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Recovered creation')
+    session.push(turnEnd(1))
+    // Arrival-eligible, but the gate closes before the handler can create the topic.
+    harness.observer.observe(session, turnEnd(1))
+    harness.state.setAudience(false, 'suspended')
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.createAttempts).toBe(0)
+    expect(harness.state.state.topics['session-a']).toBeUndefined()
+    await harness.bridge.verifyAudience(true)
+    await harness.outbox.idle()
+    const completions = harness.telegram.sent.filter(
+      (sent) => sent.text === '(the turn completed without assistant text)',
+    )
+    expect(completions).toHaveLength(1)
+    expect(harness.telegram.createAttempts).toBe(1)
+    expect(harness.state.state.topics['session-a']?.status).toBe('active')
+  })
+
+  it('defers a completion whose dispatch gate closes and delivers it on bridge recovery', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Dispatch deferral')
+    const record = await harness.topics.ensure('session-a', 'Dispatch deferral')
+    const threadId = record?.threadId ?? 0
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = harness.telegram.sendMessage.bind(harness.telegram)
+    let attempts = 0
+    harness.telegram.sendMessage = async (...args) => {
+      attempts += 1
+      if (attempts === 1) await gate
+      return send(...args)
+    }
+    const blocker = harness.outbox.send(threadId, 'blocker')
+    await waitFor(() => attempts === 1)
+    const spy = vi.spyOn(harness.outbox, 'sendResolved')
+    session.push(turnEnd(1))
+    harness.observer.observe(session, turnEnd(1))
+    // The completion is queued behind the held slot when the gate closes.
+    await waitFor(() => spy.mock.calls.length > 0)
+    harness.state.setAudience(false, 'suspended')
+    release?.()
+    await blocker
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    const before = harness.telegram.sent.filter(
+      (sent) => sent.text === '(the turn completed without assistant text)',
+    )
+    expect(before).toEqual([])
+    await harness.bridge.verifyAudience(true)
+    await harness.outbox.idle()
+    const completions = harness.telegram.sent.filter(
+      (sent) => sent.text === '(the turn completed without assistant text)',
+    )
+    expect(completions).toHaveLength(1)
+    expect(completions[0]?.threadId).toBe(threadId)
+    spy.mockRestore()
+  })
 })
 /** Poll a condition with real time; the observer queues are microtask-driven. */
 async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
