@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "add-telegram-bridge",
+  "scope": "task",
+  "taskId": "813b9ceca5d12561",
+  "digest": "d8e5013419f1b3f9c3c744108258b0cf207bd13285d47262e5fce4bc16d8991b",
+  "worktreeDigest": "696b99055af25db59785ade7ee61cf3c2af067178037605dcd9592a20ac0a108",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-11-30T12:32:20.745Z"
+}
