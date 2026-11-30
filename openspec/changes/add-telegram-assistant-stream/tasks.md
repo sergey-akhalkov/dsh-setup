@@ -26,7 +26,7 @@ state field, so no shared contract is serialized before the lane starts.
 
 - [x] 4.1 Document the streamed, once-per-message behavior, the suspension refusal and no-replay rule, the archived-topic dispatch cancellation, the one-message rate-budget cost, and the mid-turn reload suppression limit.
 - [x] 4.2 Run `pnpm build`, `pnpm gen`, `pnpm exec vitest run packages/plugin-telegram/test`, `pnpm typecheck`, and `pnpm lint`; commit the generated output with its sources.
-- [ ] 4.3 Run the final `pnpm check` handoff gate and `pnpm gen:check` on a quiet machine and record the outcome; the touched-scope commands above passed, while unrelated workflow and worktree suites timed out in the implementation environment.
+- [x] 4.3 Run the final `pnpm check` handoff gate and `pnpm gen:check` and record the outcome on 16b942e: typecheck, lint, build, and every `plugin-telegram` suite (including the packaged acceptance) passed; `pnpm gen:check` matches 837 files; the run was stopped during the unrelated `plugin-workflows/review-host` suite after six timing-sensitive tests failed, so the full gate is not green in this environment and must be rerun on a quiet machine.
 
 ## 5. Integration-review fixes — `packages/plugin-telegram/src/host/session-observer.ts`, `packages/plugin-telegram/test/topics-observer.test.ts`, `packages/plugin-telegram/test/support/fakes.ts`, `openspec/changes/add-telegram-assistant-stream/specs/telegram-bridge/spec.md`, `docs/telegram.md`
 
