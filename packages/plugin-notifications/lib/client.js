@@ -315,7 +315,7 @@ window.__ModuleLoader__.load({
             events.push({
               kind: "finished",
               sessionIds: ids,
-              channels: { notice: facts.focused, system, sound }
+              channels: { notice: facts.focused || !system, system, sound }
             });
           }
         }
@@ -372,7 +372,7 @@ window.__ModuleLoader__.load({
           sessionId: id,
           key: interaction.key,
           interactionKind: interaction.kind,
-          channels: { notice: true, system, sound }
+          channels: { notice: !system, system, sound }
         });
       }
       enqueueBurst(id, long, readyAt, now) {
@@ -552,13 +552,14 @@ window.__ModuleLoader__.load({
       permission: () => "unsupported",
       request: async () => "unsupported",
       waiting: () => false,
-      finished: () => false
+      finished: () => false,
+      dismiss: () => void 0
     };
     function constructorOf(scope) {
       const face = scope?.Notification;
       return typeof face === "function" ? face : void 0;
     }
-    function kindKey(kind) {
+    function bodyKey(kind) {
       switch (kind) {
         case "approval":
           return "os.approval";
@@ -574,10 +575,21 @@ window.__ModuleLoader__.load({
       const Constructor = constructorOf(scope);
       if (Constructor === void 0) return UNSUPPORTED;
       const permission = () => notificationPermissionOf(scope);
+      const active = /* @__PURE__ */ new Map();
       const show = (title, options, activate2) => {
         if (permission() !== "granted") return false;
+        const tag = options.tag;
         try {
+          const previous = tag === void 0 ? void 0 : active.get(tag);
+          if (tag !== void 0 && previous !== void 0) {
+            active.delete(tag);
+            try {
+              previous.close();
+            } catch {
+            }
+          }
           const notification = new Constructor(title, options);
+          if (tag !== void 0) active.set(tag, notification);
           notification.onclick = () => {
             try {
               activate2();
@@ -586,6 +598,7 @@ window.__ModuleLoader__.load({
                 notification.close();
               } catch {
               }
+              if (tag !== void 0 && active.get(tag) === notification) active.delete(tag);
             }
           };
           return true;
@@ -604,12 +617,29 @@ window.__ModuleLoader__.load({
           }
           return permission();
         },
-        waiting(kind, tag, activate2) {
-          return show(t(kindKey(kind)), { tag, silent: true, requireInteraction: true }, activate2);
+        waiting(title, kind, tag, activate2) {
+          return show(
+            title,
+            { body: t(bodyKey(kind)), tag, silent: true, requireInteraction: true },
+            activate2
+          );
         },
-        finished(count, tag, activate2) {
-          const title = count === 1 ? t("os.finished") : t("os.summary", { count });
-          return show(title, { tag, silent: true }, activate2);
+        finished(title, count, tag, activate2) {
+          const single = count === 1 && title !== void 0;
+          return show(
+            single ? title : t("os.summary", { count }),
+            single ? { body: t("os.finished"), tag, silent: true } : { tag, silent: true },
+            activate2
+          );
+        },
+        dismiss(tag) {
+          const notification = active.get(tag);
+          if (notification === void 0) return;
+          active.delete(tag);
+          try {
+            notification.close();
+          } catch {
+          }
         }
       };
     }
@@ -887,7 +917,8 @@ window.__ModuleLoader__.load({
           hasNotification: notifier.supported,
           audioUnlocked: sound.unlocked(),
           hasAudio: sound.available,
-          focused: doc?.hasFocus?.() === true,
+          // A hidden window counts as unfocused even when the platform still reports focus.
+          focused: doc?.hasFocus?.() === true && doc?.visibilityState !== "hidden",
           conversationPanel: panelShowsConversation(),
           ...visible === void 0 ? {} : { visibleSessionId: visible }
         };
@@ -945,6 +976,7 @@ window.__ModuleLoader__.load({
             }
             if (event.channels.system) {
               notifier.waiting(
+                titleOf(event.sessionId),
                 event.interactionKind,
                 notificationTag("waiting", `${event.sessionId}:${event.key}`),
                 () => open(event.sessionId)
@@ -955,6 +987,7 @@ window.__ModuleLoader__.load({
           }
           case "waiting-closed": {
             notices.closeWaiting(event.sessionId, event.key);
+            notifier.dismiss(notificationTag("waiting", `${event.sessionId}:${event.key}`));
             return;
           }
           case "finished": {
@@ -964,9 +997,15 @@ window.__ModuleLoader__.load({
             if (event.channels.system) {
               if (event.sessionIds.length === 1) {
                 const sessionId = event.sessionIds[0] ?? "";
-                notifier.finished(1, notificationTag("finished", sessionId), () => open(sessionId));
+                notifier.finished(
+                  titleOf(sessionId),
+                  1,
+                  notificationTag("finished", sessionId),
+                  () => open(sessionId)
+                );
               } else {
                 notifier.finished(
+                  void 0,
                   event.sessionIds.length,
                   notificationTag("summary", String(now())),
                   focus

@@ -43,19 +43,20 @@ describe('system notification adapter', () => {
     const notifier = createNotifier({}, t)
     expect(notifier.supported).toBe(false)
     expect(notifier.permission()).toBe('unsupported')
-    expect(notifier.waiting('approval', 'tag', () => {})).toBe(false)
-    expect(notifier.finished(2, 'tag', () => {})).toBe(false)
+    expect(notifier.waiting('Session 1', 'approval', 'tag', () => {})).toBe(false)
+    expect(notifier.finished('Session 1', 1, 'tag', () => {})).toBe(false)
     await expect(notifier.request()).resolves.toBe('unsupported')
   })
 
-  it('uses fixed waiting text and persistence, and carries the session only in the handler', () => {
+  it('uses the session title and fixed event text, and carries the session only in the handler', () => {
     reset()
     const notifier = createNotifier(scope, t)
     const activate = vi.fn()
-    expect(notifier.waiting('approval', 'waiting:s1:a', activate)).toBe(true)
+    expect(notifier.waiting('Fix the parser', 'approval', 'waiting:s1:a', activate)).toBe(true)
     const notification = FakeNotification.instances[0]
-    expect(notification?.title).toBe('Approval needed')
+    expect(notification?.title).toBe('Fix the parser')
     expect(notification?.options).toEqual({
+      body: 'Approval needed',
       tag: 'waiting:s1:a',
       silent: true,
       requireInteraction: true,
@@ -68,35 +69,51 @@ describe('system notification adapter', () => {
   it('adds only the integer count to a summary title', () => {
     reset()
     const notifier = createNotifier(scope, t)
-    const sensitiveTitle = 'sk-live-SECRET-TOKEN-123 — weekly plan'
-    notifier.finished(3, 'summary:1', () => sensitiveTitle)
-    notifier.finished(1, 'finished:s1', () => sensitiveTitle)
+    notifier.finished(undefined, 3, 'summary:1', () => {})
+    notifier.finished('Fix the parser', 1, 'finished:s1', () => {})
     expect(FakeNotification.instances.map((entry) => entry.title)).toEqual([
       '3 sessions finished',
-      'Turn finished',
+      'Fix the parser',
     ])
-    for (const entry of FakeNotification.instances) {
-      expect(JSON.stringify(entry.options)).not.toContain('SECRET')
-      expect(entry.title).not.toContain('SECRET')
-    }
+    expect(FakeNotification.instances[0]?.options.body).toBeUndefined()
+    expect(FakeNotification.instances[1]?.options.body).toBe('Turn finished')
     expect(FakeNotification.instances[0]?.options.requireInteraction).toBeUndefined()
+  })
+
+  it('replaces a notification of the same tag instead of stacking a second one', () => {
+    reset()
+    const notifier = createNotifier(scope, t)
+    expect(notifier.waiting('Session 1', 'approval', 'waiting:s1:a', () => {})).toBe(true)
+    expect(notifier.waiting('Session 1', 'question', 'waiting:s1:a', () => {})).toBe(true)
+    expect(FakeNotification.instances).toHaveLength(2)
+    expect(FakeNotification.instances[0]?.closed).toBe(true)
+    expect(FakeNotification.instances[1]?.closed).toBe(false)
+  })
+
+  it('closes the notification of an answered signal', () => {
+    reset()
+    const notifier = createNotifier(scope, t)
+    expect(notifier.waiting('Session 1', 'approval', 'waiting:s1:a', () => {})).toBe(true)
+    notifier.dismiss('waiting:s1:a')
+    notifier.dismiss('waiting:s1:a')
+    expect(FakeNotification.instances[0]?.closed).toBe(true)
   })
 
   it('drops only the system channel when permission is denied', () => {
     reset('denied')
     const notifier = createNotifier(scope, t)
     expect(notifier.supported).toBe(true)
-    expect(notifier.waiting('question', 'tag', () => {})).toBe(false)
-    expect(notifier.finished(1, 'tag', () => {})).toBe(false)
+    expect(notifier.waiting('Session 1', 'question', 'tag', () => {})).toBe(false)
+    expect(notifier.finished('Session 1', 1, 'tag', () => {})).toBe(false)
     expect(FakeNotification.instances).toHaveLength(0)
   })
 
   it('reads the permission at delivery time', () => {
     reset('default')
     const notifier = createNotifier(scope, t)
-    expect(notifier.finished(1, 'tag', () => {})).toBe(false)
+    expect(notifier.finished('Session 1', 1, 'tag', () => {})).toBe(false)
     FakeNotification.permission = 'granted'
-    expect(notifier.finished(1, 'tag', () => {})).toBe(true)
+    expect(notifier.finished('Session 1', 1, 'tag', () => {})).toBe(true)
   })
 
   it('requests permission and reports the new state', async () => {
@@ -115,7 +132,7 @@ describe('system notification adapter', () => {
       }
     }
     const notifier = createNotifier({ Notification: failing }, t)
-    expect(() => notifier.waiting('approval', 'tag', () => {})).not.toThrow()
-    expect(notifier.finished(1, 'tag', () => {})).toBe(false)
+    expect(() => notifier.waiting('Session 1', 'approval', 'tag', () => {})).not.toThrow()
+    expect(notifier.finished('Session 1', 1, 'tag', () => {})).toBe(false)
   })
 })

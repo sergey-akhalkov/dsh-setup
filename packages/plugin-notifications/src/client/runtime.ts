@@ -29,6 +29,7 @@ import { createTitleTrace, type TitleDocumentLike, type TitleTrace } from './tit
 /** The minimal page document surface the runtime uses. */
 export interface DocumentLike extends TitleDocumentLike {
   hasFocus?(): boolean
+  visibilityState?: string
   addEventListener?(type: string, listener: () => void): void
   removeEventListener?(type: string, listener: () => void): void
 }
@@ -246,7 +247,8 @@ export function createRuntime(ctx: ClientContextLike, options: RuntimeOptions): 
       hasNotification: notifier.supported,
       audioUnlocked: sound.unlocked(),
       hasAudio: sound.available,
-      focused: doc?.hasFocus?.() === true,
+      // A hidden window counts as unfocused even when the platform still reports focus.
+      focused: doc?.hasFocus?.() === true && doc?.visibilityState !== 'hidden',
       conversationPanel: panelShowsConversation(),
       ...(visible === undefined ? {} : { visibleSessionId: visible }),
     }
@@ -314,6 +316,7 @@ export function createRuntime(ctx: ClientContextLike, options: RuntimeOptions): 
         }
         if (event.channels.system) {
           notifier.waiting(
+            titleOf(event.sessionId),
             event.interactionKind,
             notificationTag('waiting', `${event.sessionId}:${event.key}`),
             () => open(event.sessionId),
@@ -324,6 +327,7 @@ export function createRuntime(ctx: ClientContextLike, options: RuntimeOptions): 
       }
       case 'waiting-closed': {
         notices.closeWaiting(event.sessionId, event.key)
+        notifier.dismiss(notificationTag('waiting', `${event.sessionId}:${event.key}`))
         return
       }
       case 'finished': {
@@ -333,9 +337,12 @@ export function createRuntime(ctx: ClientContextLike, options: RuntimeOptions): 
         if (event.channels.system) {
           if (event.sessionIds.length === 1) {
             const sessionId = event.sessionIds[0] ?? ''
-            notifier.finished(1, notificationTag('finished', sessionId), () => open(sessionId))
+            notifier.finished(titleOf(sessionId), 1, notificationTag('finished', sessionId), () =>
+              open(sessionId),
+            )
           } else {
             notifier.finished(
+              undefined,
               event.sessionIds.length,
               notificationTag('summary', String(now())),
               focus,

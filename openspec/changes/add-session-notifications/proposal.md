@@ -18,9 +18,11 @@ window is usually hidden to the tray.
   `goal-continuity` continuation cancels, and a pending interaction — approval, question, or plan
   review — that appears.
 - Four channels, each with one job: an in-app toast in the frame-wide overlay when the window is
-  focused but the session is not visible, a synthesized two-tone sound, an OS notification when the
-  window is not focused, and an `(n)` title counter while anything waits. A click on the toast or the
-  notification opens the affected session.
+  focused but the session is not visible (and as the fallback when the OS channel cannot deliver), a
+  synthesized two-tone sound, an OS notification when the window is unfocused or hidden, and an `(n)`
+  title counter while anything waits. Exactly one visible path per signal. The OS notification names
+  the session as its title and carries fixed event text as its body, and a click fronts the window
+  and opens the session when the safe session-opening service exists.
 - One preference row in Settings → General (notifications, sound, system notifications) with a
   one-click permission control, stored in the page; defaults are on, so a new machine works without a
   visit to Settings.
