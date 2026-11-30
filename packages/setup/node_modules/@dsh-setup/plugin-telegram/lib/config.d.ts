@@ -40,6 +40,8 @@ export declare const DEFAULT_CONFIG: {
     readonly approvalWaitMs: 120000;
     readonly questionTtlMs: 900000;
 };
+/** Node's maximum timer delay; a longer `setTimeout` fires immediately. */
+export declare const MAX_TIMER_MS = 2147483647;
 /** The startup result: active with resolved values, or inert with the one logged reason. */
 export type ConfigState = {
     readonly kind: 'active';

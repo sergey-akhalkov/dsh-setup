@@ -21,6 +21,10 @@ export interface BridgeClient {
     getChatMember(chatId: number, userId: number): Promise<{
         readonly status: string;
         readonly is_member?: boolean;
+        /** The member Telegram resolved; it must be the requested user id. */
+        readonly user?: {
+            readonly id: number;
+        };
     }>;
     getUpdates(offset: number | undefined, timeoutSec: number, signal: AbortSignal): Promise<TelegramUpdate[]>;
     answerCallbackQuery(callbackQueryId: string, text?: string): Promise<boolean>;
@@ -161,6 +165,8 @@ export declare class Bridge {
     /** Send a notice now, or retain it durably until verification reopens delivery. */
     private deliverNotice;
     private requestDrain;
+    /** Run the recorded topic retries without leaving an unhandled rejection. */
+    private startRecordedTopicRetries;
     private suspend;
     private startPolling;
     private stage;

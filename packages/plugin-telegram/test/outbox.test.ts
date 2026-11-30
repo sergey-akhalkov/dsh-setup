@@ -56,7 +56,7 @@ describe('outbound queue', () => {
 
   it('cancels a resolved send whose mapping is no longer usable', async () => {
     const { outbox, telegram } = makeOutbox(0)
-    await expect(outbox.sendResolved(() => undefined, 'cancelled')).resolves.toBe(false)
+    await expect(outbox.sendResolved(() => undefined, 'cancelled')).resolves.toBe(0)
     expect(telegram.sent).toEqual([])
   })
 
@@ -84,7 +84,7 @@ describe('outbound queue', () => {
     expect(release).toBeDefined()
     threadId = undefined
     release?.()
-    await expect(pending).resolves.toBe(false)
+    await expect(pending).resolves.toBe(0)
     expect(telegram.sent).toEqual([])
     // The first attempt reached Telegram; the cancelled retry did not.
     expect(telegram.sendAttempts).toBe(1)
@@ -228,6 +228,36 @@ describe('outbound queue', () => {
       'x'.repeat(5),
     ])
     expect(telegram.sent.every((message) => message.parseMode === undefined)).toBe(true)
+  })
+
+  it('reports an accepted prefix instead of replaying it', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    const original = telegram.sendMessage.bind(telegram)
+    let calls = 0
+    telegram.sendMessage = (...args) => {
+      calls += 1
+      return calls === 2 ? Promise.reject(networkError()) : original(...args)
+    }
+    await expect(outbox.sendResolved(() => 7, 'x'.repeat(25), { maxChars: 10 })).resolves.toBe(1)
+    expect(telegram.sent).toHaveLength(1)
+  })
+
+  it('sends a single trimmed message when requested', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    await expect(
+      outbox.sendResolved(() => 7, 'x'.repeat(100), { maxChars: 20, single: true }),
+    ).resolves.toBe(1)
+    expect(telegram.sent).toHaveLength(1)
+    expect([...(telegram.sent[0]?.text ?? '')].length).toBe(20)
+    expect(telegram.sent[0]?.text.endsWith(TRIM_MARKER)).toBe(true)
+  })
+
+  it('reserves a group slot for a caller outside the queue', async () => {
+    const { outbox, telegram, clock } = makeOutbox(3000)
+    await outbox.reserveSlot()
+    await outbox.send(1, 'after reservation')
+    expect(telegram.sent[0]?.at).toBeGreaterThanOrEqual(3000)
+    expect(clock.time).toBeGreaterThanOrEqual(3000)
   })
 
   it('reserves a group slot for the plain fallback after a parse error', async () => {

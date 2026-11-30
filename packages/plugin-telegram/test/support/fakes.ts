@@ -120,11 +120,12 @@ export class FakeTelegram {
   getChatMember(
     _chatId: number,
     userId: number,
-  ): Promise<{ readonly status: string; readonly is_member?: boolean }> {
+  ): Promise<{ readonly status: string; readonly is_member?: boolean; user: { id: number } }> {
     const status = this.members.get(userId) ?? 'left'
     const isMember = this.memberFlags.get(userId)
     return Promise.resolve({
       status,
+      user: { id: userId },
       ...(isMember === undefined ? {} : { is_member: isMember }),
     })
   }
@@ -528,6 +529,8 @@ export function createHarness(
   telegram.members.clear()
   telegram.members.set(ownerId, 'member')
   telegram.members.set(botId, 'administrator')
+  // The production bridge confirms identity before a binding can exist.
+  state.confirmIdentity(botId, ownerId)
   if (options.bind !== false) {
     state.bind(boundChatId)
     state.setAudience(true)
@@ -544,6 +547,7 @@ export function createHarness(
     sleep: options.sleep ?? clock.sleep,
     isEnabled: () => state.isDeliveryEnabled(),
     onForbidden: () => bridgeRef?.onForbidden(),
+    onWarning: (message) => warnings.push(message),
     onThreadMissing: async (threadId) => {
       const record = topicsRef?.records().find((item) => item.threadId === threadId)
       if (record === undefined || topicsRef === undefined) return undefined

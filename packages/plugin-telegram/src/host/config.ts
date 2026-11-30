@@ -48,6 +48,9 @@ export const DEFAULT_CONFIG = {
   questionTtlMs: 900_000,
 } as const
 
+/** Node's maximum timer delay; a longer `setTimeout` fires immediately. */
+export const MAX_TIMER_MS = 2_147_483_647
+
 /** The startup result: active with resolved values, or inert with the one logged reason. */
 export type ConfigState =
   | { readonly kind: 'active'; readonly config: ResolvedConfig }
@@ -100,8 +103,14 @@ export function resolveConfig(config: Config | undefined): ConfigState {
         4096,
         positiveInteger(value.maxTextChars, DEFAULT_CONFIG.maxTextChars),
       ),
-      approvalWaitMs: positiveInteger(value.approvalWaitMs, DEFAULT_CONFIG.approvalWaitMs),
-      questionTtlMs: positiveInteger(value.questionTtlMs, DEFAULT_CONFIG.questionTtlMs),
+      approvalWaitMs: Math.min(
+        MAX_TIMER_MS,
+        positiveInteger(value.approvalWaitMs, DEFAULT_CONFIG.approvalWaitMs),
+      ),
+      questionTtlMs: Math.min(
+        MAX_TIMER_MS,
+        positiveInteger(value.questionTtlMs, DEFAULT_CONFIG.questionTtlMs),
+      ),
     },
   }
 }

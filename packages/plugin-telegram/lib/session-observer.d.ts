@@ -26,6 +26,8 @@ export declare class SessionObserver {
     private readonly streamed;
     /** Highest turn whose end was handled per session; stale events never reopen it. */
     private readonly closedTurns;
+    /** Turns whose end arrived before their queued handler ran. */
+    private readonly endedAtArrival;
     /** One ordered chain per session: a stalled session never blocks another. */
     private readonly queues;
     /** The latest completion retained while the session's topic is not active. */
@@ -48,6 +50,14 @@ export declare class SessionObserver {
     }, turn: number, error: unknown): void;
     /** Claim and warn one refused agent-error notice, once per turn. */
     private refuseErrorNotice;
+    /**
+     * Record an ended turn on arrival, update the open-turn marker, and stop its
+     * typing refresher without waiting for the session queue. The queued handler
+     * still owns the completion and clears this marker.
+     */
+    private recordTurnEndAtArrival;
+    /** The highest started turn that has not reported its end yet. */
+    private highestOpenStarted;
     /** Archive one topic quietly; called by the workspace notification and startup reconcile. */
     archive(sessionId: string): void;
     /** Reconcile every stored topic against the archive registry before the journal drain. */

@@ -24,6 +24,7 @@ export const UPDATE_CURSOR_RESET_MS = 7 * 24 * 60 * 60 * 1000;
 export function defaultState() {
     return {
         version: STATE_VERSION,
+        stream: 0,
         offset: 0,
         uncommittedOffset: 0,
         topics: {},
@@ -33,6 +34,7 @@ export function defaultState() {
         pendingNotices: [],
         deliveredSinceBind: 0,
         skippedSinceBind: 0,
+        archiveRenames: {},
         callbackReceipts: [],
         deliverySuspended: true,
         suspensionReason: 'not bound',
@@ -47,6 +49,30 @@ function isFiniteNumber(value) {
 function isSafeId(value) {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
+/** A thread, message, or user id: a positive safe integer. */
+function isPositiveId(value) {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+/** A stream number: a non-negative safe integer. */
+function isStream(value) {
+    return isSafeId(value);
+}
+/** Stable journal key for one update; a reset can reuse the numeric id. */
+export function entryKey(stream, updateId) {
+    return `${String(stream)}:${String(updateId)}`;
+}
+/** One persisted archive rename, validated for a retryable quiet edit. */
+function readArchiveRename(value) {
+    if (!isRecord(value))
+        return undefined;
+    if (!isPositiveId(value.threadId))
+        return undefined;
+    return {
+        threadId: value.threadId,
+        title: typeof value.title === 'string' ? value.title : UNTITLED,
+        updatedAt: isFiniteNumber(value.updatedAt) ? value.updatedAt : 0,
+    };
+}
 /** Validate a topic record read from disk. */
 function readTopic(value) {
     if (!isRecord(value))
@@ -57,7 +83,9 @@ function readTopic(value) {
         return undefined;
     }
     const rawThreadId = value.threadId;
-    const threadId = typeof rawThreadId === 'number' && Number.isSafeInteger(rawThreadId) ? rawThreadId : null;
+    const threadId = rawThreadId === null ? null : isPositiveId(rawThreadId) ? rawThreadId : undefined;
+    if (threadId === undefined)
+        return undefined;
     return {
         sessionId: value.sessionId,
         threadId,
@@ -92,9 +120,10 @@ const OUTCOMES = new Set(['delivered', 'skipped', 'invalid', 'failed']);
 export function readInboxEntry(value) {
     if (!isRecord(value))
         return undefined;
+    const stream = value.stream === undefined ? 0 : value.stream;
     const updateId = value.updateId;
     const offset = value.offset;
-    if (!isSafeId(updateId) || !isSafeId(offset))
+    if (!isStream(stream) || !isSafeId(updateId) || !isSafeId(offset))
         return undefined;
     if (offset !== updateId + 1)
         return undefined;
@@ -110,6 +139,11 @@ export function readInboxEntry(value) {
             typeof value.requestId !== 'string')) {
         return undefined;
     }
+    // A thread is chat-scoped and always a positive id; a staged prompt without a
+    // usable one cannot be routed and is dropped at load.
+    if (value.kind === 'prompt' && value.threadId !== undefined && !isPositiveId(value.threadId)) {
+        return undefined;
+    }
     if (value.command !== undefined &&
         (typeof value.command !== 'string' || !COMMANDS.has(value.command))) {
         return undefined;
@@ -119,6 +153,7 @@ export function readInboxEntry(value) {
         return undefined;
     }
     return {
+        stream,
         updateId,
         offset,
         kind: value.kind,
@@ -126,7 +161,7 @@ export function readInboxEntry(value) {
         createdAt: isFiniteNumber(value.createdAt) ? value.createdAt : 0,
         ...(typeof value.text === 'string' ? { text: value.text } : {}),
         ...(typeof value.sessionId === 'string' ? { sessionId: value.sessionId } : {}),
-        ...(isFiniteNumber(value.threadId) ? { threadId: value.threadId } : {}),
+        ...(isPositiveId(value.threadId) ? { threadId: value.threadId } : {}),
         ...(typeof value.requestId === 'string' ? { requestId: value.requestId } : {}),
         ...(typeof value.command === 'string' ? { command: value.command } : {}),
         ...(typeof value.callbackData === 'string' ? { callbackData: value.callbackData } : {}),
@@ -138,6 +173,15 @@ export function readInboxEntry(value) {
         ...(typeof outcome === 'string' ? { outcome: outcome } : {}),
         ...(typeof value.notice === 'string' ? { notice: value.notice } : {}),
     };
+}
+/** A receipt suppresses a redelivery only when it is a settled terminal outcome. */
+function readReceipt(value) {
+    const entry = readInboxEntry(value);
+    if (entry === undefined)
+        return undefined;
+    if (entry.status !== 'settled' || entry.outcome === undefined)
+        return undefined;
+    return entry;
 }
 function readQuestionItem(value) {
     if (!isRecord(value) || typeof value.id !== 'string' || typeof value.question !== 'string') {
@@ -177,7 +221,7 @@ function readQuestion(value) {
     if (typeof value.sessionId !== 'string' || typeof value.copyId !== 'string')
         return undefined;
     const threadId = value.threadId;
-    if (typeof threadId !== 'number' || !Number.isSafeInteger(threadId))
+    if (!isPositiveId(threadId))
         return undefined;
     if (value.state !== 'open' && value.state !== 'settled' && value.state !== 'expired') {
         return undefined;
@@ -218,18 +262,35 @@ export function parseState(raw) {
     if (!isRecord(raw) || raw.version !== STATE_VERSION)
         return defaultState();
     const state = defaultState();
-    if (isFiniteNumber(raw.botId))
+    if (isPositiveId(raw.botId))
         state.botId = raw.botId;
-    if (isFiniteNumber(raw.ownerId))
+    if (isPositiveId(raw.ownerId))
         state.ownerId = raw.ownerId;
-    if (isFiniteNumber(raw.boundChatId))
-        state.boundChatId = raw.boundChatId;
     if (isFiniteNumber(raw.boundAt))
         state.boundAt = raw.boundAt;
-    if (isFiniteNumber(raw.offset) && raw.offset >= 0)
+    const boundChatId = typeof raw.boundChatId === 'number' && Number.isSafeInteger(raw.boundChatId)
+        ? raw.boundChatId
+        : undefined;
+    // A binding is usable only with the identity that authorized it; an incomplete
+    // pair requires a fresh /start instead of inheriting another bot's group.
+    if (boundChatId !== undefined &&
+        boundChatId !== 0 &&
+        state.botId !== undefined &&
+        state.ownerId !== undefined) {
+        state.boundChatId = boundChatId;
+    }
+    else {
+        delete state.boundAt;
+    }
+    if (isStream(raw.stream))
+        state.stream = raw.stream;
+    if (isSafeId(raw.offset))
         state.offset = raw.offset;
-    if (isFiniteNumber(raw.uncommittedOffset) && raw.uncommittedOffset >= 0) {
-        state.uncommittedOffset = raw.uncommittedOffset;
+    if (isSafeId(raw.uncommittedOffset)) {
+        state.uncommittedOffset = Math.max(state.offset, raw.uncommittedOffset);
+    }
+    else {
+        state.uncommittedOffset = state.offset;
     }
     if (isRecord(raw.topics)) {
         for (const value of Object.values(raw.topics)) {
@@ -251,9 +312,12 @@ export function parseState(raw) {
             const parsed = readInboxEntry(entry);
             return parsed === undefined ? [] : [parsed];
         })
-            // A restored action below the committed cursor already ran.
-            .filter((entry) => entry.updateId >= state.offset)
-            .sort((left, right) => left.updateId - right.updateId);
+            // An entry above the current stream is foreign, and an entry below the
+            // current stream's committed prefix already ran. Older streams are always
+            // restored: a reset must never drop a pending action.
+            .filter((entry) => entry.stream <= state.stream &&
+            (entry.stream < state.stream || entry.updateId >= state.offset))
+            .sort((left, right) => left.stream - right.stream || left.updateId - right.updateId);
     }
     if (Array.isArray(raw.pendingNotices)) {
         state.pendingNotices = raw.pendingNotices.flatMap((value, index) => {
@@ -262,23 +326,21 @@ export function parseState(raw) {
             return [
                 {
                     id: typeof value.id === 'string' ? value.id : `notice-${String(index)}`,
-                    ...(isFiniteNumber(value.chatId) ? { chatId: value.chatId } : {}),
-                    ...(isFiniteNumber(value.threadId) ? { threadId: value.threadId } : {}),
+                    ...(Number.isSafeInteger(value.chatId) ? { chatId: value.chatId } : {}),
+                    ...(isPositiveId(value.threadId) ? { threadId: value.threadId } : {}),
                     text: value.text,
                     createdAt: isFiniteNumber(value.createdAt) ? value.createdAt : 0,
                 },
             ];
         });
     }
-    if (isFiniteNumber(raw.deliveredSinceBind) && raw.deliveredSinceBind >= 0) {
+    if (isSafeId(raw.deliveredSinceBind))
         state.deliveredSinceBind = raw.deliveredSinceBind;
-    }
-    if (isFiniteNumber(raw.skippedSinceBind) && raw.skippedSinceBind >= 0) {
+    if (isSafeId(raw.skippedSinceBind))
         state.skippedSinceBind = raw.skippedSinceBind;
-    }
     if (isRecord(raw.pendingRebindReport) &&
-        isFiniteNumber(raw.pendingRebindReport.delivered) &&
-        isFiniteNumber(raw.pendingRebindReport.skipped)) {
+        isSafeId(raw.pendingRebindReport.delivered) &&
+        isSafeId(raw.pendingRebindReport.skipped)) {
         state.pendingRebindReport = {
             delivered: raw.pendingRebindReport.delivered,
             skipped: raw.pendingRebindReport.skipped,
@@ -286,11 +348,13 @@ export function parseState(raw) {
     }
     if (isFiniteNumber(raw.lastUpdateAt))
         state.lastUpdateAt = raw.lastUpdateAt;
-    if (isFiniteNumber(raw.telegramCursor) && raw.telegramCursor >= 0) {
-        state.telegramCursor = raw.telegramCursor;
+    if (isRecord(raw.archiveRenames)) {
+        for (const [sessionId, value] of Object.entries(raw.archiveRenames)) {
+            const rename = readArchiveRename(value);
+            if (rename !== undefined)
+                state.archiveRenames[sessionId] = rename;
+        }
     }
-    if (isFiniteNumber(raw.resetFloor) && raw.resetFloor >= 0)
-        state.resetFloor = raw.resetFloor;
     if (Array.isArray(raw.callbackReceipts)) {
         state.callbackReceipts = raw.callbackReceipts
             .filter((value) => typeof value === 'string')
@@ -298,10 +362,24 @@ export function parseState(raw) {
     }
     if (Array.isArray(raw.receipts)) {
         state.receipts = raw.receipts.flatMap((entry) => {
-            const parsed = readInboxEntry(entry);
+            const parsed = readReceipt(entry);
             return parsed === undefined ? [] : [parsed];
         });
     }
+    // Totals cover evicted receipts; a file written before the counters (or a
+    // settlement whose receipt is about to be capped) still counts what survives.
+    let delivered = 0;
+    let skipped = 0;
+    for (const entry of [...state.receipts, ...state.inbox]) {
+        if (entry.kind !== 'prompt' || entry.status !== 'settled')
+            continue;
+        if (entry.outcome === 'delivered')
+            delivered += 1;
+        else if (entry.outcome === 'skipped')
+            skipped += 1;
+    }
+    state.deliveredSinceBind = Math.max(state.deliveredSinceBind, delivered);
+    state.skippedSinceBind = Math.max(state.skippedSinceBind, skipped);
     if (isFiniteNumber(raw.audienceVerifiedAt))
         state.audienceVerifiedAt = raw.audienceVerifiedAt;
     if (isFiniteNumber(raw.audienceExpiresAt))
@@ -318,6 +396,8 @@ export class StateStore {
     path;
     now;
     current;
+    /** A read failure other than a missing or unparsable file; writes stay blocked. */
+    loadFailure;
     /**
      * In-process delivery gate: a restored file is routing data, never proof that
      * this host verified the audience. Only a fresh `setAudience(true)` opens it.
@@ -336,12 +416,29 @@ export class StateStore {
     get state() {
         return this.current;
     }
-    /** Read and validate the file; a missing or unparsable file starts from defaults. */
+    /**
+     * Read and validate the file. Only a missing or unparsable file starts from
+     * defaults; any other read failure is remembered so `save` cannot clobber a
+     * file this host could not read.
+     */
     load() {
+        let text;
         try {
-            return parseState(JSON.parse(readFileSync(this.path, 'utf8')));
+            text = readFileSync(this.path, 'utf8');
+        }
+        catch (error) {
+            const code = error.code;
+            this.loadFailure = code === 'ENOENT' ? undefined : error;
+            return defaultState();
+        }
+        try {
+            const parsed = JSON.parse(text);
+            this.loadFailure = undefined;
+            return parseState(parsed);
         }
         catch {
+            // A corrupt or foreign document is derived routing data: reset it.
+            this.loadFailure = undefined;
             return defaultState();
         }
     }
@@ -351,6 +448,9 @@ export class StateStore {
      * persisted therefore never becomes replay-eligible in this process.
      */
     save(mutator) {
+        // A file this host could not read must not be replaced by defaults.
+        if (this.loadFailure !== undefined)
+            throw this.loadFailure;
         // A retired instance's asynchronous completion must not resurrect old routing.
         if (this.revoked)
             return this.current;
@@ -384,18 +484,26 @@ export class StateStore {
             throw error;
         }
     }
-    /** Bound archived mappings, settled receipts, and questions. Live records stay. */
+    /** Bound archived mappings, archive renames, settled receipts, and questions. */
     applyCaps(state) {
-        const archived = Object.values(state.topics).filter((topic) => topic.archived);
-        // A pending archive rename still needs its thread/name; keep it until the
-        // edit succeeds, even when the routing map exceeds its retention bound.
-        const pendingRenames = archived.filter((topic) => topic.archiveRenamePending === true);
-        const retireable = archived
-            .filter((topic) => topic.archiveRenamePending !== true)
+        const archived = Object.values(state.topics)
+            .filter((topic) => topic.archived)
             .sort((left, right) => left.updatedAt - right.updatedAt);
-        const room = Math.max(0, MAX_ARCHIVED_TOPICS - pendingRenames.length);
-        for (const topic of retireable.slice(0, Math.max(0, retireable.length - room))) {
+        for (const topic of archived.slice(0, Math.max(0, archived.length - MAX_ARCHIVED_TOPICS))) {
+            // A pending quiet rename outlives its routing mapping: the thread id and
+            // name move to the separate rename record before the mapping is retired.
+            if (topic.archiveRenamePending === true && topic.threadId !== null) {
+                state.archiveRenames[topic.sessionId] ??= {
+                    threadId: topic.threadId,
+                    title: topic.title,
+                    updatedAt: topic.updatedAt,
+                };
+            }
             delete state.topics[topic.sessionId];
+        }
+        const renames = Object.entries(state.archiveRenames).sort(([, left], [, right]) => left.updatedAt - right.updatedAt);
+        for (const [sessionId] of renames.slice(0, Math.max(0, renames.length - MAX_ARCHIVED_TOPICS))) {
+            delete state.archiveRenames[sessionId];
         }
         if (state.receipts.length > MAX_SETTLED_RECEIPTS) {
             state.receipts = state.receipts.slice(-MAX_SETTLED_RECEIPTS);
@@ -425,6 +533,8 @@ export class StateStore {
     }
     /** Set the bot/owner identity, resetting routing on a change. */
     confirmIdentity(botId, ownerId) {
+        if (this.loadFailure !== undefined)
+            throw this.loadFailure;
         const state = this.current;
         const botChanged = state.botId !== undefined && state.botId !== botId;
         const ownerChanged = state.ownerId !== undefined && state.ownerId !== ownerId;
@@ -487,25 +597,26 @@ export class StateStore {
         this.current.suspensionReason = reason;
         this.deliveryGeneration += 1;
     }
-    /** Re-establish the Telegram read cursor without discarding staged actions. */
-    resetUpdateCursor(firstUpdateId, now) {
+    /**
+     * Start a new Telegram update stream after a quiet-week id reset. Staged
+     * actions from every earlier stream stay in the inbox; only the read cursor
+     * moves, and the next page's persistence makes the new stream durable.
+     */
+    startStream(firstUpdateId, now) {
         if (this.revoked)
             return;
-        const staged = this.current.inbox
-            .filter((entry) => entry.status === 'staged')
-            .map((entry) => entry.updateId);
-        this.current.telegramCursor = firstUpdateId;
-        this.current.resetFloor = Math.min(firstUpdateId, ...staged);
+        this.current.stream += 1;
         this.current.offset = firstUpdateId;
         this.current.uncommittedOffset = firstUpdateId;
         this.current.lastUpdateAt = now;
     }
-    /** Retire old-group notices on rebind or identity change. */
+    /** Retire old-group notices and totals on rebind or identity change. */
     clearTransitionState(state) {
         state.deliveredSinceBind = 0;
         state.skippedSinceBind = 0;
         state.pendingRebindReport = undefined;
-        state.lastUpdateAt = undefined;
+        // `lastUpdateAt` intentionally survives: the quiet-week cursor detection must
+        // span a bind or rebind, or a reset after `/start` would go unnoticed.
     }
     /** Persist the binding before any session content is served. */
     bind(chatId) {
@@ -582,47 +693,48 @@ export class StateStore {
         if (entries.length === 0)
             return;
         this.save((state) => {
-            // A re-delivered update whose receipt was already retired is a stale copy.
+            // Dedupe by (stream, update id): a reset may reuse the numeric ids.
             const known = new Set([
-                ...state.inbox.map((entry) => entry.updateId),
-                ...state.receipts.map((entry) => entry.updateId),
+                ...state.inbox.map((entry) => entryKey(entry.stream, entry.updateId)),
+                ...state.receipts.map((entry) => entryKey(entry.stream, entry.updateId)),
             ]);
-            for (const entry of entries) {
-                // A redelivered update below the committed cursor was already consumed,
-                // unless it predates a quiet-week cursor reset and still needs draining.
-                if (entry.updateId < state.offset &&
-                    (state.resetFloor === undefined || entry.updateId < state.resetFloor)) {
+            for (const incoming of entries) {
+                // Direct callers in old files may omit the stream; treat it as current.
+                const stream = typeof incoming.stream === 'number' ? incoming.stream : state.stream;
+                if (stream > state.stream)
                     continue;
-                }
-                if (!known.has(entry.updateId)) {
-                    state.inbox.push(entry);
-                    known.add(entry.updateId);
+                // A redelivered current-stream update below the committed cursor already ran.
+                if (stream === state.stream && incoming.updateId < state.offset)
+                    continue;
+                const key = entryKey(stream, incoming.updateId);
+                if (!known.has(key)) {
+                    state.inbox.push(stream === incoming.stream ? incoming : { ...incoming, stream });
+                    known.add(key);
                 }
             }
-            state.inbox.sort((left, right) => left.updateId - right.updateId);
-            state.uncommittedOffset = Math.max(state.offset, ...state.inbox.map((entry) => entry.offset));
-            if (state.telegramCursor !== undefined) {
-                state.telegramCursor = Math.max(state.telegramCursor, ...entries.map((entry) => entry.offset));
-            }
+            state.inbox.sort((left, right) => left.stream - right.stream || left.updateId - right.updateId);
+            state.uncommittedOffset = Math.max(state.offset, ...state.inbox
+                .filter((entry) => entry.stream === state.stream)
+                .map((entry) => entry.offset));
         });
     }
-    /** Find one staged action by update id. */
-    entry(updateId) {
-        return this.current.inbox.find((entry) => entry.updateId === updateId);
+    /** Find one staged action by stream and update id. */
+    entry(stream, updateId) {
+        return this.current.inbox.find((entry) => entry.stream === stream && entry.updateId === updateId);
     }
     /** Mark one staged action settled with its outcome. */
-    settle(updateId, outcome, notice) {
+    settle(entry, outcome, notice) {
         this.save((state) => {
-            const entry = state.inbox.find((item) => item.updateId === updateId);
-            if (entry === undefined)
+            const target = state.inbox.find((item) => item.stream === entry.stream && item.updateId === entry.updateId);
+            if (target === undefined)
                 return;
-            const firstSettlement = entry.status !== 'settled';
-            entry.status = 'settled';
-            entry.outcome = outcome;
+            const firstSettlement = target.status !== 'settled';
+            target.status = 'settled';
+            target.outcome = outcome;
             if (notice !== undefined)
-                entry.notice = notice;
+                target.notice = notice;
             // Transition totals survive the rolling receipt history.
-            if (firstSettlement && entry.kind === 'prompt') {
+            if (firstSettlement && target.kind === 'prompt') {
                 if (outcome === 'delivered')
                     state.deliveredSinceBind += 1;
                 else if (outcome === 'skipped')
@@ -631,36 +743,42 @@ export class StateStore {
         });
     }
     /**
-     * Retire the settled prefix into the bounded receipt list and advance the
-     * committed offset across absent server-pruned ids. An unsettled received
-     * action is never dropped; the drain processes it in Telegram order even when
-     * its id is above the committed offset.
+     * Retire settled actions into the bounded receipt list. The committed offset
+     * advances only across the settled prefix of the current stream; an older
+     * stream's settlement never moves it. An unsettled action is never dropped, and
+     * the drain processes actions in Telegram order even above the committed cursor.
      * @returns the committed offset after the advance.
      */
     advance() {
         if (this.current.inbox.length === 0)
             return this.current.offset;
         this.save((state) => {
-            state.inbox.sort((left, right) => left.updateId - right.updateId);
-            const first = state.inbox[0];
-            if (first === undefined)
-                return;
-            if (state.offset === 0)
+            state.inbox.sort((left, right) => left.stream - right.stream || left.updateId - right.updateId);
+            const first = state.inbox.find((entry) => entry.stream === state.stream);
+            // Anchor the cursor at the first observed update of a fresh journal.
+            if (state.offset === 0 && first !== undefined)
                 state.offset = first.updateId;
-            for (;;) {
-                const entry = state.inbox[0];
-                if (entry === undefined || entry.status !== 'settled')
-                    break;
-                state.inbox.shift();
+            const remaining = [];
+            let prefixBlocked = false;
+            for (const entry of state.inbox) {
+                if (entry.stream < state.stream) {
+                    if (entry.status === 'settled')
+                        state.receipts.push(entry);
+                    else
+                        remaining.push(entry);
+                    continue;
+                }
+                if (prefixBlocked || entry.status !== 'settled') {
+                    prefixBlocked = true;
+                    remaining.push(entry);
+                    continue;
+                }
                 state.receipts.push(entry);
                 // `readInboxEntry` guarantees this equals updateId + 1 on reload.
                 state.offset = Math.max(state.offset, entry.offset);
             }
-            if (state.inbox.length === 0)
-                delete state.resetFloor;
-            if (state.telegramCursor !== undefined) {
-                state.telegramCursor = Math.max(state.telegramCursor, state.offset);
-            }
+            state.inbox = remaining;
+            state.uncommittedOffset = Math.max(state.offset, ...remaining.filter((entry) => entry.stream === state.stream).map((entry) => entry.offset));
             if (state.receipts.length > MAX_SETTLED_RECEIPTS) {
                 state.receipts = state.receipts.slice(-MAX_SETTLED_RECEIPTS);
             }
@@ -721,9 +839,10 @@ export class StateStore {
      * Rebind and retire the old group's records in one atomic write: the new chat
      * id, the delivered/skipped outcomes resolved by the caller, and the
      * authorizing command's committed offset land together. A crash therefore
-     * cannot erase the staged `/start` while keeping the old binding.
+     * cannot erase the staged `/start` while keeping the old binding. Entries the
+     * same page staged for the new group after the authorizing command survive.
      */
-    rebind(chatId, authorizingOffset, outcomes = new Map()) {
+    rebind(chatId, authorizing, outcomes = new Map()) {
         let report = { delivered: 0, skipped: 0 };
         this.audienceActive = false;
         this.deliveryGeneration += 1;
@@ -740,18 +859,27 @@ export class StateStore {
             }
             let delivered = Math.max(state.deliveredSinceBind, receiptDelivered);
             let skipped = Math.max(state.skippedSinceBind, receiptSkipped);
+            const kept = [];
             for (const entry of state.inbox) {
-                if (entry.kind !== 'prompt')
+                // Later commands staged for the new group from the same page survive the
+                // rebind; old-group prompts are settled from their receipts.
+                const belongsToNewGroup = entry.stream === authorizing.stream &&
+                    entry.updateId > authorizing.updateId &&
+                    entry.kind === 'command' &&
+                    entry.command !== 'membership';
+                if (belongsToNewGroup) {
+                    kept.push(entry);
                     continue;
-                if (entry.status === 'settled')
+                }
+                if (entry.kind !== 'prompt' || entry.status === 'settled')
                     continue;
-                const outcome = outcomes.get(entry.updateId);
+                const outcome = outcomes.get(entryKey(entry.stream, entry.updateId));
                 if (outcome === 'delivered')
                     delivered += 1;
                 else
                     skipped += 1;
             }
-            state.inbox = [];
+            state.inbox = kept;
             state.receipts = [];
             state.topics = {};
             state.questions = {};
@@ -762,8 +890,9 @@ export class StateStore {
             state.suspensionReason = 'audience not verified';
             state.boundChatId = chatId;
             state.boundAt = this.now();
-            state.offset = Math.max(state.offset, authorizingOffset);
-            state.uncommittedOffset = Math.max(state.uncommittedOffset, authorizingOffset);
+            state.stream = Math.max(state.stream, authorizing.stream);
+            state.offset = authorizing.offset;
+            state.uncommittedOffset = Math.max(authorizing.offset, ...kept.filter((entry) => entry.stream === state.stream).map((entry) => entry.offset));
             this.clearTransitionState(state);
             state.pendingRebindReport = { delivered, skipped };
             report = { delivered, skipped };
