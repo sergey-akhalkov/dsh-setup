@@ -24,7 +24,7 @@ import type {
   UserQuestionsLike,
   WorkspaceRegistryLike,
 } from '../../src/host/surfaces.js'
-import { questionStateFrom } from '../../src/host/surfaces.js'
+import { isRootSession, questionStateFrom } from '../../src/host/surfaces.js'
 import type {
   InlineKeyboard,
   TelegramCallbackQuery,
@@ -33,7 +33,11 @@ import type {
   TelegramUpdate,
 } from '../../src/host/telegram-client.js'
 import { TelegramError } from '../../src/host/telegram-client.js'
-import { TopicManager } from '../../src/host/topics.js'
+import {
+  TopicCreationFailedError,
+  TopicExcludedError,
+  TopicManager,
+} from '../../src/host/topics.js'
 
 /** Auto-advancing clock used by the queue and poll tests. */
 export class FakeClock {
@@ -75,6 +79,7 @@ export interface TraceEntry {
 /** In-memory Telegram API with injectable failures. */
 export class FakeTelegram {
   botId = 900
+  botUsername = 'test_bot'
   memberCount = 2
   readonly members = new Map<number, string>()
   /** `is_member=false` models a restricted member who is not in the chat. */
@@ -107,9 +112,9 @@ export class FakeTelegram {
     this.members.set(900, 'administrator')
   }
 
-  getMe(): Promise<{ readonly id: number }> {
+  getMe(): Promise<{ readonly id: number; readonly username: string }> {
     if (this.getMeError !== undefined) return Promise.reject(this.getMeError)
-    return Promise.resolve({ id: this.botId })
+    return Promise.resolve({ id: this.botId, username: this.botUsername })
   }
 
   getChatMemberCount(): Promise<number> {
@@ -577,9 +582,7 @@ export function createHarness(
     canAct: () => state.isDeliveryEnabled(),
     isRoot: (sessionId) => {
       const session = sessions.get(sessionId)
-      return session === undefined
-        ? undefined
-        : session.header.origin !== 'subagent' && session.header.isSeeded !== true
+      return session === undefined ? undefined : isRootSession(session)
     },
     isArchived: (sessionId) => workspace.archivedSessionIds.includes(sessionId),
     onActive: (sessionId) => observerRef?.flushCompletion(sessionId),
@@ -641,7 +644,25 @@ export function createHarness(
     return userQuestions.answer(agent, callId, answer) ? 'answered' : 'closed'
   }
   const eligible = (): boolean => state.isDeliveryEnabled() && state.state.boundChatId === chatId
-  const ensureTopic = async (sessionId: string) => topics.ensure(sessionId, titleFor(sessionId))
+  // Mirror the production ensureTopic: an excluded session is a distinct class and
+  // an eligible root without a destination is an outage.
+  const ensureTopic = async (sessionId: string) => {
+    let topic: Awaited<ReturnType<TopicManager['ensure']>>
+    try {
+      topic = await topics.ensure(sessionId, titleFor(sessionId))
+    } catch {
+      throw new TopicCreationFailedError(`topic creation failed for ${sessionId}`)
+    }
+    if (topic !== undefined) return topic
+    const session = sessions.get(sessionId)
+    const excluded =
+      (session !== undefined && !isRootSession(session)) ||
+      topics.isArchived(sessionId) ||
+      workspace.archivedSessionIds.includes(sessionId)
+    if (excluded) throw new TopicExcludedError(`no Telegram destination for ${sessionId}`)
+    throw new TopicCreationFailedError(`topic creation failed for ${sessionId}`)
+  }
+  const activeThread = (sessionId: string): number | undefined => topics.currentThreadId(sessionId)
   harness.questions = new QuestionBroker({
     state,
     client: telegram,
@@ -650,6 +671,7 @@ export function createHarness(
     isEligible: eligible,
     hasLiveClient: () => gateway.live,
     ensureTopic,
+    activeThread,
     answerLate: (sessionId, callId, answer) => harness.lateAnswer(sessionId, callId, answer),
     questionTtlMs: options.questionTtlMs ?? 60_000,
     maxTextChars,
@@ -667,6 +689,7 @@ export function createHarness(
     isEligible: eligible,
     hasLiveClient: () => gateway.live,
     ensureTopic,
+    activeThread,
     approvalWaitMs: options.approvalWaitMs ?? 60_000,
     maxTextChars,
     actionableRetryMs: 0,
@@ -726,7 +749,12 @@ export function messageUpdate(
     readonly threadId?: number
     readonly fromId?: number
     readonly chatId?: number
-    readonly replyTo?: { text: string; threadId?: number; fromId?: number }
+    readonly replyTo?: {
+      text: string
+      threadId?: number
+      fromId?: number
+      messageId?: number
+    }
   },
 ): TelegramUpdate {
   const chatId = options.chatId ?? -100
@@ -741,7 +769,7 @@ export function messageUpdate(
       ? {}
       : {
           reply_to_message: {
-            message_id: 1,
+            message_id: options.replyTo.messageId ?? 1,
             chat: { id: chatId },
             from: { id: options.replyTo.fromId ?? 900, is_bot: true },
             ...((options.replyTo.threadId ?? options.threadId) === undefined

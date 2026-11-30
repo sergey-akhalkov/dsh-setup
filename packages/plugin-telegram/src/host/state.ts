@@ -134,6 +134,8 @@ export interface BridgeState {
   archiveRenames: Record<string, ArchiveRenameRecord>
   /** Recent question callback ids, persisted with their selection change. */
   callbackReceipts: string[]
+  /** Archived prompt settlements already reported by archive reconciliation. */
+  archiveReported: string[]
   deliverySuspended: boolean
   suspensionReason?: string
 }
@@ -141,8 +143,8 @@ export interface BridgeState {
 /** One owner notice waiting for delivery to reopen. */
 export interface PendingNotice {
   readonly id: string
-  /** The group this notice must be delivered in; never crosses a rebind. */
-  readonly chatId?: number
+  /** The group this notice must be delivered in; a legacy unscoped notice is retired. */
+  readonly chatId: number
   readonly threadId?: number
   readonly text: string
   readonly createdAt: number
@@ -164,6 +166,7 @@ export function defaultState(): BridgeState {
     skippedSinceBind: 0,
     archiveRenames: {},
     callbackReceipts: [],
+    archiveReported: [],
     deliverySuspended: true,
     suspensionReason: 'not bound',
   }
@@ -217,19 +220,27 @@ function readTopic(value: unknown): TopicRecord | undefined {
   const rawThreadId = value.threadId
   const threadId = rawThreadId === null ? null : isPositiveId(rawThreadId) ? rawThreadId : undefined
   if (threadId === undefined) return undefined
+  // An active mapping with no thread cannot route; restore it as a retryable failure.
+  const status = value.status === 'active' && threadId === null ? 'failed' : value.status
+  const lastError =
+    typeof value.lastError === 'string'
+      ? value.lastError
+      : status === 'failed' && value.status === 'active'
+        ? 'the restored mapping has no thread'
+        : undefined
   return {
     sessionId: value.sessionId,
     threadId,
     // A missing title must not drop a live mapping; the formatter renders it Untitled.
     title: typeof value.title === 'string' ? value.title : UNTITLED,
-    status: value.status,
+    status,
     retryConsumed: value.retryConsumed === true,
     replacements: isFiniteNumber(value.replacements) ? value.replacements : 0,
     archived: value.archived === true,
     messageId: isFiniteNumber(value.messageId) ? value.messageId : null,
     createdAt: isFiniteNumber(value.createdAt) ? value.createdAt : 0,
     updatedAt: isFiniteNumber(value.updatedAt) ? value.updatedAt : 0,
-    ...(typeof value.lastError === 'string' ? { lastError: value.lastError } : {}),
+    ...(lastError === undefined ? {} : { lastError }),
     ...(value.archiveRenamePending === true ? { archiveRenamePending: true } : {}),
   }
 }
@@ -449,12 +460,15 @@ export function parseState(raw: unknown): BridgeState {
       .sort((left, right) => left.stream - right.stream || left.updateId - right.updateId)
   }
   if (Array.isArray(raw.pendingNotices)) {
+    // A legacy notice without a provable group binding must not be delivered to a
+    // later group; only a scoped notice is restorable.
     state.pendingNotices = raw.pendingNotices.flatMap((value, index) => {
       if (!isRecord(value) || typeof value.text !== 'string') return []
+      if (!Number.isSafeInteger(value.chatId) || value.chatId === 0) return []
       return [
         {
           id: typeof value.id === 'string' ? value.id : `notice-${String(index)}`,
-          ...(Number.isSafeInteger(value.chatId) ? { chatId: value.chatId as number } : {}),
+          chatId: value.chatId as number,
           ...(isPositiveId(value.threadId) ? { threadId: value.threadId } : {}),
           text: value.text,
           createdAt: isFiniteNumber(value.createdAt) ? value.createdAt : 0,
@@ -485,6 +499,11 @@ export function parseState(raw: unknown): BridgeState {
     state.callbackReceipts = raw.callbackReceipts
       .filter((value): value is string => typeof value === 'string')
       .slice(-MAX_CALLBACK_RECEIPTS)
+  }
+  if (Array.isArray(raw.archiveReported)) {
+    state.archiveReported = raw.archiveReported
+      .filter((value): value is string => typeof value === 'string')
+      .slice(-MAX_SETTLED_RECEIPTS * 2)
   }
   if (Array.isArray(raw.receipts)) {
     state.receipts = raw.receipts.flatMap((entry) => {
@@ -630,6 +649,9 @@ export class StateStore {
     if (state.callbackReceipts.length > MAX_CALLBACK_RECEIPTS) {
       state.callbackReceipts = state.callbackReceipts.slice(-MAX_CALLBACK_RECEIPTS)
     }
+    if (state.archiveReported.length > MAX_SETTLED_RECEIPTS * 2) {
+      state.archiveReported = state.archiveReported.slice(-MAX_SETTLED_RECEIPTS * 2)
+    }
     const questions = Object.values(state.questions)
     if (questions.length > MAX_QUESTIONS) {
       const settled = questions
@@ -690,6 +712,9 @@ export class StateStore {
         state.deliverySuspended = true
         state.suspensionReason = 'owner changed'
         state.pendingNotices = []
+        // Archive renames carry a thread id from the previous group; retire them.
+        state.archiveRenames = {}
+        state.archiveReported = []
         this.clearTransitionState(state)
         state.pendingRebindReport = undefined
       })
@@ -965,6 +990,9 @@ export class StateStore {
       state.audienceExpiresAt = undefined
       state.deliverySuspended = true
       state.suspensionReason = 'audience not verified'
+      // Deferred archive renames are chat-scoped: retire them with the old binding.
+      state.archiveRenames = {}
+      state.archiveReported = []
       this.clearTransitionState(state)
       state.pendingRebindReport = { delivered, skipped }
       report = { delivered, skipped }
@@ -999,13 +1027,14 @@ export class StateStore {
       let skipped = Math.max(state.skippedSinceBind, receiptSkipped)
       const kept: InboxEntry[] = []
       for (const entry of state.inbox) {
-        // Later commands staged for the new group from the same page survive the
-        // rebind; old-group prompts are settled from their receipts.
+        // Later-stream actions and later commands from the same page survive the
+        // rebind; everything older belongs to the retired group.
         const belongsToNewGroup =
-          entry.stream === authorizing.stream &&
-          entry.updateId > authorizing.updateId &&
-          entry.kind === 'command' &&
-          entry.command !== 'membership'
+          entry.stream > authorizing.stream ||
+          (entry.stream === authorizing.stream &&
+            entry.updateId > authorizing.updateId &&
+            entry.kind === 'command' &&
+            entry.command !== 'membership')
         if (belongsToNewGroup) {
           kept.push(entry)
           continue
@@ -1027,9 +1056,14 @@ export class StateStore {
       state.boundChatId = chatId
       state.boundAt = this.now()
       state.stream = Math.max(state.stream, authorizing.stream)
-      state.offset = authorizing.offset
+      // An /start from an older stream must not move the current stream's cursor.
+      if (authorizing.stream === state.stream) {
+        state.offset = Math.max(state.offset, authorizing.offset)
+      }
+      state.archiveRenames = {}
+      state.archiveReported = []
       state.uncommittedOffset = Math.max(
-        authorizing.offset,
+        state.offset,
         ...kept.filter((entry) => entry.stream === state.stream).map((entry) => entry.offset),
       )
       this.clearTransitionState(state)

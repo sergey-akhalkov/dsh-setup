@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { stripTelegramHtml } from '../src/host/format.js'
-import { Outbox, TRIM_MARKER, trimText } from '../src/host/outbox.js'
+import { stripTelegramHtml, trimFormattedHtml } from '../src/host/format.js'
+import { Outbox, PartialSendError, TRIM_MARKER, trimText } from '../src/host/outbox.js'
 import { TelegramError } from '../src/host/telegram-client.js'
-import { FakeClock, FakeTelegram, networkError } from './support/fakes.js'
+import { FakeClock, FakeTelegram, networkError, threadMissingError } from './support/fakes.js'
 
 function makeOutbox(
   interval = 0,
@@ -360,6 +360,80 @@ describe('outbound queue', () => {
     const trimmed = trimText('x'.repeat(10), 1)
     expect([...trimmed].length).toBeLessThanOrEqual(1)
     expect(trimText('x'.repeat(10), 2)).toBe('x…')
+  })
+
+  it('applies the UTF-16 ceiling to single-message trims and keeps emoji whole', () => {
+    const trimmed = trimText('😀'.repeat(2500), 3500)
+    expect(trimmed.length).toBeLessThanOrEqual(4096)
+    expect(trimmed.isWellFormed()).toBe(true)
+    expect(trimmed.endsWith(TRIM_MARKER)).toBe(true)
+    const html = trimFormattedHtml('😀'.repeat(2500), 3500, TRIM_MARKER)
+    expect(html.length).toBeLessThanOrEqual(4096)
+    expect(html.isWellFormed()).toBe(true)
+    expect(html.endsWith(TRIM_MARKER)).toBe(true)
+  })
+
+  it('carries the first undelivered part after a definitive rejection', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    const original = telegram.sendMessage.bind(telegram)
+    let calls = 0
+    telegram.sendMessage = (...args) => {
+      calls += 1
+      return calls === 2
+        ? Promise.reject(new TelegramError('bad-request', 'Bad Request: rejected'))
+        : original(...args)
+    }
+    let failure: unknown
+    try {
+      await outbox.sendResolved(() => 7, 'x'.repeat(25), { maxChars: 10 })
+    } catch (error) {
+      failure = error
+    }
+    expect(failure).toBeInstanceOf(PartialSendError)
+    const partial = failure as PartialSendError
+    expect(partial.delivered).toBe(1)
+    expect(partial.remaining).toHaveLength(2)
+    expect(partial.remaining[0]).toBe('x'.repeat(10))
+    expect(telegram.sent).toHaveLength(1)
+  })
+
+  it('resolves a resolved send cancelled by a group switch with zero', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    const pending = outbox.sendResolved(() => 7, 'lost with the old group')
+    outbox.setChatId(-200)
+    await expect(pending).resolves.toBe(0)
+    expect(telegram.sent).toEqual([])
+  })
+
+  it('keeps the newest name when a repair carries an older edit to the replacement thread', async () => {
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    let release: ((threadId: number | undefined) => void) | undefined
+    const missing = new Promise<number | undefined>((resolve) => {
+      release = resolve
+    })
+    const outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 0,
+      now: clock.now,
+      sleep: clock.sleep,
+      onThreadMissing: () => missing,
+    })
+    telegram.editTopicErrors.push(threadMissingError())
+    let oldAcknowledged = 0
+    let newAcknowledged = 0
+    outbox.editTopicName(10, '💤 old', { onSuccess: () => (oldAcknowledged += 1) })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // A newer edit already addressed to the replacement thread arrives while the
+    // old job waits for the repair.
+    outbox.editTopicName(20, '💤 newest', { onSuccess: () => (newAcknowledged += 1) })
+    release?.(20)
+    await outbox.idle()
+    expect(telegram.topicEdits.map((edit) => edit.name)).toEqual(['💤 newest'])
+    expect(newAcknowledged).toBe(1)
+    expect(oldAcknowledged).toBe(0)
   })
 
   it('refuses a retry attempt once delivery is suspended', async () => {

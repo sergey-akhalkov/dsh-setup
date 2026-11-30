@@ -15,6 +15,11 @@ export class TopicCreationFailedError extends Error {
   override readonly name = 'TopicCreationFailedError'
 }
 
+/** The session has no Telegram destination by policy (child or archived). */
+export class TopicExcludedError extends Error {
+  override readonly name = 'TopicExcludedError'
+}
+
 /** Telegram's topic-name limit. */
 export const TOPIC_NAME_LIMIT = 128
 
@@ -97,7 +102,12 @@ export class TopicManager {
   }
 
   /** Read or create the topic for one session; an archived or failed one is not recreated. */
-  async ensure(sessionId: string, title?: string): Promise<TopicRecord | undefined> {
+  async ensure(
+    sessionId: string,
+    title?: string,
+    /** The marker for a freshly created topic (a cold selected idle session). */
+    state: 'working' | 'idle' = 'working',
+  ): Promise<TopicRecord | undefined> {
     if (this.options.isRoot?.(sessionId) === false) return undefined
     // An evicted mapping must not recreate a topic for a workspace-archived session.
     if (this.isArchived(sessionId)) return undefined
@@ -121,7 +131,7 @@ export class TopicManager {
     if (chatId === undefined) return undefined
     const resolvedTitle = this.resolveTitle(sessionId, title)
     this.rememberCreating(sessionId, resolvedTitle)
-    return await this.startCreating(sessionId, chatId, false)
+    return await this.startCreating(sessionId, chatId, false, state)
   }
 
   /** Run the one recorded automatic retry at startup or after connectivity recovers. */
@@ -153,7 +163,7 @@ export class TopicManager {
         continue
       }
       try {
-        await this.startCreating(topic.sessionId, chatId, true)
+        await this.startCreating(topic.sessionId, chatId, true, 'working')
       } catch (error) {
         // A create that failed to persist keeps the record for a later pass.
         this.options.warn?.(`topic retry failed: ${messageOf(error)}`)
@@ -184,7 +194,7 @@ export class TopicManager {
       existing.lastError = undefined
       existing.updatedAt = this.now()
     })
-    return await this.startCreating(sessionId, chatId, true)
+    return await this.startCreating(sessionId, chatId, true, 'working')
   }
 
   /**
@@ -254,7 +264,20 @@ export class TopicManager {
 
   /** Rename an active topic with the state icon on a quiet edit. */
   rename(sessionId: string, state: 'working' | 'idle'): void {
-    if (this.options.canAct?.() === false) return
+    if (this.options.canAct?.() === false) {
+      // A marker decided while delivery is closed must survive until verification.
+      const topic = this.record(sessionId)
+      if (
+        topic !== undefined &&
+        topic.status === 'active' &&
+        !topic.archived &&
+        topic.threadId !== null
+      ) {
+        const pending = this.pendingTitles.get(sessionId)
+        this.pendingTitles.set(sessionId, { title: pending?.title ?? topic.title, state })
+      }
+      return
+    }
     if (this.isArchived(sessionId)) return
     const topic = this.record(sessionId)
     if (topic === undefined || topic.archived || topic.threadId === null) return
@@ -281,6 +304,24 @@ export class TopicManager {
       this.renameArchived(sessionId, topic.threadId, topic.title)
     }
     return topic
+  }
+
+  /** Apply markers deferred while delivery was closed. */
+  retryPendingTitles(): void {
+    if (this.options.canAct?.() === false) return
+    for (const [sessionId, pending] of [...this.pendingTitles]) {
+      const topic = this.record(sessionId)
+      if (
+        topic === undefined ||
+        topic.archived ||
+        topic.threadId === null ||
+        topic.status !== 'active'
+      ) {
+        this.pendingTitles.delete(sessionId)
+        continue
+      }
+      this.queueTitleEdit(sessionId, pending.title, pending.state)
+    }
   }
 
   /** Retry every archive rename that has not reached Telegram yet. */
@@ -356,7 +397,7 @@ export class TopicManager {
       record.updatedAt = this.now()
     })
     // The replacement's first unknown outcome stays retryable like an original.
-    const replacement = await this.startCreating(sessionId, chatId, false)
+    const replacement = await this.startCreating(sessionId, chatId, false, 'working')
     if (replacement?.threadId !== null && replacement?.threadId !== undefined) {
       // A running turn keeps showing typing on the new thread.
       this.options.outbox.retargetTyping(sessionId, replacement.threadId)
@@ -367,11 +408,13 @@ export class TopicManager {
   private async startCreating(
     sessionId: string,
     chatId: number,
-    explicit: boolean,
+    /** This attempt already spent the mapping's one recorded retry. */
+    retryConsumed: boolean,
+    state: 'working' | 'idle',
   ): Promise<TopicRecord | undefined> {
     const pending = this.creating.get(sessionId)
     if (pending !== undefined) return await pending
-    const promise = this.create(sessionId, chatId, explicit)
+    const promise = this.create(sessionId, chatId, retryConsumed, state)
     this.creating.set(sessionId, promise)
     try {
       return await promise
@@ -383,24 +426,36 @@ export class TopicManager {
   private async create(
     sessionId: string,
     chatId: number,
-    explicit: boolean,
+    retryConsumed: boolean,
+    state: 'working' | 'idle',
   ): Promise<TopicRecord | undefined> {
     const record = this.record(sessionId)
     if (record === undefined) return undefined
-    // Re-check the live gate, archive registry, and binding right before the API call.
-    if (this.isArchived(sessionId)) return undefined
-    if (this.options.canAct?.() === false) return undefined
-    if (this.options.chatId() !== chatId) return undefined
+    // The binding generation captures a bind, rebind, gate, or owner transition.
+    const generation = this.options.state.deliveryEpoch()
     let updated: TopicRecord | undefined
     try {
-      // Topic creation spends the same group budget as every other send.
+      // Topic creation spends the same group budget as every other send; an
+      // ordinary creation waits its FIFO turn, a repair reserves in place.
       await this.options.outbox.reserveSlot()
+      // Re-check the live gate, archive registry, binding, and generation after
+      // the slot wait, immediately before the API call.
+      if (
+        this.isArchived(sessionId) ||
+        this.options.canAct?.() === false ||
+        this.options.chatId() !== chatId ||
+        this.options.state.deliveryEpoch() !== generation
+      ) {
+        // Nothing reached Telegram: the one recorded retry stays available.
+        if (retryConsumed) this.restoreRetryAllowance(sessionId)
+        return undefined
+      }
       const created = await this.options.client.createForumTopic(
         chatId,
-        topicName(record.title, 'working', sessionId),
+        topicName(record.title, state, sessionId),
       )
-      this.options.state.save((state) => {
-        const target = state.topics[sessionId]
+      this.options.state.save((targetState) => {
+        const target = targetState.topics[sessionId]
         if (target === undefined) return
         target.threadId = created.message_thread_id
         target.status = 'active'
@@ -412,17 +467,24 @@ export class TopicManager {
       })
     } catch (error) {
       const code = (error as TelegramError).code
+      if (code === 'suspended') {
+        // A closed gate during the slot wait is retryable, never an outage.
+        if (retryConsumed) this.restoreRetryAllowance(sessionId)
+        return undefined
+      }
       if (code === 'forbidden') {
         this.options.onForbidden?.()
         this.options.warn?.(`topic creation forbidden for session ${sessionId.slice(0, 8)}`)
         return undefined
       }
       if (code === 'rate-limited') {
-        // Publish Telegram's cooldown to the shared group queue.
+        // A definite 429 is not an unknown outcome: keep the cooldown shared and
+        // restore the retry allowance the attempt had consumed.
         this.options.outbox.deferGroup((error as TelegramError).retryAfterMs ?? 1000)
+        if (retryConsumed) this.restoreRetryAllowance(sessionId)
         return undefined
       }
-      if (code === 'unknown-creation' && !explicit) {
+      if (code === 'unknown-creation' && !retryConsumed) {
         // Leave `creating`; the recorded retry runs at the next start or recovery.
         return undefined
       }
@@ -464,6 +526,20 @@ export class TopicManager {
         updatedAt: this.now(),
       }
     })
+  }
+
+  /** Give a blocked attempt's one-shot retry back; a failed write keeps it consumed. */
+  private restoreRetryAllowance(sessionId: string): void {
+    try {
+      this.options.state.save((state) => {
+        const record = state.topics[sessionId]
+        if (record === undefined || record.status !== 'creating') return
+        record.retryConsumed = false
+        record.updatedAt = this.now()
+      })
+    } catch {
+      // The record stays `creating`; the next recorded attempt resolves it.
+    }
   }
 
   private async markFailed(sessionId: string, reason: string): Promise<void> {

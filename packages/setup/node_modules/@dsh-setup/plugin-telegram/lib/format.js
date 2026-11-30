@@ -318,20 +318,25 @@ export function formatTelegramHtml(text) {
     rendered = formatEmphasis(escapeHtml(rendered));
     return resolve(rendered);
 }
+/** Telegram's per-message visible-text limit, in UTF-16 code units. */
+export const TELEGRAM_TEXT_LIMIT = 4096;
 /**
- * Trim rendered HTML to a visible-character budget, keeping tags and entities
- * whole and closing any tag open at the cut. The marker is appended after the
- * closed tags and counts against the budget.
+ * Trim rendered HTML to a visible-character and UTF-16 budget, keeping tags and
+ * entities whole, closing any tag open at the cut, and preserving surrogate
+ * pairs. The marker is appended after the closed tags and counts as well.
  */
 export function trimFormattedHtml(html, maxChars, marker) {
     if (maxChars <= 0)
         return '';
-    if ([...stripTelegramHtml(html)].length <= maxChars)
+    const visibleText = stripTelegramHtml(html);
+    if ([...visibleText].length <= maxChars && visibleText.length <= TELEGRAM_TEXT_LIMIT)
         return html;
     const room = Math.max(0, maxChars - [...marker].length);
+    const roomUnits = Math.max(0, TELEGRAM_TEXT_LIMIT - marker.length);
     const openTags = [];
     let out = '';
     let visible = 0;
+    let units = 0;
     let index = 0;
     while (index < html.length) {
         const char = html[index];
@@ -358,10 +363,11 @@ export function trimFormattedHtml(html, maxChars, marker) {
         if (char === '&') {
             const semi = html.indexOf(';', index);
             if (semi !== -1 && semi - index <= 10) {
-                if (visible >= room)
+                if (visible >= room || units + 1 > roomUnits)
                     break;
                 out += html.slice(index, semi + 1);
                 visible += 1;
+                units += 1;
                 index = semi + 1;
                 continue;
             }
@@ -370,18 +376,17 @@ export function trimFormattedHtml(html, maxChars, marker) {
         if (code === undefined)
             break;
         const width = code > 0xffff ? 2 : 1;
-        if (visible >= room)
+        if (visible >= room || units + width > roomUnits)
             break;
         out += html.slice(index, index + width);
         visible += 1;
+        units += width;
         index += width;
     }
     for (const name of openTags.reverse())
         out += `</${name}>`;
     return `${out}${marker}`;
 }
-/** Telegram's per-message visible-text limit, in UTF-16 code units. */
-const TELEGRAM_TEXT_LIMIT = 4096;
 /** Tokenize rendered HTML without splitting a tag, an entity, or a surrogate pair. */
 function tokenizeHtml(html) {
     const tokens = [];

@@ -3012,6 +3012,151 @@ describe('assistant text streaming', () => {
     spy.mockRestore()
   })
 })
+
+describe('topic creation and marker regressions', () => {
+  it('rechecks the archive after the group-slot wait and stays retryable', async () => {
+    const harness = createHarness({ minIntervalMs: 3000 })
+    harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Late archive')
+    await harness.outbox.send(undefined, 'warm the slot')
+    const creating = harness.topics.ensure('session-a', 'Late archive')
+    harness.workspace.archivedSessionIds.push('session-a')
+    await creating
+    expect(harness.telegram.createAttempts).toBe(0)
+    expect(harness.state.state.topics['session-a']?.status).toBe('creating')
+    expect(harness.state.state.topics['session-a']?.retryConsumed).toBe(false)
+    harness.workspace.archivedSessionIds = []
+    await harness.topics.runRecordedRetries()
+    expect(harness.state.state.topics['session-a']?.status).toBe('active')
+    expect(harness.telegram.createAttempts).toBe(1)
+  })
+
+  it('restores the recorded retry allowance after a definite 429', async () => {
+    const harness = createHarness()
+    harness.sessions.add(new FakeSession('session-a'))
+    harness.telegram.createErrors.push(new TelegramError('unknown-creation', 'unknown'))
+    await harness.topics.ensure('session-a', 'Rate limited')
+    harness.telegram.createErrors.length = 0
+    harness.telegram.createErrors.push(new TelegramError('rate-limited', 'limited', 5000))
+    await harness.topics.runRecordedRetries()
+    expect(harness.telegram.createAttempts).toBe(2)
+    expect(harness.state.state.topics['session-a']?.status).toBe('creating')
+    expect(harness.state.state.topics['session-a']?.retryConsumed).toBe(false)
+    await harness.topics.runRecordedRetries()
+    expect(harness.state.state.topics['session-a']?.status).toBe('active')
+    expect(harness.telegram.createAttempts).toBe(3)
+  })
+
+  it('keeps a rate-limited replacement pending instead of spending its retry', async () => {
+    const harness = createHarness()
+    harness.sessions.add(new FakeSession('session-a'))
+    await harness.topics.ensure('session-a', 'Replacement limited')
+    harness.telegram.createErrors.push(new TelegramError('rate-limited', 'limited', 5000))
+    const replacement = await harness.topics.replaceMissingThread('session-a')
+    expect(replacement).toBeUndefined()
+    const record = harness.state.state.topics['session-a']
+    expect(record?.replacements).toBe(1)
+    expect(record?.status).toBe('creating')
+    expect(record?.retryConsumed).toBe(false)
+    await harness.topics.runRecordedRetries()
+    expect(harness.state.state.topics['session-a']?.status).toBe('active')
+  })
+
+  it('queues an ordinary creation behind a held send instead of overtaking it', async () => {
+    const harness = createHarness()
+    harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'After the send')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = harness.telegram.sendMessage.bind(harness.telegram)
+    harness.telegram.sendMessage = async (...args) => {
+      await gate
+      return send(...args)
+    }
+    const blocker = harness.outbox.send(undefined, 'held send')
+    const creating = harness.topics.ensure('session-a', 'After the send')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(harness.telegram.createAttempts).toBe(0)
+    release?.()
+    await blocker
+    await creating
+    expect(harness.telegram.createAttempts).toBe(1)
+  })
+
+  it('retains an idle marker decided during suspension and applies it after verification', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Idle Marker')
+    await harness.topics.ensure('session-a', 'Idle Marker')
+    session.push(turnStart(1))
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    harness.state.setAudience(false, 'test suspension')
+    session.push(turnEnd(1))
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    harness.state.setAudience(true)
+    harness.topics.retryPendingTitles()
+    await harness.outbox.idle()
+    expect(harness.telegram.topicEdits.at(-1)?.name).toBe('💤 Idle Marker')
+  })
+
+  it('does not restart typing from a step queued after its turn ended', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Step after end')
+    await harness.topics.ensure('session-a', 'Step after end')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const action = harness.telegram.sendChatAction.bind(harness.telegram)
+    harness.telegram.sendChatAction = async (...args) => {
+      await gate
+      return action(...args)
+    }
+    // Hold the pump so every queued typing action dispatches after the turn end.
+    harness.outbox.typing(1)
+    session.push(turnStart(1), turnEnd(1), event('step/start', { turn: 1 }, 20))
+    for (const sessionEvent of session.events) harness.observer.observe(session, sessionEvent)
+    // The turn-end handler has stopped typing and is only waiting on its completion
+    // send; release the pump now so the queued typing action can dispatch.
+    await waitFor(() => harness.observer.openTurn('session-a') === undefined)
+    release?.()
+    await harness.observer.idle()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await harness.outbox.idle()
+    // Only the direct blocker action reached Telegram; the ended turn's queued
+    // typing action stays dropped even after the late step.
+    expect(harness.telegram.actions).toHaveLength(1)
+  })
+
+  it('never creates a topic for a child session identified by header.parentSession', async () => {
+    const harness = createHarness()
+    const child = harness.sessions.add(new FakeSession('child', { parentSession: 'parent' }))
+    harness.titles.titles.set('child', 'Child')
+    child.push(turnStart(1), assistant(1, 'child text'), turnEnd(1))
+    for (const sessionEvent of child.events) harness.observer.observe(child, sessionEvent)
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.topics).toEqual([])
+    expect(harness.telegram.sent).toEqual([])
+  })
+
+  it('delivers a retained agent error as one trimmed message', async () => {
+    const harness = createHarness({ maxTextChars: 100 })
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.observer.observeAgentError({ id: 'session-a', session }, 1, new Error('x'.repeat(500)))
+    await waitFor(() => harness.telegram.sent.length > 0)
+    await harness.outbox.idle()
+    const sent = harness.telegram.sent.filter((message) => message.text.includes('Session error'))
+    expect(sent).toHaveLength(1)
+    expect([...(sent[0]?.text ?? '')].length).toBeLessThanOrEqual(100)
+    expect(sent[0]?.text.endsWith(TRIM_MARKER)).toBe(true)
+  })
+})
 /** Poll a condition with real time; the observer queues are microtask-driven. */
 async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
   const start = Date.now()

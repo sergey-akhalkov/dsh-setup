@@ -14,6 +14,8 @@ export declare const MAX_BACKOFF_MS = 60000;
 export interface PollLoopOptions {
     readonly getUpdates: (offset: number | undefined, timeoutSec: number, signal: AbortSignal) => Promise<TelegramUpdate[]>;
     readonly currentOffset: () => number;
+    /** The durable staging cursor for fetches; defaults to the committed offset. */
+    readonly stagingOffset?: () => number;
     /** True when Telegram may have reset update ids after a quiet interval. */
     readonly shouldResetCursor?: () => boolean;
     /** Stage the page durably and run the drain before the next poll. */

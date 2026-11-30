@@ -31,8 +31,15 @@ export interface OutboxOptions {
 }
 /** The marker appended when a message is trimmed to the configured cap. */
 export declare const TRIM_MARKER = "\n\n[\u2026 trimmed]";
-/** Trim text to a character budget, marking the cut. */
+/** Trim text to a character and UTF-16 budget, marking the cut and keeping surrogates whole. */
 export declare function trimText(text: string, maxChars: number): string;
+/** A definitive send failure after an accepted prefix; the undelivered suffix is carried. */
+export declare class PartialSendError extends TelegramError {
+    readonly delivered: number;
+    readonly remaining: readonly string[];
+    readonly name = "PartialSendError";
+    constructor(error: TelegramError, delivered: number, remaining: readonly string[]);
+}
 /** Per-group outbound queue. */
 export declare class Outbox {
     private readonly client;
@@ -49,9 +56,12 @@ export declare class Outbox {
     private closed;
     private queue;
     private running;
+    /** One while a queued job is executing, so a repair reserves in place. */
+    private inJob;
     private waiters;
     private nextAllowedAt;
     private editToken;
+    private editSeq;
     private readonly editJobs;
     private readonly pendingEdits;
     private readonly scheduledEdits;
@@ -76,7 +86,11 @@ export declare class Outbox {
     get deliveryEnabled(): boolean;
     /** Publish a Telegram retry_after deadline to the shared group queue. */
     deferGroup(retryAfterMs: number): void;
-    /** Reserve one group slot for a caller outside the queue (topic creation). */
+    /**
+     * Reserve one group slot for topic creation. An ordinary creation waits its
+     * FIFO turn so it never overtakes queued sends; a repair already running in a
+     * job reserves its next slot in place instead of enqueueing behind itself.
+     */
     reserveSlot(): Promise<void>;
     /** Send one new message, trimming it to the configured cap. */
     send(threadId: number | undefined, text: string, options?: {
@@ -106,6 +120,8 @@ export declare class Outbox {
         readonly maxChars?: number;
         readonly force?: boolean;
         readonly format?: 'html';
+        /** The text is already Telegram HTML (a carried part), not Markdown source. */
+        readonly html?: boolean;
         readonly single?: boolean;
     }): Promise<number>;
     /** Edit one message through the same gate, group budget, and trimming rule. */

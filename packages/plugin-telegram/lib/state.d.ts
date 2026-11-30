@@ -122,14 +122,16 @@ export interface BridgeState {
     archiveRenames: Record<string, ArchiveRenameRecord>;
     /** Recent question callback ids, persisted with their selection change. */
     callbackReceipts: string[];
+    /** Archived prompt settlements already reported by archive reconciliation. */
+    archiveReported: string[];
     deliverySuspended: boolean;
     suspensionReason?: string;
 }
 /** One owner notice waiting for delivery to reopen. */
 export interface PendingNotice {
     readonly id: string;
-    /** The group this notice must be delivered in; never crosses a rebind. */
-    readonly chatId?: number;
+    /** The group this notice must be delivered in; a legacy unscoped notice is retired. */
+    readonly chatId: number;
     readonly threadId?: number;
     readonly text: string;
     readonly createdAt: number;

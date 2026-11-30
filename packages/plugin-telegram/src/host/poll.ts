@@ -22,6 +22,8 @@ export interface PollLoopOptions {
     signal: AbortSignal,
   ) => Promise<TelegramUpdate[]>
   readonly currentOffset: () => number
+  /** The durable staging cursor for fetches; defaults to the committed offset. */
+  readonly stagingOffset?: () => number
   /** True when Telegram may have reset update ids after a quiet interval. */
   readonly shouldResetCursor?: () => boolean
   /** Stage the page durably and run the drain before the next poll. */
@@ -95,9 +97,10 @@ export class PollLoop {
         this.options.onGap?.()
       }
       const offset = this.options.currentOffset()
+      const staging = this.options.stagingOffset?.() ?? offset
       const reset = this.options.shouldResetCursor?.() === true
       const updates = await this.options.getUpdates(
-        reset ? undefined : offset === 0 ? undefined : offset,
+        reset ? undefined : staging === 0 ? undefined : staging,
         this.options.pollTimeoutSec,
         controller.signal,
       )

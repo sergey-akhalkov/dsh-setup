@@ -3,20 +3,40 @@
  * short-term per-chat spacing, `retry_after`, coalesced topic-name edits,
  * typing actions, and session-text splitting.
  */
-import { formatTelegramHtml, isParseEntitiesError, splitFormattedHtml, splitPlainText, stripTelegramHtml, trimFormattedHtml, } from './format.js';
+import { formatTelegramHtml, isParseEntitiesError, splitFormattedHtml, splitPlainText, stripTelegramHtml, TELEGRAM_TEXT_LIMIT, trimFormattedHtml, } from './format.js';
 import { TelegramError } from './telegram-client.js';
 /** The marker appended when a message is trimmed to the configured cap. */
 export const TRIM_MARKER = '\n\n[… trimmed]';
-/** Trim text to a character budget, marking the cut. */
+/** Trim text to a character and UTF-16 budget, marking the cut and keeping surrogates whole. */
 export function trimText(text, maxChars) {
     const characters = [...text];
-    if (characters.length <= maxChars)
+    if (characters.length <= maxChars && text.length <= TELEGRAM_TEXT_LIMIT)
         return text;
     if (maxChars <= 0)
         return '';
     const marker = maxChars < [...TRIM_MARKER].length ? '…' : TRIM_MARKER;
-    const room = Math.max(0, maxChars - [...marker].length);
-    return `${characters.slice(0, room).join('')}${marker}`;
+    const roomChars = Math.max(0, maxChars - [...marker].length);
+    const roomUnits = Math.max(0, TELEGRAM_TEXT_LIMIT - marker.length);
+    const kept = [];
+    let units = 0;
+    for (const character of characters) {
+        if (kept.length >= roomChars || units + character.length > roomUnits)
+            break;
+        kept.push(character);
+        units += character.length;
+    }
+    return `${kept.join('')}${marker}`;
+}
+/** A definitive send failure after an accepted prefix; the undelivered suffix is carried. */
+export class PartialSendError extends TelegramError {
+    delivered;
+    remaining;
+    name = 'PartialSendError';
+    constructor(error, delivered, remaining) {
+        super(error.code, error.message, error.retryAfterMs, error.status);
+        this.delivered = delivered;
+        this.remaining = remaining;
+    }
 }
 const DEFAULT_MIN_INTERVAL_MS = 3000;
 const DEFAULT_TYPING_INTERVAL_MS = 5000;
@@ -36,9 +56,12 @@ export class Outbox {
     closed = false;
     queue = [];
     running = false;
+    /** One while a queued job is executing, so a repair reserves in place. */
+    inJob = 0;
     waiters = [];
     nextAllowedAt = 0;
     editToken = 0;
+    editSeq = 0;
     editJobs = new Map();
     pendingEdits = new Map();
     scheduledEdits = new Set();
@@ -104,9 +127,17 @@ export class Outbox {
     deferGroup(retryAfterMs) {
         this.nextAllowedAt = Math.max(this.nextAllowedAt, this.now() + retryAfterMs);
     }
-    /** Reserve one group slot for a caller outside the queue (topic creation). */
+    /**
+     * Reserve one group slot for topic creation. An ordinary creation waits its
+     * FIFO turn so it never overtakes queued sends; a repair already running in a
+     * job reserves its next slot in place instead of enqueueing behind itself.
+     */
     async reserveSlot() {
-        await this.gate();
+        if (this.inJob > 0) {
+            await this.gate();
+            return;
+        }
+        await this.enqueue(async () => undefined);
     }
     /** Send one new message, trimming it to the configured cap. */
     send(threadId, text, options = {}) {
@@ -136,12 +167,21 @@ export class Outbox {
      * prefix reports the count instead of replaying it.
      */
     sendResolved(resolveThread, text, options = {}) {
-        const parseHtml = options.format === 'html';
+        const parseHtml = options.format === 'html' || options.html === true;
         const maxChars = options.maxChars ?? 3500;
         let prepared;
         if (options.single === true) {
-            const one = this.prepare(text, maxChars, parseHtml);
+            let one;
+            if (options.html === true) {
+                one = trimFormattedHtml(text, maxChars, TRIM_MARKER);
+            }
+            else {
+                one = this.prepare(text, maxChars, parseHtml);
+            }
             prepared = one === '' ? [] : [one];
+        }
+        else if (options.html === true) {
+            prepared = splitFormattedHtml(text, maxChars);
         }
         else {
             prepared = this.prepareParts(text, maxChars, parseHtml);
@@ -168,6 +208,14 @@ export class Outbox {
                     // An accepted prefix stands: never resend it from a later recovery.
                     if (delivered > 0) {
                         this.onWarning?.(`message delivery stopped after ${String(delivered)} accepted part(s): ${error instanceof Error ? error.message : String(error)}`);
+                        // A definitive rejection can carry the undelivered suffix; an unknown
+                        // outcome must not be resent, so only its accepted prefix is reported.
+                        if (error instanceof TelegramError &&
+                            error.code !== 'network' &&
+                            error.code !== 'server' &&
+                            error.code !== 'aborted') {
+                            throw new PartialSendError(error, delivered, prepared.slice(index));
+                        }
                         return delivered;
                     }
                     throw error;
@@ -177,7 +225,7 @@ export class Outbox {
                 delivered += 1;
             }
             return delivered;
-        }, force);
+        }, force, 0);
     }
     /** Edit one message through the same gate, group budget, and trimming rule. */
     editMessage(messageId, text, options = {}) {
@@ -201,7 +249,7 @@ export class Outbox {
                 this.applyFailurePolicy(error);
                 throw error;
             }
-        }, force);
+        }, force, false);
     }
     /**
      * Queue a quiet topic-name edit; only the latest name per topic is sent.
@@ -212,6 +260,7 @@ export class Outbox {
             return;
         this.pendingEdits.set(threadId, {
             name,
+            seq: ++this.editSeq,
             ...(options.onSuccess === undefined ? {} : { onSuccess: options.onSuccess }),
             ...(options.shouldRun === undefined ? {} : { shouldRun: options.shouldRun }),
         });
@@ -257,11 +306,16 @@ export class Outbox {
                                 this.report(error, 'topic rename');
                             }
                             else {
-                                // Carry the newest queued name to the replacement thread.
-                                const carried = this.pendingEdits.get(target) ?? next;
+                                // Carry only the newest queued name across the replacement: a later
+                                // edit already addressed to the new thread must win.
+                                const queued = this.pendingEdits.get(target);
+                                const carried = queued !== undefined && queued.seq > next.seq ? queued : next;
                                 this.pendingEdits.delete(target);
+                                const existing = this.pendingEdits.get(replacement);
                                 target = replacement;
-                                this.pendingEdits.set(target, carried);
+                                if (existing === undefined || carried.seq > existing.seq) {
+                                    this.pendingEdits.set(replacement, carried);
+                                }
                             }
                         }
                         else if (error instanceof TelegramError && error.code === 'rate-limited') {
@@ -430,13 +484,14 @@ export class Outbox {
             this.waiters.push(resolve);
         });
     }
-    enqueue(run, force = false) {
+    enqueue(run, force = false, cancelled = undefined) {
         if (this.closed)
             return Promise.reject(new TelegramError('suspended', 'bridge disposed'));
         return new Promise((resolve, reject) => {
             this.queue.push({
                 generation: this.generation,
                 force,
+                cancelled,
                 resolve: (value) => resolve(value),
                 reject,
                 run,
@@ -458,7 +513,7 @@ export class Outbox {
                     continue;
                 }
                 if (job.generation !== this.generation) {
-                    job.resolve(undefined);
+                    job.resolve(job.cancelled);
                     continue;
                 }
                 if (!job.force && !this.isEnabled()) {
@@ -467,7 +522,7 @@ export class Outbox {
                 }
                 await this.gate();
                 if (job.generation !== this.generation) {
-                    job.resolve(undefined);
+                    job.resolve(job.cancelled);
                     continue;
                 }
                 // Suspension can begin while this job waited for its slot.
@@ -475,12 +530,16 @@ export class Outbox {
                     job.reject(new TelegramError('suspended', 'delivery is suspended'));
                     continue;
                 }
+                this.inJob += 1;
                 try {
                     const value = await job.run();
                     job.resolve(value);
                 }
                 catch (error) {
                     job.reject(error);
+                }
+                finally {
+                    this.inJob -= 1;
                 }
             }
         }

@@ -27,6 +27,23 @@ export const ALLOWED_UPDATES = [
 function isRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+/** Whether the membership payload of one update is readable; an absent payload is fine. */
+function isMembershipPayloadValid(update) {
+    const membership = update.chat_member !== undefined ? update.chat_member : update.my_chat_member;
+    if (membership === undefined)
+        return true;
+    if (!isRecord(membership))
+        return false;
+    const chat = membership.chat;
+    const member = membership.new_chat_member;
+    if (!isRecord(chat) || typeof chat.id !== 'number' || !Number.isSafeInteger(chat.id)) {
+        return false;
+    }
+    if (!isRecord(member) || typeof member.status !== 'string')
+        return false;
+    const user = member.user;
+    return (isRecord(user) && typeof user.id === 'number' && Number.isSafeInteger(user.id) && user.id > 0);
+}
 /** Stable request-timeout classification without leaking the request URL. */
 function isTimeout(error) {
     return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
@@ -75,9 +92,11 @@ export class TelegramClient {
         }
         if (payload?.ok === true)
             return payload.result;
-        const description = payload !== undefined && typeof payload.description === 'string'
+        const rawDescription = payload !== undefined && typeof payload.description === 'string'
             ? payload.description
             : `HTTP ${String(response.status)}`;
+        // An upstream description can echo the request URL; never let it carry the token.
+        const description = rawDescription.replaceAll(this.token, '<redacted>');
         const status = payload?.error_code ?? response.status;
         const retryAfter = payload?.parameters?.retry_after;
         if (status === 401)
@@ -145,11 +164,18 @@ export class TelegramClient {
                 update.update_id > 0)) {
             throw new TelegramError('bad-request', 'getUpdates: malformed update array');
         }
-        return result;
+        // A malformed membership update is untrusted input; keep its id so the cursor
+        // advances but drop the unreadable membership payload instead of poisoning the
+        // page (bridge.ts would otherwise read a missing user id).
+        return result.map((update) => {
+            if (!isMembershipPayloadValid(update))
+                return { update_id: update.update_id };
+            return update;
+        });
     }
     /** Send one new message; session-derived text always disables link previews. */
-    sendMessage(chatId, text, options = {}) {
-        return this.call('sendMessage', {
+    async sendMessage(chatId, text, options = {}) {
+        const result = await this.call('sendMessage', {
             chat_id: chatId,
             text,
             link_preview_options: LINK_PREVIEW_DISABLED,
@@ -162,6 +188,18 @@ export class TelegramClient {
                 ? {}
                 : { reply_markup: { inline_keyboard: options.replyMarkup } }),
         });
+        // A missing receipt cannot prove delivery; classify it as an unknown outcome
+        // so no caller records or acknowledges a message that may not exist.
+        if (!isRecord(result) ||
+            typeof result.message_id !== 'number' ||
+            !Number.isSafeInteger(result.message_id) ||
+            result.message_id <= 0 ||
+            !isRecord(result.chat) ||
+            typeof result.chat.id !== 'number' ||
+            !Number.isSafeInteger(result.chat.id)) {
+            throw new TelegramError('network', 'sendMessage: no valid receipt');
+        }
+        return result;
     }
     /** Edit one message quietly; a null keyboard removes the inline keyboard. */
     editMessageText(chatId, messageId, text, options = {}) {

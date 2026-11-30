@@ -300,7 +300,11 @@ export function openTurnOf(events: readonly SessionEventLike[]): number | undefi
 
 /** Whether a session is a root session (not a subagent child or fork child). */
 export function isRootSession(session: SessionLike): boolean {
-  return session.header.origin !== 'subagent' && session.header.isSeeded !== true
+  return (
+    session.header.origin !== 'subagent' &&
+    session.header.isSeeded !== true &&
+    session.header.parentSession === undefined
+  )
 }
 
 /** The tool-call id a session event settles, for late-question checks. */

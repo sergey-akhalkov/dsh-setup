@@ -1,3 +1,8 @@
+/**
+ * Root-session observation: topic lifecycle, completion and error
+ * notifications, turn tracking for /stop, and archive reconciliation input.
+ */
+import { PartialSendError } from './outbox.js';
 import { assistantTextMessageOf, assistantTextMessageOfTurn, errorMessageOf, isRootSession, openTurnsOf, turnEndOf, } from './surfaces.js';
 import { TelegramError } from './telegram-client.js';
 import { displayTitle } from './title.js';
@@ -102,7 +107,8 @@ export class SessionObserver {
             const text = `❌ Session error (${sessionName(title, sessionId)}): ${errorMessageOf(error)}`;
             if (this.options.topics.currentThreadId(sessionId) === undefined) {
                 this.decideError(sessionId, turn, 'retained');
-                this.retainCompletion(sessionId, turn, text, title);
+                // A retained error notice keeps the single-message trim contract.
+                this.retainCompletion(sessionId, turn, text, title, false, true);
                 return;
             }
             this.decideError(sessionId, turn, 'sent');
@@ -226,10 +232,28 @@ export class SessionObserver {
                     sent = await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), attempted.text, {
                         maxChars: this.options.maxTextChars,
                         ...(attempted.format ? { format: 'html' } : {}),
+                        ...(attempted.preparedHtml === true ? { html: true } : {}),
                         ...(attempted.single ? { single: true } : {}),
                     });
                 }
                 catch (error) {
+                    if (error instanceof PartialSendError) {
+                        // A definitive rejection carries the first undelivered part; the
+                        // accepted prefix is never replayed, even when the code is deferred.
+                        const next = error.remaining[0];
+                        if (next === undefined) {
+                            this.removeRetained(queue, attempted);
+                            continue;
+                        }
+                        queue[0] = {
+                            turn: attempted.turn,
+                            text: next,
+                            format: false,
+                            single: attempted.single,
+                            preparedHtml: true,
+                        };
+                        return;
+                    }
                     // A suspension or a confirmed missing-thread shutdown keeps the head; the
                     // next activation drain retries it instead of dropping the turn.
                     if (error instanceof TelegramError &&
@@ -349,6 +373,13 @@ export class SessionObserver {
                 return;
             }
             if (event.type === 'step/start' && threadId !== undefined) {
+                // A step queued behind a turn end must not restart typing for a dead turn.
+                const stepTurn = readTurn(event);
+                if (stepTurn !== undefined &&
+                    (this.endedAtArrival.has(this.streamedKey(sessionId, stepTurn)) ||
+                        this.startedTurnsFor(sessionId).has(stepTurn) === false)) {
+                    return;
+                }
                 this.options.outbox.startTyping(threadId, sessionId);
                 return;
             }
@@ -449,6 +480,15 @@ export class SessionObserver {
                 return;
         }
         catch (error) {
+            // A definitive rejection after an accepted prefix keeps only its suffix,
+            // even when the code itself is deferred.
+            if (error instanceof PartialSendError) {
+                const next = error.remaining[0];
+                if (next === undefined)
+                    return;
+                this.retainCompletion(sessionId, turn, next, title, false, single, true);
+                return;
+            }
             // A suspension, or a missing thread whose repair closed delivery, defers
             // the text; an archived mapping and an unknown outcome are never retried.
             if (!(error instanceof TelegramError) ||
@@ -502,6 +542,16 @@ export class SessionObserver {
                 streamed.delivered.add(message.messageId);
         }
         catch (error) {
+            if (error instanceof PartialSendError) {
+                // The accepted prefix is delivered; carry only the first undelivered part,
+                // even when the rejection code itself is deferred.
+                streamed.delivered.add(message.messageId);
+                const next = error.remaining[0];
+                if (next !== undefined) {
+                    this.retainCompletion(sessionId, message.turn, next, this.options.titleFor(sessionId), false, false, true);
+                }
+                return;
+            }
             // The gate can close after arrival but before this queued send dispatches.
             if (error instanceof TelegramError &&
                 (error.code === 'suspended' || error.code === 'forbidden')) {
@@ -619,15 +669,16 @@ export class SessionObserver {
      * flushes it, so a mapping left `creating` by a reload or a failed retry still
      * delivers. The queue drains in turn order once the topic is active.
      */
-    retainCompletion(sessionId, turn, text, title, format = false, single = false) {
+    retainCompletion(sessionId, turn, text, title, format = false, single = false, preparedHtml = false) {
         if (this.options.topics.isArchived(sessionId))
             return;
         const queue = this.pendingCompletions.get(sessionId) ?? [];
         const existing = queue.findIndex((entry) => entry.turn === turn);
+        const entry = { turn, text, format, single, ...(preparedHtml ? { preparedHtml } : {}) };
         if (existing >= 0)
-            queue[existing] = { turn, text, format, single };
+            queue[existing] = entry;
         else
-            queue.push({ turn, text, format, single });
+            queue.push(entry);
         queue.sort((left, right) => left.turn - right.turn);
         this.pendingCompletions.set(sessionId, queue);
         void this.options.topics

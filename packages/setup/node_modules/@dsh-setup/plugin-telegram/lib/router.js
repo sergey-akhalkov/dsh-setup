@@ -83,14 +83,23 @@ function truncateText(text, limit) {
 }
 /** Parse `/command args`; undefined for ordinary text. */
 export function parseCommand(text) {
-    const match = /^\/([A-Za-z][A-Za-z0-9_-]*)(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$/.exec(text.trim());
+    const match = /^\/([A-Za-z][A-Za-z0-9_-]*)(?:@([A-Za-z0-9_]+))?(?:\s+(.*))?$/.exec(text.trim());
     if (match === null || match[1] === undefined)
         return undefined;
-    const rest = match[2]?.trim() ?? '';
+    const rest = match[3]?.trim() ?? '';
     return {
         command: match[1].toLowerCase(),
         args: rest === '' ? [] : rest.split(/\s+/),
+        ...(match[2] === undefined ? {} : { addressee: match[2] }),
     };
+}
+/** Whether one command is addressed to this bot (an absent addressee is universal). */
+function addressedToBot(command, botUsername) {
+    if (command.addressee === undefined)
+        return true;
+    if (botUsername === undefined)
+        return false;
+    return command.addressee.toLowerCase() === botUsername.toLowerCase();
 }
 /** Parse the numbered batch form: one line per question, stable 1-based numbers. */
 export function parseNumberedReply(text, questionCount) {
@@ -140,6 +149,11 @@ export function classifyMessage(message, context) {
     if (text === undefined)
         return { kind: 'ignore' };
     const command = parseCommand(text);
+    // A command addressed to another bot is inert here; it must not bind, stop, or
+    // cancel anything in this group.
+    if (command !== undefined && !addressedToBot(command, context.botUsername)) {
+        return { kind: 'ignore' };
+    }
     const activeBinding = context.boundChatId !== undefined && context.boundChatId === context.chatId;
     // The pre-binding exception: the owner's /start in the configured group binds it.
     if (command?.command === 'start' && !activeBinding)
@@ -174,9 +188,15 @@ export function classifyMessage(message, context) {
         ? parseActionMarker(quoted.text)
         : undefined;
     if (marker !== undefined) {
-        if (threadId === undefined)
+        if (threadId === undefined || quoted === undefined)
             return { kind: 'ignore' };
-        return { kind: 'reply', marker, text: text.trim(), threadId };
+        return {
+            kind: 'reply',
+            marker,
+            text: text.trim(),
+            threadId,
+            quotedMessageId: quoted.message_id,
+        };
     }
     if (command?.command === 'start')
         return { kind: 'start' };

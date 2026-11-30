@@ -9,7 +9,7 @@ export declare class TelegramError extends Error {
     readonly code: TelegramErrorCode;
     readonly retryAfterMs?: number | undefined;
     readonly status?: number | undefined;
-    readonly name = "TelegramError";
+    readonly name: string;
     constructor(code: TelegramErrorCode, message: string, retryAfterMs?: number | undefined, status?: number | undefined);
 }
 /** Minimal Telegram user. */

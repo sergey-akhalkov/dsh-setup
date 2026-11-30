@@ -10,6 +10,10 @@ import type { StateStore, TopicRecord } from './state.js';
 export declare class TopicCreationFailedError extends Error {
     readonly name = "TopicCreationFailedError";
 }
+/** The session has no Telegram destination by policy (child or archived). */
+export declare class TopicExcludedError extends Error {
+    readonly name = "TopicExcludedError";
+}
 /** Telegram's topic-name limit. */
 export declare const TOPIC_NAME_LIMIT = 128;
 /** The three topic states shown by the name marker. */
@@ -61,7 +65,9 @@ export declare class TopicManager {
     /** Whether the session is known archived, from its record or the workspace registry. */
     isArchived(sessionId: string): boolean;
     /** Read or create the topic for one session; an archived or failed one is not recreated. */
-    ensure(sessionId: string, title?: string): Promise<TopicRecord | undefined>;
+    ensure(sessionId: string, title?: string, 
+    /** The marker for a freshly created topic (a cold selected idle session). */
+    state?: 'working' | 'idle'): Promise<TopicRecord | undefined>;
     /** Run the one recorded automatic retry at startup or after connectivity recovers. */
     runRecordedRetries(): Promise<void>;
     /**
@@ -83,6 +89,8 @@ export declare class TopicManager {
     rename(sessionId: string, state: 'working' | 'idle'): void;
     /** Mark one session archived: persist the marker even while delivery is gated. */
     archive(sessionId: string): TopicRecord | undefined;
+    /** Apply markers deferred while delivery was closed. */
+    retryPendingTitles(): void;
     /** Retry every archive rename that has not reached Telegram yet. */
     retryPendingArchiveRenames(): void;
     /** The thread id for a notification send, resolved at dispatch: an active mapping only. */
@@ -98,6 +106,8 @@ export declare class TopicManager {
     private startCreating;
     private create;
     private rememberCreating;
+    /** Give a blocked attempt's one-shot retry back; a failed write keeps it consumed. */
+    private restoreRetryAllowance;
     private markFailed;
     private resolveTitle;
 }

@@ -16,6 +16,7 @@ import type { TopicManager } from './topics.js';
 export interface BridgeClient {
     getMe(): Promise<{
         readonly id: number;
+        readonly username?: string;
     }>;
     getChatMemberCount(chatId: number): Promise<number>;
     getChatMember(chatId: number, userId: number): Promise<{
@@ -73,6 +74,7 @@ export declare class Bridge {
     private readonly sleep;
     private poll;
     private botId;
+    private botUsername;
     private started;
     private stopped;
     private mode;
@@ -91,7 +93,9 @@ export declare class Bridge {
     private prepassRunning;
     private reportSending;
     private noticeSeq;
-    private startupArchiveReconciled;
+    /** One shared reconciliation pass; complete only after its writes and report. */
+    private archiveReconcile;
+    private archiveReconciled;
     /** Binding-mismatch prompts deferred for durable reconciliation this drain. */
     private readonly deferredThisDrain;
     constructor(options: BridgeOptions);
@@ -184,8 +188,13 @@ export declare class Bridge {
     private selectSession;
     private sendPanel;
     private rootSessions;
-    /** Reconcile stored topics and journal receipts against the archive registry. */
+    /**
+     * Share one archive reconciliation pass and mark it complete only after it
+     * succeeds; a failed pass stays retryable on the next verification.
+     */
     private reconcileArchives;
+    /** Reconcile stored topics and journal receipts against the archive registry. */
+    private runArchiveReconcile;
     private outboxGroup;
     private notice;
     private sendNotice;

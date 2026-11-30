@@ -213,6 +213,71 @@ describe('Telegram client over a local fake server', () => {
     await expect(client.getChatMember(-100, 42)).rejects.toMatchObject({ code: 'bad-request' })
   })
 
+  it('redacts the bot token from an upstream description', async () => {
+    const server = await startServer((_method, _body, response) =>
+      reply(response, 400, {
+        ok: false,
+        error_code: 400,
+        description: 'Bad Request: /botsecret-token/getChatMember was rejected',
+      }),
+    )
+    servers.push(server)
+    const client = new TelegramClient({ token: 'secret-token', baseUrl: server.url })
+    await expect(client.getChatMember(-100, 42)).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof TelegramError &&
+        error.message.includes('<redacted>') &&
+        !error.message.includes('secret-token'),
+    )
+  })
+
+  it('treats a null sendMessage receipt as an unknown outcome', async () => {
+    const server = await startServer((_method, _body, response) =>
+      reply(response, 200, { ok: true, result: null }),
+    )
+    servers.push(server)
+    const client = new TelegramClient({ token: 'token', baseUrl: server.url })
+    await expect(client.sendMessage(-100, 'text')).rejects.toMatchObject({
+      code: 'network',
+      message: 'sendMessage: no valid receipt',
+    })
+  })
+
+  it('drops a malformed membership update but keeps its id for the cursor', async () => {
+    const server = await startServer((_method, _body, response) =>
+      reply(response, 200, {
+        ok: true,
+        result: [
+          {
+            update_id: 7,
+            chat_member: {
+              chat: { id: -100 },
+              from: { id: 42 },
+              date: 0,
+              old_chat_member: { status: 'member', user: { id: 42 } },
+              new_chat_member: { status: 'left' },
+            },
+          },
+          {
+            update_id: 8,
+            my_chat_member: {
+              chat: { id: -100 },
+              from: { id: 42 },
+              date: 0,
+              old_chat_member: { status: 'administrator', user: { id: 900 } },
+              new_chat_member: { status: 'administrator', user: { id: 900 } },
+            },
+          },
+        ],
+      }),
+    )
+    servers.push(server)
+    const client = new TelegramClient({ token: 'token', baseUrl: server.url })
+    const updates = await client.getUpdates(undefined, 1)
+    expect(updates[0]).toEqual({ update_id: 7 })
+    expect(updates[1]?.my_chat_member?.new_chat_member.user.id).toBe(900)
+  })
+
   it('deletes messages through the local fake server', async () => {
     const server = await startServer((_method, _body, response) =>
       reply(response, 200, { ok: true, result: true }),

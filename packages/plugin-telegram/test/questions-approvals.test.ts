@@ -4,6 +4,7 @@ import { QuestionAnswerDeferredError } from '../src/host/questions.js'
 import { parseActionMarker, parseNumberedReply } from '../src/host/router.js'
 import { MAX_QUESTIONS, StateStore } from '../src/host/state.js'
 import type {
+  ApprovalOutcomeLike,
   AskUserQuestionAnswerLike,
   AskUserQuestionRequestLike,
   QuestionLike,
@@ -15,6 +16,7 @@ import {
   event,
   FakeSession,
   type Harness,
+  messageUpdate,
   networkError,
   questionReply,
   threadMissingError,
@@ -1991,5 +1993,95 @@ describe('section 4 rework regressions', () => {
     harness.bridge.stop()
     await expect(pending).rejects.toBe(NO_PROVIDER)
     expect(harness.state.state.questions[callRef]?.state).toBe('expired')
+  })
+
+  it('persists the repaired destination thread and accepts a reply quoted there', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Repaired question')
+    await harness.topics.ensure('session-a', 'Repaired question')
+    harness.telegram.sendErrors.push(threadMissingError())
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const pending = harness.questions.onRequest(
+      { agent: { id: 'session-a', session }, questions: [{ id: 'q1', question: 'Say it?' }] },
+      () => downstream.promise,
+    )
+    await waitFor(() =>
+      Object.values(harness.state.state.questions).some((record) => record.messageId !== null),
+    )
+    const record = Object.values(harness.state.state.questions)[0]
+    const repaired = harness.state.state.topics['session-a']?.threadId
+    expect(record?.threadId).toBe(repaired)
+    expect(record?.threadId).not.toBe(10)
+    const sent = firstMarker(harness)
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, {
+        text: 'here is my answer',
+        threadId: repaired,
+        chatId: harness.chatId,
+        replyTo: { text: sent.text, threadId: repaired, messageId: sent.messageId },
+      }),
+    ])
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: 'q1', selected: [], custom: 'here is my answer' }],
+    })
+  })
+
+  it('passes an excluded child a delayed downstream answer unchanged', async () => {
+    const harness = createHarness()
+    const child = harness.sessions.add(
+      new FakeSession('child-session', { parentSession: 'root-session' }),
+    )
+    const downstream = deferred<AskUserQuestionAnswerLike>()
+    const pending = harness.questions.onRequest(
+      {
+        agent: { id: 'child-session', session: child },
+        questions: [{ id: 'q1', question: 'Pick' }],
+      },
+      () => downstream.promise,
+    )
+    let settled = false
+    void pending.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      },
+    )
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(settled).toBe(false)
+    expect(harness.telegram.sent).toEqual([])
+    const answer = { answers: [{ id: 'q1', selected: ['Yes'] }] }
+    downstream.resolve(answer)
+    await expect(pending).resolves.toEqual(answer)
+  })
+
+  it('cancels an approval restart when the repaired mapping is archived', async () => {
+    const harness = createHarness({ maxTextChars: 120 })
+    const originalSend = harness.telegram.sendMessage.bind(harness.telegram)
+    let sends = 0
+    harness.telegram.sendMessage = (chatId, text, options = {}) => {
+      sends += 1
+      if (sends === 2) return Promise.reject(threadMissingError())
+      return originalSend(chatId, text, options)
+    }
+    const originalReplace = harness.topics.replaceMissingThread.bind(harness.topics)
+    harness.topics.replaceMissingThread = async (sessionId) => {
+      const topic = await originalReplace(sessionId)
+      if (topic !== undefined) harness.topics.archive(sessionId)
+      return topic
+    }
+    const downstream = deferred<ApprovalOutcomeLike>()
+    const pending = harness.approvals.onRequest(
+      approvalRequest(harness, `${'scope line '.repeat(40)}FINAL CONDITION`),
+      () => downstream.promise,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(harness.telegram.edited.some((edit) => edit.keyboard !== undefined)).toBe(false)
+    // Archived before the form restarted: the call fails closed, without buttons.
+    await expect(pending).resolves.toBe('unavailable')
+    downstream.reject(new Error('the GUI declined'))
+    expect(harness.telegram.edited.some((edit) => edit.keyboard !== undefined)).toBe(false)
   })
 })

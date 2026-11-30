@@ -49,6 +49,8 @@ export interface ApprovalBrokerOptions {
   readonly ensureTopic: (
     sessionId: string,
   ) => Promise<{ readonly threadId: number | null } | undefined>
+  /** The live active unarchived thread; absent means no Telegram copy may land. */
+  readonly activeThread?: (sessionId: string) => number | undefined
   readonly approvalWaitMs: number
   readonly maxTextChars: number
   readonly actionableRetryMs?: number
@@ -473,6 +475,20 @@ export class ApprovalBroker {
     let replacementRestarts = 0
     for (let attempt = 0; attempt < 2; ) {
       if (offer.state !== 'open') return true
+      // The active unarchived mapping owns delivery; an archive cancels the rest.
+      const active = this.options.activeThread?.(offer.sessionId)
+      if (this.options.activeThread !== undefined) {
+        if (active === undefined) return false
+        if (active !== offer.threadId) {
+          // The topic was replaced or moved: restart the complete form in the
+          // active thread with a fresh copy before any button can exist.
+          offer.threadId = active
+          offer.copyId = this.generateId(6)
+          offer.messageId = null
+          offer.keyboardMessageId = null
+          resumeIndex = 0
+        }
+      }
       const marker = actionMarker(offer.callRef, offer.copyId)
       const text = renderApprovalText(offer)
       // Every part carries the call marker, so a reply to any scope part stays
@@ -500,7 +516,10 @@ export class ApprovalBroker {
             // any grant button exists.
             if (replacementRestarts >= 2) return false
             replacementRestarts += 1
-            offer.threadId = redirected
+            // The repaired thread must still be the active, unarchived mapping.
+            const repaired = this.options.activeThread?.(offer.sessionId)
+            if (this.options.activeThread !== undefined && repaired === undefined) return false
+            offer.threadId = repaired ?? redirected
             offer.copyId = this.generateId(6)
             offer.messageId = null
             offer.keyboardMessageId = null
@@ -518,8 +537,14 @@ export class ApprovalBroker {
           await this.reconcileLateCopy(offer)
           return true
         }
-        // All scope parts reached the same thread: only now enable the buttons.
+        // All scope parts reached the same thread: only now enable the buttons,
+        // and only while that thread is still the active unarchived mapping.
         if (lastSentId !== null) {
+          const current = this.options.activeThread?.(offer.sessionId)
+          if (this.options.activeThread !== undefined) {
+            if (current === undefined) return false
+            if (current !== offer.threadId) return false
+          }
           const enabled = await this.enableKeyboard(
             offer,
             lastSentId,
