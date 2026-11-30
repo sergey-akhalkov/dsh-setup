@@ -363,13 +363,14 @@ describe('outbound queue', () => {
   })
 
   it('applies the UTF-16 ceiling to single-message trims and keeps emoji whole', () => {
+    const unpaired = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u
     const trimmed = trimText('😀'.repeat(2500), 3500)
     expect(trimmed.length).toBeLessThanOrEqual(4096)
-    expect(trimmed.isWellFormed()).toBe(true)
+    expect(unpaired.test(trimmed)).toBe(false)
     expect(trimmed.endsWith(TRIM_MARKER)).toBe(true)
     const html = trimFormattedHtml('😀'.repeat(2500), 3500, TRIM_MARKER)
     expect(html.length).toBeLessThanOrEqual(4096)
-    expect(html.isWellFormed()).toBe(true)
+    expect(unpaired.test(html)).toBe(false)
     expect(html.endsWith(TRIM_MARKER)).toBe(true)
   })
 

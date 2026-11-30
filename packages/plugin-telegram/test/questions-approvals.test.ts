@@ -2010,7 +2010,7 @@ describe('section 4 rework regressions', () => {
       Object.values(harness.state.state.questions).some((record) => record.messageId !== null),
     )
     const record = Object.values(harness.state.state.questions)[0]
-    const repaired = harness.state.state.topics['session-a']?.threadId
+    const repaired = harness.state.state.topics['session-a']?.threadId ?? undefined
     expect(record?.threadId).toBe(repaired)
     expect(record?.threadId).not.toBe(10)
     const sent = firstMarker(harness)

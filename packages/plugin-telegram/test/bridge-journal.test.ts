@@ -430,7 +430,7 @@ describe('startup delivery gate and durable page handling', () => {
     expect(pending.telegram.topics).toEqual([])
     expect(pending.telegram.sent).toEqual([])
 
-    let release: ((value: { readonly id: number }) => void) | undefined
+    let release: ((value: { readonly id: number; readonly username: string }) => void) | undefined
     pending.telegram.getMe = () =>
       new Promise((resolve) => {
         release = resolve
@@ -439,7 +439,7 @@ describe('startup delivery gate and durable page handling', () => {
     pending.observer.observe(session, turnStart(2))
     await pending.observer.idle()
     expect(pending.telegram.topics).toEqual([])
-    release?.({ id: pending.botId })
+    release?.({ id: pending.botId, username: pending.telegram.botUsername })
     await starting
     expect(pending.bridge.stateMode).toBe('active')
 
@@ -459,14 +459,14 @@ describe('startup delivery gate and durable page handling', () => {
 
   it('does not start a poll when the bridge is unloaded during identity verification', async () => {
     const harness = createHarness({ startPolling: true })
-    let release: ((value: { readonly id: number }) => void) | undefined
+    let release: ((value: { readonly id: number; readonly username: string }) => void) | undefined
     harness.telegram.getMe = () =>
       new Promise((resolve) => {
         release = resolve
       })
     const starting = harness.bridge.start()
     harness.bridge.stop()
-    release?.({ id: harness.botId })
+    release?.({ id: harness.botId, username: harness.telegram.botUsername })
     await starting
     expect(harness.telegram.pollAttempts).toBe(0)
     expect(harness.bridge.stateMode).toBe('stopped')
@@ -1807,7 +1807,7 @@ describe('additional security regressions', () => {
       attempts += 1
       return attempts === 1
         ? Promise.reject(new TelegramError('network', 'identity down'))
-        : Promise.resolve({ id: harness.botId })
+        : Promise.resolve({ id: harness.botId, username: harness.telegram.botUsername })
     }
     await harness.bridge.start()
     expect(attempts).toBe(2)

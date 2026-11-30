@@ -2470,8 +2470,8 @@ describe('due review feed', () => {
         feed = await readFeed()
         return feed.live.some((entry) => entry.definition === 'integration-review')
       })
-      expect(feed.due?.some((entry) => entry.definition === 'integration-review')).toBe(false)
-      expect(feed.live.find((entry) => entry.definition === 'integration-review')).toMatchObject({
+      expect(feed?.due?.some((entry) => entry.definition === 'integration-review')).toBe(false)
+      expect(feed?.live.find((entry) => entry.definition === 'integration-review')).toMatchObject({
         session: 'session-1',
         change: 'auth',
         unit: 'integration',

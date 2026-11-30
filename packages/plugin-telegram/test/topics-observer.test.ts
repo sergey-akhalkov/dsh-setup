@@ -3148,7 +3148,7 @@ describe('topic creation and marker regressions', () => {
   it('delivers a retained agent error as one trimmed message', async () => {
     const harness = createHarness({ maxTextChars: 100 })
     const session = harness.sessions.add(new FakeSession('session-a'))
-    harness.observer.observeAgentError({ id: 'session-a', session }, 1, new Error('x'.repeat(500)))
+    harness.observer.observeAgentError({ session }, 1, new Error('x'.repeat(500)))
     await waitFor(() => harness.telegram.sent.length > 0)
     await harness.outbox.idle()
     const sent = harness.telegram.sent.filter((message) => message.text.includes('Session error'))
