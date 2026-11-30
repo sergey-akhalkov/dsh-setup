@@ -756,6 +756,22 @@ async function settledWholeScopeOf(workspace, definition, step, change, timeoutM
     return readSettledReviewRound({ workspace, definition, step, change, digests });
 }
 /**
+ * The reviewed-inputs digest a whole-scope unit binds now, with the same rule the
+ * settlement gate uses: the change artifacts alone, or the artifacts plus the
+ * reviewed tree when the definition's evidence binds the current worktree. Due
+ * rows, live rows and settlements all compare this one identity.
+ */
+async function currentWholeScopeDigest(workspace, step, change, timeoutMs) {
+    const specDigest = await currentSpecDigest(workspace, change);
+    if (specDigest === undefined)
+        return undefined;
+    const bindsWorktree = step.evidence?.kind === 'record' && step.evidence.digest === 'current-worktree';
+    if (!bindsWorktree)
+        return specDigest;
+    const tree = await reviewInputTree(workspace, { dir: join(workspace, 'openspec', 'changes', change) }, defaultGit, AbortSignal.timeout(timeoutMs)).catch(() => undefined);
+    return tree === undefined ? undefined : reviewDigest({ scope: 'whole', specDigest, tree });
+}
+/**
  * The task or section unit settlement resolver. A lane verdict is historical
  * only while the reviewed digest is current: the same live digest a fresh
  * attempt would record proves the unit unchanged, so a settled FINDINGS or
@@ -3092,9 +3108,9 @@ export function apply(ctx, config = {}) {
                                 definition.settings.gate === 'review' &&
                                 dueStep !== undefined &&
                                 dueStep.review?.scope !== 'task') {
-                                // The artifact digest is the whole-scope obligation identity a
-                                // settled record must match to cover this row.
-                                const scopeDigest = await currentSpecDigest(workspace, contextName).catch(() => undefined);
+                                // The gate's phase-specific reviewed-inputs digest is the whole-
+                                // scope obligation identity a settlement must match to cover it.
+                                const scopeDigest = await currentWholeScopeDigest(workspace, dueStep, contextName, reviewTimeoutMs()).catch(() => undefined);
                                 recordDueReview(workspace, {
                                     session: input.session,
                                     change: contextName,
@@ -4602,6 +4618,7 @@ export function apply(ctx, config = {}) {
             attempt: status.attempt,
             settledAt: status.settledAt,
             stepId: status.stepId,
+            ...(status.digest === undefined ? {} : { digest: status.digest }),
         });
     };
     /**
@@ -4624,6 +4641,9 @@ export function apply(ctx, config = {}) {
             findings: record.findings.length,
             classes: concentratedFindingClasses(record.findings).classes,
             attempt: record.attempts ?? 1,
+            // A whole-scope record binds the reviewed inputs; a task record's digest
+            // is the unit digest and its coverage carries the identity instead.
+            ...(record.scope === 'task' || record.digest === '' ? {} : { digest: record.digest }),
             settledAt: Date.now(),
         });
     };
@@ -4812,8 +4832,11 @@ export function apply(ctx, config = {}) {
                 const tasks = numberedTasks(plan.text);
                 if (tasks.length === 0 || tasks.some((task) => !task.checked))
                     continue;
-                const digest = await currentSpecDigest(workspace, change).catch(() => undefined);
                 for (const definition of integration) {
+                    const step = definition.steps.find((entry) => entry.executor === 'review');
+                    if (step === undefined)
+                        continue;
+                    const digest = await currentWholeScopeDigest(workspace, step, change, reviewTimeoutMs()).catch(() => undefined);
                     recordDueReview(workspace, {
                         session,
                         change,
@@ -4849,6 +4872,7 @@ export function apply(ctx, config = {}) {
             candidatesFor: () => candidates,
             definitionsFor: () => definitions,
             previewFor: (runId) => reviewScheduler.previewFor(runId),
+            digestFor: (runId) => reviewScheduler.digestFor(runId),
         });
         const durable = await durableReviewsFor(workspace, definitions);
         const settled = mergeSettledReviews(settledReviewsByWorkspace.get(workspace) ?? [], durable, MAX_RETAINED_REVIEWS);
@@ -8118,7 +8142,7 @@ export function apply(ctx, config = {}) {
                     reviewStep.review?.scope !== 'task' &&
                     typeof current.context.name === 'string') {
                     const dueChange = current.context.name;
-                    const scopeDigest = await currentSpecDigest(workspace, dueChange).catch(() => undefined);
+                    const scopeDigest = await currentWholeScopeDigest(workspace, reviewStep, dueChange, reviewTimeoutMs()).catch(() => undefined);
                     recordDueReview(workspace, {
                         session: current.session,
                         change: dueChange,

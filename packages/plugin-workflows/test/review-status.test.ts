@@ -1244,6 +1244,43 @@ describe('due review units', () => {
     ).toEqual([])
   })
 
+  it('requires the reviewed digest for whole-scope live and settled coverage', () => {
+    const due: ReviewDueEntry = {
+      session: 'session-1',
+      change: CHANGE,
+      definition: 'integration-review',
+      unit: 'integration',
+      title: 'Integration review',
+      command: reviewStartCommand(CHANGE, 'integration-review'),
+      digest: 'd'.repeat(64),
+    }
+    const live: ReviewLiveEntry = {
+      session: 'session-1',
+      runId: 'run-1',
+      change: CHANGE,
+      definition: 'integration-review',
+      unit: 'integration',
+      title: 'Integration review',
+      state: 'live',
+      attempt: 1,
+      since: '2026-11-30T10:00:00.000Z',
+    }
+    // A live review without the bound digest cannot cover the row.
+    expect(uncoveredDueReviews([due], [live], [])).toEqual([due])
+    expect(uncoveredDueReviews([due], [{ ...live, digest: 'd'.repeat(64) }], [])).toEqual([])
+    const settled: ReviewSettledEntry = {
+      ...live,
+      state: 'settled',
+      verdict: 'PASS',
+      findings: 0,
+      classes: [],
+      digest: 'd'.repeat(64),
+      settledAt: '2026-11-30T11:00:00.000Z',
+    }
+    expect(uncoveredDueReviews([due], [], [settled])).toEqual([])
+    expect(uncoveredDueReviews([due], [], [{ ...settled, digest: 'e'.repeat(64) }])).toEqual([due])
+  })
+
   it('does not hide an expanded section behind a live review of its earlier tasks', () => {
     const due: ReviewDueEntry = {
       session: 'session-1',

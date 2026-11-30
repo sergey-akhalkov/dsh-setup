@@ -163,6 +163,8 @@ export interface ReviewSettlementFacts {
     readonly attempt: number;
     /** The executing review step, when the scheduler observed it. */
     readonly stepId?: string;
+    /** The reviewed-inputs digest the settled attempt bound, when known. */
+    readonly digest?: string;
     /** Epoch milliseconds when the settlement was observed. */
     readonly settledAt: number;
 }
@@ -181,6 +183,8 @@ export interface ReviewLiveSource {
     definitionsFor(workspace: string): readonly Definition[];
     /** The current attempt's bounded assignment preview for a running review. */
     previewFor?(runId: string): string | undefined;
+    /** The reviewed-inputs digest the current attempt bound, for coverage identity. */
+    digestFor?(runId: string): string | undefined;
 }
 /** The host service a feature plugin reads as `workflowsReviewStatus`. */
 export interface WorkflowsReviewStatusService {

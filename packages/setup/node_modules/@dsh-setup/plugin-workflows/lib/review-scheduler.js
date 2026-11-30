@@ -82,6 +82,8 @@ export class ReviewScheduler {
     lastSettled = new Map();
     /** The current attempt's bounded assignment preview per run id, for the live panel. */
     previews = new Map();
+    /** The reviewed-inputs digest each live attempt bound, for coverage identity. */
+    digests = new Map();
     /** Live reviews by complete identity, so the host admits before a snapshot. */
     liveRuns = new Map();
     liveKeys = new Map();
@@ -186,6 +188,10 @@ export class ReviewScheduler {
     /** The current attempt's bounded assignment preview, for the live panel. */
     previewFor(runId) {
         return this.previews.get(runId);
+    }
+    /** The reviewed-inputs digest the current attempt bound, for coverage identity. */
+    digestFor(runId) {
+        return this.digests.get(runId);
     }
     /** The run already covering this review, before any snapshot is prepared. */
     liveRun(input) {
@@ -332,6 +338,7 @@ export class ReviewScheduler {
                     });
                 }
                 this.previews.delete(entry.run.id);
+                this.digests.delete(entry.run.id);
                 if (!this.disposed) {
                     this.host.onSettled?.({
                         workspace: entry.workspace,
@@ -339,6 +346,7 @@ export class ReviewScheduler {
                         state,
                         attempt: Math.max(1, entry.file.attempts ?? 1),
                         stepId: entry.request.step.id,
+                        digest: entry.digest,
                         settledAt: Date.now(),
                         findings: settled?.findings ?? 0,
                         classes: settled?.classes ?? [],
@@ -399,6 +407,7 @@ export class ReviewScheduler {
         // A retry replaces the preview; a retry that never reaches rendering clears
         // the previous attempt's preview instead of republishing it.
         this.previews.delete(entry.run.id);
+        this.digests.set(entry.run.id, entry.digest);
         if (attempt.promptPreview !== undefined) {
             this.previews.set(entry.run.id, attempt.promptPreview);
         }
@@ -1017,6 +1026,7 @@ export class ReviewScheduler {
         this.liveKeys.clear();
         this.liveByRun.clear();
         this.previews.clear();
+        this.digests.clear();
         for (const entry of admitted) {
             if (!entry.started) {
                 // No child ever read this checkout: release it and its lease now.
@@ -1099,6 +1109,7 @@ export class ReviewScheduler {
                 cancelled: () => this.disposed || this.fenced.has(input.run.id),
             },
             ...(input.phase === undefined ? {} : { phase: input.phase }),
+            digest: input.digest,
             liveKey: key,
             waited: false,
             reprepared: false,

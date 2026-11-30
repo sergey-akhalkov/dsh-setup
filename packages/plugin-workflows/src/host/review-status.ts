@@ -228,6 +228,8 @@ export function forgetDueReviews(
  */
 export function liveReviewCovers(entry: ReviewLiveEntry, row: ReviewDueEntry): boolean {
   if (dueReviewKey(entry) !== dueReviewKey(row)) return false
+  // A whole-scope row is covered only by a review of the same reviewed inputs.
+  if (row.digest !== undefined) return entry.digest === row.digest
   if (entry.covered === undefined) return true
   const ids = entry.covered
   return (row.covered ?? []).every((id) => ids.includes(id))
@@ -279,6 +281,8 @@ export interface ReviewSettlementFacts {
   readonly attempt: number
   /** The executing review step, when the scheduler observed it. */
   readonly stepId?: string
+  /** The reviewed-inputs digest the settled attempt bound, when known. */
+  readonly digest?: string
   /** Epoch milliseconds when the settlement was observed. */
   readonly settledAt: number
 }
@@ -299,6 +303,8 @@ export interface ReviewLiveSource {
   definitionsFor(workspace: string): readonly Definition[]
   /** The current attempt's bounded assignment preview for a running review. */
   previewFor?(runId: string): string | undefined
+  /** The reviewed-inputs digest the current attempt bound, for coverage identity. */
+  digestFor?(runId: string): string | undefined
 }
 
 /** The host service a feature plugin reads as `workflowsReviewStatus`. */
@@ -611,6 +617,10 @@ export function live(workspace: string, source: ReviewLiveSource): ReviewLiveEnt
       ...(label === undefined ? {} : { label }),
       title: definition.name,
       ...(covered.length === 0 ? {} : { covered }),
+      ...(() => {
+        const digest = source.digestFor?.(run.id)
+        return digest === undefined ? {} : { digest }
+      })(),
       ...(preview === undefined ? {} : { prompt: sanitizeReviewText(preview) }),
       state: starting ? 'starting' : liveness.state,
       attempt: stored.attempts ?? liveness.attempt ?? 1,
@@ -653,6 +663,7 @@ export function settled(
     ...(label === undefined ? {} : { label }),
     title: definition.name,
     ...(covered.length === 0 ? {} : { covered }),
+    ...(facts.digest === undefined ? {} : { digest: facts.digest }),
     state: 'settled',
     attempt: Math.max(1, facts.attempt),
     since: new Date(run.createdAt).toISOString(),
@@ -715,7 +726,20 @@ export function mergeSettledReviews(
 ): ReviewSettledEntry[] {
   const byRun = new Map<string, ReviewSettledEntry>()
   for (const entry of [...memory, ...durable]) {
-    if (!byRun.has(entry.runId)) byRun.set(entry.runId, entry)
+    const prior = byRun.get(entry.runId)
+    if (prior === undefined) {
+      byRun.set(entry.runId, entry)
+      continue
+    }
+    // The in-memory row wins, but identity fields the durable record knows and
+    // the memory copy omitted are preserved: coverage must not lose the digest.
+    byRun.set(entry.runId, {
+      ...prior,
+      ...(prior.digest === undefined && entry.digest !== undefined ? { digest: entry.digest } : {}),
+      ...(prior.scopeDigest === undefined && entry.scopeDigest !== undefined
+        ? { scopeDigest: entry.scopeDigest }
+        : {}),
+    })
   }
   return [...byRun.values()]
     .sort((left, right) => Date.parse(right.settledAt) - Date.parse(left.settledAt))
