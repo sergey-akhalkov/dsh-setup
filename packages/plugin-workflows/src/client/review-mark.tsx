@@ -16,7 +16,7 @@ import {
 
 /**
  * The session row's review mark: the shell's own ongoing state dot while a review
- * the session owns is starting or running, and a static dashed ring while it
+ * the session owns is starting or running, and a static hollow ring while it
  * waits on a covering review. The seat renders only on an idle row, so it never
  * competes with the turn spinner; the mark is non-interactive and carries its
  * meaning in the accessible name and the tooltip.
@@ -70,7 +70,7 @@ export function useLiveReviews(
 
 const MARK_CSS = `
 .dsh-wf-review-mark { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none; }
-.dsh-wf-review-ring { box-sizing: border-box; width: 14px; height: 14px; border: 2px dashed var(--dsw-alias-label-secondary); border-radius: 50%; }
+.dsh-wf-review-ring { box-sizing: border-box; width: 12px; height: 12px; border: 1.5px solid var(--dsw-alias-label-secondary); border-radius: 50%; }
 `
 
 /** The `sidebar.session.row.leading` occupant: absent unless this session holds a review. */

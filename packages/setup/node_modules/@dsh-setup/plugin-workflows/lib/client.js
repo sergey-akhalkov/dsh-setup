@@ -14311,7 +14311,7 @@ window.__ModuleLoader__.load({
     }
     var MARK_CSS = `
     .dsh-wf-review-mark { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none; }
-    .dsh-wf-review-ring { box-sizing: border-box; width: 14px; height: 14px; border: 2px dashed var(--dsw-alias-label-secondary); border-radius: 50%; }
+    .dsh-wf-review-ring { box-sizing: border-box; width: 12px; height: 12px; border: 1.5px solid var(--dsw-alias-label-secondary); border-radius: 50%; }
     `;
     function SidebarReviewMark(props) {
       const entries = useLiveReviews(props.sessionId);
