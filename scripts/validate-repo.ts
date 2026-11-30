@@ -235,12 +235,38 @@ function checkComposition(problems: string[]): void {
   }
 }
 
+/** Every plugin package must be a root TypeScript project reference, or its build is skipped. */
+function checkProjectReferences(problems: string[]): void {
+  let referenced: Set<string>
+  try {
+    const config = JSON.parse(readFileSync(join(rootDir, 'tsconfig.json'), 'utf8')) as {
+      references?: readonly { path?: unknown }[]
+    }
+    referenced = new Set(
+      (config.references ?? [])
+        .map((entry) => (typeof entry.path === 'string' ? entry.path : ''))
+        .map((path) => path.replace(/^\.\//u, '').replace(/\/$/u, '')),
+    )
+  } catch (error) {
+    problems.push(`tsconfig.json: ${error instanceof Error ? error.message : String(error)}`)
+    return
+  }
+  for (const pkg of listPluginPackages()) {
+    // A package without its own tsconfig (the hand-maintained Codex fork) has no build to reference.
+    if (!existsSync(join(rootDir, pkg.relativeDir, 'tsconfig.json'))) continue
+    if (!referenced.has(pkg.relativeDir)) {
+      problems.push(`tsconfig.json: project references are missing ${pkg.relativeDir}`)
+    }
+  }
+}
+
 function main(): number {
   const problems: string[] = []
   checkManifests(problems)
   checkComposition(problems)
   checkInstaller(problems)
   checkDependencyInventory(problems)
+  checkProjectReferences(problems)
   const instructionFile = checkInstructionFile(problems)
 
   const files = readRepositoryFiles()

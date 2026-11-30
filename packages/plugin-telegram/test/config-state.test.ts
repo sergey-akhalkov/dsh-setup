@@ -91,6 +91,14 @@ describe('telegram bridge configuration', () => {
     expect(resolved.config.questionTtlMs).toBe(MAX_TIMER_MS)
   })
 
+  it('uses the documented poll and text defaults when omitted', () => {
+    const resolved = resolveConfig({ token: 'secret', ownerId: 42, chatId: -100 })
+    expect(resolved.kind).toBe('active')
+    if (resolved.kind !== 'active') return
+    expect(resolved.config.pollTimeoutSec).toBe(30)
+    expect(resolved.config.maxTextChars).toBe(3500)
+  })
+
   it('keeps the state file inside the Harness home', () => {
     expect(defaultStatePath({ DSH_HOME: 'relative-home' }, 'ignored')).toBe(
       join('relative-home', '.dsh-setup-telegram.json'),
@@ -197,6 +205,23 @@ describe('durable bridge state', () => {
     expect(store.state.topics[`archived-${String(MAX_ARCHIVED_TOPICS)}`]).toBeDefined()
     const reopened = new StateStore(path)
     expect(reopened.state.topics.live?.status).toBe('active')
+  })
+
+  it('keeps every live route above the archived cap', () => {
+    const path = tempPath()
+    const store = new StateStore(path)
+    const total = MAX_ARCHIVED_TOPICS + 5
+    store.save((state) => {
+      for (let index = 0; index < total; index += 1) {
+        const record = topic(`live-${String(index)}`, false)
+        record.threadId = 100 + index
+        state.topics[record.sessionId] = record
+      }
+    })
+    const reopened = new StateStore(path)
+    for (let index = 0; index < total; index += 1) {
+      expect(reopened.state.topics[`live-${String(index)}`]?.threadId).toBe(100 + index)
+    }
   })
 
   it('keeps the exact prompt text, resolved session id, thread, and request id in the journal', () => {

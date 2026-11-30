@@ -52,8 +52,8 @@ arrives in the newly configured group.
 | `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                              |
 | `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                           |
 | `maxTextChars`   | `3500`   | Per-part assistant-message/completion budget; longer text is split, capped at 4096                                        |
-| `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome                                                                      |
-| `questionTtlMs`  | `900000` | How long an actionable question message stays answerable                                                                  |
+| `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome; clamped to 2147483647 ms                                            |
+| `questionTtlMs`  | `900000` | How long an actionable question message stays answerable; clamped to 2147483647 ms                                        |
 
 Without a token, owner id, or chat id the bridge logs one informational line and makes no Telegram
 request. Durable routing state lives in `.dsh-setup-telegram.json` in the Harness home; a missing or
