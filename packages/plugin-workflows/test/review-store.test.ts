@@ -134,10 +134,13 @@ describe('live review wire', () => {
   it('decodes a due unit with no run or verdict and drops a malformed one', () => {
     const due = {
       session: 'session-a',
+      sessions: ['session-a', 'session-b'],
       change: 'show-review-status',
       definition: 'integration-review',
       unit: 'integration',
       title: 'Integration review',
+      covered: ['a', 'b'],
+      digest: 'd'.repeat(64),
       command:
         'workflows(action: "start", definitionId: "integration-review", change: "show-review-status")',
     }

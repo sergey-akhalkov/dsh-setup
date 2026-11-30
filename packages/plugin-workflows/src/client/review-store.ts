@@ -92,6 +92,12 @@ export interface DueReviewEntry {
   readonly title?: string
   /** The exact explicit start, e.g. `workflows(action: "start", ...)`. */
   readonly command: string
+  /** Every session that observed the obligation; `session` stays the first. */
+  readonly sessions?: readonly string[]
+  /** Checked task ids the obligation covers; its identity for a task unit. */
+  readonly covered?: readonly string[]
+  /** The reviewed-inputs digest the obligation is due at; its whole-scope identity. */
+  readonly digest?: string
   /** A due unit has no start time; present only when the host reports one. */
   readonly since?: string
 }
@@ -229,6 +235,13 @@ function decodeDueEntry(value: unknown): DueReviewEntry | undefined {
   const unitKey = nonEmpty(value.unitKey)
   const title = nonEmpty(value.title)
   const since = nonEmpty(value.since)
+  const digest = nonEmpty(value.digest)
+  const strings = (input: unknown): string[] =>
+    Array.isArray(input)
+      ? input.filter((entry): entry is string => typeof entry === 'string' && entry !== '')
+      : []
+  const sessions = strings(value.sessions)
+  const covered = strings(value.covered)
   return {
     state: 'due',
     session,
@@ -239,6 +252,9 @@ function decodeDueEntry(value: unknown): DueReviewEntry | undefined {
     ...(unitKey === undefined ? {} : { unitKey }),
     ...(title === undefined ? {} : { title }),
     command,
+    ...(sessions.length === 0 ? {} : { sessions }),
+    ...(covered.length === 0 ? {} : { covered }),
+    ...(digest === undefined ? {} : { digest }),
     ...(since === undefined ? {} : { since }),
   }
 }

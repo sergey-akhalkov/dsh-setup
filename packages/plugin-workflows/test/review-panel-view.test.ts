@@ -19,7 +19,7 @@ import {
   serializeDismissed,
   visibleReviews,
 } from '../src/client/review-panel-view.ts'
-import type { ReviewEntry } from '../src/client/review-store.ts'
+import type { DueReviewEntry, ReviewEntry } from '../src/client/review-store.ts'
 
 /**
  * The review panel's pure read model: the trigger wording and spinner, the
@@ -239,7 +239,17 @@ describe('review panel due units', () => {
   it('keeps a due row dismissal bound to its unit identity', () => {
     const entry = due()
     expect(reviewSignature(entry)).toBe(
-      'due|session-1|add-reviews-panel|integration-review|integration||',
+      'due|session-1|add-reviews-panel|integration-review|integration|||',
+    )
+    const obligation = entry as DueReviewEntry
+    // An unchanged obligation keeps its signature when the host re-observes it.
+    expect(reviewSignature({ ...obligation, since: '2026-11-30T11:00:00.000Z' })).toBe(
+      reviewSignature(obligation),
+    )
+    // Expanded coverage or a moved digest is a new obligation.
+    expect(reviewSignature({ ...obligation, covered: ['a'] })).not.toBe(reviewSignature(obligation))
+    expect(reviewSignature({ ...obligation, digest: 'd'.repeat(64) })).not.toBe(
+      reviewSignature(obligation),
     )
     expect(visibleReviews([entry], new Set([reviewSignature(entry)]))).toEqual([])
     // A different due unit of the same change stays visible.

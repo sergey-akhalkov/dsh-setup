@@ -13862,7 +13862,8 @@ window.__ModuleLoader__.load({
     }
     function reviewSignature(entry) {
       if (entry.state === "due") {
-        return `due|${entry.session}|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ""}|${entry.since ?? ""}`;
+        const covered = [...entry.covered ?? []].sort().join(",");
+        return `due|${entry.session}|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ""}|${covered}|${entry.digest ?? ""}`;
       }
       return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.state}|${String(entry.attempt)}`;
     }
@@ -14206,6 +14207,10 @@ window.__ModuleLoader__.load({
       const unitKey = nonEmpty(value2.unitKey);
       const title = nonEmpty(value2.title);
       const since = nonEmpty(value2.since);
+      const digest = nonEmpty(value2.digest);
+      const strings = (input) => Array.isArray(input) ? input.filter((entry) => typeof entry === "string" && entry !== "") : [];
+      const sessions = strings(value2.sessions);
+      const covered = strings(value2.covered);
       return {
         state: "due",
         session,
@@ -14216,6 +14221,9 @@ window.__ModuleLoader__.load({
         ...unitKey === void 0 ? {} : { unitKey },
         ...title === void 0 ? {} : { title },
         command,
+        ...sessions.length === 0 ? {} : { sessions },
+        ...covered.length === 0 ? {} : { covered },
+        ...digest === void 0 ? {} : { digest },
         ...since === void 0 ? {} : { since }
       };
     }
