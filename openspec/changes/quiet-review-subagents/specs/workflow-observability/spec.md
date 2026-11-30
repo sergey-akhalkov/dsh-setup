@@ -4,7 +4,7 @@
 
 ### Requirement: Live review header indicator
 
-The plugin SHALL contribute one session-header review indicator that is the review panel's trigger. The indicator SHALL render nothing when no review the session owns is visible: starting, live, or waiting, or a retained settled row. `N` SHALL be the live and waiting count when any exists, otherwise the retained settled count, and the indicator SHALL show `N reviews` (singular `1 review`). The ongoing spinner SHALL show only while a review is starting or running; a waiting-only or settled-only set SHALL show the static glyph. The count SHALL appear in the indicator's accessible name and the review states in its tooltip.
+The plugin SHALL contribute one session-header review indicator: the review panel's trigger, showing `N reviews` (singular `1 review`). It SHALL render nothing when no review the session owns is visible. `N` SHALL be the live and waiting count when any exists, otherwise the retained settled count. The spinner SHALL show only while a review is starting or running; waiting-only and settled-only sets SHALL show the static glyph. Its accessible name and tooltip SHALL carry the count and states.
 
 #### Scenario: Live review shows the indicator
 

@@ -5,12 +5,10 @@
 ### Requirement: Review header item
 
 The plugin SHALL render one session-header item showing `N reviews` (singular `1 review`) with the
-engine's subagent and background-job geometry: a 28px trigger, 12px typography and spacing, a 14px
-ongoing spinner while a visible review is starting or running (kept at narrow width), a static review
-glyph otherwise, and the same narrow-width collapse. The item SHALL render nothing when no visible
-review exists: no starting, live, or waiting review and no retained settled row. `N` SHALL be the
-live and waiting count when any exists, otherwise the retained settled count. Retained settled rows
-SHALL stay visible until dismissed or cleared. Click, Enter, and ArrowDown SHALL open the panel.
+subagent and background-job geometry: a 28px trigger, 12px type, a 14px spinner only while a review
+starts or runs, the static glyph otherwise, and the same narrow collapse. It SHALL render nothing —
+no text, no space — when no visible review exists. `N` SHALL be the live and waiting count when any
+exists, otherwise the retained settled count. Click, Enter, and ArrowDown SHALL open the panel.
 
 #### Scenario: Reviews render as the engine counters do
 
@@ -76,12 +74,10 @@ The preview SHALL be present on live entries only and released when the review s
 
 ### Requirement: Review panel history
 
-The panel SHALL retain recent settlements from the host's bounded live tail and from the durable
-terminal review records under `.dsh/workflows/records/**`, selecting the retained rows by settlement
-time, deduplicated by run id, and bounded to 200. The durable store keeps one latest record per unit,
-so a restart restores the latest surviving settlement of each unit, not every past run of it. A
-discarded or fenced run MUST NOT surface as PASS, and a terminal ERROR written before scheduler
-admission SHALL be retained.
+The panel SHALL retain recent settlements from the host's live tail and the durable records under
+`.dsh/workflows/records/**`, selected by settlement time, deduplicated by run id, and bounded to 200.
+The durable store keeps one latest record per unit, so a restart restores the latest surviving
+settlement of each unit. A discarded or fenced run MUST NOT surface as PASS.
 
 #### Scenario: Finished reviews stay until cleared
 
@@ -124,11 +120,9 @@ dismissal MUST NOT overwrite another tab's independent dismissal. New reviews SH
 ### Requirement: Review panel accessibility
 
 The panel MUST support keyboard operation, a focus trap, Escape and outside-pointer dismissal,
-`aria-expanded`/`aria-controls`, and reduced motion. Opening SHALL move focus into the dialog — the
-first visible enabled control — and Tab/Shift+Tab SHALL cycle only visible enabled controls inside
-it. Escape SHALL close the panel and restore focus to the header item. Clearing or dismissing the
-last visible row SHALL close the panel and move focus to the nearest surviving control in the
-session header, the next control or the previous one.
+`aria-expanded`/`aria-controls`, and reduced motion. Opening SHALL focus the first visible enabled
+control, and Tab/Shift+Tab SHALL cycle only visible enabled controls. Clearing or dismissing the last
+visible row SHALL close the panel and move focus to the nearest surviving session-header control.
 
 #### Scenario: Escape closes the panel
 
