@@ -2410,6 +2410,191 @@ describe('assistant text streaming', () => {
     await harness.outbox.idle()
     expect(harness.telegram.sent.filter((sent) => sent.text.includes('refused boom'))).toEqual([])
   })
+
+  it('drains a retained fallback when the topic reactivates during a cancelled send', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Reactivated drain')
+    harness.state.save((state) => {
+      state.topics['session-a'] = {
+        sessionId: 'session-a',
+        threadId: null,
+        title: 'Reactivated drain',
+        status: 'creating',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    session.push(turnStart(1), turnEnd(1))
+    harness.observer.observe(session, turnStart(1))
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record === undefined) return
+      record.status = 'active'
+      record.threadId = 10
+    })
+    const real = harness.outbox.sendResolved.bind(harness.outbox)
+    let calls = 0
+    let releaseCancelled: ((value: boolean) => void) | undefined
+    const spy = vi
+      .spyOn(harness.outbox, 'sendResolved')
+      .mockImplementation((resolveThread, text, options) => {
+        calls += 1
+        if (calls === 1) {
+          return new Promise<boolean>((resolve) => {
+            releaseCancelled = resolve
+          })
+        }
+        return real(resolveThread, text, options)
+      })
+    harness.observer.flushCompletion('session-a')
+    await waitFor(() => releaseCancelled !== undefined)
+    // The topic reactivates while the cancelled dispatch is still settling: no
+    // separate flush may be needed after the drain releases its flag.
+    harness.observer.flushCompletion('session-a')
+    releaseCancelled?.(false)
+    await waitFor(() => calls === 2)
+    await harness.outbox.idle()
+    expect(
+      harness.telegram.sent.filter(
+        (sent) => sent.text === '(the turn completed without assistant text)',
+      ),
+    ).toHaveLength(1)
+    spy.mockRestore()
+  })
+
+  it('keeps each notice when an older fallback overtakes a retained newer error', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Reordered queue')
+    harness.state.save((state) => {
+      state.topics['session-a'] = {
+        sessionId: 'session-a',
+        threadId: null,
+        title: 'Reordered queue',
+        status: 'creating',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    harness.observer.observe(session, turnStart(1))
+    harness.observer.observe(session, turnStart(2))
+    await harness.observer.idle()
+    session.push(turnEnd(2, 'error', { message: 'newer error' }))
+    harness.observer.observe(session, turnEnd(2, 'error', { message: 'newer error' }))
+    await harness.observer.idle()
+    // The newer error is retained while the topic is inactive.
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record === undefined) return
+      record.status = 'active'
+      record.threadId = 10
+    })
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = harness.telegram.sendMessage.bind(harness.telegram)
+    let attempts = 0
+    harness.telegram.sendMessage = async (...args) => {
+      attempts += 1
+      if (attempts === 1) await gate
+      return send(...args)
+    }
+    harness.observer.flushCompletion('session-a')
+    await waitFor(() => attempts === 1)
+    // The older fallback is retained while the newer error send is held; sorting
+    // moves it in front of the entry the drain is currently attempting.
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record !== undefined) record.status = 'failed'
+    })
+    session.push(turnEnd(1))
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record !== undefined) {
+        record.status = 'active'
+        record.threadId = 10
+      }
+    })
+    release?.()
+    await waitFor(() => harness.telegram.sent.length === 2)
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.filter((sent) => sent.text.includes('newer error'))).toHaveLength(
+      1,
+    )
+    expect(
+      harness.telegram.sent.filter(
+        (sent) => sent.text === '(the turn completed without assistant text)',
+      ),
+    ).toHaveLength(1)
+  })
+
+  it('keeps the working marker for an agent error arriving first after a reload', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Old title')
+    await harness.topics.ensure('session-a', 'Old title')
+    session.push(turnStart(1))
+    harness.titles.titles.set('session-a', 'New title')
+    const reloaded = new SessionObserver({
+      topics: harness.topics,
+      outbox: harness.outbox,
+      maxTextChars: 4096,
+      titleFor: () => 'New title',
+      warn: (line) => harness.warnings.push(line),
+      suspension: () => harness.state.deliveryEpoch(),
+    })
+    reloaded.observeAgentError({ session }, 1, new Error('after reload error'))
+    await reloaded.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.topicEdits.at(-1)?.name).toBe('⏳ New title')
+    expect(harness.telegram.sent.at(-1)?.text).toContain('after reload error')
+  })
+
+  it('keeps a later turn open when an older turn ends first after a reload', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Old title')
+    await harness.topics.ensure('session-a', 'Old title')
+    session.push(turnStart(1), turnStart(2), assistant(1, 'older completion', 15))
+    harness.titles.titles.set('session-a', 'Live title')
+    const reloaded = new SessionObserver({
+      topics: harness.topics,
+      outbox: harness.outbox,
+      maxTextChars: 4096,
+      titleFor: () => 'Live title',
+      warn: (line) => harness.warnings.push(line),
+      suspension: () => harness.state.deliveryEpoch(),
+    })
+    const olderEnd = turnEnd(1)
+    session.push(olderEnd)
+    reloaded.observe(session, olderEnd)
+    await reloaded.idle()
+    await harness.outbox.idle()
+    expect(reloaded.openTurn('session-a')).toBe(2)
+    expect(harness.telegram.topicEdits.at(-1)?.name).toBe('⏳ Live title')
+    expect(harness.telegram.sent.filter((sent) => sent.text === 'older completion')).toHaveLength(1)
+    const newerEnd = turnEnd(2)
+    session.push(newerEnd)
+    reloaded.observe(session, newerEnd)
+    await reloaded.idle()
+    await harness.outbox.idle()
+    expect(reloaded.openTurn('session-a')).toBeUndefined()
+    expect(harness.telegram.topicEdits.at(-1)?.name).toBe('💤 Live title')
+  })
 })
 /** Poll a condition with real time; the observer queues are microtask-driven. */
 async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
