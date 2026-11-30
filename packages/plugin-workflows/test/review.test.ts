@@ -714,6 +714,10 @@ describe('runReviewStep', () => {
     })
     const step = result.run.steps[0]
     expect(step?.state).toBe('blocked')
+    // The returned publication is the verified replacement, not the candidate.
+    expect(result.record?.verdict).toBe('FINDINGS')
+    expect(result.record?.findings).toHaveLength(3)
+    expect(result.recordPath).toBe(taskRecordPath())
     expect(step?.settlement).toMatchObject({ verdict: 'FINDINGS', findings: 3 })
     expect(step?.reason).toContain('security')
     expect(step?.reason).not.toContain('missing-test')
@@ -730,6 +734,9 @@ describe('runReviewStep', () => {
     const candidate = unsettled.run.steps[0]
     expect(candidate?.state).toBe('blocked')
     expect(candidate?.settlement).toBeUndefined()
+    // Nothing verified: no publication is reported at all.
+    expect(unsettled.record).toBeUndefined()
+    expect(unsettled.recordPath).toBeUndefined()
   })
 
   it('publishes no PASS when the committed approval cannot be written', async () => {
@@ -2554,12 +2561,11 @@ describe('whole-scope snapshot review', () => {
       renderPrompt: renderReviewPrompt,
     })
     // The verdict publishes for the frozen snapshot; the record is stale
-    // against the live edit, so the step stays open for the next round.
+    // against the live edit, so the step stays open for the next round and no
+    // verified publication is reported.
     expect(result.error).toBeUndefined()
-    expect(result.record?.verdict).toBe('PASS')
-    expect(result.record?.digest).toBe(digest)
-    expect(result.record?.reviewedTree).toBe(snapshot.tree)
-    expect(result.record?.worktreeDigest).toBeDefined()
+    expect(result.record).toBeUndefined()
+    expect(result.recordPath).toBeUndefined()
     expect(result.run.steps[0]?.state).toBe('blocked')
     expect(result.run.steps[0]?.reason).toContain('stale')
     await discardReviewSnapshot(root, key, defaultGit)

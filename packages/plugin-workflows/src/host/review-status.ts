@@ -14,7 +14,7 @@ import {
 import { localRecordError } from './projection.js'
 import { concentratedFindingClasses, sanitizeReviewText } from './review.js'
 import type { WorkflowRun } from './runs.js'
-import { taskOf } from './tasks.js'
+import { sectionRecordId, taskOf } from './tasks.js'
 import type { ReviewLiveness } from './tools.js'
 
 /**
@@ -476,10 +476,14 @@ export function sanitizeReviewTextForWorkspace(
   return sanitizeReviewText(safe, maximum)
 }
 
-/** The stable unit key a run's context names: a section key or one task id. */
+/** The stable unit key a run's context names: a section hash or one task id. */
 function unitKeyOf(context: Readonly<Record<string, unknown>>): string | undefined {
   const section = context.section
-  if (typeof section === 'string' && section !== '') return `section:${section}`
+  if (typeof section === 'string' && section !== '') {
+    // The public row carries only the synthetic record id, never headline text
+    // that a display sanitizer has not seen.
+    return `section:${sectionRecordId(section)}`
+  }
   const taskId = context.taskId
   if (typeof taskId === 'string' && taskId !== '') return `task:${taskId}`
   return undefined
@@ -765,7 +769,7 @@ export async function settledFromRecords(
       const label = nonEmpty(raw.sectionTitle) ?? taskId
       const unitKey =
         section !== undefined
-          ? `section:${section}`
+          ? `section:${sectionRecordId(section)}`
           : taskId !== undefined
             ? `task:${taskId}`
             : undefined

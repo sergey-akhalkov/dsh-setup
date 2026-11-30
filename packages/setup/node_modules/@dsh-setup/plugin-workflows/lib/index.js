@@ -765,6 +765,40 @@ function taskUnitSettlementOf(workspace, definition, step) {
     return async (change, unit) => {
         if (!CHANGE_NAME.test(change))
             return undefined;
+        // An oversized section dispatches per task: resolve each missing task's own
+        // record so its findings are not missed by the section-level lookup.
+        if (unit.section !== undefined && sectionUnitIdentity(change, unit) === undefined) {
+            const digests = await currentReviewUnitDigests({
+                workspace,
+                change,
+                step,
+                runGit: defaultGit,
+            }).catch(() => []);
+            for (const task of unit.missing) {
+                const settled = await readSettledReviewRound({
+                    workspace,
+                    definition,
+                    step,
+                    change,
+                    recordId: task.id,
+                });
+                if (settled === undefined || settled.verdict === 'PASS')
+                    continue;
+                if (!digests.includes(settled.digest))
+                    continue;
+                const classes = concentratedFindingClasses(settled.record.findings);
+                return {
+                    verdict: settled.verdict,
+                    digest: settled.digest,
+                    recordPath: settled.recordPath,
+                    ...(settled.record.failureClass === undefined
+                        ? {}
+                        : { failureClass: settled.record.failureClass }),
+                    ...(classes.classes.length === 0 ? {} : { classes }),
+                };
+            }
+            return undefined;
+        }
         const recordId = unit.section === undefined ? unit.missing[0]?.id : sectionRecordId(unit.section.key);
         if (recordId === undefined)
             return undefined;
@@ -955,14 +989,22 @@ async function reviewCloseStatus(workspace, change, definition, step, run, openR
     const live = [];
     const uncovered = [];
     for (const unit of units) {
-        const covering = liveUnitRuns(change, unit, openRuns, sectionUnitIdentity(change, unit) !== undefined);
-        if (covering.length > 0) {
-            for (const entry of covering)
-                if (!live.includes(entry.id))
-                    live.push(entry.id);
-            continue;
+        // An oversized section has no section identity: expand it into per-task
+        // units so coverage and the refusal name the task, never the rejected
+        // section selector.
+        const expanded = unit.section !== undefined && sectionUnitIdentity(change, unit) === undefined
+            ? unit.missing.map((task) => ({ covered: unit.covered, missing: [task] }))
+            : [unit];
+        for (const entryUnit of expanded) {
+            const covering = liveUnitRuns(change, entryUnit, openRuns, sectionUnitIdentity(change, entryUnit) !== undefined);
+            if (covering.length > 0) {
+                for (const entry of covering)
+                    if (!live.includes(entry.id))
+                        live.push(entry.id);
+                continue;
+            }
+            uncovered.push(reviewUnitText(change, entryUnit, { ...(rule === undefined ? {} : { rule }), openRuns }));
         }
-        uncovered.push(reviewUnitText(change, unit, { ...(rule === undefined ? {} : { rule }), openRuns }));
     }
     // A failed attempt leaves the unit due; its class and attempt count stay
     // visible in the refusal instead of being replaced by a fresh start. A due
@@ -1213,6 +1255,13 @@ export function apply(ctx, config = {}) {
      * before re-evaluating them.
      */
     const dueReviewsByWorkspace = new Map();
+    /**
+     * Whole-scope units this turn's trigger evaluation skipped (autostart off).
+     * The close steers only from this current evaluation, never from retained
+     * panel rows, which may belong to an earlier worktree.
+     */
+    const skippedWholeScope = new Set();
+    const skippedWholeScopeKey = (turn, change, definition) => `${String(turn)}\u0000${change}\u0000${definition}`;
     const recordDueReview = (workspace, entry) => {
         // Stamp the observation: a retained verdict older than it is history and
         // must not suppress the row the current evaluation found due.
@@ -2766,7 +2815,7 @@ export function apply(ctx, config = {}) {
                                             definition: definition.id,
                                             unit: 'tasks',
                                             ...(dueSection !== undefined
-                                                ? { unitKey: `section:${dueSection}` }
+                                                ? { unitKey: `section:${sectionRecordId(dueSection)}` }
                                                 : dueTaskId === undefined
                                                     ? {}
                                                     : { unitKey: `task:${dueTaskId}` }),
@@ -2781,10 +2830,10 @@ export function apply(ctx, config = {}) {
                                                     : { label: `${dueTask.number} ${dueTask.text}` }),
                                             title: definition.name,
                                             command: reviewStartCommand(capture, definition.id, dueSection !== undefined
-                                                ? `section: "${dueSection}"`
+                                                ? `section: ${JSON.stringify(dueSection)}`
                                                 : dueTaskId === undefined
                                                     ? undefined
-                                                    : `task: "${dueTaskId}"`),
+                                                    : `task: ${JSON.stringify(dueTaskId)}`),
                                         });
                                     }
                                     // Coverage is the returned run's persisted selection, not the
@@ -2950,6 +2999,9 @@ export function apply(ctx, config = {}) {
                                     title: definition.name,
                                     command: reviewStartCommand(contextName, definition.id),
                                 });
+                            }
+                            if (started.kind === 'skipped' && contextName !== undefined) {
+                                skippedWholeScope.add(skippedWholeScopeKey(input.turn, contextName, definition.id));
                             }
                             return outcome;
                         },
@@ -7361,7 +7413,7 @@ export function apply(ctx, config = {}) {
                                         unitKey: `task:${task.id}`,
                                         label: `${task.number} ${task.text}`,
                                         title: taskReview.name,
-                                        command: reviewStartCommand(change, taskReview.id, `task: "${task.id}"`),
+                                        command: reviewStartCommand(change, taskReview.id, `task: ${JSON.stringify(task.id)}`),
                                     });
                                 }
                                 return;
@@ -7377,7 +7429,7 @@ export function apply(ctx, config = {}) {
                                 unit: 'tasks',
                                 ...(section === undefined
                                     ? { unitKey: `task:${String(task?.id)}` }
-                                    : { unitKey: `section:${section.key}` }),
+                                    : { unitKey: `section:${sectionRecordId(section.key)}` }),
                                 ...(section !== undefined
                                     ? { label: section.title }
                                     : task !== undefined
@@ -7385,8 +7437,8 @@ export function apply(ctx, config = {}) {
                                         : {}),
                                 title: taskReview.name,
                                 command: reviewStartCommand(change, taskReview.id, section === undefined
-                                    ? `task: "${String(task?.id)}"`
-                                    : `section: "${section.key}"`),
+                                    ? `task: ${JSON.stringify(String(task?.id))}`
+                                    : `section: ${JSON.stringify(section.key)}`),
                             });
                         };
                         for (const change of closeChanges) {
@@ -7942,17 +7994,15 @@ export function apply(ctx, config = {}) {
                         }
                         const settled = await settledWholeScopeOf(workspace, definition, settledStep, name, reviewTimeoutMs());
                         if (settled === undefined) {
-                            // No current record: a whole-scope unit the trigger left due
-                            // (autostart off or a skipped start) refuses with its explicit
-                            // start instead of closing unstarted.
-                            const phase = settledStep.review?.phase === 'integration' ? 'integration' : 'spec';
-                            const dueRow = (dueReviewsByWorkspace.get(workspace) ?? []).find((entry) => entry.change === name &&
-                                entry.definition === definition.id &&
-                                entry.unit === phase);
-                            // A failed start keeps its own bounded refusal below.
-                            if (dueRow === undefined || dispatchFailure !== undefined)
+                            // No current record: steer only a whole-scope unit this turn's
+                            // trigger evaluation actually skipped (autostart off), never a
+                            // retained panel row and never a failed start, which keeps its
+                            // own bounded refusal below.
+                            if (!skippedWholeScope.has(skippedWholeScopeKey(payload.turn, name, definition.id)) ||
+                                dispatchFailure !== undefined) {
                                 continue;
-                            steer(`the close is refused: the ${definition.id} review for "${name}" is due and has not started; start it with ${dueRow.command}`);
+                            }
+                            steer(`the close is refused: the ${definition.id} review for "${name}" is due and has not started; start it with ${reviewStartCommand(name, definition.id)}`);
                             delivery.spend();
                             refusedThisClose = true;
                             break;
