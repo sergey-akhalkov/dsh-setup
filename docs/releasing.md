@@ -1,5 +1,8 @@
 # Releasing
 
+A push to `main` is not a release request: release only when the owner asks, and do not wait for CI
+when the local checks pass. The release below is the whole procedure for that ask.
+
 Each release publishes one artifact: the static plugin market directory (`index.json` plus icons)
 that the Discover tab reads. GitHub Pages serves it from the tagged commit, and every listed version
 is pinned to that commit. The release also publishes the one-command installer at
