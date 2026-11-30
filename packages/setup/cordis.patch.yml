@@ -381,6 +381,7 @@
         provider: codex-subagent
         model: gpt-6.2-astra
         reasoningEffort: xhigh
+    reviewAutostart: false
     reviewQueue:
       enabled: true
       maxAttempts: 3

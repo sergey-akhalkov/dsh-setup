@@ -2,7 +2,7 @@
 
 ## 1. Setting and dispatch — `packages/plugin-workflows/src/host/index.ts` (one lane: the schema and the dispatch share this file), `packages/setup/defaults.yml`
 
-- [ ] 1.1 Add `reviewAutostart` (boolean) to the workflows config schema and the dispatch: plugin default `true`, shipped setup default `false` (restate it in `packages/setup/defaults.yml`, `pnpm gen` the setup patch). Document both defaults in `docs/workflows.md`.
+- [x] 1.1 Add `reviewAutostart` (boolean) to the workflows config schema and the dispatch: plugin default `true`, shipped setup default `false` (restate it in `packages/setup/defaults.yml`, `pnpm gen` the setup patch). Document both defaults in `docs/workflows.md`.
 - [ ] 1.2 Suppress every automatic review start when the setting is false: both the change-event dispatch and the turn-close `dispatchDueUnits` path. Keep due-unit evaluation, the review panel row, the audit, and the close gate's bounded steering (it names the explicit start). An explicit `workflows` start is unchanged.
 - [ ] 1.3 Give the watcher-to-dispatch boundary a batch identity (a scan/sequence id on the event) so unit deduplication spans every path of one debounced batch; reset it after the batch. When enabled, at most one run per due unit per batch, skipping a unit whose settled record matches its digest.
 - [ ] 1.4 Tests: a change event and a real turn close with the setting false start no run for task, spec, and integration reviews while each due unit is still reported and the explicit start runs; two distinct path events in one batch select one run; a matching settled record starts none; a later batch starts one; the omitted-field behavior is tested for the standalone plugin default and the shipped setup override.

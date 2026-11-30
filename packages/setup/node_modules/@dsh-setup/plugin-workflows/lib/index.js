@@ -1040,12 +1040,17 @@ function configIssue(node, raw, path = []) {
 function boundedInteger(bounds) {
     return z.number().min(bounds[0]).max(bounds[1]).step(1);
 }
+/** Whether a start may run a reviewer: explicit always, automatic only when enabled. */
+export function reviewAutostartAllows(explicit, autostart) {
+    return explicit || autostart !== false;
+}
 const configSchema = z.object({
     allowIntent: z.boolean().default(false),
     maxRuns: z.natural().default(DEFAULT_MAX_RUNS),
     checkpointApplicability: z.any(),
     verify: z.any(),
     reviewers: z.any(),
+    reviewAutostart: z.boolean().default(true),
     reviewQueue: z.object({
         enabled: z.boolean().default(DEFAULT_REVIEW_QUEUE.enabled),
         concurrency: z.any(),
@@ -1103,6 +1108,9 @@ export function apply(ctx, config = {}) {
     }
     if (config.maxRuns !== undefined && (!Number.isInteger(config.maxRuns) || config.maxRuns < 1)) {
         throw new Error('workflows maxRuns must be a positive integer');
+    }
+    if (config.reviewAutostart !== undefined && typeof config.reviewAutostart !== 'boolean') {
+        throw new Error('workflows reviewAutostart must be a boolean');
     }
     const engineAllowIntent = config.allowIntent === true;
     const maxRuns = config.maxRuns ?? DEFAULT_MAX_RUNS;
@@ -5669,6 +5677,10 @@ export function apply(ctx, config = {}) {
      * lock after a fresh selection refresh and live-coverage check.
      */
     const startOrResumeReview = async (input) => {
+        // The shipped setup disables automatic review starts: a change event or a
+        // turn close leaves the unit due and the close gate names the explicit start.
+        if (!reviewAutostartAllows(input.explicit, config.reviewAutostart))
+            return { kind: 'skipped' };
         const entryGeneration = sessionGeneration(input.sessionId);
         const stoppedNow = () => input.signal?.aborted === true ||
             input.cancelled?.() === true ||

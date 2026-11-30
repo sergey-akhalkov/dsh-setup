@@ -1468,6 +1468,12 @@ export interface WorkflowsConfig {
   readonly reviewers?: Readonly<Record<string, unknown>>
   /** The review admission queue's validated settings. */
   readonly reviewQueue?: Readonly<Record<string, unknown>>
+  /**
+   * Whether a change event or a turn close may start a review run automatically.
+   * The plugin default is true; the shipped setup sets false so reviews start
+   * only from an explicit `workflows` call.
+   */
+  readonly reviewAutostart?: boolean
   /** The review display: quiet removes new external catalog rows; parent keeps them. */
   readonly reviewDisplay?: unknown
   /** The review executor's timeout settings. */
@@ -1525,12 +1531,18 @@ function boundedInteger(bounds: readonly [number, number]): ReturnType<typeof z.
   return z.number().min(bounds[0]).max(bounds[1]).step(1)
 }
 
+/** Whether a start may run a reviewer: explicit always, automatic only when enabled. */
+export function reviewAutostartAllows(explicit: boolean, autostart: boolean | undefined): boolean {
+  return explicit || autostart !== false
+}
+
 const configSchema: ReturnType<typeof z.object> = z.object({
   allowIntent: z.boolean().default(false),
   maxRuns: z.natural().default(DEFAULT_MAX_RUNS),
   checkpointApplicability: z.any(),
   verify: z.any(),
   reviewers: z.any(),
+  reviewAutostart: z.boolean().default(true),
   reviewQueue: z.object({
     enabled: z.boolean().default(DEFAULT_REVIEW_QUEUE.enabled),
     concurrency: z.any(),
@@ -1592,6 +1604,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   }
   if (config.maxRuns !== undefined && (!Number.isInteger(config.maxRuns) || config.maxRuns < 1)) {
     throw new Error('workflows maxRuns must be a positive integer')
+  }
+  if (config.reviewAutostart !== undefined && typeof config.reviewAutostart !== 'boolean') {
+    throw new Error('workflows reviewAutostart must be a boolean')
   }
   const engineAllowIntent = config.allowIntent === true
   const maxRuns = config.maxRuns ?? DEFAULT_MAX_RUNS
@@ -6851,6 +6866,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       cancelled?: () => boolean,
     ) => Promise<WorkflowRun>
   }): Promise<ReviewStartResult> => {
+    // The shipped setup disables automatic review starts: a change event or a
+    // turn close leaves the unit due and the close gate names the explicit start.
+    if (!reviewAutostartAllows(input.explicit, config.reviewAutostart)) return { kind: 'skipped' }
     const entryGeneration = sessionGeneration(input.sessionId)
     const stoppedNow = (): boolean =>
       input.signal?.aborted === true ||

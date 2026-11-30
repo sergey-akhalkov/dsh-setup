@@ -88,11 +88,19 @@ export interface WorkflowsConfig {
     readonly reviewers?: Readonly<Record<string, unknown>>;
     /** The review admission queue's validated settings. */
     readonly reviewQueue?: Readonly<Record<string, unknown>>;
+    /**
+     * Whether a change event or a turn close may start a review run automatically.
+     * The plugin default is true; the shipped setup sets false so reviews start
+     * only from an explicit `workflows` call.
+     */
+    readonly reviewAutostart?: boolean;
     /** The review display: quiet removes new external catalog rows; parent keeps them. */
     readonly reviewDisplay?: unknown;
     /** The review executor's timeout settings. */
     readonly timeouts?: Readonly<Record<string, unknown>>;
 }
+/** Whether a start may run a reviewer: explicit always, automatic only when enabled. */
+export declare function reviewAutostartAllows(explicit: boolean, autostart: boolean | undefined): boolean;
 /**
  * Cordis's schema hook. The review budget and timeout are volatile, so an
  * admission, retry, or attempt re-reads them through `resolveReviewQueue` /

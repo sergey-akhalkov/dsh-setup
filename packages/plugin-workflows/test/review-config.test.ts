@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { reviewAutostartAllows } from '../src/host/index.ts'
 import {
   DEFAULT_REVIEW_QUEUE,
   DEFAULT_REVIEW_TIMEOUT_MS,
@@ -8,6 +9,16 @@ import {
   resolveReviewTimeout,
 } from '../src/host/review.ts'
 import { type QueueRunFile, ReviewQueue } from '../src/host/review-queue.ts'
+
+describe('review autostart', () => {
+  it('allows explicit starts and follows the setting for automatic ones', () => {
+    expect(reviewAutostartAllows(true, false)).toBe(true)
+    expect(reviewAutostartAllows(true, undefined)).toBe(true)
+    expect(reviewAutostartAllows(false, undefined)).toBe(true)
+    expect(reviewAutostartAllows(false, true)).toBe(true)
+    expect(reviewAutostartAllows(false, false)).toBe(false)
+  })
+})
 
 describe('reviewers config', () => {
   it('defaults to an empty map and keeps a valid reviewer', () => {

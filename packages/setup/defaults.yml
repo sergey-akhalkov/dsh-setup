@@ -260,6 +260,9 @@
         provider: codex-subagent
         model: gpt-6.2-astra
         reasoningEffort: xhigh
+    # Reviews start only from an explicit workflows call; the close gate and the
+    # panel still report every due unit. Set true to restore automatic starts.
+    reviewAutostart: false
     reviewQueue:
       enabled: true
       maxAttempts: 3
