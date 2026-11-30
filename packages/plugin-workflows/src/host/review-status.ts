@@ -66,6 +66,10 @@ export interface ReviewLiveEntry {
   readonly attempt: number
   /** ISO timestamp of when the current attempt started (or began waiting). */
   readonly since: string
+  /** The checked task ids this review covers, when the run records them. */
+  readonly covered?: readonly string[]
+  /** The reviewed-inputs digest the run bound, when it recorded one. */
+  readonly digest?: string
   /** The installed definition's display name, when the workspace has it. */
   readonly title?: string
   /** The bounded, path-redacted assignment preview of the running attempt. */
@@ -110,6 +114,12 @@ export interface ReviewDueEntry {
   readonly title?: string
   /** The exact explicit start, e.g. `workflows(action: "start", ...)`. */
   readonly command: string
+  /** Every session that observed this obligation; `session` stays the first. */
+  readonly sessions?: readonly string[]
+  /** The checked task ids this obligation covers; the identity for a task unit. */
+  readonly covered?: readonly string[]
+  /** The reviewed-inputs digest the obligation is due at; the identity for whole scope. */
+  readonly digest?: string
   /**
    * ISO time this due observation was made. A retained settlement older than
    * this observation is history: the current worktree may have invalidated it.
@@ -147,6 +157,11 @@ export function dueReviewKey(
   )
 }
 
+/** The obligation identity behind one due row: what the row is due *for*. */
+function obligationIdentity(entry: Pick<ReviewDueEntry, 'covered' | 'digest'>): string {
+  return `${[...(entry.covered ?? [])].sort().join(',')}\u0000${entry.digest ?? ''}`
+}
+
 /** Replace one unit's due row: the last evaluation wins, the obligation stamp stays. */
 export function retainDueReview(
   previous: readonly ReviewDueEntry[],
@@ -154,10 +169,39 @@ export function retainDueReview(
 ): ReviewDueEntry[] {
   const key = dueReviewKey(entry)
   const prior = previous.find((row) => dueReviewKey(row) === key)
-  // A continuously due unit keeps its first observation, so a dismissal stays
-  // effective; a unit that became covered and then due again is recorded anew.
-  const kept = prior?.since === undefined ? entry : { ...entry, since: prior.since }
+  if (prior === undefined) {
+    return [{ ...entry, sessions: entry.sessions ?? [entry.session] }, ...previous]
+  }
+  // A continuously due unit keeps its first observation and every session that
+  // observed it, so a dismissal and a second session's row survive an unchanged
+  // close; a changed obligation identity is observed anew.
+  const same = obligationIdentity(prior) === obligationIdentity(entry)
+  const kept: ReviewDueEntry = {
+    ...entry,
+    ...(same && prior.since !== undefined ? { since: prior.since } : {}),
+    sessions: [
+      ...new Set([...(prior.sessions ?? [prior.session]), ...(entry.sessions ?? [entry.session])]),
+    ],
+  }
   return [kept, ...previous.filter((row) => dueReviewKey(row) !== key)]
+}
+
+/**
+ * Replace one change's rows of one definition and unit kind with a completed
+ * evaluation's rows: a unit the evaluation no longer reports is dropped, and a
+ * row it still reports keeps its observation and sessions.
+ */
+export function reconcileDueReviews(
+  previous: readonly ReviewDueEntry[],
+  change: string,
+  definition: string,
+  unit: ReviewDueEntry['unit'],
+  rows: readonly ReviewDueEntry[],
+): ReviewDueEntry[] {
+  const kept = previous.filter(
+    (row) => !(row.change === change && row.definition === definition && row.unit === unit),
+  )
+  return rows.reduce<ReviewDueEntry[]>((next, row) => retainDueReview(next, row), kept)
 }
 
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */

@@ -202,7 +202,6 @@ import {
 } from './review-snapshot.js'
 import {
   createSettledReviewCache,
-  forgetDueReviews,
   MAX_RETAINED_REVIEWS,
   mergeSettledReviews,
   type ReviewDueEntry,
@@ -210,6 +209,7 @@ import {
   type ReviewLiveCandidate,
   type ReviewSettledEntry,
   type ReviewSettlementFacts,
+  reconcileDueReviews,
   retainDueReview,
   retainSettledReview,
   reviewStartCommand,
@@ -8788,53 +8788,40 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     : 'complete',
                 )
               }
-              // Confirm which cached changes still exist before touching the map,
-              // so a settlement that lands during these reads is never overwritten.
-              const snapshot = dueReviewsByWorkspace.get(workspace) ?? []
-              const absent = new Set<string>()
-              for (const change of new Set(snapshot.map((row) => row.change))) {
-                const presence = await workspaceFilePresence(
-                  workspace,
-                  `openspec/changes/${change}`,
-                ).catch((): WorkspacePathPresence => 'unreadable')
-                if (presence === 'absent') absent.add(change)
-              }
+              // Prune rows for changes that no longer exist by exact active names
+              // from one listing: a case-only rename must retire the old name, and
+              // a failed listing must keep every row.
+              const activeNames = await readdir(join(workspace, 'openspec', 'changes')).catch(
+                () => undefined,
+              )
+              const active =
+                activeNames === undefined
+                  ? undefined
+                  : new Set(
+                      activeNames.filter((name) => CHANGE_NAME.test(name) && name !== 'archive'),
+                    )
               // Re-read after the awaits, then apply only synchronous filters.
               let due = dueReviewsByWorkspace.get(workspace) ?? []
               for (const change of closeChanges) {
-                // A failed plan read must not erase the lane it previously
-                // reported: keep the cached obligation until evaluation succeeds.
-                if (planStates.get(change) !== 'unknown') {
-                  due = forgetDueReviews(due, change, 'tasks')
-                }
                 // An integration row is due only while the change's task list is
-                // complete; reopening or deleting the list retires the cached row.
+                // complete; a reopened or absent list retires it, and a failed
+                // read keeps every row until the next evaluation succeeds.
                 if (planStates.get(change) === 'complete') continue
                 if (planStates.get(change) === 'unknown') continue
-                due = due.filter(
-                  (row) =>
-                    !(
-                      row.change === change &&
-                      row.definition === 'integration-review' &&
-                      row.unit === 'integration'
-                    ),
-                )
+                due = due.filter((row) => !(row.change === change && row.unit === 'integration'))
                 // A skip recorded earlier in this turn no longer applies once
                 // the list is reopened: retire only the integration obligation,
                 // never the still-due spec marker.
                 for (const key of [...skippedWholeScope]) {
                   const parts = key.split('\u0000')
-                  if (
-                    parts.length === 4 &&
-                    parts[0] === workspace &&
-                    parts[2] === change &&
-                    parts[3] === 'integration-review'
-                  ) {
-                    skippedWholeScope.delete(key)
-                  }
+                  if (parts.length !== 4 || parts[0] !== workspace || parts[2] !== change) continue
+                  const step = definitions
+                    .find((entry) => entry.id === parts[3])
+                    ?.steps.find((entry) => entry.executor === 'review')
+                  if (step?.review?.phase === 'integration') skippedWholeScope.delete(key)
                 }
               }
-              due = due.filter((row) => !absent.has(row.change))
+              if (active !== undefined) due = due.filter((row) => active.has(row.change))
               dueReviewsByWorkspace.set(workspace, due)
               const taskReview = definitions.find((entry) => entry.id === 'task-review')
               if (taskReview === undefined) return
@@ -8924,63 +8911,70 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 return 'covered'
               }
               /**
-               * Report one uncovered lane unit: its label matches the live row's
-               * (section title or resolved task text) and its command names the
-               * section or task selector the close gate's steer uses. An oversized
-               * section dispatches per task, so its due row names that task.
+               * The rows one uncovered lane unit reports: its label matches the
+               * live row's (section title or resolved task text) and its command
+               * names the section or task selector the close gate's steer uses. An
+               * oversized section dispatches per task, so its due row names that task.
                */
-              const recordTaskUnit = (
+              const dueRowsOf = (
                 change: string,
                 unit: ReviewUnit,
                 sectionRun: boolean,
-              ): void => {
+              ): ReviewDueEntry[] => {
+                const row = {
+                  session: sessionId,
+                  change,
+                  definition: taskReview.id,
+                  unit: 'tasks' as const,
+                  sessions: [sessionId],
+                }
                 // An oversized section dispatches per task: one due row per
                 // missing task with its own selector, never the rejected section
                 // command or only the first task.
                 if (unit.section !== undefined && !sectionRun) {
-                  for (const task of unit.missing) {
-                    recordDueReview(workspace, {
-                      session: sessionId,
+                  return unit.missing.map((task) => ({
+                    ...row,
+                    unitKey: `task:${task.id}`,
+                    label: `${task.number} ${task.text}`,
+                    title: taskReview.name,
+                    covered: [task.id],
+                    command: reviewStartCommand(
                       change,
-                      definition: taskReview.id,
-                      unit: 'tasks',
-                      unitKey: `task:${task.id}`,
-                      label: `${task.number} ${task.text}`,
-                      title: taskReview.name,
-                      command: reviewStartCommand(
-                        change,
-                        taskReview.id,
-                        `task: ${JSON.stringify(task.id)}`,
-                      ),
-                    })
-                  }
-                  return
+                      taskReview.id,
+                      `task: ${JSON.stringify(task.id)}`,
+                    ),
+                  }))
                 }
                 const section = sectionRun ? unit.section : undefined
                 const task = section === undefined ? unit.missing[0] : undefined
-                if (task === undefined && unit.section === undefined) return
-                recordDueReview(workspace, {
-                  session: sessionId,
-                  change,
-                  definition: taskReview.id,
-                  unit: 'tasks',
-                  ...(section === undefined
-                    ? { unitKey: `task:${String(task?.id)}` }
-                    : { unitKey: `section:${sectionRecordId(section.key)}` }),
-                  ...(section !== undefined
-                    ? { label: section.title }
-                    : task !== undefined
-                      ? { label: `${task.number} ${task.text}` }
-                      : {}),
-                  title: taskReview.name,
-                  command: reviewStartCommand(
-                    change,
-                    taskReview.id,
-                    section === undefined
-                      ? `task: ${JSON.stringify(String(task?.id))}`
-                      : `section: ${JSON.stringify(section.key)}`,
-                  ),
-                })
+                if (task === undefined && unit.section === undefined) return []
+                return [
+                  {
+                    ...row,
+                    ...(section === undefined
+                      ? { unitKey: `task:${String(task?.id)}` }
+                      : { unitKey: `section:${sectionRecordId(section.key)}` }),
+                    ...(section !== undefined
+                      ? { label: section.title }
+                      : task !== undefined
+                        ? { label: `${task.number} ${task.text}` }
+                        : {}),
+                    title: taskReview.name,
+                    covered:
+                      section === undefined
+                        ? task === undefined
+                          ? []
+                          : [task.id]
+                        : unit.covered.map((entry) => entry.id),
+                    command: reviewStartCommand(
+                      change,
+                      taskReview.id,
+                      section === undefined
+                        ? `task: ${JSON.stringify(String(task?.id))}`
+                        : `section: ${JSON.stringify(section.key)}`,
+                    ),
+                  },
+                ]
               }
               for (const change of closeChanges) {
                 // Task identity hashes only the text, so a sibling section of this
@@ -9065,7 +9059,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     for (const id of coveredIdsOf(started.run.context)) startedCovered.add(id)
                   }
                 }
-                const units = (await reviewUnits(workspace, change, settledUnitOf)) ?? []
+                const evaluated = await reviewUnits(workspace, change, settledUnitOf)
+                if (evaluated === undefined) {
+                  // A failed evaluation keeps the previous rows: the panel and
+                  // the close refusal still name the known obligations.
+                  continue
+                }
+                const units = evaluated
+                const dueRows: ReviewDueEntry[] = []
                 for (const unit of units) {
                   if (stopped()) return
                   // A unit its own stored verdict settles starts no reviewer; the
@@ -9088,7 +9089,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                         })
                       : unit.missing.every((task) => liveIds.has(task.id))
                   if (covered) continue
-                  recordTaskUnit(change, unit, identity !== undefined)
+                  dueRows.push(...dueRowsOf(change, unit, identity !== undefined))
                   const contexts: Readonly<Record<string, unknown>>[] =
                     identity === undefined
                       ? unit.missing.map((task) => ({ name: change, taskId: task.id }))
@@ -9165,6 +9166,19 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     }
                   }
                 }
+                // Reconcile this change's task rows from the completed
+                // evaluation: the result replaces them, an empty result clears
+                // them, and a still-due unit keeps its observation and sessions.
+                dueReviewsByWorkspace.set(
+                  workspace,
+                  reconcileDueReviews(
+                    dueReviewsByWorkspace.get(workspace) ?? [],
+                    change,
+                    taskReview.id,
+                    'tasks',
+                    dueRows,
+                  ),
+                )
               }
               if (dispatched.length === 0 || stopped()) return
               // The gate's own decision and steer read the same run list; the new
@@ -9681,7 +9695,24 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             for (const name of [...involved].sort()) {
               if (delivery.remaining() <= 0) break
               if (!CHANGE_NAME.test(name) || archivedChanges.has(name)) continue
-              const units = (await reviewUnits(workspace, name, settledUnitOf)) ?? []
+              const evaluated = await reviewUnits(workspace, name, settledUnitOf)
+              if (evaluated === undefined) {
+                const cached = (dueReviewsByWorkspace.get(workspace) ?? []).filter(
+                  (row) => row.change === name && row.unit === 'tasks',
+                )
+                if (cached.length === 0) continue
+                const labels = cached
+                  .slice(0, 3)
+                  .map((row) => row.label ?? row.unitKey ?? row.definition)
+                  .join('; ')
+                steer(
+                  `the close is refused: the task-review lanes of "${name}" could not be re-evaluated; ${String(cached.length)} due unit(s) remain: ${labels.slice(0, 200)}`,
+                )
+                delivery.spend()
+                refusedThisClose = true
+                break
+              }
+              const units = evaluated
               // A live or waiting run is a waiting close instead. An unsettled
               // unit refuses only when this close skipped its automatic start
               // (autostart off); a failed start keeps its own refusal. An

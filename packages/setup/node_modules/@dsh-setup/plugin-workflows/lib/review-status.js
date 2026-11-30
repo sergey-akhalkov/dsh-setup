@@ -20,14 +20,38 @@ export function reviewStartCommand(change, definition, selector) {
 export function dueReviewKey(entry) {
     return [entry.change, entry.definition, entry.unit, entry.unitKey ?? entry.label ?? ''].join('\u0000');
 }
+/** The obligation identity behind one due row: what the row is due *for*. */
+function obligationIdentity(entry) {
+    return `${[...(entry.covered ?? [])].sort().join(',')}\u0000${entry.digest ?? ''}`;
+}
 /** Replace one unit's due row: the last evaluation wins, the obligation stamp stays. */
 export function retainDueReview(previous, entry) {
     const key = dueReviewKey(entry);
     const prior = previous.find((row) => dueReviewKey(row) === key);
-    // A continuously due unit keeps its first observation, so a dismissal stays
-    // effective; a unit that became covered and then due again is recorded anew.
-    const kept = prior?.since === undefined ? entry : { ...entry, since: prior.since };
+    if (prior === undefined) {
+        return [{ ...entry, sessions: entry.sessions ?? [entry.session] }, ...previous];
+    }
+    // A continuously due unit keeps its first observation and every session that
+    // observed it, so a dismissal and a second session's row survive an unchanged
+    // close; a changed obligation identity is observed anew.
+    const same = obligationIdentity(prior) === obligationIdentity(entry);
+    const kept = {
+        ...entry,
+        ...(same && prior.since !== undefined ? { since: prior.since } : {}),
+        sessions: [
+            ...new Set([...(prior.sessions ?? [prior.session]), ...(entry.sessions ?? [entry.session])]),
+        ],
+    };
     return [kept, ...previous.filter((row) => dueReviewKey(row) !== key)];
+}
+/**
+ * Replace one change's rows of one definition and unit kind with a completed
+ * evaluation's rows: a unit the evaluation no longer reports is dropped, and a
+ * row it still reports keeps its observation and sessions.
+ */
+export function reconcileDueReviews(previous, change, definition, unit, rows) {
+    const kept = previous.filter((row) => !(row.change === change && row.definition === definition && row.unit === unit));
+    return rows.reduce((next, row) => retainDueReview(next, row), kept);
 }
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */
 export function forgetDueReviews(previous, change, unit) {

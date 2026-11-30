@@ -17,6 +17,7 @@ import {
   type ReviewLiveEntry,
   type ReviewLiveSource,
   type ReviewSettledEntry,
+  reconcileDueReviews,
   retainDueReview,
   retainSettledReview,
   reviewStartCommand,
@@ -975,6 +976,66 @@ describe('due review units', () => {
       kept = retainDueReview(kept, task(`${String(index)}. Kept`))
     }
     expect(kept).toHaveLength(1_205)
+  })
+
+  it('keeps the observation and every session while the obligation is unchanged', () => {
+    const row = (since: string, covered: string[], session: string): ReviewDueEntry => ({
+      session,
+      sessions: [session],
+      change: CHANGE,
+      definition: 'task-review',
+      unit: 'tasks',
+      unitKey: 'section:1',
+      covered,
+      title: 'Task review',
+      command: reviewStartCommand(CHANGE, 'task-review', 'section: "1"'),
+      since,
+    })
+    const first = retainDueReview([], row('2026-11-30T10:00:00.000Z', ['a', 'b'], 'session-1'))
+    const again = retainDueReview(first, row('2026-11-30T10:05:00.000Z', ['b', 'a'], 'session-2'))
+    expect(again[0]?.since).toBe('2026-11-30T10:00:00.000Z')
+    expect(again[0]?.sessions).toEqual(['session-1', 'session-2'])
+    // Expanded coverage is a new obligation: it is observed anew.
+    const expanded = retainDueReview(
+      again,
+      row('2026-11-30T10:06:00.000Z', ['a', 'b', 'c'], 'session-1'),
+    )
+    expect(expanded[0]?.since).toBe('2026-11-30T10:06:00.000Z')
+  })
+
+  it("reconciles one change's rows from an evaluation and clears them when it is empty", () => {
+    const row = (
+      change: string,
+      unit: ReviewDueEntry['unit'],
+      definition = 'task-review',
+    ): ReviewDueEntry => ({
+      session: 'session-1',
+      change,
+      definition,
+      unit,
+      label: `${change} ${unit}`,
+      title: definition,
+      command: reviewStartCommand(change, definition),
+      since: '2026-11-30T10:00:00.000Z',
+    })
+    const previous = [
+      row(CHANGE, 'tasks'),
+      row(CHANGE, 'spec', 'spec-review'),
+      row('other-change', 'tasks'),
+    ]
+    const reconciled = reconcileDueReviews(previous, CHANGE, 'task-review', 'tasks', [
+      row(CHANGE, 'tasks'),
+    ])
+    expect(reconciled.map((entry) => `${entry.change}:${entry.definition}`)).toEqual([
+      `${CHANGE}:task-review`,
+      `${CHANGE}:spec-review`,
+      'other-change:task-review',
+    ])
+    const cleared = reconcileDueReviews(reconciled, CHANGE, 'task-review', 'tasks', [])
+    expect(cleared.map((entry) => `${entry.change}:${entry.definition}`)).toEqual([
+      `${CHANGE}:spec-review`,
+      'other-change:task-review',
+    ])
   })
 
   it('hides a due unit once a live or settled row covers it', () => {

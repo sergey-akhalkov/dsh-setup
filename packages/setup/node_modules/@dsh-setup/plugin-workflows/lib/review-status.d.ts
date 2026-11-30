@@ -48,6 +48,10 @@ export interface ReviewLiveEntry {
     readonly attempt: number;
     /** ISO timestamp of when the current attempt started (or began waiting). */
     readonly since: string;
+    /** The checked task ids this review covers, when the run records them. */
+    readonly covered?: readonly string[];
+    /** The reviewed-inputs digest the run bound, when it recorded one. */
+    readonly digest?: string;
     /** The installed definition's display name, when the workspace has it. */
     readonly title?: string;
     /** The bounded, path-redacted assignment preview of the running attempt. */
@@ -89,6 +93,12 @@ export interface ReviewDueEntry {
     readonly title?: string;
     /** The exact explicit start, e.g. `workflows(action: "start", ...)`. */
     readonly command: string;
+    /** Every session that observed this obligation; `session` stays the first. */
+    readonly sessions?: readonly string[];
+    /** The checked task ids this obligation covers; the identity for a task unit. */
+    readonly covered?: readonly string[];
+    /** The reviewed-inputs digest the obligation is due at; the identity for whole scope. */
+    readonly digest?: string;
     /**
      * ISO time this due observation was made. A retained settlement older than
      * this observation is history: the current worktree may have invalidated it.
@@ -115,6 +125,12 @@ export declare function reviewStartCommand(change: string, definition: string, s
 export declare function dueReviewKey(entry: Pick<ReviewDueEntry, 'change' | 'definition' | 'unit' | 'unitKey' | 'label'>): string;
 /** Replace one unit's due row: the last evaluation wins, the obligation stamp stays. */
 export declare function retainDueReview(previous: readonly ReviewDueEntry[], entry: ReviewDueEntry): ReviewDueEntry[];
+/**
+ * Replace one change's rows of one definition and unit kind with a completed
+ * evaluation's rows: a unit the evaluation no longer reports is dropped, and a
+ * row it still reports keeps its observation and sessions.
+ */
+export declare function reconcileDueReviews(previous: readonly ReviewDueEntry[], change: string, definition: string, unit: ReviewDueEntry['unit'], rows: readonly ReviewDueEntry[]): ReviewDueEntry[];
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */
 export declare function forgetDueReviews(previous: readonly ReviewDueEntry[], change: string, unit: ReviewDueEntry['unit']): ReviewDueEntry[];
 /**
