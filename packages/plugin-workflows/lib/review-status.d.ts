@@ -54,6 +54,8 @@ export interface ReviewLiveEntry {
     readonly digest?: string;
     /** The scoped digest of the change's owned surface, for whole-scope coverage. */
     readonly scopeDigest?: string;
+    /** The engine's failure class on an ERROR settlement. */
+    readonly failureClass?: string;
     /** The installed definition's display name, when the workspace has it. */
     readonly title?: string;
     /** The bounded, path-redacted assignment preview of the running attempt. */
@@ -132,7 +134,7 @@ export declare function retainDueReview(previous: readonly ReviewDueEntry[], ent
  * evaluation's rows: a unit the evaluation no longer reports is dropped, and a
  * row it still reports keeps its observation and sessions.
  */
-export declare function reconcileDueReviews(previous: readonly ReviewDueEntry[], change: string, definition: string, unit: ReviewDueEntry['unit'], rows: readonly ReviewDueEntry[]): ReviewDueEntry[];
+export declare function reconcileDueReviews(previous: readonly ReviewDueEntry[], change: string, definition: string, unit: ReviewDueEntry['unit'], rows: readonly ReviewDueEntry[], now?: string): ReviewDueEntry[];
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */
 export declare function forgetDueReviews(previous: readonly ReviewDueEntry[], change: string, unit: ReviewDueEntry['unit']): ReviewDueEntry[];
 /**
@@ -144,8 +146,8 @@ export declare function liveReviewCovers(entry: ReviewLiveEntry, row: ReviewDueE
 /**
  * Whether one settlement covers one due row at its obligation identity: the same
  * checked-task set for a task unit (a grown or shrunk section is a new obligation)
- * and the same reviewed-inputs digest for a whole-scope unit. Identity is required
- * once the due row carries one; only a row with no identity falls back to time.
+ * and the same reviewed-inputs digest for a whole-scope unit. A verdict-less or
+ * non-terminal ERROR record never covers, and time never decides.
  */
 export declare function settledReviewCovers(entry: ReviewSettledEntry, row: ReviewDueEntry): boolean;
 /**

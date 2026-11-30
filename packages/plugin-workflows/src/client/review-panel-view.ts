@@ -48,11 +48,12 @@ export function orderReviews(entries: readonly ReviewEntry[]): ReviewEntry[] {
  */
 export function reviewSignature(entry: ReviewEntry): string {
   if (entry.state === 'due') {
-    // The obligation is distinct by what it covers, not by when it was observed:
-    // an unchanged close must not re-show a dismissed unit, while expanded
-    // coverage or a moved digest is a new obligation.
+    // The obligation is distinct by what it covers and by its continuous
+    // observation id: an unchanged evaluation keeps the id (so a dismissal
+    // survives), a re-created one renews it, and the observing session never
+    // changes the signature another session sees.
     const covered = [...(entry.covered ?? [])].sort().join(',')
-    return `due|${entry.session}|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ''}|${covered}|${entry.digest ?? ''}`
+    return `due|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ''}|${covered}|${entry.digest ?? ''}|${entry.since ?? ''}`
   }
   return entry.state === 'settled'
     ? `${entry.runId ?? ''}|settled|${entry.verdict}`

@@ -1356,6 +1356,7 @@ export function apply(ctx, config = {}) {
      */
     const dueLoaded = new Set();
     const dueRestored = new Set();
+    const recoveringWorkspaces = new Set();
     const dueWrites = new Map();
     const dueFile = (workspace) => join(workspace, '.dsh', 'workflows', 'due.json');
     const isDueRow = (value) => {
@@ -1379,6 +1380,10 @@ export function apply(ctx, config = {}) {
             stringList(row.covered));
     };
     const persistDueReviews = (workspace) => {
+        // A read-only recovery pass reconstructs rows in memory only: a panel GET
+        // must not create directories or write workspace state.
+        if (recoveringWorkspaces.has(workspace))
+            return;
         const rows = dueReviewsByWorkspace.get(workspace) ?? [];
         const previous = dueWrites.get(workspace) ?? Promise.resolve();
         const next = previous
@@ -2648,6 +2653,9 @@ export function apply(ctx, config = {}) {
         const entrySessionGeneration = sessionGeneration(input.session);
         await loadDefinitions(workspace);
         await recoverIfNeeded(workspace);
+        // A watcher event must never persist a partial map over the rows a restart
+        // had already saved for other changes.
+        await ensureDueLoaded(workspace);
         try {
             await seedTriggerIdentities(workspace, input.session);
         }
@@ -2705,7 +2713,7 @@ export function apply(ctx, config = {}) {
                 const reconciledUnits = taskReviewUnits ?? (await reviewUnits(workspace, changedName).catch(() => undefined));
                 if (reconciledUnits !== undefined) {
                     const title = (definitionsByWorkspace.get(workspace) ?? []).find((entry) => entry.id === 'task-review')?.name ?? 'task-review';
-                    dueReviewsByWorkspace.set(workspace, reconcileDueReviews(dueReviewsByWorkspace.get(workspace) ?? [], changedName, 'task-review', 'tasks', taskDueRowsOf(input.session, changedName, title, reconciledUnits)));
+                    dueReviewsByWorkspace.set(workspace, reconcileDueReviews(dueReviewsByWorkspace.get(workspace) ?? [], changedName, 'task-review', 'tasks', taskDueRowsOf(input.session, changedName, title, reconciledUnits), new Date(journal.time()).toISOString()));
                     persistDueReviews(workspace);
                 }
             }
@@ -5051,8 +5059,25 @@ export function apply(ctx, config = {}) {
         // The persisted rows are the exact pre-restart obligations; only a workspace
         // without them falls back to reconstructing from persisted involvement.
         const restored = await ensureDueLoaded(workspace);
-        if (!restored)
-            await seedOutstandingReviews(workspace, sessions);
+        if (!restored) {
+            recoveringWorkspaces.add(workspace);
+            try {
+                await seedOutstandingReviews(workspace, sessions);
+            }
+            finally {
+                recoveringWorkspaces.delete(workspace);
+            }
+        }
+        else {
+            // Restored rows still obey the exact active-name listing: a rename or
+            // archive made while the host was stopped retires its command.
+            const listed = await readdir(join(workspace, 'openspec', 'changes')).catch(() => undefined);
+            if (listed !== undefined) {
+                const active = new Set(listed.filter((name) => CHANGE_NAME.test(name) && name !== 'archive'));
+                const rows = (dueReviewsByWorkspace.get(workspace) ?? []).filter((row) => active.has(row.change));
+                dueReviewsByWorkspace.set(workspace, rows);
+            }
+        }
         const runs = new Map();
         for (const run of promptRunsByWorkspace.get(workspace) ?? [])
             runs.set(run.id, run);
@@ -8051,7 +8076,10 @@ export function apply(ctx, config = {}) {
                                     if (handled === 'stopped')
                                         return;
                                     if (handled === 'skipped') {
-                                        if (unit.section !== undefined && identity === undefined) {
+                                        // A section whose explicit command cannot fit is refused
+                                        // per task, so its skip must cover those task keys.
+                                        if (unit.section !== undefined &&
+                                            (identity === undefined || !sectionCommandFits(change, unit))) {
                                             for (const task of unit.missing) {
                                                 skippedDueUnits.add(`${change}\u0000task:${task.id}`);
                                             }
@@ -8091,7 +8119,7 @@ export function apply(ctx, config = {}) {
                             // Reconcile this change's task rows from the completed
                             // evaluation: the result replaces them, an empty result clears
                             // them, and a still-due unit keeps its observation and sessions.
-                            dueReviewsByWorkspace.set(workspace, reconcileDueReviews(dueReviewsByWorkspace.get(workspace) ?? [], change, taskReview.id, 'tasks', dueRows));
+                            dueReviewsByWorkspace.set(workspace, reconcileDueReviews(dueReviewsByWorkspace.get(workspace) ?? [], change, taskReview.id, 'tasks', dueRows, new Date(journal.time()).toISOString()));
                             persistDueReviews(workspace);
                         }
                         if (dispatched.length === 0 || stopped())

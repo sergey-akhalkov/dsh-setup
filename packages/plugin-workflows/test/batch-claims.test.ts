@@ -38,4 +38,17 @@ describe('watcher batch claims', () => {
     expect(claims.claim('ws-b', 'task-review', 'change:auth', 1)).toBe(false)
     claims.finish('ws-b', 1)
   })
+
+  it('keeps overlapping batches of one workspace independent', () => {
+    const claims = createBatchClaims()
+    claims.begin('ws', 7)
+    claims.begin('ws', 8)
+    expect(claims.claim('ws', 'task-review', 'change:auth', 7)).toBe(true)
+    expect(claims.claim('ws', 'task-review', 'change:auth', 8)).toBe(true)
+    // A finished batch 8 cannot release batch 7's claim.
+    claims.finish('ws', 8)
+    expect(claims.claim('ws', 'task-review', 'change:auth', 7)).toBe(false)
+    claims.finish('ws', 7)
+    expect(claims.claim('ws', 'task-review', 'change:auth', 7)).toBe(true)
+  })
 })

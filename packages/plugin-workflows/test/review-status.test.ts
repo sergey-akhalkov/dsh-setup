@@ -1038,7 +1038,8 @@ describe('due review units', () => {
     ])
   })
 
-  it('hides a due unit once a live or settled row covers it', () => {
+  it('hides a due unit once a live or settled row covers it at its identity', () => {
+    const digest = 'd'.repeat(64)
     const due: ReviewDueEntry = {
       session: 'session-1',
       change: CHANGE,
@@ -1046,6 +1047,7 @@ describe('due review units', () => {
       unit: 'integration',
       title: 'Integration review',
       command: reviewStartCommand(CHANGE, 'integration-review'),
+      digest,
     }
     const started: ReviewLiveEntry = {
       session: 'session-1',
@@ -1057,39 +1059,49 @@ describe('due review units', () => {
       state: 'live',
       attempt: 1,
       since: '2026-11-30T10:00:00.000Z',
+      digest,
     }
     expect(uncoveredDueReviews([due], [started], [])).toEqual([])
     expect(uncoveredDueReviews([due], [{ ...started, state: 'waiting' }], [])).toEqual([])
     const settledEntry: ReviewSettledEntry = {
-      session: 'session-1',
-      runId: 'run-0',
-      change: CHANGE,
-      definition: 'integration-review',
-      unit: 'integration',
+      ...started,
       title: 'Integration review',
       state: 'settled',
-      attempt: 1,
-      since: '2026-11-30T09:00:00.000Z',
       verdict: 'PASS',
       findings: 0,
       classes: [],
+      digest,
       settledAt: '2026-11-30T09:01:00.000Z',
     }
     expect(uncoveredDueReviews([due], [], [settledEntry])).toEqual([])
-    // Another definition, unit, or lane label does not cover the due row.
+    // Another digest, definition, or unit does not cover the due row.
+    expect(uncoveredDueReviews([due], [{ ...started, digest: 'e'.repeat(64) }], [])).toEqual([due])
     expect(uncoveredDueReviews([due], [{ ...started, definition: 'spec-review' }], [])).toEqual([
       due,
     ])
-    const sectionDue = {
-      ...due,
+    // A task row is covered by the live coverage that contains its task.
+    const sectionDue: ReviewDueEntry = {
+      session: 'session-1',
+      change: CHANGE,
       definition: 'task-review',
-      unit: 'tasks' as const,
-      label: '2. Two',
+      unit: 'tasks',
+      unitKey: 'section:x',
+      label: '1. One',
+      title: 'Task review',
+      command: reviewStartCommand(CHANGE, 'task-review', 'section: "x"'),
+      covered: ['a'],
     }
     expect(
       uncoveredDueReviews(
         [sectionDue],
-        [{ ...started, definition: 'task-review', unit: 'tasks', label: '1. One' }],
+        [{ ...started, definition: 'task-review', unit: 'tasks', covered: ['a', 'b'] }],
+        [],
+      ),
+    ).toEqual([])
+    expect(
+      uncoveredDueReviews(
+        [sectionDue],
+        [{ ...started, definition: 'task-review', unit: 'tasks', covered: ['b'] }],
         [],
       ),
     ).toEqual([sectionDue])
@@ -1131,7 +1143,7 @@ describe('due review units', () => {
     expect(entry?.unitKey).not.toContain('private')
   })
 
-  it('matches a due unit by stable key when the display label truncates', () => {
+  it('matches a due unit by its covered tasks when the display label truncates', () => {
     const longText = 'A task whose display label is far longer than the eighty character cap'
     const due: ReviewDueEntry = {
       session: 'session-1',
@@ -1142,6 +1154,7 @@ describe('due review units', () => {
       label: longText,
       title: 'Task review',
       command: reviewStartCommand(CHANGE, 'task-review', 'task: "0123456789abcdef"'),
+      covered: ['0123456789abcdef'],
     }
     const live: ReviewLiveEntry = {
       session: 'session-1',
@@ -1155,15 +1168,17 @@ describe('due review units', () => {
       state: 'live',
       attempt: 1,
       since: '2026-11-30T10:00:00.000Z',
+      covered: ['0123456789abcdef'],
     }
     expect(uncoveredDueReviews([due], [live], [])).toEqual([])
-    // The stable key, not the display label, is the identity.
-    expect(uncoveredDueReviews([due], [{ ...live, unitKey: 'task:fedcba9876543210' }], [])).toEqual(
-      [due],
-    )
+    // The covered task set, not the display label, is the identity.
+    expect(uncoveredDueReviews([due], [{ ...live, covered: ['fedcba9876543210'] }], [])).toEqual([
+      due,
+    ])
   })
 
-  it('keeps a due unit an older settlement no longer covers', () => {
+  it('covers a whole-scope row only at its reviewed digest', () => {
+    const digest = 'd'.repeat(64)
     const due: ReviewDueEntry = {
       session: 'session-1',
       change: CHANGE,
@@ -1171,6 +1186,7 @@ describe('due review units', () => {
       unit: 'integration',
       title: 'Integration review',
       command: reviewStartCommand(CHANGE, 'integration-review'),
+      digest,
       since: '2026-11-30T10:00:00.000Z',
     }
     const settledEntry: ReviewSettledEntry = {
@@ -1186,14 +1202,17 @@ describe('due review units', () => {
       verdict: 'PASS',
       findings: 0,
       classes: [],
+      digest,
       settledAt: '2026-11-30T09:01:00.000Z',
     }
-    // An older PASS is history: the current worktree may have invalidated it.
-    expect(uncoveredDueReviews([due], [], [settledEntry])).toEqual([due])
-    // A settlement that lands after the observation does cover it.
-    expect(
-      uncoveredDueReviews([due], [], [{ ...settledEntry, settledAt: '2026-11-30T10:01:00.000Z' }]),
-    ).toEqual([])
+    expect(uncoveredDueReviews([due], [], [settledEntry])).toEqual([])
+    // Another digest never covers it, whatever the clock says.
+    expect(uncoveredDueReviews([due], [], [{ ...settledEntry, digest: 'e'.repeat(64) }])).toEqual([
+      due,
+    ])
+    // A record with no identity at all cannot cover it either.
+    const unidentified = { ...settledEntry, digest: undefined } as ReviewSettledEntry
+    expect(uncoveredDueReviews([due], [], [unidentified])).toEqual([due])
   })
 
   it('decides settlement coverage by the reviewed identity, not the clock', () => {

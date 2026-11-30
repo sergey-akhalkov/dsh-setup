@@ -13863,7 +13863,7 @@ window.__ModuleLoader__.load({
     function reviewSignature(entry) {
       if (entry.state === "due") {
         const covered = [...entry.covered ?? []].sort().join(",");
-        return `due|${entry.session}|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ""}|${covered}|${entry.digest ?? ""}`;
+        return `due|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ""}|${covered}|${entry.digest ?? ""}|${entry.since ?? ""}`;
       }
       return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.state}|${String(entry.attempt)}`;
     }

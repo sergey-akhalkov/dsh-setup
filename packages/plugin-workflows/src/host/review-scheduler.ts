@@ -1413,6 +1413,9 @@ export class ReviewScheduler {
       ...(input.reprepare === undefined ? {} : { reprepare: input.reprepare }),
     }
     this.admitted.set(entry.run.id, entry)
+    // The starting row carries its reviewed-input identity immediately, before
+    // the asynchronous preparation publishes the attempt.
+    this.digests.set(entry.run.id, entry.digest)
     // Reserve the coverage before awaiting the queue: a section and a task that
     // it covers must not both admit when two sessions advance at once.
     const overlapping = this.coveringEntry(entry)

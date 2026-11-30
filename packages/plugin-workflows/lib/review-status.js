@@ -49,14 +49,16 @@ export function retainDueReview(previous, entry) {
  * evaluation's rows: a unit the evaluation no longer reports is dropped, and a
  * row it still reports keeps its observation and sessions.
  */
-export function reconcileDueReviews(previous, change, definition, unit, rows) {
+export function reconcileDueReviews(previous, change, definition, unit, rows, now = '') {
     const inScope = (row) => row.change === change && row.definition === definition && row.unit === unit;
     const stale = new Set(previous.filter(inScope).map((row) => dueReviewKey(row)));
     let next = previous;
     for (const row of rows) {
-        // Retain against the previous row, so its observation and sessions survive.
-        next = retainDueReview(next, row);
-        stale.delete(dueReviewKey(row));
+        // A re-created obligation is observed now; a continuing one keeps its first
+        // observation (and the owner's dismissal) through `retainDueReview`.
+        const observed = row.since === undefined && now !== '' ? { ...row, since: now } : row;
+        next = retainDueReview(next, observed);
+        stale.delete(dueReviewKey(observed));
     }
     return next.filter((row) => !(inScope(row) && stale.has(dueReviewKey(row))));
 }
@@ -70,25 +72,38 @@ export function forgetDueReviews(previous, change, unit) {
  * never hides a section that grew.
  */
 export function liveReviewCovers(entry, row) {
-    if (dueReviewKey(entry) !== dueReviewKey(row))
+    if (entry.change !== row.change || entry.definition !== row.definition)
         return false;
-    // A whole-scope row is covered only by a review of the same reviewed inputs.
-    if (row.digest !== undefined)
-        return entry.digest === row.digest;
-    if (entry.covered === undefined)
-        return true;
-    const ids = entry.covered;
-    return (row.covered ?? []).every((id) => ids.includes(id));
+    if (entry.unit !== row.unit)
+        return false;
+    // A whole-scope row is covered only by a review of the same reviewed inputs;
+    // a missing digest is not identity.
+    if (row.unit !== 'tasks')
+        return row.digest !== undefined && entry.digest === row.digest;
+    // A task row is covered by the live coverage that actually contains it, even
+    // when the live run is the admitted section row.
+    const covered = row.covered ?? [];
+    if (covered.length === 0 || entry.covered === undefined)
+        return false;
+    return covered.every((id) => entry.covered?.includes(id) === true);
 }
 /**
  * Whether one settlement covers one due row at its obligation identity: the same
  * checked-task set for a task unit (a grown or shrunk section is a new obligation)
- * and the same reviewed-inputs digest for a whole-scope unit. Identity is required
- * once the due row carries one; only a row with no identity falls back to time.
+ * and the same reviewed-inputs digest for a whole-scope unit. A verdict-less or
+ * non-terminal ERROR record never covers, and time never decides.
  */
 export function settledReviewCovers(entry, row) {
-    if (dueReviewKey(entry) !== dueReviewKey(row))
+    if (entry.change !== row.change || entry.definition !== row.definition)
         return false;
+    if (entry.unit !== row.unit)
+        return false;
+    // A transport failure that delivered no verdict is not a settlement.
+    if (entry.verdict === 'ERROR' && entry.failureClass !== 'invalid-output')
+        return false;
+    if (row.unit !== 'tasks') {
+        return (row.digest !== undefined && (entry.digest === row.digest || entry.scopeDigest === row.digest));
+    }
     if (row.digest !== undefined) {
         return entry.digest === row.digest || entry.scopeDigest === row.digest;
     }
@@ -96,10 +111,7 @@ export function settledReviewCovers(entry, row) {
         const covered = new Set(entry.covered);
         return covered.size === row.covered.length && row.covered.every((id) => covered.has(id));
     }
-    const since = row.since;
-    if (since === undefined)
-        return true;
-    return Date.parse(entry.settledAt) >= Date.parse(since);
+    return false;
 }
 /**
  * The due rows no live or waiting review and no settlement already covers: a
@@ -603,6 +615,7 @@ export async function settledFromRecords(workspace, definitions) {
             const digest = digestText !== undefined && /^[0-9a-f]{64}$/u.test(digestText) ? digestText : undefined;
             const scopeText = nonEmpty(raw.scopeDigest);
             const scopeDigest = scopeText !== undefined && /^[0-9a-f]{64}$/u.test(scopeText) ? scopeText : undefined;
+            const failureText = nonEmpty(raw.failureClass);
             entries.push({
                 session,
                 runId,
@@ -614,6 +627,7 @@ export async function settledFromRecords(workspace, definitions) {
                 ...(coveredIds.length === 0 ? {} : { covered: coveredIds }),
                 ...(digest === undefined ? {} : { digest }),
                 ...(scopeDigest === undefined ? {} : { scopeDigest }),
+                ...(failureText === undefined ? {} : { failureClass: failureText }),
                 title: definition?.name ?? key,
                 state: 'settled',
                 attempt,

@@ -3068,8 +3068,9 @@ describe('due review feed', () => {
         reviewers: { codex: { provider: 'codex-subagent' } },
         reviewAutostart: false,
       })
-      // No close: the first panel read reconstructs the lane, whole-spec and
-      // integration obligations from persisted involvement and the change.
+      // A real disabled close records and persists the lane, whole-spec and
+      // integration obligations for their observing session.
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
       const due = await readDue(host, 'session-1')
       expect(due.find((entry) => entry.unit === 'tasks' && entry.change === 'auth')).toBeDefined()
       expect(due.find((entry) => entry.definition === 'spec-review')).toBeDefined()
@@ -3079,10 +3080,11 @@ describe('due review feed', () => {
       expect(integration?.unit).toBe('integration')
       expect(String(integration?.command)).toContain('definitionId: "integration-review"')
       expect(host.digests).toHaveLength(0)
-      // A second session that only shares the involvement never observed these
-      // obligations; after a restart it must not inherit them.
+      // Give the queued cache write a moment, then restart the host. A second
+      // session that only shares the involvement never observed these
+      // obligations; after the restart it must not inherit them.
+      await new Promise((resolve) => setTimeout(resolve, 250))
       await recordInvolvement(workspace, 'session-2', 'auth')
-      await new Promise((resolve) => setTimeout(resolve, 100))
       const restarted = delayedReviewHost(workspace, 'PASS')
       try {
         apply(restarted.ctx as never, {

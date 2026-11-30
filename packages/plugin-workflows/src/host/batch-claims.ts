@@ -15,10 +15,9 @@ export interface BatchClaims {
 
 export function createBatchClaims(): BatchClaims {
   const pending = new Map<string, number>()
-  const claims = new Map<string, number>()
+  /** Each batch owns its own claimed units, so overlapping batches never overwrite. */
+  const claims = new Map<string, Set<string>>()
   const slot = (workspace: string, batch: number): string => `${workspace}\u0000${String(batch)}`
-  const claimKey = (workspace: string, definition: string, unitKey: string): string =>
-    `${workspace}\u0000${definition}\u0000${unitKey}`
   return {
     begin(workspace, batch) {
       if (batch === undefined) return
@@ -34,17 +33,16 @@ export function createBatchClaims(): BatchClaims {
         return
       }
       pending.delete(key)
-      for (const [claimedKey, claimedBatch] of claims) {
-        if (claimedBatch === batch && claimedKey.startsWith(`${workspace}\u0000`)) {
-          claims.delete(claimedKey)
-        }
-      }
+      claims.delete(key)
     },
     claim(workspace, definition, unitKey, batch) {
       if (batch === undefined) return true
-      const key = claimKey(workspace, definition, unitKey)
-      if (claims.get(key) === batch) return false
-      claims.set(key, batch)
+      const key = slot(workspace, batch)
+      const claimed = claims.get(key) ?? new Set<string>()
+      const unit = `${definition}\u0000${unitKey}`
+      if (claimed.has(unit)) return false
+      claimed.add(unit)
+      claims.set(key, claimed)
       return true
     },
   }
