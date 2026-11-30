@@ -7,7 +7,9 @@ import { type Definition, loadShippedDefinitions } from '../src/host/definitions
 import { currentSpecDigest } from '../src/host/evidence.ts'
 import {
   createSettledReviewCache,
+  forgetDueReviews,
   live,
+  MAX_DUE_REVIEWS,
   MAX_RETAINED_REVIEWS,
   mergeSettledReviews,
   type ReviewDueEntry,
@@ -16,12 +18,14 @@ import {
   type ReviewLiveEntry,
   type ReviewLiveSource,
   type ReviewSettledEntry,
+  retainDueReview,
   retainSettledReview,
   reviewStartCommand,
   reviewSummary,
   settled,
   settledFromRecords,
   summaries,
+  uncoveredDueReviews,
 } from '../src/host/review-status.ts'
 import { createRun, type RunStep, type WorkflowRun } from '../src/host/runs.ts'
 
@@ -924,5 +928,101 @@ describe('due review units', () => {
     // not find a run or verdict to render as live or settled.
     expect('runId' in due).toBe(false)
     expect('verdict' in due).toBe(false)
+  })
+
+  it('retains one row per unit, forgets a re-evaluated kind, and stays bounded', () => {
+    const task = (label: string): ReviewDueEntry => ({
+      session: 'session-1',
+      change: CHANGE,
+      definition: 'task-review',
+      unit: 'tasks',
+      label,
+      title: 'Task review',
+      command: reviewStartCommand(CHANGE, 'task-review', `section: "${label}"`),
+    })
+    const first = retainDueReview([], task('1. One'))
+    expect(first).toHaveLength(1)
+    // A later evaluation of the same unit replaces its row instead of adding one.
+    const revised = retainDueReview(first, {
+      ...task('1. One'),
+      command: 'workflows(action: "start")',
+    })
+    expect(revised).toHaveLength(1)
+    expect(revised[0]?.command).toBe('workflows(action: "start")')
+    // A sibling lane keeps its own row.
+    const two = retainDueReview(revised, task('2. Two'))
+    expect(two.map((entry) => entry.label)).toEqual(['2. Two', '1. One'])
+    // A close forgets the task rows of the change it re-evaluates, and only those.
+    const spec: ReviewDueEntry = {
+      session: 'session-1',
+      change: CHANGE,
+      definition: 'spec-review',
+      unit: 'spec',
+      command: reviewStartCommand(CHANGE, 'spec-review'),
+    }
+    expect(forgetDueReviews([...two, spec], CHANGE, 'tasks')).toEqual([spec])
+    expect(forgetDueReviews(two, 'another-change', 'tasks')).toEqual(two)
+    let capped: readonly ReviewDueEntry[] = []
+    for (let index = 0; index < MAX_DUE_REVIEWS + 5; index += 1) {
+      capped = retainDueReview(capped, task(`${String(index)}. Bounded`))
+    }
+    expect(capped).toHaveLength(MAX_DUE_REVIEWS)
+  })
+
+  it('hides a due unit once a live or settled row covers it', () => {
+    const due: ReviewDueEntry = {
+      session: 'session-1',
+      change: CHANGE,
+      definition: 'integration-review',
+      unit: 'integration',
+      title: 'Integration review',
+      command: reviewStartCommand(CHANGE, 'integration-review'),
+    }
+    const started: ReviewLiveEntry = {
+      session: 'session-1',
+      runId: 'run-1',
+      change: CHANGE,
+      definition: 'integration-review',
+      unit: 'integration',
+      title: 'Integration review',
+      state: 'live',
+      attempt: 1,
+      since: '2026-11-30T10:00:00.000Z',
+    }
+    expect(uncoveredDueReviews([due], [started], [])).toEqual([])
+    expect(uncoveredDueReviews([due], [{ ...started, state: 'waiting' }], [])).toEqual([])
+    const settledEntry: ReviewSettledEntry = {
+      session: 'session-1',
+      runId: 'run-0',
+      change: CHANGE,
+      definition: 'integration-review',
+      unit: 'integration',
+      title: 'Integration review',
+      state: 'settled',
+      attempt: 1,
+      since: '2026-11-30T09:00:00.000Z',
+      verdict: 'PASS',
+      findings: 0,
+      classes: [],
+      settledAt: '2026-11-30T09:01:00.000Z',
+    }
+    expect(uncoveredDueReviews([due], [], [settledEntry])).toEqual([])
+    // Another definition, unit, or lane label does not cover the due row.
+    expect(uncoveredDueReviews([due], [{ ...started, definition: 'spec-review' }], [])).toEqual([
+      due,
+    ])
+    const sectionDue = {
+      ...due,
+      definition: 'task-review',
+      unit: 'tasks' as const,
+      label: '2. Two',
+    }
+    expect(
+      uncoveredDueReviews(
+        [sectionDue],
+        [{ ...started, definition: 'task-review', unit: 'tasks', label: '1. One' }],
+        [],
+      ),
+    ).toEqual([sectionDue])
   })
 })

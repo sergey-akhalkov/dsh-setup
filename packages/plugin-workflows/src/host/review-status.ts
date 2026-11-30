@@ -129,6 +129,58 @@ export function reviewStartCommand(change: string, definition: string, selector?
   return `workflows(action: "start", ${target}${selector === undefined ? '' : `, ${selector}`})`
 }
 
+/** Most due units one workspace remembers; the panel lists only uncovered ones. */
+export const MAX_DUE_REVIEWS = 50
+
+/** One due unit's stable identity; its label separates sibling lanes. */
+function dueReviewKey(
+  entry: Pick<ReviewDueEntry, 'change' | 'definition' | 'unit' | 'label'>,
+): string {
+  return [entry.change, entry.definition, entry.unit, entry.label ?? ''].join('\u0000')
+}
+
+/** Replace one unit's due row in the bounded tail: the last evaluation wins. */
+export function retainDueReview(
+  previous: readonly ReviewDueEntry[],
+  entry: ReviewDueEntry,
+  cap = MAX_DUE_REVIEWS,
+): ReviewDueEntry[] {
+  const key = dueReviewKey(entry)
+  return [entry, ...previous.filter((row) => dueReviewKey(row) !== key)].slice(0, cap)
+}
+
+/** Drop one change's due rows of one unit kind before that kind is re-evaluated. */
+export function forgetDueReviews(
+  previous: readonly ReviewDueEntry[],
+  change: string,
+  unit: ReviewDueEntry['unit'],
+): ReviewDueEntry[] {
+  return previous.filter((entry) => entry.change !== change || entry.unit !== unit)
+}
+
+/**
+ * The due rows no live or waiting review and no settlement already covers: a
+ * unit that was started explicitly leaves the due list as its live row arrives,
+ * and a settled verdict never lingers as `due, not started`.
+ */
+export function uncoveredDueReviews(
+  due: readonly ReviewDueEntry[],
+  live: readonly ReviewLiveEntry[],
+  settled: readonly ReviewSettledEntry[],
+): ReviewDueEntry[] {
+  const covered = new Set(
+    [...live, ...settled].map((entry) =>
+      dueReviewKey({
+        change: entry.change,
+        definition: entry.definition,
+        unit: entry.unit,
+        label: entry.label,
+      }),
+    ),
+  )
+  return due.filter((entry) => !covered.has(dueReviewKey(entry)))
+}
+
 /** The settlement facts the scheduler hands the host for the retained panel. */
 export interface ReviewSettlementFacts {
   readonly run: WorkflowRun

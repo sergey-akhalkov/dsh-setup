@@ -36,7 +36,7 @@ import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler, } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, readReviewThreadSequenceStrict, reviewedInputs, reviewInputTree, scopedReviewTree, signatureHash, specInputs, } from './review-snapshot.js';
-import { createSettledReviewCache, MAX_RETAINED_REVIEWS, mergeSettledReviews, retainSettledReview, live as reviewStatusLive, settled as reviewStatusSettled, summaries as reviewStatusSummaries, settledFromRecords, } from './review-status.js';
+import { createSettledReviewCache, forgetDueReviews, MAX_RETAINED_REVIEWS, mergeSettledReviews, retainDueReview, retainSettledReview, reviewStartCommand, live as reviewStatusLive, settled as reviewStatusSettled, summaries as reviewStatusSummaries, settledFromRecords, uncoveredDueReviews, } from './review-status.js';
 import { addViolation, completeNotApplicable, createRun, DEFAULT_MAX_RUNS, incrementTurnBlocks, interruptEndedRun, isOpenRun, listAuthenticatedRuns, liveSlotCount, MAX_CONTEXT_BYTES, pruneRuns, readAuthenticatedRun, reviewContextWithinBound, runFailure, setRunStatus, settleStep, storedRuns, writeRun, writeRunSync, } from './runs.js';
 import { hostSubagentRunner as buildSubagentRunner } from './subagent-adapter.js';
 import { checkedTaskIds, findTaskOf, isTaskChecked, numberedTasks, resolveTaskSection, reviewOwnedPaths, sectionCoverage, sectionRecordId, taskLanes, taskOf, taskSections, } from './tasks.js';
@@ -1206,6 +1206,16 @@ export function apply(ctx, config = {}) {
     let pluginDisposed = false;
     /** The session most recently observed in each workspace. */
     const activeSession = new Map();
+    /**
+     * The due review units each workspace's last close/event evaluation reported:
+     * a unit with no live or waiting run. The feed serves them only until a
+     * settlement or a run covers the unit, and a close replaces its task lanes
+     * before re-evaluating them.
+     */
+    const dueReviewsByWorkspace = new Map();
+    const recordDueReview = (workspace, entry) => {
+        dueReviewsByWorkspace.set(workspace, retainDueReview(dueReviewsByWorkspace.get(workspace) ?? [], entry));
+    };
     /** Every change a session is involved in, for turn-close conditions. */
     const involvedChangesBySession = new Map();
     /**
@@ -2883,6 +2893,23 @@ export function apply(ctx, config = {}) {
                             const outcome = mapOutcome(started);
                             if (started.kind === 'started' && !started.resumed)
                                 startedThisEvent += 1;
+                            // A whole-scope unit the start left due (autostart off, refused,
+                            // or failed) stays visible with the explicit start the gate names.
+                            const dueStep = reviewStepOf(definition);
+                            if (!outcome.ok &&
+                                contextName !== undefined &&
+                                definition.settings.gate === 'review' &&
+                                dueStep !== undefined &&
+                                dueStep.review?.scope !== 'task') {
+                                recordDueReview(workspace, {
+                                    session: input.session,
+                                    change: contextName,
+                                    definition: definition.id,
+                                    unit: dueStep.review?.phase === 'integration' ? 'integration' : 'spec',
+                                    title: definition.name,
+                                    command: reviewStartCommand(contextName, definition.id),
+                                });
+                            }
                             return outcome;
                         },
                         resolveApplicability: (definition) => {
@@ -4567,7 +4594,10 @@ export function apply(ctx, config = {}) {
         });
         const durable = await durableReviewsFor(workspace, definitions);
         const settled = mergeSettledReviews(settledReviewsByWorkspace.get(workspace) ?? [], durable, MAX_RETAINED_REVIEWS);
-        return { live, settled };
+        // Only the due rows no run or verdict already covers: an explicit start
+        // turns its unit into a live row instead of keeping both.
+        const due = uncoveredDueReviews(dueReviewsByWorkspace.get(workspace) ?? [], live, settled);
+        return { live, settled, ...(due.length === 0 ? {} : { due }) };
     }
     const advanceRun = async (workspace, run, definition, agent, auth, installedLegacy, enabledLegacy, turn, capturedGeneration, capturedSessionGeneration, stop, cancelled) => {
         // A user stop wins over this advance: an abort that lands during any await
@@ -7163,6 +7193,16 @@ export function apply(ctx, config = {}) {
                     // runs for one unit.
                     const releaseAdmission = await acquireAdmission(workspace);
                     try {
+                        // The close re-evaluates every involved change's task lanes: replace
+                        // their due rows first so a lane settled since the last close does
+                        // not linger in the panel as `due, not started`.
+                        const closeChanges = [
+                            ...(await involvedChangesOf(workspace, sessionId, payload.turn)),
+                        ].sort();
+                        let due = dueReviewsByWorkspace.get(workspace) ?? [];
+                        for (const change of closeChanges)
+                            due = forgetDueReviews(due, change, 'tasks');
+                        dueReviewsByWorkspace.set(workspace, due);
                         const taskReview = definitions.find((entry) => entry.id === 'task-review');
                         if (taskReview === undefined)
                             return;
@@ -7237,9 +7277,34 @@ export function apply(ctx, config = {}) {
                             }
                             return 'covered';
                         };
-                        for (const change of [
-                            ...(await involvedChangesOf(workspace, sessionId, payload.turn)),
-                        ].sort()) {
+                        /**
+                         * Report one uncovered lane unit: its label matches the live row's
+                         * (section title or resolved task text) and its command names the
+                         * section or task selector the close gate's steer uses. An oversized
+                         * section dispatches per task, so its due row names that task.
+                         */
+                        const recordTaskUnit = (change, unit, sectionRun) => {
+                            const section = sectionRun ? unit.section : undefined;
+                            const task = section === undefined ? unit.missing[0] : undefined;
+                            if (task === undefined && unit.section === undefined)
+                                return;
+                            recordDueReview(workspace, {
+                                session: sessionId,
+                                change,
+                                definition: taskReview.id,
+                                unit: 'tasks',
+                                ...(section !== undefined
+                                    ? { label: section.title }
+                                    : task !== undefined
+                                        ? { label: `${task.number} ${task.text}` }
+                                        : {}),
+                                title: taskReview.name,
+                                command: reviewStartCommand(change, taskReview.id, section === undefined
+                                    ? `task: "${String(task?.id)}"`
+                                    : `section: "${section.key}"`),
+                            });
+                        };
+                        for (const change of closeChanges) {
                             // Task identity hashes only the text, so a sibling section of this
                             // change that shares the text must not start a second run. Coverage
                             // is per change: two changes with the same task text review apart.
@@ -7341,6 +7406,7 @@ export function apply(ctx, config = {}) {
                                     : unit.missing.every((task) => liveIds.has(task.id));
                                 if (covered)
                                     continue;
+                                recordTaskUnit(change, unit, identity !== undefined);
                                 const contexts = identity === undefined
                                     ? unit.missing.map((task) => ({ name: change, taskId: task.id }))
                                     : [identity];
@@ -7646,6 +7712,24 @@ export function apply(ctx, config = {}) {
                 const review = reviewOwned && reviewStep !== undefined && typeof current.context.name === 'string'
                     ? await reviewCloseStatus(workspace, current.context.name, definition, reviewStep, current, reviewOpenRuns, reviewScheduler?.liveRunById(current.id) !== undefined, dispatchFailure, siblingUnitRunId, reviewTimeoutMs())
                     : undefined;
+                // A whole-scope unit with no live review is due with no run: report it
+                // with the explicit start, the same remedy the gate refusal names.
+                if (review !== undefined &&
+                    review.uncovered.length > 0 &&
+                    review.live.length === 0 &&
+                    reviewStep !== undefined &&
+                    reviewStep.review?.scope !== 'task' &&
+                    typeof current.context.name === 'string') {
+                    const dueChange = current.context.name;
+                    recordDueReview(workspace, {
+                        session: current.session,
+                        change: dueChange,
+                        definition: definition.id,
+                        unit: reviewStep.review?.phase === 'integration' ? 'integration' : 'spec',
+                        title: definition.name,
+                        command: reviewStartCommand(dueChange, definition.id),
+                    });
+                }
                 const completion = definition.id === 'task-review' && typeof current.context.name === 'string'
                     ? taskReviewCompletion(workspace, current.context.name, { openRuns: reviewOpenRuns })
                     : undefined;

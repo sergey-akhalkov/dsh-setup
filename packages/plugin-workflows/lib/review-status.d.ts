@@ -102,6 +102,18 @@ export interface ReviewFeed {
  * section or task selector; a whole-scope unit carries none.
  */
 export declare function reviewStartCommand(change: string, definition: string, selector?: string): string;
+/** Most due units one workspace remembers; the panel lists only uncovered ones. */
+export declare const MAX_DUE_REVIEWS = 50;
+/** Replace one unit's due row in the bounded tail: the last evaluation wins. */
+export declare function retainDueReview(previous: readonly ReviewDueEntry[], entry: ReviewDueEntry, cap?: number): ReviewDueEntry[];
+/** Drop one change's due rows of one unit kind before that kind is re-evaluated. */
+export declare function forgetDueReviews(previous: readonly ReviewDueEntry[], change: string, unit: ReviewDueEntry['unit']): ReviewDueEntry[];
+/**
+ * The due rows no live or waiting review and no settlement already covers: a
+ * unit that was started explicitly leaves the due list as its live row arrives,
+ * and a settled verdict never lingers as `due, not started`.
+ */
+export declare function uncoveredDueReviews(due: readonly ReviewDueEntry[], live: readonly ReviewLiveEntry[], settled: readonly ReviewSettledEntry[]): ReviewDueEntry[];
 /** The settlement facts the scheduler hands the host for the retained panel. */
 export interface ReviewSettlementFacts {
     readonly run: WorkflowRun;

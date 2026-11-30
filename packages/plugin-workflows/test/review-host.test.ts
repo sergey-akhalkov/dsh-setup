@@ -167,6 +167,8 @@ interface DelayedReviewHost {
   readonly steers: string[]
   /** The model tool definitions the host registered (the `workflows` tool). */
   readonly toolDefinitions: Array<Record<string, unknown>>
+  /** The Fetch routes the host registered (the live review feed included). */
+  readonly routes: FetchRoute[]
   /** Resolves when a released activation is disposed, i.e. teardown is confirmed. */
   readonly disposed: Promise<void>
   emit(name: string, ...args: unknown[]): Promise<unknown>
@@ -209,6 +211,7 @@ function delayedReviewHost(
   const releases: Array<() => void> = []
   const steers: string[] = []
   const toolDefinitions: Array<Record<string, unknown>> = []
+  const routes: FetchRoute[] = []
   let confirmDispose: (() => void) | undefined
   const disposed = new Promise<void>((resolve) => {
     confirmDispose = resolve
@@ -234,7 +237,14 @@ function delayedReviewHost(
         }
       }
       if (name === 'connection') {
-        return { fetch: { register: () => () => {} } }
+        return {
+          fetch: {
+            register: (route: FetchRoute) => {
+              routes.push(route)
+              return () => {}
+            },
+          },
+        }
       }
       if (name === 'userQuestions') {
         return {
@@ -320,7 +330,7 @@ function delayedReviewHost(
     for (const listener of listeners.get(name) ?? []) result = await listener(...args)
     return result
   }
-  return { ctx, agent, digests, releases, steers, toolDefinitions, disposed, emit }
+  return { ctx, agent, digests, releases, steers, toolDefinitions, routes, disposed, emit }
 }
 
 /**
@@ -1709,8 +1719,12 @@ describe('review round settlement', () => {
         status = await tool?.execute({ action: 'status', runId: run.id }, { agent: host.agent })
         return (status?.text ?? '').includes('review orphaned')
       }, 10_000)
-      expect((status as { text?: string } | undefined)?.text ?? '').toContain(publishedReason.slice(0, 200))
-      expect((status as { text?: string } | undefined)?.text ?? '').not.toContain('the host process ended')
+      expect((status as { text?: string } | undefined)?.text ?? '').toContain(
+        publishedReason.slice(0, 200),
+      )
+      expect((status as { text?: string } | undefined)?.text ?? '').not.toContain(
+        'the host process ended',
+      )
       // An explicit start for the settled unit dispatches exactly one reviewer.
       await writeFile(
         join(workspace, 'openspec', 'changes', 'auth', 'design.md'),
@@ -2384,4 +2398,87 @@ describe('review round settlement', () => {
       unregister()
     }
   })
+})
+
+describe('due review feed', () => {
+  it('reports a due integration review with no run, then its live row after the explicit start', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    // The change is complete: the integration review is required from now on.
+    await writeFile(join(workspace, 'openspec/changes/auth/tasks.md'), '- [x] 1.1 Task\n', 'utf8')
+    await recordInvolvement(workspace, 'session-1', 'auth')
+    const host = delayedReviewHost(workspace, 'PASS')
+    try {
+      apply(host.ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+        reviewAutostart: false,
+      })
+      const route = host.routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
+      if (route === undefined) throw new Error('the live review route is missing')
+      interface FeedBody {
+        readonly due?: ReadonlyArray<Record<string, unknown>>
+        readonly live: ReadonlyArray<Record<string, unknown>>
+      }
+      const readFeed = async (): Promise<FeedBody> => {
+        const response = await route.fetch(
+          new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?session=session-1`),
+        )
+        return (await response.json()) as FeedBody
+      }
+      const dueEntry = (feed: FeedBody): Record<string, unknown> | undefined =>
+        feed.due?.find((entry) => entry.definition === 'integration-review')
+      // A close with autostart off leaves the completed change's integration
+      // unit due: no run, no verdict, only the explicit start the gate names.
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      let feed: FeedBody | undefined
+      await waitFor(async () => {
+        feed = await readFeed()
+        return dueEntry(feed) !== undefined
+      })
+      const due = dueEntry(feed as FeedBody)
+      expect(due).toMatchObject({
+        session: 'session-1',
+        change: 'auth',
+        definition: 'integration-review',
+        unit: 'integration',
+        title: 'Integration review',
+        command: 'workflows(action: "start", definitionId: "integration-review", change: "auth")',
+      })
+      // A due unit is an obligation, not a review instance.
+      expect(due).not.toHaveProperty('runId')
+      expect(due).not.toHaveProperty('verdict')
+      // Nothing started automatically.
+      expect(host.digests).toHaveLength(0)
+      const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
+        | {
+            execute: (
+              args: Record<string, unknown>,
+              context: { agent: unknown },
+            ) => Promise<{ text?: string }>
+          }
+        | undefined
+      const started = await tool?.execute(
+        { action: 'start', definitionId: 'integration-review', change: 'auth' },
+        { agent: host.agent },
+      )
+      expect(started?.text).toContain('started')
+      await waitFor(() => host.digests.length === 1)
+      // The next close refreshes the prompt runs: the due row gives way to the
+      // live row of the same unit, never both.
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+      await waitFor(async () => {
+        feed = await readFeed()
+        return feed.live.some((entry) => entry.definition === 'integration-review')
+      })
+      expect(feed.due?.some((entry) => entry.definition === 'integration-review')).toBe(false)
+      expect(feed.live.find((entry) => entry.definition === 'integration-review')).toMatchObject({
+        session: 'session-1',
+        change: 'auth',
+        unit: 'integration',
+        state: 'live',
+      })
+    } finally {
+      for (const release of host.releases) release()
+    }
+  }, 120_000)
 })
