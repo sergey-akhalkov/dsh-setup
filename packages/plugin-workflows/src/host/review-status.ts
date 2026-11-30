@@ -106,6 +106,11 @@ export interface ReviewDueEntry {
   readonly title?: string
   /** The exact explicit start, e.g. `workflows(action: "start", ...)`. */
   readonly command: string
+  /**
+   * ISO time this due observation was made. A retained settlement older than
+   * this observation is history: the current worktree may have invalidated it.
+   */
+  readonly since?: string
 }
 
 /**
@@ -169,7 +174,7 @@ export function uncoveredDueReviews(
   settled: readonly ReviewSettledEntry[],
 ): ReviewDueEntry[] {
   const covered = new Set(
-    [...live, ...settled].map((entry) =>
+    live.map((entry) =>
       dueReviewKey({
         change: entry.change,
         definition: entry.definition,
@@ -178,7 +183,20 @@ export function uncoveredDueReviews(
       }),
     ),
   )
-  return due.filter((entry) => !covered.has(dueReviewKey(entry)))
+  // A settled entry covers a due observation only when it is at least as new as
+  // the observation: an older verdict is history, and the current worktree may
+  // have invalidated it. Without an observation time keep the identity rule.
+  return due.filter((entry) => {
+    const key = dueReviewKey(entry)
+    if (covered.has(key)) return false
+    const since = entry.since
+    if (since === undefined) {
+      return !settled.some((row) => dueReviewKey(row) === key)
+    }
+    return !settled.some(
+      (row) => dueReviewKey(row) === key && Date.parse(row.settledAt) >= Date.parse(since),
+    )
+  })
 }
 
 /** The settlement facts the scheduler hands the host for the retained panel. */

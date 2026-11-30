@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -374,6 +374,37 @@ describe('the owned work-progress gate', () => {
       'utf8',
     )
     expect(await taskReviewEvidence(root, 'change-a', taskId)).toBe(true)
+  })
+
+  it('refuses task records supplied through a linked record store', async () => {
+    const root = await workspace(FIRST_CHECKED)
+    const taskId = taskIdOf('First task')
+    const outside = await mkdtemp(join(tmpdir(), 'workflows-gates-outside-'))
+    cleanups.push(async () => {
+      await rm(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    })
+    await writeFile(
+      join(outside, `${taskId}.json`),
+      JSON.stringify({
+        rule: 'task-review',
+        change: 'change-a',
+        phase: 'task',
+        scope: 'task',
+        taskId,
+        digest: 'a'.repeat(64),
+        verdict: 'PASS',
+        findings: [],
+        target: { provider: 'codex-subagent' },
+        time: '2026-11-08T00:00:00.000Z',
+      }),
+      'utf8',
+    )
+    const store = join(root, '.dsh', 'workflows', 'records', 'task-review', 'change-a')
+    await mkdir(store, { recursive: true })
+    await symlink(outside, join(store, 'tasks'), 'junction')
+    expect(await taskReviewEvidence(root, 'change-a', taskId)).toBe(false)
+    const units = await reviewUnits(root, 'change-a')
+    expect(units?.some((unit) => unit.missing.some((task) => task.id === taskId))).toBe(true)
   })
 
   it('reads a native PASS for a newly checked task from the workflows store', async () => {

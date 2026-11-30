@@ -186,10 +186,16 @@ export declare function readWorkspaceFile(workspace: string, path: string, maxBy
     bytes: number;
 } | undefined>;
 /**
- * Whether a workspace-contained regular file exists at the relative path. A
- * present but unreadable publication is not absence: recovery must not fall
- * back to an older portable record over it.
+ * What a workspace-relative path resolves to. Only `absent` is a confirmed
+ * ENOENT: an inaccessible path, a non-file, or a link outside the workspace is
+ * `present`/`unreadable` and must never stand in for a missing publication.
  */
-export declare function workspaceFileExists(workspace: string, path: string): Promise<boolean>;
+export type WorkspacePathPresence = 'present' | 'absent' | 'unreadable';
+/**
+ * The presence of one workspace-relative path. A present but unreadable
+ * publication is not absence: recovery must not fall back to an older portable
+ * record over it.
+ */
+export declare function workspaceFilePresence(workspace: string, path: string): Promise<WorkspacePathPresence>;
 /** The workspace-relative display path; never an absolute machine path. */
 export declare function workspaceRelative(workspace: string, path: string): string;

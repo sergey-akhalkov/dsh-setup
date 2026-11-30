@@ -1,9 +1,15 @@
 import { createHash } from 'node:crypto'
-import { readdir, readFile, unlink } from 'node:fs/promises'
+import { readdir, readFile, realpath, unlink } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { CHANGE_NAME } from './command-parse.js'
 import type { Definition } from './definitions.js'
-import { lastCodeWriteAt, type ToolCallObservation } from './evidence.js'
+import {
+  lastCodeWriteAt,
+  MAX_REVIEW_RECORD_BYTES,
+  readWorkspaceFile,
+  type ToolCallObservation,
+} from './evidence.js'
+import { isInside } from './fs-change.js'
 import { evaluateLaneParity, evaluateProgressParity, type LaneParityLane } from './gates.js'
 import { defaultGit, type GitRunner, worktreeDigest } from './git.js'
 import { notePathFor, type ProgressNote, readProgressNote } from './notes.js'
@@ -213,9 +219,16 @@ async function taskReviewRecord(
   if (binding?.invalid !== undefined) return false
   const rule = binding?.taskRule ?? 'task-review'
   const directory = `.dsh/workflows/records/${rule}/${change}/tasks`
+  let root: string
+  let resolved: string
   let entries: string[]
   try {
-    entries = await readdir(join(workspace, directory))
+    root = await realpath(workspace)
+    // Containment before enumeration: a linked record directory must never
+    // supply an external PASS.
+    resolved = await realpath(join(workspace, directory))
+    if (!isInside(root, resolved)) return false
+    entries = await readdir(resolved)
   } catch {
     return false
   }
@@ -230,9 +243,15 @@ async function taskReviewRecord(
     failureClass?: string
   }> = []
   for (const name of entries.filter((entry) => entry.endsWith('.json'))) {
+    const read = await readWorkspaceFile(
+      workspace,
+      `${directory}/${name}`,
+      MAX_REVIEW_RECORD_BYTES,
+    ).catch(() => undefined)
+    if (read === undefined) continue
     let value: unknown
     try {
-      value = JSON.parse(await readFile(join(workspace, directory, name), 'utf8'))
+      value = JSON.parse(read.text)
     } catch {
       continue
     }

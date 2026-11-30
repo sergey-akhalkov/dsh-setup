@@ -3150,6 +3150,60 @@ describe('settled review round', () => {
 })
 
 describe('stored verdict settlement', () => {
+  it('settles from a replacement verdict observed while verifying a stored PASS', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const definition = taskDefinition()
+    const step = definition.steps[0]
+    if (step === undefined) throw new Error('test step missing')
+    const context = { workspace: root, values: { name: 'auth', taskId: TASK_ID } }
+    const findings = [
+      testFinding({ class: 'state-persistence' }),
+      testFinding({ class: 'state-persistence' }),
+    ]
+    // The candidate PASS was replaced by a FINDINGS publication at the shared
+    // path before the step could accept it.
+    await writeRecordFile(root, taskRecordPath(), settledTaskRecord({ findings }))
+    const blocked = await settleStoredReviewRound({
+      run: baseRun(definition),
+      definition,
+      step,
+      context,
+      settled: {
+        record: settledTaskRecord({ verdict: 'PASS', findings: [] }),
+        verdict: 'PASS',
+        digest: TASK_DIGEST,
+        recordPath: taskRecordPath(),
+        covered: [TASK_ID],
+      },
+      now: 2_000,
+    })
+    const review = blocked.steps.find((entry) => entry.id === 'review')
+    expect(review?.state).toBe('blocked')
+    expect(review?.settlement).toMatchObject({ verdict: 'FINDINGS', findings: 2 })
+    expect(review?.reason).toContain('FINDINGS')
+    expect(review?.reason).not.toContain('stored PASS')
+    // With no readable replacement the candidate stays unsettled: never a PASS.
+    await rm(join(root, taskRecordPath()))
+    const unsettled = await settleStoredReviewRound({
+      run: baseRun(definition),
+      definition,
+      step,
+      context,
+      settled: {
+        record: settledTaskRecord({ verdict: 'PASS', findings: [] }),
+        verdict: 'PASS',
+        digest: TASK_DIGEST,
+        recordPath: taskRecordPath(),
+        covered: [TASK_ID],
+      },
+      now: 3_000,
+    })
+    const candidate = unsettled.steps.find((entry) => entry.id === 'review')
+    expect(candidate?.state).toBe('blocked')
+    expect(candidate?.settlement).toBeUndefined()
+  })
+
   it('publishes and reuses a record above the ordinary 256 KiB read bound', async () => {
     const root = await workspace()
     roots.push(root)

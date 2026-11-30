@@ -202,6 +202,7 @@ describe('change-intake engine', () => {
     workspace: string,
     verdict: 'PASS' | 'ERROR' = 'PASS',
     root = '.dsh/workflows/records',
+    failureClass?: string,
   ): Promise<string> {
     const digest = await currentSpecDigest(workspace, 'auth')
     if (digest === undefined) throw new Error('the auth change artifacts are unreadable')
@@ -218,6 +219,7 @@ describe('change-intake engine', () => {
         digest,
         verdict,
         findings: [],
+        ...(failureClass === undefined ? {} : { failureClass }),
         time: '2026-11-08T00:00:00.000Z',
         target: { provider: 'codex-subagent' },
       })}\n`,
@@ -842,6 +844,59 @@ describe('change-intake engine', () => {
     expect(review?.reason).toBe(original)
     expect(result.run.updatedAt).toBe(1_500)
     expect(result.waiting?.stepId).toBe('review')
+  })
+
+  it('preserves an unchanged whole-scope terminal ERROR instead of reopening it', async () => {
+    const workspace = await tempWorkspace()
+    await writeChangeArtifacts(workspace)
+    const definition = shipped('spec-review')
+    const digest = await writeSpecReviewRecord(
+      workspace,
+      'ERROR',
+      '.dsh/workflows/records',
+      'invalid-output',
+    )
+    const run = createRun({
+      definition: definition.id,
+      trigger: 'turn.stopping',
+      session: 'session-1',
+      workspace,
+      context: { name: 'auth' },
+      steps: definition.steps.map((step) => step.id),
+      now: 1_000,
+    })
+    const original = 'the original whole-scope terminal review text'
+    const settled = settleStep(run, 'review', 'failed', {
+      at: 1_500,
+      reason: original,
+      evidence: {
+        kind: 'record',
+        path: '.dsh/workflows/records/spec-review/auth/spec.json',
+        digest,
+      },
+      failureClass: 'invalid-output',
+      settlement: { verdict: 'ERROR', findings: 0, classes: '' },
+    })
+    let reviewStarts = 0
+    const result = await advanceIntake({
+      run: settled,
+      definition,
+      values: { name: 'auth' },
+      evidenceContext: { workspace, values: { name: 'auth' } },
+      owned: new OwnedCalls(),
+      installedLegacy: new Set(),
+      now: 2_000,
+      reviewStep: async () => {
+        reviewStarts += 1
+        return undefined
+      },
+    })
+    expect(reviewStarts).toBe(0)
+    const review = result.run.steps.find((step) => step.id === 'review')
+    expect(review?.state).toBe('failed')
+    expect(review?.at).toBe(1_500)
+    expect(review?.reason).toBe(original)
+    expect(result.run.updatedAt).toBe(1_500)
   })
 
   it('dispatches a retryable task-scope ERROR regardless of the finding classes', async () => {

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile, unlink } from 'node:fs/promises';
+import { readdir, readFile, realpath, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { CHANGE_NAME } from './command-parse.js';
-import { lastCodeWriteAt } from './evidence.js';
+import { lastCodeWriteAt, MAX_REVIEW_RECORD_BYTES, readWorkspaceFile, } from './evidence.js';
+import { isInside } from './fs-change.js';
 import { evaluateLaneParity, evaluateProgressParity } from './gates.js';
 import { defaultGit, worktreeDigest } from './git.js';
 import { notePathFor, readProgressNote } from './notes.js';
@@ -138,9 +139,17 @@ async function taskReviewRecord(workspace, change, taskId, verdicts) {
         return false;
     const rule = binding?.taskRule ?? 'task-review';
     const directory = `.dsh/workflows/records/${rule}/${change}/tasks`;
+    let root;
+    let resolved;
     let entries;
     try {
-        entries = await readdir(join(workspace, directory));
+        root = await realpath(workspace);
+        // Containment before enumeration: a linked record directory must never
+        // supply an external PASS.
+        resolved = await realpath(join(workspace, directory));
+        if (!isInside(root, resolved))
+            return false;
+        entries = await readdir(resolved);
     }
     catch {
         return false;
@@ -151,9 +160,12 @@ async function taskReviewRecord(workspace, change, taskId, verdicts) {
     // historical fixtures stable.
     const matches = [];
     for (const name of entries.filter((entry) => entry.endsWith('.json'))) {
+        const read = await readWorkspaceFile(workspace, `${directory}/${name}`, MAX_REVIEW_RECORD_BYTES).catch(() => undefined);
+        if (read === undefined)
+            continue;
         let value;
         try {
-            value = JSON.parse(await readFile(join(workspace, directory, name), 'utf8'));
+            value = JSON.parse(read.text);
         }
         catch {
             continue;

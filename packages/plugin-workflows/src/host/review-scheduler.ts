@@ -577,12 +577,10 @@ export class ReviewScheduler {
     if (this.disposed || !this.queue.owns(entry.file.id)) return
     // A settled verdict on the digest this attempt would review is final: a
     // queued or supervisor retry must not start another reviewer on unchanged
-    // inputs. An unconsumed explicit request stays the owner's fresh round.
+    // inputs. An unconsumed explicit request stays the owner's fresh round, so a
+    // rejected stored PASS leaves it to dispatch instead of consuming it.
     const stored = await this.storedVerdictFor(entry)
-    if (stored !== undefined) {
-      await this.settleStoredVerdict(entry, stored)
-      return
-    }
+    if (stored !== undefined && (await this.settleStoredVerdict(entry, stored))) return
     // The stored-verdict read may have awaited; disposal or a successor can
     // land while it is pending, so ownership is checked again before start.
     if (this.disposed || !this.queue.owns(entry.file.id)) return
@@ -702,28 +700,37 @@ export class ReviewScheduler {
     return matched
   }
 
-  /** Settle the queued attempt from the stored record without a new reviewer. */
+  /**
+   * Settle the queued attempt from the stored record without a new reviewer.
+   * Returns false when an unconsumed explicit request's PASS was rejected by
+   * the step contract: no round published, so the caller dispatches.
+   */
   private async settleStoredVerdict(
     entry: ScheduledEntry,
     settled: SettledReviewRound,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const now = Date.now()
     if (settled.verdict === 'PASS') {
       // The shared stored-round path settles the step exactly as a later close
-      // would, so a PASS that landed during the backoff needs no reviewer. It
-      // consumes an explicit request: its round already has its verdict.
-      const run = consumeReviewRequest(
-        await settleStoredReviewRound({
-          run: entry.run,
-          definition: entry.request.definition,
-          step: entry.request.step,
-          context: entry.request.context,
-          settled,
-          now,
-        }),
-      )
+      // would, so a PASS that landed during the backoff needs no reviewer.
+      const settledRun = await settleStoredReviewRound({
+        run: entry.run,
+        definition: entry.request.definition,
+        step: entry.request.step,
+        context: entry.request.context,
+        settled,
+        now,
+      })
+      const accepted =
+        settledRun.steps.find((step) => step.id === entry.request.step.id)?.state === 'done'
+      const explicitPending =
+        entry.request.run.context.explicitReview === true &&
+        entry.request.run.context.explicitReviewConsumed !== true
+      // Only an accepted PASS consumes the explicit request; a rejected one has
+      // published no round, so the owner's fresh round still dispatches.
+      if (!accepted && explicitPending) return false
+      const run = accepted ? consumeReviewRequest(settledRun) : settledRun
       await this.host.persistRun(entry.workspace, run).catch(() => undefined)
-      const accepted = run.steps.find((step) => step.id === entry.request.step.id)?.state === 'done'
       // Verification may reject a stored PASS (a section whose coverage does not
       // match): report only what the step actually settled from, never a PASS the
       // step contract refused.
@@ -738,7 +745,7 @@ export class ReviewScheduler {
         classes: accepted ? [] : concentratedFindingClasses(settled.record.findings).classes,
       })
       await this.queue.complete(entry, accepted ? 'completed' : 'failed')
-      return
+      return true
     }
     // A FINDINGS or terminal ERROR leaves the unit due: the run stays blocked
     // so the next close reuses the persisted settlement instead of dispatching
@@ -796,6 +803,7 @@ export class ReviewScheduler {
       classes: concentratedFindingClasses(settled.record.findings).classes,
     })
     await this.queue.complete(entry, 'failed')
+    return true
   }
 
   /** Re-check and re-prepare a queued entry's inputs exactly once. */

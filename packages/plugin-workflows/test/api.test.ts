@@ -706,6 +706,37 @@ describe('workflows read API', () => {
     )
     expect(served.status).toBe(200)
     expect(await served.text()).toBe('review evidence')
+    // A canonical local review record keeps the publisher's larger bound, while
+    // every other evidence kind keeps the ordinary 256 KiB limit.
+    const reviewRecord = '.dsh/workflows/records/task-review/auth/tasks/0123456789abcdef.json'
+    await mkdir(
+      join(value.workspaceOne, '.dsh', 'workflows', 'records', 'task-review', 'auth', 'tasks'),
+      {
+        recursive: true,
+      },
+    )
+    await writeFile(
+      join(value.workspaceOne, reviewRecord),
+      JSON.stringify({ verdict: 'FINDINGS', findings: [], pad: 'x'.repeat(300 * 1024) }),
+      'utf8',
+    )
+    const bigReview = await evidenceRoute.fetch(
+      new Request(
+        `http://localhost${EVIDENCE_ROUTE}?session=s1&path=${encodeURIComponent(reviewRecord)}`,
+      ),
+    )
+    expect(bigReview.status).toBe(200)
+    const checkpoint = '.dsh/work-checkpoints/session/pad.json'
+    await mkdir(join(value.workspaceOne, '.dsh', 'work-checkpoints', 'session'), {
+      recursive: true,
+    })
+    await writeFile(join(value.workspaceOne, checkpoint), 'x'.repeat(300 * 1024), 'utf8')
+    const bigCheckpoint = await evidenceRoute.fetch(
+      new Request(
+        `http://localhost${EVIDENCE_ROUTE}?session=s1&path=${encodeURIComponent(checkpoint)}`,
+      ),
+    )
+    expect(bigCheckpoint.status).toBe(404)
     const outside = await request(value, EVIDENCE_ROUTE, {
       session: 's1',
       query: 'path=../secret.txt',
