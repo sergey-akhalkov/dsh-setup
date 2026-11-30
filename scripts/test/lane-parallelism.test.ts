@@ -113,18 +113,16 @@ async function checkpointRecord(
 }
 
 describe('session-1950ab52 replay', () => {
-  it('refuses five lead-owned lanes', async () => {
+  it('refuses five lead-owned lanes at the checkpoint', async () => {
     const { harness } = await goal()
     harness.turnStart()
     const lanes = ['one', 'two', 'three', 'four', 'five'].map((id) =>
       lane(id, 'lead', [`src/${id}`]),
     )
-    await harness.checkpoint(plan(lanes))
-    remedy(harness)
-    await harness.turnStopping()
-    expect(harness.steers).toHaveLength(1)
-    expect(text(harness)).toContain('runnable lead-owned lanes')
-    expect(text(harness)).toContain('positions 1, 2, 3, 4, 5')
+    await expect(harness.checkpoint(plan(lanes))).rejects.toThrow(
+      /runnable lead-owned lanes.*positions 1, 2, 3, 4, 5/u,
+    )
+    expect(harness.steers).toHaveLength(0)
   })
 
   it('assigns only the lane a single plan tag names', async () => {

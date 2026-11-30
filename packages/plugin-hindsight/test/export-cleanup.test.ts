@@ -220,7 +220,11 @@ describe('archive cleanup after download', () => {
     const result = await run(config, server, { reported })
 
     expect(result.outcome).toBe('committed')
-    expect(reported).toEqual([])
+    // The only line is the autoPush-without-remote notice; the retained archive
+    // after an acknowledged delete stays silent.
+    expect(reported).toEqual([
+      'hindsight export: no export remote configured: snapshots stay local (set "remote" in the machine-local export configuration)',
+    ])
     expect(server.operations.size).toBe(0)
     expect(deletes(server)).toHaveLength(1)
     // The server's storage step failed, so the blob stays behind with no handle.

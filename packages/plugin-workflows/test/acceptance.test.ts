@@ -418,8 +418,8 @@ describe('local acceptance: the lane review loop', () => {
     const refusal = host.steers
       .map((message) => (message.content ?? []).map((block) => block.text ?? '').join(''))
       .join('\n')
-    expect(refusal).toContain('settled on FINDINGS')
-    expect(refusal).toContain('start a fresh round')
+    expect(refusal).toContain('due review unit(s) have no live review')
+    expect(refusal).toContain('only a current PASS ends the review')
     // The documented remedy starts exactly one fresh lane round on its unit key.
     const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
       | {
