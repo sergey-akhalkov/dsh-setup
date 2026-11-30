@@ -4481,12 +4481,16 @@ export function apply(ctx, config = {}) {
         if (entry === undefined)
             return;
         settledReviewsByWorkspace.set(workspace, retainSettledReview(settledReviewsByWorkspace.get(workspace) ?? [], entry));
-        // The verdict ends the unit's current due obligation: a later evaluation that
-        // finds it due again starts a fresh row (and a fresh dismissal signature).
+        // The verdict ends exactly the unit's current due obligation: a sibling
+        // section of the same change stays visible and due.
         const retained = dueReviewsByWorkspace.get(workspace) ?? [];
-        const next = retained.filter((row) => row.change !== entry.change ||
-            row.definition !== entry.definition ||
-            row.unit !== entry.unit);
+        const next = retained.filter((row) => {
+            if (row.change !== entry.change || row.definition !== entry.definition)
+                return true;
+            if (row.unit !== entry.unit)
+                return true;
+            return entry.unitKey !== undefined && row.unitKey !== entry.unitKey;
+        });
         if (next.length !== retained.length)
             dueReviewsByWorkspace.set(workspace, next);
     };
@@ -7343,10 +7347,15 @@ export function apply(ctx, config = {}) {
                             due = forgetDueReviews(due, change, 'tasks');
                             // An integration row is due only while the change's task list is
                             // complete; reopening the list retires the cached row.
-                            const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`).catch(() => undefined);
-                            const tasks = plan === undefined ? [] : numberedTasks(plan.text);
+                            const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`, 4 * 1024 * 1024).catch(() => undefined);
+                            // An unreadable plan is unknown, not empty: keep the row.
+                            if (plan === undefined)
+                                continue;
+                            const tasks = numberedTasks(plan.text);
                             if (tasks.length === 0 || tasks.some((task) => !task.checked)) {
-                                due = forgetDueReviews(due, change, 'integration');
+                                due = due.filter((row) => !(row.change === change &&
+                                    row.definition === 'integration-review' &&
+                                    row.unit === 'integration'));
                                 // A skip recorded earlier in this turn no longer applies once
                                 // the list is reopened: retire only the integration obligation,
                                 // never the still-due spec marker.
