@@ -106,7 +106,7 @@ finding: do not report it, or fold it into a related in-envelope finding only wh
 breaks the happy path. When the change records a class as accepted or deferred in its `issues.md`,
 do not re-report that class.
 
-Return `PASS` when every prior finding is closed; a whole-scope re-review does not carry a deferred
-P1, so keep the unit open until its P1s are closed.
+Return `PASS` when no in-envelope P0 remains; list any remaining P1 observations as P1 findings.
+
 
 

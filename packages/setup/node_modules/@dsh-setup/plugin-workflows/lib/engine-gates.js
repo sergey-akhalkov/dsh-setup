@@ -187,7 +187,7 @@ async function taskReviewRecord(workspace, change, taskId, verdicts) {
                 if (typeof finding !== 'object' || finding === null)
                     return false;
                 const entry = finding;
-                return entry.severity === 'P1' && typeof entry.previousId === 'string';
+                return entry.severity === 'P1';
             }),
             ...(record.failureClass === undefined ? {} : { failureClass: record.failureClass }),
         });

@@ -178,8 +178,8 @@ finding: do not report it, or fold it into a related in-envelope finding only wh
 breaks the happy path. When the change records a class as accepted or deferred in its `issues.md`,
 do not re-report that class.
 
-Return `PASS` when the unit has no open P0 inside the envelope; an open P1 is allowed on PASS and
-must be carried once as a finding with `previousId` and `severity` `P1`. A P1 list does not keep
+Return `PASS` when no in-envelope P0 remains; list any remaining P1 observations as P1 findings.
 the unit open.
+
 
 

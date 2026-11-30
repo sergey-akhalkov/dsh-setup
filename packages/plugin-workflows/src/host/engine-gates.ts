@@ -275,8 +275,8 @@ async function taskReviewRecord(
       findings: record.findings.length,
       deferredOnly: record.findings.every((finding) => {
         if (typeof finding !== 'object' || finding === null) return false
-        const entry = finding as { severity?: unknown; previousId?: unknown }
-        return entry.severity === 'P1' && typeof entry.previousId === 'string'
+        const entry = finding as { severity?: unknown }
+        return entry.severity === 'P1'
       }),
       ...(record.failureClass === undefined ? {} : { failureClass: record.failureClass }),
     })

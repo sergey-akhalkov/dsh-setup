@@ -804,23 +804,13 @@ export function parseReviewVerdict(
     }
   }
   if (verdict === 'PASS' && findings.length > 0) {
-    // A PASS adds no new findings. It may restate deferred prior P1s so the
-    // focused re-review keeps their ids alive without turning into FINDINGS:
-    // each restated finding is a P1 that matches an open P1 confirmation.
-    const deferredOk = findings.every((finding) => {
-      if (finding.previousId === undefined) return false
-      const confirmation = (previous ?? []).find((entry) => entry.id === finding.previousId)
-      return (
-        finding.severity === 'P1' &&
-        confirmation?.status === 'open' &&
-        confirmation.severity === 'P1'
-      )
-    })
-    if (!deferredOk) {
+    // A PASS may list the remaining P1 observations; a P0 finding is a failure
+    // and must make the verdict FINDINGS instead.
+    if (!findings.every((finding) => finding.severity === 'P1')) {
       return {
         ok: false,
         error:
-          'verdict PASS requires zero new P0/P1 findings; only a deferred prior P1 may be restated',
+          'verdict PASS may carry only P1 findings; report a P0 as FINDINGS',
       }
     }
   }

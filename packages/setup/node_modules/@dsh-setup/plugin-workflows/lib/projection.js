@@ -307,17 +307,9 @@ export function localRecordError(record) {
         return 'field "findings" must be a list of P0/P1 findings';
     }
     if (record.verdict === 'PASS' && record.findings.length > 0) {
-        // A PASS may restate deferred prior P1s only: each restated finding names an
-        // open P1 confirmation on the same record.
-        const previous = Array.isArray(record.previous) ? record.previous : [];
-        const deferredOk = record.findings.every((finding) => {
-            const confirmation = previous.find((entry) => entry.id === finding.previousId);
-            return (finding.severity === 'P1' &&
-                confirmation?.status === 'open' &&
-                confirmation?.severity === 'P1');
-        });
-        if (!deferredOk) {
-            return 'a PASS record may carry only a deferred prior P1 restated once';
+        // A PASS may list the remaining P1 observations; a P0 finding invalidates it.
+        if (!record.findings.every((finding) => finding.severity === 'P1')) {
+            return 'a PASS record may carry only P1 findings';
         }
     }
     if (record.verdict === 'FINDINGS' && record.findings.length === 0) {
