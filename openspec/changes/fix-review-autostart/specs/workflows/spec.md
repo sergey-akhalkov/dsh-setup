@@ -131,8 +131,8 @@ the panel reports it without a run, and the close steer names the explicit `work
 
 #### Scenario: ERROR closes an intermediate turn but does not approve
 
-- **WHEN** the review returns `ERROR` and `reviewAutostart` is true and the `ERROR` does not match a settled terminal record at the unit's current reviewed inputs
-- **THEN** the unit stays unapproved, the next close starts another round, and the turn may close only as a waiting close once that round is live; when `reviewAutostart` is false, or the `ERROR` matches a settled terminal record, the unit stays due and the close names its explicit retry
+- **WHEN** the review returns a retryable `ERROR` (its failure class is transient and no settled terminal record matches the unit's current reviewed inputs) and `reviewAutostart` is true
+- **THEN** the unit stays unapproved, the next close starts another round, and the turn may close only as a waiting close once that round is live; when `reviewAutostart` is false, or the `ERROR` is terminal or matches a settled terminal record, the unit stays due with its explicit retry remedy
 
 #### Scenario: PASS approves
 
