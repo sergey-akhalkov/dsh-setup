@@ -1102,8 +1102,14 @@ function liveUnitRuns(
   const runs = openRuns.filter((run) => run.change === change)
   const all = new Set(unit.covered.map((task) => task.id))
   for (const run of runs) {
-    const ids = coveredTaskIds(run.context)
-    if ([...all].every((id) => ids.includes(id))) return [run]
+    const ids = new Set(coveredTaskIds(run.context))
+    // A section unit is covered only at its exact checked set; a per-task unit
+    // stays contained in a live run.
+    if (fullCoverageOnly) {
+      if (ids.size === all.size && [...all].every((id) => ids.has(id))) return [run]
+      continue
+    }
+    if ([...all].every((id) => ids.has(id))) return [run]
   }
   if (fullCoverageOnly) return []
   const required = new Set(unit.missing.map((task) => task.id))
@@ -6199,8 +6205,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       for (const session of sessions) {
         const key = `${workspace}\u0000${session}`
         if (reconciledRestored.has(key)) continue
-        reconciledRestored.add(key)
-        const changes = await readInvolvement(workspace, session).catch(() => [] as string[])
+        let failed = false
+        const changes = await readInvolvement(workspace, session).catch(() => undefined)
+        if (changes === undefined) continue
         for (const change of changes) {
           if (!CHANGE_NAME.test(change)) continue
           // Reconcile only obligations this session already observed: recovery
@@ -6210,14 +6217,22 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           )
           if (!attributed) continue
           const units = await reviewUnits(workspace, change).catch(() => undefined)
-          if (units === undefined) continue
+          if (units === undefined) {
+            failed = true
+            continue
+          }
           // A completion-triggered integration row is due only while the plan is
-          // complete: an offline reopen retires it before the first feed.
+          // complete: an offline reopen retires it before the first feed, while a
+          // failed plan read preserves the saved rows for a later retry.
           const plan = await readWorkspaceFile(
             workspace,
             `openspec/changes/${change}/tasks.md`,
           ).catch(() => undefined)
-          const planTasks = plan === undefined ? [] : numberedTasks(plan.text)
+          if (plan === undefined) {
+            failed = true
+            continue
+          }
+          const planTasks = numberedTasks(plan.text)
           const complete = planTasks.length > 0 && planTasks.every((task) => task.checked)
           if (!complete) {
             const all = definitionsByWorkspace.get(workspace) ?? []
@@ -6250,6 +6265,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             ),
           )
         }
+        if (!failed) reconciledRestored.add(key)
       }
     }
     const runs = new Map<string, WorkflowRun>()
