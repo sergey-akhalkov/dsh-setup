@@ -88,6 +88,9 @@ window.__ModuleLoader__.load({
       rowReadOnlyStatus: "Read-only: this profile does not accept writes.",
       formInheritingNone: "No inherited value",
       formInheritedHint: "Inherited {value}",
+      formRereading: "Re-reading the row\u2026",
+      resetRecoveredDone: "Inherited values are now in effect.",
+      resetRecoveredPending: "Overridden values are still in effect; the current row is shown.",
       formChoiceNone: "Choose a value",
       formResetNote: "Reset restores the inherited values in one write and discards this row\u2019s unsaved drafts. If the result equals the inherited config, the Host may remove the stored profile config of the row, including explicit defaults the reset did not name; their effective values are unchanged. A secret field is never named, so its effective value is unchanged; an explicit secret record equal to the inherited value can be dropped with the rest of the stored row config.",
       formResetDefaultNote: "A field still recorded equal to its inherited value is shown as an explicit default.",
@@ -1079,6 +1082,7 @@ window.__ModuleLoader__.load({
                 onStage(key, text === "" ? void 0 : Number(text));
               },
               onBlur: (event) => {
+                if (!Object.hasOwn(draft, key)) return;
                 const text = event.target.value.trim();
                 onCommit(key, text === "" ? void 0 : Number(text));
               }
@@ -1101,6 +1105,7 @@ window.__ModuleLoader__.load({
                 onStage(key, event.target.value);
               },
               onBlur: (event) => {
+                if (!Object.hasOwn(draft, key)) return;
                 onCommit(key, event.target.value);
               }
             }
@@ -1222,7 +1227,17 @@ window.__ModuleLoader__.load({
                 role: notice.tone === "error" ? "alert" : "status",
                 children: [
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: notice.text }),
-                  notice.retry === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.Button, { type: "button", variant: "ghost", size: "sm", onClick: props.onRetry, children: t("retry") })
+                  notice.retry === void 0 && notice.recoverReset !== true ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                    import_dsh_client_ui_primitives.Button,
+                    {
+                      type: "button",
+                      variant: "ghost",
+                      size: "sm",
+                      disabled: notice.retry !== void 0 && controlsReadOnly,
+                      onClick: props.onRetry,
+                      children: t("retry")
+                    }
+                  )
                 ]
               }
             ),
@@ -1366,7 +1381,9 @@ window.__ModuleLoader__.load({
         });
       };
       const stage = (row, key, value) => {
-        setEdit(row.id, { key, value });
+        const existing = edits[row.id];
+        const revision = existing?.key === key ? existing.revision : row.revision;
+        setEdit(row.id, { key, value, revision });
       };
       const refresh = async () => {
         const describe = configForms.describe();
@@ -1379,7 +1396,8 @@ window.__ModuleLoader__.load({
       const writeField = async (row, edit) => {
         setEdit(row.id, edit);
         setNotice(row.id, { tone: "saving", text: t("formSaving") });
-        const outcome = await saveRow(configForms, row, { [edit.key]: edit.value });
+        const captured = { ...row, revision: edit.revision };
+        const outcome = await saveRow(configForms, captured, { [edit.key]: edit.value });
         if (outcome.kind === "saved" || outcome.kind === "noop") {
           setEdit(row.id, void 0);
           setNotice(row.id, {
@@ -1412,7 +1430,35 @@ window.__ModuleLoader__.load({
           return;
         }
         if (!view.writable || importing) return;
-        void writeField(row, { key, value });
+        const existing = edits[row.id];
+        const revision = existing?.key === key ? existing.revision : row.revision;
+        void writeField(row, { key, value, revision });
+      };
+      const recoverReset = async (row) => {
+        setNotice(row.id, { tone: "saving", text: t("formRereading") });
+        const describe = configForms.describe();
+        try {
+          if (typeof describe.load === "function") await describe.load.call(describe);
+          else await describe.ensure();
+        } catch {
+        }
+        const snapshot2 = describe.getSnapshot();
+        const fresh = snapshot2.view === void 0 ? void 0 : settingsView(snapshot2).knownRows.find((candidate) => candidate.id === row.id);
+        const inherited = fresh?.model.editable.every((field) => sameScalar(field, field.inherited)) === true;
+        setNotice(row.id, {
+          tone: inherited ? "success" : "warning",
+          text: t(inherited ? "resetRecoveredDone" : "resetRecoveredPending")
+        });
+      };
+      const retry = (row) => {
+        const notice = notices[row.id];
+        if (notice?.recoverReset === true) {
+          void recoverReset(row);
+          return;
+        }
+        if (notice?.retry === void 0) return;
+        if (!view.writable || importing) return;
+        void writeField(row, notice.retry);
       };
       const reset = async (row) => {
         if (!view.writable || importing) return;
@@ -1435,7 +1481,8 @@ window.__ModuleLoader__.load({
         const notice = outcomeNotice(t, outcome, "reset");
         setNotice(row.id, {
           tone: notice?.tone ?? "error",
-          text: notice?.text ?? t("formResetRefused")
+          text: notice?.text ?? t("formResetRefused"),
+          ...outcome.kind === "unconfirmed" ? { recoverReset: true } : {}
         });
       };
       const exportAll = () => {
@@ -1590,8 +1637,7 @@ window.__ModuleLoader__.load({
                       void reset(row);
                     },
                     onRetry: () => {
-                      const retry = notices[row.id]?.retry;
-                      if (retry !== void 0) void writeField(row, retry);
+                      retry(row);
                     }
                   },
                   row.id
