@@ -5723,8 +5723,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       MAX_RETAINED_REVIEWS,
     )
     // Only the due rows no run or verdict already covers: an explicit start
-    // turns its unit into a live row instead of keeping both.
-    const due = uncoveredDueReviews(dueReviewsByWorkspace.get(workspace) ?? [], live, settled)
+    // turns its unit into a live row instead of keeping both. A covered row ends
+    // its obligation, so a later due evaluation starts a fresh stamp instead of
+    // inheriting the pre-verdict one.
+    const retained = dueReviewsByWorkspace.get(workspace) ?? []
+    const due = uncoveredDueReviews(retained, live, settled)
+    if (due.length !== retained.length) dueReviewsByWorkspace.set(workspace, due)
     return { live, settled, ...(due.length === 0 ? {} : { due }) }
   }
   const advanceRun = async (
@@ -8772,6 +8776,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     const parts = key.split('\u0000')
                     if (
                       parts.length === 4 &&
+                      parts[0] === workspace &&
                       parts[2] === change &&
                       parts[3] === 'integration-review'
                     ) {
