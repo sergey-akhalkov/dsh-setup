@@ -1,15 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import {
-  mkdir,
-  open,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-} from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -5833,6 +5824,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     if (record === undefined) return
     const verdict = record.verdict
     if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR') return
+    // An ERROR is terminal only when its verdict record was published; a failed
+    // write leaves the obligation due for the next attempt.
+    if (verdict === 'ERROR' && result.recordPath === undefined) return
     rememberSettledFacts(workspace, {
       run: result.run,
       verdict,
@@ -6238,6 +6232,23 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             failed = true
             continue
           }
+          // Saved lane rows are reconciled from the successful evaluation; the
+          // bounded plan read below only decides integration eligibility.
+          const title =
+            (definitionsByWorkspace.get(workspace) ?? []).find(
+              (entry) => entry.id === 'task-review',
+            )?.name ?? 'task-review'
+          dueReviewsByWorkspace.set(
+            workspace,
+            reconcileDueReviews(
+              dueReviewsByWorkspace.get(workspace) ?? [],
+              change,
+              'task-review',
+              'tasks',
+              taskDueRowsOf(session, change, title, units),
+              new Date(journal.time()).toISOString(),
+            ),
+          )
           // A completion-triggered integration row is due only while the plan is
           // complete: an offline reopen retires it before the first feed, while a
           // failed plan read preserves the saved rows for a later retry.
@@ -6267,21 +6278,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               }),
             )
           }
-          const title =
-            (definitionsByWorkspace.get(workspace) ?? []).find(
-              (entry) => entry.id === 'task-review',
-            )?.name ?? 'task-review'
-          dueReviewsByWorkspace.set(
-            workspace,
-            reconcileDueReviews(
-              dueReviewsByWorkspace.get(workspace) ?? [],
-              change,
-              'task-review',
-              'tasks',
-              taskDueRowsOf(session, change, title, units),
-              new Date(journal.time()).toISOString(),
-            ),
-          )
         }
         if (!failed) reconciledRestored.add(key)
       }
@@ -7709,6 +7705,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     const settledAtCurrentDigest = async (
       context: Readonly<Record<string, unknown>>,
     ): Promise<boolean> => {
+      // Only a review being activated first may be suppressed by its record; a
+      // workflow collecting evidence before its review still starts.
+      if (input.activationStep?.executor !== 'review') return false
       const reviewStep = input.step
       if (input.explicit || reviewStep?.review === undefined) return false
       const name = context.name
@@ -9723,10 +9722,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     identity !== undefined
                       ? openLiveRuns.some((run) => {
                           const ids = new Set(taskIdsOf(run.context))
-                          const wanted = unit.covered.map((task) => task.id)
+                          const wanted = new Set(unit.covered.map((task) => task.id))
                           // A section is covered only at its current checked set:
                           // a run of A and B never covers the shrunk section [A].
-                          return ids.size === wanted.length && wanted.every((id) => ids.has(id))
+                          return ids.size === wanted.size && [...wanted].every((id) => ids.has(id))
                         })
                       : unit.missing.every((task) => liveIds.has(task.id))
                   if (covered) continue

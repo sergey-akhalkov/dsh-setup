@@ -419,11 +419,11 @@ function runCoveredIds(run: ReviewUnitRun): string[] {
 /** Whether one open run covers every checked task of the unit as it is now. */
 function coversUnit(run: ReviewUnitRun, unit: ReviewUnit): boolean {
   const ids = new Set(runCoveredIds(run))
-  // A section unit is covered only at its exact checked set; a per-task unit
-  // stays contained in a live run.
+  // A section unit is covered only at its exact checked set (distinct ids, so
+  // repeated task text cannot inflate the count); a per-task unit stays contained.
   if (unit.section !== undefined) {
-    const wanted = unit.covered.map((task) => task.id)
-    return ids.size === wanted.length && wanted.every((id) => ids.has(id))
+    const wanted = new Set(unit.covered.map((task) => task.id))
+    return ids.size === wanted.size && [...wanted].every((id) => ids.has(id))
   }
   return unit.covered.every((task) => ids.has(task.id))
 }
