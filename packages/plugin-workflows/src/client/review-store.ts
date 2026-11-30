@@ -53,6 +53,8 @@ export interface LiveReviewEntry {
   readonly unit: 'spec' | 'tasks' | 'integration' | string
   /** Bounded unit detail: a section title, a task number, or a phase. */
   readonly label?: string
+  /** Stable unit identity (`task:<id>` or `section:<hash>`); labels are display only. */
+  readonly unitKey?: string
   readonly state: LiveReviewState
   readonly attempt: number
   readonly since: string
@@ -84,6 +86,8 @@ export interface DueReviewEntry {
   readonly unit: LiveReviewEntry['unit']
   /** Bounded unit detail: a section title, a task number, or a phase. */
   readonly label?: string
+  /** Stable unit identity (`task:<id>` or `section:<hash>`); labels are display only. */
+  readonly unitKey?: string
   /** The installed definition's display name, when the host resolved it. */
   readonly title?: string
   /** The exact explicit start, e.g. `workflows(action: "start", ...)`. */
@@ -128,6 +132,7 @@ function decodeEntry(value: unknown): LiveReviewEntry | undefined {
     return undefined
   }
   const label = nonEmpty(value.label)
+  const unitKey = nonEmpty(value.unitKey)
   const title = nonEmpty(value.title)
   const prompt = nonEmpty(value.prompt)
   return {
@@ -137,6 +142,7 @@ function decodeEntry(value: unknown): LiveReviewEntry | undefined {
     definition,
     unit,
     ...(label === undefined ? {} : { label }),
+    ...(unitKey === undefined ? {} : { unitKey }),
     state,
     attempt,
     since,
@@ -220,6 +226,7 @@ function decodeDueEntry(value: unknown): DueReviewEntry | undefined {
     return undefined
   }
   const label = nonEmpty(value.label)
+  const unitKey = nonEmpty(value.unitKey)
   const title = nonEmpty(value.title)
   const since = nonEmpty(value.since)
   return {
@@ -229,6 +236,7 @@ function decodeDueEntry(value: unknown): DueReviewEntry | undefined {
     definition,
     unit,
     ...(label === undefined ? {} : { label }),
+    ...(unitKey === undefined ? {} : { unitKey }),
     ...(title === undefined ? {} : { title }),
     command,
     ...(since === undefined ? {} : { since }),
@@ -255,13 +263,26 @@ export function decodeDueReviews(body: unknown): DueReviewEntry[] {
  */
 export function decodeReviewFeed(body: unknown): ReviewEntry[] {
   const live = decodeLiveReviews(body)
-  const liveUnits = new Set(
-    live.map((entry) => [entry.change, entry.definition, entry.unit, entry.label ?? ''].join('\0')),
-  )
-  const due = decodeDueReviews(body).filter(
-    (entry) =>
-      !liveUnits.has([entry.change, entry.definition, entry.unit, entry.label ?? ''].join('\0')),
-  )
+  // Scope the match to the owning session and the stable unit identity: a live
+  // review of the same change in another session (or a truncated label) must
+  // not hide this unit's due row.
+  const unitIdentity = (entry: {
+    readonly session?: string
+    readonly change: string
+    readonly definition: string
+    readonly unit: string
+    readonly unitKey?: string
+    readonly label?: string
+  }): string =>
+    [
+      entry.session ?? '',
+      entry.change,
+      entry.definition,
+      entry.unit,
+      entry.unitKey ?? entry.label ?? '',
+    ].join('\0')
+  const liveUnits = new Set(live.map(unitIdentity))
+  const due = decodeDueReviews(body).filter((entry) => !liveUnits.has(unitIdentity(entry)))
   if (!isRecord(body) || !Array.isArray(body.settled)) return [...live, ...due]
   const liveIds = new Set(live.map((entry) => entry.runId))
   const settled: SettledReviewEntry[] = []

@@ -67,6 +67,7 @@ import {
   currentSpecDigest,
   ignoredWrite,
   lastCodeWriteAt,
+  readWorkspaceFile,
   type ShellResultObservation,
   sameCheckDirectory,
   type ToolCallObservation,
@@ -8768,7 +8769,19 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 ...(await involvedChangesOf(workspace, sessionId, payload.turn)),
               ].sort()
               let due = dueReviewsByWorkspace.get(workspace) ?? []
-              for (const change of closeChanges) due = forgetDueReviews(due, change, 'tasks')
+              for (const change of closeChanges) {
+                due = forgetDueReviews(due, change, 'tasks')
+                // An integration row is due only while the change's task list is
+                // complete; reopening the list retires the cached row.
+                const plan = await readWorkspaceFile(
+                  workspace,
+                  `openspec/changes/${change}/tasks.md`,
+                ).catch(() => undefined)
+                const tasks = plan === undefined ? [] : numberedTasks(plan.text)
+                if (tasks.some((task) => !task.checked)) {
+                  due = forgetDueReviews(due, change, 'integration')
+                }
+              }
               dueReviewsByWorkspace.set(workspace, due)
               const taskReview = definitions.find((entry) => entry.id === 'task-review')
               if (taskReview === undefined) return

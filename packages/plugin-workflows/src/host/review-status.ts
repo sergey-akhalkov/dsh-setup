@@ -139,7 +139,7 @@ export function reviewStartCommand(change: string, definition: string, selector?
 }
 
 /** Most due units one workspace remembers; the panel lists only uncovered ones. */
-export const MAX_DUE_REVIEWS = 50
+export const MAX_DUE_REVIEWS = 1000
 
 /** One due unit's stable identity; labels only separate untagged units. */
 function dueReviewKey(

@@ -112,7 +112,7 @@ export interface ReviewFeed {
  */
 export declare function reviewStartCommand(change: string, definition: string, selector?: string): string;
 /** Most due units one workspace remembers; the panel lists only uncovered ones. */
-export declare const MAX_DUE_REVIEWS = 50;
+export declare const MAX_DUE_REVIEWS = 1000;
 /** Replace one unit's due row in the bounded tail: the last evaluation wins. */
 export declare function retainDueReview(previous: readonly ReviewDueEntry[], entry: ReviewDueEntry, cap?: number): ReviewDueEntry[];
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */

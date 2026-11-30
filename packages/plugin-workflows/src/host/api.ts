@@ -702,7 +702,7 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
             entry.title === undefined
               ? undefined
               : sanitizeReviewTextForWorkspace(entry.title, workspace, 80) || undefined
-          const command = sanitizeReviewTextForWorkspace(entry.command, workspace, 500)
+          const command = sanitizeReviewTextForWorkspace(entry.command, workspace, 4096)
           if (command === '') continue
           due.push({
             ...entry,

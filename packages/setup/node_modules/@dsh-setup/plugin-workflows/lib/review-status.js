@@ -17,7 +17,7 @@ export function reviewStartCommand(change, definition, selector) {
     return `workflows(action: "start", ${target}${selector === undefined ? '' : `, ${selector}`})`;
 }
 /** Most due units one workspace remembers; the panel lists only uncovered ones. */
-export const MAX_DUE_REVIEWS = 50;
+export const MAX_DUE_REVIEWS = 1000;
 /** One due unit's stable identity; labels only separate untagged units. */
 function dueReviewKey(entry) {
     return [entry.change, entry.definition, entry.unit, entry.unitKey ?? entry.label ?? ''].join('\u0000');

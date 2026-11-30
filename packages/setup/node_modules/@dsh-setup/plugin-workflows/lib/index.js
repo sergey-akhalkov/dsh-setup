@@ -14,7 +14,7 @@ import { KNOWN_LEGACY_SOURCES, resolveOwnership, retryReviewDefinitionId, review
 import { listEditorDefinitions, readEditorDefinitionDocument, registerEditorRoutes, } from './editor-api.js';
 import { activeChangeNames, archivedChangeNames, codeChangedThisTurn, evaluateOwnedLaneGate, evaluateOwnedProgressGate, goalCompletionRefusal, laneFingerprint, PLAN_LANE_ID, pruneLaneDecisions, reviewRunSteer, reviewUnitSummary, reviewUnits, reviewUnitText, startTagsOf, taskTicksOf, } from './engine-gates.js';
 import { evaluateEvent } from './evaluate.js';
-import { commandMatches, currentSpecDigest, ignoredWrite, lastCodeWriteAt, sameCheckDirectory, verifyEvidence, workspaceFilePresence, } from './evidence.js';
+import { commandMatches, currentSpecDigest, ignoredWrite, lastCodeWriteAt, readWorkspaceFile, sameCheckDirectory, verifyEvidence, workspaceFilePresence, } from './evidence.js';
 import { adaptUserQuestions, OwnedCalls, requestMainStep, } from './executors.js';
 import { startFsChangeWatcher } from './fs-change.js';
 import { authorizationWriteDecision, evaluateIntakeGate, evaluateTurnClose, isSoftSettled, reviewDeliveryFor, runReplaceable, } from './gates.js';
@@ -7352,8 +7352,16 @@ export function apply(ctx, config = {}) {
                             ...(await involvedChangesOf(workspace, sessionId, payload.turn)),
                         ].sort();
                         let due = dueReviewsByWorkspace.get(workspace) ?? [];
-                        for (const change of closeChanges)
+                        for (const change of closeChanges) {
                             due = forgetDueReviews(due, change, 'tasks');
+                            // An integration row is due only while the change's task list is
+                            // complete; reopening the list retires the cached row.
+                            const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`).catch(() => undefined);
+                            const tasks = plan === undefined ? [] : numberedTasks(plan.text);
+                            if (tasks.some((task) => !task.checked)) {
+                                due = forgetDueReviews(due, change, 'integration');
+                            }
+                        }
                         dueReviewsByWorkspace.set(workspace, due);
                         const taskReview = definitions.find((entry) => entry.id === 'task-review');
                         if (taskReview === undefined)

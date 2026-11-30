@@ -13862,7 +13862,7 @@ window.__ModuleLoader__.load({
     }
     function reviewSignature(entry) {
       if (entry.state === "due") {
-        return `due|${entry.change}|${entry.definition}|${entry.unit}|${entry.label ?? ""}`;
+        return `due|${entry.session}|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ""}`;
       }
       return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.state}|${String(entry.attempt)}`;
     }
@@ -14130,6 +14130,7 @@ window.__ModuleLoader__.load({
         return void 0;
       }
       const label = nonEmpty(value2.label);
+      const unitKey = nonEmpty(value2.unitKey);
       const title = nonEmpty(value2.title);
       const prompt = nonEmpty(value2.prompt);
       return {
@@ -14139,6 +14140,7 @@ window.__ModuleLoader__.load({
         definition,
         unit,
         ...label === void 0 ? {} : { label },
+        ...unitKey === void 0 ? {} : { unitKey },
         state,
         attempt,
         since,
@@ -14201,6 +14203,7 @@ window.__ModuleLoader__.load({
         return void 0;
       }
       const label = nonEmpty(value2.label);
+      const unitKey = nonEmpty(value2.unitKey);
       const title = nonEmpty(value2.title);
       const since = nonEmpty(value2.since);
       return {
@@ -14210,6 +14213,7 @@ window.__ModuleLoader__.load({
         definition,
         unit,
         ...label === void 0 ? {} : { label },
+        ...unitKey === void 0 ? {} : { unitKey },
         ...title === void 0 ? {} : { title },
         command,
         ...since === void 0 ? {} : { since }
@@ -14226,12 +14230,15 @@ window.__ModuleLoader__.load({
     }
     function decodeReviewFeed(body) {
       const live = decodeLiveReviews(body);
-      const liveUnits = new Set(
-        live.map((entry) => [entry.change, entry.definition, entry.unit, entry.label ?? ""].join("\0"))
-      );
-      const due = decodeDueReviews(body).filter(
-        (entry) => !liveUnits.has([entry.change, entry.definition, entry.unit, entry.label ?? ""].join("\0"))
-      );
+      const unitIdentity = (entry) => [
+        entry.session ?? "",
+        entry.change,
+        entry.definition,
+        entry.unit,
+        entry.unitKey ?? entry.label ?? ""
+      ].join("\0");
+      const liveUnits = new Set(live.map(unitIdentity));
+      const due = decodeDueReviews(body).filter((entry) => !liveUnits.has(unitIdentity(entry)));
       if (!isRecord(body) || !Array.isArray(body.settled)) return [...live, ...due];
       const liveIds = new Set(live.map((entry) => entry.runId));
       const settled = [];
