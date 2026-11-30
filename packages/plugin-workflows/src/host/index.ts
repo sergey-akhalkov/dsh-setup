@@ -3728,7 +3728,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                       // payload: over the limit the unit falls back per task. The
                       // explicit-start bound reserves its extra context fields, so
                       // the disabled close never offers a selector that start rejects.
-                      if (!reviewContextWithinBound({ ...context, explicitReview: true })) {
+                      if (!reviewContextWithinBound(context)) {
                         for (const task of await refreshedMissingOf(section.key, unit.missing)) {
                           await startTask(task.id)
                         }
@@ -6949,7 +6949,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         sectionTitle: resolved.title,
         taskIds: ids,
       }
-      if (!reviewContextWithinBound({ ...context, explicitReview: true })) {
+      if (!reviewContextWithinBound(context)) {
         const reason = `section "${resolved.key}" of change "${input.change}" is over the ${String(MAX_CONTEXT_BYTES)}-byte context limit; split the section or review tasks individually`
         return input.explicit ? { kind: 'refused', reason } : { kind: 'overflow', ids }
       }
@@ -8793,6 +8793,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     : 'complete',
                 )
               }
+              // Scan first: a settlement that retires a row during the read must
+              // not be overwritten by the cached copy. A failed or empty listing
+              // keeps the rows instead of pruning them.
+              const activeChanges = await activeChangeNames(workspace).catch(() => undefined)
               let due = dueReviewsByWorkspace.get(workspace) ?? []
               for (const change of closeChanges) {
                 due = forgetDueReviews(due, change, 'tasks')
@@ -8825,8 +8829,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               }
               // A change that left the active set (archived or deleted) cannot be
               // reviewed: its cached obligation and start command retire here.
-              const activeChanges = await activeChangeNames(workspace).catch(() => undefined)
-              if (activeChanges !== undefined) {
+              if (activeChanges !== undefined && activeChanges.size > 0) {
                 due = due.filter((row) => activeChanges.has(row.change))
               }
               dueReviewsByWorkspace.set(workspace, due)
