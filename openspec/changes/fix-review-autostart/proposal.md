@@ -8,16 +8,17 @@ reviews burn tokens and host slots without producing new information.
 
 ## What Changes
 
-- Add `reviewAutostart` (default `false` in the shipped setup): when false, a filesystem change
-  event MUST NOT start a review run. It updates the due state, the panel, and the close gate; the
-  agent starts the review explicitly with the `workflows(action: "start", …)` call the gate already
-  names.
-- When autostart is true, coalesce each event batch into at most one run per due unit and skip a
-  unit whose settled record still matches its unit digest (the existing suppression becomes the
-  only automatic path).
-- Keep explicit starts, the turn-close gate, the archive gate, and the queue unchanged.
-- Document the setting and cover both modes: an event starts nothing when disabled, still reports
-  the unit due, and an explicit start runs; when enabled, a burst of edits starts one review.
+- Add `reviewAutostart` (plugin default `true`, shipped setup default `false`): when false, neither
+  a filesystem change event nor a turn close MUST start a review run. The due state, the review
+  panel row (a unit with no run), and the close gate remain; the agent starts the review explicitly
+  with the `workflows(action: "start", …)` call the gate already names.
+- When autostart is true, identify the debounced batch across all of its paths, start at most one
+  run per due unit, and skip a unit whose settled record still matches its unit digest.
+- Keep explicit starts, the turn-close gate, the archive gate, and the queue unchanged; the
+  provider-thread serialization is not an engine queue.
+- Document the setting and cover both modes: a change event and a real close start nothing when
+  disabled while the due unit is reported and an explicit start runs; when enabled, a burst of
+  edits starts one review.
 
 ## Impact
 

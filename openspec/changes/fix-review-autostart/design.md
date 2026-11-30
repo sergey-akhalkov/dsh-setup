@@ -10,12 +10,13 @@ has a live review or a current PASS and names the exact explicit start command.
 
 ## Decisions
 
-1. Explicit by default. `reviewAutostart` defaults to `false`. A change event still refreshes the
-   due state: the panel shows the unit, and the close gate can refuse and steer with the explicit
-   command. No reviewer starts without a `workflows` start call.
-2. Autostart, when enabled, is bounded. Each debounced event batch starts at most one run per due
-   unit, and a unit whose settled record still matches its unit digest is skipped. A batch never
-   starts two runs for the same unit.
+1. Explicit by default in the shipped setup. `reviewAutostart` has a plugin default of `true` for a
+   standalone profile and a shipped setup override of `false`. With `false`, neither a change event
+   nor a turn close starts a reviewer; the due state is still refreshed, the review panel shows the
+   unit without a run, and the close gate refuses and steers with the explicit command.
+2. Autostart, when enabled, is bounded. Each debounced event batch (identified across all of its
+   paths, not per path) starts at most one run per due unit, and a unit whose settled record still
+   matches its unit digest is skipped. A batch never starts two runs for the same unit.
 3. Explicit starts keep their identity. The `workflows` start call marks the run explicit exactly as
    today; the gate's remedy text is unchanged.
 4. The setting is owner default config, restated in `packages/setup/defaults.yml` (a patch replaces
