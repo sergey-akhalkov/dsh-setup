@@ -152,6 +152,43 @@ describe('live review wire', () => {
     expect(decodeReviewFeed({ live: [], due: null })).toEqual([])
   })
 
+  it('does not hide an expanded section behind its earlier live review', () => {
+    const live = {
+      session: 'session-a',
+      runId: 'run-1',
+      change: 'show-review-status',
+      definition: 'task-review',
+      unit: 'tasks',
+      unitKey: 'section:x',
+      covered: ['a'],
+      state: 'live',
+      attempt: 1,
+      since: '2026-01-01T00:00:00.000Z',
+    }
+    const due = {
+      session: 'session-a',
+      change: 'show-review-status',
+      definition: 'task-review',
+      unit: 'tasks',
+      unitKey: 'section:x',
+      covered: ['a', 'b'],
+      command:
+        'workflows(action: "start", definitionId: "task-review", change: "show-review-status")',
+    }
+    // A live run of the earlier task does not cover the grown section.
+    expect(
+      decodeReviewFeed({ live: [live], settled: [], due: [due] }).filter(
+        (entry) => entry.state === 'due',
+      ),
+    ).toHaveLength(1)
+    // A live run covering exactly the due set still covers it.
+    expect(
+      decodeReviewFeed({ live: [live], settled: [], due: [{ ...due, covered: ['a'] }] }).filter(
+        (entry) => entry.state === 'due',
+      ),
+    ).toHaveLength(0)
+  })
+
   it('turns a due unit into its one live row after the explicit start', () => {
     const due = {
       session: 'session-a',
@@ -252,6 +289,36 @@ describe('live review store', () => {
     await flush()
     expect(seenA.at(-1)?.map((entry) => entry.state)).toEqual(['due'])
     expect(seenB.at(-1)).toEqual([])
+    store.dispose()
+  })
+
+  it('publishes one shared due row to every session that observed it', async () => {
+    const manual = clock()
+    const store = createLiveReviewStore({
+      fetch: async () => ({
+        live: [],
+        due: [
+          {
+            session: 'session-a',
+            sessions: ['session-a', 'session-b'],
+            change: 'show-review-status',
+            definition: 'integration-review',
+            unit: 'integration',
+            command:
+              'workflows(action: "start", definitionId: "integration-review", change: "show-review-status")',
+          },
+        ],
+      }),
+      setTimer: manual.setTimer,
+      clearTimer: manual.clearTimer,
+    })
+    const seenA: ReviewEntry[][] = []
+    const seenB: ReviewEntry[][] = []
+    store.subscribe('session-a', (entries) => seenA.push([...entries]))
+    store.subscribe('session-b', (entries) => seenB.push([...entries]))
+    await flush()
+    expect(seenA.at(-1)?.map((entry) => entry.state)).toEqual(['due'])
+    expect(seenB.at(-1)?.map((entry) => entry.state)).toEqual(['due'])
     store.dispose()
   })
 

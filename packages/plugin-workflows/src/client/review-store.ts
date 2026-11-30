@@ -58,6 +58,10 @@ export interface LiveReviewEntry {
   readonly state: LiveReviewState
   readonly attempt: number
   readonly since: string
+  /** Checked task ids the review covers; the identity for a task unit. */
+  readonly covered?: readonly string[]
+  /** The reviewed-inputs digest the review bound; the identity for whole scope. */
+  readonly digest?: string
   /** The installed definition's display name, when the host resolved it. */
   readonly title?: string
   /** The bounded, path-redacted input prompt of the running attempt. */
@@ -113,6 +117,13 @@ function nonEmpty(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value : undefined
 }
 
+/** The non-empty strings of an untrusted array; anything else reads empty. */
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string' && entry !== '')
+    : []
+}
+
 function decodeEntry(value: unknown): LiveReviewEntry | undefined {
   if (!isRecord(value)) return undefined
   const session = nonEmpty(value.session)
@@ -141,6 +152,8 @@ function decodeEntry(value: unknown): LiveReviewEntry | undefined {
   const unitKey = nonEmpty(value.unitKey)
   const title = nonEmpty(value.title)
   const prompt = nonEmpty(value.prompt)
+  const digest = nonEmpty(value.digest)
+  const covered = stringList(value.covered)
   return {
     session,
     runId,
@@ -149,6 +162,8 @@ function decodeEntry(value: unknown): LiveReviewEntry | undefined {
     unit,
     ...(label === undefined ? {} : { label }),
     ...(unitKey === undefined ? {} : { unitKey }),
+    ...(covered.length === 0 ? {} : { covered }),
+    ...(digest === undefined ? {} : { digest }),
     state,
     attempt,
     since,
@@ -289,6 +304,8 @@ export function decodeReviewFeed(body: unknown): ReviewEntry[] {
     readonly unit: string
     readonly unitKey?: string
     readonly label?: string
+    readonly covered?: readonly string[]
+    readonly digest?: string
   }): string =>
     [
       entry.session ?? '',
@@ -296,6 +313,8 @@ export function decodeReviewFeed(body: unknown): ReviewEntry[] {
       entry.definition,
       entry.unit,
       entry.unitKey ?? entry.label ?? '',
+      [...(entry.covered ?? [])].sort().join(','),
+      entry.digest ?? '',
     ].join('\0')
   const liveUnits = new Set(live.map(unitIdentity))
   const due = decodeDueReviews(body).filter((entry) => !liveUnits.has(unitIdentity(entry)))
@@ -402,8 +421,13 @@ export function createLiveReviewStore(options: LiveReviewStoreOptions = {}): Liv
       if (disposed) return
       const bySession = new Map<string, ReviewEntry[]>()
       for (const entry of decodeReviewFeed(body)) {
-        if (!sessions.includes(entry.session)) continue
-        bySession.set(entry.session, [...(bySession.get(entry.session) ?? []), entry])
+        // A due obligation observed by several sessions is served to each one.
+        const observed =
+          entry.state === 'due' ? (entry.sessions ?? [entry.session]) : [entry.session]
+        for (const session of observed) {
+          if (!sessions.includes(session)) continue
+          bySession.set(session, [...(bySession.get(session) ?? []), entry])
+        }
       }
       for (const session of sessions) last.set(session, bySession.get(session) ?? [])
       publish()

@@ -14117,6 +14117,9 @@ window.__ModuleLoader__.load({
     function nonEmpty(value2) {
       return typeof value2 === "string" && value2.trim() !== "" ? value2 : void 0;
     }
+    function stringList(value2) {
+      return Array.isArray(value2) ? value2.filter((entry) => typeof entry === "string" && entry !== "") : [];
+    }
     function decodeEntry(value2) {
       if (!isRecord(value2)) return void 0;
       const session = nonEmpty(value2.session);
@@ -14134,6 +14137,8 @@ window.__ModuleLoader__.load({
       const unitKey = nonEmpty(value2.unitKey);
       const title = nonEmpty(value2.title);
       const prompt = nonEmpty(value2.prompt);
+      const digest = nonEmpty(value2.digest);
+      const covered = stringList(value2.covered);
       return {
         session,
         runId,
@@ -14142,6 +14147,8 @@ window.__ModuleLoader__.load({
         unit,
         ...label === void 0 ? {} : { label },
         ...unitKey === void 0 ? {} : { unitKey },
+        ...covered.length === 0 ? {} : { covered },
+        ...digest === void 0 ? {} : { digest },
         state,
         attempt,
         since,
@@ -14243,7 +14250,9 @@ window.__ModuleLoader__.load({
         entry.change,
         entry.definition,
         entry.unit,
-        entry.unitKey ?? entry.label ?? ""
+        entry.unitKey ?? entry.label ?? "",
+        [...entry.covered ?? []].sort().join(","),
+        entry.digest ?? ""
       ].join("\0");
       const liveUnits = new Set(live.map(unitIdentity));
       const due = decodeDueReviews(body).filter((entry) => !liveUnits.has(unitIdentity(entry)));
@@ -14308,8 +14317,11 @@ window.__ModuleLoader__.load({
           if (disposed) return;
           const bySession = /* @__PURE__ */ new Map();
           for (const entry of decodeReviewFeed(body)) {
-            if (!sessions.includes(entry.session)) continue;
-            bySession.set(entry.session, [...bySession.get(entry.session) ?? [], entry]);
+            const observed = entry.state === "due" ? entry.sessions ?? [entry.session] : [entry.session];
+            for (const session of observed) {
+              if (!sessions.includes(session)) continue;
+              bySession.set(session, [...bySession.get(session) ?? [], entry]);
+            }
           }
           for (const session of sessions) last.set(session, bySession.get(session) ?? []);
           publish();

@@ -136,6 +136,19 @@ export declare function reconcileDueReviews(previous: readonly ReviewDueEntry[],
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */
 export declare function forgetDueReviews(previous: readonly ReviewDueEntry[], change: string, unit: ReviewDueEntry['unit']): ReviewDueEntry[];
 /**
+ * Whether one live review covers one due row: the same unit, and for a task unit
+ * every due checked task inside its coverage. A live review of the earlier tasks
+ * never hides a section that grew.
+ */
+export declare function liveReviewCovers(entry: ReviewLiveEntry, row: ReviewDueEntry): boolean;
+/**
+ * Whether one settlement covers one due row at its obligation identity: the same
+ * checked-task set for a task unit (a grown or shrunk section is a new obligation)
+ * and the same reviewed-inputs digest for a whole-scope unit. Identity is required
+ * once the due row carries one; only a row with no identity falls back to time.
+ */
+export declare function settledReviewCovers(entry: ReviewSettledEntry, row: ReviewDueEntry): boolean;
+/**
  * The due rows no live or waiting review and no settlement already covers: a
  * unit that was started explicitly leaves the due list as its live row arrives,
  * and a settled verdict never lingers as `due, not started`.

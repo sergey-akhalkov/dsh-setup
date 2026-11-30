@@ -222,6 +222,38 @@ export function forgetDueReviews(
 }
 
 /**
+ * Whether one live review covers one due row: the same unit, and for a task unit
+ * every due checked task inside its coverage. A live review of the earlier tasks
+ * never hides a section that grew.
+ */
+export function liveReviewCovers(entry: ReviewLiveEntry, row: ReviewDueEntry): boolean {
+  if (dueReviewKey(entry) !== dueReviewKey(row)) return false
+  if (entry.covered === undefined) return true
+  const ids = entry.covered
+  return (row.covered ?? []).every((id) => ids.includes(id))
+}
+
+/**
+ * Whether one settlement covers one due row at its obligation identity: the same
+ * checked-task set for a task unit (a grown or shrunk section is a new obligation)
+ * and the same reviewed-inputs digest for a whole-scope unit. Identity is required
+ * once the due row carries one; only a row with no identity falls back to time.
+ */
+export function settledReviewCovers(entry: ReviewSettledEntry, row: ReviewDueEntry): boolean {
+  if (dueReviewKey(entry) !== dueReviewKey(row)) return false
+  if (row.digest !== undefined) {
+    return entry.digest === row.digest || entry.scopeDigest === row.digest
+  }
+  if (entry.covered !== undefined && row.covered !== undefined) {
+    const covered = new Set(entry.covered)
+    return covered.size === row.covered.length && row.covered.every((id) => covered.has(id))
+  }
+  const since = row.since
+  if (since === undefined) return true
+  return Date.parse(entry.settledAt) >= Date.parse(since)
+}
+
+/**
  * The due rows no live or waiting review and no settlement already covers: a
  * unit that was started explicitly leaves the due list as its live row arrives,
  * and a settled verdict never lingers as `due, not started`.
@@ -231,35 +263,10 @@ export function uncoveredDueReviews(
   live: readonly ReviewLiveEntry[],
   settled: readonly ReviewSettledEntry[],
 ): ReviewDueEntry[] {
-  // A live run covers the unit it names, and for a task unit it also covers the
-  // due row only when every due checked task is in its coverage: a live review
-  // of the earlier tasks must not hide a section that grew.
-  const liveCovers = (entry: ReviewLiveEntry, row: ReviewDueEntry): boolean => {
-    if (dueReviewKey(entry) !== dueReviewKey(row)) return false
-    if (entry.covered === undefined) return true
-    const ids = entry.covered
-    return (row.covered ?? []).every((id) => ids.includes(id))
-  }
-  // A settlement covers the due row it reviewed: the same reviewed-inputs digest
-  // for a whole-scope unit, the same checked-task coverage for a task unit. Only
-  // when neither side records that identity does the observation time decide.
-  const settledCovers = (entry: ReviewSettledEntry, row: ReviewDueEntry): boolean => {
-    if (dueReviewKey(entry) !== dueReviewKey(row)) return false
-    if (row.digest !== undefined) {
-      if (entry.digest === row.digest || entry.scopeDigest === row.digest) return true
-      if (entry.digest !== undefined || entry.scopeDigest !== undefined) return false
-    }
-    if (entry.covered !== undefined && row.covered !== undefined) {
-      return row.covered.every((id) => entry.covered?.includes(id) === true)
-    }
-    const since = row.since
-    if (since === undefined) return true
-    return Date.parse(entry.settledAt) >= Date.parse(since)
-  }
   return due.filter(
     (row) =>
-      !live.some((entry) => liveCovers(entry, row)) &&
-      !settled.some((entry) => settledCovers(entry, row)),
+      !live.some((entry) => liveReviewCovers(entry, row)) &&
+      !settled.some((entry) => settledReviewCovers(entry, row)),
   )
 }
 
