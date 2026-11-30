@@ -2843,4 +2843,68 @@ describe('due review feed', () => {
       for (const release of host.releases) release()
     }
   }, 120_000)
+
+  it('keeps a due lane and names it when the plan becomes unreadable', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    // One checked task in a section: the lane is due while the list stays open.
+    await writeFile(
+      join(workspace, 'openspec/changes/auth/tasks.md'),
+      '## 1. Lane\n\n- [x] 1.1 Task\n- [ ] 1.2 Next\n',
+      'utf8',
+    )
+    await recordInvolvement(workspace, 'session-1', 'auth')
+    const host = delayedReviewHost(workspace, 'PASS')
+    try {
+      apply(host.ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+        reviewAutostart: false,
+      })
+      const route = host.routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
+      if (route === undefined) throw new Error('the live review route is missing')
+      const readFeed = async (): Promise<{ due?: ReadonlyArray<Record<string, unknown>> }> =>
+        (await (
+          await route.fetch(new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?session=session-1`))
+        ).json()) as { due?: ReadonlyArray<Record<string, unknown>> }
+      const taskRow = async (): Promise<Record<string, unknown> | undefined> =>
+        (await readFeed()).due?.find((entry) => entry.change === 'auth' && entry.unit === 'tasks')
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      expect(host.digests).toHaveLength(0)
+      expect(String((await taskRow())?.command)).toContain('section: "1"')
+      // The plan becomes unreadable. A current whole-spec PASS keeps the spec
+      // gate silent, so the failed lane evaluation is the obligation under test.
+      await rm(join(workspace, 'openspec/changes/auth/tasks.md'))
+      const digest = await currentSpecDigest(workspace, 'auth')
+      if (digest === undefined) throw new Error('the spec digest is missing')
+      const recordPath = join(workspace, '.dsh', 'workflows', 'records', 'spec-review', 'auth')
+      await mkdir(recordPath, { recursive: true })
+      await writeFile(
+        join(recordPath, 'spec.json'),
+        `${JSON.stringify({
+          definition: 'spec-review',
+          rule: 'spec-review',
+          change: 'auth',
+          phase: 'spec',
+          scope: 'whole',
+          digest,
+          verdict: 'PASS',
+          findings: [],
+          target: { provider: 'codex-subagent' },
+          time: '2026-11-30T10:00:00.000Z',
+        })}\n`,
+        'utf8',
+      )
+      host.steers.length = 0
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+      // The failed evaluation keeps the lane row and the refusal names it; the
+      // close must never refuse with nothing while a lane is known due.
+      const steers = host.steers.join('\n')
+      expect(steers).toContain('could not be re-evaluated')
+      expect(steers).toContain('1 due unit(s) remain')
+      expect(String((await taskRow())?.command)).toContain('section: "1"')
+      expect(host.digests).toHaveLength(0)
+    } finally {
+      for (const release of host.releases) release()
+    }
+  }, 120_000)
 })
