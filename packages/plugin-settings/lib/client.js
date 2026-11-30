@@ -91,6 +91,7 @@ window.__ModuleLoader__.load({
       formRereading: "Re-reading the row\u2026",
       resetRecoveredDone: "Inherited values are now in effect.",
       resetRecoveredPending: "Overridden values are still in effect; the current row is shown.",
+      resetRecoveredUnconfirmed: "The reset is still unconfirmed: the row could not be re-read. Retry re-reads it without writing.",
       formChoiceNone: "Choose a value",
       formResetNote: "Reset restores the inherited values in one write and discards this row\u2019s unsaved drafts. If the result equals the inherited config, the Host may remove the stored profile config of the row, including explicit defaults the reset did not name; their effective values are unchanged. A secret field is never named, so its effective value is unchanged; an explicit secret record equal to the inherited value can be dropped with the rest of the stored row config.",
       formResetDefaultNote: "A field still recorded equal to its inherited value is shown as an explicit default.",
@@ -1227,7 +1228,7 @@ window.__ModuleLoader__.load({
                 role: notice.tone === "error" ? "alert" : "status",
                 children: [
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: notice.text }),
-                  notice.retry === void 0 && notice.recoverReset !== true ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                  notice.retry === void 0 && notice.recoverReset === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
                     import_dsh_client_ui_primitives.Button,
                     {
                       type: "button",
@@ -1380,7 +1381,12 @@ window.__ModuleLoader__.load({
           return next;
         });
       };
+      const clearEditNotice = (id) => {
+        const notice = notices[id];
+        if (notice !== void 0 && notice.recoverReset === void 0) setNotice(id, void 0);
+      };
       const stage = (row, key, value) => {
+        clearEditNotice(row.id);
         const existing = edits[row.id];
         const revision = existing?.key === key ? existing.revision : row.revision;
         setEdit(row.id, { key, value, revision });
@@ -1427,6 +1433,7 @@ window.__ModuleLoader__.load({
         }
         if (sameScalar(field, value)) {
           setEdit(row.id, void 0);
+          clearEditNotice(row.id);
           return;
         }
         if (!view.writable || importing) return;
@@ -1434,26 +1441,38 @@ window.__ModuleLoader__.load({
         const revision = existing?.key === key ? existing.revision : row.revision;
         void writeField(row, { key, value, revision });
       };
-      const recoverReset = async (row) => {
+      const recoverReset = async (row, paths) => {
         setNotice(row.id, { tone: "saving", text: t("formRereading") });
         const describe = configForms.describe();
-        try {
-          if (typeof describe.load === "function") await describe.load.call(describe);
-          else await describe.ensure();
-        } catch {
+        const load = describe.load;
+        let read = false;
+        if (typeof load === "function") {
+          try {
+            await load.call(describe);
+            read = true;
+          } catch {
+            read = false;
+          }
         }
         const snapshot2 = describe.getSnapshot();
-        const fresh = snapshot2.view === void 0 ? void 0 : settingsView(snapshot2).knownRows.find((candidate) => candidate.id === row.id);
-        const inherited = fresh?.model.editable.every((field) => sameScalar(field, field.inherited)) === true;
-        setNotice(row.id, {
-          tone: inherited ? "success" : "warning",
-          text: t(inherited ? "resetRecoveredDone" : "resetRecoveredPending")
+        const fresh = read && snapshot2.error === null && snapshot2.view !== void 0 ? settingsView(snapshot2).knownRows.find((candidate) => candidate.id === row.id) : void 0;
+        const inherited = fresh !== void 0 && paths.every((path) => {
+          const field = findField(fresh.model.fields, pathKey(path));
+          return field !== void 0 && (field.kind === "boolean" || field.kind === "number" || field.kind === "string" || field.kind === "choice") && sameScalar(field, field.inherited);
         });
+        setNotice(
+          row.id,
+          inherited ? { tone: "success", text: t("resetRecoveredDone") } : {
+            tone: "warning",
+            text: t(fresh === void 0 ? "resetRecoveredUnconfirmed" : "resetRecoveredPending"),
+            recoverReset: paths
+          }
+        );
       };
       const retry = (row) => {
         const notice = notices[row.id];
-        if (notice?.recoverReset === true) {
-          void recoverReset(row);
+        if (notice?.recoverReset !== void 0) {
+          void recoverReset(row, notice.recoverReset);
           return;
         }
         if (notice?.retry === void 0) return;
@@ -1482,7 +1501,7 @@ window.__ModuleLoader__.load({
         setNotice(row.id, {
           tone: notice?.tone ?? "error",
           text: notice?.text ?? t("formResetRefused"),
-          ...outcome.kind === "unconfirmed" ? { recoverReset: true } : {}
+          ...outcome.kind === "unconfirmed" ? { recoverReset: resetPaths(row) } : {}
         });
       };
       const exportAll = () => {

@@ -88,6 +88,11 @@ Writing a listed field SHALL apply the new value to the running plugin without r
 - **WHEN** the user returns a field to its current effective value before committing
 - **THEN** no write is issued and the local edit is cleared
 
+#### Scenario: A new edit clears the previous field status
+
+- **WHEN** the user begins a new local edit, including returning a field to its stored value after a refused write
+- **THEN** the previous field-write saved, refused, or unconfirmed notice and its Retry are cleared, and no mutation is issued for the superseded value
+
 ### Requirement: Value reset
 
 Resetting a row SHALL submit one revision-guarded mutation immediately, with an unset operation for every editable path the Host reports as non-secret that carries an explicit value, and the Host MUST resolve each path against the current inherited configuration so the effective value becomes that inherited value, or absent when the inherited layer has none. Reset MUST NOT name a path the Host reports as secret and MUST NOT claim that it removes the row from the profile.
@@ -130,7 +135,8 @@ Resetting a row SHALL submit one revision-guarded mutation immediately, with an 
 #### Scenario: Lost reset acknowledgement is recoverable
 
 - **WHEN** a reset is written but its acknowledgement is lost
-- **THEN** the card offers Retry, and Retry re-reads the row and reports whether inherited values are now in effect without issuing another mutation or claiming why the acknowledgement was lost
+- **THEN** the card offers Retry, and Retry re-reads the row without issuing another mutation or claiming why the acknowledgement was lost
+- **AND** Retry reports inherited values as in effect only when a successful fresh read contains the row and verifies every path the reset named at its inherited value or absent as required, while a failed read or a named path that is now read-only keeps the reset unconfirmed with Retry available
 
 ### Requirement: Revision-guarded writes
 
