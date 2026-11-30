@@ -26,7 +26,7 @@ state field, so no shared contract is serialized before the lane starts.
 
 - [x] 4.1 Document the streamed, once-per-message behavior, the suspension refusal and no-replay rule, the archived-topic dispatch cancellation, the one-message rate-budget cost, and the mid-turn reload suppression limit.
 - [x] 4.2 Run `pnpm build`, `pnpm gen`, `pnpm exec vitest run packages/plugin-telegram/test`, `pnpm typecheck`, and `pnpm lint`; commit the generated output with its sources.
-- [x] 4.3 Run the final `pnpm check` handoff gate and `pnpm gen:check` and record the outcome on 16b942e: typecheck, lint, build, and every `plugin-telegram` suite (including the packaged acceptance) passed; `pnpm gen:check` matches 837 files; the run was stopped during the unrelated `plugin-workflows/review-host` suite after six timing-sensitive tests failed, so the full gate is not green in this environment and must be rerun on a quiet machine.
+- [ ] 4.3 Run the final `pnpm check` handoff gate and `pnpm gen:check` and record the outcome on 16b942e: typecheck, lint, build, and every `plugin-telegram` suite (including the packaged acceptance) passed; `pnpm gen:check` matches 837 files; the run was stopped during the unrelated `plugin-workflows/review-host` suite after six timing-sensitive tests failed, so the full gate is not green in this environment and must be rerun on a quiet machine.
 
 ## 5. Integration-review fixes — `packages/plugin-telegram/src/host/session-observer.ts`, `packages/plugin-telegram/test/topics-observer.test.ts`, `packages/plugin-telegram/test/support/fakes.ts`, `openspec/changes/add-telegram-assistant-stream/specs/telegram-bridge/spec.md`, `docs/telegram.md`
 
@@ -79,3 +79,13 @@ state field, so no shared contract is serialized before the lane starts.
 - [x] 10.5 Match only bare or legacy-id `Session` titles as fallbacks, preserve real titles such as `Session timeout investigation`, and retry a pending adopted title even when the next event has no fresh title.
 - [x] 10.6 Protect inline code from image syntax leakage, allow balanced brackets in image alt text, validate link destinations fully, keep single-line fence bodies, and support nested emphasis in both orders.
 - [x] 10.7 Test the 504 accepted-then-uncertain path through the real `TelegramClient` with a fake fetch, plus the bridge recovery flush and the two-retained-turn repair path.
+
+## 11. Review findings remediation — `packages/plugin-telegram/src/host/session-observer.ts`, `packages/plugin-telegram/src/host/surfaces.ts`, `packages/plugin-telegram/src/host/outbox.ts`, `packages/plugin-telegram/test/topics-observer.test.ts`
+
+- [x] 11.1 Retain a direct completion that the outbox defers with a suspension or a cancelled dispatch during its first send slot, keep archived and unknown outcomes terminal, and test "retains a direct completion when the gate closes during its rate wait".
+- [x] 11.2 Retire each turn's error decision at its own close so closing a newer overlapping turn cannot erase an older turn's claim, and test "keeps an older turn’s error notice when a newer turn closes first".
+- [x] 11.3 Restore every outstanding turn identity from session history on the first post-reload event before the closed-turn watermark so an older open turn stays working and completes, and test "restores every open turn after a reload so the older one still completes".
+- [x] 11.4 Test that a queued assistant text is cancelled when only the workspace registry reports the session archived while the stored mapping stays active, and that the mapping is still active afterwards ("cancels queued text when only the workspace registry reports the archive").
+- [x] 11.5 Recheck the live resolver after an unsuccessful missing-thread repair, cancel when it is no longer eligible, keep the failure when it still is, and test an archive that lands while the send request is in flight ("cancels a send whose repair finds the workspace archive in flight").
+- [x] 11.6 Keep a refused agent-error decision until its own turn ends; test a suspended turn-one error, resume, the close of turn two, then turn one's paired end with no notice ("keeps a refused agent error for an older turn when a newer turn closes").
+- [ ] 11.7 Run the final full handoff gate on the merged revision: `pnpm check` and `pnpm gen:check`.

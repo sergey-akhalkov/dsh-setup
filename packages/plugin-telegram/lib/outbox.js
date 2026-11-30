@@ -540,6 +540,10 @@ export class Outbox {
                         threadId = replacement;
                         continue;
                     }
+                    // A repair that closed delivery (the mapping was archived meanwhile)
+                    // cancels the send; a still-eligible mapping keeps the failure.
+                    if (revalidate !== undefined && revalidate() === undefined)
+                        return undefined;
                 }
                 this.applyFailurePolicy(error);
                 throw error;

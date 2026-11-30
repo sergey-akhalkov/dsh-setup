@@ -2011,6 +2011,185 @@ describe('assistant text streaming', () => {
       1,
     )
   })
+  it('retains a direct completion when the gate closes during its rate wait', async () => {
+    let release: (() => void) | undefined
+    let clock: FakeClock | undefined
+    let holding = true
+    const sleep = async (ms: number): Promise<void> => {
+      if (clock !== undefined) clock.time += ms
+      if (!holding) return
+      holding = false
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+    }
+    const harness = createHarness({ sleep })
+    clock = harness.clock
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Direct deferral')
+    const record = await harness.topics.ensure('session-a', 'Direct deferral')
+    const threadId = record?.threadId ?? 0
+    // Reserve the next group slot so the completion is queued behind the slot.
+    harness.outbox.deferGroup(3000)
+    harness.observer.observe(session, turnEnd(1))
+    await waitFor(() => release !== undefined)
+    // The completion is waiting for the slot when delivery closes.
+    harness.state.setAudience(false, 'suspended')
+    release?.()
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+    // Restoring delivery drains the retained completion exactly once.
+    harness.state.setAudience(true)
+    harness.observer.flushCompletions()
+    await harness.outbox.idle()
+    const completions = harness.telegram.sent.filter(
+      (sent) => sent.text === '(the turn completed without assistant text)',
+    )
+    expect(completions).toHaveLength(1)
+    expect(completions[0]?.threadId).toBe(threadId)
+  })
+
+  it('keeps an older turn’s error notice when a newer turn closes first', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Overlap error')
+    harness.observer.observe(session, turnStart(1))
+    harness.observer.observe(session, turnStart(2))
+    await harness.observer.idle()
+    harness.observer.observeAgentError({ session }, 1, new Error('turn one boom'))
+    await harness.observer.idle()
+    const notices = () =>
+      harness.telegram.sent.filter((sent) => sent.text.includes('turn one boom'))
+    expect(notices()).toHaveLength(1)
+    // Closing the newer turn must not erase the older turn's sent decision.
+    session.push(turnEnd(2))
+    harness.observer.observe(session, turnEnd(2))
+    await harness.observer.idle()
+    expect(harness.observer.openTurn('session-a')).toBe(1)
+    session.push(turnEnd(1, 'error', { message: 'turn one boom' }))
+    harness.observer.observe(session, turnEnd(1, 'error', { message: 'turn one boom' }))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(notices()).toHaveLength(1)
+  })
+
+  it('restores every open turn after a reload so the older one still completes', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Overlap reload')
+    await harness.topics.ensure('session-a', 'Overlap reload')
+    session.push(
+      turnStart(1),
+      assistant(1, 'older completion', 15),
+      turnStart(2),
+      assistant(2, 'newer completion', 25),
+    )
+    const reloaded = new SessionObserver({
+      topics: harness.topics,
+      outbox: harness.outbox,
+      maxTextChars: 4096,
+      titleFor: () => 'Overlap reload',
+      warn: (line) => harness.warnings.push(line),
+      suspension: () => harness.state.deliveryEpoch(),
+    })
+    const newerEnd = turnEnd(2)
+    session.push(newerEnd)
+    reloaded.observe(session, newerEnd)
+    await reloaded.idle()
+    await harness.outbox.idle()
+    // Closing the newer turn leaves the older one open: no idle rename.
+    expect(reloaded.openTurn('session-a')).toBe(1)
+    expect(harness.telegram.topicEdits.some((edit) => edit.name.startsWith('💤'))).toBe(false)
+    expect(harness.telegram.sent.filter((sent) => sent.text === 'newer completion')).toHaveLength(1)
+    const olderEnd = turnEnd(1)
+    session.push(olderEnd)
+    reloaded.observe(session, olderEnd)
+    await reloaded.idle()
+    await harness.outbox.idle()
+    expect(reloaded.openTurn('session-a')).toBeUndefined()
+    expect(harness.telegram.topicEdits.at(-1)?.name).toBe('💤 Overlap reload')
+    expect(harness.telegram.sent.filter((sent) => sent.text === 'older completion')).toHaveLength(1)
+  })
+
+  it('cancels queued text when only the workspace registry reports the archive', async () => {
+    const harness = createHarness()
+    const holder = harness.sessions.add(new FakeSession('session-a'))
+    const target = harness.sessions.add(new FakeSession('session-b'))
+    harness.observer.observe(holder, turnStart(1))
+    harness.observer.observe(target, turnStart(2))
+    await harness.observer.idle()
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = harness.telegram.sendMessage.bind(harness.telegram)
+    let attempts = 0
+    harness.telegram.sendMessage = async (...args) => {
+      attempts += 1
+      if (attempts === 1) await gate
+      return send(...args)
+    }
+    const held = assistant(1, 'held text', 15)
+    const queued = assistant(2, 'registry-archived text', 25)
+    holder.push(held)
+    target.push(queued)
+    harness.observer.observe(holder, held)
+    await waitFor(() => attempts === 1)
+    harness.observer.observe(target, queued)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // Only the workspace registry says archived; the stored mapping stays active.
+    harness.workspace.archivedSessionIds = ['session-b']
+    release?.()
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['held text'])
+    expect(harness.state.state.topics['session-b']?.archived).toBe(false)
+  })
+
+  it('cancels a send whose repair finds the workspace archive in flight', async () => {
+    const harness = createHarness()
+    harness.titles.titles.set('session-a', 'Inflight archive')
+    await harness.topics.ensure('session-a', 'Inflight archive')
+    harness.telegram.sendMessage = async () => {
+      // The workspace archive lands while the send request is in flight.
+      harness.workspace.archivedSessionIds = ['session-a']
+      throw threadMissingError()
+    }
+    await expect(
+      harness.outbox.sendResolved(
+        () => harness.topics.currentThreadId('session-a'),
+        'archived in flight',
+      ),
+    ).resolves.toBe(false)
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.state.state.topics['session-a']?.archived).toBe(false)
+  })
+
+  it('keeps a refused agent error for an older turn when a newer turn closes', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Refused overlap')
+    harness.observer.observe(session, turnStart(1))
+    harness.observer.observe(session, turnStart(2))
+    await harness.observer.idle()
+    harness.state.setAudience(false, 'suspended')
+    harness.observer.observeAgentError({ session }, 1, new Error('refused boom'))
+    await harness.observer.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.warnings.filter((line) => line.includes('error notice refused'))).toHaveLength(1)
+    harness.state.setAudience(true)
+    session.push(turnEnd(2))
+    harness.observer.observe(session, turnEnd(2))
+    await harness.observer.idle()
+    expect(harness.observer.openTurn('session-a')).toBe(1)
+    session.push(turnEnd(1, 'error', { message: 'refused boom' }))
+    harness.observer.observe(session, turnEnd(1, 'error', { message: 'refused boom' }))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.filter((sent) => sent.text.includes('refused boom'))).toEqual([])
+  })
 })
 /** Poll a condition with real time; the observer queues are microtask-driven. */
 async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
