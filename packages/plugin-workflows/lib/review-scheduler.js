@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, unlink } from 'node:fs/promises';
-import { retryReviewDefinitionId } from './definitions.js';
 import { reviewDigest } from './evidence.js';
-import { beginReviewAttempt, concentratedClassSuffix, concentratedFindingClasses, containedRecordTarget, preparedReviewDigest, publishReviewOutcome, readReviewRecordFingerprint, readSettledReviewRound, recordReviewFailure, sectionReviewDigest, } from './review.js';
+import { beginReviewAttempt, concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, containedRecordTarget, preparedReviewDigest, publishReviewOutcome, readReviewRecordFingerprint, readSettledReviewRound, recordReviewFailure, reviewFreshRoundCommand, sectionReviewDigest, settleStoredReviewRound, } from './review.js';
 import { ReviewQueue, retryDelayMs, } from './review-queue.js';
 import { readReviewThreadEntry, readReviewThreadSequenceStrict, reviewThreadSettlementSequence, } from './review-snapshot.js';
 import { setRunStatus, settleStep } from './runs.js';
@@ -449,8 +448,9 @@ export class ReviewScheduler {
         void this.finish(entry, attempt);
     }
     /**
-     * The settled non-PASS record at the digest this attempt would review, if one
-     * exists. The record's own digest is computed by the same formula the attempt
+     * The settled verdict at the digest this attempt would review, if one exists:
+     * a matching PASS is reused, and a FINDINGS or terminal ERROR settles the
+     * unit. The record's own digest is computed by the same formula the attempt
      * would record, so a retry of unchanged inputs is recognized exactly.
      */
     async storedVerdictFor(entry) {
@@ -476,7 +476,7 @@ export class ReviewScheduler {
             // A whole-scope record is due only at its prepared digest.
             ...(request.step.review.scope === 'task' ? {} : { digests: [digest] }),
         }).catch(() => undefined);
-        if (settled === undefined || settled.verdict === 'PASS')
+        if (settled === undefined)
             return undefined;
         const recordScope = typeof settled.record.scopeDigest === 'string' ? settled.record.scopeDigest : undefined;
         if (recordScope !== undefined) {
@@ -487,9 +487,46 @@ export class ReviewScheduler {
     /** Settle the queued attempt from the stored record without a new reviewer. */
     async settleStoredVerdict(entry, settled) {
         const now = Date.now();
-        const blocked = settled.verdict === 'FINDINGS';
+        if (settled.verdict === 'PASS') {
+            // The shared stored-round path settles the step exactly as a later close
+            // would, so a PASS that landed during the backoff needs no reviewer.
+            const run = await settleStoredReviewRound({
+                run: entry.run,
+                definition: entry.request.definition,
+                step: entry.request.step,
+                context: entry.request.context,
+                settled,
+                now,
+            });
+            await this.host.persistRun(entry.workspace, run).catch(() => undefined);
+            const state = run.steps.find((step) => step.id === entry.request.step.id)?.state === 'done'
+                ? 'completed'
+                : 'failed';
+            this.lastSettled.set(entry.run.id, {
+                state,
+                recordPath: settled.recordPath,
+                verdict: 'PASS',
+                findings: 0,
+                classes: [],
+            });
+            await this.queue.complete(entry, state);
+            return;
+        }
+        // A FINDINGS or terminal ERROR leaves the unit due: the run stays blocked
+        // so the next close reuses the persisted settlement instead of dispatching
+        // another reviewer at the unchanged digest.
         const findings = settled.record.findings.length;
-        const remedy = `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${retryReviewDefinitionId(entry.request.definition)}", change: "${entry.change}")`;
+        const remedy = `fix the findings so the reviewed digest moves, or ${reviewFreshRoundCommand({
+            definition: entry.request.definition,
+            run: entry.run,
+            change: entry.change,
+            ...(settled.record.section === undefined ? {} : { section: settled.record.section }),
+            ...(entry.taskId === undefined
+                ? settled.record.taskId === undefined
+                    ? {}
+                    : { taskId: settled.record.taskId }
+                : { taskId: entry.taskId }),
+        })}`;
         const detail = settled.verdict === 'ERROR' && typeof settled.record.error === 'string'
             ? `: ${settled.record.error.slice(0, 160)}`
             : '';
@@ -499,11 +536,21 @@ export class ReviewScheduler {
         const reason = settled.verdict === 'FINDINGS'
             ? `the review is settled on FINDINGS (${String(findings)} P0/P1) at digest ${settled.digest} (record ${settled.recordPath})${concentratedClassSuffix(settled.record.findings)}; ${remedy}`
             : `the review is settled on ERROR${failureClass} at digest ${settled.digest} (record ${settled.recordPath})${detail}${concentratedClassSuffix(settled.record.findings)}; ${remedy}`;
-        const run = setRunStatus(settleStep(entry.run, entry.request.step.id, blocked ? 'blocked' : 'failed', {
+        const run = setRunStatus(settleStep(entry.run, entry.request.step.id, 'blocked', {
             at: now,
             reason,
             evidence: { kind: 'record', path: settled.recordPath, digest: settled.digest },
-        }), blocked ? 'blocked' : 'failed', now, reason);
+            // The structured settlement lets the next close recognize an unchanged
+            // record and keep this reason and timestamp.
+            settlement: {
+                verdict: settled.verdict,
+                findings,
+                classes: concentratedClassText(concentratedFindingClasses(settled.record.findings)) ?? '',
+            },
+            ...(typeof settled.record.failureClass === 'string'
+                ? { failureClass: settled.record.failureClass }
+                : {}),
+        }), 'blocked', now, reason);
         await this.host.persistRun(entry.workspace, run).catch(() => undefined);
         this.lastSettled.set(entry.run.id, {
             state: 'failed',

@@ -164,8 +164,9 @@ export declare class ReviewScheduler {
     /** The queue's start hook: start the target and report once it is live. */
     private start;
     /**
-     * The settled non-PASS record at the digest this attempt would review, if one
-     * exists. The record's own digest is computed by the same formula the attempt
+     * The settled verdict at the digest this attempt would review, if one exists:
+     * a matching PASS is reused, and a FINDINGS or terminal ERROR settles the
+     * unit. The record's own digest is computed by the same formula the attempt
      * would record, so a retry of unchanged inputs is recognized exactly.
      */
     private storedVerdictFor;

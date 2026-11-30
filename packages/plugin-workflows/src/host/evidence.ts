@@ -1552,10 +1552,14 @@ export async function verifyEvidence(
   }
 }
 
-/** Read a file only when it stays inside the workspace; undefined otherwise. */
+/**
+ * Read a file only when it stays inside the workspace; undefined otherwise.
+ * `maxBytes` is the byte bound; ordinary evidence keeps the 256 KiB default.
+ */
 export async function readWorkspaceFile(
   workspace: string,
   path: string,
+  maxBytes = 256 * 1024,
 ): Promise<{ text: string; bytes: number } | undefined> {
   const structural = safeRelativePath(path, undefined)
   if (structural !== undefined) return undefined
@@ -1564,7 +1568,7 @@ export async function readWorkspaceFile(
     const target = await realpath(join(root, path))
     if (!isInside(root, target)) return undefined
     const info = await stat(target)
-    if (!info.isFile() || info.size > 256 * 1024) return undefined
+    if (!info.isFile() || info.size > maxBytes) return undefined
     const text = await readFile(target, 'utf8')
     return { text, bytes: info.size }
   } catch {

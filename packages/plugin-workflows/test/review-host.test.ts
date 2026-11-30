@@ -20,6 +20,7 @@ import {
   createRun,
   listAuthenticatedRuns,
   readAuthenticatedRun,
+  setRunStatus,
   settleStep,
   writeRun,
 } from '../src/host/runs.ts'
@@ -1689,6 +1690,27 @@ describe('review round settlement', () => {
       expect(statusText).toContain(publishedReason.slice(0, 200))
       expect(statusText.split('concentrated classes').length).toBe(2)
       expect(statusText).toContain('FINDINGS')
+      // A resumed run keeps its interruption reason at the run level; the
+      // persisted settlement still outranks it for the orphaned step.
+      const blocked = await readAuthenticatedRun(workspace, run.id, auth)
+      if (blocked === undefined) throw new Error('the published run disappeared')
+      await writeRun(
+        workspace,
+        setRunStatus(
+          blocked,
+          blocked.status,
+          blocked.updatedAt + 1,
+          'the host process ended while this run was unfinished',
+        ),
+        auth,
+      )
+      status = undefined
+      await waitFor(async () => {
+        status = await tool?.execute({ action: 'status', runId: run.id }, { agent: host.agent })
+        return (status?.text ?? '').includes('review orphaned')
+      }, 10_000)
+      expect(status?.text ?? '').toContain(publishedReason.slice(0, 200))
+      expect(status?.text ?? '').not.toContain('the host process ended')
       // An explicit start for the settled unit dispatches exactly one reviewer.
       await writeFile(
         join(workspace, 'openspec', 'changes', 'auth', 'design.md'),

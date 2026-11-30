@@ -1,10 +1,5 @@
 import { CHANGE_NAME } from './command-parse.js'
-import {
-  type Definition,
-  resolveOwnership,
-  retryReviewDefinitionId,
-  type Step,
-} from './definitions.js'
+import { type Definition, resolveOwnership, type Step } from './definitions.js'
 import {
   collectEvidencePaths,
   describeEvidence,
@@ -29,7 +24,9 @@ import {
   concentratedClassText,
   concentratedFindingClasses,
   errorContractOf,
+  isTerminalReviewError,
   passContractOf,
+  reviewFreshRoundCommand,
 } from './review.js'
 import { readUnitReviewRecord } from './review-restart.js'
 import {
@@ -535,68 +532,63 @@ export async function advanceIntake(input: IntakeAdvanceInput): Promise<IntakeAd
             record.failureClass === undefined ||
             record.failureClass === existingStep.failureClass)
         ) {
-          const recordFindings = Array.isArray(record.findings)
-            ? (record.findings as Array<{ class?: unknown }>)
-            : []
-          const classText = concentratedClassText(concentratedFindingClasses(recordFindings)) ?? ''
-          const signature = {
-            verdict: 'ERROR' as const,
-            findings: recordFindings.length,
-            classes: classText,
-          }
-          const currentSettlement = existingStep?.settlement
-          const sameSettlement =
-            currentSettlement?.verdict === signature.verdict &&
-            currentSettlement.findings === signature.findings &&
-            currentSettlement.classes === signature.classes
-          if (classText === '') {
-            // Distinct classes add no line: preserve an unchanged original
-            // ERROR text, otherwise let the review step settle the current
-            // record with its own formatter.
-            if (existingStep?.state === 'blocked' && sameSettlement) {
-              return { run, completed: false, waiting: waitingFor(step, stepContext) }
+          // Retry eligibility is a fact of the failure class and the step
+          // state: a start, transport, or discarded-input ERROR carries no
+          // verdict, so the review is retried before any finding is rendered.
+          // The finding classes only shape the terminal ERROR's text.
+          if (isTerminalReviewError(record.failureClass)) {
+            const recordFindings = Array.isArray(record.findings)
+              ? (record.findings as Array<{ class?: unknown }>)
+              : []
+            const classText =
+              concentratedClassText(concentratedFindingClasses(recordFindings)) ?? ''
+            const signature = {
+              verdict: 'ERROR' as const,
+              findings: recordFindings.length,
+              classes: classText,
             }
-          } else {
+            const currentSettlement = existingStep?.settlement
+            const sameSettlement =
+              currentSettlement?.verdict === signature.verdict &&
+              currentSettlement.findings === signature.findings &&
+              currentSettlement.classes === signature.classes
+            // An unchanged settlement keeps its reason and timestamp, even when
+            // another formatter produced the first text.
             if (existingStep?.state === 'blocked' && sameSettlement) {
               return { run, completed: false, waiting: waitingFor(step, stepContext) }
             }
             const failureClass =
               typeof record.failureClass === 'string' ? ` (${record.failureClass})` : ''
             const detail = typeof record.error === 'string' ? `: ${record.error.slice(0, 160)}` : ''
-            const selector =
-              input.definition.settings.gate !== 'review'
-                ? ''
-                : section === undefined
-                  ? recordId === undefined
-                    ? ''
-                    : `, task: "${recordId}"`
-                  : `, section: "${section}"`
             const remedy =
               change === undefined
-                ? 'fix them and start a fresh round'
-                : `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${retryReviewDefinitionId(input.definition)}", change: "${change}"${selector})`
-            const reason = `the current review record is an ERROR${failureClass} at digest ${record.digest} (record ${existingError.evidence.path})${detail}${concentratedClassSuffix(recordFindings)}; ${remedy}; the step stays incomplete without approval or completion, the close is allowed with the failure visible, and the next close retries the review`
+                ? 'start a fresh round'
+                : reviewFreshRoundCommand({
+                    definition: input.definition,
+                    run,
+                    change,
+                    ...(section === undefined ? {} : { section }),
+                    ...(recordId === undefined ? {} : { taskId: recordId }),
+                  })
+            const reason = `the current review record is an ERROR${failureClass} at digest ${record.digest} (record ${existingError.evidence.path})${detail}${concentratedClassSuffix(recordFindings)}; ${remedy}; the step stays incomplete without approval or completion, the close is allowed with the failure visible, and no automatic retry starts at this digest`
             const evidence = {
               kind: 'record' as const,
               path: existingError.evidence.path,
               digest: existingError.evidence.digest,
             }
-            run = settleStep(
-              run,
-              step.id,
-              existingStep?.state === 'blocked' ? 'blocked' : 'failed',
-              {
-                at,
-                reason,
-                evidence,
-                settlement: signature,
-                ...(typeof record.failureClass === 'string'
-                  ? { failureClass: record.failureClass }
-                  : {}),
-              },
-            )
+            run = settleStep(run, step.id, 'blocked', {
+              at,
+              reason,
+              evidence,
+              settlement: signature,
+              ...(typeof record.failureClass === 'string'
+                ? { failureClass: record.failureClass }
+                : {}),
+            })
             return { run, completed: false, waiting: waitingFor(step, stepContext) }
           }
+          // A retryable ERROR falls through to the review executor: the next
+          // advance starts one round, exactly as a fresh step would.
         }
       }
       if (input.reviewStep === undefined) {

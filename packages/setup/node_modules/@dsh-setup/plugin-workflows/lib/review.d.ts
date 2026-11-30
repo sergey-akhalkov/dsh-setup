@@ -329,6 +329,12 @@ export type ReviewWrite = {
     readonly ok: false;
     readonly error: string;
 };
+/**
+ * The bound shared by the local publisher and the settlement reader: a record
+ * the publisher writes must stay readable for reuse. Ordinary evidence reads
+ * keep the smaller 256 KiB bound.
+ */
+export declare const MAX_REVIEW_RECORD_BYTES: number;
 /** Write the local review record; the path is derived from the record. */
 export declare function writeLocalReviewRecord(workspace: string, record: ReviewRecord, cancelled?: () => boolean): Promise<ReviewWrite>;
 /** Write the committed approval before the local record; a task PASS only. */
@@ -500,6 +506,22 @@ export interface SettledReviewRound {
     /** The checked task ids the round covered; empty for a whole-scope unit. */
     readonly covered: readonly string[];
 }
+/** Whether an ERROR record carries the terminal failure class. */
+export declare function isTerminalReviewError(failureClass: unknown): boolean;
+/**
+ * The explicit fresh-round command naming the settled unit, so following it
+ * retries that section or task instead of the first unapproved unit a bare
+ * change start would pick. The recovered run's section key outranks the
+ * record's: a refreshed section diagnostic's record carries only the synthetic
+ * section id and covered tasks.
+ */
+export declare function reviewFreshRoundCommand(input: {
+    readonly definition: Definition;
+    readonly run: WorkflowRun;
+    readonly change: string;
+    readonly section?: string;
+    readonly taskId?: string;
+}): string;
 /**
  * The settled round of one review unit, read from the record at the path the
  * unit publishes to. It is well-formed and belongs to the unit. A whole-scope

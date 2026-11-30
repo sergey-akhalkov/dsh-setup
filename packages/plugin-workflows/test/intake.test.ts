@@ -661,7 +661,7 @@ describe('change-intake engine', () => {
   })
 
   /** A shipped task-review run over one checked task and a stored ERROR record. */
-  async function taskErrorSetup(): Promise<{
+  async function taskErrorSetup(failureClass?: string): Promise<{
     workspace: string
     definition: Definition
     taskId: string
@@ -691,6 +691,7 @@ describe('change-intake engine', () => {
         taskId,
         digest,
         verdict: 'ERROR',
+        ...(failureClass === undefined ? {} : { failureClass }),
         findings: [
           {
             severity: 'P1',
@@ -753,11 +754,12 @@ describe('change-intake engine', () => {
     expect(result.waiting?.stepId).toBe('review')
   })
 
-  it('keeps the same-run settlement when the task-scope step already carries that ERROR', async () => {
-    const setup = await taskErrorSetup()
+  it('settles a terminal task-scope ERROR blocked and starts no reviewer', async () => {
+    const setup = await taskErrorSetup('invalid-output')
     const settled = settleStep(setup.run, 'review', 'failed', {
       at: 1_500,
       evidence: { kind: 'record', path: setup.recordPath, digest: setup.digest },
+      failureClass: 'invalid-output',
     })
     let reviewStarts = 0
     const result = await advanceIntake({
@@ -776,28 +778,92 @@ describe('change-intake engine', () => {
         return undefined
       },
     })
-    // The run already settled on this ERROR: the attempt is retried/settled in
-    // place, so one run cannot loop by starting another reviewer on it.
+    // A terminal invalid-output ERROR is a settled verdict: it keeps the unit
+    // due with the explicit fresh round and never starts an automatic retry.
     expect(reviewStarts).toBe(0)
     expect(result.completed).toBe(false)
     const review = result.run.steps.find((step) => step.id === 'review')
-    expect(review?.state).toBe('failed')
+    expect(review?.state).toBe('blocked')
+    expect(review?.at).toBe(2_000)
     expect(review?.evidence).toMatchObject({ path: setup.recordPath, digest: setup.digest })
+    expect(review?.settlement).toMatchObject({ verdict: 'ERROR', findings: 2 })
+    expect(review?.settlement?.classes).toContain('missing-test (2)')
+    expect(review?.reason).toContain('invalid-output')
     expect(review?.reason).toContain('missing-test (2)')
-    expect(review?.reason).toContain('fix the findings so the reviewed digest moves')
     expect(review?.reason).toContain('workflows(action: "start"')
     expect(review?.reason).toContain(`task: "${setup.taskId}"`)
+    expect(review?.reason).not.toContain('next close retries')
     expect(result.waiting?.stepId).toBe('review')
   })
 
+  it('dispatches a retryable task-scope ERROR regardless of the finding classes', async () => {
+    const counts: number[] = []
+    for (const classes of [
+      ['missing-test', 'api-contract'],
+      ['missing-test', 'missing-test'],
+    ]) {
+      const setup = await taskErrorSetup()
+      await writeFile(
+        join(setup.workspace, setup.recordPath),
+        `${JSON.stringify({
+          rule: 'task-review',
+          change: 'auth',
+          phase: 'task',
+          scope: 'task',
+          taskId: setup.taskId,
+          digest: setup.digest,
+          verdict: 'ERROR',
+          // A start/transport failure carries no verdict: the next advance
+          // retries the review instead of settling the record.
+          failureClass: 'provider-not-started',
+          findings: classes.map((className, index) => ({
+            severity: 'P1',
+            class: className,
+            title: `Finding ${String(index)}`,
+            evidence: 'the record proves it',
+            fix: 'repair it',
+          })),
+          time: '2026-11-08T00:00:00.000Z',
+          target: { provider: 'codex-subagent' },
+        })}\n`,
+        'utf8',
+      )
+      const blocked = settleStep(setup.run, 'review', 'blocked', {
+        at: 1_500,
+        evidence: { kind: 'record', path: setup.recordPath, digest: setup.digest },
+      })
+      let reviewStarts = 0
+      await advanceIntake({
+        run: blocked,
+        definition: setup.definition,
+        values: { name: 'auth', taskId: setup.taskId },
+        evidenceContext: {
+          workspace: setup.workspace,
+          values: { name: 'auth', taskId: setup.taskId },
+        },
+        owned: new OwnedCalls(),
+        installedLegacy: new Set(),
+        now: 2_000,
+        reviewStep: async () => {
+          reviewStarts += 1
+          return undefined
+        },
+      })
+      counts.push(reviewStarts)
+    }
+    // Two distinct classes and two repeated classes must dispatch alike.
+    expect(counts).toEqual([1, 1])
+  })
+
   it('refreshes a blocked FINDINGS step when the record is replaced by an ERROR', async () => {
-    const setup = await taskErrorSetup()
+    const setup = await taskErrorSetup('invalid-output')
     const blocked = settleStep(setup.run, 'review', 'blocked', {
       at: 1_500,
       reason:
         'the review settled on FINDINGS (2 P0/P1) at digest ' +
         `${setup.digest} (record ${setup.recordPath}); concentrated classes: api-contract (2)`,
       evidence: { kind: 'record', path: setup.recordPath, digest: setup.digest },
+      failureClass: 'invalid-output',
     })
     const result = await advanceIntake({
       run: blocked,
@@ -821,7 +887,7 @@ describe('change-intake engine', () => {
     expect(review?.reason).not.toContain('api-contract')
   })
 
-  it('keeps the original ERROR text when no finding class repeats', async () => {
+  it('preserves an unchanged terminal ERROR whose finding classes do not repeat', async () => {
     const setup = await taskErrorSetup()
     await writeFile(
       join(setup.workspace, setup.recordPath),
@@ -833,6 +899,7 @@ describe('change-intake engine', () => {
         taskId: setup.taskId,
         digest: setup.digest,
         verdict: 'ERROR',
+        failureClass: 'invalid-output',
         findings: [
           {
             severity: 'P1',
@@ -858,6 +925,10 @@ describe('change-intake engine', () => {
       at: 1_500,
       reason: 'the original review returned ERROR: the reviewer saw it',
       evidence: { kind: 'record', path: setup.recordPath, digest: setup.digest },
+      failureClass: 'invalid-output',
+      // Distinct classes add no line, and the unchanged structured settlement
+      // keeps the original text and timestamp.
+      settlement: { verdict: 'ERROR', findings: 2, classes: '' },
     })
     let reviewed = 0
     const result = await advanceIntake({
@@ -877,9 +948,9 @@ describe('change-intake engine', () => {
       },
     })
     const review = result.run.steps.find((step) => step.id === 'review')
-    expect(reviewed).toBe(1)
+    expect(reviewed).toBe(0)
     expect(review?.reason).toBe('the original review returned ERROR: the reviewer saw it')
-    expect(review?.reason).not.toContain('concentrated classes:')
+    expect(review?.at).toBe(1_500)
   })
 
   it('keeps create-change open until .openspec.yaml exists without re-dispatching', async () => {

@@ -141,6 +141,7 @@ import {
   DEFAULT_REVIEW_QUEUE,
   DEFAULT_REVIEW_TIMEOUT_MS,
   InputMutationError,
+  isTerminalReviewError,
   localReviewRecordPath,
   ProviderStartError,
   preparedReviewDigest,
@@ -158,6 +159,7 @@ import {
   resolveReviewQueue,
   resolveReviewTimeoutSource,
   reviewDigest,
+  reviewFreshRoundCommand,
   reviewPhase,
   reviewUnitDigests,
   reviewUnitKey,
@@ -2210,7 +2212,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         // older PASS cannot settle an intake that crashed before publishing.
         const namesRun = record.runId === run.id
         if (definition.settings.gate !== 'review' && !namesRun) return undefined
-        if (verdict === 'ERROR' && record.failureClass !== 'invalid-output') {
+        if (verdict === 'ERROR' && !isTerminalReviewError(record.failureClass)) {
           // A start, transport, or discarded-input ERROR proves no attempt
           // outcome: it keeps the retry eligibility instead of reusing a stored
           // blocked settlement (a stale blocked step must not mask a retry).
@@ -2223,9 +2225,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           stored.evidence.path === recordPath &&
           stored.evidence.digest === digest
         ) {
-          // Recovery already classified this record; keep the blocked run and
-          // populate the structured settlement an older run predates, so the
-          // next unchanged close reuses it instead of demoting it to failed.
+          // Recovery already classified this record. The structured settlement
+          // is the identity: when it matches, the previous reason and timestamp
+          // stay untouched. A missing or changed signature must derive its
+          // reason from the same current record, never pair a stale sentence
+          // with a newly computed verdict identity.
           const recordFindings = Array.isArray(record.findings)
             ? (record.findings as Array<{ class?: unknown }>)
             : []
@@ -2247,16 +2251,45 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           ) {
             return run
           }
+          const reason =
+            verdict === 'PASS'
+              ? stored.reason
+              : (() => {
+                  const remedy = `fix the findings so the reviewed digest moves, or ${reviewFreshRoundCommand(
+                    {
+                      definition,
+                      run,
+                      change,
+                      ...(typeof run.context.section === 'string' && run.context.section !== ''
+                        ? { section: run.context.section }
+                        : {}),
+                      ...(recordId === undefined ? {} : { taskId: recordId }),
+                    },
+                  )}`
+                  const classSummary = concentratedClassSuffix(recordFindings)
+                  const detail =
+                    verdict === 'ERROR' && typeof record.error === 'string'
+                      ? `: ${record.error.slice(0, 160)}`
+                      : ''
+                  const failureClass =
+                    verdict === 'ERROR' && typeof record.failureClass === 'string'
+                      ? ` (${record.failureClass})`
+                      : ''
+                  const digestText = digest ?? ''
+                  return verdict === 'FINDINGS'
+                    ? `the review settled on FINDINGS (${String(recordFindings.length)} P0/P1) at digest ${digestText} (record ${recordPath})${classSummary}; ${remedy}`
+                    : `the review settled on ERROR${failureClass} at digest ${digestText} (record ${recordPath})${detail}${classSummary}; ${remedy}`
+                })()
           const settled = settleStep(run, reviewStep.id, 'blocked', {
             at: journal.time(),
-            reason: stored.reason,
+            ...(reason === undefined ? {} : { reason }),
             evidence: stored.evidence,
             settlement,
             ...(typeof record.failureClass === 'string'
               ? { failureClass: record.failureClass }
               : {}),
           })
-          return setRunStatus(settled, 'blocked', journal.time(), stored.reason)
+          return setRunStatus(settled, 'blocked', journal.time(), reason)
         }
         const evidence = { kind: 'record', path: recordPath, digest: digest ?? '' }
         // The fresh-round remedy names the recovered unit, so following it
@@ -2350,7 +2383,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             reason,
           )
         }
-        if (verdict === 'ERROR' && record.failureClass === 'invalid-output') {
+        if (verdict === 'ERROR' && isTerminalReviewError(record.failureClass)) {
           const recordFindings = Array.isArray(record.findings)
             ? (record.findings as Array<{ class?: unknown }>)
             : []
@@ -5446,8 +5479,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       }
     }
     // A settled step's reason names its verdict; an orphan has no executor, so
-    // the step's own reason is the readable cause of the pending obligation.
-    const reason = (run.reason ?? stored.reason ?? '').slice(0, 200)
+    // the step's own reason is the readable cause of the pending obligation. A
+    // resumed run keeps its interruption reason, so a persisted settlement must
+    // outrank it: the run reason is only the fallback for a step without one.
+    const reason = (
+      stored.settlement !== undefined
+        ? (stored.reason ?? run.reason ?? '')
+        : (run.reason ?? stored.reason ?? '')
+    ).slice(0, 200)
     return { state: 'orphaned', ...(reason === '' ? {} : { reason }) }
   }
   /**
