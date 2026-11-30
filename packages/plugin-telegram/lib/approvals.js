@@ -48,7 +48,16 @@ export class ApprovalBroker {
      * Telegram offer; the first substantive answer settles the call.
      */
     async onRequest(request, next) {
-        const downstream = next();
+        let downstream;
+        try {
+            downstream = next();
+        }
+        catch (error) {
+            // A synchronous downstream throw is still an observed rejection; the
+            // Telegram offer must be started instead of failing this listener.
+            downstream = Promise.reject(error);
+        }
+        void downstream.catch(() => undefined);
         // Observe the GUI immediately; a substantive result can claim the call while
         // topic lookup or a held Telegram send is still pending.
         let downstreamSettled;
@@ -65,6 +74,7 @@ export class ApprovalBroker {
             return result;
         });
         let offer;
+        let admitted;
         let expired = false;
         let aborted = false;
         // One claim per call: the first substantive GUI or Telegram decision wins,
@@ -80,6 +90,10 @@ export class ApprovalBroker {
             claimed = outcome;
             if (outcome !== 'unavailable')
                 expired = false;
+            // Every admitted call records its terminal decision, even after the
+            // Telegram copy was retired or expired.
+            if (admitted !== undefined)
+                this.settled.set(admitted, outcome);
             if (offer !== undefined && offer.state === 'open') {
                 offer.state = outcome === 'cancelled' ? 'expired' : 'settled';
                 offer.decision = outcome;
@@ -145,6 +159,7 @@ export class ApprovalBroker {
             }
             const callRef = this.generateId(8);
             const copyId = this.generateId(6);
+            admitted = callRef;
             if (!actionableBudgetFits(actionMarker(callRef, copyId), this.options.maxTextChars)) {
                 // No usable Telegram copy: still bound by the admission deadline.
                 return await this.settleWithoutMessage(downstream, downstreamSettled, 'unavailable', claimWait, claim, () => claimed);
@@ -308,8 +323,10 @@ export class ApprovalBroker {
         // No message reached Telegram. An already-decided GUI wins; otherwise the
         // request fails closed when no GUI client is live, and losing the last
         // client or reaching the admission deadline settles it the same way.
-        if (settled?.kind === 'value')
-            return settled.outcome;
+        if (settled?.kind === 'value') {
+            claim(settled.outcome);
+            return claimedOutcome() ?? settled.outcome;
+        }
         if (settled?.kind === 'error')
             return Promise.reject(settled.error);
         if (!this.options.hasLiveClient()) {
@@ -355,31 +372,59 @@ export class ApprovalBroker {
         // On a lost keyboard response after accepted scope parts, resume from the
         // failed part with a fresh copy; the caller observes only one call id.
         let resumeIndex = 0;
-        for (let attempt = 0; attempt < 2; attempt += 1) {
+        let replacementRestarts = 0;
+        for (let attempt = 0; attempt < 2;) {
             if (offer.state !== 'open')
                 return true;
             const marker = actionMarker(offer.callRef, offer.copyId);
             const text = renderApprovalText(offer);
             // Every part carries the call marker, so a reply to any scope part stays
-            // actionable; only the final part carries the grant keyboard.
+            // actionable; the keyboard is enabled only after the whole scope landed.
             const parts = [...text].length <= this.options.maxTextChars
                 ? [text]
                 : splitApprovalParts(text, marker, this.options.maxTextChars);
             const startIndex = Math.min(resumeIndex, parts.length - 1);
             let accepted = 0;
+            let lastSentId = null;
+            let replacement = false;
             try {
                 for (let index = startIndex; index < parts.length; index += 1) {
                     if (offer.state !== 'open')
-                        return true;
-                    const last = index === parts.length - 1;
-                    const message = await this.options.outbox.sendMessage(offer.threadId, parts[index] ?? '', {
-                        ...(last ? { replyMarkup: approvalKeyboard(offer) } : {}),
-                        maxChars: this.options.maxTextChars,
-                    });
+                        break;
+                    const message = await this.options.outbox.sendMessage(offer.threadId, parts[index] ?? '', { maxChars: this.options.maxTextChars });
+                    const redirected = message.message_thread_id;
+                    if (typeof redirected === 'number' && redirected !== offer.threadId) {
+                        // The outbox followed a thread replacement. The redirected part has
+                        // no scope here: restart the complete form with a fresh copy before
+                        // any grant button exists.
+                        if (replacementRestarts >= 2)
+                            return false;
+                        replacementRestarts += 1;
+                        offer.threadId = redirected;
+                        offer.copyId = this.generateId(6);
+                        offer.messageId = null;
+                        offer.keyboardMessageId = null;
+                        resumeIndex = 0;
+                        replacement = true;
+                        break;
+                    }
                     accepted += 1;
                     offer.messageId = message.message_id;
-                    if (last)
-                        offer.keyboardMessageId = message.message_id;
+                    if (index === parts.length - 1)
+                        lastSentId = message.message_id;
+                }
+                if (replacement)
+                    continue;
+                if (offer.state !== 'open') {
+                    // A decision landed during delivery; show it on the part that exists.
+                    await this.reconcileLateCopy(offer);
+                    return true;
+                }
+                // All scope parts reached the same thread: only now enable the buttons.
+                if (lastSentId !== null) {
+                    const enabled = await this.enableKeyboard(offer, lastSentId, parts[parts.length - 1] ?? '');
+                    if (!enabled)
+                        return false;
                 }
                 await this.reconcileLateCopy(offer);
                 return true;
@@ -394,6 +439,7 @@ export class ApprovalBroker {
                         return true;
                     offer.copyId = this.generateId(6);
                     resumeIndex = startIndex + accepted;
+                    attempt += 1;
                     continue;
                 }
                 this.options.logger?.warn(`approval delivery failed: ${error instanceof Error ? error.message : 'unknown error'}`);
@@ -401,6 +447,27 @@ export class ApprovalBroker {
             }
         }
         return false;
+    }
+    /** Attach the grant buttons after the complete scope is visible in one thread. */
+    async enableKeyboard(offer, messageId, text) {
+        for (let attempt = 0;; attempt += 1) {
+            try {
+                await this.options.outbox.editMessage(messageId, text, {
+                    maxChars: this.options.maxTextChars,
+                    replyMarkup: approvalKeyboard(offer),
+                });
+                offer.keyboardMessageId = messageId;
+                return true;
+            }
+            catch (error) {
+                if (attempt === 0 && error instanceof TelegramError && error.code === 'rate-limited') {
+                    await this.sleep(error.retryAfterMs ?? 1000);
+                    continue;
+                }
+                this.options.logger?.warn(`approval keyboard not enabled: ${error instanceof Error ? error.message : 'unknown error'}`);
+                return false;
+            }
+        }
     }
     /** A copy that lands after a decision/expiry shows the recorded outcome. */
     async reconcileLateCopy(offer) {
@@ -419,14 +486,34 @@ export class ApprovalBroker {
         const edited = fitSettlementText(renderApprovalText(offer), notice, marker, this.options.maxTextChars);
         if (edited === undefined)
             return;
-        try {
-            await this.options.outbox.editMessage(target, edited, {
-                maxChars: this.options.maxTextChars,
-                replyMarkup: null,
-            });
+        for (let attempt = 0;; attempt += 1) {
+            try {
+                await this.options.outbox.editMessage(target, edited, {
+                    maxChars: this.options.maxTextChars,
+                    replyMarkup: null,
+                });
+                return;
+            }
+            catch (error) {
+                // The recorded decision is authoritative; only a 429 earns one retry.
+                if (attempt === 0 && error instanceof TelegramError && error.code === 'rate-limited') {
+                    await this.sleep(error.retryAfterMs ?? 1000);
+                    continue;
+                }
+                return;
+            }
         }
-        catch {
-            // The recorded decision is authoritative even when the edit is suppressed.
+    }
+    /** Release waiters and fail closed before the store is revoked. */
+    stop() {
+        for (const offer of [...this.pending.values()]) {
+            if (offer.claim?.('unavailable') === true)
+                continue;
+            this.pending.delete(offer.callRef);
+            this.settled.set(offer.callRef, 'unavailable');
+            offer.state = 'expired';
+            offer.decision = 'unavailable';
+            offer.resolve('unavailable');
         }
     }
 }

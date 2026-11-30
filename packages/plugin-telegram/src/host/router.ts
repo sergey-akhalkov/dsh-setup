@@ -174,6 +174,8 @@ export interface RoutingContext {
   readonly ownerId: number
   readonly chatId: number
   readonly boundChatId: number | undefined
+  /** The verified bot user id; a quoted marker must come from this bot. */
+  readonly botId?: number
   readonly topics: readonly TopicRecord[]
 }
 
@@ -215,12 +217,17 @@ export function classifyMessage(message: TelegramMessage, context: RoutingContex
   // An archived topic stops routing commands and actionable replies alike.
   if (archivedTopic !== undefined) return { kind: 'ignore', notice: OUTCOME.sessionArchived }
   // A reply to an actionable copy is classified before any command dispatch. Only
-  // a bot-authored quotation in this chat and thread can redirect an answer.
+  // this bot's quotation in this chat and thread can redirect an answer.
   const quoted = message.reply_to_message
+  const quotedFromBot =
+    quoted?.from !== undefined &&
+    (context.botId !== undefined
+      ? quoted.from.id === context.botId
+      : quoted.from.id !== context.ownerId)
   const marker =
     quoted !== undefined &&
+    quotedFromBot &&
     quoted.chat?.id === message.chat.id &&
-    quoted.from?.id !== context.ownerId &&
     (quoted.message_thread_id ?? undefined) === threadId
       ? parseActionMarker(quoted.text)
       : undefined

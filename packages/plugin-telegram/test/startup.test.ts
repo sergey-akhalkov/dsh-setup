@@ -22,6 +22,7 @@ interface FakeHost {
   readonly warn: string[]
   readonly listeners: Map<string, ((...args: never[]) => unknown)[]>
   readonly disposers: (() => void)[]
+  readonly services: Record<string, unknown>
 }
 
 function fakeHost(options: { readonly runEffects?: boolean } = {}): FakeHost {
@@ -35,6 +36,7 @@ function fakeHost(options: { readonly runEffects?: boolean } = {}): FakeHost {
   titles.titles.set('session-a', 'Wired session')
   const controller = new FakeController()
   controller.items = [{ sessionId: 'session-a' }]
+  const gateway = new FakeGateway()
   const services: Record<string, unknown> = {
     sessions,
     agents: {
@@ -44,7 +46,7 @@ function fakeHost(options: { readonly runEffects?: boolean } = {}): FakeHost {
     sessionController: controller,
     userQuestions: new FakeUserQuestions(),
     sessionTitle: titles,
-    typertGateway: new FakeGateway(),
+    typertGateway: gateway,
     workspaceRegistry: new FakeWorkspace(),
   }
   const ctx = {
@@ -69,7 +71,7 @@ function fakeHost(options: { readonly runEffects?: boolean } = {}): FakeHost {
       if (typeof disposer === 'function') disposers.push(disposer)
     },
   } as unknown as Context
-  return { ctx, info, warn, listeners, disposers }
+  return { ctx, info, warn, listeners, disposers, services }
 }
 
 function dispatch(host: FakeHost, name: string, ...args: unknown[]): void {
@@ -214,6 +216,83 @@ describe('telegram plugin entry point', () => {
     expect(errors).toHaveLength(1)
     expect(errors[0]).toContain('Untitled')
 
+    for (const disposer of host.disposers) disposer()
+  })
+
+  it('keeps an approval under the admission deadline when topic creation is refused', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-telegram-home-'))
+    process.env.DSH_HOME = home
+    writeFileSync(
+      join(home, '.dsh-setup-telegram.json'),
+      JSON.stringify({
+        version: 1,
+        botId: 900,
+        ownerId: 42,
+        boundChatId: -100,
+        boundAt: 0,
+        offset: 0,
+        uncommittedOffset: 0,
+        topics: {},
+        questions: {},
+        inbox: [],
+        receipts: [],
+        deliverySuspended: false,
+      }),
+    )
+    const calls: string[] = []
+    const inFlight = new Promise<Response>(() => undefined)
+    vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
+      const method = String(url).split('/').at(-1) ?? ''
+      calls.push(method)
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+        user_id?: number
+      }
+      if (method === 'getMe') return reply({ ok: true, result: { id: 900, is_bot: true } })
+      if (method === 'getChatMemberCount') return reply({ ok: true, result: 2 })
+      if (method === 'getChatMember') {
+        return reply({
+          ok: true,
+          result: {
+            status: body.user_id === 42 ? 'member' : 'administrator',
+            user: { id: body.user_id },
+          },
+        })
+      }
+      if (method === 'createForumTopic') {
+        return reply({ ok: false, error_code: 403, description: 'Forbidden: not enough rights' })
+      }
+      if (method === 'sendMessage')
+        return reply({ ok: true, result: { message_id: 100, chat: { id: -100 } } })
+      if (method === 'getUpdates') return inFlight
+      return reply({ ok: true, result: true })
+    })
+    const host = fakeHost()
+    const gateway = host.services.typertGateway as FakeGateway
+    gateway.live = true
+    const sessions = host.services.sessions as FakeSessions
+    apply(host.ctx, {
+      token: 'secret',
+      ownerId: 42,
+      chatId: -100,
+      approvalWaitMs: 40,
+    })
+    await waitFor(() => calls.includes('getUpdates'))
+    const listener = host.listeners.get('approval/request')?.[0] as
+      | ((request: unknown, next: () => Promise<never>) => Promise<string>)
+      | undefined
+    expect(listener).toBeDefined()
+    const pending = listener?.(
+      {
+        agent: { id: 'session-a', session: sessions.get('session-a') },
+        toolName: 'pwsh',
+        reason: 'scope',
+      },
+      () => new Promise<never>(() => undefined),
+    )
+    // An eligible root whose creation is refused is an outage: the admission
+    // deadline still settles it instead of leaving the caller pending.
+    await expect(pending).resolves.toBe('unavailable')
+    expect(calls).toContain('createForumTopic')
     for (const disposer of host.disposers) disposer()
   })
 })

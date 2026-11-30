@@ -46,6 +46,10 @@ export interface QuestionPart {
     readonly text: string;
     readonly keyboard?: InlineKeyboard;
 }
+/** A late answer that could not be delivered yet; its journal entry must stay staged. */
+export declare class QuestionAnswerDeferredError extends Error {
+    readonly name = "QuestionAnswerDeferredError";
+}
 /** Serialize one model question for persistence and rendering. */
 export declare function serializeQuestion(question: QuestionLike): QuestionRecordItem;
 /** Whether the form must use the numbered reply instead of inline buttons. */
@@ -72,22 +76,32 @@ export declare class QuestionBroker {
     /** Mark persisted open questions expired once their TTL has passed at startup. */
     reconcileExpiry(): void;
     /** Handle one option press; only the current copy answers. */
-    handleCallback(callbackQueryId: string, callRef: string, copyId: string, questionIndex: number, optionIndex: number): Promise<void>;
+    handleCallback(callbackQueryId: string, callRef: string, copyId: string, questionIndex: number, optionIndex: number, sourceMessageId?: number): Promise<void>;
     /** Handle the Done press for a multi-select or multi-question batch. */
-    handleDone(callbackQueryId: string, callRef: string, copyId: string): Promise<void>;
+    handleDone(callbackQueryId: string, callRef: string, copyId: string, sourceMessageId?: number): Promise<void>;
     /** Handle a text reply to an actionable message; never returns an ordinary prompt. */
     handleReply(callRef: string, copyId: string, text: string): Promise<void>;
     /** Commit the terminal state before any caller can observe its answer. */
     private commitSettlement;
     /** Record the terminal state and edit the part that carries the keyboard. */
     private settleMessage;
+    /** Render a settlement after its terminal state has already been committed. */
+    private applySettlementText;
     /** Edit one already-sent part with a settlement outcome, outcome space reserved. */
     private editSettlement;
+    /** Retry one terminal keyboard-removal edit after Telegram's 429 cooldown. */
+    private editTerminal;
     /** Reconcile a settlement that arrived before the keyboard part's id was known. */
     private flushDeferredSettlement;
     private editForm;
+    /** Claim one still-open offer for the first substantive answer; commit before release. */
+    private claimOffer;
+    /** Adopt the verified press's message id when the send response never returned one. */
+    private adoptSourceMessage;
     private resolve;
     private offer;
+    /** Continue the one topic lookup after a foreground timeout and persist its offer. */
+    private persistDetachedOffer;
     private settleGui;
     /** Expiry: preserve a settled GUI result or produce NO_PROVIDER; never hang. */
     private expireOutcome;
@@ -95,8 +109,8 @@ export declare class QuestionBroker {
     private settleAfterDeliveryFailure;
     /** Terminal handling when no Telegram question can exist (failed creation). */
     private settleWithoutOffer;
-    /** Race the GUI result against the last-client disconnect signal. */
-    private waitForGui;
+    /** One outage wait: a downstream answer, request cancellation, or disconnect. */
+    private waitForOutage;
     /** Retire the current persisted record, respecting its copy identity. */
     private retireRecord;
     private noProvider;
@@ -106,7 +120,11 @@ export declare class QuestionBroker {
     /** Save the accepted part ids and retrieve any settlement that waited for them. */
     private reconcileDelivery;
     private isExpired;
+    /** Apply the copy TTL to continued records before their slots count at the cap. */
+    private pruneExpired;
     private expire;
+    /** Release foreground waiters and retire offers before the store is revoked. */
+    stop(): void;
     private notice;
     private noticeById;
     private callIdOf;

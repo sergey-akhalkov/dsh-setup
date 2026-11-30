@@ -28,6 +28,75 @@ function listen(ctx, name, listener, options) {
     const host = ctx;
     host.on(name, listener, options);
 }
+/** Build the durable late-answer bridge used by the question broker. */
+export function createAnswerLate(deps) {
+    /**
+     * Read the durable user-questions projection for one exact call. The exact
+     * service projection wins; a cold session is inspected from its stored log
+     * (never the cached list row), and only positive continued evidence lets a
+     * late answer resume the session.
+     */
+    const readQuestionState = async (sessionId, callId) => {
+        let projection = deps.userQuestions.pending?.(sessionId, callId);
+        if (projection !== undefined) {
+            projection = { ...projection, callId };
+        }
+        const live = deps.sessions.get(sessionId);
+        if (live !== undefined) {
+            const state = questionStateFrom(projection, live.snapshotEvents(), callId);
+            // An unreadable projection must not close a call that may still be open.
+            return state === 'unknown' ? 'indeterminate' : state;
+        }
+        const query = deps.sessionQuery;
+        if (query !== undefined) {
+            try {
+                const state = await query.inspectSession(sessionId, (session) => questionStateFrom(projection, session.snapshotEvents(), callId));
+                return state === 'unknown' ? 'indeterminate' : state;
+            }
+            catch (error) {
+                // A definitively missing stored session is terminal; a read failure is not.
+                return isMissingStoredSession(error) ? 'closed' : 'indeterminate';
+            }
+        }
+        const state = questionStateFrom(projection, [], callId);
+        return state === 'unknown' ? 'indeterminate' : state;
+    };
+    return async (sessionId, callId, answer) => {
+        // Positive evidence from the durable projection before an agent is resolved:
+        // a closed or concurrently settled call must not wake the session; an
+        // unreadable lookup is retryable instead of closing.
+        const before = await readQuestionState(sessionId, callId);
+        if (before === 'closed')
+            return 'closed';
+        // Only a continued call can accept a late answer; a foreground open call or an
+        // unreadable projection must never be closed by this path.
+        if (before !== 'continued')
+            return 'error';
+        let found;
+        try {
+            found = await deps.controller.resolveAgent(sessionId);
+        }
+        catch {
+            return 'error';
+        }
+        if (!('agent' in found)) {
+            // Recoverable attachment/writer errors stay retryable; only a confirmed
+            // missing session closes the call.
+            return isAbsentSessionError(found.error) ? 'closed' : 'error';
+        }
+        const after = await readQuestionState(sessionId, callId);
+        if (after === 'closed')
+            return 'closed';
+        if (after !== 'continued')
+            return 'error';
+        try {
+            return deps.userQuestions.answer(found.agent, callId, answer) ? 'answered' : 'closed';
+        }
+        catch {
+            return 'error';
+        }
+    };
+}
 /** Wire the bridge into one Harness host. */
 export function apply(ctx, config = {}) {
     const logger = ctx.logger('dsh-setup-telegram');
@@ -114,73 +183,25 @@ export function apply(ctx, config = {}) {
             // excluded destination.
             throw new TopicCreationFailedError(`topic creation failed for ${sessionId}`);
         }
-        // A failed creation for a root session is an outage, not an ineligible
-        // destination; the broker must apply no-answer/disconnect handling.
-        if (topic === undefined && topics.record(sessionId)?.status === 'failed') {
-            throw new TopicCreationFailedError(`topic creation failed for ${sessionId}`);
-        }
-        return topic;
+        if (topic !== undefined)
+            return topic;
+        // An excluded session (child or archived) has no Telegram destination; an
+        // eligible root whose creation failed or was refused (403/429/unknown) is an
+        // outage and must stay under the caller's deadline/liveness handling.
+        const session = sessions.get(sessionId);
+        const excluded = (session !== undefined && !isRootSession(session)) ||
+            topics.isArchived(sessionId) ||
+            workspaceRegistry?.archivedSessionIds.includes(sessionId) === true;
+        if (excluded)
+            return undefined;
+        throw new TopicCreationFailedError(`topic creation failed for ${sessionId}`);
     };
-    /**
-     * Read the durable user-questions projection for one exact call, including a
-     * cold session's cached list projection. No positive record means "closed".
-     */
-    const readQuestionState = async (sessionId, callId) => {
-        // The exact service projection is fresher than the cached list page.
-        let projection = userQuestions.pending?.(sessionId, callId);
-        if (projection === undefined) {
-            try {
-                const listed = await controller.list({});
-                projection = listed.items.find((item) => item.sessionId === sessionId)?.projections?.values
-                    ?.userQuestions;
-            }
-            catch {
-                return 'indeterminate';
-            }
-        }
-        if (projection !== undefined) {
-            projection = { ...projection, callId };
-        }
-        const live = sessions.get(sessionId);
-        const state = questionStateFrom(projection, live?.snapshotEvents() ?? [], callId);
-        // An unreadable projection must not close a call that may still be open.
-        return state === 'unknown' ? 'indeterminate' : state;
-    };
-    const answerLate = async (sessionId, callId, answer) => {
-        // Positive evidence from the durable projection before an agent is resolved:
-        // a closed or concurrently settled call must not wake the session; an
-        // unreadable lookup is retryable instead of closing.
-        const before = await readQuestionState(sessionId, callId);
-        if (before === 'closed')
-            return 'closed';
-        // Only a continued call can accept a late answer; a foreground open call or an
-        // unreadable projection must never be closed by this path.
-        if (before !== 'continued')
-            return 'error';
-        let found;
-        try {
-            found = await controller.resolveAgent(sessionId);
-        }
-        catch {
-            return 'error';
-        }
-        if (!('agent' in found)) {
-            // Recoverable attachment/writer errors stay retryable; only a confirmed
-            // missing session closes the call.
-            return isAbsentSessionError(found.error) ? 'closed' : 'error';
-        }
-        const after = await readQuestionState(sessionId, callId);
-        if (after === 'closed')
-            return 'closed';
-        if (after !== 'continued')
-            return 'error';
-        try {
-            return userQuestions.answer(found.agent, callId, answer) ? 'answered' : 'closed';
-        }
-        catch {
-            return 'error';
-        }
-    };
+    const answerLate = createAnswerLate({
+        controller,
+        sessions,
+        userQuestions,
+        sessionQuery,
+    });
     const questions = new QuestionBroker({
         state,
         client,
@@ -254,4 +275,14 @@ export function apply(ctx, config = {}) {
             bridge?.stop();
         };
     }, 'telegram bridge lifecycle');
+}
+/** The session-query service reports a missing stored session with this code. */
+function isMissingStoredSession(error) {
+    if (typeof error !== 'object' || error === null)
+        return false;
+    const code = error.code;
+    if (code === 'SESSION_QUERY_SESSION_NOT_FOUND')
+        return true;
+    const message = error.message;
+    return typeof message === 'string' && message.includes('SESSION_QUERY_SESSION_NOT_FOUND');
 }

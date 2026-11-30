@@ -74,6 +74,8 @@ export interface RoutingContext {
     readonly ownerId: number;
     readonly chatId: number;
     readonly boundChatId: number | undefined;
+    /** The verified bot user id; a quoted marker must come from this bot. */
+    readonly botId?: number;
     readonly topics: readonly TopicRecord[];
 }
 /** The call reference encoded in one actionable callback payload. */
