@@ -7,6 +7,7 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { UPDATE_RETENTION_MS } from './poll.js'
+import { UNTITLED } from './title.js'
 
 /** Current state schema version; any other value starts from defaults. */
 export const STATE_VERSION = 1
@@ -170,7 +171,6 @@ function isSafeId(value: unknown): value is number {
 function readTopic(value: unknown): TopicRecord | undefined {
   if (!isRecord(value)) return undefined
   if (typeof value.sessionId !== 'string') return undefined
-  if (typeof value.title !== 'string') return undefined
   if (value.status !== 'creating' && value.status !== 'active' && value.status !== 'failed') {
     return undefined
   }
@@ -180,7 +180,8 @@ function readTopic(value: unknown): TopicRecord | undefined {
   return {
     sessionId: value.sessionId,
     threadId,
-    title: value.title,
+    // A missing title must not drop a live mapping; the formatter renders it Untitled.
+    title: typeof value.title === 'string' ? value.title : UNTITLED,
     status: value.status,
     retryConsumed: value.retryConsumed === true,
     replacements: isFiniteNumber(value.replacements) ? value.replacements : 0,

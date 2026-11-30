@@ -255,6 +255,40 @@ describe('durable bridge state', () => {
     expect(parsed.inbox).toEqual([])
   })
 
+  it('keeps a stored mapping whose title is absent', () => {
+    const parsed = parseState({
+      version: 1,
+      topics: {
+        active: {
+          sessionId: 'active',
+          threadId: 8,
+          status: 'active',
+          retryConsumed: true,
+          replacements: 0,
+          archived: false,
+          messageId: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        creating: {
+          sessionId: 'creating',
+          threadId: null,
+          status: 'creating',
+          retryConsumed: true,
+          replacements: 0,
+          archived: false,
+          messageId: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+    })
+    expect(parsed.topics.active?.threadId).toBe(8)
+    expect(parsed.topics.active?.title).toBe('Untitled')
+    expect(parsed.topics.creating?.status).toBe('creating')
+    expect(parsed.topics.creating?.retryConsumed).toBe(true)
+  })
+
   it('keeps every staged action across the inbox bound and a reload', () => {
     const path = tempPath()
     const store = new StateStore(path)
