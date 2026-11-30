@@ -9288,15 +9288,30 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   : closeChanges.filter((change) => active.has(change))
               // Re-read after the awaits, then apply only synchronous filters.
               let due = dueReviewsByWorkspace.get(workspace) ?? []
+              // Only a completion-triggered integration unit is retired when the
+              // task list reopens; an independently triggered integration review
+              // (for example on a proposal edit) keeps its own row and marker.
+              const completionTriggered = (id: string): boolean => {
+                const definition = definitions.find((entry) => entry.id === id)
+                if (definition === undefined) return false
+                const step = definition.steps.find((entry) => entry.executor === 'review')
+                return (
+                  definition.settings.gate === 'review' &&
+                  step?.review?.phase === 'integration' &&
+                  definition.trigger.kind === 'turn.stopping'
+                )
+              }
               for (const change of closeChanges) {
                 // An integration row is due only while the change's task list is
                 // complete; a reopened or absent list retires it, and a failed
                 // read keeps every row until the next evaluation succeeds.
                 if (planStates.get(change) === 'complete') continue
                 if (planStates.get(change) === 'unknown') continue
-                due = due.filter((row) => !(row.change === change && row.unit === 'integration'))
+                due = due.filter(
+                  (row) => !(row.change === change && completionTriggered(row.definition)),
+                )
                 // A skip recorded earlier in this turn no longer applies once
-                // the list is reopened: retire only the integration obligation,
+                // the list is reopened: retire only the completion obligation,
                 // never the still-due spec marker.
                 for (const key of [...skippedWholeScope]) {
                   const parts = key.split('\u0000')
@@ -9308,10 +9323,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   ) {
                     continue
                   }
-                  const step = definitions
-                    .find((entry) => entry.id === parts[4])
-                    ?.steps.find((entry) => entry.executor === 'review')
-                  if (step?.review?.phase === 'integration') skippedWholeScope.delete(key)
+                  const definitionId = parts[4]
+                  if (definitionId === undefined) continue
+                  if (completionTriggered(definitionId)) skippedWholeScope.delete(key)
                 }
               }
               if (active !== undefined) due = due.filter((row) => active.has(row.change))
