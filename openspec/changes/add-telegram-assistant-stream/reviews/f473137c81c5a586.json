@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "add-telegram-assistant-stream",
+  "scope": "task",
+  "taskId": "f473137c81c5a586",
+  "digest": "0141c0e7555dc925a3973ff8a79634040b705ce45f5a1e6ec4684d10034fc2b4",
+  "worktreeDigest": "79c5f962e1c4a1b654ef470bfc92dd5453724014f4c6ca66e09e2de6f1bd7173",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-11-30T07:44:20.155Z"
+}
