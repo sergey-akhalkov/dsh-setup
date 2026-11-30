@@ -14455,7 +14455,7 @@ window.__ModuleLoader__.load({
         const next = new Set(dismissed);
         next.add(reviewSignature(entry));
         if (rows.length === 1 && rows[0] === entry) {
-          pendingFocusRef.current = survivingHeaderControl(triggerRef.current);
+          pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current);
         }
         publishDismissed(next);
       };
@@ -14463,7 +14463,7 @@ window.__ModuleLoader__.load({
         const next = new Set(dismissed);
         for (const entry of finished) next.add(reviewSignature(entry));
         if (finished.length === rows.length) {
-          pendingFocusRef.current = survivingHeaderControl(triggerRef.current);
+          pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current);
         }
         publishDismissed(next);
       };
@@ -14682,12 +14682,16 @@ window.__ModuleLoader__.load({
     function entryKey(entry) {
       return entry.runId ?? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}`;
     }
-    function survivingHeaderControl(trigger) {
-      const parent = trigger?.parentElement;
-      if (parent === null || parent === void 0) return void 0;
-      const controls = [...parent.querySelectorAll("button:not(:disabled)")];
-      const index2 = controls.indexOf(trigger);
-      return controls[index2 + 1] ?? (index2 > 0 ? controls[index2 - 1] : void 0);
+    function survivingHeaderControl(trigger, menu) {
+      let container = trigger?.parentElement ?? null;
+      while (container !== null) {
+        for (const control of container.querySelectorAll("button:not(:disabled)")) {
+          if (control === trigger || menu?.contains(control) === true) continue;
+          return control;
+        }
+        container = container.parentElement;
+      }
+      return void 0;
     }
     var PANEL_CSS = `
     .dsh-wf-reviews { position: relative; display: inline-flex; align-items: center; }

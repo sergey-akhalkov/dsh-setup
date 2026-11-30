@@ -203,7 +203,7 @@ export function ReviewsControl(props: {
     const next = new Set(dismissed)
     next.add(reviewSignature(entry))
     if (rows.length === 1 && rows[0] === entry) {
-      pendingFocusRef.current = survivingHeaderControl(triggerRef.current)
+      pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current)
     }
     publishDismissed(next)
   }
@@ -212,7 +212,7 @@ export function ReviewsControl(props: {
     const next = new Set(dismissed)
     for (const entry of finished) next.add(reviewSignature(entry))
     if (finished.length === rows.length) {
-      pendingFocusRef.current = survivingHeaderControl(triggerRef.current)
+      pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current)
     }
     publishDismissed(next)
   }
@@ -469,13 +469,24 @@ function entryKey(entry: ReviewEntry): string {
   )
 }
 
-/** The closest control the session header still renders when the seat unmounts. */
-function survivingHeaderControl(trigger: HTMLElement | null): HTMLElement | undefined {
-  const parent = trigger?.parentElement
-  if (parent === null || parent === undefined) return undefined
-  const controls = [...parent.querySelectorAll<HTMLElement>('button:not(:disabled)')]
-  const index = controls.indexOf(trigger)
-  return controls[index + 1] ?? (index > 0 ? controls[index - 1] : undefined)
+/**
+ * The closest control the session header still renders when the seat unmounts.
+ * The walk starts above the trigger and skips the open panel, whose controls go
+ * away with the seat.
+ */
+function survivingHeaderControl(
+  trigger: HTMLElement | null,
+  menu: HTMLElement | null,
+): HTMLElement | undefined {
+  let container = trigger?.parentElement ?? null
+  while (container !== null) {
+    for (const control of container.querySelectorAll<HTMLElement>('button:not(:disabled)')) {
+      if (control === trigger || menu?.contains(control) === true) continue
+      return control
+    }
+    container = container.parentElement
+  }
+  return undefined
 }
 
 const PANEL_CSS = `
