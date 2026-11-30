@@ -56,5 +56,5 @@ export const RETAINED_BASELINE: Readonly<Record<string, () => Promise<RetainedDe
   'retained-lane-first-implementation-turn': async () => lane('first-implementation-turn'),
   'retained-lane-single-remaining': async () => lane('single-remaining'),
   'retained-lane-below-threshold': async () => lane('below-threshold'),
-  'retained-lane-assigned-worker': async () => lane('first-implementation-turn'),
+  'retained-lane-assigned-worker': async () => lane('assigned-worker'),
 }
