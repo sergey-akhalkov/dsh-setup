@@ -103,6 +103,41 @@ describe('Telegram assistant formatting', () => {
     expect(formatTelegramHtml('[label](javascript:alert(1))')).toBe('[label](javascript:alert(1))')
   })
 
+  it('spends an opener whose bracket closes without a destination', () => {
+    const text = '[done] text](https://example.com)'
+    expect(formatTelegramHtml(text)).toBe(text)
+    expect(formatTelegramHtml(`${text} [ok](https://example.com)`)).toBe(
+      `${text} <a href="https://example.com">ok</a>`,
+    )
+  })
+
+  it('parses a link destination from its source text and formats the label only', () => {
+    expect(formatTelegramHtml('[docs](https://example.com/`file`)')).toBe(
+      '<a href="https://example.com/`file`">docs</a>',
+    )
+    expect(formatTelegramHtml('[`code`](https://example.com/**file**)')).toBe(
+      '<a href="https://example.com/**file**">code</a>',
+    )
+  })
+
+  it('pairs consecutive single-line fences in source order', () => {
+    expect(formatTelegramHtml('```a```\n```b```')).toBe('<pre>a</pre>\n<pre>b</pre>')
+  })
+
+  it('keeps a fenced span inside an image description literal', () => {
+    const image = '![pre ```foo``` text](https://example.com/i.png)'
+    expect(formatTelegramHtml(image)).toBe(image)
+  })
+
+  it('keeps supplementary Unicode identifiers whole at emphasis boundaries', () => {
+    expect(formatTelegramHtml('\u{1d465}_value_\u{1d466}')).toBe('\u{1d465}_value_\u{1d466}')
+  })
+
+  it('consumes one unsupported delimiter run without rescanning its suffix', () => {
+    const run = '*'.repeat(200_000)
+    expect(formatTelegramHtml(`${run} text`)).toBe(`${run} text`)
+  }, 10_000)
+
   it('keeps a single-line fence body', () => {
     expect(formatTelegramHtml('```code```')).toBe('<pre>code</pre>')
   })

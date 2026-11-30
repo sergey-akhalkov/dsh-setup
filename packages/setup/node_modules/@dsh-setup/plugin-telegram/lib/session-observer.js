@@ -88,7 +88,7 @@ export class SessionObserver {
                 this.decideError(sessionId, turn, 'refused');
                 return;
             }
-            const text = `❌ Session error (${sessionName(title)}): ${errorMessageOf(error)}`;
+            const text = `❌ Session error (${sessionName(title, sessionId)}): ${errorMessageOf(error)}`;
             if (this.options.topics.currentThreadId(sessionId) === undefined) {
                 this.decideError(sessionId, turn, 'retained');
                 this.retainCompletion(sessionId, turn, text, title);
@@ -229,6 +229,8 @@ export class SessionObserver {
             // lookup, or one that toggled since arrival, must refuse even if it reopens
             // before the await resumes.
             if (message !== undefined && (!this.options.outbox.deliveryEnabled || suspensionChanged)) {
+                // The title on a refused event is still adopted for the next eligible one.
+                this.options.topics.syncTitle(sessionId, title, 'working');
                 this.recordRefusal(sessionId, this.streamedTurn(sessionId, message.turn), message.messageId, 'delivery is suspended');
                 return;
             }
@@ -331,7 +333,7 @@ export class SessionObserver {
             return;
         }
         const reason = end.errorText === undefined ? '' : `: ${end.errorText}`;
-        const text = `❌ Session error (${sessionName(title)})${reason}`;
+        const text = `❌ Session error (${sessionName(title, sessionId)})${reason}`;
         if (!this.options.outbox.deliveryEnabled ||
             this.options.topics.currentThreadId(sessionId) === undefined) {
             this.decideError(sessionId, end.turn, 'retained');
@@ -394,6 +396,8 @@ export class SessionObserver {
     refuseSuspended(sessionId, message) {
         if (this.options.outbox.deliveryEnabled)
             return false;
+        // A title first visible on this refused event is still adopted for the retry.
+        this.options.topics.syncTitle(sessionId, this.options.titleFor(sessionId), 'working');
         this.recordRefusal(sessionId, this.streamedTurn(sessionId, message.turn), message.messageId, 'delivery is suspended');
         return true;
     }
@@ -526,6 +530,6 @@ function handled(streamed, messageId) {
         streamed.uncertain.has(messageId));
 }
 /** Name a session in an error notice by its title or short id. */
-function sessionName(title) {
-    return displayTitle(title);
+function sessionName(title, sessionId) {
+    return displayTitle(title, sessionId);
 }

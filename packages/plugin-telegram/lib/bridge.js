@@ -1244,7 +1244,7 @@ export class Bridge {
             }
             const topic = this.options.topics.record(item.sessionId);
             const title = displayTitle((live === undefined ? undefined : this.options.sessionTitle?.get(live)?.title) ??
-                topic?.title);
+                topic?.title, item.sessionId);
             rows.push({
                 sessionId: item.sessionId,
                 title,

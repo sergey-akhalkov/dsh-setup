@@ -15,7 +15,7 @@ export declare const TOPIC_NAME_LIMIT = 128;
 /** The three topic states shown by the name marker. */
 export type TopicState = 'working' | 'idle' | 'archived';
 /** One formatter owns every topic name: room for the state icon, then the title. */
-export declare function topicName(title: string, state: TopicState): string;
+export declare function topicName(title: string, state: TopicState, sessionId?: string): string;
 /** The subset of the client a topic needs. */
 export interface TopicClient {
     createForumTopic(chatId: number, name: string): Promise<{

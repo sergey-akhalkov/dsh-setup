@@ -140,7 +140,7 @@ export class SessionObserver {
           this.decideError(sessionId, turn, 'refused')
           return
         }
-        const text = `❌ Session error (${sessionName(title)}): ${errorMessageOf(error)}`
+        const text = `❌ Session error (${sessionName(title, sessionId)}): ${errorMessageOf(error)}`
         if (this.options.topics.currentThreadId(sessionId) === undefined) {
           this.decideError(sessionId, turn, 'retained')
           this.retainCompletion(sessionId, turn, text, title)
@@ -294,6 +294,8 @@ export class SessionObserver {
       // lookup, or one that toggled since arrival, must refuse even if it reopens
       // before the await resumes.
       if (message !== undefined && (!this.options.outbox.deliveryEnabled || suspensionChanged)) {
+        // The title on a refused event is still adopted for the next eligible one.
+        this.options.topics.syncTitle(sessionId, title, 'working')
         this.recordRefusal(
           sessionId,
           this.streamedTurn(sessionId, message.turn),
@@ -398,7 +400,7 @@ export class SessionObserver {
       return
     }
     const reason = end.errorText === undefined ? '' : `: ${end.errorText}`
-    const text = `❌ Session error (${sessionName(title)})${reason}`
+    const text = `❌ Session error (${sessionName(title, sessionId)})${reason}`
     if (
       !this.options.outbox.deliveryEnabled ||
       this.options.topics.currentThreadId(sessionId) === undefined
@@ -482,6 +484,8 @@ export class SessionObserver {
   /** Record a message observed while delivery is closed; true when it was refused. */
   private refuseSuspended(sessionId: string, message: AssistantTextMessage): boolean {
     if (this.options.outbox.deliveryEnabled) return false
+    // A title first visible on this refused event is still adopted for the retry.
+    this.options.topics.syncTitle(sessionId, this.options.titleFor(sessionId), 'working')
     this.recordRefusal(
       sessionId,
       this.streamedTurn(sessionId, message.turn),
@@ -632,6 +636,6 @@ function handled(streamed: StreamedTurn, messageId: string): boolean {
 }
 
 /** Name a session in an error notice by its title or short id. */
-function sessionName(title: string | undefined): string {
-  return displayTitle(title)
+function sessionName(title: string | undefined, sessionId: string): string {
+  return displayTitle(title, sessionId)
 }

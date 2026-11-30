@@ -3,8 +3,6 @@
  * text is escaped; only complete, word-bounded markers become entities, and an
  * unsupported construct stays literal.
  */
-const FENCE = /```[^\n`]*\n([\s\S]*?)```/g;
-const FENCE_INLINE = /```([\s\S]*?)```/g;
 const INLINE_CODE = /`([^`\n]+)`/g;
 // Private-use sentinels cannot collide with ordinary assistant text; the opener
 // grows until it is absent from the source.
@@ -66,72 +64,100 @@ function findImageEnd(text, start) {
     }
     return -1;
 }
-/**
- * Protect whole image spans from the original source, escaping them as literal
- * text before any code or emphasis processing, so markers inside stay literal.
- */
-function protectImages(text, protect) {
-    let out = '';
-    let index = 0;
-    while (index < text.length) {
-        const start = text.indexOf('![', index);
-        if (start === -1) {
-            out += text.slice(index);
-            break;
-        }
-        const close = findImageEnd(text, start + 2);
-        if (close === -1 || text[close + 1] !== '(') {
-            out += text.slice(index, start + 2);
-            index = start + 2;
-            continue;
-        }
-        const end = findUrlEnd(text, close + 2);
-        if (end === -1) {
-            out += text.slice(index, start + 2);
-            index = start + 2;
-            continue;
-        }
-        out += text.slice(index, start);
-        out += protect(escapeHtml(text.slice(start, end + 1)));
-        index = end + 1;
-    }
-    return out;
+/** Find the closing delimiter of one triple-backtick fence, or -1. */
+function findFenceEnd(text, start) {
+    return text.indexOf('```', start + 3);
+}
+/** A link label: inline code shows its body; every other marker stays literal. */
+function linkLabel(label) {
+    return label.replace(INLINE_CODE, (_match, body) => body);
 }
 /**
- * Protect HTTP(S) `[label](url)` links. The latest unmatched opener owns the
- * label, so an earlier stray `[` stays literal and the valid inner link wins.
- * A code label becomes plain anchor text (Telegram forbids nesting entities in
- * a link).
+ * Protect code fences, inline code, whole images, and HTTP(S) links in source
+ * order. The span that starts first owns its content, so a fence inside an
+ * image description and an image inside a code span stay literal. A link
+ * destination is parsed from its source text and escaped once as an attribute;
+ * inline formatting applies to its label only. The latest unmatched `[` owns a
+ * link label, and a bracket that closes without a destination spends it.
  */
-function protectLinks(text, protect, resolve) {
-    let out = '';
-    let literalStart = 0;
+function protectSpans(text, protect) {
+    const out = [];
+    // The latest unmatched `[` and the output length before it.
+    let opener;
     let index = 0;
-    let opener = -1;
     while (index < text.length) {
-        const char = text[index];
-        if (char === '[')
-            opener = index;
-        if (char === ']' && text[index + 1] === '(' && opener >= 0) {
-            const end = findUrlEnd(text, index + 2);
-            if (end !== -1) {
-                const label = text.slice(opener + 1, index);
-                const url = text.slice(index + 2, end);
-                if (label !== '' && isHttpUrl(url)) {
-                    out += text.slice(literalStart, opener);
-                    const labelText = stripTelegramHtml(resolve(escapeHtml(label)));
-                    out += protect(`<a href="${escapeAttribute(url)}">${escapeHtml(labelText)}</a>`);
-                    literalStart = end + 1;
+        if (text.startsWith('```', index)) {
+            const close = findFenceEnd(text, index);
+            if (close !== -1) {
+                // An opener's info string ends at the first newline before the closer.
+                const newline = text.indexOf('\n', index + 3);
+                const bodyStart = newline !== -1 && newline < close ? newline + 1 : index + 3;
+                out.push(protect(`<pre>${escapeHtml(text.slice(bodyStart, close))}</pre>`));
+                index = close + 3;
+                continue;
+            }
+            out.push('```');
+            index += 3;
+            continue;
+        }
+        if (text[index] === '`') {
+            const close = text.indexOf('`', index + 1);
+            const body = close === -1 ? '' : text.slice(index + 1, close);
+            if (close !== -1 && body !== '' && !body.includes('\n')) {
+                out.push(protect(`<code>${escapeHtml(body)}</code>`));
+                index = close + 1;
+                continue;
+            }
+            out.push('`');
+            index += 1;
+            continue;
+        }
+        if (text[index] === '!' && text[index + 1] === '[') {
+            const close = findImageEnd(text, index + 2);
+            if (close !== -1 && text[close + 1] === '(') {
+                const end = findUrlEnd(text, close + 2);
+                if (end !== -1) {
+                    out.push(protect(escapeHtml(text.slice(index, end + 1))));
                     index = end + 1;
-                    opener = -1;
                     continue;
                 }
             }
+            out.push('!');
+            index += 1;
+            continue;
         }
+        if (text[index] === '[') {
+            opener = { piece: out.length, index };
+            out.push('[');
+            index += 1;
+            continue;
+        }
+        if (text[index] === ']' && opener !== undefined) {
+            const label = text.slice(opener.index + 1, index);
+            if (text[index + 1] === '(') {
+                const end = findUrlEnd(text, index + 2);
+                if (end !== -1) {
+                    const url = text.slice(index + 2, end);
+                    if (label !== '' && isHttpUrl(url)) {
+                        // Discard the collected label pieces; the anchor is one span.
+                        out.length = opener.piece;
+                        out.push(protect(`<a href="${escapeAttribute(url)}">${escapeHtml(linkLabel(label))}</a>`));
+                        index = end + 1;
+                        opener = undefined;
+                        continue;
+                    }
+                }
+            }
+            // This bracket closed without a destination: its opener is spent.
+            opener = undefined;
+            out.push(']');
+            index += 1;
+            continue;
+        }
+        out.push(text[index] ?? '');
         index += 1;
     }
-    out += text.slice(literalStart);
-    return out;
+    return out.join('');
 }
 /** One emphasis marker candidate at a position, with its exact run width. */
 function markerAt(text, index) {
@@ -142,14 +168,32 @@ function markerAt(text, index) {
     while (text[index + width] === char)
         width += 1;
     if (char === '~')
-        return width === 2 ? { marker: '~~', width: 2 } : undefined;
+        return width === 2 ? { marker: '~~', width: 2 } : { width };
     if (width === 1)
         return { marker: char, width: 1 };
     if (width === 2)
         return { marker: char + char, width: 2 };
-    // A longer run stays literal; advance one character so the next attempt starts
-    // on the remaining run.
-    return undefined;
+    // A longer run stays literal; the caller consumes the whole run as one token.
+    return { width };
+}
+/** The complete code point before an index, so surrogate pairs stay whole. */
+function codePointBefore(text, index) {
+    if (index <= 0)
+        return '';
+    const low = text.charCodeAt(index - 1);
+    if (low >= 0xdc00 && low <= 0xdfff && index >= 2) {
+        const high = text.charCodeAt(index - 2);
+        if (high >= 0xd800 && high <= 0xdbff)
+            return text.slice(index - 2, index);
+    }
+    return text[index - 1] ?? '';
+}
+/** The complete code point at an index, so surrogate pairs stay whole. */
+function codePointAt(text, index) {
+    if (index >= text.length)
+        return '';
+    const code = text.codePointAt(index);
+    return code === undefined ? '' : String.fromCodePoint(code);
 }
 /**
  * Convert emphasis to entities with one stack so nested pairs work in both
@@ -168,9 +212,14 @@ function formatEmphasis(text) {
             continue;
         }
         const { marker, width } = candidate;
+        if (marker === undefined) {
+            out.push(text.slice(index, index + width));
+            index += width;
+            continue;
+        }
         const same = marker[0];
-        const before = index > 0 ? text.charAt(index - 1) : '';
-        const after = text.charAt(index + width);
+        const before = codePointBefore(text, index);
+        const after = codePointAt(text, index + width);
         const closeable = before !== '' && !SPACE.test(before) && before !== same && after !== same;
         const openable = (before === '' || (!isWordChar(before) && before !== same)) &&
             after !== '' &&
@@ -225,12 +274,7 @@ export function formatTelegramHtml(text) {
         }
         return current;
     };
-    let rendered = text
-        .replace(FENCE, (_match, body) => protect(`<pre>${escapeHtml(body)}</pre>`))
-        .replace(FENCE_INLINE, (_match, body) => protect(`<pre>${escapeHtml(body)}</pre>`));
-    rendered = protectImages(rendered, protect);
-    rendered = rendered.replace(INLINE_CODE, (_match, body) => protect(`<code>${escapeHtml(body)}</code>`));
-    rendered = protectLinks(rendered, protect, resolve);
+    let rendered = protectSpans(text, protect);
     rendered = formatEmphasis(escapeHtml(rendered));
     return resolve(rendered);
 }

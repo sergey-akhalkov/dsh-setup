@@ -12,10 +12,10 @@ const STATE_ICONS = {
     archived: '📦',
 };
 /** One formatter owns every topic name: room for the state icon, then the title. */
-export function topicName(title, state) {
+export function topicName(title, state, sessionId) {
     const icon = STATE_ICONS[state];
     // A legacy stored title (old Session fragment) renders as Untitled everywhere.
-    const characters = [...displayTitle(title)];
+    const characters = [...displayTitle(title, sessionId)];
     const room = TOPIC_NAME_LIMIT - [...icon].length - 1;
     return `${icon} ${characters.slice(0, room).join('')}`;
 }
@@ -150,13 +150,16 @@ export class TopicManager {
         if (this.isArchived(sessionId))
             return;
         const pending = this.pendingTitles.get(sessionId);
-        if (isFallbackTitle(title)) {
-            // An adopted title still retries when the next event carries no fresh title.
-            if (pending !== undefined)
-                this.queueTitleEdit(sessionId, pending.title, pending.state);
+        if (isFallbackTitle(title, sessionId)) {
+            // An adopted title still retries when the next event carries no fresh title,
+            // with that event's marker so a stale working state cannot be restored.
+            if (pending !== undefined) {
+                pending.state = state;
+                this.queueTitleEdit(sessionId, pending.title, state);
+            }
             return;
         }
-        const next = displayTitle(title);
+        const next = displayTitle(title, sessionId);
         const topic = this.record(sessionId);
         if (topic === undefined || topic.archived || topic.threadId === null)
             return;
@@ -177,19 +180,34 @@ export class TopicManager {
         const threadId = this.record(sessionId)?.threadId;
         if (threadId === null || threadId === undefined)
             return;
-        this.options.outbox.editTopicName(threadId, topicName(title, state), {
+        this.options.outbox.editTopicName(threadId, topicName(title, state, sessionId), {
             onSuccess: () => {
+                const record = this.record(sessionId);
                 const pending = this.pendingTitles.get(sessionId);
-                if (pending !== undefined && pending.title !== title)
+                if (record === undefined) {
+                    // No mapping remains to confirm this title.
+                    if (pending?.title === title)
+                        this.pendingTitles.delete(sessionId);
                     return;
-                this.pendingTitles.delete(sessionId);
+                }
+                if (record.threadId !== threadId) {
+                    // The acknowledgement belongs to a replaced thread; the title is still
+                    // pending for the active replacement and the stored title stays its own.
+                    if (pending?.title === title)
+                        this.queueTitleEdit(sessionId, pending.title, pending.state);
+                    return;
+                }
+                // An accepted title is stored for this mapping even while a newer one is
+                // pending; only the acknowledgement that matches the pending title clears it.
                 this.options.state.save((current) => {
-                    const record = current.topics[sessionId];
-                    if (record === undefined || record.archived)
+                    const target = current.topics[sessionId];
+                    if (target === undefined || target.archived)
                         return;
-                    record.title = title;
-                    record.updatedAt = this.now();
+                    target.title = title;
+                    target.updatedAt = this.now();
                 });
+                if (pending?.title === title)
+                    this.pendingTitles.delete(sessionId);
             },
             shouldRun: () => !this.isArchived(sessionId),
         });
@@ -211,7 +229,7 @@ export class TopicManager {
             this.queueTitleEdit(sessionId, pending.title, state);
             return;
         }
-        this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, state), {
+        this.options.outbox.editTopicName(topic.threadId, topicName(topic.title, state, sessionId), {
             shouldRun: () => !this.isArchived(sessionId),
         });
     }
@@ -252,7 +270,7 @@ export class TopicManager {
         const threadId = topic.threadId;
         if (threadId === null)
             return;
-        this.options.outbox.editTopicName(threadId, topicName(topic.title, 'archived'), {
+        this.options.outbox.editTopicName(threadId, topicName(topic.title, 'archived', topic.sessionId), {
             onSuccess: () => {
                 this.options.state.save((state) => {
                     const record = state.topics[topic.sessionId];
@@ -283,7 +301,6 @@ export class TopicManager {
             return undefined;
         if (this.isArchived(sessionId))
             return undefined;
-        this.pendingTitles.delete(sessionId);
         const topic = this.record(sessionId);
         if (topic === undefined || topic.archived)
             return undefined;
@@ -338,7 +355,7 @@ export class TopicManager {
             return undefined;
         let updated;
         try {
-            const created = await this.options.client.createForumTopic(chatId, topicName(record.title, 'working'));
+            const created = await this.options.client.createForumTopic(chatId, topicName(record.title, 'working', sessionId));
             this.options.state.save((state) => {
                 const target = state.topics[sessionId];
                 if (target === undefined)
@@ -346,6 +363,9 @@ export class TopicManager {
                 target.threadId = created.message_thread_id;
                 target.status = 'active';
                 target.lastError = undefined;
+                // A record archived while its creation was in flight still needs the marker.
+                if (target.archived)
+                    target.archiveRenamePending = true;
                 target.updatedAt = this.now();
                 updated = target;
             });
@@ -370,10 +390,21 @@ export class TopicManager {
             await this.markFailed(sessionId, reason);
             return undefined;
         }
-        // The mapping is durable and active: a completion retained while it was not
-        // active can be delivered now.
-        const threadId = updated?.threadId;
-        if (threadId !== null && threadId !== undefined) {
+        const linked = updated;
+        const threadId = linked?.threadId;
+        if (linked !== undefined && threadId !== null && threadId !== undefined) {
+            if (linked.archived) {
+                // Dispatch the pending archive marker through the one retryable path.
+                this.renameArchived(linked);
+            }
+            else {
+                // A title held for the replaced thread still needs its edit on this one.
+                const pending = this.pendingTitles.get(sessionId);
+                if (pending !== undefined)
+                    this.queueTitleEdit(sessionId, pending.title, pending.state);
+            }
+            // The mapping is durable and active: a completion retained while it was not
+            // active can be delivered now.
             this.options.onActive?.(sessionId, threadId);
         }
         return updated;
@@ -404,7 +435,7 @@ export class TopicManager {
             record.updatedAt = this.now();
         });
         this.options.warn?.(`session ${sessionId.slice(0, 8)}: ${reason}`);
-        const label = displayTitle(this.record(sessionId)?.title);
+        const label = displayTitle(this.record(sessionId)?.title, sessionId);
         // Fire-and-forget: a missing thread can be detected inside an outbox job,
         // and awaiting a notice here would deadlock that same queue.
         void this.options.outbox
@@ -422,6 +453,6 @@ export class TopicManager {
             .catch(() => undefined);
     }
     resolveTitle(sessionId, title) {
-        return displayTitle(title ?? this.options.titleFor(sessionId));
+        return displayTitle(title ?? this.options.titleFor(sessionId), sessionId);
     }
 }
