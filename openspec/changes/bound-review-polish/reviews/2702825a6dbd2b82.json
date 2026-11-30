@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "bound-review-polish",
+  "scope": "task",
+  "taskId": "2702825a6dbd2b82",
+  "digest": "63b642cfa671dfa8753095448a5f31ff9e5ebe9423d5464c3d6fd2cefa19bd8a",
+  "worktreeDigest": "485f4adea7822a495c02815c25dfcd591c5629446bcbaace426c536203b7a4a6",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-11-30T12:09:00.884Z"
+}
