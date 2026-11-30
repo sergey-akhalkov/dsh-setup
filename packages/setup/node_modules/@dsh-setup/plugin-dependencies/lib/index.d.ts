@@ -5,7 +5,7 @@
  * process at render time.
  */
 import type { Context } from '@deepseek-ai/cordis';
-import { DEPENDENCIES_ROUTE } from './routes.js';
+import { DEPENDENCIES_ROUTE, type DependenciesRouteOptions } from './routes.js';
 /** Cordis plugin name, equal to the package name. */
 export declare const name = "@dsh-setup/plugin-dependencies";
 /** The one read-only route the Client reads and refreshes. */
@@ -20,5 +20,7 @@ export declare function resolveRuntimeVersion(): string | undefined;
 /**
  * Register the list route once the Host Connection service exists. A CLI, TUI,
  * or ACP host keeps the row inert; a Web host waits through cordis `inject`.
+ * @param ctx - the Host plugin context.
+ * @param options - test seams forwarded to the route factory.
  */
-export declare function apply(ctx: Context): void;
+export declare function apply(ctx: Context, options?: DependenciesRouteOptions): void;

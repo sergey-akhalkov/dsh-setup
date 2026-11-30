@@ -12,7 +12,8 @@ export function systemPresenceEnvironment() {
         platform: process.platform,
         env: process.env,
         home: homedir(),
-        // Async stat keeps a blocked network-share lookup off the Host event loop.
+        // Async stat runs the guarded lookup off the Host event loop; the check
+        // deadline bounds a lookup that never answers.
         stat: (path) => stat(path),
     };
 }
@@ -27,11 +28,11 @@ function joinPath(platform, ...parts) {
     return parts.filter((part) => part !== '').join(sep);
 }
 /**
- * Executable file names for one command. A Windows PATH lookup accepts only
- * PATHEXT-suffixed files; `bare` adds the extensionless form for a location
- * whose installer also probes it (the uv tool bin and venv).
+ * Executable names for a Windows PATH lookup. PATH is the only location that
+ * honours PATHEXT; the installer's own directories are probed by their explicit
+ * file name below, so a restricted PATHEXT cannot hide hindsight-embed.exe.
  */
-function executableNames(command, environment, bare = false) {
+function pathNames(command, environment) {
     if (!isWindows(environment.platform))
         return [command];
     const extensions = (environment.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
@@ -41,7 +42,18 @@ function executableNames(command, environment, bare = false) {
     const lower = command.toLowerCase();
     if (extensions.some((extension) => lower.endsWith(extension)))
         return [command];
-    return [...(bare ? [''] : []), ...extensions].map((extension) => `${command}${extension}`);
+    return extensions.map((extension) => `${command}${extension}`);
+}
+/**
+ * The installer's explicit Windows file names for its own directories:
+ * `~/.local/bin` and the uv tool bin hold an `.exe`, while the uv venv also
+ * carries an extensionless script under `bin`. On other platforms the bare
+ * command is the executable name everywhere.
+ */
+function installerNames(command, withBare) {
+    if (command.toLowerCase().endsWith('.exe'))
+        return [command];
+    return withBare ? [`${command}.exe`, command] : [`${command}.exe`];
 }
 function pathDirectories(environment) {
     const value = environment.env.PATH ?? '';
@@ -80,15 +92,17 @@ function uvToolRoot(environment) {
 /** Candidate executable paths for one declared location, in precedence order. */
 export function candidatesFor(command, location, environment) {
     if (location === 'path') {
-        return pathDirectories(environment).flatMap((directory) => executableNames(command, environment).map((name) => joinPath(environment.platform, directory, name)));
+        return pathDirectories(environment).flatMap((directory) => pathNames(command, environment).map((name) => joinPath(environment.platform, directory, name)));
     }
     if (location === 'home-bin') {
         const bin = joinPath(environment.platform, environment.home, '.local', 'bin');
-        return executableNames(command, environment).map((name) => joinPath(environment.platform, bin, name));
+        const names = isWindows(environment.platform) ? installerNames(command, false) : [command];
+        return names.map((name) => joinPath(environment.platform, bin, name));
     }
     if (location === 'uv-tool-bin') {
         const bin = uvToolBin(environment);
-        return executableNames(command, environment, true).map((name) => joinPath(environment.platform, bin, name));
+        const names = isWindows(environment.platform) ? installerNames(command, true) : [command];
+        return names.map((name) => joinPath(environment.platform, bin, name));
     }
     const root = uvToolRoot(environment);
     if (!isWindows(environment.platform)) {
@@ -97,7 +111,7 @@ export function candidatesFor(command, location, environment) {
     // The installer probes an executable under Scripts and an extensionless
     // script under bin; keep those explicit candidates scoped to this location.
     return [
-        ...executableNames(command, environment).map((name) => joinPath(environment.platform, root, command, 'Scripts', name)),
+        ...installerNames(command, false).map((name) => joinPath(environment.platform, root, command, 'Scripts', name)),
         joinPath(environment.platform, root, command, 'bin', command),
     ];
 }

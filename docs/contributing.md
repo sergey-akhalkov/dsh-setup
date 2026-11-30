@@ -295,8 +295,10 @@ Refresh each shape with its row's action, then set the row's `pinned` value in
   <target>`, `pnpm ponytail:update --version <target>`, `pnpm answer-page:update --version
   <target>`), an `edit` when the pin lives in a manifest, NOTICE, defaults file, or installer, and
   `machine` only for a global install. `<target>` is the release the check reported. A vendored
-  OpenSpec release also moves the `openspec-cli` row and the documented install command in
-  `docs/install.md`; the installer-owned Hindsight row moves `$ToolVersion` and `$ApiVersion` in
+  OpenSpec release also moves the `openspec-cli` row, its `prerequisiteCoverage` command, and the
+  documented install command in `docs/install.md`; moving only the CLI row must move the vendored
+  assets and lock too. A Codex CLI release names the `codex-fork` row's bundled `@openai/codex`
+  version and NOTICE. The installer-owned Hindsight row moves `$ToolVersion` and `$ApiVersion` in
   `install.ps1` together.
 - `commit`: edit both owners of the pin, `dsh.json` -> `installBundles.git` and the `$GitBundles`
   entry in `install.ps1`, to the target commit.
@@ -308,8 +310,11 @@ Refresh each shape with its row's action, then set the row's `pinned` value in
 
 Follow-ups that make the change effective belong on the same row. Do not add a row for a build-only
 devDependency or for a host shell requirement; name both classes in the inventory's `exclusions`
-with the reason. A package keeps its production row whenever any shipped package depends on it, even
-if the root also lists it in `devDependencies`.
+with the reason, and keep Windows PowerShell 5.1+ named as the host requirement. A package keeps its
+production row whenever any shipped package depends on it, even if the root also lists it in
+`devDependencies`. A row's registry matches its install identity: npm for production dependencies and
+`@` pins, PyPI for `==` pins and the installer's `uv tool install`. A prerequisite command is matched
+as complete tokens, so it must appear as the documented command rather than inside a longer token.
 
 Ranges are normalized, not interpreted by a full semver library. The accepted forms are a two-bound
 comparator range (`>=a <b`), `~x.y.z`, and `^x.y.z`. A bound inside the comparator range may omit

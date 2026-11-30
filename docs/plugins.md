@@ -1113,6 +1113,9 @@ is declared); a commit row against the newest published release tag's commit by 
 its upstream package version; a range row against the running runtime; and a presence row against
 its declared installation locations. The installer-owned Hindsight row moves `$ToolVersion` and
 `$ApiVersion` together, because the profile records the latter as `HINDSIGHT_EMBED_API_VERSION`.
+Each row's registry matches its install identity: npm for a production dependency or `@` pin, PyPI
+for a `==` pin or the installer's `uv tool install`. A prerequisite command must appear as complete
+tokens, and Windows PowerShell 5.1+ must stay named as the host exclusion.
 `pnpm validate:repo` derives the required set from the
 lockfiles, `dsh.json`, `defaults.yml`, package manifests, the vendored copies, `install.ps1`, the
 NOTICE files, and the inventory's prerequisite coverage, and fails when a derived upstream has no row
@@ -1127,7 +1130,8 @@ installed, needs attention, or could not check), the installed pin or running ru
 checked upstream value in monospace, and a versioned row's machine presence as a separate fact. When
 the plan target differs from the newest checked value, both are named; when the source did not answer,
 the row says `Latest unavailable` instead of repeating the installed value. A presence row has no
-version values. A disabled reason is a quiet secondary line, not
+version values, and a decision row shows no plan target: its assessment action names the checked
+newest release instead. A disabled reason is a quiet secondary line, not
 a second status. Expanding a row shows its check result, owning document, refresh command, follow-ups,
 release link, and risk. The sticky footer states the selected count, a secondary **Select all
 eligible** action, and the one filled primary action; when the primary action is disabled because no
@@ -1139,11 +1143,16 @@ rows could not be checked.
 **The check.** The first client registration starts one check, and a plain read shares it; **Check
 now** starts exactly one new check. Each check sends at most one request per release, fork, or range
 row and at most four per commit row, at most four in flight, ten seconds per request, and twenty
-seconds in total. Every request refuses redirects. A failed source makes the row that depends on it
-`Could not check`, never current; a range row keeps its locally decided state and marks its release
-information unavailable; and a failed later check keeps the previous snapshot with its timestamp. An
-all-source failure on the first check renders the degraded state with a retry; after a successful
-check it keeps that snapshot and marks the latest attempt failed.
+seconds in total. Every request refuses redirects. A versioned row starts its source evaluation and
+its presence lookup independently, so a stalled filesystem lookup does not discard an answered version
+result; the lookup alone becomes `Could not check` at the deadline, and no further probe starts while
+one is pending. A failed source makes the row that depends on it `Could not check`, never current; a
+range row keeps its locally decided state and marks its release information unavailable; an
+indeterminate presence makes the check incomplete while the fresh rows stay visible; and a check that
+is incomplete keeps the previous successful rows with their timestamp. A commit row keeps the observed
+release tag as its checked latest value even when the tag or ancestry read fails. An all-source failure
+on the first check renders the degraded state with a retry; after a successful check it keeps that
+snapshot and marks the latest attempt failed.
 
 **Selection and handoff.** Release, commit, and fork rows reporting an update are selectable; current,
 decision, unknown, unpinned, not-installed, and needs-attention rows, and every range or presence row,
@@ -1152,8 +1161,9 @@ ordered plan — repository work first, then machine work — which stays visibl
 page with or without a live session and shows the effects it will not cause. Every line carries the
 row's documented follow-up steps, including the matching `dependencies.yml` pin edit before any
 regeneration, so the plan can be executed without failing the agreement check. Selecting the vendored
-OpenSpec assets also names the `openspec-cli` inventory row and the documented install command, even
-when the CLI row itself is not selected. Confirming writes one
+OpenSpec assets names the `openspec-cli` inventory row, its `prerequisiteCoverage` command, and the
+documented install command; selecting only the CLI row also moves the assets and lock. A Codex CLI
+update names the `codex-fork` row's bundled `@openai/codex` version and NOTICE. Confirming writes one
 composer draft to the live session, appending after whatever the composer already holds, including
 its reference chips; with no live session both draft actions are disabled with the reason while the
 plan stays readable. The page never installs a package, writes a pin, restarts the app, or marks a

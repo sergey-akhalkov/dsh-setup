@@ -84,7 +84,7 @@ describe('selection eligibility', () => {
     FORK,
     MACHINE,
     wire({ id: 'current', shape: 'release', state: 'current', target: null }),
-    wire({ id: 'decision', shape: 'release', state: 'decision', target: '2.0.0' }),
+    wire({ id: 'decision', shape: 'release', state: 'decision', target: null, latest: '2.0.0' }),
     wire({ id: 'unknown', shape: 'release', state: 'could-not-check', target: null }),
     wire({ id: 'unpinned', shape: 'release', state: 'unpinned', current: null, target: null }),
     wire({
@@ -283,7 +283,7 @@ describe('decision grouping', () => {
     RELEASE,
     wire({ id: 'current', shape: 'release', state: 'current', target: null }),
     wire({ id: 'installed', shape: 'presence', state: 'installed', current: null, target: null }),
-    wire({ id: 'decision', shape: 'release', state: 'decision', target: '2.0.0' }),
+    wire({ id: 'decision', shape: 'release', state: 'decision', target: null, latest: '2.0.0' }),
     wire({ id: 'missing', shape: 'presence', state: 'not-installed', current: null, target: null }),
     wire({ id: 'unknown', shape: 'release', state: 'could-not-check', target: null }),
   ]
@@ -324,9 +324,11 @@ describe('navigation and decision draft', () => {
       name: 'Library',
       shape: 'release',
       state: 'decision',
-      target: '2.0.0',
+      target: null,
+      latest: '2.0.0',
     })
     expect(decisionDraft(decision)).toContain('Assess the newer release 2.0.0 of Library')
-    expect(decisionDraft({ ...decision, target: 'latest' })).toBeUndefined()
+    expect(decisionDraft({ ...decision, latest: 'latest' })).toBeUndefined()
+    expect(decisionDraft({ ...decision, latest: null })).toBeUndefined()
   })
 })

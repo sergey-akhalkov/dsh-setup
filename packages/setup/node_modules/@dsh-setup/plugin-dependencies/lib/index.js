@@ -6,7 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { createDependenciesRoute, DEPENDENCIES_ROUTE } from './routes.js';
+import { createDependenciesRoute, DEPENDENCIES_ROUTE, } from './routes.js';
 import { validVersionText } from './version.js';
 /** Cordis plugin name, equal to the package name. */
 export const name = '@dsh-setup/plugin-dependencies';
@@ -35,12 +35,12 @@ export function resolveRuntimeVersion() {
     }
     return undefined;
 }
-function registerRoute(ctx) {
+function registerRoute(ctx, options) {
     const connection = ctx.get('connection');
     const registry = connection?.fetch;
     if (registry === undefined || typeof registry.register !== 'function')
         return false;
-    const host = createDependenciesRoute({ runtimeVersion: resolveRuntimeVersion() });
+    const host = createDependenciesRoute({ runtimeVersion: resolveRuntimeVersion(), ...options });
     if (typeof ctx.effect === 'function')
         ctx.effect(() => registry.register(host.route));
     else
@@ -50,13 +50,15 @@ function registerRoute(ctx) {
 /**
  * Register the list route once the Host Connection service exists. A CLI, TUI,
  * or ACP host keeps the row inert; a Web host waits through cordis `inject`.
+ * @param ctx - the Host plugin context.
+ * @param options - test seams forwarded to the route factory.
  */
-export function apply(ctx) {
-    if (registerRoute(ctx))
+export function apply(ctx, options = {}) {
+    if (registerRoute(ctx, options))
         return;
     if (typeof ctx.inject !== 'function')
         return;
     ctx.inject(['connection'], (serviceCtx) => {
-        registerRoute(serviceCtx);
+        registerRoute(serviceCtx, options);
     });
 }

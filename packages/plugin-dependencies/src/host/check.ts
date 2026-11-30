@@ -229,7 +229,7 @@ async function evaluateRelease(
     return {
       ...base,
       state: 'decision',
-      target: newest.release.version,
+      target: null,
       detail: `${newest.release.version} is newer and outside the declared range; widening or staying pinned is a decision.`,
     }
   }
@@ -387,41 +387,51 @@ async function evaluateCommit(
   if (!validTagText(newest.tag)) {
     throw new SourceError('the newest release tag is not a display-safe Git tag')
   }
-  const resolved = await tagCommit(rowBudget, repository, newest.tag)
-  const status = await compareCommits(rowBudget, repository, row.pinned, resolved.commit)
-  const base = {
-    id: row.id,
-    current: row.pinned,
-    latest: resolved.tag,
-    releaseAvailable: true,
-    releaseUrl: newest.link,
-    tag: resolved.tag,
-    presence,
-  } as const
-  if (status === 'ahead') {
+  // The release list answered, so its newest tag stays the checked latest value
+  // even when the tag object or the ancestry compare fails afterwards.
+  try {
+    const resolved = await tagCommit(rowBudget, repository, newest.tag)
+    const status = await compareCommits(rowBudget, repository, row.pinned, resolved.commit)
+    const base = {
+      id: row.id,
+      current: row.pinned,
+      latest: resolved.tag,
+      releaseAvailable: true,
+      releaseUrl: newest.link,
+      tag: resolved.tag,
+      presence,
+    } as const
+    if (status === 'ahead') {
+      return {
+        ...base,
+        state: 'update',
+        target: resolved.commit,
+        detail: `Release ${resolved.tag} is a strict descendant of the pin; update to ${resolved.commit}.`,
+      }
+    }
+    if (status === 'diverged') {
+      return {
+        ...base,
+        state: 'decision',
+        target: null,
+        detail: `The pin and release ${resolved.tag} have diverged; merging or rebasing is a decision.`,
+      }
+    }
     return {
       ...base,
-      state: 'update',
-      target: resolved.commit,
-      detail: `Release ${resolved.tag} is a strict descendant of the pin; update to ${resolved.commit}.`,
+      state: 'current',
+      target: null,
+      detail:
+        status === 'identical'
+          ? `The pin is release ${resolved.tag}.`
+          : `The pin is a descendant of release ${resolved.tag}; the branch head alone is never an update.`,
     }
-  }
-  if (status === 'diverged') {
+  } catch (error) {
     return {
-      ...base,
-      state: 'decision',
-      target: resolved.tag,
-      detail: `The pin and release ${resolved.tag} have diverged; merging or rebasing is a decision.`,
+      ...failureRow(row, error, presence),
+      latest: newest.tag,
+      tag: newest.tag,
     }
-  }
-  return {
-    ...base,
-    state: 'current',
-    target: null,
-    detail:
-      status === 'identical'
-        ? `The pin is release ${resolved.tag}.`
-        : `The pin is a descendant of release ${resolved.tag}; the branch head alone is never an update.`,
   }
 }
 
@@ -515,22 +525,77 @@ function rangeDeadlineRow(
   }
 }
 
-/** Race one row against the shared deadline; unresolved means could not check. */
-function deadlineRow(
-  promise: Promise<CheckRow>,
-  remaining: number,
-  fallback: () => CheckRow,
-): Promise<CheckRow> {
-  if (remaining <= 0) return Promise.resolve(fallback())
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const deadline = new Promise<CheckRow>((resolve) => {
+/** Wait for the work or the shared deadline, whichever comes first. */
+function raceDeadline(work: Promise<unknown>, remaining: number): Promise<boolean> {
+  if (remaining <= 0) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (done: boolean): void => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      resolve(done)
+    }
     timer = setTimeout(() => {
-      resolve(fallback())
+      finish(false)
     }, remaining)
+    work.then(
+      () => {
+        finish(true)
+      },
+      () => {
+        finish(true)
+      },
+    )
   })
-  return Promise.race([promise, deadline]).finally(() => {
-    if (timer !== undefined) clearTimeout(timer)
+}
+
+/** The row to report when the shared deadline ends the evaluation. */
+function deadlineRow(
+  row: InventoryRow,
+  options: CheckOptions,
+  presence: PresenceFact | null,
+): CheckRow {
+  if (row.shape === 'range') {
+    const local = rangeDeadlineRow(row, options.runtimes, presence)
+    if (local !== undefined) return local
+  }
+  return failureRow(row, new Error('the check deadline passed'), presence)
+}
+
+/**
+ * Evaluate one row without letting a stalled filesystem lookup hold the
+ * version result: the version source and the presence lookup start together and
+ * each completed part is kept at the deadline.
+ */
+async function evaluateWithDeadline(row: InventoryRow, options: CheckOptions): Promise<CheckRow> {
+  const remaining = options.budget.remaining()
+  if (remaining <= 0) return deadlineRow(row, options, null)
+
+  let versionRow: CheckRow | undefined
+  let presenceFact: PresenceFact | null = null
+  let presenceDone = false
+
+  const version = evaluateRow(row, options, null).then((result) => {
+    versionRow = result
   })
+  const lookup =
+    row.shape === 'presence'
+      ? undefined
+      : presenceOf(row, options.presence, () => options.budget.remaining()).then((fact) => {
+          presenceFact = fact
+          presenceDone = true
+        })
+  await raceDeadline(lookup === undefined ? version : Promise.all([version, lookup]), remaining)
+
+  if (versionRow !== undefined) {
+    if (row.shape === 'presence') return versionRow
+    return presenceDone
+      ? { ...versionRow, presence: presenceFact }
+      : { ...versionRow, presence: { state: 'could-not-check' } }
+  }
+  return deadlineRow(row, options, presenceDone ? presenceFact : null)
 }
 
 /**
@@ -540,31 +605,20 @@ function deadlineRow(
 export async function runCheck(options: CheckOptions): Promise<CheckOutcome> {
   const now = options.now ?? (() => new Date())
   const rows = await Promise.all(
-    options.inventory.rows.map(async (row) => {
-      let presence: PresenceFact | null = null
-      const evaluation = (async () => {
-        if (row.shape !== 'presence') {
-          presence = await presenceOf(row, options.presence, () => options.budget.remaining())
-        }
-        return evaluateRow(row, options, presence)
-      })()
-      // A slow source or filesystem lookup must not hold the snapshot past the
-      // shared deadline; a local decision or confirmed presence survives it.
-      return deadlineRow(evaluation, options.budget.remaining(), () => {
-        if (row.shape === 'range') {
-          const local = rangeDeadlineRow(row, options.runtimes, presence)
-          if (local !== undefined) return local
-        }
-        return failureRow(row, new Error('the check deadline passed'), presence)
-      })
-    }),
+    options.inventory.rows.map((row) => evaluateWithDeadline(row, options)),
   )
-  const sourceRows = rows.filter((row) => {
-    const inventoryRow = options.inventory.rows.find((candidate) => candidate.id === row.id)
-    return inventoryRow?.shape !== 'presence'
-  })
+  const shapes = new Map(options.inventory.rows.map((row) => [row.id, row.shape]))
+  const sourceRows = rows.filter((row) => shapes.get(row.id) !== 'presence')
   const degraded =
     sourceRows.length > 0 && sourceRows.every((row) => row.releaseAvailable === false)
-  const complete = sourceRows.every((row) => row.releaseAvailable)
+  // A failed presence lookup is an incomplete check too: the prior successful
+  // snapshot stays available even when every version source answered.
+  const complete =
+    sourceRows.every((row) => row.releaseAvailable) &&
+    rows.every((row) =>
+      shapes.get(row.id) === 'presence'
+        ? row.state !== 'could-not-check'
+        : row.presence === null || row.presence.state !== 'could-not-check',
+    )
   return { checkedAt: now().toISOString(), rows, degraded, complete }
 }
