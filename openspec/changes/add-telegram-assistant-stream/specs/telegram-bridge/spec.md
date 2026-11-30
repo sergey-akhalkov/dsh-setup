@@ -55,6 +55,17 @@ forwarded.
 - **WHEN** turn two starts while turn one's send is held and turn one then ends
 - **THEN** turn two's open state, typing, and working marker remain until turn two ends
 
+#### Scenario: Overlapping turns stay independent
+
+- **WHEN** turn one and turn two are both open, turn two ends first, and turn one then ends
+- **THEN** turn two's activity is cleared on its own end, and turn one's completion is still sent
+  exactly once below the watermark
+
+#### Scenario: Older turn end syncs a title
+
+- **WHEN** an older turn ends while a newer turn is still open and the host supplied a new title
+- **THEN** the title edit uses the newer turn's working marker
+
 ### Requirement: Streaming delivery limits
 
 A streamed message SHALL use the audience gate and SHALL consume one message from the group rate
@@ -97,6 +108,11 @@ send instead of falling back to the General topic.
 
 - **WHEN** a retry waits and the topic mapping stops being active
 - **THEN** the retry is cancelled and no message is sent
+
+#### Scenario: Registry-archived dispatch is rejected
+
+- **WHEN** the workspace registry says the session is archived as a send dispatches
+- **THEN** the resolver returns no thread and the send is cancelled
 
 #### Scenario: Known-archived session consumes no slot
 
@@ -167,6 +183,31 @@ emphasis MUST NOT emit a crossed entity.
 
 - **WHEN** text contains `**one _two** three_`
 - **THEN** the output has balanced entities and no crossed span
+
+#### Scenario: Nested emphasis works in both orders
+
+- **WHEN** text contains `*outer **bold** tail*` or `**outer *italic* tail**`
+- **THEN** each produces correctly nested entities
+
+#### Scenario: Inline code keeps image syntax literal
+
+- **WHEN** inline code contains `![x](https://example.com/i.png)`
+- **THEN** the code entity carries that literal text with no placeholder leakage
+
+#### Scenario: Image alt allows balanced brackets
+
+- **WHEN** an image's alt text contains balanced `[` and `]`
+- **THEN** the whole image span stays literal
+
+#### Scenario: Malformed links stay literal
+
+- **WHEN** a destination contains whitespace or a non-HTTP scheme
+- **THEN** the link syntax stays literal
+
+#### Scenario: Single-line fence keeps its body
+
+- **WHEN** a triple-backtick fence starts and closes on one line
+- **THEN** its body is emitted inside the pre entity
 
 ### Requirement: Formatted text cap
 
@@ -248,7 +289,8 @@ turn-end completion MUST resend such an identity.
 
 An agent-error notice SHALL check delivery eligibility at arrival and again before sending; a
 suspended notice MUST be refused with one warning and MUST NOT be retained. A late agent error for a
-turn below the session's closed-turn watermark MUST be ignored. A paired turn-end error MUST remain
+turn below the session's closed-turn watermark MUST be ignored. A per-turn decision SHALL let an
+interleaved agent error and its turn-end error share one notice; a paired turn-end error MUST remain
 one message.
 
 #### Scenario: Suspended agent error is not flushed later
@@ -261,13 +303,17 @@ one message.
 - **WHEN** an agent error for turn one arrives after turns one and two have closed
 - **THEN** no additional notice is sent
 
+#### Scenario: Interleaved pairs share one decision
+
+- **WHEN** agent errors and turn ends interleave for two turns
+- **THEN** each turn's pair produces exactly one notice and no later resume replays either
+
 ### Requirement: Title adoption
 
 Every observed root-session event SHALL adopt the current host title on an existing active topic
 through the quiet rename path, keeping its working/idle marker; after a reload the running turn SHALL
-be recovered from the session history so an unmatched step never reports idle. A missing or fallback
-title MUST NOT overwrite a stored real title, and an archived session MUST NOT receive a title or
-marker edit.
+be recovered from history so an unmatched step never reports idle. A fallback title MUST NOT overwrite
+a real one, and an archived session receives no title or marker edit.
 
 #### Scenario: Untitled topic is promoted
 
@@ -288,6 +334,11 @@ marker edit.
 
 - **WHEN** the workspace registry says a session is archived while its stored record is still active
 - **THEN** no title or marker edit is sent
+
+#### Scenario: Real Session title is preserved
+
+- **WHEN** the host title is `Session timeout investigation`
+- **THEN** it is stored and displayed as given, not as `Untitled`
 
 #### Scenario: Archived topic is never renamed
 
@@ -310,6 +361,11 @@ retried on the next eligible event, and the stored title SHALL update only after
 - **WHEN** a title change is observed while delivery is suspended
 - **THEN** the next eligible event applies the edit and only then updates the stored title
 
+#### Scenario: Pending retry without a fresh title
+
+- **WHEN** an adopted title is still unconfirmed and the next event carries no fresh host title
+- **THEN** the pending edit is retried on that event
+
 ### Requirement: Reload scope
 
 Handled-identity suppression SHALL be scoped to one observer lifetime. After a mid-turn reload, a
@@ -326,15 +382,30 @@ outbound queue and handled identities are memory only.
 ### Requirement: Completion delivery eligibility
 
 A completion observed while delivery is suspended at turn-end arrival MUST be refused with a warning
-and MUST NOT be retained. A completion whose topic is missing while delivery is enabled SHALL be
-retained per session and turn, with its formatting, and drained in turn order exactly once when the
-topic activates. A suspension between retention and drain SHALL defer the queue, not drop it; a drain
-after delivery resumes SHALL flush it once.
+and not retained. Otherwise an unavailable topic or gate SHALL retain it per session and turn, with
+formatting, drained in turn order exactly once. A later suspension defers an arrival-eligible
+completion; a drain with no active resolver keeps its queue head. The activation marker and typing
+follow the currently open turn.
 
 #### Scenario: Suspended turn-end completion is refused
 
 - **WHEN** the gate is closed when the turn-end event arrives and delivery resumes before the handler
 - **THEN** no completion is sent or retained
+
+#### Scenario: Later suspension defers an eligible completion
+
+- **WHEN** the turn-end arrival was eligible but delivery closes before the handler
+- **THEN** the completion is retained and sent once after delivery resumes
+
+#### Scenario: Inactive mapping keeps the queue head
+
+- **WHEN** a drain resolves no active thread for a recoverable mapping
+- **THEN** the attempted completion stays at the queue head for a later activation
+
+#### Scenario: Activation keeps a running turn working
+
+- **WHEN** a retained completion flushes while a newer turn is open
+- **THEN** the marker and typing remain working, not idle
 
 #### Scenario: Missing topic completion is retained
 
@@ -350,6 +421,12 @@ after delivery resumes SHALL flush it once.
 
 - **WHEN** delivery is suspended after a completion is retained and before the topic drains it
 - **THEN** nothing is sent, and a resume flush sends it once
+
+#### Scenario: Double 5xx is uncertain
+
+- **WHEN** a send receives an HTTP 504 after the request may have been accepted
+- **THEN** the identity is recorded uncertain with one warning, and a duplicate event and the turn-end
+  completion resend nothing
 
 ## MODIFIED Requirements
 

@@ -77,8 +77,34 @@ describe('Telegram assistant formatting', () => {
   })
 
   it('keeps crossed emphasis from producing crossed entities', () => {
-    expect(formatTelegramHtml('**one _two** three_')).toBe('<b>one _two</b> three_')
+    expect(formatTelegramHtml('**one _two** three_')).toBe('**one <i>two** three</i>')
     expect(formatTelegramHtml('**valid _nested_ text**')).toBe('<b>valid <i>nested</i> text</b>')
+  })
+
+  it('nests emphasis in both orders', () => {
+    expect(formatTelegramHtml('*outer **bold** tail*')).toBe('<i>outer <b>bold</b> tail</i>')
+    expect(formatTelegramHtml('**outer *italic* tail**')).toBe('<b>outer <i>italic</i> tail</b>')
+  })
+
+  it('keeps inline code containing image syntax literal', () => {
+    expect(formatTelegramHtml('`![x](https://example.com/i.png)`')).toBe(
+      '<code>![x](https://example.com/i.png)</code>',
+    )
+  })
+
+  it('preserves an image span with balanced brackets in its alt', () => {
+    expect(formatTelegramHtml('![a [b] c](https://example.com/x_y.png)')).toBe(
+      '![a [b] c](https://example.com/x_y.png)',
+    )
+  })
+
+  it('keeps a malformed link literal and validates the destination', () => {
+    expect(formatTelegramHtml('[label](https://exa mple)')).toBe('[label](https://exa mple)')
+    expect(formatTelegramHtml('[label](javascript:alert(1))')).toBe('[label](javascript:alert(1))')
+  })
+
+  it('keeps a single-line fence body', () => {
+    expect(formatTelegramHtml('```code```')).toBe('<pre>code</pre>')
   })
 
   it('lets the valid inner link win after a stray opener', () => {

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import { Outbox } from '../src/host/outbox.js'
 import { renderPanel } from '../src/host/router.js'
 import { SessionObserver } from '../src/host/session-observer.js'
-import { TelegramError } from '../src/host/telegram-client.js'
+import { TelegramClient, TelegramError } from '../src/host/telegram-client.js'
 import { displayTitle } from '../src/host/title.js'
 import { TOPIC_NAME_LIMIT, topicName } from '../src/host/topics.js'
 import {
@@ -37,6 +38,7 @@ describe('session titles', () => {
     expect(displayTitle('   ')).toBe('Untitled')
     expect(displayTitle('Session ')).toBe('Untitled')
     expect(displayTitle('Session abc12345')).toBe('Untitled')
+    expect(displayTitle('Session timeout investigation')).toBe('Session timeout investigation')
     expect(displayTitle('Release notes')).toBe('Release notes')
   })
 
@@ -1749,6 +1751,265 @@ describe('assistant text streaming', () => {
       'turn one text',
       'turn two text',
     ])
+  })
+
+  it('sends one fallback when the gate toggles before a no-text turn end handler', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Toggle fallback')
+    harness.observer.observe(session, turnStart(1))
+    await harness.observer.idle()
+    harness.observer.observe(session, turnEnd(1))
+    // No identity was refused; only the arrival gate and the dispatch gate matter.
+    harness.state.setAudience(false, 'suspended')
+    harness.state.setAudience(true)
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual([
+      '(the turn completed without assistant text)',
+    ])
+  })
+
+  it('flushes a retained Markdown error once as plain text after the replacement activates', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Retained error')
+    harness.state.save((state) => {
+      state.topics['session-a'] = {
+        sessionId: 'session-a',
+        threadId: null,
+        title: 'Retained error',
+        status: 'creating',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    harness.observer.observeAgentError({ session }, 1, new Error('failed **literal**'))
+    await harness.observer.idle()
+    await harness.topics.runRecordedRetries()
+    await harness.outbox.idle()
+    const notices = harness.telegram.sent.filter((sent) => sent.text.includes('failed'))
+    expect(notices).toHaveLength(1)
+    expect(notices[0]?.text).toContain('failed **literal**')
+    expect(notices[0]?.parseMode).toBeUndefined()
+  })
+
+  it('treats an accepted-then-504 send as uncertain with one attempt', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Gateway')
+    await harness.topics.ensure('session-a', 'Gateway')
+    const bodies: string[] = []
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = String(input).split('/').at(-1) ?? ''
+      if (method !== 'sendMessage') {
+        return new Response(JSON.stringify({ ok: true, result: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      const body = typeof init?.body === 'string' ? init.body : ''
+      bodies.push(body)
+      return new Response(
+        JSON.stringify({ ok: false, error_code: 504, description: 'Bad Gateway' }),
+        { status: 504, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof fetch
+    const client = new TelegramClient({ token: 'test-token', fetchImpl })
+    const outbox = new Outbox({
+      client,
+      chatId: harness.chatId,
+      minIntervalMs: 0,
+      now: harness.clock.now,
+      sleep: harness.clock.sleep,
+    })
+    const warnings: string[] = []
+    const observer = new SessionObserver({
+      topics: harness.topics,
+      outbox,
+      maxTextChars: 4096,
+      titleFor: () => 'Gateway',
+      warn: (line) => warnings.push(line),
+      suspension: () => harness.state.deliveryEpoch(),
+    })
+    observer.observe(session, turnStart(1))
+    await observer.idle()
+    const message = assistant(1, 'accepted then 504', 15, 'gateway-message')
+    session.push(message)
+    observer.observe(session, message)
+    await observer.idle()
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]).toContain('accepted then 504')
+    expect(warnings.some((line) => line.includes('uncertain'))).toBe(true)
+    observer.observe(session, message)
+    observer.observe(session, turnEnd(1))
+    await observer.idle()
+    await outbox.idle()
+    expect(bodies).toHaveLength(1)
+    observer.stop()
+  })
+
+  it('keeps two retained turns when a missing-thread repair closes delivery', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Repair queue')
+    harness.state.save((state) => {
+      state.topics['session-a'] = {
+        sessionId: 'session-a',
+        threadId: null,
+        title: 'Repair queue',
+        status: 'creating',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    session.push(
+      turnStart(1),
+      assistant(1, 'repair one', 15, 'repair-one'),
+      turnEnd(1),
+      turnStart(2),
+      assistant(2, 'repair two', 25, 'repair-two'),
+      turnEnd(2),
+    )
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record === undefined) return
+      record.status = 'active'
+      record.threadId = 10
+    })
+    harness.telegram.sendErrors.push(threadMissingError(), threadMissingError())
+    const repair = vi.spyOn(harness.topics, 'replaceMissingThread').mockImplementation(async () => {
+      harness.state.setAudience(false, 'repair closed the gate')
+      return undefined
+    })
+    harness.observer.flushCompletion('session-a')
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+    repair.mockRestore()
+    harness.state.setAudience(true)
+    harness.observer.flushCompletion('session-a')
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['repair one', 'repair two'])
+  })
+
+  it('keeps a retained completion when dispatch is cancelled by an inactive mapping', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Cancelled dispatch')
+    harness.state.save((state) => {
+      state.topics['session-a'] = {
+        sessionId: 'session-a',
+        threadId: null,
+        title: 'Cancelled dispatch',
+        status: 'creating',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    session.push(turnStart(1), assistant(1, 'cancelled dispatch', 15), turnEnd(1))
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    const resolver = vi.spyOn(harness.topics, 'currentThreadId').mockReturnValue(undefined)
+    harness.observer.flushCompletion('session-a', 10)
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+    resolver.mockRestore()
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record === undefined) return
+      record.status = 'active'
+      record.threadId = 10
+    })
+    harness.observer.flushCompletion('session-a', 10)
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['cancelled dispatch'])
+  })
+
+  it('keeps the working marker when a retained completion flushes during a newer turn', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Newer turn')
+    harness.state.save((state) => {
+      state.topics['session-a'] = {
+        sessionId: 'session-a',
+        threadId: null,
+        title: 'Newer turn',
+        status: 'creating',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    session.push(turnStart(1), assistant(1, 'retained while newer', 15), turnEnd(1))
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record === undefined) return
+      record.status = 'active'
+      record.threadId = 10
+    })
+    harness.observer.observe(session, turnStart(2))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    harness.observer.flushCompletion('session-a')
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['retained while newer'])
+    expect(harness.telegram.topicEdits.at(-1)?.name.startsWith('⏳')).toBe(true)
+    expect(harness.observer.openTurn('session-a')).toBe(2)
+  })
+
+  it('flushes a deferred completion when the bridge verifies the audience', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Bridge flush')
+    harness.state.save((state) => {
+      state.topics['session-a'] = {
+        sessionId: 'session-a',
+        threadId: null,
+        title: 'Bridge flush',
+        status: 'creating',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    session.push(turnStart(1), assistant(1, 'bridged completion', 15), turnEnd(1))
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record === undefined) return
+      record.status = 'active'
+      record.threadId = 10
+    })
+    harness.state.setAudience(false, 'suspended')
+    await expect(harness.bridge.verifyAudience(true)).resolves.toBe(true)
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.filter((sent) => sent.text === 'bridged completion')).toHaveLength(
+      1,
+    )
   })
 })
 /** Poll a condition with real time; the observer queues are microtask-driven. */

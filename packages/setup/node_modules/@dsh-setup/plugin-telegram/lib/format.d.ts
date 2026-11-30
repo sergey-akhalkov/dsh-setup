@@ -1,6 +1,6 @@
 /**
  * Render assistant Markdown as the small HTML subset Telegram accepts. Plain
- * text is escaped; only matched, word-bounded markers become entities, and an
+ * text is escaped; only complete, word-bounded markers become entities, and an
  * unsupported construct stays literal.
  */
 /** Convert the supported Markdown subset to Telegram HTML. */
