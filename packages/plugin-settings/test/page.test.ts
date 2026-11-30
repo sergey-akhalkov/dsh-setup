@@ -459,7 +459,7 @@ describe('settings page states', () => {
       /\.dsh-setup-fields\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/,
     )
     expect(PAGE_CSS).toMatch(
-      /@media \(max-width: 640px\)\s*\{[^}]*\.dsh-setup-fields,\s*\.dsh-setup-group\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+      /@media \(max-width: 640px\)\s*\{[^}]*\.dsh-setup-fields,\s*\.dsh-setup-field-group\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
     )
     // Normal viewport scroll: no sticky bar, no fixed-height scroll container.
     expect(PAGE_CSS).not.toContain('position: sticky')

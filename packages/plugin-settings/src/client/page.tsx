@@ -204,7 +204,7 @@ export function FieldControl(props: {
   if (field.kind === 'group') {
     return (
       // biome-ignore lint/a11y/useSemanticElements: the card is one box; a nested fieldset would add a second border, so the group is a labelled div.
-      <div className="dsh-setup-group" role="group" aria-label={field.label}>
+      <div className="dsh-setup-field-group" role="group" aria-label={field.label}>
         <span className="dsh-setup-group-label" title={field.description}>
           {field.label}
         </span>
@@ -1274,9 +1274,9 @@ export const PAGE_CSS = `
 .dsh-setup-card-hint { margin-top: 6px; }
 .dsh-setup-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; margin-top: 12px; }
 .dsh-setup-field, .dsh-setup-readonly { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
-.dsh-setup-group { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
-.dsh-setup-group-label { grid-column: 1 / -1; color: var(--dsw-alias-label-secondary, #8b93a1); font-size: 12px; font-weight: 600; }
-.dsh-setup-group > .dsh-setup-hint { grid-column: 1 / -1; }
+.dsh-setup-field-group { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.dsh-setup-field-group .dsh-setup-group-label { grid-column: 1 / -1; color: var(--dsw-alias-label-secondary, #8b93a1); font-size: 12px; font-weight: 600; }
+.dsh-setup-field-group > .dsh-setup-hint { grid-column: 1 / -1; }
 .dsh-setup-control { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
 .dsh-setup-control label, .dsh-setup-label { color: var(--dsw-alias-label-secondary, #8b93a1); font-size: 12px; font-weight: 500; }
 .dsh-setup-control select { min-height: 32px; height: 32px; padding: 2px 8px; border: 1px solid var(--dsw-alias-border-l3, #aab3c0); border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-primary, inherit); font: inherit; font-size: 13px; }
@@ -1314,7 +1314,7 @@ export const PAGE_CSS = `
 .dsh-setup button { height: 32px; min-height: 32px; }
 .dsh-setup :is(button, input, select, textarea, summary, a):focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #38bdf8)); outline-offset: 2px; }
 @media (max-width: 640px) {
-  .dsh-setup-fields, .dsh-setup-group { grid-template-columns: minmax(0, 1fr); }
+  .dsh-setup-fields, .dsh-setup-field-group { grid-template-columns: minmax(0, 1fr); }
   .dsh-setup-head { align-items: stretch; flex-direction: column; }
   .dsh-setup-search input { min-width: 0; width: 100%; }
   .dsh-setup-card { padding: 12px; }
