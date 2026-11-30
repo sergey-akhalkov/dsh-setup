@@ -68,6 +68,8 @@ export class SessionObserver {
   private readonly pendingCompletions = new Map<string, RetainedCompletion[]>()
   /** Sessions whose retained queue is currently draining. */
   private readonly flushing = new Set<string>()
+  /** Sessions whose activation arrived during a drain; replayed after it settles. */
+  private readonly drainRequested = new Set<string>()
   private stopped = false
 
   constructor(private readonly options: SessionObserverOptions) {}
@@ -76,6 +78,7 @@ export class SessionObserver {
   stop(): void {
     this.stopped = true
     this.pendingCompletions.clear()
+    this.drainRequested.clear()
   }
 
   /** The last turn still open for one session, if any. */
@@ -130,6 +133,8 @@ export class SessionObserver {
           this.refuseErrorNotice(sessionId, turn)
           return
         }
+        // A reloaded observer has no local turn map; history supplies the marker.
+        this.recoverOutstandingTurns(agent.session)
         const title = this.options.titleFor(sessionId)
         this.options.topics.syncTitle(
           sessionId,
@@ -184,7 +189,12 @@ export class SessionObserver {
    * remaining queue for the next activation or delivery resume.
    */
   flushCompletion(sessionId: string, threadId?: number): void {
-    if (this.stopped || this.flushing.has(sessionId)) return
+    if (this.stopped) return
+    // An activation received while a drain is settling is replayed after it ends.
+    if (this.flushing.has(sessionId)) {
+      this.drainRequested.add(sessionId)
+      return
+    }
     const queue = this.pendingCompletions.get(sessionId)
     if (queue === undefined || queue.length === 0) return
     const target = threadId ?? this.options.topics.currentThreadId(sessionId)
@@ -240,6 +250,8 @@ export class SessionObserver {
       if (remaining !== undefined && remaining.length === 0) {
         this.pendingCompletions.delete(sessionId)
       }
+      // A cancelled or suspended pass keeps its head for this pending activation.
+      if (this.drainRequested.delete(sessionId)) this.flushCompletion(sessionId)
     })
   }
 

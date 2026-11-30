@@ -20,6 +20,8 @@ export class SessionObserver {
     pendingCompletions = new Map();
     /** Sessions whose retained queue is currently draining. */
     flushing = new Set();
+    /** Sessions whose activation arrived during a drain; replayed after it settles. */
+    drainRequested = new Set();
     stopped = false;
     constructor(options) {
         this.options = options;
@@ -28,6 +30,7 @@ export class SessionObserver {
     stop() {
         this.stopped = true;
         this.pendingCompletions.clear();
+        this.drainRequested.clear();
     }
     /** The last turn still open for one session, if any. */
     openTurn(sessionId) {
@@ -82,6 +85,8 @@ export class SessionObserver {
                 this.refuseErrorNotice(sessionId, turn);
                 return;
             }
+            // A reloaded observer has no local turn map; history supplies the marker.
+            this.recoverOutstandingTurns(agent.session);
             const title = this.options.titleFor(sessionId);
             this.options.topics.syncTitle(sessionId, title, this.openTurns.get(sessionId) !== undefined ? 'working' : 'idle');
             if (this.options.topics.isArchived(sessionId)) {
@@ -124,8 +129,13 @@ export class SessionObserver {
      * remaining queue for the next activation or delivery resume.
      */
     flushCompletion(sessionId, threadId) {
-        if (this.stopped || this.flushing.has(sessionId))
+        if (this.stopped)
             return;
+        // An activation received while a drain is settling is replayed after it ends.
+        if (this.flushing.has(sessionId)) {
+            this.drainRequested.add(sessionId);
+            return;
+        }
         const queue = this.pendingCompletions.get(sessionId);
         if (queue === undefined || queue.length === 0)
             return;
@@ -182,6 +192,9 @@ export class SessionObserver {
             if (remaining !== undefined && remaining.length === 0) {
                 this.pendingCompletions.delete(sessionId);
             }
+            // A cancelled or suspended pass keeps its head for this pending activation.
+            if (this.drainRequested.delete(sessionId))
+                this.flushCompletion(sessionId);
         });
     }
     /** Remove the exact attempted entry, keeping a same-turn replacement queued. */

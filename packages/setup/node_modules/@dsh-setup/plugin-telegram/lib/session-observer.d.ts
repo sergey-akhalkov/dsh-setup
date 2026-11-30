@@ -32,6 +32,8 @@ export declare class SessionObserver {
     private readonly pendingCompletions;
     /** Sessions whose retained queue is currently draining. */
     private readonly flushing;
+    /** Sessions whose activation arrived during a drain; replayed after it settles. */
+    private readonly drainRequested;
     private stopped;
     constructor(options: SessionObserverOptions);
     /** Invalidate pending observer work on unload; no side effect may start after. */
