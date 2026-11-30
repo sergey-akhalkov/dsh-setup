@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import z from '@deepseek-ai/schemastery';
 import { adoptChange } from './adoption.js';
@@ -1330,11 +1330,70 @@ export function apply(ctx, config = {}) {
      */
     const skippedWholeScope = new Set();
     const skippedWholeScopeKey = (workspace, session, turn, change, definition) => `${workspace}\u0000${session}\u0000${String(turn)}\u0000${change}\u0000${definition}`;
+    /**
+     * The due rows a restart must not lose: every mutation persists the workspace's
+     * rows, so each obligation (and every observing session's attribution) is
+     * served after a restart without re-deriving it from involvement.
+     */
+    const dueLoaded = new Set();
+    const dueRestored = new Set();
+    const dueWrites = new Map();
+    const dueFile = (workspace) => join(workspace, '.dsh', 'workflows', 'due.json');
+    const isDueRow = (value) => {
+        if (typeof value !== 'object' || value === null || Array.isArray(value))
+            return false;
+        const row = value;
+        return (typeof row.session === 'string' &&
+            typeof row.change === 'string' &&
+            typeof row.definition === 'string' &&
+            (row.unit === 'spec' || row.unit === 'tasks' || row.unit === 'integration') &&
+            typeof row.command === 'string');
+    };
+    const persistDueReviews = (workspace) => {
+        const rows = dueReviewsByWorkspace.get(workspace) ?? [];
+        const previous = dueWrites.get(workspace) ?? Promise.resolve();
+        const next = previous
+            .catch(() => undefined)
+            .then(async () => {
+            await mkdir(join(workspace, '.dsh', 'workflows'), { recursive: true }).catch(() => undefined);
+            await writeFile(dueFile(workspace), `${JSON.stringify({ v: 1, rows })}\n`, 'utf8').catch(() => undefined);
+        });
+        dueWrites.set(workspace, next);
+    };
+    /** Load the persisted rows once; false means no usable file, so the seed runs. */
+    const ensureDueLoaded = async (workspace) => {
+        if (dueLoaded.has(workspace))
+            return dueRestored.has(workspace);
+        dueLoaded.add(workspace);
+        const text = await readFile(dueFile(workspace), 'utf8').catch(() => undefined);
+        if (text === undefined)
+            return false;
+        try {
+            const parsed = JSON.parse(text);
+            const rows = typeof parsed === 'object' &&
+                parsed !== null &&
+                Array.isArray(parsed.rows)
+                ? parsed.rows.filter(isDueRow)
+                : [];
+            if (rows.length > 0) {
+                dueReviewsByWorkspace.set(workspace, [
+                    ...rows,
+                    ...(dueReviewsByWorkspace.get(workspace) ?? []),
+                ]);
+            }
+            dueRestored.add(workspace);
+            return true;
+        }
+        catch {
+            return false;
+        }
+    };
     const recordDueReview = (workspace, entry) => {
         // Stamp the observation: a retained verdict older than it is history and
         // must not suppress the row the current evaluation found due.
         const stamped = { ...entry, since: new Date(journal.time()).toISOString() };
         dueReviewsByWorkspace.set(workspace, retainDueReview(dueReviewsByWorkspace.get(workspace) ?? [], stamped));
+        persistDueReviews(workspace);
     };
     /** Every change a session is involved in, for turn-close conditions. */
     const involvedChangesBySession = new Map();
@@ -4593,8 +4652,10 @@ export function apply(ctx, config = {}) {
         // or shrunk section or a moved digest keeps its own due row.
         const retained = dueReviewsByWorkspace.get(workspace) ?? [];
         const next = retained.filter((row) => !settledReviewCovers(entry, row));
-        if (next.length !== retained.length)
+        if (next.length !== retained.length) {
             dueReviewsByWorkspace.set(workspace, next);
+            persistDueReviews(workspace);
+        }
     };
     const rememberSettledReview = (status) => {
         // A fenced or discarded run carries no verdict for the panel: never retain a
@@ -4811,48 +4872,128 @@ export function apply(ctx, config = {}) {
      */
     const seededWholeScope = new Set();
     const seedOutstandingReviews = async (workspace, sessions) => {
-        const definitions = definitionsByWorkspace.get(workspace) ?? [];
-        const integration = definitions.filter((definition) => {
-            const step = definition.steps.find((entry) => entry.executor === 'review');
-            return definition.settings.gate === 'review' && step?.review?.phase === 'integration';
-        });
-        if (integration.length === 0)
+        if (sessions.length === 0)
             return;
+        const definitions = definitionsByWorkspace.get(workspace) ?? [];
+        const wholeScope = definitions.filter((definition) => {
+            const step = definition.steps.find((entry) => entry.executor === 'review');
+            return definition.settings.gate === 'review' && step?.review?.scope !== 'task';
+        });
+        if (wholeScope.length === 0)
+            return;
+        // The exact active names, so a case-only rename never recreates a row under
+        // the retired spelling; a failed listing keeps recovery unmarked.
+        const listed = await readdir(join(workspace, 'openspec', 'changes')).catch(() => undefined);
+        const active = listed === undefined
+            ? undefined
+            : new Set(listed.filter((name) => CHANGE_NAME.test(name) && name !== 'archive'));
+        const timeoutMs = reviewTimeoutMs();
         for (const session of sessions) {
             const key = `${workspace}\u0000${session}`;
             if (seededWholeScope.has(key))
                 continue;
-            seededWholeScope.add(key);
-            for (const change of await readInvolvement(workspace, session)) {
-                if (!CHANGE_NAME.test(change))
-                    continue;
-                const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`).catch(() => undefined);
-                if (plan === undefined)
-                    continue;
-                const tasks = numberedTasks(plan.text);
-                if (tasks.length === 0 || tasks.some((task) => !task.checked))
-                    continue;
-                for (const definition of integration) {
-                    const step = definition.steps.find((entry) => entry.executor === 'review');
-                    if (step === undefined)
+            try {
+                for (const change of await readInvolvement(workspace, session)) {
+                    if (!CHANGE_NAME.test(change))
                         continue;
-                    const digest = await currentWholeScopeDigest(workspace, step, change, reviewTimeoutMs()).catch(() => undefined);
-                    recordDueReview(workspace, {
-                        session,
-                        change,
-                        definition: definition.id,
-                        unit: 'integration',
-                        title: definition.name,
-                        ...(digest === undefined ? {} : { digest }),
-                        command: reviewStartCommand(change, definition.id),
-                    });
+                    if (active !== undefined && !active.has(change))
+                        continue;
+                    const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`).catch(() => undefined);
+                    const tasks = plan === undefined ? [] : numberedTasks(plan.text);
+                    const complete = tasks.length > 0 && tasks.every((task) => task.checked);
+                    // Lane obligations: every unresolved unit of the current plan, with
+                    // the same row shape the close advertises (per task when the explicit
+                    // section command cannot fit).
+                    const units = await reviewUnits(workspace, change).catch(() => undefined);
+                    const taskReviewTitle = definitions.find((entry) => entry.id === 'task-review')?.name ?? 'task-review';
+                    for (const unit of units ?? []) {
+                        if (unit.settled !== undefined)
+                            continue;
+                        const section = unit.section;
+                        const sectionRun = section !== undefined && sectionCommandFits(change, unit);
+                        const rows = [];
+                        if (section !== undefined && sectionRun) {
+                            rows.push({
+                                unitKey: `section:${sectionRecordId(section.key)}`,
+                                label: section.title,
+                                covered: unit.covered.map((entry) => entry.id),
+                                selector: `section: ${JSON.stringify(sectionRecordId(section.key))}`,
+                            });
+                        }
+                        else if (section !== undefined) {
+                            for (const task of unit.missing) {
+                                rows.push({
+                                    unitKey: `task:${task.id}`,
+                                    label: `${task.number} ${task.text}`,
+                                    covered: [task.id],
+                                    selector: `task: ${JSON.stringify(task.id)}`,
+                                });
+                            }
+                        }
+                        else {
+                            const task = unit.missing[0];
+                            if (task === undefined)
+                                continue;
+                            rows.push({
+                                unitKey: `task:${task.id}`,
+                                label: `${task.number} ${task.text}`,
+                                covered: [task.id],
+                                selector: `task: ${JSON.stringify(task.id)}`,
+                            });
+                        }
+                        for (const row of rows) {
+                            recordDueReview(workspace, {
+                                session,
+                                change,
+                                definition: 'task-review',
+                                unit: 'tasks',
+                                unitKey: row.unitKey,
+                                label: row.label,
+                                covered: row.covered,
+                                title: taskReviewTitle,
+                                command: reviewStartCommand(change, 'task-review', row.selector),
+                            });
+                        }
+                    }
+                    // Whole-scope obligations: no current PASS, and an integration phase
+                    // additionally needs a complete task list.
+                    for (const definition of wholeScope) {
+                        const step = definition.steps.find((entry) => entry.executor === 'review');
+                        if (step === undefined)
+                            continue;
+                        const integration = step.review?.phase === 'integration';
+                        if (integration && !complete)
+                            continue;
+                        const settled = await settledWholeScopeOf(workspace, definition, step, change, timeoutMs).catch(() => undefined);
+                        if (settled?.verdict === 'PASS')
+                            continue;
+                        const digest = await currentWholeScopeDigest(workspace, step, change, timeoutMs).catch(() => undefined);
+                        recordDueReview(workspace, {
+                            session,
+                            change,
+                            definition: definition.id,
+                            unit: integration ? 'integration' : 'spec',
+                            title: definition.name,
+                            ...(digest === undefined ? {} : { digest }),
+                            command: reviewStartCommand(change, definition.id),
+                        });
+                    }
                 }
+                // Recovery is complete only after every read of this session succeeded.
+                seededWholeScope.add(key);
+            }
+            catch {
+                // A failed read leaves recovery unmarked so the next feed read retries.
             }
         }
     };
     async function liveReviewsIn(workspace, sessions = []) {
         await loadDefinitions(workspace);
-        await seedOutstandingReviews(workspace, sessions);
+        // The persisted rows are the exact pre-restart obligations; only a workspace
+        // without them falls back to reconstructing from persisted involvement.
+        const restored = await ensureDueLoaded(workspace);
+        if (!restored)
+            await seedOutstandingReviews(workspace, sessions);
         const runs = new Map();
         for (const run of promptRunsByWorkspace.get(workspace) ?? [])
             runs.set(run.id, run);
@@ -7491,6 +7632,8 @@ export function apply(ctx, config = {}) {
                 try {
                     if (stopped())
                         return;
+                    // The close must start from the exact obligations a restart restored.
+                    await ensureDueLoaded(workspace);
                     // Serialize the final live-coverage decision and the start commit with
                     // the tool and pre-execute starts, so two callers cannot persist two
                     // runs for one unit.
@@ -7566,6 +7709,7 @@ export function apply(ctx, config = {}) {
                         if (active !== undefined)
                             due = due.filter((row) => active.has(row.change));
                         dueReviewsByWorkspace.set(workspace, due);
+                        persistDueReviews(workspace);
                         const taskReview = definitions.find((entry) => entry.id === 'task-review');
                         if (taskReview === undefined)
                             return;
@@ -7889,6 +8033,7 @@ export function apply(ctx, config = {}) {
                             // evaluation: the result replaces them, an empty result clears
                             // them, and a still-due unit keeps its observation and sessions.
                             dueReviewsByWorkspace.set(workspace, reconcileDueReviews(dueReviewsByWorkspace.get(workspace) ?? [], change, taskReview.id, 'tasks', dueRows));
+                            persistDueReviews(workspace);
                         }
                         if (dispatched.length === 0 || stopped())
                             return;

@@ -1270,6 +1270,7 @@ describe('due review units', () => {
     expect(uncoveredDueReviews([due], [{ ...live, digest: 'd'.repeat(64) }], [])).toEqual([])
     const settled: ReviewSettledEntry = {
       ...live,
+      title: 'Integration review',
       state: 'settled',
       verdict: 'PASS',
       findings: 0,

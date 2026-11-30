@@ -2990,37 +2990,63 @@ describe('due review feed', () => {
     }
   }, 120_000)
 
-  it('restores an outstanding integration row on the first read after a restart', async () => {
+  it('restores every outstanding obligation on the first read after a restart', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
-    // A complete plan: the integration review is outstanding, and this host
-    // starts with an empty due map exactly as it would after a restart.
+    // A complete plan with one unapproved checked task: the lane, the whole-spec
+    // and the integration reviews are all outstanding when the host starts.
     await writeFile(
       join(workspace, 'openspec/changes/auth/tasks.md'),
       '## 1. Lane\n\n- [x] 1.1 Task\n',
       'utf8',
     )
     await recordInvolvement(workspace, 'session-1', 'auth')
+    const readDue = async (
+      target: DelayedReviewHost,
+      session: string,
+    ): Promise<ReadonlyArray<Record<string, unknown>>> => {
+      const route = target.routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
+      if (route === undefined) throw new Error('the live review route is missing')
+      const response = await route.fetch(
+        new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?sessions=${session}`),
+      )
+      const feed = (await response.json()) as { due?: ReadonlyArray<Record<string, unknown>> }
+      return feed.due ?? []
+    }
     const host = delayedReviewHost(workspace, 'PASS')
     try {
       apply(host.ctx as never, {
         reviewers: { codex: { provider: 'codex-subagent' } },
         reviewAutostart: false,
       })
-      const route = host.routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
-      if (route === undefined) throw new Error('the live review route is missing')
-      // No close: the first panel read restores the obligation from persisted
-      // involvement and the active change.
-      const response = await route.fetch(
-        new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?session=session-1`),
-      )
-      const feed = (await response.json()) as { due?: ReadonlyArray<Record<string, unknown>> }
-      const due = feed.due?.find(
+      // No close: the first panel read reconstructs the lane, whole-spec and
+      // integration obligations from persisted involvement and the change.
+      const due = await readDue(host, 'session-1')
+      expect(due.find((entry) => entry.unit === 'tasks' && entry.change === 'auth')).toBeDefined()
+      expect(due.find((entry) => entry.definition === 'spec-review')).toBeDefined()
+      const integration = due.find(
         (entry) => entry.definition === 'integration-review' && entry.change === 'auth',
       )
-      expect(due?.unit).toBe('integration')
-      expect(String(due?.command)).toContain('definitionId: "integration-review"')
+      expect(integration?.unit).toBe('integration')
+      expect(String(integration?.command)).toContain('definitionId: "integration-review"')
       expect(host.digests).toHaveLength(0)
+      // A second session that only shares the involvement never observed these
+      // obligations; after a restart it must not inherit them.
+      await recordInvolvement(workspace, 'session-2', 'auth')
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      const restarted = delayedReviewHost(workspace, 'PASS')
+      try {
+        apply(restarted.ctx as never, {
+          reviewers: { codex: { provider: 'codex-subagent' } },
+          reviewAutostart: false,
+        })
+        const restored = await readDue(restarted, 'session-1')
+        expect(restored.find((entry) => entry.definition === 'integration-review')).toBeDefined()
+        expect(await readDue(restarted, 'session-2')).toEqual([])
+        expect(restarted.digests).toHaveLength(0)
+      } finally {
+        for (const release of restarted.releases) release()
+      }
     } finally {
       for (const release of host.releases) release()
     }
