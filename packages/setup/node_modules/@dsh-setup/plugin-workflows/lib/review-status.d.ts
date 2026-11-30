@@ -111,7 +111,7 @@ export interface ReviewFeed {
  * section or task selector; a whole-scope unit carries none.
  */
 export declare function reviewStartCommand(change: string, definition: string, selector?: string): string;
-/** Replace one unit's due row in the bounded tail: the last evaluation wins. */
+/** Replace one unit's due row: the last evaluation wins, the obligation stamp stays. */
 export declare function retainDueReview(previous: readonly ReviewDueEntry[], entry: ReviewDueEntry): ReviewDueEntry[];
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */
 export declare function forgetDueReviews(previous: readonly ReviewDueEntry[], change: string, unit: ReviewDueEntry['unit']): ReviewDueEntry[];

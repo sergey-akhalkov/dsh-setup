@@ -1241,11 +1241,14 @@ export function apply(ctx, config = {}) {
         if (automaticBatchClaims.get(key) === batch)
             return false;
         automaticBatchClaims.set(key, batch);
-        // An older batch cannot dispatch another event: release its whole batch at
-        // once, so an active batch is never evicted and the map stays bounded.
+        // An older batch of the same workspace cannot dispatch another event: release
+        // it at once, so an active batch is never evicted. Batch numbers are per
+        // watcher, so another workspace's numbers never expire this one's claims.
+        const owner = key.slice(0, key.indexOf('\u0000'));
         for (const [claimed, claimedBatch] of automaticBatchClaims) {
-            if (claimedBatch < batch)
+            if (claimedBatch < batch && claimed.startsWith(`${owner}\u0000`)) {
                 automaticBatchClaims.delete(claimed);
+            }
         }
         return true;
     };
@@ -1255,7 +1258,7 @@ export function apply(ctx, config = {}) {
      * panel rows, which may belong to an earlier worktree.
      */
     const skippedWholeScope = new Set();
-    const skippedWholeScopeKey = (turn, change, definition) => `${String(turn)}\u0000${change}\u0000${definition}`;
+    const skippedWholeScopeKey = (workspace, turn, change, definition) => `${workspace}\u0000${String(turn)}\u0000${change}\u0000${definition}`;
     const recordDueReview = (workspace, entry) => {
         // Stamp the observation: a retained verdict older than it is history and
         // must not suppress the row the current evaluation found due.
@@ -3013,7 +3016,7 @@ export function apply(ctx, config = {}) {
                                 });
                             }
                             if (started.kind === 'skipped' && contextName !== undefined) {
-                                skippedWholeScope.add(skippedWholeScopeKey(input.turn, contextName, definition.id));
+                                skippedWholeScope.add(skippedWholeScopeKey(workspace, input.turn, contextName, definition.id));
                             }
                             return outcome;
                         },
@@ -7340,7 +7343,9 @@ export function apply(ctx, config = {}) {
                                 // never the still-due spec marker.
                                 for (const key of [...skippedWholeScope]) {
                                     const parts = key.split('\u0000');
-                                    if (parts.length === 3 && parts[1] === change && parts[2] === 'integration-review') {
+                                    if (parts.length === 4 &&
+                                        parts[2] === change &&
+                                        parts[3] === 'integration-review') {
                                         skippedWholeScope.delete(key);
                                     }
                                 }
@@ -8028,8 +8033,7 @@ export function apply(ctx, config = {}) {
                             // trigger evaluation actually skipped (autostart off), never a
                             // retained panel row and never a failed start, which keeps its
                             // own bounded refusal below.
-                            if (!skippedWholeScope.has(skippedWholeScopeKey(payload.turn, name, definition.id)) ||
-                                dispatchFailure !== undefined) {
+                            if (!skippedWholeScope.has(skippedWholeScopeKey(workspace, payload.turn, name, definition.id)) || dispatchFailure !== undefined) {
                                 continue;
                             }
                             steer(`the close is refused: the ${definition.id} review for "${name}" is due and has not started; start it with ${reviewStartCommand(name, definition.id)}`);

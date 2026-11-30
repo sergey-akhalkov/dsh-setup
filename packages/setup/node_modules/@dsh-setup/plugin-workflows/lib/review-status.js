@@ -20,11 +20,14 @@ export function reviewStartCommand(change, definition, selector) {
 function dueReviewKey(entry) {
     return [entry.change, entry.definition, entry.unit, entry.unitKey ?? entry.label ?? ''].join('\u0000');
 }
-/** Replace one unit's due row in the bounded tail: the last evaluation wins. */
+/** Replace one unit's due row: the last evaluation wins, the obligation stamp stays. */
 export function retainDueReview(previous, entry) {
     const key = dueReviewKey(entry);
-    // Every outstanding unit stays reachable until it starts or ceases to be due.
-    return [entry, ...previous.filter((row) => dueReviewKey(row) !== key)];
+    const prior = previous.find((row) => dueReviewKey(row) === key);
+    // A continuously due unit keeps its first observation, so a dismissal stays
+    // effective; a unit that became covered and then due again is recorded anew.
+    const kept = prior?.since === undefined ? entry : { ...entry, since: prior.since };
+    return [kept, ...previous.filter((row) => dueReviewKey(row) !== key)];
 }
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */
 export function forgetDueReviews(previous, change, unit) {
