@@ -1,6 +1,7 @@
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { loadShippedDefinitions } from './definitions.js';
+import { MAX_REVIEW_RECORD_BYTES } from './evidence.js';
 import { isInside } from './fs-change.js';
 import { sessionRuns } from './projection.js';
 import { redactPayload, redactValue } from './redact.js';
@@ -155,7 +156,12 @@ async function readEvidence(workspace, path) {
             return json(400, { error: 'the evidence path is not a record path' });
         }
         const info = await stat(target);
-        if (!info.isFile() || info.size > 256 * 1024)
+        // Canonical local review records share the publisher's bound; every other
+        // evidence kind keeps the smaller ordinary read bound.
+        const limit = canonicalPath.startsWith('.dsh/workflows/records/')
+            ? MAX_REVIEW_RECORD_BYTES
+            : 256 * 1024;
+        if (!info.isFile() || info.size > limit)
             return json(404, { error: 'the evidence file is missing' });
         const text = await readFile(target, 'utf8');
         let body;

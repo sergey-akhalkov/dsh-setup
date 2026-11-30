@@ -106,7 +106,6 @@ async function unchangedTerminalError(
   step: Step,
   input: IntakeAdvanceInput,
 ): Promise<boolean> {
-  if (step.review?.scope !== 'task') return false
   const contract = errorContractOf(step.evidence ?? { kind: 'declaration' })
   if (contract === undefined) return false
   // The verification above and the record read must describe one publication.
@@ -129,7 +128,7 @@ async function unchangedTerminalError(
           input.definition,
           step,
           name,
-          typeof taskId === 'string' ? taskId : undefined,
+          step.review?.scope === 'task' && typeof taskId === 'string' ? taskId : undefined,
         )
       : undefined
   if (
@@ -370,9 +369,14 @@ export async function advanceIntake(input: IntakeAdvanceInput): Promise<IntakeAd
       // An unchanged terminal ERROR is already settled: keep its failed state,
       // reason, and timestamp instead of reopening it only to re-settle.
       reviewRetried = true
-      if (!(await unchangedTerminalError(run, pending.step, input))) {
-        run = settleStep(run, pending.step.id, 'open', { at })
+      if (await unchangedTerminalError(run, pending.step, input)) {
+        return {
+          run,
+          completed: false,
+          waiting: waitingFor(pending.step, input.evidenceContext),
+        }
       }
+      run = settleStep(run, pending.step.id, 'open', { at })
     } else if (
       pending.state === 'failed' ||
       pending.state === 'cancelled' ||

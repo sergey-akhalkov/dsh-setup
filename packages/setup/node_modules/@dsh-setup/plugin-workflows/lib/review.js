@@ -1446,14 +1446,30 @@ export async function settleStoredReviewRound(input) {
                 settlement: signature,
             });
         }
+        // A concurrent publisher may have replaced the PASS while it was verified:
+        // settle from the unit's current non-PASS verdict instead of persisting a
+        // refused PASS identity with zero findings.
+        const replacement = await readSettledReviewRound({
+            workspace: context.workspace,
+            definition: input.definition,
+            step,
+            change: settled.record.change,
+            ...(settled.record.taskId === undefined ? {} : { recordId: settled.record.taskId }),
+            ...(settled.record.taskIds === undefined ? {} : { covered: settled.record.taskIds }),
+            ...(step.review?.scope === 'task' ? {} : { digests: [settled.digest] }),
+        }).catch(() => undefined);
+        if (replacement !== undefined && replacement.verdict !== 'PASS') {
+            return settleStoredReviewRound({ ...input, settled: replacement });
+        }
         if (existing?.state === 'blocked' && carries && sameSettlement(existing, signature))
             return run;
         const detail = check.ok ? 'the verified evidence is not this record' : check.failure.detail;
+        // No verifiable replacement is readable: leave the candidate unsettled
+        // rather than claiming a PASS the step contract refused.
         return settleStep(run, step.id, 'blocked', {
             at: input.now,
             reason: `the stored PASS at ${settled.recordPath} does not satisfy the step: ${detail.slice(0, 160)}`,
             evidence,
-            settlement: signature,
         });
     }
     // The remedy names the settled unit, so following it retries this section or

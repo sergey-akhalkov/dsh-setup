@@ -37,13 +37,25 @@ export function forgetDueReviews(previous, change, unit) {
  * and a settled verdict never lingers as `due, not started`.
  */
 export function uncoveredDueReviews(due, live, settled) {
-    const covered = new Set([...live, ...settled].map((entry) => dueReviewKey({
+    const covered = new Set(live.map((entry) => dueReviewKey({
         change: entry.change,
         definition: entry.definition,
         unit: entry.unit,
         label: entry.label,
     })));
-    return due.filter((entry) => !covered.has(dueReviewKey(entry)));
+    // A settled entry covers a due observation only when it is at least as new as
+    // the observation: an older verdict is history, and the current worktree may
+    // have invalidated it. Without an observation time keep the identity rule.
+    return due.filter((entry) => {
+        const key = dueReviewKey(entry);
+        if (covered.has(key))
+            return false;
+        const since = entry.since;
+        if (since === undefined) {
+            return !settled.some((row) => dueReviewKey(row) === key);
+        }
+        return !settled.some((row) => dueReviewKey(row) === key && Date.parse(row.settledAt) >= Date.parse(since));
+    });
 }
 /** Most missing checked tasks one summary names; the card's tooltip stays bounded. */
 const MAX_MISSING = 20;

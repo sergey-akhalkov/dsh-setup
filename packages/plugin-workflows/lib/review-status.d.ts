@@ -85,6 +85,11 @@ export interface ReviewDueEntry {
     readonly title?: string;
     /** The exact explicit start, e.g. `workflows(action: "start", ...)`. */
     readonly command: string;
+    /**
+     * ISO time this due observation was made. A retained settlement older than
+     * this observation is history: the current worktree may have invalidated it.
+     */
+    readonly since?: string;
 }
 /**
  * The review-liveness route's arrays: open reviews, retained settlements, and

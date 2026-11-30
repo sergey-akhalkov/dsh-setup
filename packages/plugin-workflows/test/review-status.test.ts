@@ -1032,4 +1032,37 @@ describe('due review units', () => {
       ),
     ).toEqual([sectionDue])
   })
+
+  it('keeps a due unit an older settlement no longer covers', () => {
+    const due: ReviewDueEntry = {
+      session: 'session-1',
+      change: CHANGE,
+      definition: 'integration-review',
+      unit: 'integration',
+      title: 'Integration review',
+      command: reviewStartCommand(CHANGE, 'integration-review'),
+      since: '2026-11-30T10:00:00.000Z',
+    }
+    const settledEntry: ReviewSettledEntry = {
+      session: 'session-1',
+      runId: 'run-0',
+      change: CHANGE,
+      definition: 'integration-review',
+      unit: 'integration',
+      title: 'Integration review',
+      state: 'settled',
+      attempt: 1,
+      since: '2026-11-30T09:00:00.000Z',
+      verdict: 'PASS',
+      findings: 0,
+      classes: [],
+      settledAt: '2026-11-30T09:01:00.000Z',
+    }
+    // An older PASS is history: the current worktree may have invalidated it.
+    expect(uncoveredDueReviews([due], [], [settledEntry])).toEqual([due])
+    // A settlement that lands after the observation does cover it.
+    expect(
+      uncoveredDueReviews([due], [], [{ ...settledEntry, settledAt: '2026-11-30T10:01:00.000Z' }]),
+    ).toEqual([])
+  })
 })

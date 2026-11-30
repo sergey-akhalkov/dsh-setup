@@ -668,6 +668,32 @@ describe('review recovery classes', () => {
     expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('open')
   })
 
+  it('does not settle a portable PASS over an unreadable local record', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await approvedWorkspace()
+    const run = await crashedReview(workspace, { verdict: 'FINDINGS' })
+    const recordPath = join(
+      workspace,
+      '.dsh',
+      'workflows',
+      'records',
+      'task-review',
+      'auth',
+      'tasks',
+      `${sectionRecordId('1')}.json`,
+    )
+    // A present but non-file entry is not confirmed absence: recovery must not
+    // fall back to the older portable PASS and mark the task done.
+    await rm(recordPath)
+    await mkdir(recordPath)
+    apply(fakeHost(workspace).ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+    })
+    const settled = await waitForRun(workspace, run.id, (current) => current.status !== 'running')
+    expect(settled.status).toBe('interrupted')
+    expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('open')
+  })
+
   it('keeps a retryable start ERROR retry-eligible instead of blocking it', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await plainWorkspace()

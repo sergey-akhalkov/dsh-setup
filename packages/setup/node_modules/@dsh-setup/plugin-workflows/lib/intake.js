@@ -14,8 +14,6 @@ import { checkedTaskIdsOf } from './tasks.js';
  * reason and timestamp for the same publication.
  */
 async function unchangedTerminalError(run, step, input) {
-    if (step.review?.scope !== 'task')
-        return false;
     const contract = errorContractOf(step.evidence ?? { kind: 'declaration' });
     if (contract === undefined)
         return false;
@@ -32,7 +30,7 @@ async function unchangedTerminalError(run, step, input) {
     const name = input.evidenceContext.values.name;
     const taskId = input.evidenceContext.values.taskId;
     const record = typeof name === 'string'
-        ? await readUnitReviewRecord(input.evidenceContext.workspace, input.definition, step, name, typeof taskId === 'string' ? taskId : undefined)
+        ? await readUnitReviewRecord(input.evidenceContext.workspace, input.definition, step, name, step.review?.scope === 'task' && typeof taskId === 'string' ? taskId : undefined)
         : undefined;
     if (record === undefined ||
         record.verdict !== 'ERROR' ||
@@ -236,9 +234,14 @@ export async function advanceIntake(input) {
             // An unchanged terminal ERROR is already settled: keep its failed state,
             // reason, and timestamp instead of reopening it only to re-settle.
             reviewRetried = true;
-            if (!(await unchangedTerminalError(run, pending.step, input))) {
-                run = settleStep(run, pending.step.id, 'open', { at });
+            if (await unchangedTerminalError(run, pending.step, input)) {
+                return {
+                    run,
+                    completed: false,
+                    waiting: waitingFor(pending.step, input.evidenceContext),
+                };
             }
+            run = settleStep(run, pending.step.id, 'open', { at });
         }
         else if (pending.state === 'failed' ||
             pending.state === 'cancelled' ||

@@ -1579,6 +1579,86 @@ describe('review scheduler retries and publication', () => {
     scheduler.dispose()
   })
 
+  it('dispatches an explicit retry whose stored PASS the step contract rejects', async () => {
+    const { root } = await reviewWorkspace()
+    const specDigest = 'a'.repeat(64)
+    const section: SectionReview = {
+      key: '1',
+      title: '1. Engine',
+      recordId: sectionRecordId('1'),
+      covered: [{ id: TASK_ID, number: '1.1', text: 'Task' }],
+      unchecked: [],
+    }
+    const digest = sectionReviewDigest(section, specDigest, undefined)
+    const persisted: WorkflowRun[] = []
+    let calls = 0
+    const scheduler = new ReviewScheduler(
+      limitsFor({ maxAttempts: 2, baseDelayMs: 250, maxDelayMs: 250 }),
+      {
+        persistRun: async (_workspace, run) => {
+          persisted.push(run)
+          return run
+        },
+        discardSnapshot: async () => undefined,
+      },
+    )
+    const request = taskRequestFor(root, specDigest, {
+      context: { workspace: root, values: { name: 'auth', taskId: section.recordId } },
+      prepared: { specDigest, section },
+      runner: {
+        run: async () => {
+          calls += 1
+          throw new Error(
+            calls === 1
+              ? 'active child limit reached'
+              : 'permission denied: reviewer is not authorized for this workspace',
+          )
+        },
+      },
+    })
+    const explicit = {
+      ...request,
+      run: { ...request.run, context: { ...request.run.context, explicitReview: true } },
+    }
+    await scheduler.enqueue({
+      workspace: root,
+      run: explicit.run,
+      request: explicit,
+      rule: 'task-review',
+      change: 'auth',
+      taskId: section.recordId,
+      digest,
+    })
+    await waitFor(async () => calls === 1)
+    const written = await writeLocalReviewRecord(root, {
+      definition: 'task-review',
+      rule: 'task-review',
+      change: 'auth',
+      phase: 'task',
+      scope: 'task',
+      taskId: section.recordId,
+      section: section.key,
+      sectionTitle: section.title,
+      taskIds: [TASK_ID],
+      digest,
+      verdict: 'PASS',
+      findings: [],
+      target: { provider: 'codex-subagent' },
+      reviewer: 'codex',
+      time: new Date().toISOString(),
+    })
+    expect(written.ok).toBe(true)
+    // The rejected stored PASS publishes no round, so the explicit retry runs
+    // its own attempt instead of consuming the request.
+    await waitFor(async () => calls === 2, 10_000)
+    await waitFor(async () => persisted.length > 0, 10_000)
+    expect(calls).toBe(2)
+    const last = persisted.at(-1)
+    expect(last?.context.explicitReviewConsumed).not.toBe(true)
+    expect(last?.steps[0]?.state).not.toBe('done')
+    scheduler.dispose()
+  })
+
   it('settles a permanent permission failure without retrying and keeps its diagnostic', async () => {
     const { root, digest } = await reviewWorkspace()
     await mkdir(join(root, '.dsh'), { recursive: true })

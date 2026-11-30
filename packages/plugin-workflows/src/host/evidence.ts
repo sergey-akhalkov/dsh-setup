@@ -1585,20 +1585,41 @@ export async function readWorkspaceFile(
 }
 
 /**
- * Whether a workspace-contained regular file exists at the relative path. A
- * present but unreadable publication is not absence: recovery must not fall
- * back to an older portable record over it.
+ * What a workspace-relative path resolves to. Only `absent` is a confirmed
+ * ENOENT: an inaccessible path, a non-file, or a link outside the workspace is
+ * `present`/`unreadable` and must never stand in for a missing publication.
  */
-export async function workspaceFileExists(workspace: string, path: string): Promise<boolean> {
+export type WorkspacePathPresence = 'present' | 'absent' | 'unreadable'
+
+/**
+ * The presence of one workspace-relative path. A present but unreadable
+ * publication is not absence: recovery must not fall back to an older portable
+ * record over it.
+ */
+export async function workspaceFilePresence(
+  workspace: string,
+  path: string,
+): Promise<WorkspacePathPresence> {
   const structural = safeRelativePath(path, undefined)
-  if (structural !== undefined) return false
+  if (structural !== undefined) return 'unreadable'
   try {
     const root = await realpath(workspace)
-    const target = await realpath(join(root, path))
-    if (!isInside(root, target)) return false
-    return (await stat(target)).isFile()
+    let target: string
+    try {
+      target = await realpath(join(root, path))
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unreadable'
+    }
+    // A link that resolves outside the workspace still names a local entry: it is
+    // present (never absence), and its unreadable publication blocks recovery.
+    if (!isInside(root, target)) return 'present'
+    try {
+      return (await stat(target)).isFile() ? 'present' : 'unreadable'
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unreadable'
+    }
   } catch {
-    return false
+    return 'unreadable'
   }
 }
 

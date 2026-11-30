@@ -170,7 +170,11 @@ export declare class ReviewScheduler {
      * would record, so a retry of unchanged inputs is recognized exactly.
      */
     private storedVerdictFor;
-    /** Settle the queued attempt from the stored record without a new reviewer. */
+    /**
+     * Settle the queued attempt from the stored record without a new reviewer.
+     * Returns false when an unconsumed explicit request's PASS was rejected by
+     * the step contract: no round published, so the caller dispatches.
+     */
     private settleStoredVerdict;
     /** Re-check and re-prepare a queued entry's inputs exactly once. */
     private reprepareIfChanged;

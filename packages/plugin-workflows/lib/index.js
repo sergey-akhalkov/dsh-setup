@@ -14,7 +14,7 @@ import { KNOWN_LEGACY_SOURCES, resolveOwnership, retryReviewDefinitionId, review
 import { listEditorDefinitions, readEditorDefinitionDocument, registerEditorRoutes, } from './editor-api.js';
 import { activeChangeNames, archivedChangeNames, codeChangedThisTurn, evaluateOwnedLaneGate, evaluateOwnedProgressGate, goalCompletionRefusal, laneFingerprint, PLAN_LANE_ID, pruneLaneDecisions, reviewRunSteer, reviewUnitSummary, reviewUnits, reviewUnitText, startTagsOf, taskTicksOf, } from './engine-gates.js';
 import { evaluateEvent } from './evaluate.js';
-import { commandMatches, currentSpecDigest, ignoredWrite, lastCodeWriteAt, sameCheckDirectory, verifyEvidence, workspaceFileExists, } from './evidence.js';
+import { commandMatches, currentSpecDigest, ignoredWrite, lastCodeWriteAt, sameCheckDirectory, verifyEvidence, workspaceFilePresence, } from './evidence.js';
 import { adaptUserQuestions, OwnedCalls, requestMainStep, } from './executors.js';
 import { startFsChangeWatcher } from './fs-change.js';
 import { authorizationWriteDecision, evaluateIntakeGate, evaluateTurnClose, isSoftSettled, reviewDeliveryFor, runReplaceable, } from './gates.js';
@@ -1214,7 +1214,10 @@ export function apply(ctx, config = {}) {
      */
     const dueReviewsByWorkspace = new Map();
     const recordDueReview = (workspace, entry) => {
-        dueReviewsByWorkspace.set(workspace, retainDueReview(dueReviewsByWorkspace.get(workspace) ?? [], entry));
+        // Stamp the observation: a retained verdict older than it is history and
+        // must not suppress the row the current evaluation found due.
+        const stamped = { ...entry, since: new Date(journal.time()).toISOString() };
+        dueReviewsByWorkspace.set(workspace, retainDueReview(dueReviewsByWorkspace.get(workspace) ?? [], stamped));
     };
     /** Every change a session is involved in, for turn-close conditions. */
     const involvedChangesBySession = new Map();
@@ -1865,7 +1868,8 @@ export function apply(ctx, config = {}) {
             // a handled round, exactly as before. A local publication that exists but
             // could not be read is not absence: never mark the step done over it.
             if (record === undefined) {
-                if (recordPath !== undefined && (await workspaceFileExists(workspace, recordPath))) {
+                if (recordPath !== undefined &&
+                    (await workspaceFilePresence(workspace, recordPath)) !== 'absent') {
                     return undefined;
                 }
                 const recovered = portableRecoveredEvidence(workspace, reviewStep.evidence, run.context);
@@ -2750,6 +2754,34 @@ export function apply(ctx, config = {}) {
                                     const outcome = mapOutcome(started);
                                     if (started.kind === 'started' && !started.resumed)
                                         startedThisEvent += 1;
+                                    // A skipped automatic start leaves the checked unit due: the
+                                    // panel needs the row now, not only at the next close.
+                                    if (started.kind === 'skipped' && capture !== undefined) {
+                                        const dueTaskId = typeof context.taskId === 'string' ? context.taskId : undefined;
+                                        const dueSection = typeof context.section === 'string' ? context.section : undefined;
+                                        const dueTask = dueTaskId === undefined ? undefined : taskOf(workspace, capture, dueTaskId);
+                                        recordDueReview(workspace, {
+                                            session: input.session,
+                                            change: capture,
+                                            definition: definition.id,
+                                            unit: 'tasks',
+                                            ...(dueSection !== undefined
+                                                ? {
+                                                    label: typeof context.sectionTitle === 'string'
+                                                        ? context.sectionTitle
+                                                        : dueSection,
+                                                }
+                                                : dueTask === undefined
+                                                    ? {}
+                                                    : { label: `${dueTask.number} ${dueTask.text}` }),
+                                            title: definition.name,
+                                            command: reviewStartCommand(capture, definition.id, dueSection !== undefined
+                                                ? `section: "${dueSection}"`
+                                                : dueTaskId === undefined
+                                                    ? undefined
+                                                    : `task: "${dueTaskId}"`),
+                                        });
+                                    }
                                     // Coverage is the returned run's persisted selection, not the
                                     // section's original ids: a refreshed start can drop a task
                                     // the next section still needs.
@@ -4700,6 +4732,13 @@ export function apply(ctx, config = {}) {
                 const spec = step.review;
                 if (spec === undefined)
                     return undefined;
+                // Automatic advances must not activate a review either: the shipped setup
+                // starts reviews only from an explicit call, including a parked intake's
+                // pending review step. An unconsumed explicit start's own run dispatches.
+                const explicitReview = reviewRun.context.explicitReview === true &&
+                    reviewRun.context.explicitReviewConsumed !== true;
+                if (!reviewAutostartAllows(explicitReview, config.reviewAutostart))
+                    return undefined;
                 // A review whose evidence declares the worktree digest binds its verdict
                 // to the current worktree as well as the change artifacts.
                 const bindsWorktree = step.evidence?.kind === 'record' && step.evidence.digest === 'current-worktree';
@@ -5719,8 +5758,11 @@ export function apply(ctx, config = {}) {
     const startOrResumeReview = async (input) => {
         // The shipped setup disables automatic review starts: a change event or a
         // turn close leaves the unit due and the close gate names the explicit start.
-        if (!reviewAutostartAllows(input.explicit, config.reviewAutostart))
+        // Only a review step is guarded: verify/retro still run on their own close.
+        if (input.step?.executor === 'review' &&
+            !reviewAutostartAllows(input.explicit, config.reviewAutostart)) {
             return { kind: 'skipped' };
+        }
         const entryGeneration = sessionGeneration(input.sessionId);
         const stoppedNow = () => input.signal?.aborted === true ||
             input.cancelled?.() === true ||
@@ -7192,6 +7234,11 @@ export function apply(ctx, config = {}) {
             // a synthetic turn event, so neither the trigger's dedupe key nor its
             // per-turn suppression blocks or consumes the start.
             let dispatchFailure;
+            /** Lane units this close skipped (autostart off); they refuse as due. */
+            const skippedDueUnits = new Set();
+            const dueUnitKey = (change, unit) => unit.section !== undefined
+                ? `${change}\u0000section:${unit.section.key}`
+                : `${change}\u0000task:${String(unit.missing[0]?.id ?? '')}`;
             const resumeGenerationOverrides = new Map();
             const dispatchStarting = new Set();
             const dispatchDueUnits = async () => {
@@ -7277,6 +7324,8 @@ export function apply(ctx, config = {}) {
                             }
                             if (started.kind === 'live')
                                 return 'covered';
+                            if (started.kind === 'skipped')
+                                return 'skipped';
                             if (started.kind === 'stopped')
                                 return 'stopped';
                             if (started.kind === 'overflow')
@@ -7453,6 +7502,8 @@ export function apply(ctx, config = {}) {
                                     const handled = await dispatchOutcome(outcome);
                                     if (handled === 'stopped')
                                         return;
+                                    if (handled === 'skipped')
+                                        skippedDueUnits.add(dueUnitKey(change, unit));
                                     recordStartedCoverage(outcome);
                                     if (handled === 'overflow') {
                                         // Review the refreshed missing tasks individually, never a
@@ -7472,6 +7523,9 @@ export function apply(ctx, config = {}) {
                                             const subHandled = await dispatchOutcome(sub);
                                             if (subHandled === 'stopped')
                                                 return;
+                                            if (subHandled === 'skipped') {
+                                                skippedDueUnits.add(`${change}\u0000task:${task.id}`);
+                                            }
                                             recordStartedCoverage(sub);
                                         }
                                         break;
@@ -7891,15 +7945,19 @@ export function apply(ctx, config = {}) {
                         if (!CHANGE_NAME.test(name) || archivedChanges.has(name))
                             continue;
                         const units = (await reviewUnits(workspace, name, settledUnitOf)) ?? [];
-                        const settledUnit = units.find((entry) => {
-                            if (entry.settled === undefined)
+                        // A live or waiting run is a waiting close instead. An unsettled
+                        // unit refuses only when this close skipped its automatic start
+                        // (autostart off); a failed start keeps its own refusal.
+                        const dueUnit = units.find((entry) => {
+                            if (entry.settled === undefined && !skippedDueUnits.has(dueUnitKey(name, entry))) {
                                 return false;
+                            }
                             const covered = liveUnitRuns(name, entry, taskOpenRuns, sectionUnitIdentity(name, entry) !== undefined);
                             return covered.length === 0;
                         });
-                        if (settledUnit === undefined)
+                        if (dueUnit === undefined)
                             continue;
-                        steer(`the close is refused: rule "${rule ?? 'task-review'}": ${reviewUnitText(name, settledUnit, { ...(rule === undefined ? {} : { rule }) })}`);
+                        steer(`the close is refused: rule "${rule ?? 'task-review'}": ${reviewUnitText(name, dueUnit, { ...(rule === undefined ? {} : { rule }) })}`);
                         delivery.spend();
                         refusedThisClose = true;
                         break;
