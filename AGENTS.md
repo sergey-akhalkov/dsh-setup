@@ -45,15 +45,15 @@ pnpm validate:repo
 pnpm dogfood                 # Windows: verify install.ps1 against a copy of the live desktop profile
 ```
 
-An intermediate commit runs a narrow check on the touched package or module; one full `pnpm check`
-is the release gate and runs after shared-code changes. A code or shipped-asset change after a
-passing gate needs a fresh gate; a verdict-only round runs nothing. `.github/workflows/validate.yml`
-runs only on a push to `main`, a pull request, or manual dispatch, so a lane branch without a pull
-request gets no run and its local scoped checks are authoritative; a required foreground command wins.
-`pnpm test:runtime <file>` is the narrow check for a change touching the
-three dominant suites (`git`, `host-wiring`, `lane-gate`); on one Windows session, one review run is
-~2 min, one fix handoff p50 ~19 min, and the suites run 979 s and 5-10 min. Command reference and CI
-sequence: [docs/contributing.md](docs/contributing.md#commands-reference).
+An intermediate commit runs a narrow check on the touched package; one full `pnpm check` is the
+release gate after shared-code changes. A change after a passing gate needs a fresh gate; a
+verdict-only round runs nothing. `.github/workflows/validate.yml` runs on a push to `main`, a PR, or
+manual dispatch; a lane branch without a PR runs no CI, so its local scoped checks are authoritative.
+**Never build while a live review runs**: the dev host reloads the rebuilt plugin, interrupts its
+runs (`host process ended`), and drops the review gate. Batch fixes, build once, then review, and
+resume interrupted runs after any reload.
+`pnpm test:runtime <file>` is the narrow check for the three dominant suites (`git`, `host-wiring`,
+`lane-gate`). Command reference and CI sequence: [docs/contributing.md](docs/contributing.md#commands-reference).
 
 ## 3. Repository map: handwritten vs generated
 
