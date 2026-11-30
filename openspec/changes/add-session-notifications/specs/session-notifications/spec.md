@@ -48,13 +48,17 @@ notice SHALL close when its interaction is answered or gone from a fresh snapsho
 
 - **WHEN** a pending interaction of a signalled session disappears in a fresh snapshot because it was
   answered through another client or another tab
-- **THEN** the waiting notice closes, its title contribution disappears, and no new signal is raised
+- **THEN** the waiting notification closes, its title contribution disappears, and no new signal is
+  raised
 
 ### Requirement: Suppression while the owner is looking
 
 The client SHALL stay silent when it has focus, its main panel shows the conversation, and it retains
 the affected session. When the client has focus but shows another session, or shows a panel other
 than the conversation, only channels inside the application window MAY be used.
+
+A window whose document reports `visibilityState === 'hidden'` SHALL count as unfocused even when the
+platform still reports focus.
 
 #### Scenario: Answer visible on screen
 
@@ -67,6 +71,40 @@ than the conversation, only channels inside the application window MAY be used.
 - **WHEN** a session finishes while the focused client retains it but displays the Settings panel
 - **THEN** an in-application notice and the sound are used, and no operating-system notification is
   raised
+
+### Requirement: One delivery path per event
+
+The system SHALL deliver each signal through exactly one visible path: the operating-system
+notification when the window is unfocused or hidden, the in-application notice when it is focused,
+and the in-application notice when the operating-system channel cannot deliver. A signal observed
+twice SHALL produce one notification, identified by its tag.
+
+#### Scenario: Unfocused window
+
+- **WHEN** a completed or waiting signal fires while the window is unfocused
+- **THEN** exactly one operating-system notification is posted and no in-application notice is added
+
+#### Scenario: Hidden window
+
+- **WHEN** a signal fires while `document.visibilityState` is `hidden`, even if the platform reports
+  focus
+- **THEN** exactly one operating-system notification is posted and no in-application notice is added
+
+#### Scenario: Focused window
+
+- **WHEN** a signal fires while the window is focused and the session is not visible
+- **THEN** exactly one in-application notice is added and no operating-system notification is raised
+
+#### Scenario: Permission denied
+
+- **WHEN** a signal fires while the window is unfocused and the browser permission is denied or the
+  Notification interface is absent
+- **THEN** the in-application notice carries the signal and no operating-system notification is raised
+
+#### Scenario: Duplicate observation
+
+- **WHEN** the same queued signal is observed again before it is answered
+- **THEN** no second notification is posted, and the existing one stays
 
 ### Requirement: Multiple clients of one origin
 
@@ -84,15 +122,16 @@ one open client.
 
 The system SHALL provide four channels, each with one job: an in-application notice, a sound, an
 operating-system notification, and a page-title trace. A waiting signal SHALL persist in the notice
-and the title trace until answered; the notification adapter SHALL request persistence where
-supported, and an owner-dismissed notification MUST NOT clear the pending state. A finished signal MAY
+when the window is focused, and in the title trace in every case, until answered; the notification
+adapter SHALL request persistence where supported, and an owner-dismissed notification MUST NOT clear
+the pending state. When the interaction is answered or disappears from a fresh snapshot, the
+in-application notice and the tagged operating-system notification SHALL close. A finished signal MAY
 expire.
 
 #### Scenario: Owner dismisses the operating-system notification
 
 - **WHEN** the owner dismisses a waiting notification while the interaction is still pending
-- **THEN** the in-application notice and the title trace remain, and answering the interaction clears
-  them
+- **THEN** the title trace and the pending state remain, and answering the interaction clears them
 
 #### Scenario: Signal expires
 
@@ -103,9 +142,11 @@ expire.
 ### Requirement: Finished-signal precedence
 
 A finished signal SHALL leave a page-title trace until viewed, SHALL raise the operating-system
-notification when that channel can deliver, and SHALL play the sound only when enabled and unlocked
-and either the operating-system channel did not deliver or the turn ran longer than a short threshold.
-A turn already running when the client first observed it SHALL count as long.
+notification when the window is unfocused or hidden and that channel can deliver, SHALL use the
+in-application notice when the window is focused or that channel cannot deliver, and SHALL play the
+sound only when enabled and unlocked and either the operating-system channel did not deliver or the
+turn ran longer than a short threshold. A turn already running when the client first observed it SHALL
+count as long.
 
 #### Scenario: Short turn with the operating-system channel available
 
@@ -115,7 +156,7 @@ A turn already running when the client first observed it SHALL count as long.
 #### Scenario: Short turn without operating-system permission
 
 - **WHEN** a five-second turn finishes unfocused, the permission is unset, and audio is unlocked
-- **THEN** the sound is played and the title trace names the session
+- **THEN** the in-application notice, the sound, and the title trace carry it
 
 #### Scenario: Turn started before the page loaded
 
@@ -156,21 +197,28 @@ trace SHALL persist until its interaction is answered or gone from a fresh snaps
 
 ### Requirement: Operating-system notification content
 
-The operating-system notification MUST use fixed text naming the event kind. An integer count of
-settled sessions SHALL be the only variable a summary may add. The notification MUST NOT contain a
-session title, message text, tool output, a path, or a credential. The session identity SHALL travel
-only in the activation handler.
+The operating-system notification SHALL use the session title as its title, so the owner can tell
+which session needs attention, and the bundle's fixed short event text as its body. The body MUST NOT
+add message text, tool output, a path, or a credential, and no session content beyond the title the
+GUI already shows SHALL be included. An integer count of settled sessions SHALL be the only variable a
+summary may add, and a summary SHALL name no single session. The session identity SHALL travel only in
+the activation handler.
+
+#### Scenario: Waiting interaction from a named session
+
+- **WHEN** an approval waits in a session titled "Fix the parser" while the window is unfocused
+- **THEN** the operating-system notification title is "Fix the parser" and its body names the approval
 
 #### Scenario: Summary of three sessions
 
 - **WHEN** three sessions finish within the coalescing window
-- **THEN** the operating-system notification reports the count of three and names no session
+- **THEN** the operating-system notification reports the count of three and names no single session
 
-#### Scenario: Title contains a path or a secret-like value
+#### Scenario: Event text carries no session content
 
-- **WHEN** a session whose generated title contains a path or a secret-like value finishes unfocused
-- **THEN** the operating-system notification shows fixed text and the title appears only inside the
-  application
+- **WHEN** a session whose message contains a path or a secret-like value finishes unfocused
+- **THEN** the operating-system notification body stays the fixed event text and no message text, tool
+  output, path, or credential is added
 
 ### Requirement: Burst coalescing
 
@@ -218,10 +266,12 @@ batch is empty.
 
 ### Requirement: Opening the signalled session
 
-Activating a notice or a notification that names one session SHALL select that session and open no
-other. Activating a multi-session summary SHALL open no session. Either activation SHALL front the
-window when the platform lets the page do so; on the Desktop, a window hidden in the tray is restored
-by the tray, not by the page, so activation SHALL only change what the window shows when it returns.
+Activating a notice or a notification SHALL call the page's `window.focus()` so the window comes to
+the front when the platform lets the page do so. When the activation names one session and a safe
+session-opening service is available, it SHALL select that session and open no other; without that
+service it SHALL only front the window. Activating a multi-session summary SHALL open no session. On
+the Desktop, a window hidden in the tray is restored by the tray, not by the page, so activation SHALL
+only change what the window shows when it returns.
 
 #### Scenario: Click on a waiting notification in the browser
 
@@ -283,12 +333,14 @@ audio support SHALL drop only the affected channel.
 #### Scenario: Permission not yet asked
 
 - **WHEN** a signal needs the operating-system channel and the browser permission is unset
-- **THEN** the other channels deliver, and one actionable control requests the permission
+- **THEN** the in-application notice, the sound, and the title deliver, and one actionable control
+  requests the permission
 
 #### Scenario: Notification interface unavailable
 
 - **WHEN** the page runs without the Notification interface
-- **THEN** the notice, sound, and title channels still deliver and no error is surfaced to the owner
+- **THEN** the in-application notice, sound, and title channels still deliver and no error is surfaced
+  to the owner
 
 ### Requirement: Dismissal
 

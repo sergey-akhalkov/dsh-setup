@@ -54,6 +54,7 @@ interface HarnessOptions {
   readonly rows?: ReadonlyArray<readonly [string, RowState]>
   readonly status?: ReadonlyArray<readonly [string, StatusEntry]>
   readonly focused?: boolean
+  readonly hidden?: boolean
   readonly panel?: string | null
   readonly permission?: string
   readonly audioUnlocked?: boolean
@@ -152,6 +153,7 @@ function harness(options: HarnessOptions = {}) {
   const doc: DocumentLike = {
     title: options.title ?? 'Session — DeepSeek Product',
     hasFocus: () => focused.value,
+    visibilityState: options.hidden === true ? 'hidden' : 'visible',
     addEventListener: (type, listener) => listen(documentListeners, type, listener),
     removeEventListener: (type, listener) => unlisten(documentListeners, type, listener),
   }
@@ -243,40 +245,75 @@ describe('runtime source and finished delivery', () => {
     expect(h.doc.title).toBe('(1) Session — DeepSeek Product')
     h.advance(5000)
     expect(FakeNotification.instances).toHaveLength(1)
-    expect(FakeNotification.instances[0]?.title).toBe('Turn finished')
+    expect(FakeNotification.instances[0]?.title).toBe('Session 1')
+    expect(FakeNotification.instances[0]?.options.body).toBe('Turn finished')
     expect(h.runtime.notices.getSnapshot().entries).toHaveLength(0)
   })
 
   it('closes a waiting notice when another client answers, with no new signal', () => {
     const h = harness({
       withStatus: true,
-      rows: [['s1', { running: true, displayTitle: 'Session 1' }]],
+      rows: [
+        ['s1', { running: true, displayTitle: 'Session 1' }],
+        ['s2', { running: true, displayTitle: 'Session 2', retainedBy: { mainView: 1 } }],
+      ],
       status: [['s1', { running: true, pendingInteraction: { key: 'a', kind: 'approval' } }]],
+      focused: true,
+      panel: null,
       audioUnlocked: true,
     })
     expect(h.runtime.notices.getSnapshot().entries).toHaveLength(1)
     expect(h.runtime.notices.getSnapshot().entries[0]?.interactionKey).toBe('a')
-    expect(FakeNotification.instances).toHaveLength(1)
-    expect(FakeNotification.instances[0]?.title).toBe('Approval needed')
+    expect(FakeNotification.instances).toHaveLength(0)
     expect(h.doc.title).toBe('(1) Session — DeepSeek Product')
 
     h.setStatus('s1', { running: true })
     expect(h.runtime.notices.getSnapshot().entries).toHaveLength(0)
     expect(h.doc.title).toBe('Session — DeepSeek Product')
-    expect(FakeNotification.instances).toHaveLength(1)
+    expect(FakeNotification.instances).toHaveLength(0)
     expect(vi.mocked(h.sound.play).mock.calls).toHaveLength(1)
   })
 
-  it('keeps the notice and the title when the owner dismisses the system notification', () => {
+  it('closes the OS notification when the waiting interaction is answered elsewhere', () => {
+    const h = harness({
+      withStatus: true,
+      rows: [['s1', { running: true, displayTitle: 'Session 1' }]],
+      status: [['s1', { running: true, pendingInteraction: { key: 'a', kind: 'approval' } }]],
+      audioUnlocked: false,
+    })
+    expect(FakeNotification.instances).toHaveLength(1)
+    h.setStatus('s1', { running: true })
+    expect(FakeNotification.instances[0]?.closed).toBe(true)
+    expect(h.doc.title).toBe('Session — DeepSeek Product')
+  })
+
+  it('posts the session title and fixed event text to the OS when the owner is away', () => {
+    const h = harness({
+      withStatus: true,
+      rows: [['s1', { running: true, displayTitle: 'Fix the parser' }]],
+      status: [['s1', { running: true, pendingInteraction: { key: 'a', kind: 'approval' } }]],
+      audioUnlocked: false,
+    })
+    expect(FakeNotification.instances).toHaveLength(1)
+    expect(FakeNotification.instances[0]?.title).toBe('Fix the parser')
+    expect(FakeNotification.instances[0]?.options.body).toBe('Approval needed')
+    expect(h.runtime.notices.getSnapshot().entries).toHaveLength(0)
+  })
+
+  it('keeps the pending state and the title when the owner dismisses the system notification', () => {
     const h = harness({
       withStatus: true,
       rows: [['s1', { running: true, displayTitle: 'Session 1' }]],
       status: [['s1', { running: true, pendingInteraction: { key: 'a', kind: 'question' } }]],
       audioUnlocked: false,
     })
+    expect(FakeNotification.instances).toHaveLength(1)
     FakeNotification.instances[0]?.close()
-    expect(h.runtime.notices.getSnapshot().entries).toHaveLength(1)
+    h.runtime.run()
+    expect(FakeNotification.instances).toHaveLength(1)
     expect(h.doc.title).toBe('(1) Session — DeepSeek Product')
+    h.setStatus('s1', { running: true })
+    expect(h.doc.title).toBe('Session — DeepSeek Product')
   })
 })
 
@@ -295,6 +332,47 @@ describe('runtime precedence', () => {
     expect(h.runtime.notices.getSnapshot().entries[0]?.title).toBe('Session 1')
     expect(vi.mocked(h.sound.play).mock.calls).toHaveLength(1)
     expect(h.doc.title).toBe('(1) Session — DeepSeek Product')
+  })
+
+  it('uses the OS notification when the window is hidden even if it still reports focus', () => {
+    const h = harness({
+      rows: [['s1', { running: true, displayTitle: 'Session 1' }]],
+      focused: true,
+      hidden: true,
+      panel: null,
+      audioUnlocked: false,
+    })
+    h.setRow('s1', { running: false })
+    h.advance(7000)
+    expect(FakeNotification.instances).toHaveLength(1)
+    expect(FakeNotification.instances[0]?.title).toBe('Session 1')
+    expect(h.runtime.notices.getSnapshot().entries).toHaveLength(0)
+  })
+
+  it('falls back to the in-app notice when permission is denied and the window is away', () => {
+    const h = harness({
+      permission: 'denied',
+      rows: [['s1', { running: true, displayTitle: 'Session 1' }]],
+      audioUnlocked: false,
+    })
+    h.setRow('s1', { running: false })
+    h.advance(7000)
+    expect(FakeNotification.instances).toHaveLength(0)
+    const entries = h.runtime.notices.getSnapshot().entries
+    expect(entries).toHaveLength(1)
+    expect(entries[0]?.title).toBe('Session 1')
+  })
+
+  it('does not post a second OS notification for the same waiting signal', () => {
+    const h = harness({
+      withStatus: true,
+      rows: [['s1', { running: true, displayTitle: 'Session 1' }]],
+      status: [['s1', { running: true, pendingInteraction: { key: 'a', kind: 'approval' } }]],
+      audioUnlocked: false,
+    })
+    h.runtime.run()
+    h.runtime.run()
+    expect(FakeNotification.instances).toHaveLength(1)
   })
 
   it('uses the notice and sound when a focused client shows another session', () => {

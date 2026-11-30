@@ -45,11 +45,12 @@ one origin.
 
 - **Trusted:** the Harness process, the profile, and the machine's OS notification centre. The plugin
   makes no network call, so nothing leaves the machine.
-- **Exposure:** the operating-system notification carries fixed text naming the event kind, with an
-  integer count as the only variable a summary may add. It MUST NOT carry a session title — titles are
-  generated from prompts — nor message text, tool output, or a credential. The session identity
-  travels in the activation handler only. A title or any session text in an OS notification is P0.
-  In-application notices may show the title: they render inside the owner's own window.
+- **Exposure:** the operating-system notification uses the session title as its title — the same
+  title the window already shows, so the owner recognizes the session — and the bundle's fixed short
+  event text as its body. It MUST NOT add message text, tool output, a path, or a credential; a
+  summary carries an integer count and no session title. The session identity travels in the
+  activation handler only. A generated session title can repeat prompt content, the same exposure as
+  the window title; any additional session text in an OS notification is P0.
 - **Mis-delivery:** a notification naming a child session, surviving an interaction answered
   elsewhere, or appearing while the client shows the answer, is P1. A duplicate across two open
   clients is P1 by declared limitation.
@@ -78,9 +79,9 @@ Trade-off: a closed browser tab is silent; the Telegram bridge owns that gap.
 
 | Channel | Job | Permission |
 | --- | --- | --- |
-| in-application notice in `shell.overlay` | window focused, session not visible | none |
+| in-application notice in `shell.overlay` | window focused, session not visible; fallback into the window when the system channel cannot deliver | none |
 | synthesized two-tone sound | bring the eyes back | user-gesture unlock |
-| `Notification`, fixed text only | window not visible at all | browser prompt, Desktop granted |
+| `Notification`, title = session title, body = fixed event text | window unfocused or hidden | browser prompt, Desktop granted |
 | page-title trace | persistent count of waiting and unseen finished sessions | none |
 
 The sidebar dot already covers "in the app, looking at the list", so nothing is added there.
@@ -111,10 +112,11 @@ One matrix, so the spec's scenarios and the implementation cannot disagree:
 3. the client stays silent when it is focused, its active main panel is the conversation, and it
    retains the session;
 4. a focused client showing another session or another panel: notice and sound, no OS notification;
-5. otherwise: OS notification when it can deliver; the sound plays only when enabled and unlocked and
-   either the OS channel did not deliver or the turn exceeded 15 s (an unobserved start counts as
-   long);
-6. no OS delivery and no sound delivery: the title trace alone carries the signal;
+5. an unfocused or hidden window: the OS notification when it can deliver and no in-app notice, so a
+   signal never appears twice; when the OS channel cannot deliver, the in-app notice takes that path.
+   The sound plays only when enabled and unlocked and either the OS channel did not deliver or the
+   turn exceeded 15 s (an unobserved start counts as long);
+6. no visible notice and no sound delivery: the title trace alone carries the signal;
 7. finished signals coalesce within 5 s into one summary; waiting signals never coalesce; the burst
    plays one sound when at least one member qualifies (waiting always qualifies; finished qualifies
    under rule 5) and the 5 s rate limit permits it, otherwise none;
@@ -131,15 +133,21 @@ the notice and the settings row requests it from a gesture; `denied` disables on
 is unlocked by the first user gesture anywhere in the page; before that the sound channel is skipped,
 and the notice, title, and OS channels carry the signal.
 
-Activation selects the session through `uiWorkspace.openSession(sessionId)` with the id captured in
-the handler, never rendered, and calls `window.focus()` for the browser case. On the Desktop, the
-native window is owned by the main process and a hidden window is restored by the tray, not by the
-page, so activation guarantees selection and not restoration; a summary changes nothing while the
-window is hidden. The documentation states it.
+Activation calls `window.focus()` first. When a session name is present it then calls
+`uiWorkspace.openSession(sessionId)` only if that safe service exists, with the id captured in the
+handler and never rendered; without the service it only fronts the window. On the Desktop, the native
+window is owned by the main process and a hidden window is restored by the tray, not by the page, so
+activation guarantees selection and not restoration; a summary changes nothing while the window is
+hidden. The documentation states it.
 
-A waiting notification is created with `requireInteraction` where the platform supports it, but the
-owner can always dismiss a notification. Dismissal clears neither the pending state, the title trace,
-nor the in-app notice; only answering the interaction or observing it gone clears them.
+A notification carries a tag derived from its signal identity (session plus interaction key, or a
+finished session, or a summary timestamp). Showing a replacement for an existing tag closes the
+previous notification first, and the engine emits each waiting key once, so a duplicate observation
+posts nothing new. Answering the interaction or observing it gone calls the adapter's dismiss for its
+tag, which closes that notification. A waiting notification is created with `requireInteraction` where
+the platform supports it, but the owner can always dismiss a notification. Dismissal clears neither
+the pending state, the title trace, nor an existing in-app notice; only answering the interaction or
+observing it gone clears them.
 
 ### D6. Preferences in the page, defaults on
 
@@ -173,6 +181,8 @@ three booleans.
   first gesture.
 - [Host rewrites the title] → the trace is reapplied; viewing clears it and keeps the host's latest
   title.
+- [A generated session title repeats prompt text on the OS] → the title is the one the GUI already
+  shows; no message text, tool output, path, or credential is added by the plugin.
 - [Windows Focus Assist suppresses toasts] → no mitigation; sound and title still fire.
 - [Double cue from the OS sound plus the plugin sound] → the notification is created with
   `silent: true`.
@@ -193,13 +203,17 @@ three booleans.
   burst and a burst with one long turn, the mixed burst, the rate limit, the delivery-time recheck
   after a session is viewed and after the master switch is disabled, a queued finish dropped by a
   brief view that leaves again, and the two trace lifetimes.
-- Client tests: the notice click selecting the session, the summary click fronting only, the fixed-text
-  OS payload with a summary count and an intentionally sensitive title, the title trace surviving a
-  host rewrite, clearing an unseen finish on view while an unanswered approval keeps counting and
-  clears when answered, Escape on a finished notice and on a waiting notice, an owner-dismissed
-  notification leaving the pending state and the other cues intact, the audio unlock path, the
-  storage acquisition throwing with the in-memory defaults still delivering, and granted, denied, and
-  missing `Notification` interfaces.
+- Client tests: an unfocused or hidden window posting one OS notification with the session title and
+  the fixed event body and no in-app notice, a focused window adding one in-app notice and no OS
+  notification, a denied or missing permission falling back to the in-app notice, a duplicate
+  observation posting one notification, the click calling `window.focus()` and selecting the session
+  only through an available safe service, the summary click fronting only, the summary count with no
+  session title, the title trace surviving a host rewrite, clearing an unseen finish on view while an
+  unanswered approval keeps counting and clears when answered, answering closing the tagged
+  notification, Escape on a finished notice and on a waiting notice, an owner-dismissed notification
+  leaving the pending state and the title trace intact, the audio unlock path, the storage acquisition
+  throwing with the in-memory defaults still delivering, and granted, denied, and missing
+  `Notification` interfaces.
 - Manual acceptance in a throwaway Harness home with a fresh browser profile whose unset permission
   is verified: first run before permission, after granting, unfocused window, five-second turn with
   permission unset, clearing a dismissed notification's remaining cue, a session whose title contains

@@ -192,6 +192,32 @@ describe('pending interactions', () => {
     expect(events).toEqual([])
     expect(h.engine.trace().count).toBe(0)
   })
+
+  it('uses only the OS channel for an unfocused waiting interaction', () => {
+    const h = harness()
+    const events = h.observe([
+      root('s1', true, { pendingInteraction: { key: 'a', kind: 'question' } }),
+    ])
+    expect(events).toEqual([
+      expect.objectContaining({
+        kind: 'waiting',
+        channels: { notice: false, system: true, sound: true },
+      }),
+    ])
+  })
+
+  it('uses the in-app notice when permission is denied and the interaction waits', () => {
+    const h = harness({ notificationPermission: 'denied' })
+    const events = h.observe([
+      root('s1', true, { pendingInteraction: { key: 'a', kind: 'approval' } }),
+    ])
+    expect(events).toEqual([
+      expect.objectContaining({
+        kind: 'waiting',
+        channels: { notice: true, system: false, sound: true },
+      }),
+    ])
+  })
 })
 
 describe('channel precedence', () => {
@@ -230,7 +256,7 @@ describe('channel precedence', () => {
     ])
   })
 
-  it('leaves the title trace alone when neither the OS nor the sound can deliver', () => {
+  it('falls back to the in-app notice when permission is unset and the sound is locked', () => {
     const h = harness({
       notificationPermission: 'default',
       audioUnlocked: false,
@@ -241,10 +267,23 @@ describe('channel precedence', () => {
     expect(h.flush()).toEqual([
       expect.objectContaining({
         kind: 'finished',
-        channels: { notice: false, system: false, sound: false },
+        channels: { notice: true, system: false, sound: false },
       }),
     ])
     expect(h.engine.trace().count).toBe(1)
+  })
+
+  it('falls back to the in-app notice when permission is denied', () => {
+    const h = harness({ notificationPermission: 'denied' })
+    h.observe([root('s1', true)])
+    h.observe([root('s1', false)])
+    h.at(T0 + 2 * FINISH_DEBOUNCE_MS + BURST_WINDOW_MS)
+    expect(h.flush()).toEqual([
+      expect.objectContaining({
+        kind: 'finished',
+        channels: { notice: true, system: false, sound: true },
+      }),
+    ])
   })
 })
 

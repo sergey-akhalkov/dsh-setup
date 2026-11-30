@@ -46,6 +46,7 @@ export interface AttentionFacts {
   readonly hasNotification: boolean
   readonly audioUnlocked: boolean
   readonly hasAudio: boolean
+  /** The window is focused and visible: `visibilityState` is not hidden. */
   readonly focused: boolean
   readonly conversationPanel: boolean
   readonly visibleSessionId?: string
@@ -254,10 +255,12 @@ export class AttentionEngine {
           canUseSound(facts) && (system === false || [...longs.values()].some((long) => long)),
           now,
         )
+        // One path per signal: the OS channel when the window is unfocused or
+        // hidden, the in-app notice otherwise or when the OS cannot deliver.
         events.push({
           kind: 'finished',
           sessionIds: ids,
-          channels: { notice: facts.focused, system, sound },
+          channels: { notice: facts.focused || !system, system, sound },
         })
       }
     }
@@ -317,8 +320,8 @@ export class AttentionEngine {
     const visible = viewing(facts, id)
     if (!visible) this.waitingTrace.set(id, interaction.key)
     if (visible) return
-    // A waiting signal stays in the notice stack until it is answered, so the
-    // notice is used even when the window is unfocused and the OS channel fires.
+    // One path per signal: the OS channel when the window is unfocused or
+    // hidden, the in-app notice otherwise or when the OS cannot deliver.
     const system = !facts.focused && canUseSystem(facts)
     const sound = this.takeSound(canUseSound(facts), now)
     events.push({
@@ -326,7 +329,7 @@ export class AttentionEngine {
       sessionId: id,
       key: interaction.key,
       interactionKind: interaction.kind,
-      channels: { notice: true, system, sound },
+      channels: { notice: !system, system, sound },
     })
   }
 

@@ -381,22 +381,29 @@ root.
 two-tone sound, a system notification, and an `(n)` page-title counter. A focused client that shows
 the affected session's conversation stays silent. A focused client showing another session or another
 panel (Settings, for example) uses the in-app notice and the sound, never the system notification. An
-unfocused or hidden window uses the system notification when the browser permission allows it; the
-sound plays only when enabled, unlocked, and either the system channel did not deliver or the turn
-ran longer than 15 s (a turn already running when the page loaded counts as long). With no system or
-sound delivery the title trace alone carries the signal. Waiting notices are sticky and survive
-viewing until the interaction is answered or gone; finished notices expire, while the title trace
-remains until the session is viewed. Escape dismisses a finished notice and is ignored on a waiting
-one. A waiting notification requests persistence where the platform supports it; dismissing it
-clears neither the pending state, nor the in-app notice, nor the title trace.
+unfocused or hidden window (`document.visibilityState === 'hidden'` counts as hidden) uses exactly
+one system notification and no in-app notice; when the browser permission is unset or denied, the
+system switch is off, or the interface is missing, the in-app notice takes that path instead. One
+path per signal, never both. The sound plays only when enabled, unlocked, and either the system
+channel did not deliver or the turn ran longer than 15 s (a turn already running when the page loaded
+counts as long). With no visible notice and no sound delivery the title trace alone carries the
+signal. Waiting notices are sticky and survive viewing until the interaction is answered or gone;
+finished notices expire, while the title trace remains until the session is viewed. Escape dismisses
+a finished notice and is ignored on a waiting one. A waiting notification requests persistence where
+the platform supports it; dismissing it clears neither the pending state nor the title trace, and
+answering the interaction closes its tagged notification.
 
-**Fixed text only.** The system notification names the event kind — approval, question, plan review,
-turn finished — and a summary adds only an integer count. It never carries a session title, message
-text, tool output, a path, or a credential: titles are generated from prompts and can repeat private
-values. The session id travels in the activation handler, not in the visible payload. A click on the
-single-session notice or notification selects that session; a summary click only fronts the window
-and opens nothing. On the Desktop, a window hidden in the tray is restored by the tray, not by the
-page, so activation changes what the window shows when it returns.
+**Session title and fixed event body.** The system notification uses the session title as its title
+— the same title the window already shows — and one fixed event line as its body: approval, question,
+plan review, or turn finished. A summary uses only an integer count. The body never adds message
+text, tool output, a path, or a credential; a generated title can repeat prompt content, the same
+exposure as the window title. The session id travels in the activation handler, not in the visible
+payload. A click calls `window.focus()`; for a single-session signal it then opens that session when
+the client's `uiWorkspace.openSession` service is available, and fronts only the window otherwise. A
+summary click only fronts the window and opens nothing. Showing a replacement for the same tag closes
+the previous notification, so a duplicated signal yields one notification. On the Desktop, a window
+hidden in the tray is restored by the tray, not by the page, so activation changes what the window
+shows when it returns.
 
 **Coalescing and rechecks.** Finished signals inside 5 s coalesce into one summary; waiting signals
 never coalesce. One sound plays per 5 s rate-limit window when at least one member qualifies, and a
@@ -407,7 +414,8 @@ and an empty batch delivers nothing.
 
 **Preferences.** Settings → General gets one row with the master, sound, and system switches, plus
 one control that requests the browser permission while it is unset and the denied reason when it is
-blocked. All three default on and persist in the page under `dsh-setup-notifications`; a malformed
+blocked. Turning the system switch off leaves a signal that fires while the window is away to the
+in-app notice. All three default on and persist in the page under `dsh-setup-notifications`; a malformed
 value resets, and a blocked or missing page store falls back to the three in-memory defaults so
 delivery and changes keep working for the current page. The sound stays silent until the first click
 or key press unlocks the audio context.
