@@ -1616,7 +1616,15 @@ export async function workspaceFilePresence(
       for (;;) {
         const entry = await lstat(probe).catch(() => undefined)
         if (entry !== undefined) {
-          if (entry.isSymbolicLink()) return 'present'
+          if (entry.isSymbolicLink()) {
+            // A link that resolves to a contained directory is only an ancestor:
+            // the missing child beneath it is confirmed absence. A dangling or
+            // outside link is a publication identity, never absence.
+            const resolved = await realpath(probe).catch(() => undefined)
+            if (resolved === undefined || !isInside(root, resolved)) return 'present'
+            const info = await stat(resolved).catch(() => undefined)
+            return info?.isDirectory() === true ? 'absent' : 'unreadable'
+          }
           if (!entry.isDirectory()) return 'unreadable'
           const directory = await realpath(probe).catch(() => undefined)
           return directory !== undefined && (directory === root || isInside(root, directory))

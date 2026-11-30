@@ -28,6 +28,7 @@ import {
   uncoveredDueReviews,
 } from '../src/host/review-status.ts'
 import { createRun, type RunStep, type WorkflowRun } from '../src/host/runs.ts'
+import { sectionRecordId } from '../src/host/tasks.ts'
 
 /**
  * The review read model: the whole-spec record at its digest and the portable
@@ -1031,6 +1032,42 @@ describe('due review units', () => {
         [],
       ),
     ).toEqual([sectionDue])
+  })
+
+  it('derives a public unit key from the section hash, never raw heading text', () => {
+    const workspace = '/tmp/workflows-status-keys'
+    const definition = loadShippedDefinitions().find((entry) => entry.id === 'task-review')
+    if (definition === undefined) throw new Error('the task-review definition is missing')
+    const heading = '1.1 Secret heading mentioning /tmp/private/workspace'
+    const run = createRun({
+      definition: 'task-review',
+      trigger: 'fs.change',
+      session: 'session-1',
+      workspace,
+      context: {
+        name: CHANGE,
+        taskId: '0123456789abcdef',
+        section: heading,
+        sectionTitle: heading,
+        taskIds: ['0123456789abcdef'],
+      },
+      steps: ['review', 'complete-review'],
+      now: 1_000,
+    })
+    const entry = settled(
+      workspace,
+      {
+        run,
+        verdict: 'FINDINGS',
+        findings: 0,
+        classes: [],
+        attempt: 1,
+        settledAt: 2_000,
+      },
+      [definition],
+    )
+    expect(entry?.unitKey).toBe(`section:${sectionRecordId(heading)}`)
+    expect(entry?.unitKey).not.toContain('private')
   })
 
   it('matches a due unit by stable key when the display label truncates', () => {

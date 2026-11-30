@@ -1327,6 +1327,17 @@ describe('the review unit steer', () => {
     )
   })
 
+  it('serializes a quoted section selector as a parseable JSON string', () => {
+    const task = { id: '0123456789abcdef', number: '1.1', text: 'Task', checked: true }
+    const key = '1. "Quoted" lane'
+    const text = reviewUnitText('change-a', {
+      section: { key, title: 'Quoted' },
+      covered: [task],
+      missing: [task],
+    })
+    expect(text).toContain(`section: ${JSON.stringify(key)}`)
+  })
+
   it('keeps a settled verdict, digest, and action when the task text is long', () => {
     const long = 'x'.repeat(315)
     const task = { id: '0123456789abcdef', number: '1.1', text: long, checked: true }

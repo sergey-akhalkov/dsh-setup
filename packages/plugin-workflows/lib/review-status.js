@@ -6,7 +6,7 @@ import { isInside } from './fs-change.js';
 import { checkedTaskLines, portableTaskReview, reviewerBinding, } from './parity.js';
 import { localRecordError } from './projection.js';
 import { concentratedFindingClasses, sanitizeReviewText } from './review.js';
-import { taskOf } from './tasks.js';
+import { sectionRecordId, taskOf } from './tasks.js';
 /**
  * The explicit start one due unit names, in the close gate's `reviewUnitText`
  * action format so the panel and the refusal steer agree. `selector` is a
@@ -255,11 +255,14 @@ export function sanitizeReviewTextForWorkspace(text, workspace, maximum = 2_000)
         safe = safe.replaceAll(root, '[path]');
     return sanitizeReviewText(safe, maximum);
 }
-/** The stable unit key a run's context names: a section key or one task id. */
+/** The stable unit key a run's context names: a section hash or one task id. */
 function unitKeyOf(context) {
     const section = context.section;
-    if (typeof section === 'string' && section !== '')
-        return `section:${section}`;
+    if (typeof section === 'string' && section !== '') {
+        // The public row carries only the synthetic record id, never headline text
+        // that a display sanitizer has not seen.
+        return `section:${sectionRecordId(section)}`;
+    }
     const taskId = context.taskId;
     if (typeof taskId === 'string' && taskId !== '')
         return `task:${taskId}`;
@@ -501,7 +504,7 @@ export async function settledFromRecords(workspace, definitions) {
             const unit = scope === 'task' ? 'tasks' : phase === 'integration' ? 'integration' : 'spec';
             const label = nonEmpty(raw.sectionTitle) ?? taskId;
             const unitKey = section !== undefined
-                ? `section:${section}`
+                ? `section:${sectionRecordId(section)}`
                 : taskId !== undefined
                     ? `task:${taskId}`
                     : undefined;

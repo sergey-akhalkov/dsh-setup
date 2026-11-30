@@ -727,6 +727,43 @@ describe('review recovery classes', () => {
     expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('open')
   })
 
+  it('recovers from a portable approval when a contained directory link holds no record', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await approvedWorkspace()
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const run = createRun({
+      definition: 'task-review',
+      trigger: 'fs.change',
+      session: CRASHED_SESSION,
+      workspace,
+      context: {
+        name: 'auth',
+        taskId: TASK_ID,
+        section: '1',
+        sectionTitle: '1. Engine',
+        taskIds: [TASK_ID],
+      },
+      steps: ['review', 'complete-review'],
+      now: 1_000,
+    })
+    await writeRun(workspace, run, auth)
+    const parent = join(workspace, '.dsh', 'workflows', 'records', 'task-review', 'auth')
+    const contained = join(parent, 'contained-tasks')
+    await mkdir(contained, { recursive: true })
+    await symlink(contained, join(parent, 'tasks'), 'junction')
+    apply(fakeHost(workspace).ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+    })
+    const settled = await waitForRun(workspace, run.id, (current) => current.status !== 'running')
+    // The link's target is inside the workspace and holds no record: the
+    // publication is genuinely absent, so the portable approval recovers it.
+    expect(settled.status).toBe('completed')
+    expect(settled.steps.find((step) => step.id === 'review')?.evidence).toMatchObject({
+      kind: 'record',
+      path: `openspec/changes/auth/reviews/${TASK_ID}.json`,
+    })
+  })
+
   it('keeps a retryable start ERROR retry-eligible instead of blocking it', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await plainWorkspace()

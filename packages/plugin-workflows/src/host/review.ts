@@ -1634,13 +1634,27 @@ export async function provisionalReviewSteps(
   return steps
 }
 
+/** The verified publication a step settled from, or none when it stays unsettled. */
+interface SettledFromRecord {
+  readonly run: WorkflowRun
+  readonly settled?: SettledReviewRound
+}
+
+const roundOf = (record: ReviewRecord, recordPath: string): SettledReviewRound => ({
+  record,
+  verdict: record.verdict,
+  digest: record.digest,
+  recordPath,
+  covered: record.taskIds ?? (record.taskId === undefined ? [] : [record.taskId]),
+})
+
 /** Settle a review step from the record it just wrote. */
 async function settleFromRecord(
   input: ReviewRunInput,
   record: ReviewRecord,
   recordPath: string,
   now: number,
-): Promise<WorkflowRun> {
+): Promise<SettledFromRecord> {
   const declared = input.step.evidence ?? { kind: 'declaration' }
   const check = await verifyEvidence(declared, input.context)
   // The step settles only from the record this run just wrote, never from an
@@ -1649,9 +1663,14 @@ async function settleFromRecord(
   // digest can replace it between write and verification.
   let persisted: ReviewRecord | undefined
   try {
-    persisted = JSON.parse(
-      await readFile(join(input.context.workspace, recordPath), 'utf8'),
-    ) as ReviewRecord
+    // The publisher's own bounded, workspace-contained read: a linked or
+    // oversized record is never publication proof.
+    const read = await readWorkspaceFile(
+      input.context.workspace,
+      recordPath,
+      MAX_REVIEW_RECORD_BYTES,
+    )
+    persisted = read === undefined ? undefined : (JSON.parse(read.text) as ReviewRecord)
   } catch {
     persisted = undefined
   }
@@ -1668,11 +1687,14 @@ async function settleFromRecord(
   // Only a PASS completes the step. The task-review contract also accepts an
   // ERROR, so a bound ERROR must not be stored as a PASS settlement.
   if (bound && record.verdict === 'PASS') {
-    return settleStep(input.run, input.step.id, 'done', {
-      at: now,
-      evidence: check.evidence,
-      settlement: { verdict: 'PASS', findings: 0, classes: '' },
-    })
+    return {
+      run: settleStep(input.run, input.step.id, 'done', {
+        at: now,
+        evidence: check.evidence,
+        settlement: { verdict: 'PASS', findings: 0, classes: '' },
+      }),
+      settled: roundOf(record, recordPath),
+    }
   }
   if (!samePublication) {
     // Another run replaced the publication this attempt wrote: settle from the
@@ -1691,12 +1713,17 @@ async function settleFromRecord(
       ...(input.step.review?.scope === 'task' ? {} : { digests: [record.digest] }),
     }).catch(() => undefined)
     if (replacement !== undefined && replacement.verdict !== 'PASS') {
-      return settleStoredReviewRound({ ...input, now, settled: replacement })
+      return {
+        run: await settleStoredReviewRound({ ...input, now, settled: replacement }),
+        settled: replacement,
+      }
     }
-    return settleStep(input.run, input.step.id, 'blocked', {
-      at: now,
-      reason: `the review record at ${recordPath} was replaced by another publication; this attempt stays unsettled`,
-    })
+    return {
+      run: settleStep(input.run, input.step.id, 'blocked', {
+        at: now,
+        reason: `the review record at ${recordPath} was replaced by another publication; this attempt stays unsettled`,
+      }),
+    }
   }
   // An ERROR that otherwise matches the step's record contract is provisional
   // turn-close evidence: only a PASS completes the step, so the close stays
@@ -1721,19 +1748,22 @@ async function settleFromRecord(
           },
         )}`
       : `the review returned ERROR${failureClass}; the step stays incomplete without approval or completion, the close is allowed with the failure visible, and the next close retries the review: ${detail.slice(0, 160)}`
-    return settleStep(input.run, input.step.id, 'failed', {
-      at: now,
-      reason,
-      evidence: { kind: 'record', path: recordPath, digest: record.digest },
-      settlement: {
-        verdict: 'ERROR',
-        findings: record.findings.length,
-        classes: concentratedClassText(concentratedFindingClasses(record.findings)) ?? '',
-      },
-      // The record's class is the attempt's fact: it keeps the retry budget and
-      // the refusal diagnostic consistent across the lifecycle write.
-      ...(typeof record.failureClass === 'string' ? { failureClass: record.failureClass } : {}),
-    })
+    return {
+      run: settleStep(input.run, input.step.id, 'failed', {
+        at: now,
+        reason,
+        evidence: { kind: 'record', path: recordPath, digest: record.digest },
+        settlement: {
+          verdict: 'ERROR',
+          findings: record.findings.length,
+          classes: concentratedClassText(concentratedFindingClasses(record.findings)) ?? '',
+        },
+        // The record's class is the attempt's fact: it keeps the retry budget and
+        // the refusal diagnostic consistent across the lifecycle write.
+        ...(typeof record.failureClass === 'string' ? { failureClass: record.failureClass } : {}),
+      }),
+      settled: roundOf(record, recordPath),
+    }
   }
   const reason =
     record.verdict === 'FINDINGS'
@@ -1741,17 +1771,22 @@ async function settleFromRecord(
       : !check.ok
         ? `the review record at ${recordPath} does not satisfy the step: ${check.failure.detail}`
         : `the verified evidence is not the record this review wrote at ${recordPath}; the step stays open`
-  return settleStep(input.run, input.step.id, 'blocked', {
-    at: now,
-    reason,
-    evidence: { kind: 'record', path: recordPath, digest: record.digest },
-    settlement: {
-      verdict: record.verdict === 'PASS' ? 'PASS' : record.verdict,
-      findings: record.findings.length,
-      classes: concentratedClassText(concentratedFindingClasses(record.findings)) ?? '',
-    },
-    ...(typeof record.failureClass === 'string' ? { failureClass: record.failureClass } : {}),
-  })
+  return {
+    run: settleStep(input.run, input.step.id, 'blocked', {
+      at: now,
+      reason,
+      evidence: { kind: 'record', path: recordPath, digest: record.digest },
+      settlement: {
+        verdict: record.verdict === 'PASS' ? 'PASS' : record.verdict,
+        findings: record.findings.length,
+        classes: concentratedClassText(concentratedFindingClasses(record.findings)) ?? '',
+      },
+      ...(typeof record.failureClass === 'string' ? { failureClass: record.failureClass } : {}),
+    }),
+    // A refused PASS candidate is not a verified publication; its verdict must
+    // not drive queue completion or the settlement notification.
+    ...(record.verdict === 'PASS' ? {} : { settled: roundOf(record, recordPath) }),
+  }
 }
 
 /** One stored verdict that settles its review unit for the round it reviewed. */
@@ -2106,7 +2141,8 @@ async function writeErrorRecord(
   // An accepted ERROR is usable evidence for an intermediate close: settle the
   // step from the record and let the gate refuse a PASS-dependent close. The
   // run names the failure and the next action; it never approves.
-  const run = consumeReviewRequest(await settleFromRecord(input, failed, written.path, now))
+  const settled = await settleFromRecord(input, failed, written.path, now)
+  const run = consumeReviewRequest(settled.run)
   return { run, record: failed, recordPath: written.path, error }
 }
 /** The review identity every attempt carries before a verdict exists. */
@@ -2879,8 +2915,17 @@ export async function publishReviewOutcome(
       error: local.error,
     }
   }
-  const run = consumeReviewRequest(await settleFromRecord(input, published, local.path, now))
-  return { run, record: published, recordPath: local.path }
+  const settled = await settleFromRecord(input, published, local.path, now)
+  const run = consumeReviewRequest(settled.run)
+  // The verified publication the step settled from — candidate or replacement.
+  // An unsettled attempt returns none, so completion and notifications never
+  // read the original candidate.
+  return {
+    run,
+    ...(settled.settled === undefined
+      ? {}
+      : { record: settled.settled.record, recordPath: settled.settled.recordPath }),
+  }
 }
 
 /**

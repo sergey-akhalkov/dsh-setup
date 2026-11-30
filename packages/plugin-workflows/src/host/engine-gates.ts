@@ -464,7 +464,7 @@ export function reviewUnitText(
       settledNote === undefined
         ? `task "${task.number} ${task.text}" (${task.id}) has no ${rule} PASS`
         : `task (${task.id}) ${settledNote}${classSuffix}; "${clipped(task.text, 80)}"`
-    const selector = `task: "${task.id}"`
+    const selector = `task: ${JSON.stringify(task.id)}`
     return settled === undefined
       ? clampUnitText(head, action(selector))
       : clampSettledUnitText(head, action(selector))
@@ -473,7 +473,7 @@ export function reviewUnitText(
     settledNote === undefined
       ? `section "${clipped(section.key, 40)}" (${clipped(section.title, 60)}) is one lane unit; covered checked tasks ${boundedNumbers(unit.covered)}; missing a ${rule} PASS: ${boundedNumbers(unit.missing)}`
       : `section "${clipped(section.key, 40)}" ${settledNote}${classSuffix}; "${clipped(section.title, 60)}"; covered checked tasks ${boundedNumbers(unit.covered)}`
-  const selector = `section: "${section.key}"`
+  const selector = `section: ${JSON.stringify(section.key)}`
   return settled === undefined
     ? clampUnitText(head, action(selector))
     : clampSettledUnitText(head, action(selector))
