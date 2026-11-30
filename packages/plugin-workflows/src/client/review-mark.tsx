@@ -2,6 +2,7 @@ import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import { type ReactNode, useEffect, useState } from 'react'
 import {
   type LiveReviewState,
+  openReviewEntries,
   reviewMarkView,
   sameEntries,
   sessionEntries,
@@ -64,9 +65,7 @@ export function useLiveReviews(
   sessionId: string | undefined,
   options?: { readonly active?: boolean },
 ): readonly LiveReviewEntry[] {
-  return useReviewFeed(sessionId, options).filter(
-    (entry): entry is LiveReviewEntry => entry.state !== 'settled',
-  )
+  return openReviewEntries(useReviewFeed(sessionId, options))
 }
 
 const MARK_CSS = `

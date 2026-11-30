@@ -1,5 +1,5 @@
-import { readFile, realpath, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { join, relative } from 'node:path'
 import { CHANGE_NAME } from './command-parse.js'
 import type { Definition, Step } from './definitions.js'
 import { currentSpecDigest, readWorkspaceFile } from './evidence.js'
@@ -12,7 +12,7 @@ import {
   type TaskLine,
 } from './parity.js'
 import { localRecordError } from './projection.js'
-import { sanitizeReviewText } from './review.js'
+import { concentratedFindingClasses, sanitizeReviewText } from './review.js'
 import type { WorkflowRun } from './runs.js'
 import { taskOf } from './tasks.js'
 import type { ReviewLiveness } from './tools.js'
@@ -66,7 +66,7 @@ export interface ReviewLiveEntry {
   readonly since: string
   /** The installed definition's display name, when the workspace has it. */
   readonly title?: string
-  /** The bounded, path-redacted input prompt of the running attempt. */
+  /** The bounded, path-redacted assignment preview of the running attempt. */
   readonly prompt?: string
 }
 
@@ -77,7 +77,7 @@ export interface ReviewFindingClassCount {
 }
 
 /** One settled review the header panel keeps until the owner clears it. */
-export interface ReviewSettledEntry extends Omit<ReviewLiveEntry, 'state'> {
+export interface ReviewSettledEntry extends Omit<ReviewLiveEntry, 'state' | 'prompt'> {
   readonly state: 'settled'
   /** The installed definition's display name; the definition id when unknown. */
   readonly title: string
@@ -103,9 +103,10 @@ export interface ReviewSettlementFacts {
   readonly findings: number
   readonly classes: readonly ReviewFindingClassCount[]
   readonly attempt: number
+  /** The executing review step, when the scheduler observed it. */
+  readonly stepId?: string
   /** Epoch milliseconds when the settlement was observed. */
   readonly settledAt: number
-  readonly prompt?: string
 }
 
 /** One pending review the host's #7 liveness projection still reports. */
@@ -122,8 +123,8 @@ export interface ReviewLiveSource {
   candidatesFor(workspace: string): readonly ReviewLiveCandidate[]
   /** The installed definitions of one workspace, for the review step's scope. */
   definitionsFor(workspace: string): readonly Definition[]
-  /** The current attempt's rendered prompt for a running review, if any. */
-  promptFor?(runId: string): string | undefined
+  /** The current attempt's bounded assignment preview for a running review. */
+  previewFor?(runId: string): string | undefined
 }
 
 /** The host service a feature plugin reads as `workflowsReviewStatus`. */
@@ -147,6 +148,13 @@ const MAX_LABEL = 80
 
 /** Most finding classes the retained settled entry names. */
 const MAX_CLASSES = 3
+
+/** The documented bound on retained settlements in the review feed. */
+export const MAX_RETAINED_REVIEWS = 200
+
+/** Bounds on the durable record scan behind the retained feed. */
+const MAX_RECORD_FILES = 1_000
+const MAX_RECORD_DEPTH = 6
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -316,6 +324,23 @@ export function redactReviewLabel(text: string, workspace: string): string | und
   return bounded === '' ? undefined : bounded
 }
 
+/**
+ * Workspace-aware, credential-aware redaction with a separate length cap: the
+ * exact workspace is replaced first (so a path adjacent to punctuation still
+ * matches), then the shared sanitizer redacts credentials and drive/UNC paths
+ * before the length bound is applied.
+ */
+export function sanitizeReviewTextForWorkspace(
+  text: string,
+  workspace: string,
+  maximum = 2_000,
+): string {
+  const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '')
+  let safe = workspace === '' ? text : text.replaceAll(workspace, '[path]')
+  if (root.length > 1) safe = safe.replaceAll(root, '[path]')
+  return sanitizeReviewText(safe, maximum)
+}
+
 /** The bounded unit label: a section title, or a task number and text for one task. */
 function labelOf(
   workspace: string,
@@ -352,7 +377,7 @@ export function live(workspace: string, source: ReviewLiveSource): ReviewLiveEnt
     const stored = step === undefined ? undefined : run.steps.find((entry) => entry.id === step.id)
     if (definition === undefined || step === undefined || stored === undefined) continue
     const label = labelOf(workspace, change, run.context)
-    const prompt = source.promptFor?.(run.id)
+    const preview = source.previewFor?.(run.id)
     const entry: ReviewLiveEntry = {
       session: run.session,
       runId: run.id,
@@ -361,7 +386,7 @@ export function live(workspace: string, source: ReviewLiveSource): ReviewLiveEnt
       unit: unitOf(step),
       ...(label === undefined ? {} : { label }),
       title: definition.name,
-      ...(prompt === undefined ? {} : { prompt: sanitizeReviewText(prompt) }),
+      ...(preview === undefined ? {} : { prompt: sanitizeReviewText(preview) }),
       state: starting ? 'starting' : liveness.state,
       attempt: stored.attempts ?? liveness.attempt ?? 1,
       since: new Date(stored.requestedAt ?? run.updatedAt).toISOString(),
@@ -376,8 +401,8 @@ export function live(workspace: string, source: ReviewLiveSource): ReviewLiveEnt
 
 /**
  * One settled review for the retained header panel. A run without its definition
- * or review step builds no entry; the prompt is bounded and path-redacted here
- * because the scheduler hands over the raw rendered text.
+ * or review step builds no entry, and a settlement never retains the live prompt
+ * preview: that window closes with the review.
  */
 export function settled(
   workspace: string,
@@ -391,7 +416,6 @@ export function settled(
   const step = definition?.steps.find((entry) => entry.executor === 'review')
   if (definition === undefined || step === undefined) return undefined
   const label = labelOf(workspace, change, run.context)
-  const prompt = facts.prompt === undefined ? undefined : sanitizeReviewText(facts.prompt)
   return {
     session: run.session,
     runId: run.id,
@@ -407,6 +431,123 @@ export function settled(
     findings: Math.max(0, facts.findings),
     classes: facts.classes.slice(0, MAX_CLASSES),
     settledAt: new Date(facts.settledAt).toISOString(),
-    ...(prompt === undefined || prompt === '' ? {} : { prompt }),
   }
+}
+
+async function recordFiles(root: string): Promise<string[]> {
+  const files: string[] = []
+  const walk = async (directory: string, depth: number): Promise<void> => {
+    if (depth > MAX_RECORD_DEPTH || files.length >= MAX_RECORD_FILES) return
+    const entries = await readdir(directory, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (files.length >= MAX_RECORD_FILES) return
+      const path = join(directory, entry.name)
+      if (entry.isDirectory()) await walk(path, depth + 1)
+      else if (entry.isFile() && entry.name.endsWith('.json')) files.push(path)
+    }
+  }
+  await walk(root, 0)
+  return files
+}
+
+function recordDefinition(
+  definitions: readonly Definition[],
+  record: Readonly<Record<string, unknown>>,
+): Definition | undefined {
+  const names = [nonEmpty(record.definition), nonEmpty(record.rule)].filter(
+    (value): value is string => value !== undefined,
+  )
+  return definitions.find(
+    (entry) =>
+      names.includes(entry.id) ||
+      (entry.settings.gateIdentity !== undefined && names.includes(entry.settings.gateIdentity)),
+  )
+}
+
+/** Merge the in-memory tail with the durable records: first by run id wins, newest settlement first. */
+export function mergeSettledReviews(
+  memory: readonly ReviewSettledEntry[],
+  durable: readonly ReviewSettledEntry[],
+  cap = MAX_RETAINED_REVIEWS,
+): ReviewSettledEntry[] {
+  const byRun = new Map<string, ReviewSettledEntry>()
+  for (const entry of [...memory, ...durable]) {
+    if (!byRun.has(entry.runId)) byRun.set(entry.runId, entry)
+  }
+  return [...byRun.values()]
+    .sort((left, right) => Date.parse(right.settledAt) - Date.parse(left.settledAt))
+    .slice(0, cap)
+}
+
+/**
+ * The durable settled tail: terminal review records under
+ * `.dsh/workflows/records/**`, newest settlement first, deduplicated by run id
+ * and bounded to MAX_RETAINED_REVIEWS. The read is tolerant and stays inside the
+ * workspace; a malformed, linked, or oversized record is skipped.
+ */
+export async function settledFromRecords(
+  workspace: string,
+  definitions: readonly Definition[],
+): Promise<ReviewSettledEntry[]> {
+  const files = await recordFiles(join(workspace, '.dsh', 'workflows', 'records'))
+  const entries: ReviewSettledEntry[] = []
+  for (const file of files) {
+    const read = await readWorkspaceFile(workspace, relative(workspace, file).replaceAll('\\', '/'))
+    if (read === undefined) continue
+    let raw: unknown
+    try {
+      raw = JSON.parse(read.text)
+    } catch {
+      continue
+    }
+    if (!isRecord(raw)) continue
+    const verdict = raw.verdict
+    if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR') continue
+    const change = nonEmpty(raw.change)
+    const settledAt = nonEmpty(raw.time)
+    if (
+      change === undefined ||
+      !CHANGE_NAME.test(change) ||
+      settledAt === undefined ||
+      !Number.isFinite(Date.parse(settledAt))
+    ) {
+      continue
+    }
+    const key = nonEmpty(raw.definition) ?? nonEmpty(raw.rule) ?? 'review'
+    const definition = recordDefinition(definitions, raw)
+    const scope = raw.scope === 'task' ? 'task' : 'whole'
+    const taskId = nonEmpty(raw.taskId)
+    const section = nonEmpty(raw.section)
+    const phase = nonEmpty(raw.phase)
+    const unit = scope === 'task' ? 'tasks' : phase === 'integration' ? 'integration' : 'spec'
+    const label = nonEmpty(raw.sectionTitle) ?? taskId
+    const findings = Array.isArray(raw.findings) ? raw.findings : []
+    const attempt = typeof raw.attempts === 'number' && raw.attempts >= 1 ? raw.attempts : 1
+    entries.push({
+      session: nonEmpty(raw.session) ?? '',
+      runId:
+        nonEmpty(raw.runId) ?? `record:${key}:${change}:${phase ?? ''}:${taskId ?? section ?? ''}`,
+      change,
+      definition: key,
+      unit,
+      ...(label === undefined ? {} : { label }),
+      title: definition?.name ?? key,
+      state: 'settled',
+      attempt,
+      since: settledAt,
+      verdict,
+      findings: findings.length,
+      classes: concentratedFindingClasses(findings as readonly { class?: unknown }[]).classes,
+      settledAt,
+    })
+  }
+  const seen = new Set<string>()
+  return entries
+    .sort((left, right) => Date.parse(right.settledAt) - Date.parse(left.settledAt))
+    .filter((entry) => {
+      if (seen.has(entry.runId)) return false
+      seen.add(entry.runId)
+      return true
+    })
+    .slice(0, MAX_RETAINED_REVIEWS)
 }

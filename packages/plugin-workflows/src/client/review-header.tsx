@@ -17,17 +17,20 @@ import {
   useRef,
   useState,
 } from 'react'
+import {
+  dismissedFromStorageEvent,
+  publishDismissed,
+  readDismissed,
+  subscribeDismissed,
+} from './review-dismissed.ts'
 import { useReviewFeed } from './review-mark.tsx'
 import {
-  MAX_DISMISSED,
   orderReviews,
-  parseDismissed,
   reviewFocusIndex,
   reviewRowView,
   reviewSignature,
   reviewTabIndex,
   reviewTriggerView,
-  serializeDismissed,
   visibleReviews,
 } from './review-panel-view.ts'
 import type { ReviewEntry } from './review-store.ts'
@@ -42,26 +45,6 @@ import type { ReviewEntry } from './review-store.ts'
  * clear the finished tail. Dismissals are remembered by run id plus status, so
  * a review that settles again after being cleared reappears.
  */
-
-const STORAGE_KEY = 'dsh-setup-workflows-reviews-dismissed'
-
-function readDismissed(): string[] {
-  try {
-    if (typeof window === 'undefined') return []
-    return parseDismissed(window.localStorage.getItem(STORAGE_KEY))
-  } catch {
-    return []
-  }
-}
-
-function writeDismissed(dismissed: ReadonlySet<string>): void {
-  try {
-    if (typeof window === 'undefined') return
-    window.localStorage.setItem(STORAGE_KEY, serializeDismissed(dismissed))
-  } catch {
-    // Remembering the panel's dismissed rows is optional; the page still hides them.
-  }
-}
 
 /** The `conversation.session.header.actions` occupant. */
 export function ReviewHeader(props: {
@@ -82,16 +65,16 @@ export function ReviewsControl(props: {
   const { t } = props
   const [open, setOpen] = useState(false)
   const [expandedKey, setExpandedKey] = useState<string | undefined>(undefined)
-  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(
-    () => new Set(readDismissed().slice(0, MAX_DISMISSED)),
-  )
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set(readDismissed()))
   const [copiedKey, setCopiedKey] = useState<string | undefined>(undefined)
+  const [placement, setPlacement] = useState<
+    { top: number; left: number; width: number; maxHeight: number } | undefined
+  >(undefined)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const activityId = useId()
   const panelId = `${activityId}-panel`
-  const anchorName = `--dsh-wf-reviews-${activityId.replaceAll(':', '')}`
 
   const view = reviewTriggerView(props.entries, dismissed, t)
   const rows = orderReviews(visibleReviews(props.entries, dismissed))
@@ -102,7 +85,78 @@ export function ReviewsControl(props: {
     if (!next) setExpandedKey(undefined)
   }, [])
 
+  // Another mounted header control (or another tab) applies the same merged set.
+  useEffect(() => {
+    const apply = (next: readonly string[]): void => {
+      setDismissed(new Set(next))
+    }
+    const unsubscribe = subscribeDismissed(apply)
+    const onStorage = (event: StorageEvent): void => {
+      const next = dismissedFromStorageEvent(event)
+      if (next !== undefined) apply(next)
+    }
+    if (typeof window !== 'undefined') window.addEventListener('storage', onStorage)
+    return () => {
+      unsubscribe()
+      if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage)
+    }
+  }, [])
+
   useDismissOnOutsidePointer(rootRef, open, changeOpen)
+
+  /** Explicit viewport placement: the host header cannot rely on CSS anchors. */
+  const measure = useCallback((): void => {
+    if (typeof document === 'undefined') return
+    const trigger = triggerRef.current
+    if (trigger === null) return
+    const rect = trigger.getBoundingClientRect()
+    const root = document.documentElement
+    const viewportWidth = root?.clientWidth ?? 1024
+    const viewportHeight = root?.clientHeight ?? 768
+    const margin = 8
+    const width = Math.min(460, Math.max(240, viewportWidth - margin * 2))
+    const left = Math.min(
+      Math.max(margin, rect.right - width),
+      Math.max(margin, viewportWidth - width - margin),
+    )
+    const below = rect.bottom + 5
+    const above = rect.top - 5
+    const roomBelow = viewportHeight - below - margin
+    const roomAbove = above - margin
+    const menuHeight = Math.min(480, viewportHeight - margin * 2)
+    const placeBelow = roomBelow >= Math.min(240, roomAbove) || roomAbove < 160
+    const maxHeight = Math.max(160, Math.min(menuHeight, placeBelow ? roomBelow : roomAbove))
+    const top = placeBelow ? below : Math.max(margin, above - maxHeight)
+    setPlacement({ top, left, width, maxHeight })
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    measure()
+  }, [open, measure])
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return undefined
+    const update = (): void => measure()
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
+  }, [open, measure])
+
+  // Opening and every row-set change keep focus inside the panel: the first row,
+  // or the dialog itself when the panel is empty or its last row was cleared.
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return
+    const menu = menuRef.current
+    if (menu === null) return
+    const active = document.activeElement
+    if (active !== null && menu.contains(active)) return
+    const target = menu.querySelector<HTMLElement>('[data-review-row]') ?? menu
+    target.focus()
+  }, [open, rows.length, placement])
 
   // Escape works from the whole page (a click-opened panel keeps focus in the
   // header) and returns focus to the trigger; the panel's Tab cycle stays inside.
@@ -128,19 +182,21 @@ export function ReviewsControl(props: {
   const dismiss = (entry: ReviewEntry): void => {
     const next = new Set(dismissed)
     next.add(reviewSignature(entry))
-    setDismissed(next)
-    writeDismissed(next)
+    publishDismissed(next)
   }
 
   const clearFinished = (): void => {
     const next = new Set(dismissed)
     for (const entry of finished) next.add(reviewSignature(entry))
-    setDismissed(next)
-    writeDismissed(next)
+    publishDismissed(next)
   }
 
   const focusFirstRow = (): void => {
-    queueMicrotask(() => menuRef.current?.querySelector<HTMLElement>('[data-review-row]')?.focus())
+    queueMicrotask(() => {
+      const menu = menuRef.current
+      const target = menu?.querySelector<HTMLElement>('[data-review-row]') ?? menu
+      target?.focus()
+    })
   }
 
   const copyPrompt = (text: string, key: string): void => {
@@ -159,6 +215,12 @@ export function ReviewsControl(props: {
     }
   }
 
+  /** Buttons that can actually take focus: hidden detail controls are excluded. */
+  const focusableButtons = (menu: HTMLElement): HTMLElement[] =>
+    [...menu.querySelectorAll<HTMLElement>('button:not(:disabled)')].filter(
+      (button) => button.offsetParent !== null || button.getClientRects().length > 0,
+    )
+
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -168,8 +230,13 @@ export function ReviewsControl(props: {
     }
     const menu = menuRef.current
     if (menu === null || typeof document === 'undefined') return
-    const focusables = [...menu.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+    const focusables = focusableButtons(menu)
     if (event.key === 'Tab') {
+      if (focusables.length === 0) {
+        event.preventDefault()
+        menu.focus()
+        return
+      }
       const current = focusables.indexOf(document.activeElement as HTMLElement)
       const next = reviewTabIndex(event.shiftKey, current, focusables.length)
       if (next !== undefined) {
@@ -201,7 +268,7 @@ export function ReviewsControl(props: {
   }
 
   return (
-    <div className="dsh-wf-reviews" ref={rootRef} style={{ anchorName }}>
+    <div className="dsh-wf-reviews" ref={rootRef}>
       <style>{PANEL_CSS}</style>
       <Tooltip label={view.label} disabled={open} delayMs={500} portal side="bottom">
         <Button
@@ -215,17 +282,30 @@ export function ReviewsControl(props: {
           aria-describedby={view.spinner ? activityId : undefined}
           onClick={() => changeOpen(!open)}
           onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              // Keyboard activation is handled here so the panel is guaranteed
+              // to open instead of relying on the synthesized click.
+              event.preventDefault()
+              changeOpen(!open)
+              return
+            }
             if (event.key === 'ArrowDown') {
               event.preventDefault()
               changeOpen(true)
               focusFirstRow()
               return
             }
-            if (event.key !== 'Tab' || event.shiftKey || !open) return
-            const first = menuRef.current?.querySelector<HTMLElement>('button:not(:disabled)')
-            if (first === null || first === undefined) return
+            if (event.key !== 'Tab' || !open) return
+            const menu = menuRef.current
+            if (menu === null) return
+            const focusables = focusableButtons(menu)
             event.preventDefault()
-            first.focus()
+            if (focusables.length === 0) {
+              menu.focus()
+              return
+            }
+            const target = event.shiftKey ? focusables[focusables.length - 1] : focusables[0]
+            target?.focus()
           }}
         >
           <span className="dsh-wf-reviews-activity" aria-hidden="true">
@@ -243,11 +323,16 @@ export function ReviewsControl(props: {
           {t('panel.status.running')}
         </span>
       ) : null}
-      {open ? (
+      {open && placement !== undefined ? (
         <MenuSurface
           ref={menuRef}
           className="dsh-wf-reviews-menu"
-          style={{ positionAnchor: anchorName }}
+          style={{
+            top: placement.top,
+            left: placement.left,
+            width: placement.width,
+            maxHeight: placement.maxHeight,
+          }}
           role="dialog"
           tabIndex={-1}
           aria-label={t('panel.aria')}
@@ -364,6 +449,8 @@ const PANEL_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  box-sizing: border-box;
+  height: 28px;
   min-height: 28px;
   padding: 3px 2px;
   border: 0;
@@ -390,8 +477,11 @@ const PANEL_CSS = `
 .dsh-wf-reviews-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
 @container (max-width: 460px) {
   .dsh-wf-reviews-trigger .dsh-wf-reviews-compact-icon { display: block; }
-  .dsh-wf-reviews-trigger .dsh-wf-reviews-live-dot { display: none; }
   .dsh-wf-reviews-trigger .dsh-wf-reviews-count { display: none; }
+  /* The live spinner is the status at every width; only the static glyph yields. */
+  .dsh-wf-reviews-trigger:has(.dsh-wf-reviews-live-dot) .dsh-wf-reviews-compact-icon {
+    display: none;
+  }
   .dsh-wf-reviews-trigger {
     box-sizing: border-box;
     width: 28px;
@@ -412,25 +502,16 @@ const PANEL_CSS = `
 }
 .dsh-wf-reviews-menu {
   position: fixed;
-  z-index: 100;
+  z-index: 1000;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  width: 460px;
-  max-width: min(520px, calc(100vw - 32px));
-  max-height: min(480px, calc(100dvh - 140px));
+  max-width: calc(100vw - 16px);
   overflow: hidden;
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
   box-shadow: var(--dsw-elevation-prominent);
-  position-area: none;
-  top: max(12px, calc(anchor(bottom) + 5px));
-  bottom: 12px;
-  left: max(12px, anchor(left));
-  right: 12px;
-  position-try-fallbacks: --dsh-wf-reviews-window, --dsh-wf-reviews-opposite, --dsh-wf-reviews-viewport;
-  height: fit-content;
   min-height: 0;
   margin: 0;
 }
@@ -591,26 +672,5 @@ const PANEL_CSS = `
 @media (hover: hover) { .dsh-wf-reviews-clear:hover { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-secondary); } }
 @media (prefers-reduced-motion: reduce) {
   .dsh-wf-reviews-chevron { transition: none; }
-}
-@position-try --dsh-wf-reviews-opposite {
-  top: auto;
-  bottom: calc(anchor(top) + 5px);
-}
-@position-try --dsh-wf-reviews-window {
-  position-area: none;
-  top: max(12px, calc(anchor(bottom) + 5px));
-  bottom: 12px;
-  left: 12px;
-  right: 12px;
-  margin: 0;
-  align-self: safe start;
-  justify-self: safe end;
-}
-@position-try --dsh-wf-reviews-viewport {
-  position-area: none;
-  inset: max(12px, var(--dsh-frame-overlay-top, 12px)) 12px 12px;
-  margin: 0;
-  align-self: safe start;
-  justify-self: safe end;
 }
 `

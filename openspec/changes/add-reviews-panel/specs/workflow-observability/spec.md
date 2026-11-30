@@ -6,9 +6,9 @@
 
 The plugin SHALL render one session-header item showing `N reviews` (singular `1 review`) with the
 engine's subagent and background-job geometry: a 28px trigger, 12px typography and spacing, a 14px
-ongoing spinner while a visible review is starting or running, a static review glyph otherwise, and
-the same narrow-width collapse. The item SHALL always be present; `0 reviews` opens an empty panel.
-Its accessible name SHALL name the visible count and the running and waiting counts.
+ongoing spinner while a visible review is starting or running (kept at narrow width), a static review
+glyph otherwise, and the same narrow-width collapse. The item SHALL always be present; `0 reviews`
+opens an empty panel. Click, Enter, and ArrowDown SHALL open the panel.
 
 #### Scenario: Reviews render as the engine counters do
 
@@ -20,36 +20,75 @@ Its accessible name SHALL name the visible count and the running and waiting cou
 - **WHEN** the session has no live, waiting, or retained settled review
 - **THEN** the header still shows `0 reviews` without a spinner, and opening it shows `No reviews yet`
 
+### Requirement: Review panel placement
+
+Clicking the header item SHALL toggle a fixed-position popover placed from the trigger's measured
+rectangle on open, resize, and scroll. Placement SHALL use explicit clamped top, left, width, and
+max-height values and MUST NOT rely on CSS `anchor()` or `position-anchor`.
+
+#### Scenario: The panel is placed without CSS anchors
+
+- **WHEN** the item opens at any header width
+- **THEN** the panel receives explicit clamped top, left, width, and max-height values measured from the trigger, updated on resize and scroll, and stays inside the viewport
+
 ### Requirement: Review panel rows
 
-Clicking the header item SHALL toggle an anchored popover listing the visible reviews newest-first.
-Each row SHALL show the review title and the change/spec under review on a second muted line, plus a
-status chip for running, waiting, `PASS`, `FINDINGS`, or `ERROR`. Expanding a settled row SHALL show
-the verdict summary, finding count, and repeated finding classes; expanding a running or waiting row
-SHALL show the bounded input prompt in monospace with a copy action.
-
-#### Scenario: A running review expands to its prompt
-
-- **WHEN** the owner expands a running review row that has a rendered prompt
-- **THEN** the expanded region shows the bounded prompt in monospace and a copy action
+The popover SHALL list the visible reviews newest-first. Each row SHALL show the review title and
+the change/spec under review on a second muted line, plus a status chip for running, waiting,
+`PASS`, `FINDINGS`, or `ERROR`. Expanding a settled row SHALL show the verdict summary, finding
+count, and repeated finding classes.
 
 #### Scenario: A settled review shows its verdict
 
 - **WHEN** the owner expands a settled `FINDINGS` row with two findings
 - **THEN** the expanded region shows the verdict summary with two findings and the repeated finding classes
 
-### Requirement: Review panel retention
+### Requirement: Review preview window
 
-The panel SHALL retain recently settled reviews in the host's bounded tail and the owner's
-dismissals in the browser, not discard a settlement when its polling entry ends. "Clear finished"
-SHALL hide every visible settled row, and a per-row dismiss SHALL hide that review. Dismissals SHALL
-be keyed by run id plus status, so a cleared running review reappears when it settles and a cleared
-settled row stays hidden. New reviews SHALL appear first.
+Expanding a running row SHALL show its bounded assignment preview in monospace with a copy action.
+The preview SHALL be built from change, scope, task or section, digest, and attempt before the length
+cap, excluding the bundled instruction body, prior findings, and diffs. A waiting row has no attempt of
+its own and SHALL show a pending message without copy; it MUST NOT show the covering run's preview.
+The preview SHALL be present on live entries only and released when the review settles.
+
+#### Scenario: A running review expands to its prompt
+
+- **WHEN** the owner expands a running review row that has a rendered prompt
+- **THEN** the expanded region shows the bounded preview in monospace and a copy action
+
+#### Scenario: A waiting row has no prompt
+
+- **WHEN** the owner expands a waiting review row covered by another run
+- **THEN** the row shows the pending message and no copy action, and never the covering run's preview
+
+#### Scenario: Two tasks show distinct previews
+
+- **WHEN** two task reviews of the same change share the bundled instruction prefix
+- **THEN** their previews name their own task ids and text and differ before the cap
+
+### Requirement: Review panel history
+
+The panel SHALL retain recent settlements from the host's bounded live tail and from the durable
+terminal review records under `.dsh/workflows/records/**`, newest settlement first, deduplicated by run
+id and bounded to 200. A discarded or fenced run MUST NOT surface as PASS, and a terminal ERROR
+written before scheduler admission SHALL be retained.
 
 #### Scenario: Finished reviews stay until cleared
 
 - **WHEN** a review settles while the panel is closed and the owner reopens it
 - **THEN** the settled review is still a row, newest first by start time, until the owner dismisses it or clears the finished tail
+
+#### Scenario: History survives a host restart
+
+- **WHEN** the host restarts and the session reopens its panel
+- **THEN** the terminal records on disk appear in the retained tail, newest settlement first
+
+### Requirement: Review panel dismissals
+
+The owner's dismissals SHALL be remembered in the browser, merged with the latest persisted value,
+capped at 200, and synced across mounted controls; "Clear finished" SHALL hide every visible settled
+row, and a per-row dismiss SHALL hide that review. Dismissals SHALL be keyed by run id plus status.
+New reviews SHALL appear first.
 
 #### Scenario: A cleared row reappears only on a status change
 
@@ -59,13 +98,20 @@ settled row stays hidden. New reviews SHALL appear first.
 ### Requirement: Review panel accessibility
 
 The panel MUST support keyboard operation, a focus trap, Escape and outside-pointer dismissal,
-`aria-expanded`/`aria-controls`, and reduced motion. Opening, closing, and moving between rows MUST
-be possible from the keyboard alone.
+`aria-expanded`/`aria-controls`, and reduced motion. Opening SHALL move focus into the dialog — the
+first visible enabled control, or the dialog itself when empty or when its last row is cleared — and
+Tab/Shift+Tab SHALL cycle only visible enabled controls inside it. Escape SHALL close the panel and
+restore focus to the header item.
 
 #### Scenario: Escape closes the panel
 
 - **WHEN** the open panel has focus and the owner presses Escape
 - **THEN** the panel closes and focus returns to the header item
+
+#### Scenario: Empty panel keeps focus
+
+- **WHEN** the panel is empty or its last row is cleared
+- **THEN** focus lands on the dialog itself and Tab/Shift+Tab do not leave it
 
 #### Scenario: Keyboard navigation moves between rows
 
@@ -99,21 +145,41 @@ The plugin SHALL serve a read-only review-liveness surface with two request form
 entry naming the owning session; a bounded `sessions` list reports only those sessions' entries. It
 MUST resolve each session to its workspace, MUST NOT return workspace paths, full prompts, findings
 text, or diffs, and MUST NOT steer, block a turn, or write review state. The response SHALL carry
-`live` (starting, live, or waiting entries) and `settled` (at most 20 retained settlements per
-workspace, newest first); a live entry MAY carry the installed definition title and a bounded,
-path- and credential-redacted excerpt of the running attempt's rendered prompt; a settled entry
-SHALL carry the verdict, finding count, and repeated finding classes and counts. A run present in
-`live` SHALL NOT also appear in `settled`.
+`live` (starting, live, or waiting entries) and `settled` (at most 200 retained settlements per
+workspace from the host tail and the durable `.dsh/workflows/records/**` files, newest settlement
+first, deduplicated by run id). A live entry MAY carry the installed definition title and a bounded
+assignment preview of the running attempt; it MUST NOT carry the full prompt, prior findings, or
+diff. A settled entry SHALL carry the verdict, finding count, and repeated finding classes and
+counts, and MUST NOT carry `prompt`. Titles, labels, and the live preview SHALL be rendered through
+workspace-aware, credential-aware redaction with separate length caps. Every terminal record —
+including an ERROR written before scheduler admission and a scheduler timeout, teardown, or
+changed-input failure — SHALL be retained; a discarded or fenced run MUST NOT surface as PASS. A run
+present in `live` SHALL NOT also appear in `settled`.
 
 #### Scenario: Live entries are reported
 
 - **WHEN** a workspace has a review run that is starting or running
-- **THEN** the surface reports its session, change, definition, title, unit, state, attempt, start time, and any bounded prompt
+- **THEN** the surface reports its session, change, definition, title, unit, state, attempt, start time, and any bounded assignment preview
 
 #### Scenario: Settled entries are retained
 
 - **WHEN** a review settles
-- **THEN** the surface reports it in `settled` with its verdict, finding count, repeated finding classes, and settlement time until it ages out of the 20-entry tail
+- **THEN** the surface reports it in `settled` with its verdict, finding count, repeated finding classes, and settlement time until it ages out of the 200-entry tail
+
+#### Scenario: A terminal ERROR before admission is retained
+
+- **WHEN** the reviewer target is unavailable, the service is missing, or the queue is disabled
+- **THEN** the recorded ERROR appears exactly once in `settled` for both request forms
+
+#### Scenario: History survives a restart
+
+- **WHEN** the host has no in-memory settlement for an old review
+- **THEN** its durable record still appears in `settled`, ordered by settlement time
+
+#### Scenario: A prompt preview is live-only
+
+- **WHEN** a review settles and the same run remains in the feed
+- **THEN** the live entry MAY carry the preview and the settled entry never carries `prompt`
 
 #### Scenario: Workspace form includes another session's run
 

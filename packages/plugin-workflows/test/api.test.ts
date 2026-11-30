@@ -1141,29 +1141,49 @@ describe('live review route', () => {
     expect(calls).toHaveLength(beforePost)
   })
 
-  it('redacts a workspace path from a label and prompt at the route boundary', async () => {
+  it('redacts workspace paths from a label, title, and live prompt at the route boundary', async () => {
     const { value, feeds } = await liveSetup()
+    const prompt = `Review (${value.workspaceOne}\\openspec) token=abcdef123456 at (${value.workspaceOne})`
+    const liveTitle = `(${value.workspaceOne}\\Native) authorization: secret`
+    const settledTitle = `(${value.workspaceOne}\\Whole) token=abcdef123456`
+    const settledWithPreview = {
+      ...settledEntry('s1', { title: settledTitle }),
+      prompt,
+    } as ReviewSettledEntry
     feeds.set(value.workspaceOne, {
       live: [
         entry('s1', {
-          label: `2. ${value.workspaceOne} section`,
-          prompt: `Review the change at ${value.workspaceOne}\\openspec\\changes\\x`,
+          label: `2. (${value.workspaceOne}) section`,
+          title: liveTitle,
+          prompt,
         }),
       ],
-      settled: [
-        settledEntry('s1', {
-          prompt: `Review the change at ${value.workspaceOne}\\openspec\\changes\\x`,
-        }),
-      ],
+      // A producer that still carries a preview on a settlement must not leak
+      // it past the live window.
+      settled: [settledWithPreview],
     })
-    const response = await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=s1' })
-    expect(response.status).toBe(200)
-    const body = response.body as ReviewFeed
-    expect(body.live[0]?.label).toContain('[path]')
-    expect(body.live[0]?.label).not.toContain(value.workspaceOne)
-    expect(body.live[0]?.prompt).toContain('[path]')
-    expect(body.settled[0]?.prompt).toContain('[path]')
-    expect(JSON.stringify(response.body)).not.toContain(value.workspaceOne)
+    for (const query of ['session=s1', 'sessions=s1']) {
+      const response = await request(value, LIVE_REVIEWS_ROUTE, { query })
+      expect(response.status).toBe(200)
+      const body = response.body as ReviewFeed
+      expect(body.live[0]?.label).toContain('[path]')
+      expect(body.live[0]?.label).not.toContain(value.workspaceOne)
+      expect(body.live[0]?.title).toContain('[path]')
+      expect(body.live[0]?.title).not.toContain(value.workspaceOne)
+      expect(body.live[0]?.title).toContain('[secret]')
+      expect(body.live[0]?.title?.length).toBeLessThanOrEqual(80)
+      expect(body.live[0]?.prompt).toContain('[path]')
+      expect(body.live[0]?.prompt).toContain('[secret]')
+      expect(body.live[0]?.prompt?.length).toBeLessThanOrEqual(2_000)
+      expect(body.settled[0]?.title).toContain('[path]')
+      expect(body.settled[0]?.title).not.toContain(value.workspaceOne)
+      expect(body.settled[0]?.title).toContain('[secret]')
+      expect(body.settled[0]?.title?.length).toBeLessThanOrEqual(80)
+      // The retained tail is live-preview-free in both request forms.
+      expect(body.settled[0]).not.toHaveProperty('prompt')
+      expect(JSON.stringify(response.body)).not.toContain(value.workspaceOne)
+      expect(JSON.stringify(response.body)).not.toContain(prompt)
+    }
   })
 
   it('keeps one row when a run is both live and settled during a poll', async () => {

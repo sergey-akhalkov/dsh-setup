@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { reviewMarkView, sameEntries, sessionEntries } from '../src/client/review-mark-view.ts'
+import {
+  openReviewEntries,
+  reviewMarkView,
+  sameEntries,
+  sessionEntries,
+} from '../src/client/review-mark-view.ts'
 import type { LiveReviewEntry } from '../src/client/review-store.ts'
 
 /**
@@ -68,5 +73,20 @@ describe('session review mark', () => {
     expect(sessionEntries(state, 'session-b')).toEqual([])
     expect(sessionEntries(state, undefined)).toEqual([])
     expect(sessionEntries(undefined, 'session-a')).toEqual([])
+  })
+
+  it('keeps a settled-only session sidebar-free', () => {
+    const settled = {
+      ...entry(),
+      state: 'settled',
+      title: 'Task review',
+      verdict: 'PASS',
+      findings: 0,
+      classes: [],
+      settledAt: '2026-11-19T10:01:00.000Z',
+    } as const
+    expect(openReviewEntries([settled])).toEqual([])
+    // The header feed still sees it; only the live sidebar mark filters it out.
+    expect(openReviewEntries([entry(), settled])).toEqual([entry()])
   })
 })

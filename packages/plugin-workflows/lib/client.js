@@ -1251,7 +1251,7 @@ window.__ModuleLoader__.load({
       return navigator.maxTouchPoints || "ontouchstart" in this;
     }
     function drag() {
-      var filter2 = defaultFilter, container = defaultContainer, subject = defaultSubject, touchable = defaultTouchable, gestures = {}, listeners = dispatch("start", "drag", "end"), active = 0, mousedownx, mousedowny, mousemoving, touchending, clickDistance2 = 0;
+      var filter2 = defaultFilter, container = defaultContainer, subject = defaultSubject, touchable = defaultTouchable, gestures = {}, listeners2 = dispatch("start", "drag", "end"), active = 0, mousedownx, mousedowny, mousemoving, touchending, clickDistance2 = 0;
       function drag2(selection2) {
         selection2.on("mousedown.drag", mousedowned).filter(touchable).on("touchstart.drag", touchstarted).on("touchmove.drag", touchmoved, nonpassive).on("touchend.drag touchcancel.drag", touchended).style("touch-action", "none").style("-webkit-tap-highlight-color", "rgba(0,0,0,0)");
       }
@@ -1314,7 +1314,7 @@ window.__ModuleLoader__.load({
         }
       }
       function beforestart(that, container2, event, d, identifier, touch) {
-        var dispatch2 = listeners.copy(), p = pointer(touch || event, container2), dx, dy, s;
+        var dispatch2 = listeners2.copy(), p = pointer(touch || event, container2), dx, dy, s;
         if ((s = subject.call(that, new DragEvent("beforestart", {
           sourceEvent: event,
           target: drag2,
@@ -1373,8 +1373,8 @@ window.__ModuleLoader__.load({
         return arguments.length ? (touchable = typeof _ === "function" ? _ : constant2(!!_), drag2) : touchable;
       };
       drag2.on = function() {
-        var value2 = listeners.on.apply(listeners, arguments);
-        return value2 === listeners ? drag2 : value2;
+        var value2 = listeners2.on.apply(listeners2, arguments);
+        return value2 === listeners2 ? drag2 : value2;
       };
       drag2.clickDistance = function(_) {
         return arguments.length ? (clickDistance2 = (_ = +_) * _, drag2) : Math.sqrt(clickDistance2);
@@ -3177,7 +3177,7 @@ window.__ModuleLoader__.load({
       );
     }
     function zoom2() {
-      var filter2 = defaultFilter2, extent = defaultExtent, constrain = defaultConstrain, wheelDelta2 = defaultWheelDelta, touchable = defaultTouchable2, scaleExtent = [0, Infinity], translateExtent = [[-Infinity, -Infinity], [Infinity, Infinity]], duration = 250, interpolate2 = zoom, listeners = dispatch("start", "zoom", "end"), touchstarting, touchfirst, touchending, touchDelay = 500, wheelDelay = 150, clickDistance2 = 0, tapDistance = 10;
+      var filter2 = defaultFilter2, extent = defaultExtent, constrain = defaultConstrain, wheelDelta2 = defaultWheelDelta, touchable = defaultTouchable2, scaleExtent = [0, Infinity], translateExtent = [[-Infinity, -Infinity], [Infinity, Infinity]], duration = 250, interpolate2 = zoom, listeners2 = dispatch("start", "zoom", "end"), touchstarting, touchfirst, touchending, touchDelay = 500, wheelDelay = 150, clickDistance2 = 0, tapDistance = 10;
       function zoom3(selection2) {
         selection2.property("__zoom", defaultTransform).on("wheel.zoom", wheeled, { passive: false }).on("mousedown.zoom", mousedowned).on("dblclick.zoom", dblclicked).filter(touchable).on("touchstart.zoom", touchstarted).on("touchmove.zoom", touchmoved).on("touchend.zoom touchcancel.zoom", touchended).style("-webkit-tap-highlight-color", "rgba(0,0,0,0)");
       }
@@ -3289,14 +3289,14 @@ window.__ModuleLoader__.load({
         },
         emit: function(type) {
           var d = select(this.that).datum();
-          listeners.call(
+          listeners2.call(
             type,
             this.that,
             new ZoomEvent(type, {
               sourceEvent: this.sourceEvent,
               target: zoom3,
               transform: this.that.__zoom,
-              dispatch: listeners
+              dispatch: listeners2
             }),
             d
           );
@@ -3446,8 +3446,8 @@ window.__ModuleLoader__.load({
         return arguments.length ? (interpolate2 = _, zoom3) : interpolate2;
       };
       zoom3.on = function() {
-        var value2 = listeners.on.apply(listeners, arguments);
-        return value2 === listeners ? zoom3 : value2;
+        var value2 = listeners2.on.apply(listeners2, arguments);
+        return value2 === listeners2 ? zoom3 : value2;
       };
       zoom3.clickDistance = function(_) {
         return arguments.length ? (clickDistance2 = (_ = +_) * _, zoom3) : Math.sqrt(clickDistance2);
@@ -6156,20 +6156,20 @@ window.__ModuleLoader__.load({
     var import_meta = {};
     var createStoreImpl = (createState) => {
       let state;
-      const listeners = /* @__PURE__ */ new Set();
+      const listeners2 = /* @__PURE__ */ new Set();
       const setState = (partial, replace) => {
         const nextState = typeof partial === "function" ? partial(state) : partial;
         if (!Object.is(nextState, state)) {
           const previousState = state;
           state = (replace != null ? replace : typeof nextState !== "object" || nextState === null) ? nextState : Object.assign({}, state, nextState);
-          listeners.forEach((listener) => listener(state, previousState));
+          listeners2.forEach((listener) => listener(state, previousState));
         }
       };
       const getState = () => state;
       const getInitialState2 = () => initialState;
       const subscribe = (listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
+        listeners2.add(listener);
+        return () => listeners2.delete(listener);
       };
       const destroy = () => {
         if ((import_meta.env ? import_meta.env.MODE : void 0) !== "production") {
@@ -6177,7 +6177,7 @@ window.__ModuleLoader__.load({
             "[DEPRECATED] The `destroy` method will be unsupported in a future version. Instead use unsubscribe function returned by subscribe. Everything will be garbage-collected if store is garbage-collected."
           );
         }
-        listeners.clear();
+        listeners2.clear();
       };
       const api = { setState, getState, getInitialState: getInitialState2, subscribe, destroy };
       const initialState = state = createState(setState, getState, api);
@@ -13841,312 +13841,6 @@ window.__ModuleLoader__.load({
     var import_dsh_client_ui_primitives11 = require("@deepseek-ai/dsh-client-ui-primitives");
     var import_react9 = require("react");
 
-    // packages/plugin-workflows/src/client/review-mark.tsx
-    var import_dsh_client_ui_primitives10 = require("@deepseek-ai/dsh-client-ui-primitives");
-    var import_react8 = require("react");
-
-    // packages/plugin-workflows/src/client/review-mark-view.ts
-    function sameEntries(left, right) {
-      if (left.length !== right.length) return false;
-      return left.every((entry, index2) => {
-        const other = right[index2];
-        return other !== void 0 && entry.session === other.session && entry.runId === other.runId && entry.change === other.change && entry.definition === other.definition && entry.unit === other.unit && entry.label === other.label && entry.state === other.state && entry.attempt === other.attempt && entry.since === other.since && entry.title === other.title && entry.prompt === other.prompt && (entry.state !== "settled" || other.state === "settled" && entry.verdict === other.verdict && entry.findings === other.findings && entry.settledAt === other.settledAt && entry.classes.length === other.classes.length && entry.classes.every(
-          (row, rowIndex) => row.class === other.classes[rowIndex]?.class && row.count === other.classes[rowIndex]?.count
-        ));
-      });
-    }
-    var NO_ENTRIES = [];
-    function sessionEntries(state, sessionId) {
-      return state !== void 0 && sessionId !== void 0 && state.session === sessionId ? state.entries : NO_ENTRIES;
-    }
-    function reviewMarkView(entry, t) {
-      if (entry.state === "waiting") {
-        return {
-          label: `${t("mark.waiting")}: ${entry.unit}`,
-          tooltip: t("mark.waitingTooltip"),
-          waiting: true
-        };
-      }
-      return {
-        label: `${t("mark.live")}: ${entry.unit}`,
-        tooltip: `${entry.definition} ${t("mark.running")} - ${t("mark.attempt")} ${String(entry.attempt)}`,
-        waiting: false
-      };
-    }
-
-    // packages/plugin-workflows/src/client/review-store.ts
-    var LIVE_REVIEWS_PATH = "/api/workflows/reviews/live";
-    var LIVE_POLL_MS = 4e3;
-    var MAX_LIVE_SESSIONS = 100;
-    function liveSessions(ids, active, start2 = 0) {
-      const all = [];
-      for (const id2 of new Set(ids)) {
-        if (id2 !== "") all.push(id2);
-      }
-      const reserved = active !== void 0 && all.includes(active) ? active : void 0;
-      const rest = all.filter((id2) => id2 !== reserved);
-      const batch = reserved === void 0 ? [] : [reserved];
-      if (rest.length === 0) return batch;
-      const offset = (start2 % rest.length + rest.length) % rest.length;
-      for (let index2 = 0; index2 < rest.length && batch.length < MAX_LIVE_SESSIONS; index2 += 1) {
-        batch.push(rest[(offset + index2) % rest.length]);
-      }
-      return batch;
-    }
-    function isRecord(value2) {
-      return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
-    }
-    function nonEmpty(value2) {
-      return typeof value2 === "string" && value2.trim() !== "" ? value2 : void 0;
-    }
-    function decodeEntry(value2) {
-      if (!isRecord(value2)) return void 0;
-      const session = nonEmpty(value2.session);
-      const runId = nonEmpty(value2.runId);
-      const change = nonEmpty(value2.change);
-      const definition = nonEmpty(value2.definition);
-      const unit = nonEmpty(value2.unit);
-      const state = value2.state;
-      const attempt = value2.attempt;
-      const since = nonEmpty(value2.since);
-      if (session === void 0 || runId === void 0 || change === void 0 || definition === void 0 || unit === void 0 || since === void 0 || state !== "starting" && state !== "live" && state !== "waiting" || typeof attempt !== "number" || !Number.isSafeInteger(attempt) || attempt < 1) {
-        return void 0;
-      }
-      const label = nonEmpty(value2.label);
-      const title = nonEmpty(value2.title);
-      const prompt = nonEmpty(value2.prompt);
-      return {
-        session,
-        runId,
-        change,
-        definition,
-        unit,
-        ...label === void 0 ? {} : { label },
-        state,
-        attempt,
-        since,
-        ...title === void 0 ? {} : { title },
-        ...prompt === void 0 ? {} : { prompt }
-      };
-    }
-    function decodeClasses(value2) {
-      if (!Array.isArray(value2)) return void 0;
-      const classes = [];
-      for (const raw of value2.slice(0, 8)) {
-        if (!isRecord(raw)) continue;
-        const name = nonEmpty(raw.class);
-        const count = raw.count;
-        if (name === void 0 || typeof count !== "number") continue;
-        if (!Number.isSafeInteger(count) || count < 1) continue;
-        classes.push({ class: name, count });
-      }
-      return classes;
-    }
-    function decodeSettledEntry(value2) {
-      if (!isRecord(value2) || value2.state !== "settled") return void 0;
-      const base = decodeEntry({ ...value2, state: "live" });
-      if (base === void 0) return void 0;
-      const verdict = value2.verdict;
-      const findings = value2.findings;
-      const settledAt = nonEmpty(value2.settledAt);
-      const title = nonEmpty(value2.title);
-      const classes = decodeClasses(value2.classes);
-      if (verdict !== "PASS" && verdict !== "FINDINGS" && verdict !== "ERROR" || typeof findings !== "number" || !Number.isSafeInteger(findings) || findings < 0 || settledAt === void 0 || title === void 0 || classes === void 0) {
-        return void 0;
-      }
-      return {
-        ...base,
-        state: "settled",
-        title,
-        verdict,
-        findings,
-        classes,
-        settledAt
-      };
-    }
-    function decodeLiveReviews(body) {
-      if (!isRecord(body) || !Array.isArray(body.live)) return [];
-      const entries = [];
-      for (const value2 of body.live) {
-        const entry = decodeEntry(value2);
-        if (entry !== void 0) entries.push(entry);
-      }
-      return entries;
-    }
-    function decodeReviewFeed(body) {
-      const live = decodeLiveReviews(body);
-      if (!isRecord(body) || !Array.isArray(body.settled)) return live;
-      const liveIds = new Set(live.map((entry) => entry.runId));
-      const settled = [];
-      for (const value2 of body.settled) {
-        const entry = decodeSettledEntry(value2);
-        if (entry === void 0 || liveIds.has(entry.runId)) continue;
-        settled.push(entry);
-      }
-      return [...live, ...settled];
-    }
-    function liveReviewsUrl(sessions) {
-      return `${LIVE_REVIEWS_PATH}?sessions=${sessions.map(encodeURIComponent).join(",")}`;
-    }
-    async function defaultFetch(url) {
-      const response = await fetch(url, { headers: { accept: "application/json" } });
-      if (!response.ok) {
-        throw new Error(`the live review read failed (${String(response.status)})`);
-      }
-      return await response.json();
-    }
-    function createLiveReviewStore(options = {}) {
-      const listeners = /* @__PURE__ */ new Map();
-      const last = /* @__PURE__ */ new Map();
-      const intervalMs = options.intervalMs ?? LIVE_POLL_MS;
-      const fetchLive = options.fetch ?? defaultFetch;
-      const setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
-      const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle));
-      const documentLike = options.document;
-      let timer2;
-      let disposed = false;
-      let inFlight = false;
-      let activeSession;
-      let activeOwner;
-      let rotation = 0;
-      const visible = () => (documentLike?.visibilityState ?? "visible") === "visible";
-      const publish = () => {
-        for (const [session, sessionListeners] of listeners) {
-          const entries = last.get(session) ?? [];
-          for (const listener of sessionListeners) listener(entries);
-        }
-      };
-      const poll = async () => {
-        if (disposed) return;
-        if (timer2 !== void 0) clearTimer(timer2);
-        timer2 = setTimer(() => {
-          void poll();
-        }, intervalMs);
-        if (inFlight || !visible()) return;
-        const sessions = liveSessions(listeners.keys(), activeSession, rotation);
-        if (sessions.length === 0) return;
-        const rotating = sessions.filter((session) => session !== activeSession).length;
-        if (rotating > 0) {
-          const restCount = [...listeners.keys()].filter((id2) => id2 !== activeSession).length;
-          rotation = (rotation + rotating) % Math.max(1, restCount);
-        }
-        inFlight = true;
-        try {
-          const body = await fetchLive(liveReviewsUrl(sessions));
-          if (disposed) return;
-          const bySession = /* @__PURE__ */ new Map();
-          for (const entry of decodeReviewFeed(body)) {
-            if (!sessions.includes(entry.session)) continue;
-            bySession.set(entry.session, [...bySession.get(entry.session) ?? [], entry]);
-          }
-          for (const session of sessions) last.set(session, bySession.get(session) ?? []);
-          publish();
-        } catch {
-        } finally {
-          inFlight = false;
-        }
-      };
-      const onVisibility = () => {
-        if (visible()) void poll();
-      };
-      documentLike?.addEventListener?.("visibilitychange", onVisibility);
-      return {
-        subscribe(session, listener, subscribeOptions) {
-          if (disposed) return () => void 0;
-          const owner = subscribeOptions?.active === true ? {} : void 0;
-          if (owner !== void 0) {
-            activeSession = session;
-            activeOwner = owner;
-          }
-          const first = listeners.size === 0;
-          const sessionListeners = listeners.get(session) ?? /* @__PURE__ */ new Set();
-          sessionListeners.add(listener);
-          listeners.set(session, sessionListeners);
-          const cached = last.get(session);
-          if (cached !== void 0) listener(cached);
-          if (first) {
-            queueMicrotask(() => {
-              void poll();
-            });
-          }
-          return () => {
-            sessionListeners.delete(listener);
-            if (sessionListeners.size === 0) {
-              listeners.delete(session);
-              last.delete(session);
-            }
-            if (owner !== void 0 && activeOwner === owner) {
-              activeOwner = void 0;
-              activeSession = void 0;
-            }
-          };
-        },
-        dispose() {
-          disposed = true;
-          listeners.clear();
-          last.clear();
-          activeSession = void 0;
-          activeOwner = void 0;
-          if (timer2 !== void 0) clearTimer(timer2);
-          timer2 = void 0;
-          documentLike?.removeEventListener?.("visibilitychange", onVisibility);
-        }
-      };
-    }
-
-    // packages/plugin-workflows/src/client/review-mark.tsx
-    var import_jsx_runtime12 = require("react/jsx-runtime");
-    var store = createLiveReviewStore(
-      typeof document === "undefined" ? {} : { document }
-    );
-    function useReviewFeed(sessionId, options) {
-      const active = options?.active === true;
-      const [state, setState] = (0, import_react8.useState)(void 0);
-      (0, import_react8.useEffect)(() => {
-        if (sessionId === void 0) return void 0;
-        const target = sessionId;
-        return store.subscribe(
-          target,
-          (next) => {
-            setState(
-              (previous) => previous !== void 0 && previous.session === target && sameEntries(previous.entries, next) ? previous : { session: target, entries: next }
-            );
-          },
-          { active }
-        );
-      }, [sessionId, active]);
-      return sessionEntries(state, sessionId);
-    }
-    function useLiveReviews(sessionId, options) {
-      return useReviewFeed(sessionId, options).filter(
-        (entry) => entry.state !== "settled"
-      );
-    }
-    var MARK_CSS = `
-    .dsh-wf-review-mark { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none; }
-    .dsh-wf-review-ring { box-sizing: border-box; width: 14px; height: 14px; border: 2px dashed var(--dsw-alias-label-secondary); border-radius: 50%; }
-    `;
-    function SidebarReviewMark(props) {
-      const entries = useLiveReviews(props.sessionId);
-      const entry = entries[0];
-      if (entry === void 0) return null;
-      const view = reviewMarkView(entry, props.t);
-      return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(
-        "span",
-        {
-          className: "dsh-wf-review-mark",
-          "data-workflows-review-mark": "",
-          role: "status",
-          "aria-label": view.label,
-          title: view.tooltip,
-          children: [
-            /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("style", { children: MARK_CSS }),
-            view.waiting ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dsh-wf-review-ring", "aria-hidden": "true" }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives10.StateDot, { state: "ongoing", size: 14 })
-          ]
-        }
-      );
-    }
-
     // packages/plugin-workflows/src/client/review-panel-view.ts
     function reviewTriggerText(count, t) {
       return `${String(count)} ${t(count === 1 ? "panel.review" : "panel.reviews")}`;
@@ -14254,24 +13948,359 @@ window.__ModuleLoader__.load({
       return current < 0 || current >= length - 1 ? 0 : void 0;
     }
 
-    // packages/plugin-workflows/src/client/review-header.tsx
-    var import_jsx_runtime13 = require("react/jsx-runtime");
-    var STORAGE_KEY = "dsh-setup-workflows-reviews-dismissed";
+    // packages/plugin-workflows/src/client/review-dismissed.ts
+    var REVIEW_DISMISSED_STORAGE_KEY = "dsh-setup-workflows-reviews-dismissed";
+    var listeners = /* @__PURE__ */ new Set();
+    function storage() {
+      try {
+        return typeof window === "undefined" ? void 0 : window.localStorage;
+      } catch {
+        return void 0;
+      }
+    }
     function readDismissed() {
       try {
-        if (typeof window === "undefined") return [];
-        return parseDismissed(window.localStorage.getItem(STORAGE_KEY));
+        return parseDismissed(storage()?.getItem(REVIEW_DISMISSED_STORAGE_KEY));
       } catch {
         return [];
       }
     }
+    function mergeDismissed(current, persisted = readDismissed()) {
+      const merged = [.../* @__PURE__ */ new Set([...persisted, ...current])];
+      return new Set(merged.slice(-MAX_DISMISSED));
+    }
     function writeDismissed(dismissed) {
       try {
-        if (typeof window === "undefined") return;
-        window.localStorage.setItem(STORAGE_KEY, serializeDismissed(dismissed));
+        storage()?.setItem(REVIEW_DISMISSED_STORAGE_KEY, serializeDismissed(dismissed));
       } catch {
       }
     }
+    function publishDismissed(dismissed) {
+      const merged = mergeDismissed(dismissed);
+      writeDismissed(merged);
+      for (const listener of listeners) listener([...merged]);
+    }
+    function subscribeDismissed(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    }
+    function dismissedFromStorageEvent(event) {
+      return event.key === null || event.key === REVIEW_DISMISSED_STORAGE_KEY ? readDismissed() : void 0;
+    }
+
+    // packages/plugin-workflows/src/client/review-mark.tsx
+    var import_dsh_client_ui_primitives10 = require("@deepseek-ai/dsh-client-ui-primitives");
+    var import_react8 = require("react");
+
+    // packages/plugin-workflows/src/client/review-mark-view.ts
+    function sameEntries(left, right) {
+      if (left.length !== right.length) return false;
+      return left.every((entry, index2) => {
+        const other = right[index2];
+        const leftPrompt = entry.state === "settled" ? void 0 : entry.prompt;
+        const rightPrompt = other?.state === "settled" ? void 0 : other?.prompt;
+        return other !== void 0 && entry.session === other.session && entry.runId === other.runId && entry.change === other.change && entry.definition === other.definition && entry.unit === other.unit && entry.label === other.label && entry.state === other.state && entry.attempt === other.attempt && entry.since === other.since && entry.title === other.title && leftPrompt === rightPrompt && (entry.state !== "settled" || other.state === "settled" && entry.verdict === other.verdict && entry.findings === other.findings && entry.settledAt === other.settledAt && entry.classes.length === other.classes.length && entry.classes.every(
+          (row, rowIndex) => row.class === other.classes[rowIndex]?.class && row.count === other.classes[rowIndex]?.count
+        ));
+      });
+    }
+    var NO_ENTRIES = [];
+    function sessionEntries(state, sessionId) {
+      return state !== void 0 && sessionId !== void 0 && state.session === sessionId ? state.entries : NO_ENTRIES;
+    }
+    function openReviewEntries(entries) {
+      return entries.filter((entry) => entry.state !== "settled");
+    }
+    function reviewMarkView(entry, t) {
+      if (entry.state === "waiting") {
+        return {
+          label: `${t("mark.waiting")}: ${entry.unit}`,
+          tooltip: t("mark.waitingTooltip"),
+          waiting: true
+        };
+      }
+      return {
+        label: `${t("mark.live")}: ${entry.unit}`,
+        tooltip: `${entry.definition} ${t("mark.running")} - ${t("mark.attempt")} ${String(entry.attempt)}`,
+        waiting: false
+      };
+    }
+
+    // packages/plugin-workflows/src/client/review-store.ts
+    var LIVE_REVIEWS_PATH = "/api/workflows/reviews/live";
+    var LIVE_POLL_MS = 4e3;
+    var MAX_LIVE_SESSIONS = 100;
+    function liveSessions(ids, active, start2 = 0) {
+      const all = [];
+      for (const id2 of new Set(ids)) {
+        if (id2 !== "") all.push(id2);
+      }
+      const reserved = active !== void 0 && all.includes(active) ? active : void 0;
+      const rest = all.filter((id2) => id2 !== reserved);
+      const batch = reserved === void 0 ? [] : [reserved];
+      if (rest.length === 0) return batch;
+      const offset = (start2 % rest.length + rest.length) % rest.length;
+      for (let index2 = 0; index2 < rest.length && batch.length < MAX_LIVE_SESSIONS; index2 += 1) {
+        batch.push(rest[(offset + index2) % rest.length]);
+      }
+      return batch;
+    }
+    function isRecord(value2) {
+      return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
+    }
+    function nonEmpty(value2) {
+      return typeof value2 === "string" && value2.trim() !== "" ? value2 : void 0;
+    }
+    function decodeEntry(value2) {
+      if (!isRecord(value2)) return void 0;
+      const session = nonEmpty(value2.session);
+      const runId = nonEmpty(value2.runId);
+      const change = nonEmpty(value2.change);
+      const definition = nonEmpty(value2.definition);
+      const unit = nonEmpty(value2.unit);
+      const state = value2.state;
+      const attempt = value2.attempt;
+      const since = nonEmpty(value2.since);
+      if (session === void 0 || runId === void 0 || change === void 0 || definition === void 0 || unit === void 0 || since === void 0 || state !== "starting" && state !== "live" && state !== "waiting" || typeof attempt !== "number" || !Number.isSafeInteger(attempt) || attempt < 1) {
+        return void 0;
+      }
+      const label = nonEmpty(value2.label);
+      const title = nonEmpty(value2.title);
+      const prompt = nonEmpty(value2.prompt);
+      return {
+        session,
+        runId,
+        change,
+        definition,
+        unit,
+        ...label === void 0 ? {} : { label },
+        state,
+        attempt,
+        since,
+        ...title === void 0 ? {} : { title },
+        ...prompt === void 0 ? {} : { prompt }
+      };
+    }
+    function decodeClasses(value2) {
+      if (!Array.isArray(value2)) return void 0;
+      const classes = [];
+      for (const raw of value2.slice(0, 8)) {
+        if (!isRecord(raw)) continue;
+        const name = nonEmpty(raw.class);
+        const count = raw.count;
+        if (name === void 0 || typeof count !== "number") continue;
+        if (!Number.isSafeInteger(count) || count < 1) continue;
+        classes.push({ class: name, count });
+      }
+      return classes;
+    }
+    function decodeSettledEntry(value2) {
+      if (!isRecord(value2) || value2.state !== "settled") return void 0;
+      const base = decodeEntry({ ...value2, state: "live", prompt: void 0 });
+      if (base === void 0) return void 0;
+      const verdict = value2.verdict;
+      const findings = value2.findings;
+      const settledAt = nonEmpty(value2.settledAt);
+      const title = nonEmpty(value2.title);
+      const classes = decodeClasses(value2.classes);
+      if (verdict !== "PASS" && verdict !== "FINDINGS" && verdict !== "ERROR" || typeof findings !== "number" || !Number.isSafeInteger(findings) || findings < 0 || settledAt === void 0 || title === void 0 || classes === void 0) {
+        return void 0;
+      }
+      return {
+        ...base,
+        state: "settled",
+        title,
+        verdict,
+        findings,
+        classes,
+        settledAt
+      };
+    }
+    function decodeLiveReviews(body) {
+      if (!isRecord(body) || !Array.isArray(body.live)) return [];
+      const entries = [];
+      for (const value2 of body.live) {
+        const entry = decodeEntry(value2);
+        if (entry !== void 0) entries.push(entry);
+      }
+      return entries;
+    }
+    function decodeReviewFeed(body) {
+      const live = decodeLiveReviews(body);
+      if (!isRecord(body) || !Array.isArray(body.settled)) return live;
+      const liveIds = new Set(live.map((entry) => entry.runId));
+      const settled = [];
+      for (const value2 of body.settled) {
+        const entry = decodeSettledEntry(value2);
+        if (entry === void 0 || liveIds.has(entry.runId)) continue;
+        settled.push(entry);
+      }
+      return [...live, ...settled];
+    }
+    function liveReviewsUrl(sessions) {
+      return `${LIVE_REVIEWS_PATH}?sessions=${sessions.map(encodeURIComponent).join(",")}`;
+    }
+    async function defaultFetch(url) {
+      const response = await fetch(url, { headers: { accept: "application/json" } });
+      if (!response.ok) {
+        throw new Error(`the live review read failed (${String(response.status)})`);
+      }
+      return await response.json();
+    }
+    function createLiveReviewStore(options = {}) {
+      const listeners2 = /* @__PURE__ */ new Map();
+      const last = /* @__PURE__ */ new Map();
+      const intervalMs = options.intervalMs ?? LIVE_POLL_MS;
+      const fetchLive = options.fetch ?? defaultFetch;
+      const setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
+      const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle));
+      const documentLike = options.document;
+      let timer2;
+      let disposed = false;
+      let inFlight = false;
+      let activeSession;
+      let activeOwner;
+      let rotation = 0;
+      const visible = () => (documentLike?.visibilityState ?? "visible") === "visible";
+      const publish = () => {
+        for (const [session, sessionListeners] of listeners2) {
+          const entries = last.get(session) ?? [];
+          for (const listener of sessionListeners) listener(entries);
+        }
+      };
+      const poll = async () => {
+        if (disposed) return;
+        if (timer2 !== void 0) clearTimer(timer2);
+        timer2 = setTimer(() => {
+          void poll();
+        }, intervalMs);
+        if (inFlight || !visible()) return;
+        const sessions = liveSessions(listeners2.keys(), activeSession, rotation);
+        if (sessions.length === 0) return;
+        const rotating = sessions.filter((session) => session !== activeSession).length;
+        if (rotating > 0) {
+          const restCount = [...listeners2.keys()].filter((id2) => id2 !== activeSession).length;
+          rotation = (rotation + rotating) % Math.max(1, restCount);
+        }
+        inFlight = true;
+        try {
+          const body = await fetchLive(liveReviewsUrl(sessions));
+          if (disposed) return;
+          const bySession = /* @__PURE__ */ new Map();
+          for (const entry of decodeReviewFeed(body)) {
+            if (!sessions.includes(entry.session)) continue;
+            bySession.set(entry.session, [...bySession.get(entry.session) ?? [], entry]);
+          }
+          for (const session of sessions) last.set(session, bySession.get(session) ?? []);
+          publish();
+        } catch {
+        } finally {
+          inFlight = false;
+        }
+      };
+      const onVisibility = () => {
+        if (visible()) void poll();
+      };
+      documentLike?.addEventListener?.("visibilitychange", onVisibility);
+      return {
+        subscribe(session, listener, subscribeOptions) {
+          if (disposed) return () => void 0;
+          const owner = subscribeOptions?.active === true ? {} : void 0;
+          if (owner !== void 0) {
+            activeSession = session;
+            activeOwner = owner;
+          }
+          const first = listeners2.size === 0;
+          const sessionListeners = listeners2.get(session) ?? /* @__PURE__ */ new Set();
+          sessionListeners.add(listener);
+          listeners2.set(session, sessionListeners);
+          const cached = last.get(session);
+          if (cached !== void 0) listener(cached);
+          if (first) {
+            queueMicrotask(() => {
+              void poll();
+            });
+          }
+          return () => {
+            sessionListeners.delete(listener);
+            if (sessionListeners.size === 0) {
+              listeners2.delete(session);
+              last.delete(session);
+            }
+            if (owner !== void 0 && activeOwner === owner) {
+              activeOwner = void 0;
+              activeSession = void 0;
+            }
+          };
+        },
+        dispose() {
+          disposed = true;
+          listeners2.clear();
+          last.clear();
+          activeSession = void 0;
+          activeOwner = void 0;
+          if (timer2 !== void 0) clearTimer(timer2);
+          timer2 = void 0;
+          documentLike?.removeEventListener?.("visibilitychange", onVisibility);
+        }
+      };
+    }
+
+    // packages/plugin-workflows/src/client/review-mark.tsx
+    var import_jsx_runtime12 = require("react/jsx-runtime");
+    var store = createLiveReviewStore(
+      typeof document === "undefined" ? {} : { document }
+    );
+    function useReviewFeed(sessionId, options) {
+      const active = options?.active === true;
+      const [state, setState] = (0, import_react8.useState)(void 0);
+      (0, import_react8.useEffect)(() => {
+        if (sessionId === void 0) return void 0;
+        const target = sessionId;
+        return store.subscribe(
+          target,
+          (next) => {
+            setState(
+              (previous) => previous !== void 0 && previous.session === target && sameEntries(previous.entries, next) ? previous : { session: target, entries: next }
+            );
+          },
+          { active }
+        );
+      }, [sessionId, active]);
+      return sessionEntries(state, sessionId);
+    }
+    function useLiveReviews(sessionId, options) {
+      return openReviewEntries(useReviewFeed(sessionId, options));
+    }
+    var MARK_CSS = `
+    .dsh-wf-review-mark { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none; }
+    .dsh-wf-review-ring { box-sizing: border-box; width: 14px; height: 14px; border: 2px dashed var(--dsw-alias-label-secondary); border-radius: 50%; }
+    `;
+    function SidebarReviewMark(props) {
+      const entries = useLiveReviews(props.sessionId);
+      const entry = entries[0];
+      if (entry === void 0) return null;
+      const view = reviewMarkView(entry, props.t);
+      return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(
+        "span",
+        {
+          className: "dsh-wf-review-mark",
+          "data-workflows-review-mark": "",
+          role: "status",
+          "aria-label": view.label,
+          title: view.tooltip,
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("style", { children: MARK_CSS }),
+            view.waiting ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dsh-wf-review-ring", "aria-hidden": "true" }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives10.StateDot, { state: "ongoing", size: 14 })
+          ]
+        }
+      );
+    }
+
+    // packages/plugin-workflows/src/client/review-header.tsx
+    var import_jsx_runtime13 = require("react/jsx-runtime");
     function ReviewHeader(props) {
       const entries = useReviewFeed(props.sessionId, { active: true });
       return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(ReviewsControl, { entries, t: props.t });
@@ -14280,16 +14309,14 @@ window.__ModuleLoader__.load({
       const { t } = props;
       const [open, setOpen] = (0, import_react9.useState)(false);
       const [expandedKey, setExpandedKey] = (0, import_react9.useState)(void 0);
-      const [dismissed, setDismissed] = (0, import_react9.useState)(
-        () => new Set(readDismissed().slice(0, MAX_DISMISSED))
-      );
+      const [dismissed, setDismissed] = (0, import_react9.useState)(() => new Set(readDismissed()));
       const [copiedKey, setCopiedKey] = (0, import_react9.useState)(void 0);
+      const [placement, setPlacement] = (0, import_react9.useState)(void 0);
       const rootRef = (0, import_react9.useRef)(null);
       const triggerRef = (0, import_react9.useRef)(null);
       const menuRef = (0, import_react9.useRef)(null);
       const activityId = (0, import_react9.useId)();
       const panelId = `${activityId}-panel`;
-      const anchorName = `--dsh-wf-reviews-${activityId.replaceAll(":", "")}`;
       const view = reviewTriggerView(props.entries, dismissed, t);
       const rows = orderReviews(visibleReviews(props.entries, dismissed));
       const finished = rows.filter((entry) => entry.state === "settled");
@@ -14297,7 +14324,69 @@ window.__ModuleLoader__.load({
         setOpen(next);
         if (!next) setExpandedKey(void 0);
       }, []);
+      (0, import_react9.useEffect)(() => {
+        const apply2 = (next) => {
+          setDismissed(new Set(next));
+        };
+        const unsubscribe = subscribeDismissed(apply2);
+        const onStorage = (event) => {
+          const next = dismissedFromStorageEvent(event);
+          if (next !== void 0) apply2(next);
+        };
+        if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
+        return () => {
+          unsubscribe();
+          if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
+        };
+      }, []);
       (0, import_dsh_client_ui_primitives11.useDismissOnOutsidePointer)(rootRef, open, changeOpen);
+      const measure = (0, import_react9.useCallback)(() => {
+        if (typeof document === "undefined") return;
+        const trigger = triggerRef.current;
+        if (trigger === null) return;
+        const rect = trigger.getBoundingClientRect();
+        const root2 = document.documentElement;
+        const viewportWidth = root2?.clientWidth ?? 1024;
+        const viewportHeight = root2?.clientHeight ?? 768;
+        const margin = 8;
+        const width = Math.min(460, Math.max(240, viewportWidth - margin * 2));
+        const left = Math.min(
+          Math.max(margin, rect.right - width),
+          Math.max(margin, viewportWidth - width - margin)
+        );
+        const below = rect.bottom + 5;
+        const above = rect.top - 5;
+        const roomBelow = viewportHeight - below - margin;
+        const roomAbove = above - margin;
+        const menuHeight = Math.min(480, viewportHeight - margin * 2);
+        const placeBelow = roomBelow >= Math.min(240, roomAbove) || roomAbove < 160;
+        const maxHeight = Math.max(160, Math.min(menuHeight, placeBelow ? roomBelow : roomAbove));
+        const top = placeBelow ? below : Math.max(margin, above - maxHeight);
+        setPlacement({ top, left, width, maxHeight });
+      }, []);
+      (0, import_react9.useEffect)(() => {
+        if (!open) return;
+        measure();
+      }, [open, measure]);
+      (0, import_react9.useEffect)(() => {
+        if (!open || typeof window === "undefined") return void 0;
+        const update = () => measure();
+        window.addEventListener("resize", update);
+        window.addEventListener("scroll", update, true);
+        return () => {
+          window.removeEventListener("resize", update);
+          window.removeEventListener("scroll", update, true);
+        };
+      }, [open, measure]);
+      (0, import_react9.useEffect)(() => {
+        if (!open || typeof document === "undefined") return;
+        const menu = menuRef.current;
+        if (menu === null) return;
+        const active = document.activeElement;
+        if (active !== null && menu.contains(active)) return;
+        const target = menu.querySelector("[data-review-row]") ?? menu;
+        target.focus();
+      }, [open, rows.length, placement]);
       (0, import_react9.useEffect)(() => {
         if (!open || typeof document === "undefined") return void 0;
         const onKeyDown = (event) => {
@@ -14317,17 +14406,19 @@ window.__ModuleLoader__.load({
       const dismiss = (entry) => {
         const next = new Set(dismissed);
         next.add(reviewSignature(entry));
-        setDismissed(next);
-        writeDismissed(next);
+        publishDismissed(next);
       };
       const clearFinished = () => {
         const next = new Set(dismissed);
         for (const entry of finished) next.add(reviewSignature(entry));
-        setDismissed(next);
-        writeDismissed(next);
+        publishDismissed(next);
       };
       const focusFirstRow = () => {
-        queueMicrotask(() => menuRef.current?.querySelector("[data-review-row]")?.focus());
+        queueMicrotask(() => {
+          const menu = menuRef.current;
+          const target = menu?.querySelector("[data-review-row]") ?? menu;
+          target?.focus();
+        });
       };
       const copyPrompt = (text3, key) => {
         try {
@@ -14340,6 +14431,9 @@ window.__ModuleLoader__.load({
         } catch {
         }
       };
+      const focusableButtons = (menu) => [...menu.querySelectorAll("button:not(:disabled)")].filter(
+        (button) => button.offsetParent !== null || button.getClientRects().length > 0
+      );
       const onMenuKeyDown = (event) => {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -14349,8 +14443,13 @@ window.__ModuleLoader__.load({
         }
         const menu = menuRef.current;
         if (menu === null || typeof document === "undefined") return;
-        const focusables = [...menu.querySelectorAll("button:not(:disabled)")];
+        const focusables = focusableButtons(menu);
         if (event.key === "Tab") {
+          if (focusables.length === 0) {
+            event.preventDefault();
+            menu.focus();
+            return;
+          }
           const current2 = focusables.indexOf(document.activeElement);
           const next2 = reviewTabIndex(event.shiftKey, current2, focusables.length);
           if (next2 !== void 0) {
@@ -14375,7 +14474,7 @@ window.__ModuleLoader__.load({
           /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: row.statusLabel })
         ] });
       };
-      return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews", ref: rootRef, style: { anchorName }, children: [
+      return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews", ref: rootRef, children: [
         /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("style", { children: PANEL_CSS }),
         /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.Tooltip, { label: view.label, disabled: open, delayMs: 500, portal: true, side: "bottom", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
           import_dsh_client_ui_primitives11.Button,
@@ -14390,17 +14489,28 @@ window.__ModuleLoader__.load({
             "aria-describedby": view.spinner ? activityId : void 0,
             onClick: () => changeOpen(!open),
             onKeyDown: (event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                changeOpen(!open);
+                return;
+              }
               if (event.key === "ArrowDown") {
                 event.preventDefault();
                 changeOpen(true);
                 focusFirstRow();
                 return;
               }
-              if (event.key !== "Tab" || event.shiftKey || !open) return;
-              const first = menuRef.current?.querySelector("button:not(:disabled)");
-              if (first === null || first === void 0) return;
+              if (event.key !== "Tab" || !open) return;
+              const menu = menuRef.current;
+              if (menu === null) return;
+              const focusables = focusableButtons(menu);
               event.preventDefault();
-              first.focus();
+              if (focusables.length === 0) {
+                menu.focus();
+                return;
+              }
+              const target = event.shiftKey ? focusables[focusables.length - 1] : focusables[0];
+              target?.focus();
             },
             children: [
               /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "dsh-wf-reviews-activity", "aria-hidden": "true", children: [
@@ -14418,12 +14528,17 @@ window.__ModuleLoader__.load({
           }
         ) }),
         view.spinner ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { id: activityId, hidden: true, children: t("panel.status.running") }) : null,
-        open ? /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+        open && placement !== void 0 ? /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
           import_dsh_client_ui_primitives11.MenuSurface,
           {
             ref: menuRef,
             className: "dsh-wf-reviews-menu",
-            style: { positionAnchor: anchorName },
+            style: {
+              top: placement.top,
+              left: placement.left,
+              width: placement.width,
+              maxHeight: placement.maxHeight
+            },
             role: "dialog",
             tabIndex: -1,
             "aria-label": t("panel.aria"),
@@ -14519,6 +14634,8 @@ window.__ModuleLoader__.load({
       display: inline-flex;
       align-items: center;
       gap: 4px;
+      box-sizing: border-box;
+      height: 28px;
       min-height: 28px;
       padding: 3px 2px;
       border: 0;
@@ -14545,8 +14662,11 @@ window.__ModuleLoader__.load({
     .dsh-wf-reviews-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
     @container (max-width: 460px) {
       .dsh-wf-reviews-trigger .dsh-wf-reviews-compact-icon { display: block; }
-      .dsh-wf-reviews-trigger .dsh-wf-reviews-live-dot { display: none; }
       .dsh-wf-reviews-trigger .dsh-wf-reviews-count { display: none; }
+      /* The live spinner is the status at every width; only the static glyph yields. */
+      .dsh-wf-reviews-trigger:has(.dsh-wf-reviews-live-dot) .dsh-wf-reviews-compact-icon {
+        display: none;
+      }
       .dsh-wf-reviews-trigger {
         box-sizing: border-box;
         width: 28px;
@@ -14567,25 +14687,16 @@ window.__ModuleLoader__.load({
     }
     .dsh-wf-reviews-menu {
       position: fixed;
-      z-index: 100;
+      z-index: 1000;
       box-sizing: border-box;
       display: flex;
       flex-direction: column;
-      width: 460px;
-      max-width: min(520px, calc(100vw - 32px));
-      max-height: min(480px, calc(100dvh - 140px));
+      max-width: calc(100vw - 16px);
       overflow: hidden;
       --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
       --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
       --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
       box-shadow: var(--dsw-elevation-prominent);
-      position-area: none;
-      top: max(12px, calc(anchor(bottom) + 5px));
-      bottom: 12px;
-      left: max(12px, anchor(left));
-      right: 12px;
-      position-try-fallbacks: --dsh-wf-reviews-window, --dsh-wf-reviews-opposite, --dsh-wf-reviews-viewport;
-      height: fit-content;
       min-height: 0;
       margin: 0;
     }
@@ -14746,27 +14857,6 @@ window.__ModuleLoader__.load({
     @media (hover: hover) { .dsh-wf-reviews-clear:hover { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-secondary); } }
     @media (prefers-reduced-motion: reduce) {
       .dsh-wf-reviews-chevron { transition: none; }
-    }
-    @position-try --dsh-wf-reviews-opposite {
-      top: auto;
-      bottom: calc(anchor(top) + 5px);
-    }
-    @position-try --dsh-wf-reviews-window {
-      position-area: none;
-      top: max(12px, calc(anchor(bottom) + 5px));
-      bottom: 12px;
-      left: 12px;
-      right: 12px;
-      margin: 0;
-      align-self: safe start;
-      justify-self: safe end;
-    }
-    @position-try --dsh-wf-reviews-viewport {
-      position-area: none;
-      inset: max(12px, var(--dsh-frame-overlay-top, 12px)) 12px 12px;
-      margin: 0;
-      align-self: safe start;
-      justify-self: safe end;
     }
     `;
 

@@ -14,15 +14,18 @@ order 30, after Chat, Trajectory, and Observability.
 The session header carries an interactive review panel: `N reviews` (singular
 `1 review`) with the shell's 14px ongoing spinner while a review is starting or
 running, otherwise a static review glyph, in the same 28px pattern as the
-subagent and background-job counters. Clicking it lists the session's reviews
-newest-first; each two-line row names the review and the change it reviews,
-shows a running/waiting/verdict chip, and expands to the verdict summary or the
-running input prompt. Settled reviews stay in the bounded host tail until the
-owner dismisses them or clears the finished list; dismissals are remembered by
-run id and status in guarded local storage. The panel starts no review and no
-poll of its own, reuses the shared live-review read, keeps its last state on a
-failed read, and marks its session as the active subscription so the next
-bounded batch reserves that session and rotates the other subscribers.
+subagent and background-job counters. Clicking, pressing Enter, or ArrowDown
+opens a measured fixed-position panel (no CSS anchor dependency) listing the
+session's reviews newest-first; each two-line row names the review and the
+change it reviews, shows a running/waiting/verdict chip, and expands to the
+verdict summary or the live assignment preview. Settled reviews are retained from
+the host tail and the durable `.dsh/workflows/records/**` files (bounded to 200)
+until the owner dismisses them or clears the finished list; dismissals are
+remembered by run id and status in guarded local storage, merged across
+controls. The panel starts no review and no poll of its own, reuses the shared
+live-review read, keeps its last state on a failed read, and marks its session as
+the active subscription so the next bounded batch reserves that session and
+rotates the other subscribers.
 
 ## Review display
 

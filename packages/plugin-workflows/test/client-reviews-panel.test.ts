@@ -32,8 +32,32 @@ function sameDeps(
 
 type Listener = (event: Record<string, unknown>) => void
 
+interface FakeRect {
+  readonly top: number
+  readonly left: number
+  readonly right: number
+  readonly bottom: number
+  readonly width: number
+  readonly height: number
+}
+
+interface FakeNode {
+  readonly className: string
+  readonly dataReviewRow: boolean
+  readonly disabled: boolean
+  readonly offsetParent: unknown
+  readonly getClientRects: () => unknown[]
+  readonly getBoundingClientRect: () => FakeRect
+  readonly focus: () => void
+  readonly contains: (node: unknown) => boolean
+  readonly querySelector: <T>(selector: string) => T | null
+  readonly querySelectorAll: <T>(selector: string) => T[]
+}
+
 interface FakeDocument {
   readonly body: unknown
+  readonly documentElement: { readonly clientWidth: number; readonly clientHeight: number }
+  activeElement: FakeNode | null
   readonly listeners: Map<string, Set<Listener>>
   addEventListener(type: string, handler: Listener): void
   removeEventListener(type: string, handler: Listener): void
@@ -41,9 +65,55 @@ interface FakeDocument {
 
 const ROOT = globalThis as { document?: unknown; navigator?: unknown }
 
+function fakeNode(
+  document: FakeDocument,
+  className: string,
+  options: { readonly dataReviewRow?: boolean; readonly rect?: FakeRect } = {},
+): FakeNode {
+  const node: FakeNode = {
+    className,
+    dataReviewRow: options.dataReviewRow === true,
+    disabled: false,
+    offsetParent: {},
+    getClientRects: () => [{}],
+    getBoundingClientRect: () =>
+      options.rect ?? { top: 10, left: 600, right: 700, bottom: 38, width: 100, height: 28 },
+    focus: () => {
+      document.activeElement = node
+    },
+    contains: (value) => value === node,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  }
+  return node
+}
+
+function fakeMenu(document: FakeDocument, buttons: readonly FakeNode[]): FakeNode {
+  const menu = fakeNode(document, 'dsh-wf-reviews-menu')
+  ;(menu as { querySelectorAll: <T>(selector: string) => T[] }).querySelectorAll = <T>(
+    selector: string,
+  ): T[] => {
+    if (selector === 'button:not(:disabled)') {
+      return buttons.filter((button) => !button.disabled) as unknown as T[]
+    }
+    if (selector === '[data-review-row]') {
+      return buttons.filter((button) => button.dataReviewRow) as unknown as T[]
+    }
+    return []
+  }
+  ;(menu as { querySelector: <T>(selector: string) => T | null }).querySelector = <T>(
+    selector: string,
+  ): T | null => (menu.querySelectorAll<T>(selector)[0] as T | undefined) ?? null
+  ;(menu as { contains: (value: unknown) => boolean }).contains = (value) =>
+    value === menu || buttons.includes(value as FakeNode)
+  return menu
+}
+
 function fakeDocument(): FakeDocument {
   const document: FakeDocument = {
     body: {},
+    documentElement: { clientWidth: 1200, clientHeight: 800 },
+    activeElement: null,
     listeners: new Map(),
     addEventListener(type, handler) {
       const set = document.listeners.get(type) ?? new Set<Listener>()
@@ -60,6 +130,7 @@ function fakeDocument(): FakeDocument {
 interface Runtime {
   load(): Record<string, unknown>
   commit(render: () => unknown): unknown
+  flush(render: () => unknown): unknown
   dispatch(type: string, event: Record<string, unknown>): void
 }
 
@@ -100,11 +171,74 @@ function createRuntime(document: FakeDocument): Runtime {
     },
   }
 
+  const nodesByProps = new WeakMap<object, FakeNode>()
+  const menusByProps = new WeakMap<object, FakeNode>()
+  const buttonNode = (props: Record<string, unknown>): FakeNode => {
+    let node = nodesByProps.get(props)
+    if (node === undefined) {
+      const className = typeof props.className === 'string' ? props.className : ''
+      node = fakeNode(document, className, {
+        dataReviewRow: props['data-review-row'] !== undefined,
+        ...(className.includes('dsh-wf-reviews-trigger')
+          ? { rect: { top: 10, left: 600, right: 700, bottom: 38, width: 100, height: 28 } }
+          : {}),
+      })
+      if (className.includes('dsh-wf-reviews-copy')) {
+        ;(node as { offsetParent: unknown }).offsetParent = undefined
+        ;(node as { getClientRects: () => unknown[] }).getClientRects = () => []
+      }
+      nodesByProps.set(props, node)
+    }
+    const ref = props.ref
+    if (typeof ref === 'object' && ref !== null && 'current' in ref) {
+      ;(ref as { current: unknown }).current = node
+    }
+    return node
+  }
+  const collectButtonProps = (
+    node: unknown,
+    found: Array<Record<string, unknown>> = [],
+  ): Array<Record<string, unknown>> => {
+    if (node === null || typeof node !== 'object') return found
+    if (Array.isArray(node)) {
+      for (const child of node) collectButtonProps(child, found)
+      return found
+    }
+    const element = node as Element
+    if (
+      element.type === primitives.Button &&
+      typeof element.props.className === 'string' &&
+      element.props.className.startsWith('dsh-wf-reviews-')
+    ) {
+      found.push(element.props)
+    }
+    for (const [key, value] of Object.entries(element.props)) {
+      if (key === 'ref') continue
+      collectButtonProps(value, found)
+    }
+    return found
+  }
+
   const primitives = {
-    Button: (props: Record<string, unknown>) => ({ type: 'button', props }),
+    Button: (props: Record<string, unknown>) => {
+      buttonNode(props)
+      return { type: 'button', props }
+    },
     StateDot: (props: Record<string, unknown>) => ({ type: 'statedot', props }),
     Tooltip: (props: Record<string, unknown>) => ({ type: 'tooltip', props }),
-    MenuSurface: (props: Record<string, unknown>) => ({ type: 'menusurface', props }),
+    MenuSurface: (props: Record<string, unknown>) => {
+      let menu = menusByProps.get(props)
+      if (menu === undefined) {
+        const buttons = collectButtonProps(props.children).map((button) => buttonNode(button))
+        menu = fakeMenu(document, buttons)
+        menusByProps.set(props, menu)
+      }
+      const ref = props.ref
+      if (typeof ref === 'object' && ref !== null && 'current' in ref) {
+        ;(ref as { current: unknown }).current = menu
+      }
+      return { type: 'menusurface', props: { ...props, __menu: menu } }
+    },
     IconChecklistOutlineRegular: (props: Record<string, unknown>) => ({
       type: 'icon',
       props: { name: 'checklist', ...props },
@@ -178,6 +312,9 @@ function createRuntime(document: FakeDocument): Runtime {
       index = 0
       effectCalls = []
       const tree = render()
+      // Materialize the child primitives before effects so refs (trigger, menu)
+      // are available exactly as React would have them.
+      elements(tree)
       for (const call of effectCalls) {
         const previous = effects[call.slot]
         if (sameDeps(previous?.deps, call.deps)) continue
@@ -189,6 +326,10 @@ function createRuntime(document: FakeDocument): Runtime {
         }
       }
       return tree
+    },
+    flush(render) {
+      this.commit(render)
+      return this.commit(render)
     },
     dispatch(type, event) {
       for (const handler of [...(document.listeners.get(type) ?? [])]) handler(event)
@@ -282,13 +423,30 @@ describe('review panel interaction', () => {
     const control = module.ReviewsControl as (props: Record<string, unknown>) => unknown
     const entries: Record<string, unknown>[] = [review()]
     const render = (): unknown => control({ entries, t })
-    let tree = runtime.commit(render)
+    let tree = runtime.flush(render)
     const trigger = (): Element | undefined => byClass(tree, 'dsh-wf-reviews-trigger')[0]
 
     expect(hasPanel(tree)).toBe(false)
     ;(trigger()?.props.onClick as (() => void) | undefined)?.()
-    tree = runtime.commit(render)
+    tree = runtime.flush(render)
     expect(hasPanel(tree)).toBe(true)
+    // Placement is measured, not delegated to CSS anchors: explicit viewport
+    // coordinates, a width, and a max height reach the menu.
+    const menu = elements(tree).find(
+      (element) => element.props['data-workflows-reviews-panel'] !== undefined,
+    )
+    const style = menu?.props.style as
+      | { top?: number; left?: number; width?: number; maxHeight?: number }
+      | undefined
+    expect(typeof style?.top).toBe('number')
+    expect(typeof style?.left).toBe('number')
+    expect(typeof style?.width).toBe('number')
+    expect(typeof style?.maxHeight).toBe('number')
+    expect(style?.top).toBeGreaterThanOrEqual(0)
+    expect(style?.top).toBeLessThan(800)
+    expect(style?.left).toBeGreaterThanOrEqual(0)
+    expect(style?.left).toBeLessThan(1200)
+    expect(document.activeElement?.className).toMatch(/dsh-wf-reviews-(row|menu)/u)
 
     // Escape from anywhere closes it.
     runtime.dispatch('keydown', {
@@ -296,15 +454,15 @@ describe('review panel interaction', () => {
       preventDefault: () => {},
       defaultPrevented: false,
     })
-    tree = runtime.commit(render)
+    tree = runtime.flush(render)
     expect(hasPanel(tree)).toBe(false)
 
     // An outside pointer closes the re-opened panel.
     ;(trigger()?.props.onClick as (() => void) | undefined)?.()
-    tree = runtime.commit(render)
+    tree = runtime.flush(render)
     expect(hasPanel(tree)).toBe(true)
     runtime.dispatch('pointerdown', { target: {} })
-    tree = runtime.commit(render)
+    tree = runtime.flush(render)
     expect(hasPanel(tree)).toBe(false)
 
     // ArrowDown opens the panel for keyboard users.
@@ -315,8 +473,23 @@ describe('review panel interaction', () => {
         prevented = true
       },
     })
-    tree = runtime.commit(render)
+    tree = runtime.flush(render)
     expect(prevented).toBe(true)
+    expect(hasPanel(tree)).toBe(true)
+
+    // Enter opens (and would close) without relying on the native click.
+    ;(trigger()?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    expect(hasPanel(tree)).toBe(false)
+    let preventedEnter = false
+    ;(trigger()?.props.onKeyDown as ((event: Record<string, unknown>) => void) | undefined)?.({
+      key: 'Enter',
+      preventDefault: () => {
+        preventedEnter = true
+      },
+    })
+    tree = runtime.flush(render)
+    expect(preventedEnter).toBe(true)
     expect(hasPanel(tree)).toBe(true)
   })
 
@@ -328,9 +501,9 @@ describe('review panel interaction', () => {
     const control = module.ReviewsControl as (props: Record<string, unknown>) => unknown
     const entries = [settled(), review({ runId: 'run-newer', since: '2026-11-29T21:00:00.000Z' })]
     const render = (): unknown => control({ entries, t })
-    let tree = runtime.commit(render)
+    let tree = runtime.flush(render)
     ;(byClass(tree, 'dsh-wf-reviews-trigger')[0]?.props.onClick as (() => void) | undefined)?.()
-    tree = runtime.commit(render)
+    tree = runtime.flush(render)
     const rows = byClass(tree, 'dsh-wf-reviews-row')
     expect(rows).toHaveLength(2)
     // Newest first: the live review started after the settled one.
@@ -344,14 +517,20 @@ describe('review panel interaction', () => {
 
     // Expanding the live row shows the running input prompt and the copy action.
     ;(rows[0]?.props.onClick as (() => void) | undefined)?.()
-    tree = runtime.commit(render)
+    tree = runtime.flush(render)
+    const expandedRow = byClass(tree, 'dsh-wf-reviews-row')[0]
+    expect(expandedRow?.props['aria-expanded']).toBe(true)
+    const detail = elements(tree).find(
+      (element) => element.props.id === expandedRow?.props['aria-controls'],
+    )
+    expect(detail?.props.hidden).toBe(false)
     expect(text(byClass(tree, 'dsh-wf-reviews-prompt')[0])).toContain('Review the checked task')
     expect(byClass(tree, 'dsh-wf-reviews-copy')).toHaveLength(1)
 
     // Expanding a settled row shows the verdict summary and the finding classes.
     const settledRow = byClass(tree, 'dsh-wf-reviews-row')[1]
     ;(settledRow?.props.onClick as (() => void) | undefined)?.()
-    tree = runtime.commit(render)
+    tree = runtime.flush(render)
     expect(text(byClass(tree, 'dsh-wf-reviews-summary')[0])).toBe('2 panel.findings')
     expect(text(byClass(tree, 'dsh-wf-reviews-classes')[0])).toBe('state-persistence 2')
   })
@@ -364,22 +543,22 @@ describe('review panel interaction', () => {
     const control = module.ReviewsControl as (props: Record<string, unknown>) => unknown
     let entries: Record<string, unknown>[] = [settled(), review()]
     const render = (): unknown => control({ entries, t })
-    let tree = runtime.commit(render)
+    let tree = runtime.flush(render)
     const trigger = (): Element | undefined => byClass(tree, 'dsh-wf-reviews-trigger')[0]
     ;(trigger()?.props.onClick as (() => void) | undefined)?.()
-    tree = runtime.commit(render)
+    tree = runtime.flush(render)
 
     // A per-row dismiss hides only that review; the settled row stays.
     const dismiss = byClass(tree, 'dsh-wf-reviews-dismiss')
     expect(dismiss).toHaveLength(2)
     ;(dismiss[0]?.props.onClick as (() => void) | undefined)?.()
-    tree = runtime.commit(render)
+    tree = runtime.flush(render)
     expect(byClass(tree, 'dsh-wf-reviews-row')).toHaveLength(1)
     expect(text(trigger())).toBe('1 panel.review')
 
     // Clear finished removes the retained settled row and reaches the empty state.
     ;(byClass(tree, 'dsh-wf-reviews-clear')[0]?.props.onClick as (() => void) | undefined)?.()
-    tree = runtime.commit(render)
+    tree = runtime.flush(render)
     expect(byClass(tree, 'dsh-wf-reviews-row')).toHaveLength(0)
     expect(text(byClass(tree, 'dsh-wf-reviews-empty')[0])).toBe('panel.empty')
     expect(text(trigger())).toBe('0 panel.reviews')
@@ -389,7 +568,7 @@ describe('review panel interaction', () => {
       review({ runId: 'run-newer', since: '2026-11-29T22:00:00.000Z' }),
       settled({ runId: 'run-settled-2', settledAt: '2026-11-29T21:02:00.000Z' }),
     ]
-    tree = runtime.commit(render)
+    tree = runtime.flush(render)
     const rows = byClass(tree, 'dsh-wf-reviews-row')
     expect(rows).toHaveLength(2)
     const chips = byClass(tree, 'dsh-wf-reviews-chip').map(
@@ -397,5 +576,105 @@ describe('review panel interaction', () => {
     )
     expect(chips).toEqual(['running', 'FINDINGS'])
     expect(text(trigger())).toBe('2 panel.reviews')
+  })
+
+  it('uses the pending prompt message and no copy action for a waiting row', () => {
+    const document = fakeDocument()
+    ROOT.document = document
+    const runtime = createRuntime(document)
+    const module = runtime.load()
+    const control = module.ReviewsControl as (props: Record<string, unknown>) => unknown
+    const entries: Record<string, unknown>[] = [
+      review({ state: 'waiting', waitingOn: 'run-covering', prompt: undefined }),
+    ]
+    const render = (): unknown => control({ entries, t })
+    let tree = runtime.flush(render)
+    ;(byClass(tree, 'dsh-wf-reviews-trigger')[0]?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    const row = byClass(tree, 'dsh-wf-reviews-row')[0]
+    ;(row?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    expect(text(byClass(tree, 'dsh-wf-reviews-prompt')[0])).toBe('panel.promptPending')
+    expect(byClass(tree, 'dsh-wf-reviews-copy')).toHaveLength(0)
+    expect(byClass(tree, 'dsh-wf-reviews-chip')[0]?.props['data-status']).toBe('waiting')
+  })
+
+  it('moves and traps focus in the dialog, including an empty or cleared panel', async () => {
+    const document = fakeDocument()
+    ROOT.document = document
+    const runtime = createRuntime(document)
+    const module = runtime.load()
+    const control = module.ReviewsControl as (props: Record<string, unknown>) => unknown
+    let entries: Record<string, unknown>[] = []
+    const render = (): unknown => control({ entries, t })
+    let tree = runtime.flush(render)
+    const trigger = (): Element | undefined => byClass(tree, 'dsh-wf-reviews-trigger')[0]
+    const menuElement = (): Element | undefined =>
+      elements(tree).find((element) => element.props['data-workflows-reviews-panel'] !== undefined)
+    const menuNode = (): FakeNode => menuElement()?.props.__menu as FakeNode
+
+    // Empty panel: opening focuses the dialog itself, not a missing row.
+    ;(trigger()?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    expect(document.activeElement).toBe(menuNode())
+
+    // No controls: Tab and Shift+Tab stay on the dialog.
+    for (const shiftKey of [false, true]) {
+      let prevented = false
+      ;(menuElement()?.props.onKeyDown as (event: Record<string, unknown>) => void)?.({
+        key: 'Tab',
+        shiftKey,
+        preventDefault: () => {
+          prevented = true
+        },
+      })
+      expect(prevented).toBe(true)
+      expect(document.activeElement).toBe(menuNode())
+    }
+
+    // With rows, Tab wraps from the last control to the first and Shift+Tab back.
+    entries = [review(), settled()]
+    tree = runtime.flush(render)
+    const controls = menuNode().querySelectorAll<FakeNode>('button:not(:disabled)')
+    expect(controls.length).toBeGreaterThan(1)
+    const last = controls[controls.length - 1] as FakeNode
+    last.focus()
+    let tabPrevented = false
+    ;(menuElement()?.props.onKeyDown as (event: Record<string, unknown>) => void)?.({
+      key: 'Tab',
+      shiftKey: false,
+      preventDefault: () => {
+        tabPrevented = true
+      },
+    })
+    expect(tabPrevented).toBe(true)
+    expect(document.activeElement).toBe(controls[0])
+    ;(controls[0] as FakeNode).focus()
+    ;(menuElement()?.props.onKeyDown as (event: Record<string, unknown>) => void)?.({
+      key: 'Tab',
+      shiftKey: true,
+      preventDefault: () => {},
+    })
+    expect(document.activeElement).toBe(last)
+
+    // Escape closes and returns focus to the trigger.
+    runtime.dispatch('keydown', {
+      key: 'Escape',
+      preventDefault: () => {},
+      defaultPrevented: false,
+    })
+    await Promise.resolve()
+    tree = runtime.flush(render)
+    expect(hasPanel(tree)).toBe(false)
+    expect(document.activeElement?.className).toBe('dsh-wf-reviews-trigger')
+
+    // Clearing the last row moves focus back into the (now empty) dialog.
+    entries = [settled()]
+    tree = runtime.flush(render)
+    ;(trigger()?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    ;(byClass(tree, 'dsh-wf-reviews-clear')[0]?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    expect(document.activeElement).toBe(menuNode())
   })
 })

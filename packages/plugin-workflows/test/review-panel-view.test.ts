@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  mergeDismissed,
+  publishDismissed,
+  subscribeDismissed,
+} from '../src/client/review-dismissed.ts'
+import {
+  MAX_DISMISSED,
   orderReviews,
   parseDismissed,
   reviewFocusIndex,
@@ -190,5 +196,33 @@ describe('review panel keyboard', () => {
     expect(reviewTabIndex(false, 1, 2)).toBe(0)
     expect(reviewTabIndex(true, 0, 2)).toBe(1)
     expect(reviewTabIndex(true, 1, 2)).toBeUndefined()
+  })
+})
+
+describe('review dismissal sync', () => {
+  it('merges the latest persisted signatures with the mounted set and caps the result', () => {
+    const current = new Set(['run-b|live|1'])
+    const merged = mergeDismissed(current, ['run-a|settled|PASS|t'])
+    expect([...merged].sort()).toEqual(['run-a|settled|PASS|t', 'run-b|live|1'])
+    const many = Array.from({ length: MAX_DISMISSED + 10 }, (_, index) => `run-${String(index)}`)
+    const capped = mergeDismissed(new Set(['only-current']), many)
+    expect(capped.size).toBe(MAX_DISMISSED)
+    expect(capped.has('only-current')).toBe(true)
+  })
+
+  it('notifies two mounted controls and stops after unsubscribe', () => {
+    const first: string[][] = []
+    const second: string[][] = []
+    const offFirst = subscribeDismissed((next) => first.push([...next]))
+    const offSecond = subscribeDismissed((next) => second.push([...next]))
+    publishDismissed(new Set(['run-a|live|1']))
+    expect(first.at(-1)).toContain('run-a|live|1')
+    expect(second.at(-1)).toContain('run-a|live|1')
+    const before = first.length
+    offFirst()
+    publishDismissed(new Set(['run-b|settled|PASS|t']))
+    expect(first).toHaveLength(before)
+    expect(second.at(-1)).toContain('run-b|settled|PASS|t')
+    offSecond()
   })
 })

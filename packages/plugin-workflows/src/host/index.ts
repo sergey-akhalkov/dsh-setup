@@ -147,6 +147,7 @@ import {
   REVIEW_TIMEOUT_LIMITS,
   type ReviewerMap,
   type ReviewRunInput,
+  type ReviewRunResult,
   type ReviewSubagentRunner,
   readSettledReviewRound,
   recordReviewFailure,
@@ -191,12 +192,16 @@ import {
   specInputs,
 } from './review-snapshot.js'
 import {
+  MAX_RETAINED_REVIEWS,
+  mergeSettledReviews,
   type ReviewFeed,
   type ReviewLiveCandidate,
   type ReviewSettledEntry,
+  type ReviewSettlementFacts,
   live as reviewStatusLive,
   settled as reviewStatusSettled,
   summaries as reviewStatusSummaries,
+  settledFromRecords,
   type WorkflowsReviewStatusService,
 } from './review-status.js'
 import {
@@ -1558,7 +1563,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   try {
     const reviewStatusService: WorkflowsReviewStatusService = {
       summaries: (workspace, changes) => reviewStatusSummaries(workspace, changes),
-      live: (workspace) => Promise.resolve(liveReviewsIn(workspace).live),
+      live: async (workspace) => (await liveReviewsIn(workspace)).live,
     }
     ctx.provide('workflowsReviewStatus', reviewStatusService)
   } catch (error) {
@@ -5098,30 +5103,71 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       }
       return merged
     })
-  /** At most this many settled reviews per workspace stay in the header panel. */
-  const MAX_SETTLED_REVIEWS = 20
   const settledReviewsByWorkspace = new Map<string, readonly ReviewSettledEntry[]>()
+  /** The durable record scan is cached briefly; a 4s poll must not re-read the tail each time. */
+  const DURABLE_REVIEW_TTL_MS = 5_000
+  const durableReviewsByWorkspace = new Map<
+    string,
+    { readonly at: number; readonly entries: readonly ReviewSettledEntry[] }
+  >()
+  const durableReviewsFor = async (
+    workspace: string,
+    definitions: readonly Definition[],
+  ): Promise<readonly ReviewSettledEntry[]> => {
+    const cached = durableReviewsByWorkspace.get(workspace)
+    const now = Date.now()
+    if (cached !== undefined && now - cached.at < DURABLE_REVIEW_TTL_MS) return cached.entries
+    const entries = await settledFromRecords(workspace, definitions).catch(
+      () => [] as readonly ReviewSettledEntry[],
+    )
+    durableReviewsByWorkspace.set(workspace, { at: now, entries })
+    return entries
+  }
   /** Retain one settlement until the owner clears it; a repeated run id replaces its row. */
+  const rememberSettledFacts = (workspace: string, facts: ReviewSettlementFacts): void => {
+    const entry = reviewStatusSettled(workspace, facts, definitionsByWorkspace.get(workspace) ?? [])
+    if (entry === undefined) return
+    const previous = settledReviewsByWorkspace.get(workspace) ?? []
+    const next = [entry, ...previous.filter((row) => row.runId !== entry.runId)].sort(
+      (left, right) => Date.parse(right.since) - Date.parse(left.since),
+    )
+    settledReviewsByWorkspace.set(workspace, next.slice(0, MAX_RETAINED_REVIEWS))
+  }
   const rememberSettledReview = (status: ReviewSettlementStatus): void => {
+    // A fenced or discarded run carries no verdict for the panel: never retain a
+    // stale PASS from its predecessor.
+    if (status.state === 'discarded') return
     const verdict = status.verdict
     if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR') return
-    const entry = reviewStatusSettled(
-      status.workspace,
-      {
-        run: status.run,
-        verdict,
-        findings: status.findings,
-        classes: status.classes,
-        attempt: status.attempt,
-        settledAt: status.settledAt,
-        ...(status.prompt === undefined ? {} : { prompt: status.prompt }),
-      },
-      definitionsByWorkspace.get(status.workspace) ?? [],
-    )
-    if (entry === undefined) return
-    const previous = settledReviewsByWorkspace.get(status.workspace) ?? []
-    const next = [entry, ...previous.filter((row) => row.runId !== entry.runId)]
-    settledReviewsByWorkspace.set(status.workspace, next.slice(0, MAX_SETTLED_REVIEWS))
+    rememberSettledFacts(status.workspace, {
+      run: status.run,
+      verdict,
+      findings: status.findings,
+      classes: status.classes,
+      attempt: status.attempt,
+      settledAt: status.settledAt,
+      stepId: status.stepId,
+    })
+  }
+  /**
+   * A terminal ERROR written before the scheduler ever admits the run (an
+   * unresolved target, an unavailable service, or a disabled queue) still belongs
+   * in the retained tail. It is the same record the gate would read.
+   */
+  const retainTerminalReview = (workspace: string, result: ReviewRunResult): void => {
+    if (result.discarded === true) return
+    const record = result.record
+    if (record === undefined) return
+    const verdict = record.verdict
+    if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR') return
+    rememberSettledFacts(workspace, {
+      run: result.run,
+      verdict,
+      findings: record.findings.length,
+      classes: concentratedFindingClasses(record.findings).classes,
+      attempt: record.attempts ?? 1,
+      settledAt: Date.now(),
+    })
   }
   /** Advance one run through its verified evidence; a deferred step never steers. */
   const reviewScheduler = new ReviewScheduler(reviewQueue, {
@@ -5129,6 +5175,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     // settings edit changes the next retry decision.
     readTimeoutMs: reviewTimeoutMs,
     onSettled: rememberSettledReview,
+    onRecordedReview: retainTerminalReview,
     persistRun: async (targetWorkspace, settledRun) => {
       const auth = storedAuth
       if (auth === undefined) return settledRun
@@ -5310,10 +5357,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   /**
    * The review feed the API and the OpenSpec card poll: the pending runs the
    * host keeps in memory plus this advance's in-flight admission, projected by
-   * the same #7 rule, and the bounded settled tail. It starts nothing, persists
-   * nothing, and reads no store.
+   * the same #7 rule, and the retained settlements from the live tail and the
+   * durable records. It starts nothing, persists nothing, and writes no store.
    */
-  function liveReviewsIn(workspace: string): ReviewFeed {
+  async function liveReviewsIn(workspace: string): Promise<ReviewFeed> {
     const runs = new Map<string, WorkflowRun>()
     for (const run of promptRunsByWorkspace.get(workspace) ?? []) runs.set(run.id, run)
     for (const [id, run] of reviewStarting) {
@@ -5326,14 +5373,18 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       if (liveness === undefined) continue
       candidates.push({ run, liveness, starting: reviewStarting.has(run.id) })
     }
-    return {
-      live: reviewStatusLive(workspace, {
-        candidatesFor: () => candidates,
-        definitionsFor: () => definitions,
-        promptFor: (runId) => reviewScheduler.promptFor(runId),
-      }),
-      settled: settledReviewsByWorkspace.get(workspace) ?? [],
-    }
+    const live = reviewStatusLive(workspace, {
+      candidatesFor: () => candidates,
+      definitionsFor: () => definitions,
+      previewFor: (runId) => reviewScheduler.previewFor(runId),
+    })
+    const durable = await durableReviewsFor(workspace, definitions)
+    const settled = mergeSettledReviews(
+      settledReviewsByWorkspace.get(workspace) ?? [],
+      durable,
+      MAX_RETAINED_REVIEWS,
+    )
+    return { live, settled }
   }
   const advanceRun = async (
     workspace: string,
@@ -5659,6 +5710,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             now: journal.time(),
             cancelled: aborted,
           })
+          retainTerminalReview(workspace, failure)
           // The stop can land during the record write: abandon the advance and
           // leave the run open; the record stays as evidence.
           if (aborted()) return undefined
@@ -5686,6 +5738,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             now: journal.time(),
             cancelled: aborted,
           })
+          retainTerminalReview(workspace, failure)
           // The stop can land during the record write: abandon the advance and
           // leave the run open; the record stays as evidence.
           if (aborted()) return undefined
@@ -6182,6 +6235,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               failureClass: 'config',
               cancelled: aborted,
             }).catch(() => undefined)
+            if (failure !== undefined) retainTerminalReview(workspace, failure)
             if (current.prepared.reviewCwd !== undefined) {
               await discardReviewSnapshot(workspace, unitKey, defaultGit).catch(() => undefined)
             }
@@ -9801,7 +9855,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       const auth = storedAuth
       return auth === undefined ? [] : listReceipts(workspace, auth)
     },
-    reviewFeedFor: (workspace) => Promise.resolve(liveReviewsIn(workspace)),
+    reviewFeedFor: (workspace) => liveReviewsIn(workspace),
   })
 
   // The Design mode's write API shares the read API's carrier and host key, so a

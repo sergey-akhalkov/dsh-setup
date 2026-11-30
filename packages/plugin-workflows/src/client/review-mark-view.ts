@@ -11,6 +11,8 @@ export function sameEntries(left: readonly ReviewEntry[], right: readonly Review
   if (left.length !== right.length) return false
   return left.every((entry, index) => {
     const other = right[index]
+    const leftPrompt = entry.state === 'settled' ? undefined : entry.prompt
+    const rightPrompt = other?.state === 'settled' ? undefined : other?.prompt
     return (
       other !== undefined &&
       entry.session === other.session &&
@@ -23,7 +25,7 @@ export function sameEntries(left: readonly ReviewEntry[], right: readonly Review
       entry.attempt === other.attempt &&
       entry.since === other.since &&
       entry.title === other.title &&
-      entry.prompt === other.prompt &&
+      leftPrompt === rightPrompt &&
       (entry.state !== 'settled' ||
         (other.state === 'settled' &&
           entry.verdict === other.verdict &&
@@ -58,6 +60,11 @@ export function sessionEntries(
   return state !== undefined && sessionId !== undefined && state.session === sessionId
     ? state.entries
     : NO_ENTRIES
+}
+
+/** The sidebar/header-spinner view: settled reviews are absent, not stale activity. */
+export function openReviewEntries(entries: readonly ReviewEntry[]): readonly LiveReviewEntry[] {
+  return entries.filter((entry): entry is LiveReviewEntry => entry.state !== 'settled')
 }
 
 export interface ReviewMarkView {

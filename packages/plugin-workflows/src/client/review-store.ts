@@ -63,7 +63,7 @@ export interface LiveReviewEntry {
 }
 
 /** One settled review the panel retains until the owner clears it. */
-export interface SettledReviewEntry extends Omit<LiveReviewEntry, 'state'> {
+export interface SettledReviewEntry extends Omit<LiveReviewEntry, 'state' | 'prompt'> {
   readonly state: 'settled'
   readonly title: string
   readonly verdict: 'PASS' | 'FINDINGS' | 'ERROR'
@@ -141,7 +141,8 @@ function decodeClasses(value: unknown): ReviewFindingClassCount[] | undefined {
 
 function decodeSettledEntry(value: unknown): SettledReviewEntry | undefined {
   if (!isRecord(value) || value.state !== 'settled') return undefined
-  const base = decodeEntry({ ...value, state: 'live' })
+  // The retained tail never carries the live prompt preview.
+  const base = decodeEntry({ ...value, state: 'live', prompt: undefined })
   if (base === undefined) return undefined
   const verdict = value.verdict
   const findings = value.findings
