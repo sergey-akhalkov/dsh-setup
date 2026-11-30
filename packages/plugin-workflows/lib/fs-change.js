@@ -210,6 +210,8 @@ export async function startFsChangeWatcher(options) {
     let current = await snapshot(options.workspace, options.onError);
     let disposed = false;
     let reconciling = Promise.resolve();
+    /** One scan's changes share a batch; a later scan is a new batch. */
+    let scanSequence = 0;
     /** The longest watched directory containing a path, or CHANGES_ROOT. */
     const directoryOf = (dirs, path) => {
         let owner = CHANGES_ROOT;
@@ -250,6 +252,8 @@ export async function startFsChangeWatcher(options) {
         if (disposed)
             return;
         const next = await snapshot(options.workspace, options.onError);
+        scanSequence += 1;
+        const batch = scanSequence;
         for (const event of diff(current, next)) {
             // Only the file's own watched directory defers it: a newly discovered
             // owner waits for the window this scan schedules, and an already watched
@@ -261,7 +265,7 @@ export async function startFsChangeWatcher(options) {
                 continue;
             }
             deferred.delete(event.path);
-            options.onChange(event);
+            options.onChange({ ...event, batch });
         }
         // Keep a deferred path at its last emitted value so its own directory's
         // window can coalesce every write into one event.

@@ -201,6 +201,8 @@ export interface DefinitionEvent {
   readonly path?: string
   readonly verdict?: string
   readonly hash?: string
+  /** The watcher scan that produced an fs.change event; one batch shares it. */
+  readonly batch?: number
   readonly callId?: string
   readonly classifier?: string
 }

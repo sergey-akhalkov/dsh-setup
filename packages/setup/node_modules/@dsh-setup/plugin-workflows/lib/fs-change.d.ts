@@ -15,6 +15,8 @@ export interface FsChangeEvent {
     readonly path: string;
     readonly change: 'created' | 'modified' | 'deleted';
     readonly hash?: string;
+    /** The scan that observed this change; one debounced batch shares it. */
+    readonly batch: number;
 }
 /** The filesystem service's observation seam. */
 export interface FsWatchService {

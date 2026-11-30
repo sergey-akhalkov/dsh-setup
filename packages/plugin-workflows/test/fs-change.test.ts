@@ -97,6 +97,34 @@ describe('openspec change watcher', () => {
     expect(FS_CHANGE_DEBOUNCE_MS).toBe(250)
   })
 
+  it('stamps one batch per scan and a fresh batch for the next scan', async () => {
+    const workspace = await tempWorkspace()
+    const fs = fakeFs()
+    const events: FsChangeEvent[] = []
+    await mkdir(join(workspace, 'openspec', 'changes', 'multi'), { recursive: true })
+    const watcher = await startFsChangeWatcher({
+      workspace,
+      fs: fs.service,
+      onChange: (event) => events.push(event),
+      onError: vi.fn(),
+      debounceMs: 5,
+    })
+    await watcher.start()
+    await writeFile(join(workspace, 'openspec', 'changes', 'multi', 'tasks.md'), '- [ ] 1.1\n')
+    await writeFile(join(workspace, 'openspec', 'changes', 'multi', 'proposal.md'), '# Proposal\n')
+    fs.fire()
+    await waitFor(() => events.length >= 2)
+    const first = new Set(events.map((event) => event.batch))
+    expect(first.size).toBe(1)
+    const firstBatch = [...first][0] as number
+    events.length = 0
+    await writeFile(join(workspace, 'openspec', 'changes', 'multi', 'tasks.md'), '- [x] 1.1\n')
+    fs.fire()
+    await waitFor(() => events.length > 0)
+    expect(events[0]?.batch).toBeGreaterThan(firstBatch)
+    await watcher.dispose()
+  })
+
   it('reports a real file create, modify, and delete after the baseline', async () => {
     const workspace = await tempWorkspace()
     const fs = fakeFs()

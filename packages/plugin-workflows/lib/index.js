@@ -120,6 +120,7 @@ export function definitionEventsOf(input, event, workspace) {
                     subject: path,
                     path,
                     ...(event.hash === undefined ? {} : { hash: event.hash }),
+                    ...(event.batch === undefined ? {} : { batch: event.batch }),
                     ...base,
                 },
             ];
@@ -1255,6 +1256,26 @@ export function apply(ctx, config = {}) {
      * before re-evaluating them.
      */
     const dueReviewsByWorkspace = new Map();
+    /**
+     * One automatic review start per unit per watcher batch: two distinct paths of
+     * one debounced scan select the unit once, while a later batch may start it
+     * again. Keyed workspace\0definition\0unit; bounded by insertion order.
+     */
+    const automaticBatchClaims = new Map();
+    const claimBatchUnit = (workspace, definitionId, unitKey, batch) => {
+        if (batch === undefined)
+            return true;
+        const key = `${workspace}\u0000${definitionId}\u0000${unitKey}`;
+        if (automaticBatchClaims.get(key) === batch)
+            return false;
+        automaticBatchClaims.set(key, batch);
+        if (automaticBatchClaims.size > 512) {
+            const oldest = automaticBatchClaims.keys().next().value;
+            if (oldest !== undefined)
+                automaticBatchClaims.delete(oldest);
+        }
+        return true;
+    };
     /**
      * Whole-scope units this turn's trigger evaluation skipped (autostart off).
      * The close steers only from this current evaluation, never from retained
@@ -2781,6 +2802,15 @@ export function apply(ctx, config = {}) {
                                 const start = async (context) => {
                                     if (stopped())
                                         return { ok: false, reason: 'the turn was stopped' };
+                                    const batchUnitKey = typeof context.section === 'string'
+                                        ? `section:${context.section}`
+                                        : typeof context.taskId === 'string'
+                                            ? `task:${context.taskId}`
+                                            : undefined;
+                                    if (batchUnitKey !== undefined &&
+                                        !claimBatchUnit(workspace, definition.id, batchUnitKey, event.batch)) {
+                                        return { ok: false, reason: 'the unit already started in this batch' };
+                                    }
                                     const auth = storedAuth;
                                     if (auth === undefined) {
                                         return {
@@ -2963,6 +2993,13 @@ export function apply(ctx, config = {}) {
                             const auth = storedAuth;
                             if (auth === undefined) {
                                 return { ok: false, reason: 'the host key is unavailable; no run was created' };
+                            }
+                            if (event.batch !== undefined &&
+                                definition.settings.gate === 'review' &&
+                                reviewStepOf(definition)?.review?.scope !== 'task' &&
+                                contextName !== undefined &&
+                                !claimBatchUnit(workspace, definition.id, `change:${contextName}`, event.batch)) {
+                                return { ok: false, reason: 'the unit already started in this batch' };
                             }
                             const started = await startOrResumeReview({
                                 workspace,
@@ -3163,6 +3200,7 @@ export function apply(ctx, config = {}) {
                     subject: event.path,
                     change: event.change,
                     ...(event.hash === undefined ? {} : { hash: event.hash }),
+                    batch: event.batch,
                 }, 
                 // The originating turn's cancellation, read when the queued event
                 // finally runs rather than when it was observed.

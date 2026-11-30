@@ -36,6 +36,8 @@ export interface ObservedEvent {
   readonly tool?: string
   readonly change?: 'created' | 'modified' | 'deleted'
   readonly hash?: string
+  /** One debounced watcher scan; events of one batch share it. */
+  readonly batch?: number
 }
 
 export interface EvaluationContext {

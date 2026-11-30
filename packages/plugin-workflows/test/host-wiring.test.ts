@@ -632,11 +632,12 @@ describe('definition event normalization', () => {
         bytes: 1,
         truncated: false,
       },
-      { kind: 'fs.change', subject: path, change: 'modified', hash: 'abc' },
+      { kind: 'fs.change', subject: path, change: 'modified', hash: 'abc', batch: 7 },
       workspace,
     )
     const review = events.find((event) => event.kind === 'review.record')
     expect(review).toMatchObject({ verdict: 'PASS', hash: 'abc', workspace })
+    expect(events.find((event) => event.kind === 'fs.change')).toMatchObject({ batch: 7 })
   })
 })
 
