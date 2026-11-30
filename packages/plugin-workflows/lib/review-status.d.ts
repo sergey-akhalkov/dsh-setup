@@ -111,6 +111,8 @@ export interface ReviewFeed {
  * section or task selector; a whole-scope unit carries none.
  */
 export declare function reviewStartCommand(change: string, definition: string, selector?: string): string;
+/** One due unit's stable identity; labels only separate untagged units. */
+export declare function dueReviewKey(entry: Pick<ReviewDueEntry, 'change' | 'definition' | 'unit' | 'unitKey' | 'label'>): string;
 /** Replace one unit's due row: the last evaluation wins, the obligation stamp stays. */
 export declare function retainDueReview(previous: readonly ReviewDueEntry[], entry: ReviewDueEntry): ReviewDueEntry[];
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */

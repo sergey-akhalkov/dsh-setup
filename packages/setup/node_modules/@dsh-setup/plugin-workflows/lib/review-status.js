@@ -17,7 +17,7 @@ export function reviewStartCommand(change, definition, selector) {
     return `workflows(action: "start", ${target}${selector === undefined ? '' : `, ${selector}`})`;
 }
 /** One due unit's stable identity; labels only separate untagged units. */
-function dueReviewKey(entry) {
+export function dueReviewKey(entry) {
     return [entry.change, entry.definition, entry.unit, entry.unitKey ?? entry.label ?? ''].join('\u0000');
 }
 /** Replace one unit's due row: the last evaluation wins, the obligation stamp stays. */

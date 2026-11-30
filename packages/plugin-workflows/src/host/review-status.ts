@@ -139,7 +139,7 @@ export function reviewStartCommand(change: string, definition: string, selector?
 }
 
 /** One due unit's stable identity; labels only separate untagged units. */
-function dueReviewKey(
+export function dueReviewKey(
   entry: Pick<ReviewDueEntry, 'change' | 'definition' | 'unit' | 'unitKey' | 'label'>,
 ): string {
   return [entry.change, entry.definition, entry.unit, entry.unitKey ?? entry.label ?? ''].join(

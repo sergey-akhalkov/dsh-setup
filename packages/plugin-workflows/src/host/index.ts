@@ -201,6 +201,7 @@ import {
 } from './review-snapshot.js'
 import {
   createSettledReviewCache,
+  dueReviewKey,
   forgetDueReviews,
   MAX_RETAINED_REVIEWS,
   mergeSettledReviews,
@@ -993,9 +994,9 @@ function sectionUnitIdentity(
     sectionTitle: section.title,
     taskIds: unit.covered.map((task) => task.id),
   }
-  return Buffer.byteLength(JSON.stringify(identity), 'utf8') > MAX_CONTEXT_BYTES
-    ? undefined
-    : identity
+  // The explicit-start bound reserves its own context fields, so a section the
+  // panel offers is always one the explicit start accepts.
+  return reviewContextWithinBound(identity) ? identity : undefined
 }
 
 /**
@@ -8786,6 +8787,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     : 'complete',
                 )
               }
+              const previousDue = dueReviewsByWorkspace.get(workspace) ?? []
               let due = dueReviewsByWorkspace.get(workspace) ?? []
               for (const change of closeChanges) {
                 due = forgetDueReviews(due, change, 'tasks')
@@ -8816,7 +8818,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   }
                 }
               }
-              dueReviewsByWorkspace.set(workspace, due)
+              // A lane that stays due across closes keeps its first observation,
+              // so the owner's dismissal of it stays effective.
+              const kept = due.map((row) => {
+                const prior = previousDue.find((old) => dueReviewKey(old) === dueReviewKey(row))
+                return prior?.since === undefined ? row : { ...row, since: prior.since }
+              })
+              dueReviewsByWorkspace.set(workspace, kept)
               const taskReview = definitions.find((entry) => entry.id === 'task-review')
               if (taskReview === undefined) return
               const taskReviewStep = taskReview.steps.find((entry) => entry.executor === 'review')
@@ -9928,7 +9936,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       sectionTitle: section.title,
       taskIds: section.covered.map((entry) => entry.id),
     }
-    if (Buffer.byteLength(JSON.stringify(identity), 'utf8') > MAX_CONTEXT_BYTES) {
+    if (!reviewContextWithinBound(identity)) {
       throw new Error(
         `section "${section.key}" of change "${change}" is over the ${String(MAX_CONTEXT_BYTES)}-byte context limit; split the section or review tasks individually`,
       )
