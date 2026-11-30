@@ -110,14 +110,20 @@ new outbox starts. A binding mismatch SHALL enter a binding-only polling state t
 
 ### Requirement: Outbound-only polling lifecycle
 
-The bridge SHALL page updates through outbound HTTPS long polling with the stored offset and MUST
+The bridge SHALL page updates through outbound HTTPS long polling with the stored offset while that
+offset's update sequence is still valid, and MUST omit it once the sequence may have expired. It MUST
 NOT open an inbound listener or a public URL. A `409 Conflict` MUST back off, a 429 MUST honor
 `retry_after`, and unload MUST cancel the in-flight poll.
 
-#### Scenario: Resume from the stored offset
+#### Scenario: Resume from a valid stored offset
 
-- **WHEN** the host restarts with a stored offset
+- **WHEN** the host restarts with a stored offset whose update sequence is still valid
 - **THEN** polling continues from it
+
+#### Scenario: A stale offset is omitted
+
+- **WHEN** the host restarts after a quiet period longer than Telegram's update retention and its next update id is lower than the stored offset
+- **THEN** the first poll omits the offset and the lower-id command is delivered exactly once
 
 #### Scenario: Second consumer backs off
 
