@@ -159,7 +159,10 @@ describe('telegram plugin entry point', () => {
       if (method === 'getChatMember') {
         return reply({
           ok: true,
-          result: { status: body.user_id === 42 ? 'member' : 'administrator' },
+          result: {
+            status: body.user_id === 42 ? 'member' : 'administrator',
+            user: { id: body.user_id },
+          },
         })
       }
       if (method === 'createForumTopic')
@@ -205,7 +208,8 @@ describe('telegram plugin entry point', () => {
     })
     // The shipped outbox paces the group at one job per three seconds: the turn
     // start adds a typing action, and archive/creation add renames ahead of this one.
-    await waitFor(() => sentTexts.some((text) => text.includes('boom')), 20_000)
+    // Topic creation now reserves its own slot too.
+    await waitFor(() => sentTexts.some((text) => text.includes('boom')), 30_000)
     const errors = sentTexts.filter((text) => text.includes('boom'))
     expect(errors).toHaveLength(1)
     expect(errors[0]).toContain('Untitled')

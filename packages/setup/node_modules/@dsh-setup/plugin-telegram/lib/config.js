@@ -11,6 +11,8 @@ export const DEFAULT_CONFIG = {
     approvalWaitMs: 120_000,
     questionTtlMs: 900_000,
 };
+/** Node's maximum timer delay; a longer `setTimeout` fires immediately. */
+export const MAX_TIMER_MS = 2_147_483_647;
 function positiveInteger(value, fallback) {
     return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
@@ -54,8 +56,8 @@ export function resolveConfig(config) {
             pollTimeoutSec: Math.min(60, positiveInteger(value.pollTimeoutSec, DEFAULT_CONFIG.pollTimeoutSec)),
             debounceMs: nonNegativeInteger(value.debounceMs, DEFAULT_CONFIG.debounceMs),
             maxTextChars: Math.min(4096, positiveInteger(value.maxTextChars, DEFAULT_CONFIG.maxTextChars)),
-            approvalWaitMs: positiveInteger(value.approvalWaitMs, DEFAULT_CONFIG.approvalWaitMs),
-            questionTtlMs: positiveInteger(value.questionTtlMs, DEFAULT_CONFIG.questionTtlMs),
+            approvalWaitMs: Math.min(MAX_TIMER_MS, positiveInteger(value.approvalWaitMs, DEFAULT_CONFIG.approvalWaitMs)),
+            questionTtlMs: Math.min(MAX_TIMER_MS, positiveInteger(value.questionTtlMs, DEFAULT_CONFIG.questionTtlMs)),
         },
     };
 }

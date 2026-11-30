@@ -76,7 +76,10 @@ async function startTelegram(): Promise<FakeServer> {
       if (method === 'getChatMember') {
         reply(response, {
           ok: true,
-          result: { status: body.user_id === 42 ? 'member' : 'administrator' },
+          result: {
+            status: body.user_id === 42 ? 'member' : 'administrator',
+            user: { id: body.user_id },
+          },
         })
         return
       }

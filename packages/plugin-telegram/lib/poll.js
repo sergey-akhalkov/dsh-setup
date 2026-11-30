@@ -77,10 +77,13 @@ export class PollLoop {
             }
             if (updates.length > 0)
                 await this.options.handlePage(updates);
-            // Repeated full pages that make no committed progress back off.
-            if (updates.length >= 100 && this.options.currentOffset() === offset) {
+            // Repeated nonempty pages that make no committed progress back off, no
+            // matter the page size; a committed advance clears the delay.
+            if (updates.length > 0 && this.options.currentOffset() === offset) {
                 this.stalledAttempts += 1;
-                await this.sleep(Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.min(4, this.stalledAttempts - 1)));
+                if (this.stalledAttempts >= 2) {
+                    await this.sleep(Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.min(4, this.stalledAttempts - 2)));
+                }
             }
             else {
                 this.stalledAttempts = 0;

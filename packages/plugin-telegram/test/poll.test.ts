@@ -170,6 +170,41 @@ describe('long-poll lifecycle', () => {
     expect(pages).toEqual([[1, 2]])
   })
 
+  it('backs off after repeated nonempty pages without committed progress', async () => {
+    let offset = 5
+    let progressed = false
+    const sleeps: number[] = []
+    const loop = new PollLoop({
+      getUpdates: () => Promise.resolve([update(5), update(6)]),
+      currentOffset: () => offset,
+      handlePage: () => {
+        if (progressed) offset = 7
+        return Promise.resolve()
+      },
+      drain: () => Promise.resolve(),
+      pollTimeoutSec: 1,
+      onUnauthorized: () => undefined,
+      sleep: (ms) => {
+        sleeps.push(ms)
+        return Promise.resolve()
+      },
+      random: () => 0.5,
+    })
+    // One stalled page is normal; a repeated one is not.
+    await loop.runOnce()
+    expect(sleeps).toEqual([])
+    await loop.runOnce()
+    expect(sleeps).toHaveLength(1)
+    expect(sleeps[0]).toBeGreaterThan(0)
+    // A committed advance clears the delay even while pages stay nonempty.
+    progressed = true
+    await loop.runOnce()
+    expect(sleeps).toHaveLength(1)
+    progressed = false
+    await loop.runOnce()
+    expect(sleeps).toHaveLength(1)
+  })
+
   it('omits the stale offset when a quiet week may have reset update ids', async () => {
     let seen: number | undefined = 42
     const loop = new PollLoop({

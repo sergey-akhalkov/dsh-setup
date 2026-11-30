@@ -10,6 +10,12 @@ export declare const MAX_QUESTIONS = 50;
 export declare const MAX_CALLBACK_RECEIPTS = 200;
 /** Telegram may abandon sequential update ids after a week without updates. */
 export declare const UPDATE_CURSOR_RESET_MS: number;
+/** One archive rename waiting for a successful quiet edit, kept apart from its mapping. */
+export interface ArchiveRenameRecord {
+    readonly threadId: number;
+    readonly title: string;
+    updatedAt: number;
+}
 /** One forum topic mapped to one root session. */
 export interface TopicRecord {
     readonly sessionId: string;
@@ -30,6 +36,8 @@ export interface TopicRecord {
 }
 /** One journaled update action. Prompts carry the exact text and target. */
 export interface InboxEntry {
+    /** The Telegram update stream; a quiet-week id reset starts a new one. */
+    readonly stream: number;
     readonly updateId: number;
     /** The next Telegram offset once this update settles. */
     readonly offset: number;
@@ -82,9 +90,11 @@ export interface BridgeState {
     ownerId?: number;
     boundChatId?: number;
     boundAt?: number;
-    /** Committed `getUpdates` offset: the next update id to consume. */
+    /** The current Telegram update stream; a quiet-week id reset increments it. */
+    stream: number;
+    /** Committed offset of the current stream: the next update id to consume. */
     offset: number;
-    /** Highest offset of a staged, not yet committed page. */
+    /** Highest offset of a staged, not yet committed current-stream page. */
     uncommittedOffset: number;
     topics: Record<string, TopicRecord>;
     questions: Record<string, QuestionRecord>;
@@ -105,10 +115,11 @@ export interface BridgeState {
     };
     /** When a non-empty update page last arrived (Telegram cursor reset detection). */
     lastUpdateAt?: number;
-    /** Telegram read cursor after a quiet-week id reset; offset stays journal order. */
-    telegramCursor?: number;
-    /** Lowest staged update id that predates a cursor reset and must still drain. */
-    resetFloor?: number;
+    /**
+     * Archive renames whose mapping was retired by the archived-mapping cap; the
+     * quiet edit still retries without keeping routing data.
+     */
+    archiveRenames: Record<string, ArchiveRenameRecord>;
     /** Recent question callback ids, persisted with their selection change. */
     callbackReceipts: string[];
     deliverySuspended: boolean;
@@ -125,6 +136,8 @@ export interface PendingNotice {
 }
 /** Fresh defaults for a machine with no usable state file. */
 export declare function defaultState(): BridgeState;
+/** Stable journal key for one update; a reset can reuse the numeric id. */
+export declare function entryKey(stream: number, updateId: number): string;
 /**
  * Validate an inbox or receipt entry read from disk. The next offset must be
  * exactly `updateId + 1`; a corrupt offset could otherwise retire valid ids.
@@ -137,6 +150,8 @@ export declare class StateStore {
     readonly path: string;
     private readonly now;
     private current;
+    /** A read failure other than a missing or unparsable file; writes stay blocked. */
+    private loadFailure;
     /**
      * In-process delivery gate: a restored file is routing data, never proof that
      * this host verified the audience. Only a fresh `setAudience(true)` opens it.
@@ -149,7 +164,11 @@ export declare class StateStore {
     constructor(path: string, now?: () => number);
     /** The current in-memory state. Mutate through the store only. */
     get state(): BridgeState;
-    /** Read and validate the file; a missing or unparsable file starts from defaults. */
+    /**
+     * Read and validate the file. Only a missing or unparsable file starts from
+     * defaults; any other read failure is remembered so `save` cannot clobber a
+     * file this host could not read.
+     */
     private load;
     /**
      * Apply one transition, write it atomically, and roll the in-memory state back
@@ -158,7 +177,7 @@ export declare class StateStore {
      */
     save(mutator?: (state: BridgeState) => void): BridgeState;
     private writeTo;
-    /** Bound archived mappings, settled receipts, and questions. Live records stay. */
+    /** Bound archived mappings, archive renames, settled receipts, and questions. */
     private applyCaps;
     /** Set the bot/owner identity, resetting routing on a change. */
     confirmIdentity(botId: number, ownerId: number): {
@@ -173,9 +192,13 @@ export declare class StateStore {
     deliveryEpoch(): number;
     /** Close the in-memory delivery gate without requiring a disk write. */
     closeGate(reason: string): void;
-    /** Re-establish the Telegram read cursor without discarding staged actions. */
-    resetUpdateCursor(firstUpdateId: number, now: number): void;
-    /** Retire old-group notices on rebind or identity change. */
+    /**
+     * Start a new Telegram update stream after a quiet-week id reset. Staged
+     * actions from every earlier stream stay in the inbox; only the read cursor
+     * moves, and the next page's persistence makes the new stream durable.
+     */
+    startStream(firstUpdateId: number, now: number): void;
+    /** Retire old-group notices and totals on rebind or identity change. */
     private clearTransitionState;
     /** Persist the binding before any session content is served. */
     bind(chatId: number): void;
@@ -192,15 +215,15 @@ export declare class StateStore {
     isDeliveryEnabled(): boolean;
     /** Append the staged actions of one fetched page. */
     stage(entries: readonly InboxEntry[]): void;
-    /** Find one staged action by update id. */
-    entry(updateId: number): InboxEntry | undefined;
+    /** Find one staged action by stream and update id. */
+    entry(stream: number, updateId: number): InboxEntry | undefined;
     /** Mark one staged action settled with its outcome. */
-    settle(updateId: number, outcome: InboxEntry['outcome'], notice?: string): void;
+    settle(entry: Pick<InboxEntry, 'stream' | 'updateId'>, outcome: InboxEntry['outcome'], notice?: string): void;
     /**
-     * Retire the settled prefix into the bounded receipt list and advance the
-     * committed offset across absent server-pruned ids. An unsettled received
-     * action is never dropped; the drain processes it in Telegram order even when
-     * its id is above the committed offset.
+     * Retire settled actions into the bounded receipt list. The committed offset
+     * advances only across the settled prefix of the current stream; an older
+     * stream's settlement never moves it. An unsettled action is never dropped, and
+     * the drain processes actions in Telegram order even above the committed cursor.
      * @returns the committed offset after the advance.
      */
     advance(): number;
@@ -220,9 +243,10 @@ export declare class StateStore {
      * Rebind and retire the old group's records in one atomic write: the new chat
      * id, the delivered/skipped outcomes resolved by the caller, and the
      * authorizing command's committed offset land together. A crash therefore
-     * cannot erase the staged `/start` while keeping the old binding.
+     * cannot erase the staged `/start` while keeping the old binding. Entries the
+     * same page staged for the new group after the authorizing command survive.
      */
-    rebind(chatId: number, authorizingOffset: number, outcomes?: ReadonlyMap<number, InboxEntry['outcome']>): {
+    rebind(chatId: number, authorizing: Pick<InboxEntry, 'stream' | 'updateId' | 'offset'>, outcomes?: ReadonlyMap<string, InboxEntry['outcome']>): {
         readonly delivered: number;
         readonly skipped: number;
     };

@@ -76,6 +76,8 @@ export declare class Outbox {
     get deliveryEnabled(): boolean;
     /** Publish a Telegram retry_after deadline to the shared group queue. */
     deferGroup(retryAfterMs: number): void;
+    /** Reserve one group slot for a caller outside the queue (topic creation). */
+    reserveSlot(): Promise<void>;
     /** Send one new message, trimming it to the configured cap. */
     send(threadId: number | undefined, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;
@@ -93,16 +95,19 @@ export declare class Outbox {
     /**
      * Send one new message whose topic is resolved when the job actually runs, so
      * a quiet rename that repaired a missing thread is visible to the completion.
-     * Text over the cap is sent as ordered parts, each its own group slot; an
-     * undefined resolution cancels the remaining parts and session text never
-     * falls back to the group's General topic or to an archived mapping.
+     * Text over the cap is sent as ordered parts, each its own group slot, unless
+     * `single` trims it to one marked message. An undefined resolution cancels
+     * instead of misrouting.
+     * @returns how many parts Telegram accepted; a failure after an accepted
+     * prefix reports the count instead of replaying it.
      */
     sendResolved(resolveThread: () => number | undefined, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;
         readonly maxChars?: number;
         readonly force?: boolean;
         readonly format?: 'html';
-    }): Promise<boolean>;
+        readonly single?: boolean;
+    }): Promise<number>;
     /** Edit one message through the same gate, group budget, and trimming rule. */
     editMessage(messageId: number, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;

@@ -45,6 +45,8 @@ interface RetainedCompletion {
   readonly turn: number
   readonly text: string
   readonly format: boolean
+  /** An error notice is one trimmed message, never several parts. */
+  readonly single: boolean
 }
 
 /** One decided error notice for a turn: sent, retained, or refused. */
@@ -62,6 +64,8 @@ export class SessionObserver {
   private readonly streamed = new Map<string, StreamedTurn>()
   /** Highest turn whose end was handled per session; stale events never reopen it. */
   private readonly closedTurns = new Map<string, number>()
+  /** Turns whose end arrived before their queued handler ran. */
+  private readonly endedAtArrival = new Set<string>()
   /** One ordered chain per session: a stalled session never blocks another. */
   private readonly queues = new Map<string, Promise<void>>()
   /** The latest completion retained while the session's topic is not active. */
@@ -98,6 +102,9 @@ export class SessionObserver {
     }
     const end = turnEndOf(event)
     if (end !== undefined && this.isStaleTurn(session.id, end.turn)) return
+    // A turn end stops typing at arrival, even while a text delivery still holds
+    // this session's queue; the queued typing job rechecks the active turn.
+    if (end !== undefined) this.recordTurnEndAtArrival(session.id, end.turn)
     // Delivery state at turn-end arrival decides whether the completion may send.
     const suspensionAtArrival = this.options.suspension?.()
     const closedAtArrival = end !== undefined && !this.options.outbox.deliveryEnabled
@@ -155,7 +162,7 @@ export class SessionObserver {
         await this.options.outbox.sendResolved(
           () => this.options.topics.currentThreadId(sessionId),
           text,
-          { maxChars: this.options.maxTextChars },
+          { maxChars: this.options.maxTextChars, single: true },
         )
       },
       `agent error handling failed for ${sessionId}`,
@@ -166,6 +173,37 @@ export class SessionObserver {
   private refuseErrorNotice(sessionId: string, turn: number): void {
     if (!this.decideError(sessionId, turn, 'refused')) return
     this.options.warn?.(`error notice refused for ${sessionId}: delivery is suspended`)
+  }
+
+  /**
+   * Record an ended turn on arrival, update the open-turn marker, and stop its
+   * typing refresher without waiting for the session queue. The queued handler
+   * still owns the completion and clears this marker.
+   */
+  private recordTurnEndAtArrival(sessionId: string, turn: number): void {
+    // No local turn map means recovery and its typing refresher happen in the
+    // queued handler; there is nothing to stop yet.
+    if (this.startedTurns.get(sessionId) === undefined) return
+    this.endedAtArrival.add(this.streamedKey(sessionId, turn))
+    const remaining = this.highestOpenStarted(sessionId)
+    if (remaining === undefined) {
+      this.openTurns.delete(sessionId)
+      this.options.outbox.stopTypingSession(sessionId)
+      return
+    }
+    this.openTurns.set(sessionId, remaining)
+  }
+
+  /** The highest started turn that has not reported its end yet. */
+  private highestOpenStarted(sessionId: string): number | undefined {
+    const started = this.startedTurns.get(sessionId)
+    if (started === undefined) return undefined
+    let highest: number | undefined
+    for (const turn of started) {
+      if (this.endedAtArrival.has(this.streamedKey(sessionId, turn))) continue
+      if (highest === undefined || turn > highest) highest = turn
+    }
+    return highest
   }
 
   /** Archive one topic quietly; called by the workspace notification and startup reconcile. */
@@ -234,7 +272,7 @@ export class SessionObserver {
         if (!this.options.outbox.deliveryEnabled) return
         const attempted = queue[0]
         if (attempted === undefined) return
-        let sent: boolean
+        let sent: number
         try {
           sent = await this.options.outbox.sendResolved(
             () => this.options.topics.currentThreadId(sessionId),
@@ -242,6 +280,7 @@ export class SessionObserver {
             {
               maxChars: this.options.maxTextChars,
               ...(attempted.format ? { format: 'html' as const } : {}),
+              ...(attempted.single ? { single: true } : {}),
             },
           )
         } catch (error) {
@@ -258,7 +297,7 @@ export class SessionObserver {
           this.removeRetained(queue, attempted)
           continue
         }
-        if (!sent) {
+        if (sent === 0) {
           // An inactive but recoverable mapping keeps the head for the next drain.
           if (this.options.topics.isArchived(sessionId)) {
             this.removeRetained(queue, attempted)
@@ -266,6 +305,7 @@ export class SessionObserver {
           }
           return
         }
+        // An accepted prefix is delivered; the remainder is never replayed.
         this.removeRetained(queue, attempted)
       }
     })().finally(() => {
@@ -325,7 +365,10 @@ export class SessionObserver {
     const suspensionChanged =
       suspensionAtArrival !== undefined && this.options.suspension?.() !== suspensionAtArrival
     const eventTurn = readTurn(event)
-    if (eventTurn !== undefined && this.isStaleTurn(sessionId, eventTurn)) return
+    if (eventTurn !== undefined && this.isStaleTurn(sessionId, eventTurn)) {
+      this.endedAtArrival.delete(this.streamedKey(sessionId, eventTurn))
+      return
+    }
     const end = turnEndOf(event)
     if (end === undefined) {
       const message = assistantTextMessageOf(event)
@@ -388,6 +431,7 @@ export class SessionObserver {
     // Remove only this turn; a newer (or older outstanding) turn keeps its state.
     const started = this.startedTurnsFor(sessionId)
     started.delete(end.turn)
+    this.endedAtArrival.delete(this.streamedKey(sessionId, end.turn))
     const remaining = this.highestStarted(sessionId)
     if (remaining === undefined) this.openTurns.delete(sessionId)
     else this.openTurns.set(sessionId, remaining)
@@ -444,7 +488,7 @@ export class SessionObserver {
       } else {
         this.decideError(sessionId, end.turn, 'sent')
       }
-      await this.sendCompletion(sessionId, end.turn, text, title)
+      await this.sendCompletion(sessionId, end.turn, text, title, false, true)
     } finally {
       this.retireErrorDecision(sessionId, end.turn)
     }
@@ -457,6 +501,7 @@ export class SessionObserver {
     text: string,
     title: string | undefined,
     format = false,
+    single = false,
   ): Promise<void> {
     if (this.options.topics.isArchived(sessionId)) return
     // A later suspension defers an arrival-eligible completion; an inactive or
@@ -465,16 +510,20 @@ export class SessionObserver {
       !this.options.outbox.deliveryEnabled ||
       this.options.topics.currentThreadId(sessionId) === undefined
     ) {
-      this.retainCompletion(sessionId, turn, text, title, format)
+      this.retainCompletion(sessionId, turn, text, title, format, single)
       return
     }
     try {
       const sent = await this.options.outbox.sendResolved(
         () => this.options.topics.currentThreadId(sessionId),
         text,
-        { maxChars: this.options.maxTextChars, ...(format ? { format: 'html' as const } : {}) },
+        {
+          maxChars: this.options.maxTextChars,
+          ...(format ? { format: 'html' as const } : {}),
+          ...(single ? { single: true } : {}),
+        },
       )
-      if (sent) return
+      if (sent > 0) return
     } catch (error) {
       // A suspension, or a missing thread whose repair closed delivery, defers
       // the text; an archived mapping and an unknown outcome are never retried.
@@ -488,7 +537,7 @@ export class SessionObserver {
     // A cancelled dispatch or a deferred send keeps the completion for the next
     // activation or delivery resume.
     if (this.stopped || this.options.topics.isArchived(sessionId)) return
-    this.retainCompletion(sessionId, turn, text, title, format)
+    this.retainCompletion(sessionId, turn, text, title, format, single)
   }
 
   /** Forward one assistant text message, at most once per message identity. */
@@ -528,7 +577,8 @@ export class SessionObserver {
         message.text,
         { maxChars: this.options.maxTextChars, format: 'html' },
       )
-      if (sent) streamed.delivered.add(message.messageId)
+      // An accepted prefix is delivered; a later completion must not resend it.
+      if (sent > 0) streamed.delivered.add(message.messageId)
     } catch (error) {
       // The gate can close after arrival but before this queued send dispatches.
       if (
@@ -666,12 +716,13 @@ export class SessionObserver {
     text: string,
     title: string | undefined,
     format = false,
+    single = false,
   ): void {
     if (this.options.topics.isArchived(sessionId)) return
     const queue = this.pendingCompletions.get(sessionId) ?? []
     const existing = queue.findIndex((entry) => entry.turn === turn)
-    if (existing >= 0) queue[existing] = { turn, text, format }
-    else queue.push({ turn, text, format })
+    if (existing >= 0) queue[existing] = { turn, text, format, single }
+    else queue.push({ turn, text, format, single })
     queue.sort((left, right) => left.turn - right.turn)
     this.pendingCompletions.set(sessionId, queue)
     void this.options.topics

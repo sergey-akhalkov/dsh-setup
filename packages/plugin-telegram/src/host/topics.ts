@@ -140,13 +140,24 @@ export class TopicManager {
         await this.markFailed(topic.sessionId, 'topic creation retry outcome unknown')
         continue
       }
-      this.options.state.save((state) => {
-        const record = state.topics[topic.sessionId]
-        if (record === undefined) return
-        record.retryConsumed = true
-        record.updatedAt = this.now()
-      })
-      await this.startCreating(topic.sessionId, chatId, true)
+      try {
+        this.options.state.save((state) => {
+          const record = state.topics[topic.sessionId]
+          if (record === undefined) return
+          record.retryConsumed = true
+          record.updatedAt = this.now()
+        })
+      } catch (error) {
+        // The retry was not recorded, so it stays retryable on the next pass.
+        this.options.warn?.(`topic retry not recorded: ${messageOf(error)}`)
+        continue
+      }
+      try {
+        await this.startCreating(topic.sessionId, chatId, true)
+      } catch (error) {
+        // A create that failed to persist keeps the record for a later pass.
+        this.options.warn?.(`topic retry failed: ${messageOf(error)}`)
+      }
     }
   }
 
@@ -267,7 +278,7 @@ export class TopicManager {
     if (topic === undefined) return undefined
     this.options.outbox.stopTypingSession(sessionId)
     if (topic.threadId !== null && this.options.canAct?.() !== false) {
-      this.renameArchived(topic)
+      this.renameArchived(sessionId, topic.threadId, topic.title)
     }
     return topic
   }
@@ -278,7 +289,12 @@ export class TopicManager {
     for (const topic of this.records()) {
       if (!topic.archived || topic.threadId === null) continue
       if (topic.archiveRenamePending !== true) continue
-      this.renameArchived(topic)
+      this.renameArchived(topic.sessionId, topic.threadId, topic.title)
+    }
+    // A rename whose mapping the archived cap retired still retries from its
+    // separate record.
+    for (const [sessionId, rename] of Object.entries(this.options.state.state.archiveRenames)) {
+      this.renameArchived(sessionId, rename.threadId, rename.title)
     }
   }
 
@@ -290,23 +306,19 @@ export class TopicManager {
     return topic.threadId ?? undefined
   }
 
-  private renameArchived(topic: TopicRecord): void {
-    const threadId = topic.threadId
-    if (threadId === null) return
-    this.options.outbox.editTopicName(
-      threadId,
-      topicName(topic.title, 'archived', topic.sessionId),
-      {
-        onSuccess: () => {
-          this.options.state.save((state) => {
-            const record = state.topics[topic.sessionId]
-            if (record === undefined) return
+  private renameArchived(sessionId: string, threadId: number, title: string): void {
+    this.options.outbox.editTopicName(threadId, topicName(title, 'archived', sessionId), {
+      onSuccess: () => {
+        this.options.state.save((state) => {
+          const record = state.topics[sessionId]
+          if (record !== undefined) {
             delete record.archiveRenamePending
             record.updatedAt = this.now()
-          })
-        },
+          }
+          delete state.archiveRenames[sessionId]
+        })
       },
-    )
+    })
   }
 
   /** Refresh the raw session title used by later names. */
@@ -339,6 +351,8 @@ export class TopicManager {
       record.replacements += 1
       record.status = 'creating'
       record.threadId = null
+      // A replacement is a fresh creation: it owns its own one-shot retry.
+      record.retryConsumed = false
       record.updatedAt = this.now()
     })
     // The replacement's first unknown outcome stays retryable like an original.
@@ -379,6 +393,8 @@ export class TopicManager {
     if (this.options.chatId() !== chatId) return undefined
     let updated: TopicRecord | undefined
     try {
+      // Topic creation spends the same group budget as every other send.
+      await this.options.outbox.reserveSlot()
       const created = await this.options.client.createForumTopic(
         chatId,
         topicName(record.title, 'working', sessionId),
@@ -420,7 +436,7 @@ export class TopicManager {
     if (linked !== undefined && threadId !== null && threadId !== undefined) {
       if (linked.archived) {
         // Dispatch the pending archive marker through the one retryable path.
-        this.renameArchived(linked)
+        this.renameArchived(sessionId, threadId, linked.title)
       } else {
         // A title held for the replaced thread still needs its edit on this one.
         const pending = this.pendingTitles.get(sessionId)
@@ -484,4 +500,8 @@ export class TopicManager {
   private resolveTitle(sessionId: string, title?: string): string {
     return displayTitle(title ?? this.options.titleFor(sessionId), sessionId)
   }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : 'unknown error'
 }

@@ -104,6 +104,10 @@ export class Outbox {
     deferGroup(retryAfterMs) {
         this.nextAllowedAt = Math.max(this.nextAllowedAt, this.now() + retryAfterMs);
     }
+    /** Reserve one group slot for a caller outside the queue (topic creation). */
+    async reserveSlot() {
+        await this.gate();
+    }
     /** Send one new message, trimming it to the configured cap. */
     send(threadId, text, options = {}) {
         return this.sendMessage(threadId, text, options).then(() => undefined);
@@ -125,21 +129,31 @@ export class Outbox {
     /**
      * Send one new message whose topic is resolved when the job actually runs, so
      * a quiet rename that repaired a missing thread is visible to the completion.
-     * Text over the cap is sent as ordered parts, each its own group slot; an
-     * undefined resolution cancels the remaining parts and session text never
-     * falls back to the group's General topic or to an archived mapping.
+     * Text over the cap is sent as ordered parts, each its own group slot, unless
+     * `single` trims it to one marked message. An undefined resolution cancels
+     * instead of misrouting.
+     * @returns how many parts Telegram accepted; a failure after an accepted
+     * prefix reports the count instead of replaying it.
      */
     sendResolved(resolveThread, text, options = {}) {
         const parseHtml = options.format === 'html';
-        const prepared = this.prepareParts(text, options.maxChars ?? 3500, parseHtml);
+        const maxChars = options.maxChars ?? 3500;
+        let prepared;
+        if (options.single === true) {
+            const one = this.prepare(text, maxChars, parseHtml);
+            prepared = one === '' ? [] : [one];
+        }
+        else {
+            prepared = this.prepareParts(text, maxChars, parseHtml);
+        }
         const generation = this.generation;
         const force = options.force === true;
         return this.enqueue(async () => {
             if (prepared.length === 0)
-                return false;
+                return 0;
             const threadId = resolveThread();
             if (threadId === undefined)
-                return false;
+                return 0;
             let delivered = 0;
             for (const [index, part] of prepared.entries()) {
                 // The pump reserves the first slot; every later part reserves its own.
@@ -151,20 +165,18 @@ export class Outbox {
                     sent = await this.sendWithRetry(threadId, part, last ? options.replyMarkup : undefined, generation, force, parseHtml, resolveThread);
                 }
                 catch (error) {
-                    // A deferred close after some parts landed must not retain and replay
-                    // them; delivered parts stand and the identity stays handled.
-                    if (delivered > 0 &&
-                        error instanceof TelegramError &&
-                        (error.code === 'suspended' || error.code === 'thread-not-found')) {
-                        return true;
+                    // An accepted prefix stands: never resend it from a later recovery.
+                    if (delivered > 0) {
+                        this.onWarning?.(`message delivery stopped after ${String(delivered)} accepted part(s): ${error instanceof Error ? error.message : String(error)}`);
+                        return delivered;
                     }
                     throw error;
                 }
                 if (sent === undefined)
-                    return delivered > 0;
+                    return delivered;
                 delivered += 1;
             }
-            return true;
+            return delivered;
         }, force);
     }
     /** Edit one message through the same gate, group budget, and trimming rule. */

@@ -1,8 +1,8 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { defaultStatePath, resolveConfig } from '../src/host/config.js'
+import { defaultStatePath, MAX_TIMER_MS, resolveConfig } from '../src/host/config.js'
 import { UPDATE_RETENTION_MS } from '../src/host/poll.js'
 import {
   defaultState,
@@ -15,6 +15,20 @@ import {
 
 function tempPath(): string {
   return join(mkdtempSync(join(tmpdir(), 'dsh-telegram-state-')), 'state.json')
+}
+
+function promptEntry(stream: number, updateId: number): InboxEntry {
+  return {
+    stream,
+    updateId,
+    offset: updateId + 1,
+    kind: 'prompt',
+    status: 'staged',
+    createdAt: 0,
+    text: 'x',
+    sessionId: 'session-a',
+    requestId: `telegram-900-${String(stream)}-${String(updateId)}`,
+  }
 }
 
 function topic(sessionId: string, archived: boolean, updatedAt = 0): TopicRecord {
@@ -61,6 +75,20 @@ describe('telegram bridge configuration', () => {
     expect(resolved.config.approvalWaitMs).toBe(120_000)
     expect(resolved.config.questionTtlMs).toBe(900_000)
     expect(resolved.config.debounceMs).toBe(400)
+  })
+
+  it('clamps the long timers to Node’s maximum delay', () => {
+    const resolved = resolveConfig({
+      token: 'secret',
+      ownerId: 42,
+      chatId: -100,
+      approvalWaitMs: MAX_TIMER_MS + 1,
+      questionTtlMs: MAX_TIMER_MS + 1,
+    })
+    expect(resolved.kind).toBe('active')
+    if (resolved.kind !== 'active') return
+    expect(resolved.config.approvalWaitMs).toBe(MAX_TIMER_MS)
+    expect(resolved.config.questionTtlMs).toBe(MAX_TIMER_MS)
   })
 
   it('keeps the state file inside the Harness home', () => {
@@ -114,6 +142,7 @@ describe('durable bridge state', () => {
   it('detects a changed chat id and keeps delivery suspended until a rebind', () => {
     const path = tempPath()
     const store = new StateStore(path)
+    store.confirmIdentity(900, 42)
     store.bind(-100)
     store.setAudience(true)
     expect(store.bindingMismatch(-100)).toBe(false)
@@ -174,6 +203,7 @@ describe('durable bridge state', () => {
     const path = tempPath()
     const store = new StateStore(path)
     const entry: InboxEntry = {
+      stream: 0,
       updateId: 700,
       offset: 701,
       kind: 'prompt',
@@ -194,6 +224,7 @@ describe('durable bridge state', () => {
   it('advances the offset only across a settled contiguous prefix', () => {
     const store = new StateStore(tempPath())
     const prompt = (updateId: number): InboxEntry => ({
+      stream: 0,
       updateId,
       offset: updateId + 1,
       kind: 'prompt',
@@ -204,10 +235,10 @@ describe('durable bridge state', () => {
       requestId: `telegram-${String(updateId)}`,
     })
     store.stage([prompt(10), prompt(11)])
-    store.settle(11, 'delivered')
+    store.settle({ stream: 0, updateId: 11 }, 'delivered')
     store.advance()
     expect(store.state.offset).toBe(10)
-    store.settle(10, 'delivered')
+    store.settle({ stream: 0, updateId: 10 }, 'delivered')
     store.advance()
     expect(store.state.offset).toBe(12)
     expect(store.state.inbox).toEqual([])
@@ -339,7 +370,7 @@ describe('durable bridge state', () => {
     expect(parsed.inbox).toEqual([])
   })
 
-  it('keeps pending archive renames beyond the routing-map retention cap', () => {
+  it('caps archived mappings and keeps the pending rename state separately', () => {
     const store = new StateStore(tempPath())
     store.save((state) => {
       for (let index = 0; index < MAX_ARCHIVED_TOPICS; index += 1) {
@@ -351,17 +382,21 @@ describe('durable bridge state', () => {
       state.topics.live = topic('live', false, MAX_ARCHIVED_TOPICS + 1)
     })
     store.archiveTopic('live')
-    expect(Object.values(store.state.topics).filter((record) => record.archived)).toHaveLength(
-      MAX_ARCHIVED_TOPICS + 1,
-    )
-    // Once a rename succeeds, ordinary retention applies again.
-    store.save((state) => {
-      const oldest = state.topics['archived-0']
-      if (oldest !== undefined) delete oldest.archiveRenamePending
-    })
+    // Pending renames do not bypass the mapping cap.
     expect(Object.values(store.state.topics).filter((record) => record.archived)).toHaveLength(
       MAX_ARCHIVED_TOPICS,
     )
+    // The retired mapping's rename still retries from its separate record.
+    expect(store.state.archiveRenames['archived-0']).toEqual({
+      threadId: 7,
+      title: 'Session arch',
+      updatedAt: 0,
+    })
+    const reopened = new StateStore(store.path)
+    expect(Object.values(reopened.state.topics).filter((record) => record.archived)).toHaveLength(
+      MAX_ARCHIVED_TOPICS,
+    )
+    expect(reopened.state.archiveRenames['archived-0']?.threadId).toBe(7)
   })
 
   it('discards a redelivered update below the committed offset', () => {
@@ -386,6 +421,7 @@ describe('durable bridge state', () => {
   it('advances across absent server-pruned update ids without dropping staged actions', () => {
     const store = new StateStore(tempPath())
     const prompt = (updateId: number): InboxEntry => ({
+      stream: 0,
       updateId,
       offset: updateId + 1,
       kind: 'prompt',
@@ -400,20 +436,20 @@ describe('durable bridge state', () => {
       state.uncommittedOffset = 11
     })
     store.stage([prompt(20), prompt(21)])
-    store.settle(20, 'delivered')
+    store.settle({ stream: 0, updateId: 20 }, 'delivered')
     expect(store.advance()).toBe(21)
     expect(store.state.inbox.map((entry) => entry.updateId)).toEqual([21])
-    store.settle(21, 'delivered')
+    store.settle({ stream: 0, updateId: 21 }, 'delivered')
     expect(store.advance()).toBe(22)
 
     // An earlier unsettled action stays queued and blocks retiring everything after it.
     const earlier = new StateStore(tempPath())
     earlier.stage([prompt(5), prompt(20)])
-    earlier.settle(20, 'delivered')
+    earlier.settle({ stream: 0, updateId: 20 }, 'delivered')
     earlier.advance()
     expect(earlier.state.inbox.map((entry) => entry.updateId)).toEqual([5, 20])
     expect(earlier.state.receipts).toEqual([])
-    earlier.settle(5, 'delivered')
+    earlier.settle({ stream: 0, updateId: 5 }, 'delivered')
     earlier.advance()
     expect(earlier.state.inbox).toEqual([])
     expect(earlier.state.receipts.map((entry) => entry.updateId)).toEqual([5, 20])
@@ -469,5 +505,202 @@ describe('durable bridge state', () => {
     expect(Object.values(new StateStore(path).state.topics).filter((r) => r.archived)).toHaveLength(
       MAX_ARCHIVED_TOPICS,
     )
+  })
+
+  it('restores every pending entry from every stream after a reset', () => {
+    const path = tempPath()
+    const store = new StateStore(path)
+    store.save((state) => {
+      state.stream = 2
+      state.offset = 4
+      state.uncommittedOffset = 4
+    })
+    store.stage([promptEntry(0, 90), promptEntry(1, 5), promptEntry(2, 9)])
+    const reopened = new StateStore(path)
+    expect(reopened.state.stream).toBe(2)
+    expect(reopened.state.inbox.map((entry) => [entry.stream, entry.updateId])).toEqual([
+      [0, 90],
+      [1, 5],
+      [2, 9],
+    ])
+  })
+
+  it('dedupes by stream and update id across a reset', () => {
+    const path = tempPath()
+    const store = new StateStore(path)
+    store.save((state) => {
+      state.stream = 1
+      state.offset = 0
+    })
+    store.stage([promptEntry(0, 5), promptEntry(1, 5)])
+    store.stage([promptEntry(0, 5), promptEntry(1, 5)])
+    expect(store.state.inbox.map((entry) => [entry.stream, entry.updateId])).toEqual([
+      [0, 5],
+      [1, 5],
+    ])
+  })
+
+  it('advances only the current stream cursor and never from staging or an old stream', () => {
+    const store = new StateStore(tempPath())
+    store.save((state) => {
+      state.stream = 1
+      state.offset = 3
+      state.uncommittedOffset = 3
+    })
+    store.stage([promptEntry(1, 7), promptEntry(0, 4)])
+    // Staging is not settlement: the getUpdates offset stays the settled prefix.
+    expect(store.state.offset).toBe(3)
+    store.settle({ stream: 0, updateId: 4 }, 'delivered')
+    store.advance()
+    expect(store.state.offset).toBe(3)
+    expect(store.state.inbox.map((entry) => [entry.stream, entry.updateId])).toEqual([[1, 7]])
+    store.settle({ stream: 1, updateId: 7 }, 'delivered')
+    store.advance()
+    expect(store.state.offset).toBe(8)
+  })
+
+  it('preserves later same-page commands for the new group across a rebind', () => {
+    const store = new StateStore(tempPath())
+    store.save((state) => {
+      state.offset = 10
+      state.inbox.push(promptEntry(0, 9), {
+        stream: 0,
+        updateId: 10,
+        offset: 11,
+        kind: 'command',
+        command: 'start',
+        status: 'staged',
+        createdAt: 0,
+        args: { chatId: -200 },
+      })
+      state.inbox.push({
+        stream: 0,
+        updateId: 11,
+        offset: 12,
+        kind: 'command',
+        command: 'panel',
+        status: 'staged',
+        createdAt: 0,
+      })
+    })
+    const report = store.rebind(
+      -200,
+      { stream: 0, updateId: 10, offset: 11 },
+      new Map([['0:9', 'skipped']]),
+    )
+    expect(report).toEqual({ delivered: 0, skipped: 1 })
+    expect(store.state.boundChatId).toBe(-200)
+    expect(store.state.offset).toBe(11)
+    expect(store.state.inbox.map((entry) => entry.command)).toEqual(['panel'])
+  })
+
+  it('clears an incomplete restored binding and keeps a complete one', () => {
+    const incomplete = parseState({
+      version: 1,
+      botId: 900,
+      boundChatId: -100,
+      offset: 5,
+    })
+    expect(incomplete.boundChatId).toBeUndefined()
+    const complete = parseState({
+      version: 1,
+      botId: 900,
+      ownerId: 42,
+      boundChatId: -100,
+    })
+    expect(complete.boundChatId).toBe(-100)
+  })
+
+  it('preserves the last update time across a bind and a rebind', () => {
+    const store = new StateStore(tempPath())
+    store.save((state) => {
+      state.lastUpdateAt = 1234
+    })
+    store.bind(-100)
+    expect(store.state.lastUpdateAt).toBe(1234)
+    store.bind(-200)
+    expect(store.state.lastUpdateAt).toBe(1234)
+  })
+
+  it('blocks writes when the state file exists but cannot be read', () => {
+    const path = tempPath()
+    mkdirSync(path)
+    const store = new StateStore(path)
+    expect(store.state).toEqual(defaultState())
+    expect(() => store.save()).toThrow()
+  })
+
+  it('rejects invalid persisted offsets, threads, and staged receipts', () => {
+    const parsed = parseState({
+      version: 1,
+      offset: 1.5,
+      uncommittedOffset: -2,
+      inbox: [
+        {
+          updateId: 1,
+          offset: 2,
+          kind: 'prompt',
+          status: 'staged',
+          text: 'x',
+          sessionId: 's',
+          requestId: 'r',
+          threadId: -4,
+        },
+        {
+          updateId: 2,
+          offset: 3,
+          kind: 'ignore',
+          status: 'staged',
+          threadId: 1.25,
+        },
+      ],
+      receipts: [
+        { updateId: 3, offset: 4, kind: 'ignore', status: 'staged' },
+        { updateId: 4, offset: 5, kind: 'prompt', status: 'settled' },
+      ],
+    })
+    expect(parsed.offset).toBe(0)
+    expect(parsed.uncommittedOffset).toBe(0)
+    // The invalid prompt is dropped; a non-prompt keeps its entry without the thread.
+    expect(parsed.inbox.map((entry) => [entry.kind, entry.updateId, entry.threadId])).toEqual([
+      ['ignore', 2, undefined],
+    ])
+    expect(parsed.receipts).toEqual([])
+  })
+
+  it('starts receipt totals from retained receipts and settled entries on load', () => {
+    const parsed = parseState({
+      version: 1,
+      deliveredSinceBind: 0,
+      skippedSinceBind: 0,
+      receipts: [
+        {
+          updateId: 3,
+          offset: 4,
+          kind: 'prompt',
+          status: 'settled',
+          outcome: 'delivered',
+          sessionId: 's',
+          text: 'delivered',
+          requestId: 'r1',
+          createdAt: 0,
+        },
+      ],
+      inbox: [
+        {
+          updateId: 5,
+          offset: 6,
+          kind: 'prompt',
+          status: 'settled',
+          outcome: 'skipped',
+          sessionId: 's',
+          text: 'skipped',
+          requestId: 'r2',
+          createdAt: 0,
+        },
+      ],
+    })
+    expect(parsed.deliveredSinceBind).toBe(1)
+    expect(parsed.skippedSinceBind).toBe(1)
   })
 })
