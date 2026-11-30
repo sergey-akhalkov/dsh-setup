@@ -215,9 +215,13 @@ writes `interrupted` for a session end too, and the shipped profile disables aut
 exclusions are required; a session-ended run and an automatic round with autostart off start nothing.
 
 The attempt is bound to the run's owning session and, while the owning turn runs, its cancellation
-state. Another session's event never consumes the attempt: the run stays eligible until its owner's
-agent is available. The owning turn's cancellation is rechecked after the run lock and before the
-resume write and dispatch, so a stop that lands during the wait starts no reviewer. The pass is
+state. An adoption event must be tied to a live turn of the owning agent: a watcher event that only
+carries an attributed session id leaves the attempt available. An ordinary same-unit start keeps
+precedence over deferred adoption — its fallback and cleanup (D3) may cancel the interrupted
+predecessor, and adoption then finds no resumable run. Another session's event never consumes the
+attempt: the run stays eligible until its owner's agent is available. The owning turn's cancellation
+is rechecked after the run lock and before the resume write and dispatch, so a stop that lands during
+the wait starts no reviewer and leaves the authenticated run `interrupted`. The pass is
 bounded to one attempt per run per load; the queue's retry and backoff still govern further attempts,
 and a run whose selection no longer matches ends the attempt without creating a fresh one.
 
