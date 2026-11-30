@@ -11694,7 +11694,7 @@ window.__ModuleLoader__.load({
       "review.digest.whole": "the live change-artifact digest",
       "review.digest.task": "a frozen worktree snapshot taken when the review starts",
       "review.verdictSchema.text": "Exactly one fenced JSON verdict: verdict PASS | FINDINGS, the prepared digest, and findings[] with severity P0 | P1, title, evidence, fix, and class. A failed or timed-out review writes an engine-generated ERROR record instead.",
-      "review.reuse.text": "A matching current PASS or ERROR record settles the step without a new run; FINDINGS keeps it open.",
+      "review.reuse.text": "A matching current PASS or terminal ERROR record settles the step without a new run; a start or transport ERROR retries on the next close, and FINDINGS keeps it open.",
       "review.prompt.reviewSpec": "Reviews the whole change (proposal, design, delta specs, and tasks) against the change requirements.",
       "review.prompt.reviewTask": "Reviews one checked task, its diff, and its verification against the task text and the change artifacts.",
       "review.prompt.reviewIntegration": "Reviews the finished change as a whole (every task, the spec delta, the docs, and the verification evidence).",

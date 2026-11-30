@@ -1170,6 +1170,13 @@ export type ReviewWrite =
   | { readonly ok: true; readonly path: string }
   | { readonly ok: false; readonly error: string }
 
+/**
+ * The bound shared by the local publisher and the settlement reader: a record
+ * the publisher writes must stay readable for reuse. Ordinary evidence reads
+ * keep the smaller 256 KiB bound.
+ */
+export const MAX_REVIEW_RECORD_BYTES = 4 * 1024 * 1024
+
 /** Write the local review record; the path is derived from the record. */
 export async function writeLocalReviewRecord(
   workspace: string,
@@ -1187,7 +1194,15 @@ export async function writeLocalReviewRecord(
           'the run settled completed-soft before its record was written; the late verdict is discarded',
       }
     }
-    await writeReviewFileAtomic(target, jsonText(record), cancelled)
+    const text = jsonText(record)
+    const bytes = Buffer.byteLength(text, 'utf8')
+    if (bytes > MAX_REVIEW_RECORD_BYTES) {
+      return {
+        ok: false,
+        error: `the review record is ${String(bytes)} bytes, over the ${String(MAX_REVIEW_RECORD_BYTES)}-byte settlement bound; reduce the finding count or lengths`,
+      }
+    }
+    await writeReviewFileAtomic(target, text, cancelled)
     return { ok: true, path }
   } catch (error) {
     return {
@@ -1667,18 +1682,30 @@ async function settleFromRecord(
   }
   // An ERROR that otherwise matches the step's record contract is provisional
   // turn-close evidence: only a PASS completes the step, so the close stays
-  // allowed with the failure visible, approval and completion stay unavailable,
-  // and the next advance retries the review. FINDINGS and a stale or foreign
-  // record stay blocked.
+  // allowed with the failure visible, approval and completion stay unavailable.
+  // A terminal ERROR has no automatic retry: it names the explicit fresh round.
+  // FINDINGS and a stale or foreign record stay blocked.
   const errorContract =
     samePublication && record.verdict === 'ERROR' ? errorContractOf(declared) : undefined
   const provisional =
     errorContract === undefined ? undefined : await verifyEvidence(errorContract, input.context)
   if (provisional?.ok === true) {
     const detail = record.error ?? (check.ok ? '' : check.failure.detail)
+    const failureClass = typeof record.failureClass === 'string' ? ` (${record.failureClass})` : ''
+    const reason = isTerminalReviewError(record.failureClass)
+      ? `the review returned ERROR${failureClass}; the step stays incomplete without approval or completion, the close is allowed with the failure visible, and no automatic retry starts at this digest: ${detail.slice(0, 160)}; ${reviewFreshRoundCommand(
+          {
+            definition: input.definition,
+            run: input.run,
+            change: record.change,
+            ...(record.section === undefined ? {} : { section: record.section }),
+            ...(record.taskId === undefined ? {} : { taskId: record.taskId }),
+          },
+        )}`
+      : `the review returned ERROR${failureClass}; the step stays incomplete without approval or completion, the close is allowed with the failure visible, and the next close retries the review: ${detail.slice(0, 160)}`
     return settleStep(input.run, input.step.id, 'failed', {
       at: now,
-      reason: `the review returned ERROR; the step stays incomplete without approval or completion, the close is allowed with the failure visible, and the next close retries the review: ${detail.slice(0, 160)}`,
+      reason,
       evidence: { kind: 'record', path: recordPath, digest: record.digest },
       settlement: {
         verdict: 'ERROR',
@@ -1726,6 +1753,42 @@ export interface SettledReviewRound {
  * carry no verdict, so they never settle a round and the next close retries it.
  */
 const TERMINAL_ERROR_CLASS = 'invalid-output'
+
+/** Whether an ERROR record carries the terminal failure class. */
+export function isTerminalReviewError(failureClass: unknown): boolean {
+  return failureClass === TERMINAL_ERROR_CLASS
+}
+
+/**
+ * The explicit fresh-round command naming the settled unit, so following it
+ * retries that section or task instead of the first unapproved unit a bare
+ * change start would pick. The recovered run's section key outranks the
+ * record's: a refreshed section diagnostic's record carries only the synthetic
+ * section id and covered tasks.
+ */
+export function reviewFreshRoundCommand(input: {
+  readonly definition: Definition
+  readonly run: WorkflowRun
+  readonly change: string
+  readonly section?: string
+  readonly taskId?: string
+}): string {
+  const sectionKey =
+    typeof input.run.context.section === 'string' && input.run.context.section !== ''
+      ? input.run.context.section
+      : input.section !== undefined && input.section !== ''
+        ? input.section
+        : undefined
+  const selector =
+    input.definition.settings.gate !== 'review'
+      ? ''
+      : sectionKey !== undefined
+        ? `, section: ${JSON.stringify(sectionKey)}`
+        : input.taskId === undefined
+          ? ''
+          : `, task: ${JSON.stringify(input.taskId)}`
+  return `start a fresh round with workflows(action: "start", definitionId: "${retryReviewDefinitionId(input.definition)}", change: "${input.change}"${selector})`
+}
 
 /** One round the publishing run recorded on its review step, when its run file is readable. */
 async function publishingRoundEvidence(
@@ -1796,7 +1859,7 @@ export async function readSettledReviewRound(input: {
   } catch {
     return undefined
   }
-  const read = await readWorkspaceFile(input.workspace, recordPath)
+  const read = await readWorkspaceFile(input.workspace, recordPath, MAX_REVIEW_RECORD_BYTES)
   if (read === undefined) return undefined
   let raw: unknown
   try {
@@ -1810,7 +1873,7 @@ export async function readSettledReviewRound(input: {
   if (record.change !== input.change || record.scope !== spec.scope) return undefined
   if (record.rule !== reviewIdentityOf(input.definition, input.step)) return undefined
   if (spec.scope === 'task' && record.taskId !== input.recordId) return undefined
-  if (record.verdict === 'ERROR' && record.failureClass !== TERMINAL_ERROR_CLASS) return undefined
+  if (record.verdict === 'ERROR' && !isTerminalReviewError(record.failureClass)) return undefined
   if (spec.scope === 'task') {
     // A task or section verdict is historical: the record at the unit's path is
     // authoritative after later writes, and its coverage must equal the unit's
@@ -1918,21 +1981,13 @@ export async function settleStoredReviewRound(input: {
   }
   // The remedy names the settled unit, so following it retries this section or
   // task instead of the first unapproved unit a bare change start would pick.
-  // The recovered run's section key outranks the record: a refreshed section
-  // diagnostic's record carries only the synthetic section id and covered tasks.
-  const sectionKey =
-    typeof input.run.context.section === 'string' && input.run.context.section !== ''
-      ? input.run.context.section
-      : settled.record.section
-  const selector =
-    input.definition.settings.gate !== 'review'
-      ? ''
-      : sectionKey !== undefined && sectionKey !== ''
-        ? `, section: ${JSON.stringify(sectionKey)}`
-        : settled.record.taskId === undefined
-          ? ''
-          : `, task: ${JSON.stringify(settled.record.taskId)}`
-  const remedy = `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${retryReviewDefinitionId(input.definition)}", change: "${settled.record.change}"${selector})`
+  const remedy = `fix the findings so the reviewed digest moves, or ${reviewFreshRoundCommand({
+    definition: input.definition,
+    run: input.run,
+    change: settled.record.change,
+    ...(settled.record.section === undefined ? {} : { section: settled.record.section }),
+    ...(settled.record.taskId === undefined ? {} : { taskId: settled.record.taskId }),
+  })}`
   if (settled.verdict === 'FINDINGS') {
     const classSummary = concentratedClassSuffix(settled.record.findings)
     // An unchanged record keeps its state, reason, and timestamp even when a

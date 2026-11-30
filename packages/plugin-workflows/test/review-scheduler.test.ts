@@ -11,10 +11,13 @@ import {
   type ReviewRecord,
   type ReviewRunInput,
   type ReviewRunResult,
+  readSettledReviewRound,
   resolveReviewers,
   reviewDigest,
   type SectionReview,
   sectionReviewDigest,
+  settleStoredReviewRound,
+  writeLocalReviewRecord,
 } from '../src/host/review.ts'
 import type { QueueLimits } from '../src/host/review-queue.ts'
 import { ReviewScheduler, type ReviewSettlementStatus } from '../src/host/review-scheduler.ts'
@@ -1291,6 +1294,153 @@ describe('review scheduler retries and publication', () => {
     const record = JSON.parse(await readFile(recordPath(root), 'utf8')) as ReviewRecord
     expect(record.verdict).toBe('PASS')
     expect(persisted[0]?.steps[0]?.state).toBe('done')
+    scheduler.dispose()
+  })
+
+  it('settles a queued retry from a PASS published during backoff without activating the provider', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const statuses: ReviewSettlementStatus[] = []
+    const persisted: WorkflowRun[] = []
+    let calls = 0
+    const scheduler = new ReviewScheduler(
+      limitsFor({ maxAttempts: 2, baseDelayMs: 200, maxDelayMs: 200 }),
+      {
+        persistRun: async (_workspace, run) => {
+          persisted.push(run)
+          return run
+        },
+        discardSnapshot: async () => undefined,
+        onSettled: (status) => statuses.push(status),
+      },
+    )
+    const runner: SubagentRunner = {
+      run: async () => {
+        calls += 1
+        throw new Error('active child limit reached')
+      },
+    }
+    const request = requestFor(root, digest, { runner })
+    await scheduler.enqueue({
+      workspace: root,
+      run: request.run,
+      request,
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    await waitFor(async () => calls === 1)
+    // A concurrent reviewer publishes the matching PASS while this entry sits
+    // in retry backoff: the retry must settle from the shared stored round and
+    // never activate the provider again.
+    const written = await writeLocalReviewRecord(root, {
+      definition: 'spec-review',
+      rule: 'spec-review',
+      change: 'auth',
+      phase: 'spec',
+      scope: 'whole',
+      digest: reviewDigest({ scope: 'whole', specDigest: digest }),
+      verdict: 'PASS',
+      findings: [],
+      target: { provider: 'codex-subagent' },
+      reviewer: 'codex',
+      time: new Date().toISOString(),
+    })
+    expect(written.ok).toBe(true)
+    await waitFor(async () => persisted.length === 1, 5_000)
+    expect(calls).toBe(1)
+    expect(persisted[0]?.steps[0]?.state).toBe('done')
+    expect(statuses[0]).toMatchObject({ state: 'completed', verdict: 'PASS' })
+    scheduler.dispose()
+  })
+
+  it('settles a queued task retry on FINDINGS with the unit selector and a reusable settlement', async () => {
+    const { root } = await reviewWorkspace()
+    const specDigest = 'a'.repeat(64)
+    const taskDigest = reviewDigest({ scope: 'task', specDigest })
+    const persisted: WorkflowRun[] = []
+    let calls = 0
+    const scheduler = new ReviewScheduler(
+      limitsFor({ maxAttempts: 2, baseDelayMs: 250, maxDelayMs: 250 }),
+      {
+        persistRun: async (_workspace, run) => {
+          persisted.push(run)
+          return run
+        },
+        discardSnapshot: async () => undefined,
+      },
+    )
+    const request = taskRequestFor(root, specDigest, {
+      runner: {
+        run: async () => {
+          calls += 1
+          throw new Error('active child limit reached')
+        },
+      },
+    })
+    await scheduler.enqueue({
+      workspace: root,
+      run: request.run,
+      request,
+      rule: 'task-review',
+      change: 'auth',
+      taskId: TASK_ID,
+      digest: taskDigest,
+    })
+    await waitFor(async () => calls === 1)
+    // The current round publishes FINDINGS during the backoff; the queued retry
+    // must settle from it, name this task in the remedy, and persist the
+    // structured settlement the next close compares.
+    const written = await writeLocalReviewRecord(root, {
+      definition: 'task-review',
+      rule: 'task-review',
+      change: 'auth',
+      phase: 'task',
+      scope: 'task',
+      taskId: TASK_ID,
+      digest: taskDigest,
+      verdict: 'FINDINGS',
+      findings: [
+        {
+          severity: 'P1',
+          class: 'missing-test',
+          title: 'No test',
+          evidence: 'the change has no test',
+          fix: 'add the test',
+        },
+      ],
+      target: { provider: 'codex-subagent' },
+      reviewer: 'codex',
+      time: new Date().toISOString(),
+    })
+    expect(written.ok).toBe(true)
+    await waitFor(async () => persisted.length === 1, 5_000)
+    expect(calls).toBe(1)
+    const run = persisted[0]
+    if (run === undefined) throw new Error('the queued settlement was not persisted')
+    expect(run.status).toBe('blocked')
+    const step = run.steps.find((entry) => entry.id === 'review')
+    expect(step?.state).toBe('blocked')
+    expect(step?.reason).toContain(`task: "${TASK_ID}"`)
+    expect(step?.settlement).toMatchObject({ verdict: 'FINDINGS', findings: 1 })
+    // Re-advancing the identical record keeps the reason and timestamp.
+    const settled = await readSettledReviewRound({
+      workspace: root,
+      definition: request.definition,
+      step: request.step,
+      change: 'auth',
+      recordId: TASK_ID,
+    })
+    if (settled === undefined) throw new Error('the settled record is unreadable')
+    expect(
+      await settleStoredReviewRound({
+        run,
+        definition: request.definition,
+        step: request.step,
+        context: request.context,
+        settled,
+        now: 9_999,
+      }),
+    ).toBe(run)
     scheduler.dispose()
   })
 

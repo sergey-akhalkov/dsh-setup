@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -647,6 +647,21 @@ describe('runReviewStep', () => {
     await expect(
       readFile(join(root, portableApprovalPath('auth', TASK_ID)), 'utf8'),
     ).rejects.toThrow()
+  })
+
+  it('names the explicit fresh round instead of an automatic retry for invalid output', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const result = await invoke(root, runnerFor('prose only, no fenced verdict'))
+    expect(result.record?.verdict).toBe('ERROR')
+    expect(result.record?.failureClass).toBe('invalid-output')
+    const settled = result.run.steps[0]
+    expect(settled?.state).toBe('failed')
+    expect(settled?.reason).toContain('(invalid-output)')
+    expect(settled?.reason).toContain('no automatic retry starts at this digest')
+    expect(settled?.reason).toContain(`task: "${TASK_ID}"`)
+    expect(settled?.reason).toContain('workflows(action: "start"')
+    expect(settled?.reason).not.toContain('retries the review')
   })
 
   it('publishes no PASS when the committed approval cannot be written', async () => {
@@ -3004,6 +3019,44 @@ describe('settled review round', () => {
 })
 
 describe('stored verdict settlement', () => {
+  it('publishes and reuses a record above the ordinary 256 KiB read bound', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const definition = taskDefinition()
+    const step = definition.steps[0]
+    if (step === undefined) throw new Error('test step missing')
+    // A full finding inventory can exceed the ordinary evidence-read bound; the
+    // publisher accepts it and the settlement reader must still reuse it.
+    const findings = Array.from({ length: 60 }, (_, index) =>
+      testFinding({
+        title: `Finding ${String(index)} ${'t'.repeat(1_900)}`,
+        evidence: 'e'.repeat(2_000),
+        fix: 'f'.repeat(2_000),
+      }),
+    )
+    const written = await writeLocalReviewRecord(root, settledTaskRecord({ findings }))
+    expect(written.ok).toBe(true)
+    expect((await stat(join(root, taskRecordPath()))).size).toBeGreaterThan(256 * 1024)
+    const settled = await readSettledReviewRound({
+      workspace: root,
+      definition,
+      step,
+      change: 'auth',
+      recordId: TASK_ID,
+    })
+    if (settled === undefined) throw new Error('the published record was not reused')
+    expect(settled.verdict).toBe('FINDINGS')
+    const blocked = await settleStoredReviewRound({
+      run: baseRun(definition),
+      definition,
+      step,
+      context: { workspace: root, values: { name: 'auth', taskId: TASK_ID } },
+      settled,
+      now: 2_000,
+    })
+    expect(blocked.steps.find((entry) => entry.id === 'review')?.state).toBe('blocked')
+  })
+
   it('settles FINDINGS blocked and a second settlement writes nothing', async () => {
     const root = await workspace()
     roots.push(root)

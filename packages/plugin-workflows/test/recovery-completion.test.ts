@@ -518,6 +518,78 @@ describe('review recovery classes', () => {
     expect(restartedActivations).toEqual([])
   })
 
+  it('derives a missing blocked settlement from the current record and keeps it stable', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await plainWorkspace()
+    const run = await crashedReview(workspace, {
+      verdict: 'FINDINGS',
+      findings: [
+        {
+          severity: 'P1',
+          class: 'state-persistence',
+          title: 'first persistence finding',
+          evidence: 'first evidence',
+          fix: 'first fix',
+        },
+        {
+          severity: 'P1',
+          class: 'state-persistence',
+          title: 'second persistence finding',
+          evidence: 'second evidence',
+          fix: 'second fix',
+        },
+      ],
+    })
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const recordPath = `.dsh/workflows/records/task-review/auth/tasks/${sectionRecordId('1')}.json`
+    // An older build classified this record without the structured settlement
+    // and left a reason naming a different class line.
+    const stale = setRunStatus(
+      settleStep(run, 'review', 'blocked', {
+        at: 1_500,
+        reason: `the review settled on FINDINGS (2 P0/P1) at digest ${'a'.repeat(64)} (record ${recordPath}); concentrated classes: api-contract (2)`,
+        evidence: { kind: 'record', path: recordPath, digest: 'a'.repeat(64) },
+      }),
+      'blocked',
+      1_500,
+    )
+    await writeRun(workspace, stale, auth)
+    apply(fakeHost(workspace).ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+    })
+    const settled = await waitForRun(
+      workspace,
+      run.id,
+      (current) => current.steps.find((step) => step.id === 'review')?.settlement !== undefined,
+    )
+    const review = settled.steps.find((step) => step.id === 'review')
+    // The reason and the signature describe the same current publication.
+    expect(review?.reason).toContain('state-persistence (2)')
+    expect(review?.reason).not.toContain('api-contract (2)')
+    expect(review?.reason).toContain('section: "1"')
+    expect(review?.settlement).toMatchObject({ verdict: 'FINDINGS', findings: 2 })
+    expect(review?.at).toBeGreaterThan(1_500)
+    const firstReason = review?.reason
+    const firstAt = review?.at
+    // A restart recomputes the same signature: nothing is rewritten, so the
+    // reason and timestamp stay exactly as the first recovery wrote them.
+    const restarted = fakeHost(workspace)
+    apply(restarted.ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+    })
+    await restarted.emit('agent/turn-stopping', {
+      agent: {
+        ...restarted.agent,
+        session: { ...(restarted.agent.session as Record<string, unknown>), id: CRASHED_SESSION },
+      } as never,
+      turn: 2,
+    })
+    const again = await readAuthenticatedRun(workspace, run.id, auth)
+    const againReview = again?.steps.find((step) => step.id === 'review')
+    expect(againReview?.reason).toBe(firstReason)
+    expect(againReview?.at).toBe(firstAt)
+  })
+
   it('keeps a retryable start ERROR retry-eligible instead of blocking it', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await plainWorkspace()

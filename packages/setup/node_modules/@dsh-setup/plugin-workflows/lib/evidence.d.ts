@@ -170,8 +170,11 @@ export declare function collectEvidencePaths(value: Evidence, context: EvidenceC
 export declare function describeEvidence(value: Evidence, context: EvidenceContext): string;
 /** Verify one evidence contract; an `all` returns the first failing item. */
 export declare function verifyEvidence(value: Evidence, context: EvidenceContext, item?: string): Promise<EvidenceCheck>;
-/** Read a file only when it stays inside the workspace; undefined otherwise. */
-export declare function readWorkspaceFile(workspace: string, path: string): Promise<{
+/**
+ * Read a file only when it stays inside the workspace; undefined otherwise.
+ * `maxBytes` is the byte bound; ordinary evidence keeps the 256 KiB default.
+ */
+export declare function readWorkspaceFile(workspace: string, path: string, maxBytes?: number): Promise<{
     text: string;
     bytes: number;
 } | undefined>;
