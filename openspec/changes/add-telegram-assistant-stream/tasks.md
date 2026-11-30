@@ -102,3 +102,14 @@ state field, so no shared contract is serialized before the lane starts.
 - [x] 12.2 Split rendered assistant HTML and plain session text over `maxTextChars` into ordered parts at paragraph/line boundaries with a hard split for an unbreakable line, closing and reopening open tags per part and never cutting a tag, entity, or surrogate pair.
 - [x] 12.3 Send every part through the existing outbox slot (N parts cost N sends), keep delivered parts on a mid-split suspension or archive instead of replaying them, and test headings, paragraph/line/hard splits, balanced parts, UTF-16 limits, and the rate budget.
 - [x] 12.4 Update the delta spec, design rationale, and docs for headings and split delivery; run the Telegram suite, `pnpm typecheck`, `pnpm build`, `pnpm gen`, and `pnpm gen:check`.
+
+## 13. Split-delivery review remediation — `packages/plugin-telegram/src/host/{format,outbox,session-observer}.ts`, `packages/plugin-telegram/test/{format,outbox,topics-observer}.test.ts`, `openspec/changes/add-telegram-assistant-stream/{specs/telegram-bridge/spec.md,proposal.md,design.md}`, `docs/telegram.md`
+
+- [ ] 13.1 Modify the parent "Rate-limited delivery" requirement in the delta so one assistant identity is one or more ordered messages, one rate slot per part; align proposal/design and the per-message language.
+- [ ] 13.2 Give error notices an explicit single-message mode (bounded trim, live topic resolution) instead of splitting; test an oversized direct and retained error.
+- [ ] 13.3 Define zero/partial/complete multipart outcomes: retain an eligible completion only before the first part lands, record and warn on terminal partial delivery so its prefix cannot replay; test suspension and a definitive send error on part two through turn end and recovery.
+- [ ] 13.4 Carry the suspension epoch into multipart delivery and recheck it before every part/retry; test a gate close and reopen during the held second slot sends only the first part.
+- [ ] 13.5 Never issue a whitespace-only part: consume separators at a boundary without a send; test plain and formatted full-part-then-blank-line inputs.
+- [ ] 13.6 Resolve emphasis within the heading line before wrapping it in bold, preventing crossed tags; test an unmatched opener in a heading and a matching marker on the next line.
+- [ ] 13.7 Define the configured budget in Unicode code points and the 4096 limit as a separate UTF-16 transport ceiling; test emoji at caps 1, 2, and the ceiling.
+- [ ] 13.8 Run the Telegram suite, typecheck/build/gen:check, and fresh task/spec reviews for this section before the archive gate.
