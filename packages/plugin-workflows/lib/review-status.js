@@ -80,12 +80,17 @@ export function liveReviewCovers(entry, row) {
     // a missing digest is not identity.
     if (row.unit !== 'tasks')
         return row.digest !== undefined && entry.digest === row.digest;
-    // A task row is covered by the live coverage that actually contains it, even
-    // when the live run is the admitted section row.
+    // A section row is covered only at its current checked set: a run of A and B
+    // no longer covers the section after B is unchecked. An individual task row
+    // stays covered by any live coverage that contains it.
     const covered = row.covered ?? [];
     if (covered.length === 0 || entry.covered === undefined)
         return false;
-    return covered.every((id) => entry.covered?.includes(id) === true);
+    const live = entry.covered;
+    if (row.unitKey?.startsWith('section:') === true) {
+        return live.length === covered.length && covered.every((id) => live.includes(id));
+    }
+    return covered.every((id) => live.includes(id));
 }
 /**
  * Whether one settlement covers one due row at its obligation identity: the same
@@ -337,6 +342,10 @@ function coveredIdsOf(context) {
     const ids = Array.isArray(context.taskIds)
         ? context.taskIds.filter((entry) => typeof entry === 'string')
         : [];
+    // A section run names the section by its record id in taskId; only an
+    // individual task run's taskId is covered work.
+    if (Array.isArray(context.taskIds))
+        return ids;
     if (typeof context.taskId === 'string' && !ids.includes(context.taskId))
         ids.push(context.taskId);
     return ids;
@@ -500,6 +509,9 @@ export function mergeSettledReviews(memory, durable, cap = MAX_RETAINED_REVIEWS)
             ...(prior.scopeDigest === undefined && entry.scopeDigest !== undefined
                 ? { scopeDigest: entry.scopeDigest }
                 : {}),
+            ...(prior.failureClass === undefined && entry.failureClass !== undefined
+                ? { failureClass: entry.failureClass }
+                : {}),
         });
     }
     return [...byRun.values()]
@@ -615,7 +627,18 @@ export async function settledFromRecords(workspace, definitions) {
             const digest = digestText !== undefined && /^[0-9a-f]{64}$/u.test(digestText) ? digestText : undefined;
             const scopeText = nonEmpty(raw.scopeDigest);
             const scopeDigest = scopeText !== undefined && /^[0-9a-f]{64}$/u.test(scopeText) ? scopeText : undefined;
+            // Only published failure classes cross the wire: a malformed record must
+            // not smuggle an arbitrary string (a path, for example) into the feed.
+            const publishedFailureClasses = new Set([
+                'discarded-input',
+                'invalid-output',
+                'provider-start',
+                'transport',
+            ]);
             const failureText = nonEmpty(raw.failureClass);
+            const failureClass = failureText !== undefined && publishedFailureClasses.has(failureText)
+                ? failureText
+                : undefined;
             entries.push({
                 session,
                 runId,
@@ -627,7 +650,7 @@ export async function settledFromRecords(workspace, definitions) {
                 ...(coveredIds.length === 0 ? {} : { covered: coveredIds }),
                 ...(digest === undefined ? {} : { digest }),
                 ...(scopeDigest === undefined ? {} : { scopeDigest }),
-                ...(failureText === undefined ? {} : { failureClass: failureText }),
+                ...(failureClass === undefined ? {} : { failureClass }),
                 title: definition?.name ?? key,
                 state: 'settled',
                 attempt,

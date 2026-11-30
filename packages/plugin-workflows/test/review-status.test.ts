@@ -1091,13 +1091,22 @@ describe('due review units', () => {
       command: reviewStartCommand(CHANGE, 'task-review', 'section: "x"'),
       covered: ['a'],
     }
+    // A section row is covered only at its current checked set; a live run of a
+    // superset no longer covers the shrunk section.
+    expect(
+      uncoveredDueReviews(
+        [sectionDue],
+        [{ ...started, definition: 'task-review', unit: 'tasks', covered: ['a'] }],
+        [],
+      ),
+    ).toEqual([])
     expect(
       uncoveredDueReviews(
         [sectionDue],
         [{ ...started, definition: 'task-review', unit: 'tasks', covered: ['a', 'b'] }],
         [],
       ),
-    ).toEqual([])
+    ).toEqual([sectionDue])
     expect(
       uncoveredDueReviews(
         [sectionDue],
