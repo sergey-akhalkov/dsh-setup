@@ -8758,6 +8758,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 const tasks = plan === undefined ? [] : numberedTasks(plan.text)
                 if (tasks.some((task) => !task.checked)) {
                   due = forgetDueReviews(due, change, 'integration')
+                  // A skip recorded earlier in this turn no longer applies once
+                  // the list is reopened: the unit is not due at this close.
+                  for (const key of [...skippedWholeScope]) {
+                    const parts = key.split('\u0000')
+                    if (parts.length === 3 && parts[1] === change) skippedWholeScope.delete(key)
+                  }
                 }
               }
               dueReviewsByWorkspace.set(workspace, due)
