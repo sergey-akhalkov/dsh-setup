@@ -64,6 +64,12 @@ row.
 
 - **WHEN** the inventory is inspected
 - **THEN** the repository's build-time dependencies and host shell requirements are absent from the rows and each is named in the exclusion list with its reason
+- **AND** Windows PowerShell 5.1+ is present as a named host exclusion, and validation fails when it is missing
+
+#### Scenario: Prerequisite command tokens
+
+- **WHEN** a covered prerequisite's document contains its command only inside a longer token
+- **THEN** validation fails and names the document and the missing complete command
 
 ### Requirement: Pin agreement validation
 
@@ -92,6 +98,11 @@ disagreeing row.
 - **WHEN** only the installer's `$ApiVersion` differs from `$ToolVersion` and the inventory pin
 - **THEN** validation fails and names `$ApiVersion`, `$ToolVersion`, and the installer-owned row
 
+#### Scenario: Registry identity
+
+- **WHEN** a row matched to a production dependency, an `@` defaults pin, a `==` or installer PyPI pin, or the installer's tool install claims another registry
+- **THEN** validation fails and names the row, its registry, and the expected one
+
 #### Scenario: Documented command drift
 
 - **WHEN** the documented global install command for the OpenSpec CLI names a version other than the vendored assets' version
@@ -118,7 +129,7 @@ timestamps.
 #### Scenario: Commit histories diverge
 
 - **WHEN** the pinned commit and the newest release tag's commit have diverged
-- **THEN** the row reports that a decision is required and names that tag
+- **THEN** the row reports that a decision is required, names that tag as the checked latest value, and reports no plan target
 
 #### Scenario: Range row inside the window
 
@@ -144,6 +155,11 @@ timestamps.
 
 - **WHEN** one declared location cannot be traversed and a later declared location resolves the command
 - **THEN** the row reports the command as installed
+
+#### Scenario: Installer directory ignores PATHEXT
+
+- **WHEN** `PATHEXT` omits `.EXE` and the installer's user bin contains `hindsight-embed.exe`
+- **THEN** the row reports installed from that explicit file name, while a PATH lookup still honours `PATHEXT`
 
 #### Scenario: Presence unavailable
 
@@ -201,7 +217,7 @@ release outside the range SHALL be stated in the row's detail.
 #### Scenario: Release outside the range only
 
 - **WHEN** every newer published release is outside the row's range
-- **THEN** the row reports that a decision is required and names the newest such release
+- **THEN** the row reports that a decision is required, names the newest such release as the checked latest value, and reports no plan target, so an unapproved major is never installable
 
 #### Scenario: Both exist
 
@@ -239,7 +255,11 @@ would install. A release row's latest value SHALL be the newest published releas
 outside the declared range, a fork row's SHALL be the newest published upstream version, a commit
 row's SHALL be the newest release tag, and a range row's SHALL be the newest published runtime
 release. A presence row has no version values. The latest value MUST be null when the row's source
-did not answer.
+did not answer. Once a commit row's release list has answered, its newest release tag SHALL remain the
+latest value even when the tag object or ancestry comparison fails afterwards, with the plan target
+null. The Host MUST validate the latest value against the wire display contract before emitting it; an
+over-long or unsupported upstream value SHALL become unavailable at that row instead of rejecting the
+whole snapshot.
 
 #### Scenario: Compatible patch and newer major
 
@@ -260,6 +280,16 @@ did not answer.
 
 - **WHEN** a row's checked latest value is newer than its plan target, or older than its installed pin
 - **THEN** the page shows both values so the target and the newest upstream value cannot be confused
+
+#### Scenario: Ancestry failure keeps the observed tag
+
+- **WHEN** a commit row's release list answers but the tag object or ancestry comparison later fails
+- **THEN** the row reports could not check with the observed tag as the checked latest value and no plan target
+
+#### Scenario: Over-long latest value
+
+- **WHEN** an upstream latest value is longer than the wire display contract allows
+- **THEN** that row's latest value is unavailable, the row keeps its own state, and every healthy sibling row still decodes and renders
 
 ### Requirement: Settings section with a stated count
 
@@ -366,8 +396,14 @@ The page MUST NOT install a package, write a pin, restart the application, or ma
 
 #### Scenario: Inventory pin edit and the OpenSpec CLI pair
 
-- **WHEN** the selected rows include the vendored OpenSpec assets row
-- **THEN** the plan names the `openspec-assets` inventory pin edit and the `openspec-cli` inventory row plus documented install command edit, even when the CLI row is not selected, and both precede the regeneration steps
+- **WHEN** the selected rows include the vendored OpenSpec assets row or only the OpenSpec CLI row
+- **THEN** the plan names the matching inventory pin edit for both rows, the `prerequisiteCoverage` command, and the documented install command, even when the other row is not selected
+- **AND** every inventory edit precedes the regeneration steps it makes valid
+
+#### Scenario: Codex CLI bundled fork version
+
+- **WHEN** the selected rows include the Codex CLI row
+- **THEN** the plan names the `codex-fork` row's bundled `@openai/codex` version and its NOTICE edit before regeneration
 
 #### Scenario: Occupied composer
 
@@ -453,6 +489,11 @@ start, or from the host at boot.
 - **WHEN** the application starts and the dashboard module registers
 - **THEN** exactly one check runs, further plain reads send no requests, an explicit refresh starts one new check, and the label says no check has run until the first completes
 
+#### Scenario: Registered route
+
+- **WHEN** the Host plugin applies in a Web host with the fetch registry
+- **THEN** it contributes exactly the `GET /api/plugins/dsh-setup-dependencies/list` route, and both a plain read and an explicit refresh are served through that registered handler
+
 ### Requirement: Bounded check requests
 
 Each check MUST send at most one request per release, fork, or range row and at most four per commit
@@ -467,8 +508,14 @@ failed later check MUST keep the previous successful snapshot.
 
 #### Scenario: Incomplete comparison
 
-- **WHEN** a commit row cannot complete its ancestry comparison within its allowance
-- **THEN** the row reports could not check, and a required decision is reported only for a confirmed divergence
+- **WHEN** a commit row cannot complete its ancestry comparison within its allowance after its release list answered
+- **THEN** the row reports could not check with the observed tag as its checked latest value, a required decision is reported only for a confirmed divergence, and the plan target is null
+
+#### Scenario: Stalled presence lookup
+
+- **WHEN** a versioned row's presence lookup stalls while its source answers within the deadline
+- **THEN** the row keeps its completed version state, reports only the unresolved presence as could not check, and the check does not wait for the lookup past the deadline
+- **AND** the lookup starts no further filesystem probe while the first probe is pending
 
 #### Scenario: Budget exhaustion
 
@@ -484,6 +531,11 @@ failed later check MUST keep the previous successful snapshot.
 
 - **WHEN** a later check fails after an earlier check succeeded
 - **THEN** the earlier snapshot stays available with its timestamp
+
+#### Scenario: Presence makes a check incomplete
+
+- **WHEN** a later check's version sources answer but a presence lookup becomes indeterminate after an earlier complete check
+- **THEN** the fresh rows report the new presence result, the latest attempt is marked failed, and the earlier successful rows and timestamp stay available as the previous snapshot
 
 ### Requirement: Keyboard access and stated conditions
 

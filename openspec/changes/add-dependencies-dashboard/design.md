@@ -73,7 +73,8 @@ classes:
 
 1. every `packages/plugin-*/*.lock.json` provenance upstream,
 2. every `dsh.json` -> `installBundles.git` specification,
-3. every `name==version` or `name@version` pin inside `packages/setup/defaults.yml`,
+3. every `name==version` (PyPI) or `name@version` (npm) pin inside
+   `packages/setup/defaults.yml`, with the row's registry matching the syntax,
 4. the engine range in `dsh.json`, plus the Node and pnpm engines and `packageManager` in
    `package.json`,
 5. every `NOTICE` fork's upstream package and version, plus the runtime dependency that notice declares,
@@ -81,8 +82,8 @@ classes:
    dependency is satisfied by its own row or by a row that lists it in `covers` (used for the
    `@deepseek-ai/dsh-*` packages that move with the engine),
 7. every prerequisite the inventory declares in its `prerequisiteCoverage` list: each entry must be a
-   row, and each such row must name a document that still contains its command, so removing a row
-   fails even when the documentation mentions the command only in prose,
+   row, and each such row must name a document that still contains its command as complete tokens,
+   so a command that survives only inside a longer token fails,
 8. every tool version the installer pins: `$ToolVersion = '<x.y.z>'` and the daemon
    `$ApiVersion = '<x.y.z>'` assignments, paired with a `tool install <name>==` invocation in
    `install.ps1`. Both constants must be present, be versions, and agree with each other and with the
@@ -90,6 +91,9 @@ classes:
 
 A package is excluded only when its role is build-time alone: it appears in the root `devDependencies`
 and in no package's production dependencies. A package that appears in both keeps its production row.
+The Windows PowerShell host requirement is a named host exclusion; validation fails when it is absent.
+Each row's registry must match its install identity: npm for a production dependency or an `@` pin,
+PyPI for a `==` pin or the installer's `uv tool install`.
 
 Alternatives: generating the document from the locks cannot own the non-pin fields; reading owning
 documents at request time needs a checkout path and changes the answer from "what is running".
@@ -110,9 +114,13 @@ fork version), `target` (what the plan may install, or null), and `latest` (the 
 the source reported even when it is outside the admissible range or older than the pin). `latest` is a
 version for release, fork, and range rows and the newest release tag for a commit row; a presence row
 has none. It is null when the source did not answer, and the page says `Latest unavailable` rather
-than repeating `current`. This separates "what upstream has" from "what this plan would install": a
-release row can show the compatible patch as its target and a newer major as the checked latest, and
-a fork ahead of upstream shows the older upstream value while staying current.
+than repeating `current`. A commit row keeps the observed release tag as `latest` once its release
+list answered, even when the tag object or ancestry comparison fails afterwards; `target` stays null
+in that case. The Host validates `latest` against the wire display contract before emitting it, so an
+over-long or unsupported upstream value becomes unavailable at that row instead of rejecting the whole
+snapshot. This separates "what upstream has" from "what this plan would install": a release row can
+show the compatible patch as its target and a newer major as the checked latest, and a fork ahead of
+upstream shows the older upstream value while staying current.
 
 ### D4: Rows have one of five shapes, and each shape defines its comparison and eligibility
 
@@ -145,13 +153,16 @@ and `newest` (highest overall).
 
 1. `newestAdmissible > pin` -> **update**, target `newestAdmissible`; when `newest` is newer and outside
    the range, the detail names it as requiring a decision.
-2. otherwise `newest > pin` -> **needs a decision**, target `newest`.
+2. otherwise `newest > pin` -> **needs a decision**, target null, latest `newest`; the assessment action
+   names the newer release from `latest`.
 3. otherwise -> **current**.
 
 Only case 1 is selectable for a `release` row: a required decision and a current row are both excluded, so
-a current row can never be added to a plan by hand. `range` rows never enter this ladder: they report
-current while the running version is inside the window, and show the newest inside-window release as
-information, so a newer in-window release does not make a supported runtime stale.
+a current row can never be added to a plan by hand. A decision row never reports a plan target, so an
+unapproved major can never be installed by accident; the checked value lives in `latest`. `range` rows
+never enter this ladder: they report current while the running version is inside the window, and show the
+newest inside-window release as information, so a newer in-window release does not make a supported
+runtime stale.
 
 ### D6: Comparison is local, ranges are normalized, and prereleases follow semver
 
@@ -180,12 +191,16 @@ exclusion is the trigger to adopt it and record it as a row here.
 
 ### D7: Presence is resolved from declared locations, and absence needs evidence
 
-A `presence` row declares its locations: `PATH` with `PATHEXT`, plus the directories the setup installs
-into (for Hindsight the installer's `~/.local/bin`, uv tool bin, and venv scripts directory).
-Resolution uses `statSync` in a guarded call and reads the error: `ENOENT`/`ENOTDIR` confirms that
-location absent, `EACCES`/`EPERM`/anything else makes it indeterminate. Precedence across all candidates:
-a confirmed executable at any location makes the row **installed**; otherwise an indeterminate location
-makes it **could not check**; only when every location is confirmed absent is it **not installed**.
+A `presence` row declares its locations: `PATH`, plus the directories the setup installs into (for
+Hindsight the installer's `~/.local/bin`, uv tool bin, and venv scripts directory). PATH is the only
+location that honours `PATHEXT`; the installer's directories are probed by the installer's explicit
+file names (`.exe` under `~/.local/bin` and the uv tool bin, plus the extensionless venv script under
+`bin`), so a restricted PATHEXT cannot hide `hindsight-embed.exe`. Resolution uses a guarded async
+`stat` outside the event loop and reads the error: `ENOENT`/`ENOTDIR` confirms that location absent,
+`EACCES`/`EPERM`/anything else makes it indeterminate. Candidates are probed in order and the shared
+deadline stops the loop before another probe starts. Precedence across all candidates: a confirmed
+executable at any location makes the row **installed**; otherwise an indeterminate location makes it
+**could not check**; only when every location is confirmed absent is it **not installed**.
 `existsSync` is not used, because it collapses denial and absence into one boolean. No process is
 spawned.
 
@@ -196,15 +211,21 @@ client registration, and again only for an explicit `GET /list?refresh=1`; a pla
 that run's snapshot. Caps per check: one request for a `release`, `fork`, or `range` row and at most four
 for a `commit` row (release list, tag ref, tag object when the tag is annotated, and one compare), none
 for a `presence` row; at most four requests in flight, ten seconds per request, twenty seconds in total.
-Rows unresolved at the deadline report could not check.
+A versioned row starts its source evaluation and its presence lookup independently, so a stalled
+filesystem lookup cannot discard a completed version result: at the deadline each completed part is
+kept and only the unresolved lookup reports could not check. Rows unresolved at the deadline report
+could not check.
 
 Every request uses `redirect: 'manual'`; the `Location` origin is never contacted, so a registry cannot
 move the check outside its declared origins or spend more of the budget than the cap allows. A redirect
 fails its request, and the row's outcome follows the same rule as any other failure: when that request
 determines the row's state the row reports **could not check**, and when the state comes from a local
 fact — a `range` row's running version, a `presence` row's lookup — that state stands and the unavailable
-upstream information is marked as such. The snapshot lives in Host memory and a failed later
-check keeps the previous snapshot with its timestamp.
+upstream information is marked as such. A check is complete only when every version source answered
+and every presence lookup was determinate; an indeterminate presence keeps the last fully successful
+snapshot available with its timestamp while the fresh rows, including the failed lookup, stay visible.
+The snapshot lives in Host memory and a failed later check keeps the previous snapshot with its
+timestamp.
 
 Alternative: a snapshot file under the Harness home survives a restart but adds a format, a location, a
 corruption path, and a migration for a value that is cheap to recompute.
@@ -229,10 +250,13 @@ Generated from the sorted selected rows: repository work first, then machine wor
 the current value, the target, the exact command or edit, and the row's documented follow-up steps,
 followed by the two effects the plan will not cause (nothing installed yet; a global install needs an
 application restart). The follow-ups include the matching `dependencies.yml` pin edit before any
-`gen`/`build`/`validate` step, and the vendored OpenSpec assets row also names the `openspec-cli`
-inventory row and documented install command even when that machine-install row is not selected.
-Every version string is validated against its row's shape and every link against an `https` allowlist
-before it can reach the text, and the text never carries a command an upstream supplied.
+`gen`/`build`/`validate` step. The vendored OpenSpec assets row names the `openspec-cli` inventory row,
+its `prerequisiteCoverage` command, and the documented install command even when the CLI row is not
+selected; selecting only the CLI row also names the assets inventory entry and the update script, so
+the CLI never moves without its assets. The Codex CLI row names the `codex-fork` row's bundled
+`@openai/codex` version and NOTICE. Every version string is validated against its row's shape and
+every link against an `https` allowlist before it can reach the text, and the text never carries a
+command an upstream supplied.
 
 ## Risks / Trade-offs
 
