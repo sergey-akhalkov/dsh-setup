@@ -21,5 +21,6 @@ MUST NOT release.
 #### Scenario: A still-pending second ask keeps the hold
 
 - **WHEN** one answered ask is acknowledged but another ask in the session is still pending
-- **THEN** the goal stays withheld until that second ask resolves
+- **THEN** the acknowledgment of the answered ask is persisted while continuation stays withheld until
+  that second ask resolves, and settling the second ask does not recreate the first hold
 

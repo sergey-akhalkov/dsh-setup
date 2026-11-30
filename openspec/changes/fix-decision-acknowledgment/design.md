@@ -59,3 +59,14 @@ but deliberately does not fabricate an authenticated decision, so the next close
 - A resume that arrives while an answer is still streaming clears nothing; the ask stays pending.
 - The acknowledgment must be replayable after a restart, so it lives with the goal state and is
   bounded and redacted like the other state records.
+
+## Review resolutions (2026-11-30)
+
+1. Alias interval: an alias resolves only to an ask dispatched after the active goal's creation; with no active goal the alias is refused, matching the regression test's refusal.
+2. Arming order: the remaining-wait check runs synchronously while appending the session event that observes the successful owner command, before the driver can admit a round; the acceptance drives the real `/goal resume` with a second pending ask and asserts the round count never increases.
+3. Acknowledgment persistence: a successful owner resume persists the acknowledgment of the identified answered ask even when another wait withholds continuation; settling the other ask must not recreate the first hold.
+4. Replay binding: the acknowledgment names the ask call id and the observed answer event; replay requires a successful owner resume of the same goal positioned after that event and binds the command to that ask, so one command cannot validate another ask.
+5. Subject match: clearing a `user_decision` hold requires the recorded goal, the withholding subject, and the current answer for that subject; an unrelated answered ask or a persisted bottleneck without an answer keeps the hold.
+6. Ledger bound: coverage retires only when its ask can no longer become outstanding (goal ended or ask superseded); evicted coverage is reconstructed from trusted session evidence.
+7. Owner entry: the documented `/goal resume` command is the authority (`update_goal resume` is an alias); evidence requires the owner source, the explicit `resume` subcommand, and a successful transition of the intended goal, and refuses otherwise.
+
