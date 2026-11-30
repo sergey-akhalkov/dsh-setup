@@ -71,6 +71,7 @@ import {
   sameCheckDirectory,
   type ToolCallObservation,
   verifyEvidence,
+  workspaceFileExists,
 } from './evidence.js'
 import {
   adaptUserQuestions,
@@ -2427,8 +2428,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       }
       // The local record was never written (the crash fell between the
       // committed approval and the record): portable coverage can still prove
-      // a handled round, exactly as before.
+      // a handled round, exactly as before. A local publication that exists but
+      // could not be read is not absence: never mark the step done over it.
       if (record === undefined) {
+        if (recordPath !== undefined && (await workspaceFileExists(workspace, recordPath))) {
+          return undefined
+        }
         const recovered = portableRecoveredEvidence(workspace, reviewStep.evidence, run.context)
         if (recovered === undefined) return undefined
         const reviewed = await settleRemaining(
@@ -5199,35 +5204,43 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 ),
               }
         let changed = source !== run
+        // The queue's live facts cover the window before its write lands: this
+        // lifecycle snapshot may otherwise predate the retry stamp entirely.
+        const live = reviewScheduler.attemptFacts(run.id)
         const steps = source.steps.map((step) => {
           // Only a review step carries retry facts across a stale lifecycle
           // write; a non-review step keeps the gate's own counts and resets.
           if (!reviewStepIds.has(step.id)) return step
           const stored = storedSteps.get(step.id)
-          if (stored?.attempts === undefined) return step
+          if (stored?.attempts === undefined && live.attempts === undefined) return step
           const incoming = step.attempts
+          const base = Math.max(stored?.attempts ?? 0, live.attempts ?? 0)
           const attempts =
-            incoming === undefined
-              ? stored.attempts
-              : incoming === 0
-                ? 0
-                : Math.max(incoming, stored.attempts)
+            incoming === undefined ? base : incoming === 0 ? 0 : Math.max(incoming, base)
           const settled = step.state === 'done' || step.state === 'cancelled'
           // A failed attempt keeps its class visible while the unit is still due;
           // a successful settlement must never inherit an old retry class.
-          const keepClass =
-            !settled && stored.failureClass !== undefined && step.failureClass === undefined
+          const retryClass = stored?.failureClass ?? live.failureClass
+          const failureClass = !settled && step.failureClass === undefined ? retryClass : undefined
           // A settlement write built from an earlier snapshot must not drop the
           // fallback cause the live step already carries.
-          const keepFallback =
-            stored.fallbackReason !== undefined && step.fallbackReason === undefined
-          if (attempts === step.attempts && !keepClass && !keepFallback) return step
+          const fallbackReason =
+            stored?.fallbackReason !== undefined && step.fallbackReason === undefined
+              ? stored.fallbackReason
+              : undefined
+          if (
+            attempts === step.attempts &&
+            failureClass === undefined &&
+            fallbackReason === undefined
+          ) {
+            return step
+          }
           changed = true
           return {
             ...step,
             attempts,
-            ...(keepClass ? { failureClass: stored.failureClass } : {}),
-            ...(keepFallback ? { fallbackReason: stored.fallbackReason } : {}),
+            ...(failureClass === undefined ? {} : { failureClass }),
+            ...(fallbackReason === undefined ? {} : { fallbackReason }),
           }
         })
         return changed ? { ...source, steps } : source

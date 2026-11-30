@@ -454,6 +454,23 @@ export class ReviewQueue {
     attemptsOf(runId) {
         return this.entries.get(runId)?.attempts ?? 0;
     }
+    /**
+     * The live attempt facts of one queued run: the attempts it has used and,
+     * while it waits to retry, the class it is waiting on. A lifecycle write that
+     * read the run before this admission uses them, so its stale snapshot cannot
+     * drop facts the queued write has not landed yet.
+     */
+    attemptFacts(runId) {
+        const entry = this.entries.get(runId);
+        if (entry === undefined)
+            return {};
+        return {
+            ...(entry.attempts === 0 ? {} : { attempts: entry.attempts }),
+            ...(entry.phase === 'retry-wait' && entry.failureClass !== undefined
+                ? { failureClass: entry.failureClass }
+                : {}),
+        };
+    }
     /** Promote the next follower of a key after its head settles. */
     detachKey(entry) {
         const state = this.keys.get(entry.run.file.key);

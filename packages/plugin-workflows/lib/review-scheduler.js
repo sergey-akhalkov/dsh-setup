@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, unlink } from 'node:fs/promises';
 import { reviewDigest } from './evidence.js';
-import { beginReviewAttempt, concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, containedRecordTarget, preparedReviewDigest, publishReviewOutcome, readReviewRecordFingerprint, readSettledReviewRound, recordReviewFailure, reviewFreshRoundCommand, sectionReviewDigest, settleStoredReviewRound, } from './review.js';
+import { beginReviewAttempt, concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, containedRecordTarget, preparedReviewDigest, publishReviewOutcome, readReviewRecordFingerprint, readSettledReviewRound, recordReviewFailure, reviewFreshRoundCommand, sectionReviewDigest, settleStoredReviewRound, } from './review.js';
 import { ReviewQueue, retryDelayMs, } from './review-queue.js';
 import { readReviewThreadEntry, readReviewThreadSequenceStrict, reviewThreadSettlementSequence, } from './review-snapshot.js';
 import { setRunStatus, settleStep } from './runs.js';
@@ -457,11 +457,6 @@ export class ReviewScheduler {
         const request = entry.request;
         if (request.step.review === undefined)
             return undefined;
-        // An unconsumed explicit request is the owner's deliberate fresh round.
-        if (request.run.context.explicitReview === true &&
-            request.run.context.explicitReviewConsumed !== true) {
-            return undefined;
-        }
         const recordId = request.prepared.section?.recordId ?? entry.taskId;
         const digest = preparedReviewDigest(request.prepared, request.step);
         const settled = await readSettledReviewRound({
@@ -479,37 +474,55 @@ export class ReviewScheduler {
         if (settled === undefined)
             return undefined;
         const recordScope = typeof settled.record.scopeDigest === 'string' ? settled.record.scopeDigest : undefined;
-        if (recordScope !== undefined) {
-            return request.prepared.scopeDigest === recordScope ? settled : undefined;
-        }
-        return settled.digest === digest ? settled : undefined;
+        const matched = recordScope !== undefined
+            ? request.prepared.scopeDigest === recordScope
+                ? settled
+                : undefined
+            : settled.digest === digest
+                ? settled
+                : undefined;
+        if (matched === undefined)
+            return undefined;
+        // An unconsumed explicit request is the owner's deliberate fresh round: a
+        // stored FINDINGS or terminal ERROR must not silently replace it. A matching
+        // PASS published meanwhile still settles the explicit retry.
+        const explicitPending = request.run.context.explicitReview === true &&
+            request.run.context.explicitReviewConsumed !== true;
+        if (explicitPending && matched.verdict !== 'PASS')
+            return undefined;
+        return matched;
     }
     /** Settle the queued attempt from the stored record without a new reviewer. */
     async settleStoredVerdict(entry, settled) {
         const now = Date.now();
         if (settled.verdict === 'PASS') {
             // The shared stored-round path settles the step exactly as a later close
-            // would, so a PASS that landed during the backoff needs no reviewer.
-            const run = await settleStoredReviewRound({
+            // would, so a PASS that landed during the backoff needs no reviewer. It
+            // consumes an explicit request: its round already has its verdict.
+            const run = consumeReviewRequest(await settleStoredReviewRound({
                 run: entry.run,
                 definition: entry.request.definition,
                 step: entry.request.step,
                 context: entry.request.context,
                 settled,
                 now,
-            });
+            }));
             await this.host.persistRun(entry.workspace, run).catch(() => undefined);
-            const state = run.steps.find((step) => step.id === entry.request.step.id)?.state === 'done'
-                ? 'completed'
-                : 'failed';
+            const accepted = run.steps.find((step) => step.id === entry.request.step.id)?.state === 'done';
+            // Verification may reject a stored PASS (a section whose coverage does not
+            // match): report only what the step actually settled from, never a PASS the
+            // step contract refused.
+            const evidence = run.steps.find((step) => step.id === entry.request.step.id)?.evidence;
             this.lastSettled.set(entry.run.id, {
-                state,
-                recordPath: settled.recordPath,
-                verdict: 'PASS',
-                findings: 0,
-                classes: [],
+                state: accepted ? 'completed' : 'failed',
+                ...(evidence?.kind === 'record' && evidence.path !== undefined
+                    ? { recordPath: evidence.path }
+                    : {}),
+                ...(accepted ? { verdict: 'PASS' } : {}),
+                findings: accepted ? 0 : settled.record.findings.length,
+                classes: accepted ? [] : concentratedFindingClasses(settled.record.findings).classes,
             });
-            await this.queue.complete(entry, state);
+            await this.queue.complete(entry, accepted ? 'completed' : 'failed');
             return;
         }
         // A FINDINGS or terminal ERROR leaves the unit due: the run stays blocked
@@ -652,7 +665,7 @@ export class ReviewScheduler {
     attemptRequest(entry) {
         return {
             ...entry.request,
-            attempts: Math.max(1, entry.file.attempts ?? this.queue.attemptsOf(entry.run.id)),
+            attempts: Math.max(1, entry.file.attempts ?? this.queue.attemptsOf(entry.file.id)),
         };
     }
     /**
@@ -949,6 +962,11 @@ export class ReviewScheduler {
     }
     summary() {
         return this.queue.summary();
+    }
+    /** The live queued retry facts of one run, for a lifecycle write's merge. */
+    attemptFacts(runId) {
+        const entry = this.admitted.get(runId);
+        return entry === undefined ? {} : this.queue.attemptFacts(entry.file.id);
     }
     dispose() {
         if (this.disposed)

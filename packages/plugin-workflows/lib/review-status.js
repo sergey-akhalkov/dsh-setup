@@ -1,7 +1,7 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { CHANGE_NAME } from './command-parse.js';
-import { currentSpecDigest, readWorkspaceFile } from './evidence.js';
+import { currentSpecDigest, MAX_REVIEW_RECORD_BYTES, readWorkspaceFile } from './evidence.js';
 import { isInside } from './fs-change.js';
 import { checkedTaskLines, portableTaskReview, reviewerBinding, } from './parity.js';
 import { localRecordError } from './projection.js';
@@ -63,8 +63,9 @@ function nonEmpty(value) {
  * The record's digest is the artifact digest a current PASS must still match.
  */
 async function readSpecState(workspace, change, currentDigest) {
-    // The gate's own reader: a linked or oversized record is not evidence.
-    const record = await readWorkspaceFile(workspace, `.dsh/workflows/records/spec-review/${change}/spec.json`);
+    // The gate's own reader: a linked record is not evidence, and a published
+    // record stays readable at the publisher's own bound.
+    const record = await readWorkspaceFile(workspace, `.dsh/workflows/records/spec-review/${change}/spec.json`, MAX_REVIEW_RECORD_BYTES);
     if (record === undefined) {
         // A fresh clone has no local record; absence is not a failed review.
         return null;
@@ -401,8 +402,8 @@ export function createSettledReviewCache(options) {
  * The durable settled tail: terminal review records under
  * `.dsh/workflows/records/**`, selected by settlement time, deduplicated by run
  * id and bounded to MAX_RETAINED_REVIEWS. The read is tolerant and stays inside
- * the workspace; a malformed, linked, or oversized record is skipped, and a
- * disk-derived identity that looks like a path is never returned.
+ * the workspace; a malformed, linked, or above-the-publisher-bound record is
+ * skipped, and a disk-derived identity that looks like a path is never returned.
  */
 export async function settledFromRecords(workspace, definitions) {
     const files = await recordFiles(join(workspace, '.dsh', 'workflows', 'records'));
@@ -410,7 +411,7 @@ export async function settledFromRecords(workspace, definitions) {
     for (const file of files) {
         // One malformed record never fails the scan or hides the valid history.
         try {
-            const read = await readWorkspaceFile(workspace, relative(workspace, file).replaceAll('\\', '/'));
+            const read = await readWorkspaceFile(workspace, relative(workspace, file).replaceAll('\\', '/'), MAX_REVIEW_RECORD_BYTES);
             if (read === undefined)
                 continue;
             const raw = JSON.parse(read.text);

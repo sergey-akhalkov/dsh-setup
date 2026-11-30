@@ -226,14 +226,21 @@ describe('review summaries', () => {
     })
   })
 
-  it('does not treat an oversized or linked record as a local review', async () => {
+  it('reads a record up to the publisher bound and rejects one above it', async () => {
     const workspace = await tempWorkspace()
     const digest = await currentChange(workspace)
     const record = `.dsh/workflows/records/spec-review/${CHANGE}/spec.json`
-    // Otherwise valid, so only the reader's 256 KiB bound rejects it.
+    // A published record above the ordinary 256 KiB evidence bound is still
+    // readable status evidence.
     await writeJson(workspace, record, {
       ...recordValue(digest),
       pad: 'x'.repeat(300 * 1024),
+    })
+    expect((await reviewSummary(workspace, CHANGE))?.spec).toMatchObject({ verdict: 'PASS' })
+    // Above the publisher's own bound it is not a publication.
+    await writeJson(workspace, record, {
+      ...recordValue(digest),
+      pad: 'x'.repeat(5 * 1024 * 1024),
     })
     expect((await reviewSummary(workspace, CHANGE))?.spec).toBeNull()
 

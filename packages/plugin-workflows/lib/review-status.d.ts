@@ -203,7 +203,7 @@ export declare function createSettledReviewCache(options: SettledReviewCacheOpti
  * The durable settled tail: terminal review records under
  * `.dsh/workflows/records/**`, selected by settlement time, deduplicated by run
  * id and bounded to MAX_RETAINED_REVIEWS. The read is tolerant and stays inside
- * the workspace; a malformed, linked, or oversized record is skipped, and a
- * disk-derived identity that looks like a path is never returned.
+ * the workspace; a malformed, linked, or above-the-publisher-bound record is
+ * skipped, and a disk-derived identity that looks like a path is never returned.
  */
 export declare function settledFromRecords(workspace: string, definitions: readonly Definition[]): Promise<ReviewSettledEntry[]>;

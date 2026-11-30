@@ -167,6 +167,16 @@ export declare class ReviewQueue<T extends QueueRun> {
     private retryDue;
     /** Attempts this run has already used, for the retry budget decision. */
     attemptsOf(runId: string): number;
+    /**
+     * The live attempt facts of one queued run: the attempts it has used and,
+     * while it waits to retry, the class it is waiting on. A lifecycle write that
+     * read the run before this admission uses them, so its stale snapshot cannot
+     * drop facts the queued write has not landed yet.
+     */
+    attemptFacts(runId: string): {
+        readonly attempts?: number;
+        readonly failureClass?: FailureClass;
+    };
     /** Promote the next follower of a key after its head settles. */
     private detachKey;
     private forgetIdentity;
