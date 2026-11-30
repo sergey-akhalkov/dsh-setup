@@ -72,6 +72,7 @@ import {
   sameCheckDirectory,
   type ToolCallObservation,
   verifyEvidence,
+  type WorkspacePathPresence,
   workspaceFilePresence,
 } from './evidence.js'
 import {
@@ -8773,9 +8774,15 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   `openspec/changes/${change}/tasks.md`,
                   4 * 1024 * 1024,
                 ).catch(() => undefined)
-                // An unreadable plan is unknown, not empty: keep the row.
+                // An unreadable plan is unknown, not empty: keep the row. A
+                // confirmed absence means the list no longer exists, so the
+                // completion-triggered integration row is retired.
                 if (plan === undefined) {
-                  planStates.set(change, 'unknown')
+                  const presence = await workspaceFilePresence(
+                    workspace,
+                    `openspec/changes/${change}/tasks.md`,
+                  ).catch((): WorkspacePathPresence => 'unreadable')
+                  planStates.set(change, presence === 'absent' ? 'reopened' : 'unknown')
                   continue
                 }
                 const tasks = numberedTasks(plan.text)
@@ -8815,6 +8822,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     skippedWholeScope.delete(key)
                   }
                 }
+              }
+              // A change that left the active set (archived or deleted) cannot be
+              // reviewed: its cached obligation and start command retire here.
+              const activeChanges = await activeChangeNames(workspace).catch(() => undefined)
+              if (activeChanges !== undefined) {
+                due = due.filter((row) => activeChanges.has(row.change))
               }
               dueReviewsByWorkspace.set(workspace, due)
               const taskReview = definitions.find((entry) => entry.id === 'task-review')
