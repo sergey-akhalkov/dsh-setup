@@ -36,7 +36,7 @@ import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler, } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, readReviewThreadSequenceStrict, reviewedInputs, reviewInputTree, scopedReviewTree, signatureHash, specInputs, } from './review-snapshot.js';
-import { createSettledReviewCache, dueReviewKey, forgetDueReviews, MAX_RETAINED_REVIEWS, mergeSettledReviews, retainDueReview, retainSettledReview, reviewStartCommand, live as reviewStatusLive, settled as reviewStatusSettled, summaries as reviewStatusSummaries, settledFromRecords, uncoveredDueReviews, } from './review-status.js';
+import { createSettledReviewCache, forgetDueReviews, MAX_RETAINED_REVIEWS, mergeSettledReviews, retainDueReview, retainSettledReview, reviewStartCommand, live as reviewStatusLive, settled as reviewStatusSettled, summaries as reviewStatusSummaries, settledFromRecords, uncoveredDueReviews, } from './review-status.js';
 import { addViolation, completeNotApplicable, createRun, DEFAULT_MAX_RUNS, incrementTurnBlocks, interruptEndedRun, isOpenRun, listAuthenticatedRuns, liveSlotCount, MAX_CONTEXT_BYTES, pruneRuns, readAuthenticatedRun, reviewContextWithinBound, runFailure, setRunStatus, settleStep, storedRuns, writeRun, writeRunSync, } from './runs.js';
 import { hostSubagentRunner as buildSubagentRunner } from './subagent-adapter.js';
 import { checkedTaskIds, findTaskOf, isTaskChecked, numberedTasks, resolveTaskSection, reviewOwnedPaths, sectionCoverage, sectionRecordId, taskLanes, taskOf, taskSections, } from './tasks.js';
@@ -7358,7 +7358,6 @@ export function apply(ctx, config = {}) {
                                 ? 'reopened'
                                 : 'complete');
                         }
-                        const previousDue = dueReviewsByWorkspace.get(workspace) ?? [];
                         let due = dueReviewsByWorkspace.get(workspace) ?? [];
                         for (const change of closeChanges) {
                             due = forgetDueReviews(due, change, 'tasks');
@@ -7384,13 +7383,7 @@ export function apply(ctx, config = {}) {
                                 }
                             }
                         }
-                        // A lane that stays due across closes keeps its first observation,
-                        // so the owner's dismissal of it stays effective.
-                        const kept = due.map((row) => {
-                            const prior = previousDue.find((old) => dueReviewKey(old) === dueReviewKey(row));
-                            return prior?.since === undefined ? row : { ...row, since: prior.since };
-                        });
-                        dueReviewsByWorkspace.set(workspace, kept);
+                        dueReviewsByWorkspace.set(workspace, due);
                         const taskReview = definitions.find((entry) => entry.id === 'task-review');
                         if (taskReview === undefined)
                             return;

@@ -201,7 +201,6 @@ import {
 } from './review-snapshot.js'
 import {
   createSettledReviewCache,
-  dueReviewKey,
   forgetDueReviews,
   MAX_RETAINED_REVIEWS,
   mergeSettledReviews,
@@ -8787,7 +8786,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     : 'complete',
                 )
               }
-              const previousDue = dueReviewsByWorkspace.get(workspace) ?? []
               let due = dueReviewsByWorkspace.get(workspace) ?? []
               for (const change of closeChanges) {
                 due = forgetDueReviews(due, change, 'tasks')
@@ -8818,13 +8816,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   }
                 }
               }
-              // A lane that stays due across closes keeps its first observation,
-              // so the owner's dismissal of it stays effective.
-              const kept = due.map((row) => {
-                const prior = previousDue.find((old) => dueReviewKey(old) === dueReviewKey(row))
-                return prior?.since === undefined ? row : { ...row, since: prior.since }
-              })
-              dueReviewsByWorkspace.set(workspace, kept)
+              dueReviewsByWorkspace.set(workspace, due)
               const taskReview = definitions.find((entry) => entry.id === 'task-review')
               if (taskReview === undefined) return
               const taskReviewStep = taskReview.steps.find((entry) => entry.executor === 'review')
