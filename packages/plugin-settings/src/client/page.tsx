@@ -452,6 +452,36 @@ function rowHint(t: Translate, row: SettingsRow, writable: boolean): string {
   return explicit > 0 ? t('rowExplicitHint', { count: explicit }) : t('rowInheritedOnly')
 }
 
+/** One row's inline notice with its Retry action, live or profile-file card. */
+function NoticeLine(props: {
+  readonly t: Translate
+  readonly notice?: RowNotice
+  readonly retryDisabled?: boolean
+  readonly onRetry: () => void
+}): ReactNode {
+  const { t, notice } = props
+  if (notice === undefined) return null
+  return (
+    <p
+      className={`dsh-setup-row-status dsh-setup-row-status-${notice.tone}`}
+      role={notice.tone === 'error' ? 'alert' : 'status'}
+    >
+      <span>{notice.text}</span>
+      {notice.retry === undefined && notice.recoverReset === undefined ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={props.retryDisabled === true}
+          onClick={props.onRetry}
+        >
+          {t('retry')}
+        </Button>
+      )}
+    </p>
+  )
+}
+
 /** One row with live fields: header, hint, fields, inline status, reset footer. */
 export function RowCard(props: {
   readonly t: Translate
@@ -520,25 +550,12 @@ export function RowCard(props: {
           <p className="dsh-setup-hint">{t('formSecretHint')}</p>
         </div>
       )}
-      {notice === undefined ? null : (
-        <p
-          className={`dsh-setup-row-status dsh-setup-row-status-${notice.tone}`}
-          role={notice.tone === 'error' ? 'alert' : 'status'}
-        >
-          <span>{notice.text}</span>
-          {notice.retry === undefined && notice.recoverReset === undefined ? null : (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={notice.retry !== undefined && controlsReadOnly}
-              onClick={props.onRetry}
-            >
-              {t('retry')}
-            </Button>
-          )}
-        </p>
-      )}
+      <NoticeLine
+        t={t}
+        {...(notice === undefined ? {} : { notice })}
+        retryDisabled={notice?.retry !== undefined && controlsReadOnly}
+        onRetry={props.onRetry}
+      />
       <div className="dsh-setup-card-footer">
         <Button
           type="button"
@@ -564,6 +581,8 @@ export function RowCard(props: {
 export function FileRowCard(props: {
   readonly t: Translate
   readonly row: SettingsRow
+  readonly notice?: RowNotice
+  readonly onRetry: () => void
 }): ReactNode {
   const { t, row } = props
   // A Host-marked root secret suppresses every marker: the whole row is
@@ -601,6 +620,11 @@ export function FileRowCard(props: {
         </div>
       </header>
       <p className="dsh-setup-hint">{fileReason(t, row)}</p>
+      <NoticeLine
+        t={t}
+        {...(props.notice === undefined ? {} : { notice: props.notice })}
+        onRetry={props.onRetry}
+      />
       {nestedSecrets.length === 0 ? null : (
         <div className="dsh-setup-readonly" data-kind="secret">
           <span className="dsh-setup-label">{t('formNestedSecrets')}</span>
@@ -847,29 +871,34 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       read && snapshot.error === null && snapshot.view !== undefined
         ? settingsView(snapshot).knownRows.find((candidate) => candidate.id === row.id)
         : undefined
+    const fields =
+      fresh === undefined
+        ? undefined
+        : paths.map((path) => findField(fresh.model.fields, pathKey(path)))
+    const remainsEditable = (field: FieldModel | undefined): field is FieldModel =>
+      field !== undefined &&
+      !field.disabled &&
+      (field.kind === 'boolean' ||
+        field.kind === 'number' ||
+        field.kind === 'string' ||
+        field.kind === 'choice')
     const inherited =
-      fresh !== undefined &&
-      paths.every((path) => {
-        const field = findField(fresh.model.fields, pathKey(path))
-        return (
-          field !== undefined &&
-          (field.kind === 'boolean' ||
-            field.kind === 'number' ||
-            field.kind === 'string' ||
-            field.kind === 'choice') &&
-          sameScalar(field, field.inherited)
-        )
-      })
-    setNotice(
-      row.id,
-      inherited
-        ? { tone: 'success', text: t('resetRecoveredDone') }
-        : {
-            tone: 'warning',
-            text: t(fresh === undefined ? 'resetRecoveredUnconfirmed' : 'resetRecoveredPending'),
-            recoverReset: paths,
-          },
-    )
+      fields?.every((field) => remainsEditable(field) && sameScalar(field, field.inherited)) ===
+      true
+    // Every target still editable but at least one not at its inherited value is
+    // a definite override; anything less leaves the reset unconfirmed.
+    const overridden = fields?.every(remainsEditable) === true
+    setNotice(row.id, {
+      tone: inherited ? 'success' : 'warning',
+      text: t(
+        inherited
+          ? 'resetRecoveredDone'
+          : overridden
+            ? 'resetRecoveredPending'
+            : 'resetRecoveredUnconfirmed',
+      ),
+      ...(inherited ? {} : { recoverReset: paths }),
+    })
   }
 
   /** Retry a failed write, or recover a reset whose acknowledgement was lost. */
@@ -1098,9 +1127,20 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
             >
               {filteredFile.length === 0 ? null : (
                 <div className="dsh-setup-file-list">
-                  {filteredFile.map((row) => (
-                    <FileRowCard key={row.id} t={t} row={row} />
-                  ))}
+                  {filteredFile.map((row) => {
+                    const notice = notices[row.id]
+                    return (
+                      <FileRowCard
+                        key={row.id}
+                        t={t}
+                        row={row}
+                        {...(notice?.recoverReset === undefined ? {} : { notice })}
+                        onRetry={() => {
+                          retry(row)
+                        }}
+                      />
+                    )
+                  })}
                 </div>
               )}
             </FileOnlyGroup>
