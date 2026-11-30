@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, unlink } from 'node:fs/promises';
+import { retryReviewDefinitionId } from './definitions.js';
 import { reviewDigest } from './evidence.js';
-import { beginReviewAttempt, concentratedFindingClasses, containedRecordTarget, preparedReviewDigest, publishReviewOutcome, readReviewRecordFingerprint, readSettledReviewRound, recordReviewFailure, sectionReviewDigest, } from './review.js';
+import { beginReviewAttempt, concentratedClassSuffix, concentratedFindingClasses, containedRecordTarget, preparedReviewDigest, publishReviewOutcome, readReviewRecordFingerprint, readSettledReviewRound, recordReviewFailure, sectionReviewDigest, } from './review.js';
 import { ReviewQueue, retryDelayMs, } from './review-queue.js';
 import { readReviewThreadEntry, readReviewThreadSequenceStrict, reviewThreadSettlementSequence, } from './review-snapshot.js';
 import { setRunStatus, settleStep } from './runs.js';
@@ -487,7 +488,17 @@ export class ReviewScheduler {
     async settleStoredVerdict(entry, settled) {
         const now = Date.now();
         const blocked = settled.verdict === 'FINDINGS';
-        const reason = `the review is settled on ${settled.verdict} at the current reviewed digest (record ${settled.recordPath}); no reviewer was started because nothing changed since that verdict`;
+        const findings = settled.record.findings.length;
+        const remedy = `fix the findings so the reviewed digest moves, or start a fresh round with workflows(action: "start", definitionId: "${retryReviewDefinitionId(entry.request.definition)}", change: "${entry.change}")`;
+        const detail = settled.verdict === 'ERROR' && typeof settled.record.error === 'string'
+            ? `: ${settled.record.error.slice(0, 160)}`
+            : '';
+        const failureClass = settled.verdict === 'ERROR' && typeof settled.record.failureClass === 'string'
+            ? ` (${settled.record.failureClass})`
+            : '';
+        const reason = settled.verdict === 'FINDINGS'
+            ? `the review is settled on FINDINGS (${String(findings)} P0/P1) at digest ${settled.digest} (record ${settled.recordPath})${concentratedClassSuffix(settled.record.findings)}; ${remedy}`
+            : `the review is settled on ERROR${failureClass} at digest ${settled.digest} (record ${settled.recordPath})${detail}${concentratedClassSuffix(settled.record.findings)}; ${remedy}`;
         const run = setRunStatus(settleStep(entry.run, entry.request.step.id, blocked ? 'blocked' : 'failed', {
             at: now,
             reason,
@@ -498,6 +509,8 @@ export class ReviewScheduler {
             state: 'failed',
             recordPath: settled.recordPath,
             verdict: settled.verdict,
+            findings,
+            classes: concentratedFindingClasses(settled.record.findings).classes,
         });
         await this.queue.complete(entry, 'failed');
     }

@@ -16,6 +16,7 @@ import {
 import {
   currentSpecDigest,
   type EvidenceContext,
+  readWorkspaceFile,
   reviewDigest,
   verifyEvidence,
 } from './evidence.js'
@@ -1795,9 +1796,11 @@ export async function readSettledReviewRound(input: {
   } catch {
     return undefined
   }
+  const read = await readWorkspaceFile(input.workspace, recordPath)
+  if (read === undefined) return undefined
   let raw: unknown
   try {
-    raw = JSON.parse(await readFile(join(input.workspace, recordPath), 'utf8'))
+    raw = JSON.parse(read.text)
   } catch {
     return undefined
   }

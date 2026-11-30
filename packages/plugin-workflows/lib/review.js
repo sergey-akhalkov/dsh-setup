@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CHANGE_NAME } from './command-parse.js';
 import { retryReviewDefinitionId, reviewIdentityOf, reviewStoreOf, } from './definitions.js';
-import { currentSpecDigest, reviewDigest, verifyEvidence, } from './evidence.js';
+import { currentSpecDigest, readWorkspaceFile, reviewDigest, verifyEvidence, } from './evidence.js';
 import { isInside } from './fs-change.js';
 import { defaultGit, repositoryRoot, worktreeDigest } from './git.js';
 import { localRecordError } from './projection.js';
@@ -1294,9 +1294,12 @@ export async function readSettledReviewRound(input) {
     catch {
         return undefined;
     }
+    const read = await readWorkspaceFile(input.workspace, recordPath);
+    if (read === undefined)
+        return undefined;
     let raw;
     try {
-        raw = JSON.parse(await readFile(join(input.workspace, recordPath), 'utf8'));
+        raw = JSON.parse(read.text);
     }
     catch {
         return undefined;
