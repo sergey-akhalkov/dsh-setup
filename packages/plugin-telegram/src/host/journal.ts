@@ -33,7 +33,9 @@ export function isValidPromptText(text: string | undefined): text is string {
 export function isAbsentSessionError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false
   const record = error as { readonly code?: unknown; readonly message?: unknown }
-  if (record.code === 'session/not-found') return true
+  // A structured code is authoritative; only an unstructured error falls back to
+  // text, so a wrapped internal message ("preset not found") stays retryable.
+  if (typeof record.code === 'string') return record.code === 'session/not-found'
   return (
     typeof record.message === 'string' &&
     /session .*not found|no such session|does not exist/i.test(record.message)
@@ -44,12 +46,11 @@ export function isAbsentSessionError(error: unknown): boolean {
 export function isInvalidRequestError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false
   const record = error as { readonly code?: unknown; readonly message?: unknown }
-  if (
-    typeof record.code === 'string' &&
-    (/^(request|validation)\/(invalid|bad|rejected)/.test(record.code) ||
-      record.code === 'gateway/bad-request')
-  ) {
-    return true
+  if (typeof record.code === 'string') {
+    return (
+      /^(request|validation)\/(invalid|bad|rejected)/.test(record.code) ||
+      record.code === 'gateway/bad-request'
+    )
   }
   return (
     typeof record.message === 'string' &&

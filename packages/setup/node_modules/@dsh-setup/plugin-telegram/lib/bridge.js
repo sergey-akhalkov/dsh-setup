@@ -145,6 +145,10 @@ export class Bridge {
         this.poll = undefined;
         this.options.observer.stop();
         this.options.outbox.stopAllTyping();
+        // Retire live answerers while the store can still record their outcome; a
+        // later GUI settlement must not meet a revoked store with a removed waiter.
+        this.options.questions.stop();
+        this.options.approvals.stop();
         // Close the retiring instance's outbound gate; a reload may already own the
         // new group while this instance still has queued sends or retries.
         this.options.outbox.dispose();
@@ -923,6 +927,7 @@ export class Bridge {
             ownerId: this.options.config.ownerId,
             chatId: this.options.config.chatId,
             boundChatId: this.options.state.state.boundChatId,
+            ...(this.botId === undefined ? {} : { botId: this.botId }),
             topics: Object.values(this.options.state.state.topics),
         };
         const action = classifyMessage(message, context);
@@ -953,12 +958,19 @@ export class Bridge {
                     args: this.stopArgs(action.sessionId),
                 };
             case 'reply': {
-                const target = this.options.state.state.questions[action.marker.callRef]?.sessionId;
+                const record = this.options.state.state.questions[action.marker.callRef];
+                // The marker alone never routes: the quoted copy must be the recorded
+                // question's current copy in its own thread, or the update is consumed.
+                if (record === undefined ||
+                    record.copyId !== action.marker.copyId ||
+                    record.threadId !== action.threadId) {
+                    return { kind: 'ignore' };
+                }
                 return {
                     kind: 'command',
                     command: 'reply',
                     threadId: action.threadId,
-                    ...(target === undefined ? {} : { sessionId: target }),
+                    sessionId: record.sessionId,
                     args: {
                         callRef: action.marker.callRef,
                         copyId: action.marker.copyId,
@@ -1067,15 +1079,16 @@ export class Bridge {
         const action = classifyCallback(entry.callbackData);
         if (callbackQueryId === undefined)
             return;
+        const sourceMessageId = typeof entry.args?.messageId === 'number' ? entry.args.messageId : undefined;
         switch (action.kind) {
             case 'question':
-                await this.options.questions.handleCallback(callbackQueryId, action.callRef, action.copyId, action.questionIndex, action.optionIndex);
+                await this.options.questions.handleCallback(callbackQueryId, action.callRef, action.copyId, action.questionIndex, action.optionIndex, sourceMessageId);
                 return;
             case 'question-done':
-                await this.options.questions.handleDone(callbackQueryId, action.callRef, action.copyId);
+                await this.options.questions.handleDone(callbackQueryId, action.callRef, action.copyId, sourceMessageId);
                 return;
             case 'approval':
-                await this.options.approvals.handleCallback(callbackQueryId, action.callRef, action.copyId, action.decision, typeof entry.args?.messageId === 'number' ? entry.args.messageId : undefined);
+                await this.options.approvals.handleCallback(callbackQueryId, action.callRef, action.copyId, action.decision, sourceMessageId);
                 return;
             case 'retry-topic': {
                 await this.options.client.answerCallbackQuery(callbackQueryId).catch(() => false);

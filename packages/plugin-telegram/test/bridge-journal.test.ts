@@ -1,6 +1,12 @@
 import { mkdirSync, rmdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { isValidPromptText, Journal } from '../src/host/journal.js'
+import { createAnswerLate } from '../src/host/index.js'
+import {
+  isAbsentSessionError,
+  isInvalidRequestError,
+  isValidPromptText,
+  Journal,
+} from '../src/host/journal.js'
 import { renderPanel } from '../src/host/router.js'
 import { StateStore, UPDATE_CURSOR_RESET_MS } from '../src/host/state.js'
 import { questionStateFrom, requestInEvents } from '../src/host/surfaces.js'
@@ -16,6 +22,7 @@ import {
   type Harness,
   memberUpdate,
   messageUpdate,
+  questionReply,
   turnEnd,
   turnStart,
 } from './support/fakes.js'
@@ -2003,5 +2010,186 @@ describe('additional security regressions', () => {
     expect(harness.telegram.createAttempts).toBe(2)
     expect(harness.state.state.topics['session-a']?.status).toBe('active')
     harness.bridge.stop()
+  })
+
+  it('binds a quoted question marker to the recorded copy thread and bot', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.controller.items = [
+      {
+        sessionId: 'session-a',
+        projections: {
+          values: { userQuestions: { active: [{ callId: 'call-open', state: 'continued' }] } },
+        },
+      },
+    ]
+    const threadId = await readyTopic(harness)
+    harness.state.save((state) => {
+      state.questions['abcdef12'] = {
+        callRef: 'abcdef12',
+        callId: 'call-open',
+        sessionId: 'session-a',
+        threadId,
+        copyId: 'abcdef',
+        messageId: 5,
+        questions: [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }], multiSelect: false }],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    // A marker quoted in another thread is consumed without resolving a call.
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, {
+        text: 'answer in the wrong place',
+        threadId: threadId + 1,
+        chatId: harness.chatId,
+        replyTo: { text: 'Pick [#abcdef12.abcdef]', threadId: threadId + 1 },
+      }),
+    ])
+    expect(harness.userQuestions.answers).toHaveLength(0)
+    expect(harness.state.state.questions['abcdef12']?.state).toBe('open')
+    expect(harness.state.state.offset).toBe(2)
+
+    // A marker quoted from a user rather than the verified bot is inert too.
+    await harness.bridge.handleUpdates([
+      messageUpdate(2, {
+        text: 'answer from a forged quote',
+        threadId,
+        chatId: harness.chatId,
+        replyTo: { text: 'Pick [#abcdef12.abcdef]', threadId, fromId: 901 },
+      }),
+    ])
+    expect(harness.userQuestions.answers).toHaveLength(0)
+    expect(harness.state.state.questions['abcdef12']?.state).toBe('open')
+
+    // The genuine copy still resolves.
+    await harness.bridge.handleUpdates([
+      messageUpdate(3, {
+        text: 'the real answer',
+        threadId,
+        chatId: harness.chatId,
+        replyTo: { text: 'Pick [#abcdef12.abcdef]', threadId },
+      }),
+    ])
+    expect(harness.userQuestions.answers).toHaveLength(1)
+    expect(harness.state.state.questions['abcdef12']?.state).toBe('settled')
+  })
+
+  it('carries the verified callback message id into a question settlement', async () => {
+    const harness = createHarness()
+    await harness.bridge.start()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.controller.items = [
+      {
+        sessionId: 'session-a',
+        projections: {
+          values: { userQuestions: { active: [{ callId: 'call-open', state: 'continued' }] } },
+        },
+      },
+    ]
+    const threadId = await readyTopic(harness)
+    harness.state.save((state) => {
+      state.questions['abcdef12'] = {
+        callRef: 'abcdef12',
+        callId: 'call-open',
+        sessionId: 'session-a',
+        threadId,
+        copyId: 'abcdef',
+        messageId: null,
+        questions: [{ id: 'q1', question: 'Pick', options: [{ label: 'A' }], multiSelect: false }],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    await harness.bridge.handleUpdates([callbackUpdate(1, 'q:abcdef12:abcdef:0:0', { threadId })])
+    expect(harness.userQuestions.answers).toHaveLength(1)
+    const settlement = harness.telegram.edited.find((edit) => edit.keyboard === null)
+    expect(settlement?.messageId).toBe(1)
+  })
+
+  it('inspects the exact cold session instead of a cached list row', async () => {
+    const harness = createHarness()
+    let inspections = 0
+    const cold = new FakeSession('session-a', { events: [questionReply('call-open')] })
+    harness.sessionQuery.inspectSession = async (sessionId, read) => {
+      inspections += 1
+      void sessionId
+      return read(cold)
+    }
+    harness.controller.items = []
+    harness.state.save((state) => {
+      state.questions['ref12345'] = {
+        callRef: 'ref12345',
+        callId: 'call-open',
+        sessionId: 'session-a',
+        threadId: 3,
+        copyId: 'copy12',
+        messageId: 77,
+        questions: [
+          { id: 'q1', question: 'Continue?', options: [{ label: 'Yes' }], multiSelect: false },
+        ],
+        selections: [[]],
+        state: 'open',
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    const answerLate = createAnswerLate({
+      controller: harness.controller,
+      sessions: harness.sessions,
+      userQuestions: harness.userQuestions,
+      sessionQuery: harness.sessionQuery,
+    })
+    // The cached list has no row; the stored log proves the call is closed.
+    await expect(
+      answerLate('session-a', 'call-open', { answers: [{ id: 'q1', selected: ['Yes'] }] }),
+    ).resolves.toBe('closed')
+    expect(inspections).toBeGreaterThan(0)
+    expect(harness.userQuestions.answers).toHaveLength(0)
+  })
+
+  it('rechecks the cold session for a closure during attachment', async () => {
+    const harness = createHarness()
+    let inspections = 0
+    harness.userQuestions.pendingCalls.set('call-open', true)
+    const open = new FakeSession('session-a')
+    const closed = new FakeSession('session-a', { events: [questionReply('call-open')] })
+    harness.sessionQuery.inspectSession = async (_sessionId, read) => {
+      inspections += 1
+      return read(inspections === 1 ? open : closed)
+    }
+    const attached = { id: 'session-a', session: new FakeSession('session-a') }
+    harness.controller.agents.set('session-a', attached)
+    const answerLate = createAnswerLate({
+      controller: harness.controller,
+      sessions: harness.sessions,
+      userQuestions: harness.userQuestions,
+      sessionQuery: harness.sessionQuery,
+    })
+    await expect(
+      answerLate('session-a', 'call-open', { answers: [{ id: 'q1', selected: ['Yes'] }] }),
+    ).resolves.toBe('closed')
+    expect(inspections).toBe(2)
+    expect(harness.userQuestions.answers).toHaveLength(0)
+  })
+
+  it('keeps structured internal resume errors retryable', () => {
+    // A structured code is authoritative; wrapped text must not reclassify it.
+    expect(
+      isAbsentSessionError({ code: 'gateway/internal', message: 'session preset not found' }),
+    ).toBe(false)
+    expect(isInvalidRequestError({ code: 'gateway/internal', message: 'Bad Request' })).toBe(false)
+    expect(isAbsentSessionError({ code: 'session/not-found', message: 'session not found' })).toBe(
+      true,
+    )
+    expect(isAbsentSessionError({ message: 'session abc was not found' })).toBe(true)
+    expect(isInvalidRequestError({ code: 'request/invalid', message: 'bad' })).toBe(true)
   })
 })

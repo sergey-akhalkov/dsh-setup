@@ -54,9 +54,13 @@ export declare class ApprovalBroker {
     private finish;
     private settleWithoutMessage;
     private deliver;
+    /** Attach the grant buttons after the complete scope is visible in one thread. */
+    private enableKeyboard;
     /** A copy that lands after a decision/expiry shows the recorded outcome. */
     private reconcileLateCopy;
     private editNotice;
+    /** Release waiters and fail closed before the store is revoked. */
+    stop(): void;
 }
 /** Render the approval text with its call marker. */
 export declare function renderApprovalText(offer: {

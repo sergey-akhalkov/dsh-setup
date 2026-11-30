@@ -8,8 +8,10 @@ export function isAbsentSessionError(error) {
     if (typeof error !== 'object' || error === null)
         return false;
     const record = error;
-    if (record.code === 'session/not-found')
-        return true;
+    // A structured code is authoritative; only an unstructured error falls back to
+    // text, so a wrapped internal message ("preset not found") stays retryable.
+    if (typeof record.code === 'string')
+        return record.code === 'session/not-found';
     return (typeof record.message === 'string' &&
         /session .*not found|no such session|does not exist/i.test(record.message));
 }
@@ -18,10 +20,9 @@ export function isInvalidRequestError(error) {
     if (typeof error !== 'object' || error === null)
         return false;
     const record = error;
-    if (typeof record.code === 'string' &&
-        (/^(request|validation)\/(invalid|bad|rejected)/.test(record.code) ||
-            record.code === 'gateway/bad-request')) {
-        return true;
+    if (typeof record.code === 'string') {
+        return (/^(request|validation)\/(invalid|bad|rejected)/.test(record.code) ||
+            record.code === 'gateway/bad-request');
     }
     return (typeof record.message === 'string' &&
         /invalid (request|prompt|content)|bad request/i.test(record.message));

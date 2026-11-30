@@ -726,7 +726,7 @@ export function messageUpdate(
     readonly threadId?: number
     readonly fromId?: number
     readonly chatId?: number
-    readonly replyTo?: { text: string; threadId?: number }
+    readonly replyTo?: { text: string; threadId?: number; fromId?: number }
   },
 ): TelegramUpdate {
   const chatId = options.chatId ?? -100
@@ -743,7 +743,7 @@ export function messageUpdate(
           reply_to_message: {
             message_id: 1,
             chat: { id: chatId },
-            from: { id: 900, is_bot: true },
+            from: { id: options.replyTo.fromId ?? 900, is_bot: true },
             ...((options.replyTo.threadId ?? options.threadId) === undefined
               ? {}
               : { message_thread_id: options.replyTo.threadId ?? options.threadId }),
