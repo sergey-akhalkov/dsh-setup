@@ -2990,6 +2990,55 @@ describe('due review feed', () => {
     }
   }, 120_000)
 
+  it('reports the live row on the next poll without another lifecycle event', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    await writeFile(
+      join(workspace, 'openspec/changes/auth/tasks.md'),
+      '## 1. Lane\n\n- [x] 1.1 Task\n',
+      'utf8',
+    )
+    await recordInvolvement(workspace, 'session-1', 'auth')
+    const host = delayedReviewHost(workspace, 'PASS')
+    try {
+      apply(host.ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+        reviewAutostart: false,
+      })
+      const route = host.routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
+      if (route === undefined) throw new Error('the live review route is missing')
+      const read = async (): Promise<{
+        live: ReadonlyArray<Record<string, unknown>>
+        due?: ReadonlyArray<Record<string, unknown>>
+      }> =>
+        (await (
+          await route.fetch(new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?sessions=session-1`))
+        ).json()) as { live: ReadonlyArray<Record<string, unknown>> } & {
+          due?: ReadonlyArray<Record<string, unknown>>
+        }
+      const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
+        | {
+            execute: (
+              args: Record<string, unknown>,
+              context: { agent: unknown },
+            ) => Promise<{ text?: string }>
+          }
+        | undefined
+      await tool?.execute(
+        { action: 'start', definitionId: 'integration-review', change: 'auth' },
+        { agent: host.agent },
+      )
+      await waitFor(() => host.digests.length === 1)
+      // The reviewer stays pending; one poll must already show the live row and
+      // no stale due row, before any further close or trigger.
+      const feed = await read()
+      expect(feed.live.filter((entry) => entry.unit === 'integration')).toHaveLength(1)
+      expect((feed.due ?? []).filter((entry) => entry.unit === 'integration')).toHaveLength(0)
+    } finally {
+      for (const release of host.releases) release()
+    }
+  }, 120_000)
+
   it('restores every outstanding obligation on the first read after a restart', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
