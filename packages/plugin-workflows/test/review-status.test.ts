@@ -7,11 +7,15 @@ import { type Definition, loadShippedDefinitions } from '../src/host/definitions
 import { currentSpecDigest } from '../src/host/evidence.ts'
 import {
   live,
+  MAX_RETAINED_REVIEWS,
+  mergeSettledReviews,
   type ReviewLiveCandidate,
   type ReviewLiveEntry,
   type ReviewLiveSource,
+  type ReviewSettledEntry,
   reviewSummary,
   settled,
+  settledFromRecords,
   summaries,
 } from '../src/host/review-status.ts'
 import { createRun, type RunStep, type WorkflowRun } from '../src/host/runs.ts'
@@ -316,12 +320,12 @@ function candidate(
 function source(
   candidates: ReviewLiveCandidate[],
   definitions: readonly Definition[] = shipped,
-  promptFor?: (runId: string) => string | undefined,
+  previewFor?: (runId: string) => string | undefined,
 ): ReviewLiveSource {
   return {
     candidatesFor: () => candidates,
     definitionsFor: () => definitions,
-    ...(promptFor === undefined ? {} : { promptFor }),
+    ...(previewFor === undefined ? {} : { previewFor }),
   }
 }
 
@@ -479,22 +483,36 @@ describe('live reviews', () => {
     expect(redacted[0]?.label).toContain('[path]')
   })
 
-  it('carries the running attempt prompt bounded and redacted', () => {
-    const run = reviewRun({ definition: 'spec-review' })
-    const prompt = `${'x'.repeat(2_500)} ${'/workspace'} authorization: secret`
-    const [entry] = live(
+  it('carries the running attempt preview bounded and redacted, never the waiter preview', () => {
+    const running = reviewRun({ definition: 'spec-review', session: 'session-2' })
+    const waiting = reviewRun({ definition: 'task-review' })
+    const preview = `${'x'.repeat(2_500)} ${'/workspace'} authorization: secret`
+    const entries = live(
       '/workspace',
-      source([candidate(run, { state: 'live', attempt: 1 })], shipped, () => prompt),
+      source(
+        [
+          candidate(running, { state: 'live', attempt: 1 }),
+          candidate(waiting, { state: 'waiting', waitingOn: running.id }),
+        ],
+        shipped,
+        (runId) => (runId === running.id ? preview : undefined),
+      ),
     )
-    expect(entry?.prompt).toBeDefined()
-    expect(entry?.prompt?.length).toBeLessThanOrEqual(2_000)
-    expect(entry?.prompt).not.toContain('/workspace')
-    expect(entry?.prompt).not.toContain('authorization: secret')
+    const liveEntry = entries.find((entry) => entry.runId === running.id)
+    expect(liveEntry?.prompt).toBeDefined()
+    expect(liveEntry?.prompt?.length).toBeLessThanOrEqual(2_000)
+    expect(liveEntry?.prompt).not.toContain('/workspace')
+    expect(liveEntry?.prompt).not.toContain('authorization: secret')
+    // A waiting row has no attempt of its own, so the covering run's preview is
+    // never attached to it.
+    const waitingEntry = entries.find((entry) => entry.runId === waiting.id)
+    expect(waitingEntry?.state).toBe('waiting')
+    expect(waitingEntry).not.toHaveProperty('prompt')
   })
 })
 
 describe('settled reviews', () => {
-  it('builds the retained row from the settlement facts and redacts the prompt', () => {
+  it('builds the retained row from the settlement facts without a prompt preview', () => {
     const run = reviewRun({ definition: 'task-review', context: { taskId: taskId('First task') } })
     const entry = settled(
       '/workspace',
@@ -508,7 +526,6 @@ describe('settled reviews', () => {
         ],
         attempt: 2,
         settledAt: 1_762_500_100_000,
-        prompt: `Review the change at ${'/workspace'}/openspec/changes/${CHANGE}`,
       },
       shipped,
     )
@@ -527,8 +544,8 @@ describe('settled reviews', () => {
       settledAt: new Date(1_762_500_100_000).toISOString(),
     })
     expect(entry?.classes).toHaveLength(2)
-    expect(entry?.prompt).not.toContain('/workspace')
-    expect(entry?.prompt).toContain('[path]')
+    // The preview window closes with the review.
+    expect(entry).not.toHaveProperty('prompt')
   })
 
   it('omits a run without a change context or review definition', () => {
@@ -562,5 +579,108 @@ describe('settled reviews', () => {
         [],
       ),
     ).toBeUndefined()
+    const unnamed = reviewRun({ definition: 'spec-review', change: '', context: {} })
+    expect(
+      settled(
+        '/workspace',
+        {
+          run: unnamed,
+          verdict: 'PASS',
+          findings: 0,
+          classes: [],
+          attempt: 1,
+          settledAt: 1_762_500_100_000,
+        },
+        shipped,
+      ),
+    ).toBeUndefined()
+  })
+})
+
+describe('durable settled reviews', () => {
+  it('reads historical records newest-first and bounds the tail', async () => {
+    const workspace = await tempWorkspace()
+    const write = async (index: number): Promise<void> => {
+      const change = `change-${String(index)}`
+      await writeJson(workspace, `.dsh/workflows/records/spec-review/${change}/spec.json`, {
+        definition: 'spec-review',
+        rule: 'spec-review',
+        change,
+        phase: 'spec',
+        scope: 'whole',
+        verdict: index % 2 === 0 ? 'PASS' : 'FINDINGS',
+        findings:
+          index % 2 === 0
+            ? []
+            : [
+                {
+                  severity: 'P1',
+                  class: 'missing-test',
+                  title: 'A finding',
+                  evidence: 'evidence',
+                  fix: 'fix',
+                },
+              ],
+        digest: 'd'.repeat(64),
+        session: 'session-1',
+        runId: `run-${String(index)}`,
+        time: new Date(1_762_500_000_000 + index * 1_000).toISOString(),
+      })
+    }
+    await Promise.all(Array.from({ length: MAX_RETAINED_REVIEWS + 5 }, (_, index) => write(index)))
+    const entries = await settledFromRecords(workspace, shipped)
+    expect(entries).toHaveLength(MAX_RETAINED_REVIEWS)
+    expect(entries[0]?.runId).toBe(`run-${String(MAX_RETAINED_REVIEWS + 4)}`)
+    expect(entries.at(-1)?.runId).toBe('run-5')
+    expect(entries[0]).toMatchObject({
+      session: 'session-1',
+      definition: 'spec-review',
+      unit: 'spec',
+      title: 'Whole-spec review',
+      state: 'settled',
+      verdict: 'PASS',
+    })
+    expect(entries.some((entry) => entry.verdict === 'FINDINGS')).toBe(true)
+  }, 60_000)
+
+  it('skips a record without a change name and never carries a prompt', async () => {
+    const workspace = await tempWorkspace()
+    await writeJson(workspace, '.dsh/workflows/records/spec-review/missing-name/spec.json', {
+      definition: 'spec-review',
+      rule: 'spec-review',
+      phase: 'spec',
+      scope: 'whole',
+      verdict: 'ERROR',
+      findings: [],
+      digest: 'e'.repeat(64),
+      runId: 'run-nameless',
+      time: '2026-11-18T20:56:00.000Z',
+      prompt: 'must not be retained',
+    })
+    const entries = await settledFromRecords(workspace, shipped)
+    expect(entries).toEqual([])
+  })
+
+  it('merges the host tail with durable rows once per run id, newest settlement first', () => {
+    const make = (runId: string, settledAt: string): ReviewSettledEntry => ({
+      session: 'session-1',
+      runId,
+      change: CHANGE,
+      definition: 'spec-review',
+      unit: 'spec',
+      title: 'Whole-spec review',
+      state: 'settled',
+      attempt: 1,
+      since: settledAt,
+      verdict: 'PASS',
+      findings: 0,
+      classes: [],
+      settledAt,
+    })
+    const merged = mergeSettledReviews(
+      [make('run-a', '2026-11-18T20:56:00.000Z')],
+      [make('run-a', '2026-11-18T20:56:00.000Z'), make('run-b', '2026-11-18T20:57:00.000Z')],
+    )
+    expect(merged.map((entry) => entry.runId)).toEqual(['run-b', 'run-a'])
   })
 })

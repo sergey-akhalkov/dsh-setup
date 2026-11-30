@@ -1,4 +1,4 @@
-import { type ConcentratedFindingClass, type ReviewRunInput } from './review.js';
+import { type ConcentratedFindingClass, type ReviewRunInput, type ReviewRunResult } from './review.js';
 import { type FailureClass, type QueueLimits, type SettledRunState } from './review-queue.js';
 import { type WorkflowRun } from './runs.js';
 /**
@@ -58,6 +58,8 @@ export interface ReviewSchedulerHost {
     /** Persist the bounded attempt facts on the stored review step of a run. */
     persistReviewAttempts?: (workspace: string, runId: string, stepId: string, attempts: number, failureClass?: FailureClass) => Promise<void>;
     onSettled?: (status: ReviewSettlementStatus) => void;
+    /** Every terminal record this scheduler writes, before queue settlement bookkeeping. */
+    onRecordedReview?: (workspace: string, result: ReviewRunResult) => void;
 }
 /** One settled review's bounded facts, for the read-only review panel. */
 export interface ReviewSettlementStatus {
@@ -67,14 +69,14 @@ export interface ReviewSettlementStatus {
     readonly state: SettledRunState;
     /** The transport attempt count that settled. */
     readonly attempt: number;
+    /** The executing review step id the run settled. */
+    readonly stepId: string;
     /** Epoch milliseconds when the settlement was observed. */
     readonly settledAt: number;
     /** The verdict record's finding count; zero for a missing or ERROR record. */
     readonly findings: number;
     /** The bounded repeated finding classes; empty without a record. */
     readonly classes: readonly ConcentratedFindingClass[];
-    /** The input prompt the settled attempt rendered, when it reached one. */
-    readonly prompt?: string;
     readonly recordPath?: string;
     readonly verdict?: string;
 }
@@ -94,8 +96,8 @@ export declare class ReviewScheduler {
     private disposed;
     /** The last settled result per run id, for a status read. */
     private readonly lastSettled;
-    /** The current attempt's rendered prompt per run id, for the live panel. */
-    private readonly prompts;
+    /** The current attempt's bounded assignment preview per run id, for the live panel. */
+    private readonly previews;
     /** Live reviews by complete identity, so the host admits before a snapshot. */
     private readonly liveRuns;
     private readonly liveKeys;
@@ -116,8 +118,8 @@ export declare class ReviewScheduler {
     private discardFencedRecordUnlocked;
     /** The live review of this workflow run, regardless of current input changes. */
     liveRunById(runId: string): WorkflowRun | undefined;
-    /** The current attempt's rendered prompt, for the live panel. */
-    promptFor(runId: string): string | undefined;
+    /** The current attempt's bounded assignment preview, for the live panel. */
+    previewFor(runId: string): string | undefined;
     /** The run already covering this review, before any snapshot is prepared. */
     liveRun(input: {
         workspace: string;

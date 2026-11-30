@@ -80,8 +80,8 @@ export class ReviewScheduler {
     disposed = false;
     /** The last settled result per run id, for a status read. */
     lastSettled = new Map();
-    /** The current attempt's rendered prompt per run id, for the live panel. */
-    prompts = new Map();
+    /** The current attempt's bounded assignment preview per run id, for the live panel. */
+    previews = new Map();
     /** Live reviews by complete identity, so the host admits before a snapshot. */
     liveRuns = new Map();
     liveKeys = new Map();
@@ -183,9 +183,9 @@ export class ReviewScheduler {
     liveRunById(runId) {
         return this.liveByRun.get(runId);
     }
-    /** The current attempt's rendered prompt, for the live panel. */
-    promptFor(runId) {
-        return this.prompts.get(runId);
+    /** The current attempt's bounded assignment preview, for the live panel. */
+    previewFor(runId) {
+        return this.previews.get(runId);
     }
     /** The run already covering this review, before any snapshot is prepared. */
     liveRun(input) {
@@ -302,6 +302,8 @@ export class ReviewScheduler {
                 }).catch(() => undefined);
                 if (failure === undefined)
                     return;
+                if (!this.disposed)
+                    this.host.onRecordedReview?.(entry.workspace, failure);
                 await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
                 this.lastSettled.set(entry.run.id, {
                     state: 'failed',
@@ -329,20 +331,21 @@ export class ReviewScheduler {
                         this.admitted.delete(entry.run.id);
                     });
                 }
-                const prompt = this.prompts.get(entry.run.id);
-                this.prompts.delete(entry.run.id);
-                this.host.onSettled?.({
-                    workspace: entry.workspace,
-                    run: entry.run,
-                    state,
-                    attempt: Math.max(1, entry.request.attempts ?? 1),
-                    settledAt: Date.now(),
-                    findings: settled?.findings ?? 0,
-                    classes: settled?.classes ?? [],
-                    ...(settled?.recordPath === undefined ? {} : { recordPath: settled.recordPath }),
-                    ...(settled?.verdict === undefined ? {} : { verdict: settled.verdict }),
-                    ...(prompt === undefined ? {} : { prompt }),
-                });
+                this.previews.delete(entry.run.id);
+                if (!this.disposed) {
+                    this.host.onSettled?.({
+                        workspace: entry.workspace,
+                        run: entry.run,
+                        state,
+                        attempt: Math.max(1, entry.file.attempts ?? 1),
+                        stepId: entry.request.step.id,
+                        settledAt: Date.now(),
+                        findings: settled?.findings ?? 0,
+                        classes: settled?.classes ?? [],
+                        ...(settled?.recordPath === undefined ? {} : { recordPath: settled.recordPath }),
+                        ...(settled?.verdict === undefined ? {} : { verdict: settled.verdict }),
+                    });
+                }
             },
             now: () => new Date(),
         });
@@ -389,13 +392,16 @@ export class ReviewScheduler {
         entry.request = { ...entry.request, timeoutMs };
         // The attempt's own record carries the transport attempt it settled.
         const attempt = await beginReviewAttempt(this.attemptRequest(entry));
-        // The panel reads the running attempt's prompt; a retry replaces it.
-        if (attempt.prompt !== undefined)
-            this.prompts.set(entry.run.id, attempt.prompt);
         // Disposal can land while the asynchronous preparation reads its inputs.
         if (this.disposed || !this.queue.owns(entry.file.id)) {
             void attempt.result.catch(() => undefined);
             return;
+        }
+        // A retry replaces the preview; a retry that never reaches rendering clears
+        // the previous attempt's preview instead of republishing it.
+        this.previews.delete(entry.run.id);
+        if (attempt.promptPreview !== undefined) {
+            this.previews.set(entry.run.id, attempt.promptPreview);
         }
         let timer;
         try {
@@ -417,6 +423,8 @@ export class ReviewScheduler {
                     failureClass: 'timeout',
                 }).catch(() => undefined);
                 if (failure !== undefined) {
+                    if (!this.disposed)
+                        this.host.onRecordedReview?.(entry.workspace, failure);
                     await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
                 }
                 this.quarantine(entry, failure?.discarded === true ? 'discarded' : 'failed');
@@ -696,6 +704,8 @@ export class ReviewScheduler {
                     thread: outcome.thread,
                 }).catch(() => undefined);
                 if (failure !== undefined) {
+                    if (!this.disposed)
+                        this.host.onRecordedReview?.(entry.workspace, failure);
                     await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
                 }
                 this.quarantine(entry, failure?.discarded === true ? 'discarded' : 'failed');
@@ -720,6 +730,8 @@ export class ReviewScheduler {
                     thread: outcome.thread,
                 }).catch(() => undefined);
                 if (failure !== undefined) {
+                    if (!this.disposed)
+                        this.host.onRecordedReview?.(entry.workspace, failure);
                     await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
                 }
                 await this.queue.complete(entry, failure?.discarded === true ? 'discarded' : 'failed');
@@ -787,6 +799,8 @@ export class ReviewScheduler {
             }).catch(() => ({ run: entry.run }));
         });
         await this.host.persistRun(entry.workspace, result.run).catch(() => undefined);
+        if (!this.disposed)
+            this.host.onRecordedReview?.(entry.workspace, result);
         this.lastSettled.set(entry.run.id, {
             state: result.discarded === true
                 ? 'discarded'
@@ -886,7 +900,7 @@ export class ReviewScheduler {
         this.liveRuns.clear();
         this.liveKeys.clear();
         this.liveByRun.clear();
-        this.prompts.clear();
+        this.previews.clear();
         for (const entry of admitted) {
             if (!entry.started) {
                 // No child ever read this checkout: release it and its lease now.

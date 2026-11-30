@@ -744,6 +744,38 @@ export function renderReviewPrompt(input) {
     }
     return lines.join('\n');
 }
+/**
+ * The bounded live-panel preview of one review's assignment: the change, scope,
+ * task or section, digest, review key, and attempt. It is built from the same
+ * fields as the real prompt but never includes the bundled instruction body,
+ * the prior findings, or the diff, so two units cannot collapse to the same
+ * generic prefix before the cap.
+ */
+export function renderReviewPreview(input, attempt = 1) {
+    const lines = [`Rule: ${input.rule}`, `Change: ${input.change}`, `Scope: ${input.scope}`];
+    if (input.phase !== undefined)
+        lines.push(`Phase: ${input.phase}`);
+    if (input.task !== undefined) {
+        // The identifying id precedes the free text and the text is bounded on its
+        // own, so a long task cannot push the id past the preview cap.
+        lines.push(`Task id: ${input.task.id}`);
+        const text = input.task.text.length > 500 ? `${input.task.text.slice(0, 500)}…` : input.task.text;
+        lines.push(`Task: ${input.task.number ?? ''} ${text}`.trimEnd());
+    }
+    if (input.section !== undefined) {
+        const raw = input.section.title === '' ? '(untitled)' : input.section.title;
+        const title = raw.length > 300 ? `${raw.slice(0, 300)}…` : raw;
+        lines.push(`Section: ${title} (key ${input.section.key})`);
+        lines.push(`Covered tasks: ${String(input.section.covered.length)}`);
+    }
+    lines.push(`Digest: ${input.digest}`);
+    lines.push(`Review key: ${reviewUnitKey(input)}`);
+    lines.push(`Attempt: ${String(Math.max(1, attempt))}`);
+    lines.push(input.snapshot
+        ? 'Reviewed state: a frozen worktree snapshot taken when the review started'
+        : 'Reviewed state: the live worktree');
+    return sanitizeReviewText(lines.join('\n'));
+}
 function hashParts(parts) {
     const hash = createHash('sha256');
     for (const part of parts) {
@@ -1667,10 +1699,12 @@ async function prepareAttempt(input, now) {
     };
     try {
         const prompt = (input.renderPrompt ?? renderReviewPrompt)(promptInput);
+        const preview = renderReviewPreview(promptInput, input.attempts ?? 1);
         return {
             kind: 'ready',
             record,
             prompt,
+            preview,
             ...(focused === undefined ? {} : { priorIds: focused.ids }),
         };
     }
@@ -1855,7 +1889,7 @@ export async function beginReviewAttempt(input) {
     // The scheduler awaits this to classify a start failure; direct callers only
     // await the result, so an unobserved rejection must not be unhandled.
     started.catch(() => undefined);
-    return { started, result, now, prompt: prepared.prompt };
+    return { started, result, now, promptPreview: prepared.preview };
 }
 /**
  * Whether a covered task's current portable PASS already satisfies the

@@ -48,7 +48,7 @@ export interface ReviewLiveEntry {
     readonly since: string;
     /** The installed definition's display name, when the workspace has it. */
     readonly title?: string;
-    /** The bounded, path-redacted input prompt of the running attempt. */
+    /** The bounded, path-redacted assignment preview of the running attempt. */
     readonly prompt?: string;
 }
 /** One repeated finding class and its count on a settled record. */
@@ -57,7 +57,7 @@ export interface ReviewFindingClassCount {
     readonly count: number;
 }
 /** One settled review the header panel keeps until the owner clears it. */
-export interface ReviewSettledEntry extends Omit<ReviewLiveEntry, 'state'> {
+export interface ReviewSettledEntry extends Omit<ReviewLiveEntry, 'state' | 'prompt'> {
     readonly state: 'settled';
     /** The installed definition's display name; the definition id when unknown. */
     readonly title: string;
@@ -81,9 +81,10 @@ export interface ReviewSettlementFacts {
     readonly findings: number;
     readonly classes: readonly ReviewFindingClassCount[];
     readonly attempt: number;
+    /** The executing review step, when the scheduler observed it. */
+    readonly stepId?: string;
     /** Epoch milliseconds when the settlement was observed. */
     readonly settledAt: number;
-    readonly prompt?: string;
 }
 /** One pending review the host's #7 liveness projection still reports. */
 export interface ReviewLiveCandidate {
@@ -98,8 +99,8 @@ export interface ReviewLiveSource {
     candidatesFor(workspace: string): readonly ReviewLiveCandidate[];
     /** The installed definitions of one workspace, for the review step's scope. */
     definitionsFor(workspace: string): readonly Definition[];
-    /** The current attempt's rendered prompt for a running review, if any. */
-    promptFor?(runId: string): string | undefined;
+    /** The current attempt's bounded assignment preview for a running review. */
+    previewFor?(runId: string): string | undefined;
 }
 /** The host service a feature plugin reads as `workflowsReviewStatus`. */
 export interface WorkflowsReviewStatusService {
@@ -107,6 +108,8 @@ export interface WorkflowsReviewStatusService {
     /** Live entries for one workspace; an orphaned run is not returned. */
     live(workspace: string): Promise<readonly ReviewLiveEntry[]>;
 }
+/** The documented bound on retained settlements in the review feed. */
+export declare const MAX_RETAINED_REVIEWS = 200;
 /** One change's static review state; an unknown or unreadable change is undefined. */
 export declare function reviewSummary(workspace: string, change: string, 
 /** Test seam for the artifact digest read; production uses `currentSpecDigest`. */
@@ -120,6 +123,13 @@ export declare function summaries(workspace: string, changes: readonly string[])
  */
 export declare function redactReviewLabel(text: string, workspace: string): string | undefined;
 /**
+ * Workspace-aware, credential-aware redaction with a separate length cap: the
+ * exact workspace is replaced first (so a path adjacent to punctuation still
+ * matches), then the shared sanitizer redacts credentials and drive/UNC paths
+ * before the length bound is applied.
+ */
+export declare function sanitizeReviewTextForWorkspace(text: string, workspace: string, maximum?: number): string;
+/**
  * One entry per live or waiting review in the workspace. The #7 projection
  * decides the state and the host's admission set decides `starting`; an
  * orphaned run with no executor is never reported.
@@ -127,7 +137,16 @@ export declare function redactReviewLabel(text: string, workspace: string): stri
 export declare function live(workspace: string, source: ReviewLiveSource): ReviewLiveEntry[];
 /**
  * One settled review for the retained header panel. A run without its definition
- * or review step builds no entry; the prompt is bounded and path-redacted here
- * because the scheduler hands over the raw rendered text.
+ * or review step builds no entry, and a settlement never retains the live prompt
+ * preview: that window closes with the review.
  */
 export declare function settled(workspace: string, facts: ReviewSettlementFacts, definitions: readonly Definition[]): ReviewSettledEntry | undefined;
+/** Merge the in-memory tail with the durable records: first by run id wins, newest settlement first. */
+export declare function mergeSettledReviews(memory: readonly ReviewSettledEntry[], durable: readonly ReviewSettledEntry[], cap?: number): ReviewSettledEntry[];
+/**
+ * The durable settled tail: terminal review records under
+ * `.dsh/workflows/records/**`, newest settlement first, deduplicated by run id
+ * and bounded to MAX_RETAINED_REVIEWS. The read is tolerant and stays inside the
+ * workspace; a malformed, linked, or oversized record is skipped.
+ */
+export declare function settledFromRecords(workspace: string, definitions: readonly Definition[]): Promise<ReviewSettledEntry[]>;

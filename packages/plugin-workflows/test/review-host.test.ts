@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { type FetchRoute, LIVE_REVIEWS_ROUTE } from '../src/host/api.ts'
 import { validateDefinition } from '../src/host/definitions.ts'
 import { currentSpecDigest, reviewDigest } from '../src/host/evidence.ts'
 import { SOFT_SETTLEMENT } from '../src/host/gates.ts'
@@ -429,6 +430,118 @@ describe('native review host admission', () => {
       unregister()
     }
   })
+
+  it('retains an unavailable reviewer ERROR once in both feed forms', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    await writeFile(join(workspace, 'openspec/changes/auth/tasks.md'), '- [x] 1.1 Task\n', 'utf8')
+    const definition = reviewDefinition()
+    const unregister = definitionsRegistry.register({
+      source: 'workflows-test',
+      definitions: [definition],
+    })
+    const listeners = new Map<string, Listener[]>()
+    const routes: FetchRoute[] = []
+    const agent = {
+      id: 'session-1',
+      session: { id: 'session-1', header: { origin: 'root' } },
+      ctx: { on: () => () => {} },
+      steer: () => {},
+      inject: () => {},
+    }
+    const add = (name: string, listener: Listener): void => {
+      const list = listeners.get(name) ?? []
+      list.push(listener)
+      listeners.set(name, list)
+    }
+    const ctx = {
+      get(name: string): unknown {
+        if (name === 'agents') return { get: () => agent, list: () => [agent] }
+        if (name === 'workingDirectory') return { get: () => workspace }
+        if (name === 'fs') {
+          return {
+            resolve: async (path: string) => ({ targetKey: path }),
+            watch: async () => async () => {},
+          }
+        }
+        if (name === 'connection') {
+          return {
+            fetch: {
+              register: (route: FetchRoute) => {
+                routes.push(route)
+                return () => {}
+              },
+            },
+          }
+        }
+        if (name === 'subagents') {
+          return {
+            getProvider: () => undefined,
+            startActivation: async () => {
+              throw new Error('an unavailable target must not start a reviewer')
+            },
+          }
+        }
+        if (name === 'systemPrompt') return { context: () => () => {} }
+        return undefined
+      },
+      provide: () => {},
+      on(name: string, listener: Listener): () => void {
+        add(name, listener)
+        return () => {}
+      },
+      effect(callback: () => () => void): () => void {
+        callback()
+        return () => {}
+      },
+    }
+    const emit = async (name: string, ...args: unknown[]): Promise<unknown> => {
+      let result: unknown
+      for (const listener of listeners.get(name) ?? []) result = await listener(...args)
+      return result
+    }
+    try {
+      apply(ctx as never, { reviewers: { codex: { provider: 'missing-provider' } } })
+      const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      const run = createRun({
+        definition: definition.id,
+        trigger: 'turn.stopping',
+        session: 'session-1',
+        workspace,
+        context: { name: 'auth', taskId: TASK_ID },
+        steps: ['review'],
+        now: 1_000,
+      })
+      await writeRun(workspace, run, auth)
+      await emit('agent/turn-stopping', { agent, turn: 1 })
+      const settledRun = await readAuthenticatedRun(workspace, run.id, auth)
+      expect(settledRun?.steps[0]?.state).toBe('failed')
+      const route = routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
+      if (route === undefined) throw new Error('the live review route is missing')
+      for (const query of ['session=session-1', 'sessions=session-1']) {
+        const response = await route.fetch(
+          new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?${query}`),
+        )
+        const body = (await response.json()) as {
+          settled: Array<{
+            runId?: string
+            verdict?: string
+            title?: string
+            prompt?: string
+          }>
+        }
+        expect(body.settled).toHaveLength(1)
+        expect(body.settled[0]).toMatchObject({
+          runId: run.id,
+          verdict: 'ERROR',
+          title: 'Native task review',
+        })
+        expect(body.settled[0]).not.toHaveProperty('prompt')
+      }
+    } finally {
+      unregister()
+    }
+  }, 120_000)
 
   it('admits whole-scope phases separately through the host', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY

@@ -8,9 +8,12 @@ import { type RunView, sessionRuns } from './projection.js'
 import type { WorkflowReceipt } from './receipts.js'
 import { redactPayload, redactValue } from './redact.js'
 import type { InstalledDefinition, InstalledTrigger } from './registry.js'
-import { sanitizeReviewText } from './review.js'
-import type { ReviewFeed, ReviewLiveEntry, ReviewSettledEntry } from './review-status.js'
-import { redactReviewLabel } from './review-status.js'
+import {
+  type ReviewFeed,
+  type ReviewLiveEntry,
+  type ReviewSettledEntry,
+  sanitizeReviewTextForWorkspace,
+} from './review-status.js'
 import type { Trigger } from './triggers.js'
 
 /**
@@ -616,15 +619,25 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
           // The workspace form reports every review in the workspace; the list
           // form stays session-attributed so a row never shows a foreign review.
           if (single === undefined && !sessions.has(entry.session)) continue
-          // The route is the trust boundary: a label never carries the workspace
-          // path, even when a producer built it from user text.
+          // The route is the trust boundary: a label or title never carries the
+          // workspace path, even when a producer built it from user text.
           const label =
-            entry.label === undefined ? undefined : redactReviewLabel(entry.label, workspace)
-          const prompt = entry.prompt === undefined ? undefined : sanitizeReviewText(entry.prompt)
+            entry.label === undefined
+              ? undefined
+              : sanitizeReviewTextForWorkspace(entry.label, workspace, 80) || undefined
+          const title =
+            entry.title === undefined
+              ? undefined
+              : sanitizeReviewTextForWorkspace(entry.title, workspace, 80) || undefined
+          const prompt =
+            entry.prompt === undefined
+              ? undefined
+              : sanitizeReviewTextForWorkspace(entry.prompt, workspace, 2_000) || undefined
           liveIds.add(entry.runId)
           live.push({
             ...entry,
             ...(label === undefined ? { label: undefined } : { label }),
+            ...(title === undefined ? { title: undefined } : { title }),
             ...(prompt === undefined ? { prompt: undefined } : { prompt }),
           })
         }
@@ -634,12 +647,21 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
           // review; the live array wins so the panel never lists it twice.
           if (liveIds.has(entry.runId) || settled.some((row) => row.runId === entry.runId)) continue
           const label =
-            entry.label === undefined ? undefined : redactReviewLabel(entry.label, workspace)
-          const prompt = entry.prompt === undefined ? undefined : sanitizeReviewText(entry.prompt)
+            entry.label === undefined
+              ? undefined
+              : sanitizeReviewTextForWorkspace(entry.label, workspace, 80) || undefined
+          const title =
+            entry.title === undefined
+              ? undefined
+              : sanitizeReviewTextForWorkspace(entry.title, workspace, 80) || undefined
+          // The prompt preview belongs to the live window only; strip it even
+          // when a producer still carries one on the settled entry.
+          const retained = { ...entry } as ReviewSettledEntry & { prompt?: string }
+          delete retained.prompt
           settled.push({
-            ...entry,
-            ...(label === undefined ? { label: undefined } : { label }),
-            ...(prompt === undefined ? { prompt: undefined } : { prompt }),
+            ...retained,
+            ...(label === undefined ? {} : { label }),
+            ...(title === undefined ? {} : { title }),
           })
         }
       }

@@ -36,7 +36,7 @@ import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler, } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, readReviewThreadSequenceStrict, reviewedInputs, reviewInputTree, scopedReviewTree, signatureHash, specInputs, } from './review-snapshot.js';
-import { live as reviewStatusLive, settled as reviewStatusSettled, summaries as reviewStatusSummaries, } from './review-status.js';
+import { MAX_RETAINED_REVIEWS, mergeSettledReviews, live as reviewStatusLive, settled as reviewStatusSettled, summaries as reviewStatusSummaries, settledFromRecords, } from './review-status.js';
 import { addViolation, completeNotApplicable, createRun, DEFAULT_MAX_RUNS, incrementTurnBlocks, interruptEndedRun, isOpenRun, listAuthenticatedRuns, liveSlotCount, MAX_CONTEXT_BYTES, pruneRuns, readAuthenticatedRun, reviewContextWithinBound, runFailure, setRunStatus, settleStep, storedRuns, writeRun, writeRunSync, } from './runs.js';
 import { hostSubagentRunner as buildSubagentRunner } from './subagent-adapter.js';
 import { checkedTaskIds, findTaskOf, isTaskChecked, numberedTasks, resolveTaskSection, reviewOwnedPaths, sectionCoverage, sectionRecordId, taskLanes, taskOf, taskSections, } from './tasks.js';
@@ -1166,7 +1166,7 @@ export function apply(ctx, config = {}) {
     try {
         const reviewStatusService = {
             summaries: (workspace, changes) => reviewStatusSummaries(workspace, changes),
-            live: (workspace) => Promise.resolve(liveReviewsIn(workspace).live),
+            live: async (workspace) => (await liveReviewsIn(workspace)).live,
         };
         ctx.provide('workflowsReviewStatus', reviewStatusService);
     }
@@ -4287,28 +4287,68 @@ export function apply(ctx, config = {}) {
         }
         return merged;
     });
-    /** At most this many settled reviews per workspace stay in the header panel. */
-    const MAX_SETTLED_REVIEWS = 20;
     const settledReviewsByWorkspace = new Map();
+    /** The durable record scan is cached briefly; a 4s poll must not re-read the tail each time. */
+    const DURABLE_REVIEW_TTL_MS = 5_000;
+    const durableReviewsByWorkspace = new Map();
+    const durableReviewsFor = async (workspace, definitions) => {
+        const cached = durableReviewsByWorkspace.get(workspace);
+        const now = Date.now();
+        if (cached !== undefined && now - cached.at < DURABLE_REVIEW_TTL_MS)
+            return cached.entries;
+        const entries = await settledFromRecords(workspace, definitions).catch(() => []);
+        durableReviewsByWorkspace.set(workspace, { at: now, entries });
+        return entries;
+    };
     /** Retain one settlement until the owner clears it; a repeated run id replaces its row. */
+    const rememberSettledFacts = (workspace, facts) => {
+        const entry = reviewStatusSettled(workspace, facts, definitionsByWorkspace.get(workspace) ?? []);
+        if (entry === undefined)
+            return;
+        const previous = settledReviewsByWorkspace.get(workspace) ?? [];
+        const next = [entry, ...previous.filter((row) => row.runId !== entry.runId)].sort((left, right) => Date.parse(right.since) - Date.parse(left.since));
+        settledReviewsByWorkspace.set(workspace, next.slice(0, MAX_RETAINED_REVIEWS));
+    };
     const rememberSettledReview = (status) => {
+        // A fenced or discarded run carries no verdict for the panel: never retain a
+        // stale PASS from its predecessor.
+        if (status.state === 'discarded')
+            return;
         const verdict = status.verdict;
         if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR')
             return;
-        const entry = reviewStatusSettled(status.workspace, {
+        rememberSettledFacts(status.workspace, {
             run: status.run,
             verdict,
             findings: status.findings,
             classes: status.classes,
             attempt: status.attempt,
             settledAt: status.settledAt,
-            ...(status.prompt === undefined ? {} : { prompt: status.prompt }),
-        }, definitionsByWorkspace.get(status.workspace) ?? []);
-        if (entry === undefined)
+            stepId: status.stepId,
+        });
+    };
+    /**
+     * A terminal ERROR written before the scheduler ever admits the run (an
+     * unresolved target, an unavailable service, or a disabled queue) still belongs
+     * in the retained tail. It is the same record the gate would read.
+     */
+    const retainTerminalReview = (workspace, result) => {
+        if (result.discarded === true)
             return;
-        const previous = settledReviewsByWorkspace.get(status.workspace) ?? [];
-        const next = [entry, ...previous.filter((row) => row.runId !== entry.runId)];
-        settledReviewsByWorkspace.set(status.workspace, next.slice(0, MAX_SETTLED_REVIEWS));
+        const record = result.record;
+        if (record === undefined)
+            return;
+        const verdict = record.verdict;
+        if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR')
+            return;
+        rememberSettledFacts(workspace, {
+            run: result.run,
+            verdict,
+            findings: record.findings.length,
+            classes: concentratedFindingClasses(record.findings).classes,
+            attempt: record.attempts ?? 1,
+            settledAt: Date.now(),
+        });
     };
     /** Advance one run through its verified evidence; a deferred step never steers. */
     const reviewScheduler = new ReviewScheduler(reviewQueue, {
@@ -4316,6 +4356,7 @@ export function apply(ctx, config = {}) {
         // settings edit changes the next retry decision.
         readTimeoutMs: reviewTimeoutMs,
         onSettled: rememberSettledReview,
+        onRecordedReview: retainTerminalReview,
         persistRun: async (targetWorkspace, settledRun) => {
             const auth = storedAuth;
             if (auth === undefined)
@@ -4459,10 +4500,10 @@ export function apply(ctx, config = {}) {
     /**
      * The review feed the API and the OpenSpec card poll: the pending runs the
      * host keeps in memory plus this advance's in-flight admission, projected by
-     * the same #7 rule, and the bounded settled tail. It starts nothing, persists
-     * nothing, and reads no store.
+     * the same #7 rule, and the retained settlements from the live tail and the
+     * durable records. It starts nothing, persists nothing, and writes no store.
      */
-    function liveReviewsIn(workspace) {
+    async function liveReviewsIn(workspace) {
         const runs = new Map();
         for (const run of promptRunsByWorkspace.get(workspace) ?? [])
             runs.set(run.id, run);
@@ -4478,14 +4519,14 @@ export function apply(ctx, config = {}) {
                 continue;
             candidates.push({ run, liveness, starting: reviewStarting.has(run.id) });
         }
-        return {
-            live: reviewStatusLive(workspace, {
-                candidatesFor: () => candidates,
-                definitionsFor: () => definitions,
-                promptFor: (runId) => reviewScheduler.promptFor(runId),
-            }),
-            settled: settledReviewsByWorkspace.get(workspace) ?? [],
-        };
+        const live = reviewStatusLive(workspace, {
+            candidatesFor: () => candidates,
+            definitionsFor: () => definitions,
+            previewFor: (runId) => reviewScheduler.previewFor(runId),
+        });
+        const durable = await durableReviewsFor(workspace, definitions);
+        const settled = mergeSettledReviews(settledReviewsByWorkspace.get(workspace) ?? [], durable, MAX_RETAINED_REVIEWS);
+        return { live, settled };
     }
     const advanceRun = async (workspace, run, definition, agent, auth, installedLegacy, enabledLegacy, turn, capturedGeneration, capturedSessionGeneration, stop, cancelled) => {
         // A user stop wins over this advance: an abort that lands during any await
@@ -4763,6 +4804,7 @@ export function apply(ctx, config = {}) {
                         now: journal.time(),
                         cancelled: aborted,
                     });
+                    retainTerminalReview(workspace, failure);
                     // The stop can land during the record write: abandon the advance and
                     // leave the run open; the record stays as evidence.
                     if (aborted())
@@ -4793,6 +4835,7 @@ export function apply(ctx, config = {}) {
                         now: journal.time(),
                         cancelled: aborted,
                     });
+                    retainTerminalReview(workspace, failure);
                     // The stop can land during the record write: abandon the advance and
                     // leave the run open; the record stays as evidence.
                     if (aborted())
@@ -5308,6 +5351,8 @@ export function apply(ctx, config = {}) {
                             failureClass: 'config',
                             cancelled: aborted,
                         }).catch(() => undefined);
+                        if (failure !== undefined)
+                            retainTerminalReview(workspace, failure);
                         if (current.prepared.reviewCwd !== undefined) {
                             await discardReviewSnapshot(workspace, unitKey, defaultGit).catch(() => undefined);
                         }
@@ -8455,7 +8500,7 @@ export function apply(ctx, config = {}) {
             const auth = storedAuth;
             return auth === undefined ? [] : listReceipts(workspace, auth);
         },
-        reviewFeedFor: (workspace) => Promise.resolve(liveReviewsIn(workspace)),
+        reviewFeedFor: (workspace) => liveReviewsIn(workspace),
     });
     // The Design mode's write API shares the read API's carrier and host key, so a
     // saved definition is approved exactly as a `/workflows install` would be.

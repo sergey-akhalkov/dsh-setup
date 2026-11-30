@@ -27,6 +27,7 @@ import {
   type ReviewFinding,
   type ReviewRecord,
   readSettledReviewRound,
+  renderReviewPreview,
   renderReviewPrompt,
   resolveReviewer,
   resolveReviewers,
@@ -1687,6 +1688,46 @@ describe('review record store', () => {
       scope: 'whole',
     })
     expect(spec).toContain('- Review key: review:auth:whole:spec')
+  })
+
+  it('builds distinct bounded previews from the assignment before the instruction prefix', () => {
+    const common = {
+      instruction: 'review-task',
+      rule: 'task-review',
+      change: 'auth',
+      digest: TASK_DIGEST,
+      snapshot: true,
+    }
+    const firstTask = { id: 'a'.repeat(16), number: '1.1', text: 'First task' }
+    const secondTask = { id: 'b'.repeat(16), number: '1.2', text: 'Second task' }
+    const first = renderReviewPreview({ ...common, scope: 'task', task: firstTask }, 2)
+    const second = renderReviewPreview({ ...common, scope: 'task', task: secondTask }, 2)
+    expect(first).toContain('Change: auth')
+    expect(first).toContain('Task: 1.1 First task')
+    expect(first).toContain(`Task id: ${firstTask.id}`)
+    expect(first).toContain('Attempt: 2')
+    expect(second).toContain('Task: 1.2 Second task')
+    expect(second).toContain(`Task id: ${secondTask.id}`)
+    expect(second).not.toBe(first)
+    // The production full prompt starts with the shared bundled instruction:
+    // its first 2,000 characters are identical for two different tasks, which
+    // is why the preview is built from the assignment fields instead.
+    const fullFirst = renderReviewPrompt({ ...common, scope: 'task', task: firstTask })
+    const fullSecond = renderReviewPrompt({ ...common, scope: 'task', task: secondTask })
+    expect(fullFirst.slice(0, 2_000)).toBe(fullSecond.slice(0, 2_000))
+    // Capping happens after the identifying fields, so a long task text cannot
+    // hide the task or the change.
+    const long = renderReviewPreview(
+      {
+        ...common,
+        scope: 'task',
+        task: { id: 'c'.repeat(16), number: '9.9', text: 'x'.repeat(4_000) },
+      },
+      1,
+    )
+    expect(long.length).toBeLessThanOrEqual(2_000)
+    expect(long).toContain('Change: auth')
+    expect(long).toContain(`Task id: ${'c'.repeat(16)}`)
   })
 
   it('keeps the same unit key across two rounds at different digests', async () => {

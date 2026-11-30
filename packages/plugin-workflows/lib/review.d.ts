@@ -302,6 +302,14 @@ export declare function reviewUnitKey(input: {
 }): string;
 /** Render the bundled instruction with the review's digest-bound context. */
 export declare function renderReviewPrompt(input: ReviewPromptInput): string;
+/**
+ * The bounded live-panel preview of one review's assignment: the change, scope,
+ * task or section, digest, review key, and attempt. It is built from the same
+ * fields as the real prompt but never includes the bundled instruction body,
+ * the prior findings, or the diff, so two units cannot collapse to the same
+ * generic prefix before the cap.
+ */
+export declare function renderReviewPreview(input: ReviewPromptInput, attempt?: number): string;
 /** The per-scope digest lives with the evidence verifier; kept importable here. */
 export { reviewDigest } from './evidence.js';
 /** Write one file atomically: temp beside the target, then rename. */
@@ -574,8 +582,8 @@ export interface ReviewAttemptHandle {
     /** The attempt result; it never rejects. */
     readonly result: Promise<ReviewAttemptOutcome>;
     readonly now: number;
-    /** The prepared prompt when the attempt reached rendering; absent for a pre-start failure. */
-    readonly prompt?: string;
+    /** The prepared attempt's bounded assignment preview when it reached rendering. */
+    readonly promptPreview?: string;
 }
 /**
  * The reviewed-unit label one forwarded notice names. A section unit uses its

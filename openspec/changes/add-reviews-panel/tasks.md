@@ -16,6 +16,13 @@ facts, the client review store and header control, their tests, and the docs.
 - [x] 1.8 Add the panel copy to the English client dictionary and the plugin metadata description; remove the old `header.*` seat keys.
 - [x] 1.9 Component, view-model, store, route, status, and scheduler tests cover the trigger text/spinner parity, open/close, newest-first order, the two lines, verdict rendering, the live prompt, dismiss/clear, a new review on top, and keyboard/Escape/outside pointer.
 - [x] 1.10 Update `docs/workflows.md` with the interactive item, the retained settled tail, and the route's new fields.
+- [x] 1.12 Replace CSS anchor placement with measured explicit coordinates (open, resize, scroll; clamped top/left/width/max-height), keep the 28px trigger and narrow-width live spinner, and cover click/Enter/ArrowDown plus the coordinates in the interaction test.
+- [x] 1.13 Feed settled reviews from the durable `.dsh/workflows/records/**` files as well as the host tail: bounded to 200, newest settlement first, deduplicated by run id, cached briefly, and tolerant of linked/oversized/malformed records; test 205 records, ordering, missing change names, and merge dedupe.
+- [x] 1.14 Make the route sanitizer workspace-aware for titles, labels, and previews (exact workspace replaced first, credentials redacted before a separate length cap); test a path adjacent to punctuation and a credential inside a title.
+- [x] 1.15 Retain every terminal record, including pre-admission unavailable target/service/disabled queue and scheduler timeout/teardown/changed-input failures; never surface a discarded/fenced run as PASS; carry the executing step id and use `entry.file.attempts`; replace by run id and order by run start before capping.
+- [x] 1.16 Keep previews live-only: build the preview from assignment fields before the cap, clear a stale preview on a new attempt that never renders, release it at settlement, and show a waiting row's pending message without copy or the covering run's preview.
+- [x] 1.17 Move focus into the dialog on every open (dialog itself when empty or last-cleared), cycle only visible enabled controls, keep Shift+Tab inside, merge dismissals with the latest persisted value, cap at 200, and sync two mounted controls.
+- [x] 1.18 Add the missing coverage: unavailable reviewer retained once in both feed forms, settled-only sidebar, missing change name, expansion `aria-expanded`/visibility, and dialog focus trap.
 - [ ] 1.11 Run the full `packages/plugin-workflows/test` suite, `pnpm typecheck`, `pnpm lint`, `pnpm gen`, `pnpm build`, and commit the generated output.
 
 ## 2. Verification and archive readiness

@@ -3,7 +3,7 @@ import type { WorkflowHealth } from './health.js';
 import type { Journal } from './journal.js';
 import type { WorkflowReceipt } from './receipts.js';
 import type { InstalledDefinition, InstalledTrigger } from './registry.js';
-import type { ReviewFeed } from './review-status.js';
+import { type ReviewFeed } from './review-status.js';
 import type { Trigger } from './triggers.js';
 /**
  * The read-only Workflows API. Routes are registered through the carrier-neutral

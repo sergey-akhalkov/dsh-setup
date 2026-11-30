@@ -10,6 +10,7 @@ import { defaultGit } from '../src/host/git.ts'
 import {
   type ReviewRecord,
   type ReviewRunInput,
+  type ReviewRunResult,
   resolveReviewers,
   reviewDigest,
   type SectionReview,
@@ -127,6 +128,7 @@ describe('review scheduler', () => {
     await mkdir(join(root, '.dsh'), { recursive: true })
     const def = definition()
     const persisted: WorkflowRun[] = []
+    const recorded: ReviewRunResult[] = []
     const scheduler = new ReviewScheduler(
       {
         enabled: true,
@@ -143,6 +145,7 @@ describe('review scheduler', () => {
           return run
         },
         discardSnapshot: async () => undefined,
+        onRecordedReview: (_workspace, result) => recorded.push(result),
       },
     )
     const runner: SubagentRunner = {
@@ -176,10 +179,14 @@ describe('review scheduler', () => {
       await readFile(join(root, '.dsh/workflows/records/spec-review/auth/spec.json'), 'utf8'),
     ) as ReviewRecord
     expect(record.verdict).toBe('PASS')
+    // The terminal record is exposed to the retained feed before queue
+    // settlement bookkeeping, so a panel reader cannot miss it.
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0]?.record?.verdict).toBe('PASS')
     scheduler.dispose()
   })
 
-  it('reports the running prompt and the settled facts for the review panel', async () => {
+  it('reports the running assignment preview and the settled facts for the review panel', async () => {
     const { root, digest } = await reviewWorkspace()
     await mkdir(join(root, '.dsh'), { recursive: true })
     const def = definition()
@@ -222,7 +229,7 @@ describe('review scheduler', () => {
       prepared: { specDigest: digest },
       timeoutMs: 5_000,
       session: 'session-1',
-      renderPrompt: () => 'THE PANEL PROMPT',
+      renderPrompt: () => 'THE FULL PROMPT',
     }
     await scheduler.enqueue({
       workspace: root,
@@ -232,8 +239,12 @@ describe('review scheduler', () => {
       change: 'auth',
       digest,
     })
-    // The panel reads the running attempt's rendered prompt.
-    await waitFor(async () => scheduler.promptFor(run.id) === 'THE PANEL PROMPT')
+    // The panel reads the assignment preview, not the full rendered instruction.
+    await waitFor(async () => scheduler.previewFor(run.id)?.includes('Change: auth') === true)
+    expect(scheduler.previewFor(run.id)).toContain('Rule: spec-review')
+    expect(scheduler.previewFor(run.id)).toContain('Scope: whole')
+    expect(scheduler.previewFor(run.id)).toContain('Attempt: 1')
+    expect(scheduler.previewFor(run.id)).not.toContain('THE FULL PROMPT')
     release?.()
     await waitFor(async () => statuses.length === 1)
     expect(statuses[0]).toMatchObject({
@@ -243,12 +254,13 @@ describe('review scheduler', () => {
       findings: 0,
       classes: [],
       attempt: 1,
-      prompt: 'THE PANEL PROMPT',
     })
     expect(statuses[0]?.run.id).toBe(run.id)
+    expect(statuses[0]?.stepId).toBe('review')
     expect(typeof statuses[0]?.settledAt).toBe('number')
-    // The prompt is released with the settlement.
-    expect(scheduler.promptFor(run.id)).toBeUndefined()
+    // The preview window closes with the review.
+    expect(statuses[0]).not.toHaveProperty('prompt')
+    expect(scheduler.previewFor(run.id)).toBeUndefined()
     scheduler.dispose()
   })
 
