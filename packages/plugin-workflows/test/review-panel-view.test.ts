@@ -156,11 +156,7 @@ describe('review panel rows', () => {
     const newest = live({ runId: 'run-newest', since: '2026-11-29T21:00:00.000Z' })
     expect(
       orderReviews([oldest, newer, newest]).map((entry) => ('runId' in entry ? entry.runId : '')),
-    ).toEqual([
-      'run-newest',
-      'run-live',
-      'run-settled',
-    ])
+    ).toEqual(['run-newest', 'run-live', 'run-settled'])
   })
 
   it('names the unit under review, then the change and review type, plus the detail', () => {

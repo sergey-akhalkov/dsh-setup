@@ -1709,8 +1709,12 @@ describe('review round settlement', () => {
         status = await tool?.execute({ action: 'status', runId: run.id }, { agent: host.agent })
         return (status?.text ?? '').includes('review orphaned')
       }, 10_000)
-      expect((status as { text?: string } | undefined)?.text ?? '').toContain(publishedReason.slice(0, 200))
-      expect((status as { text?: string } | undefined)?.text ?? '').not.toContain('the host process ended')
+      expect((status as { text?: string } | undefined)?.text ?? '').toContain(
+        publishedReason.slice(0, 200),
+      )
+      expect((status as { text?: string } | undefined)?.text ?? '').not.toContain(
+        'the host process ended',
+      )
       // An explicit start for the settled unit dispatches exactly one reviewer.
       await writeFile(
         join(workspace, 'openspec', 'changes', 'auth', 'design.md'),
