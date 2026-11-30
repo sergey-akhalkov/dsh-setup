@@ -88,6 +88,8 @@ export const EN: Readonly<Record<string, string>> = {
   formRereading: 'Re-reading the row…',
   resetRecoveredDone: 'Inherited values are now in effect.',
   resetRecoveredPending: 'Overridden values are still in effect; the current row is shown.',
+  resetRecoveredUnconfirmed:
+    'The reset is still unconfirmed: the row could not be re-read. Retry re-reads it without writing.',
   formChoiceNone: 'Choose a value',
   formResetNote:
     'Reset restores the inherited values in one write and discards this row\u2019s unsaved drafts. If the result equals the inherited config, the Host may remove the stored profile config of the row, including explicit defaults the reset did not name; their effective values are unchanged. A secret field is never named, so its effective value is unchanged; an explicit secret record equal to the inherited value can be dropped with the rest of the stored row config.',

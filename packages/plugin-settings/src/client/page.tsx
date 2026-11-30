@@ -68,8 +68,8 @@ export interface RowNotice {
   readonly text: string
   /** A failed write that can be retried with the same value and revision. */
   readonly retry?: FieldEdit
-  /** A lost reset acknowledgement whose Retry re-reads the row, writing nothing. */
-  readonly recoverReset?: boolean
+  /** The paths a lost reset named; Retry re-reads and verifies them, writing nothing. */
+  readonly recoverReset?: readonly (readonly string[])[]
 }
 
 /** Props the renderer binds to the section: the section owner share plus this
@@ -526,7 +526,7 @@ export function RowCard(props: {
           role={notice.tone === 'error' ? 'alert' : 'status'}
         >
           <span>{notice.text}</span>
-          {notice.retry === undefined && notice.recoverReset !== true ? null : (
+          {notice.retry === undefined && notice.recoverReset === undefined ? null : (
             <Button
               type="button"
               variant="ghost"
@@ -742,7 +742,13 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       return next
     })
   }
+  /** Drop the previous field-write notice once a new local edit starts. */
+  const clearEditNotice = (id: string): void => {
+    const notice = notices[id]
+    if (notice !== undefined && notice.recoverReset === undefined) setNotice(id, undefined)
+  }
   const stage = (row: SettingsRow, key: string, value: unknown): void => {
+    clearEditNotice(row.id)
     // The first local change captures the revision the edit started from; a
     // mirror advance while typing must not silently rebase the write.
     const existing = edits[row.id]
@@ -804,6 +810,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     }
     if (sameScalar(field, value)) {
       setEdit(row.id, undefined)
+      clearEditNotice(row.id)
       return
     }
     if (!view.writable || importing) return
@@ -814,36 +821,62 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
 
   /**
    * A reset whose acknowledgement was lost may already be in effect. Re-read
-   * the row and report what the fresh effective values are; never issue another
-   * mutation or claim why the acknowledgement was lost.
+   * the row and verify the paths the reset named; never issue another mutation
+   * or claim why the acknowledgement was lost.
    */
-  const recoverReset = async (row: SettingsRow): Promise<void> => {
+  const recoverReset = async (
+    row: SettingsRow,
+    paths: readonly (readonly string[])[],
+  ): Promise<void> => {
     setNotice(row.id, { tone: 'saving', text: t('formRereading') })
     const describe = configForms.describe()
-    try {
-      if (typeof describe.load === 'function') await describe.load.call(describe)
-      else await describe.ensure()
-    } catch {
-      // The snapshot stays stale; the report below says what it shows.
+    const load = describe.load
+    let read = false
+    if (typeof load === 'function') {
+      try {
+        await load.call(describe)
+        read = true
+      } catch {
+        read = false
+      }
     }
+    // Only a completed read with no mirror error and this row present can report
+    // state: a failed refresh keeps the reset unconfirmed, with Retry available.
     const snapshot = describe.getSnapshot()
     const fresh =
-      snapshot.view === undefined
-        ? undefined
-        : settingsView(snapshot).knownRows.find((candidate) => candidate.id === row.id)
+      read && snapshot.error === null && snapshot.view !== undefined
+        ? settingsView(snapshot).knownRows.find((candidate) => candidate.id === row.id)
+        : undefined
     const inherited =
-      fresh?.model.editable.every((field) => sameScalar(field, field.inherited)) === true
-    setNotice(row.id, {
-      tone: inherited ? 'success' : 'warning',
-      text: t(inherited ? 'resetRecoveredDone' : 'resetRecoveredPending'),
-    })
+      fresh !== undefined &&
+      paths.every((path) => {
+        const field = findField(fresh.model.fields, pathKey(path))
+        return (
+          field !== undefined &&
+          (field.kind === 'boolean' ||
+            field.kind === 'number' ||
+            field.kind === 'string' ||
+            field.kind === 'choice') &&
+          sameScalar(field, field.inherited)
+        )
+      })
+    setNotice(
+      row.id,
+      inherited
+        ? { tone: 'success', text: t('resetRecoveredDone') }
+        : {
+            tone: 'warning',
+            text: t(fresh === undefined ? 'resetRecoveredUnconfirmed' : 'resetRecoveredPending'),
+            recoverReset: paths,
+          },
+    )
   }
 
   /** Retry a failed write, or recover a reset whose acknowledgement was lost. */
   const retry = (row: SettingsRow): void => {
     const notice = notices[row.id]
-    if (notice?.recoverReset === true) {
-      void recoverReset(row)
+    if (notice?.recoverReset !== undefined) {
+      void recoverReset(row, notice.recoverReset)
       return
     }
     if (notice?.retry === undefined) return
@@ -874,7 +907,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     setNotice(row.id, {
       tone: notice?.tone ?? 'error',
       text: notice?.text ?? t('formResetRefused'),
-      ...(outcome.kind === 'unconfirmed' ? { recoverReset: true } : {}),
+      ...(outcome.kind === 'unconfirmed' ? { recoverReset: resetPaths(row) } : {}),
     })
   }
 

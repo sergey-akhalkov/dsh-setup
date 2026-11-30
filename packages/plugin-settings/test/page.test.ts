@@ -1271,6 +1271,136 @@ describe('immediate writes', () => {
     expect(textOf(tree)).toContain(t('resetRecoveredDone'))
     expect(calls).toBe(1)
   })
+
+  it('keeps a persisted reset unconfirmed when its re-read fails and retries without writing', async () => {
+    let calls = 0
+    let error: string | null = null
+    // The reset landed; only its acknowledgement was lost, and every refresh fails.
+    const staleRow = namespaceView({
+      user: { count: 7 },
+      value: { ...VALUE, count: 7 },
+    })
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision: 3, writable: true }),
+        async mutate() {
+          calls += 1
+          throw new Error('timeout')
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error,
+          view: { writable: true, hasDocument: true, namespaces: [staleRow] },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+        load: async () => {
+          error = 'refresh failed'
+        },
+      }),
+    }
+    const initial = mirrorOf([staleRow])
+    let tree = renderPage(initial, forms)
+    click(tree, t('formReset'))
+    await flush()
+    tree = renderPage(initial, forms)
+    expect(button(tree, t('retry'))).toBeDefined()
+    click(tree, t('retry'))
+    await flush()
+    tree = renderPage(initial, forms)
+    expect(textOf(tree)).toContain(t('resetRecoveredUnconfirmed'))
+    expect(textOf(tree)).not.toContain(t('resetRecoveredPending'))
+    expect(button(tree, t('retry'))).toBeDefined()
+    click(tree, t('retry'))
+    await flush()
+    expect(calls).toBe(1)
+  })
+
+  it('does not report a lost reset as inherited when its targeted field became an expression', async () => {
+    let calls = 0
+    let current = namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })
+    const targetedExpression = namespaceView({
+      user: { count: { __jsExpr: 'loadSettings()' } },
+      // The effective layer still reads 3, the inherited count: only the kind changed.
+      value: { ...VALUE, count: 3 },
+    })
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision: 3, writable: true }),
+        async mutate() {
+          calls += 1
+          throw new Error('timeout')
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error: null,
+          view: { writable: true, hasDocument: true, namespaces: [current] },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+        load: async () => {
+          // Another writer replaced the only targeted scalar with an expression.
+          current = targetedExpression
+        },
+      }),
+    }
+    const initial = mirrorOf([namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })])
+    let tree = renderPage(initial, forms)
+    click(tree, t('formReset'))
+    await flush()
+    tree = renderPage(initial, forms)
+    click(tree, t('retry'))
+    await flush()
+    tree = renderPage(initial, forms)
+    expect(textOf(tree)).toContain(t('resetRecoveredPending'))
+    expect(textOf(tree)).not.toContain(t('resetRecoveredDone'))
+    expect(button(tree, t('retry'))).toBeDefined()
+    click(tree, t('retry'))
+    await flush()
+    expect(calls).toBe(1)
+  })
+
+  it('clears the saved status when a new edit begins', async () => {
+    const forms = fakeForms(async () => true)
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    setInput(tree, countId, '7')
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    blurInput(tree, countId, '7')
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(textOf(tree)).toContain(t('formSaved'))
+    setInput(tree, countId, '8')
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(textOf(tree)).not.toContain(t('formSaved'))
+  })
+
+  it('clears a refused edit retry when the value returns to the stored one', async () => {
+    let attempts = 0
+    const forms = fakeForms(async () => {
+      attempts += 1
+      return false
+    })
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    const refused = walk(tree).find((el) => el.type === 'Checkbox')
+    if (refused === undefined) throw new Error('checkbox missing')
+    ;(refused.props.onChange as (next: boolean) => void)(false)
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(textOf(tree)).toContain(t('formRefused'))
+    expect(button(tree, t('retry'))).toBeDefined()
+    const reverted = walk(tree).find((el) => el.type === 'Checkbox')
+    if (reverted === undefined) throw new Error('checkbox missing')
+    ;(reverted.props.onChange as (next: boolean) => void)(true)
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(textOf(tree)).not.toContain(t('formRefused'))
+    expect(button(tree, t('retry'))).toBeUndefined()
+    expect(attempts).toBe(1)
+  })
 })
 
 describe('row card states', () => {
