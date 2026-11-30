@@ -61,6 +61,11 @@ active-child limit SHALL defer an attempt as a transient failure, not as an engi
 - **WHEN** the lane evaluation fails after the plan was read
 - **THEN** the previously reported due rows stay, the close refusal names a bounded diagnostic for them, and no row is dropped without a PASS
 
+#### Scenario: Recovery retries a failed read
+
+- **WHEN** the involvement record or the task plan cannot be read on the first poll after a restart
+- **THEN** recovery stays pending, the rows already evaluated are kept, and a later poll retries without a close or an edit
+
 #### Scenario: Older settlement never hides a due unit
 
 - **WHEN** a retained `PASS` was recorded at an older reviewed-inputs digest or an older covered set and a due unit is observed at the current identity, including after a backward clock adjustment
@@ -159,6 +164,11 @@ that task's settlement.
 
 - **WHEN** the host restarts while an integration review is due but not started, and the first panel read follows
 - **THEN** the row and its explicit start are served from persisted involvement
+
+#### Scenario: Automatic admission treats a shrunk section as an overlap
+
+- **WHEN** a task is unchecked while a live review covers the larger checked set and `reviewAutostart` is true
+- **THEN** the automatic start reports the overlap, creates no second run, keeps the current section due, and offers its start after the live run settles
 
 #### Scenario: Evidence step starts with autostart disabled
 
