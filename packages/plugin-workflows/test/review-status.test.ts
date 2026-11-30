@@ -1195,4 +1195,81 @@ describe('due review units', () => {
       uncoveredDueReviews([due], [], [{ ...settledEntry, settledAt: '2026-11-30T10:01:00.000Z' }]),
     ).toEqual([])
   })
+
+  it('decides settlement coverage by the reviewed identity, not the clock', () => {
+    const due: ReviewDueEntry = {
+      session: 'session-1',
+      change: CHANGE,
+      definition: 'integration-review',
+      unit: 'integration',
+      title: 'Integration review',
+      command: reviewStartCommand(CHANGE, 'integration-review'),
+      digest: 'd'.repeat(64),
+      since: '2026-11-30T10:00:00.000Z',
+    }
+    const settledEntry: ReviewSettledEntry = {
+      session: 'session-1',
+      runId: 'run-0',
+      change: CHANGE,
+      definition: 'integration-review',
+      unit: 'integration',
+      title: 'Integration review',
+      state: 'settled',
+      attempt: 1,
+      since: '2026-11-30T09:00:00.000Z',
+      verdict: 'PASS',
+      findings: 0,
+      classes: [],
+      digest: 'd'.repeat(64),
+      settledAt: '2026-11-30T09:01:00.000Z',
+    }
+    // A backward clock cannot hide the due row: only the reviewed digest decides.
+    expect(uncoveredDueReviews([due], [], [settledEntry])).toEqual([])
+    expect(uncoveredDueReviews([due], [], [{ ...settledEntry, digest: 'e'.repeat(64) }])).toEqual([
+      due,
+    ])
+    // A whole-scope record binds its scoped digest; that covers the same unit.
+    expect(
+      uncoveredDueReviews(
+        [due],
+        [],
+        [
+          {
+            ...settledEntry,
+            digest: undefined,
+            scopeDigest: 'd'.repeat(64),
+          } as ReviewSettledEntry,
+        ],
+      ),
+    ).toEqual([])
+  })
+
+  it('does not hide an expanded section behind a live review of its earlier tasks', () => {
+    const due: ReviewDueEntry = {
+      session: 'session-1',
+      change: CHANGE,
+      definition: 'task-review',
+      unit: 'tasks',
+      unitKey: 'section:0123456789abcdef',
+      covered: ['a', 'b'],
+      title: 'Task review',
+      command: reviewStartCommand(CHANGE, 'task-review', 'section: "1"'),
+      since: '2026-11-30T10:00:00.000Z',
+    }
+    const live: ReviewLiveEntry = {
+      session: 'session-1',
+      runId: 'run-1',
+      change: CHANGE,
+      definition: 'task-review',
+      unit: 'tasks',
+      unitKey: 'section:0123456789abcdef',
+      covered: ['a'],
+      title: 'Task review',
+      state: 'live',
+      attempt: 1,
+      since: '2026-11-30T10:00:00.000Z',
+    }
+    expect(uncoveredDueReviews([due], [live], [])).toEqual([due])
+    expect(uncoveredDueReviews([due], [{ ...live, covered: ['a', 'b'] }], [])).toEqual([])
+  })
 })

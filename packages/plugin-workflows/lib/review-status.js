@@ -70,26 +70,39 @@ export function forgetDueReviews(previous, change, unit) {
  * and a settled verdict never lingers as `due, not started`.
  */
 export function uncoveredDueReviews(due, live, settled) {
-    const covered = new Set(live.map((entry) => dueReviewKey({
-        change: entry.change,
-        definition: entry.definition,
-        unit: entry.unit,
-        ...(entry.unitKey === undefined ? {} : { unitKey: entry.unitKey }),
-        label: entry.label,
-    })));
-    // A settled entry covers a due observation only when it is at least as new as
-    // the observation: an older verdict is history, and the current worktree may
-    // have invalidated it. Without an observation time keep the identity rule.
-    return due.filter((entry) => {
-        const key = dueReviewKey(entry);
-        if (covered.has(key))
+    // A live run covers the unit it names, and for a task unit it also covers the
+    // due row only when every due checked task is in its coverage: a live review
+    // of the earlier tasks must not hide a section that grew.
+    const liveCovers = (entry, row) => {
+        if (dueReviewKey(entry) !== dueReviewKey(row))
             return false;
-        const since = entry.since;
-        if (since === undefined) {
-            return !settled.some((row) => dueReviewKey(row) === key);
+        if (entry.covered === undefined)
+            return true;
+        const ids = entry.covered;
+        return (row.covered ?? []).every((id) => ids.includes(id));
+    };
+    // A settlement covers the due row it reviewed: the same reviewed-inputs digest
+    // for a whole-scope unit, the same checked-task coverage for a task unit. Only
+    // when neither side records that identity does the observation time decide.
+    const settledCovers = (entry, row) => {
+        if (dueReviewKey(entry) !== dueReviewKey(row))
+            return false;
+        if (row.digest !== undefined) {
+            if (entry.digest === row.digest || entry.scopeDigest === row.digest)
+                return true;
+            if (entry.digest !== undefined || entry.scopeDigest !== undefined)
+                return false;
         }
-        return !settled.some((row) => dueReviewKey(row) === key && Date.parse(row.settledAt) >= Date.parse(since));
-    });
+        if (entry.covered !== undefined && row.covered !== undefined) {
+            return row.covered.every((id) => entry.covered?.includes(id) === true);
+        }
+        const since = row.since;
+        if (since === undefined)
+            return true;
+        return Date.parse(entry.settledAt) >= Date.parse(since);
+    };
+    return due.filter((row) => !live.some((entry) => liveCovers(entry, row)) &&
+        !settled.some((entry) => settledCovers(entry, row)));
 }
 /** Most missing checked tasks one summary names; the card's tooltip stays bounded. */
 const MAX_MISSING = 20;
@@ -301,6 +314,15 @@ function unitKeyOf(context) {
         return `task:${taskId}`;
     return undefined;
 }
+/** The checked task ids one run's context records as its coverage. */
+function coveredIdsOf(context) {
+    const ids = Array.isArray(context.taskIds)
+        ? context.taskIds.filter((entry) => typeof entry === 'string')
+        : [];
+    if (typeof context.taskId === 'string' && !ids.includes(context.taskId))
+        ids.push(context.taskId);
+    return ids;
+}
 /** The bounded unit label: a section title, or a task number and text for one task. */
 function labelOf(workspace, change, context) {
     const title = context.sectionTitle;
@@ -338,6 +360,7 @@ export function live(workspace, source) {
             continue;
         const label = labelOf(workspace, change, run.context);
         const unitKey = unitKeyOf(run.context);
+        const covered = coveredIdsOf(run.context);
         const preview = source.previewFor?.(run.id);
         const entry = {
             session: run.session,
@@ -348,6 +371,7 @@ export function live(workspace, source) {
             ...(unitKey === undefined ? {} : { unitKey }),
             ...(label === undefined ? {} : { label }),
             title: definition.name,
+            ...(covered.length === 0 ? {} : { covered }),
             ...(preview === undefined ? {} : { prompt: sanitizeReviewText(preview) }),
             state: starting ? 'starting' : liveness.state,
             attempt: stored.attempts ?? liveness.attempt ?? 1,
@@ -378,6 +402,7 @@ export function settled(workspace, facts, definitions) {
         return undefined;
     const label = labelOf(workspace, change, run.context);
     const unitKey = unitKeyOf(run.context);
+    const covered = coveredIdsOf(run.context);
     return {
         session: run.session,
         runId: run.id,
@@ -387,6 +412,7 @@ export function settled(workspace, facts, definitions) {
         ...(unitKey === undefined ? {} : { unitKey }),
         ...(label === undefined ? {} : { label }),
         title: definition.name,
+        ...(covered.length === 0 ? {} : { covered }),
         state: 'settled',
         attempt: Math.max(1, facts.attempt),
         since: new Date(run.createdAt).toISOString(),
@@ -547,6 +573,9 @@ export async function settledFromRecords(workspace, definitions) {
             if (!findings.every(isRecord))
                 continue;
             const attempt = typeof raw.attempts === 'number' && raw.attempts >= 1 ? raw.attempts : 1;
+            const coveredIds = coveredIdsOf(raw);
+            const digest = nonEmpty(raw.digest);
+            const scopeDigest = nonEmpty(raw.scopeDigest);
             entries.push({
                 session,
                 runId,
@@ -555,6 +584,9 @@ export async function settledFromRecords(workspace, definitions) {
                 unit,
                 ...(unitKey === undefined ? {} : { unitKey }),
                 ...(label === undefined ? {} : { label }),
+                ...(coveredIds.length === 0 ? {} : { covered: coveredIds }),
+                ...(digest === undefined ? {} : { digest }),
+                ...(scopeDigest === undefined ? {} : { scopeDigest }),
                 title: definition?.name ?? key,
                 state: 'settled',
                 attempt,

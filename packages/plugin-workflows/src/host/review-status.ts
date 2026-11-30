@@ -70,6 +70,8 @@ export interface ReviewLiveEntry {
   readonly covered?: readonly string[]
   /** The reviewed-inputs digest the run bound, when it recorded one. */
   readonly digest?: string
+  /** The scoped digest of the change's owned surface, for whole-scope coverage. */
+  readonly scopeDigest?: string
   /** The installed definition's display name, when the workspace has it. */
   readonly title?: string
   /** The bounded, path-redacted assignment preview of the running attempt. */
@@ -229,31 +231,36 @@ export function uncoveredDueReviews(
   live: readonly ReviewLiveEntry[],
   settled: readonly ReviewSettledEntry[],
 ): ReviewDueEntry[] {
-  const covered = new Set(
-    live.map((entry) =>
-      dueReviewKey({
-        change: entry.change,
-        definition: entry.definition,
-        unit: entry.unit,
-        ...(entry.unitKey === undefined ? {} : { unitKey: entry.unitKey }),
-        label: entry.label,
-      }),
-    ),
-  )
-  // A settled entry covers a due observation only when it is at least as new as
-  // the observation: an older verdict is history, and the current worktree may
-  // have invalidated it. Without an observation time keep the identity rule.
-  return due.filter((entry) => {
-    const key = dueReviewKey(entry)
-    if (covered.has(key)) return false
-    const since = entry.since
-    if (since === undefined) {
-      return !settled.some((row) => dueReviewKey(row) === key)
+  // A live run covers the unit it names, and for a task unit it also covers the
+  // due row only when every due checked task is in its coverage: a live review
+  // of the earlier tasks must not hide a section that grew.
+  const liveCovers = (entry: ReviewLiveEntry, row: ReviewDueEntry): boolean => {
+    if (dueReviewKey(entry) !== dueReviewKey(row)) return false
+    if (entry.covered === undefined) return true
+    const ids = entry.covered
+    return (row.covered ?? []).every((id) => ids.includes(id))
+  }
+  // A settlement covers the due row it reviewed: the same reviewed-inputs digest
+  // for a whole-scope unit, the same checked-task coverage for a task unit. Only
+  // when neither side records that identity does the observation time decide.
+  const settledCovers = (entry: ReviewSettledEntry, row: ReviewDueEntry): boolean => {
+    if (dueReviewKey(entry) !== dueReviewKey(row)) return false
+    if (row.digest !== undefined) {
+      if (entry.digest === row.digest || entry.scopeDigest === row.digest) return true
+      if (entry.digest !== undefined || entry.scopeDigest !== undefined) return false
     }
-    return !settled.some(
-      (row) => dueReviewKey(row) === key && Date.parse(row.settledAt) >= Date.parse(since),
-    )
-  })
+    if (entry.covered !== undefined && row.covered !== undefined) {
+      return row.covered.every((id) => entry.covered?.includes(id) === true)
+    }
+    const since = row.since
+    if (since === undefined) return true
+    return Date.parse(entry.settledAt) >= Date.parse(since)
+  }
+  return due.filter(
+    (row) =>
+      !live.some((entry) => liveCovers(entry, row)) &&
+      !settled.some((entry) => settledCovers(entry, row)),
+  )
 }
 
 /** The settlement facts the scheduler hands the host for the retained panel. */
@@ -539,6 +546,15 @@ function unitKeyOf(context: Readonly<Record<string, unknown>>): string | undefin
   return undefined
 }
 
+/** The checked task ids one run's context records as its coverage. */
+function coveredIdsOf(context: Readonly<Record<string, unknown>>): string[] {
+  const ids = Array.isArray(context.taskIds)
+    ? context.taskIds.filter((entry): entry is string => typeof entry === 'string')
+    : []
+  if (typeof context.taskId === 'string' && !ids.includes(context.taskId)) ids.push(context.taskId)
+  return ids
+}
+
 /** The bounded unit label: a section title, or a task number and text for one task. */
 function labelOf(
   workspace: string,
@@ -576,6 +592,7 @@ export function live(workspace: string, source: ReviewLiveSource): ReviewLiveEnt
     if (definition === undefined || step === undefined || stored === undefined) continue
     const label = labelOf(workspace, change, run.context)
     const unitKey = unitKeyOf(run.context)
+    const covered = coveredIdsOf(run.context)
     const preview = source.previewFor?.(run.id)
     const entry: ReviewLiveEntry = {
       session: run.session,
@@ -586,6 +603,7 @@ export function live(workspace: string, source: ReviewLiveSource): ReviewLiveEnt
       ...(unitKey === undefined ? {} : { unitKey }),
       ...(label === undefined ? {} : { label }),
       title: definition.name,
+      ...(covered.length === 0 ? {} : { covered }),
       ...(preview === undefined ? {} : { prompt: sanitizeReviewText(preview) }),
       state: starting ? 'starting' : liveness.state,
       attempt: stored.attempts ?? liveness.attempt ?? 1,
@@ -617,6 +635,7 @@ export function settled(
   if (definition === undefined || step === undefined) return undefined
   const label = labelOf(workspace, change, run.context)
   const unitKey = unitKeyOf(run.context)
+  const covered = coveredIdsOf(run.context)
   return {
     session: run.session,
     runId: run.id,
@@ -626,6 +645,7 @@ export function settled(
     ...(unitKey === undefined ? {} : { unitKey }),
     ...(label === undefined ? {} : { label }),
     title: definition.name,
+    ...(covered.length === 0 ? {} : { covered }),
     state: 'settled',
     attempt: Math.max(1, facts.attempt),
     since: new Date(run.createdAt).toISOString(),
@@ -828,6 +848,9 @@ export async function settledFromRecords(
       // whole record is malformed rather than a partial row.
       if (!findings.every(isRecord)) continue
       const attempt = typeof raw.attempts === 'number' && raw.attempts >= 1 ? raw.attempts : 1
+      const coveredIds = coveredIdsOf(raw)
+      const digest = nonEmpty(raw.digest)
+      const scopeDigest = nonEmpty(raw.scopeDigest)
       entries.push({
         session,
         runId,
@@ -836,6 +859,9 @@ export async function settledFromRecords(
         unit,
         ...(unitKey === undefined ? {} : { unitKey }),
         ...(label === undefined ? {} : { label }),
+        ...(coveredIds.length === 0 ? {} : { covered: coveredIds }),
+        ...(digest === undefined ? {} : { digest }),
+        ...(scopeDigest === undefined ? {} : { scopeDigest }),
         title: definition?.name ?? key,
         state: 'settled',
         attempt,

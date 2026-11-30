@@ -52,6 +52,8 @@ export interface ReviewLiveEntry {
     readonly covered?: readonly string[];
     /** The reviewed-inputs digest the run bound, when it recorded one. */
     readonly digest?: string;
+    /** The scoped digest of the change's owned surface, for whole-scope coverage. */
+    readonly scopeDigest?: string;
     /** The installed definition's display name, when the workspace has it. */
     readonly title?: string;
     /** The bounded, path-redacted assignment preview of the running attempt. */

@@ -2815,11 +2815,13 @@ export function apply(ctx, config = {}) {
                                         const dueTaskId = typeof context.taskId === 'string' ? context.taskId : undefined;
                                         const dueSection = typeof context.section === 'string' ? context.section : undefined;
                                         const dueTask = dueTaskId === undefined ? undefined : taskOf(workspace, capture, dueTaskId);
+                                        const dueCovered = coveredTaskIds(context);
                                         recordDueReview(workspace, {
                                             session: input.session,
                                             change: capture,
                                             definition: definition.id,
                                             unit: 'tasks',
+                                            ...(dueCovered.length === 0 ? {} : { covered: dueCovered }),
                                             ...(dueSection !== undefined
                                                 ? { unitKey: `section:${sectionRecordId(dueSection)}` }
                                                 : dueTaskId === undefined
@@ -3006,12 +3008,16 @@ export function apply(ctx, config = {}) {
                                 definition.settings.gate === 'review' &&
                                 dueStep !== undefined &&
                                 dueStep.review?.scope !== 'task') {
+                                // The artifact digest is the whole-scope obligation identity a
+                                // settled record must match to cover this row.
+                                const scopeDigest = await currentSpecDigest(workspace, contextName).catch(() => undefined);
                                 recordDueReview(workspace, {
                                     session: input.session,
                                     change: contextName,
                                     definition: definition.id,
                                     unit: dueStep.review?.phase === 'integration' ? 'integration' : 'spec',
                                     title: definition.name,
+                                    ...(scopeDigest === undefined ? {} : { digest: scopeDigest }),
                                     command: reviewStartCommand(contextName, definition.id),
                                 });
                             }
@@ -7978,12 +7984,14 @@ export function apply(ctx, config = {}) {
                     reviewStep.review?.scope !== 'task' &&
                     typeof current.context.name === 'string') {
                     const dueChange = current.context.name;
+                    const scopeDigest = await currentSpecDigest(workspace, dueChange).catch(() => undefined);
                     recordDueReview(workspace, {
                         session: current.session,
                         change: dueChange,
                         definition: definition.id,
                         unit: reviewStep.review?.phase === 'integration' ? 'integration' : 'spec',
                         title: definition.name,
+                        ...(scopeDigest === undefined ? {} : { digest: scopeDigest }),
                         command: reviewStartCommand(dueChange, definition.id),
                     });
                 }
