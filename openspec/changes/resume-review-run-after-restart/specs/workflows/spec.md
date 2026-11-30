@@ -8,27 +8,12 @@ On the first event after a host load, the host SHALL adopt each stranded review 
 resumable, verdict-less, interrupted with the host-ended reason, and either an explicit round or an
 automatic round while `reviewAutostart` is enabled. It SHALL re-dispatch the run through the resume
 seam under the run lock, keep its run id, recheck the selection and live coverage, and MUST NOT
-create a second run for the unit. Adoption SHALL be bound to the run's owning session and, while the
-owning turn runs, its cancellation state: another session's event MUST NOT consume the attempt, the
-run stays eligible until its owner's agent is available, and a user stop during the lock wait MUST
-prevent the resume write and the dispatch. A session-ended interruption, an automatic round with
-autostart disabled, a user-stopped run, and a run whose selection no longer matches SHALL start zero
-reviewers.
+create a second run for the unit.
 
 #### Scenario: A reloaded host adopts the stranded round
 
 - **WHEN** the host loads with an interrupted, verdict-less review run whose review step is pending
 - **THEN** its first event from the owning session re-dispatches that run once, and the gate sees a live review without a user start
-
-#### Scenario: Another session cannot adopt the round
-
-- **WHEN** session B emits the workspace's first event while the interrupted run belongs to session A
-- **THEN** B consumes no attempt, and A's later event adopts it exactly once
-
-#### Scenario: A user stop is final
-
-- **WHEN** the run was cancelled by the user before the load, or the owning turn stops while adoption waits for the run lock
-- **THEN** no resume write and no reviewer activation happen
 
 #### Scenario: Excluded interruptions start nothing
 
@@ -39,6 +24,23 @@ reviewers.
 
 - **WHEN** the stranded run no longer matches the current selection or live coverage
 - **THEN** the adoption attempt ends without creating a run, and the next start path decides
+
+### Requirement: Adoption ownership and cancellation
+
+Adoption SHALL be bound to the run's owning session and, while the owning turn runs, its cancellation
+state. Another session's event MUST NOT consume the attempt, the run stays eligible until its owner's
+agent is available, and a user stop during the lock wait MUST prevent the resume write and the
+dispatch. The pass is bounded to one attempt per run per load.
+
+#### Scenario: Another session cannot adopt the round
+
+- **WHEN** session B emits the workspace's first event while the interrupted run belongs to session A
+- **THEN** B consumes no attempt, and A's later event adopts it exactly once
+
+#### Scenario: A user stop is final
+
+- **WHEN** the run was cancelled by the user before the load, or the owning turn stops while adoption waits for the run lock
+- **THEN** no resume write and no reviewer activation happen
 
 ### Requirement: Interrupted review run resume
 
