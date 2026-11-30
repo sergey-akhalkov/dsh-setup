@@ -7342,31 +7342,44 @@ export function apply(ctx, config = {}) {
                         const closeChanges = [
                             ...(await involvedChangesOf(workspace, sessionId, payload.turn)),
                         ].sort();
+                        // Read every plan first: the cached rows must be updated synchronously
+                        // afterwards, so a verdict that retires a row during these reads is
+                        // never overwritten by a stale copy.
+                        const planStates = new Map();
+                        for (const change of closeChanges) {
+                            const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`, 4 * 1024 * 1024).catch(() => undefined);
+                            // An unreadable plan is unknown, not empty: keep the row.
+                            if (plan === undefined) {
+                                planStates.set(change, 'unknown');
+                                continue;
+                            }
+                            const tasks = numberedTasks(plan.text);
+                            planStates.set(change, tasks.length === 0 || tasks.some((task) => !task.checked)
+                                ? 'reopened'
+                                : 'complete');
+                        }
                         let due = dueReviewsByWorkspace.get(workspace) ?? [];
                         for (const change of closeChanges) {
                             due = forgetDueReviews(due, change, 'tasks');
                             // An integration row is due only while the change's task list is
-                            // complete; reopening the list retires the cached row.
-                            const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`, 4 * 1024 * 1024).catch(() => undefined);
-                            // An unreadable plan is unknown, not empty: keep the row.
-                            if (plan === undefined)
+                            // complete; reopening or deleting the list retires the cached row.
+                            if (planStates.get(change) === 'complete')
                                 continue;
-                            const tasks = numberedTasks(plan.text);
-                            if (tasks.length === 0 || tasks.some((task) => !task.checked)) {
-                                due = due.filter((row) => !(row.change === change &&
-                                    row.definition === 'integration-review' &&
-                                    row.unit === 'integration'));
-                                // A skip recorded earlier in this turn no longer applies once
-                                // the list is reopened: retire only the integration obligation,
-                                // never the still-due spec marker.
-                                for (const key of [...skippedWholeScope]) {
-                                    const parts = key.split('\u0000');
-                                    if (parts.length === 4 &&
-                                        parts[0] === workspace &&
-                                        parts[2] === change &&
-                                        parts[3] === 'integration-review') {
-                                        skippedWholeScope.delete(key);
-                                    }
+                            if (planStates.get(change) === 'unknown')
+                                continue;
+                            due = due.filter((row) => !(row.change === change &&
+                                row.definition === 'integration-review' &&
+                                row.unit === 'integration'));
+                            // A skip recorded earlier in this turn no longer applies once
+                            // the list is reopened: retire only the integration obligation,
+                            // never the still-due spec marker.
+                            for (const key of [...skippedWholeScope]) {
+                                const parts = key.split('\u0000');
+                                if (parts.length === 4 &&
+                                    parts[0] === workspace &&
+                                    parts[2] === change &&
+                                    parts[3] === 'integration-review') {
+                                    skippedWholeScope.delete(key);
                                 }
                             }
                         }
