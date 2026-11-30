@@ -493,22 +493,33 @@ describe('review panel interaction', () => {
     expect(hasPanel(tree)).toBe(true)
   })
 
-  it('lists newest-first rows with two lines, a status chip, and the expanded detail', () => {
+  it('lists newest-first rows with the unit line, the change line, a status chip, and the detail', () => {
     const document = fakeDocument()
     ROOT.document = document
     const runtime = createRuntime(document)
     const module = runtime.load()
     const control = module.ReviewsControl as (props: Record<string, unknown>) => unknown
-    const entries = [settled(), review({ runId: 'run-newer', since: '2026-11-29T21:00:00.000Z' })]
+    const entries = [
+      settled(),
+      review({ runId: 'run-newer', since: '2026-11-29T21:00:00.000Z', label: '1.1 Quiet start' }),
+    ]
     const render = (): unknown => control({ entries, t })
     let tree = runtime.flush(render)
     ;(byClass(tree, 'dsh-wf-reviews-trigger')[0]?.props.onClick as (() => void) | undefined)?.()
     tree = runtime.flush(render)
     const rows = byClass(tree, 'dsh-wf-reviews-row')
     expect(rows).toHaveLength(2)
-    // Newest first: the live review started after the settled one.
-    expect(text(byClass(rows[0] ?? {}, 'dsh-wf-reviews-title')[0])).toBe('Task review')
-    expect(text(byClass(rows[0] ?? {}, 'dsh-wf-reviews-secondary')[0])).toBe('add-reviews-panel')
+    // Newest first: the live review started after the settled one. The first
+    // line is the unit under review; the muted second line is the change and
+    // the review type. A row without a unit label falls back to that type.
+    expect(text(byClass(rows[0] ?? {}, 'dsh-wf-reviews-title')[0])).toBe('1.1 Quiet start')
+    expect(text(byClass(rows[0] ?? {}, 'dsh-wf-reviews-secondary')[0])).toBe(
+      'add-reviews-panel · Task review',
+    )
+    expect(text(byClass(rows[1] ?? {}, 'dsh-wf-reviews-title')[0])).toBe('Task review')
+    expect(text(byClass(rows[1] ?? {}, 'dsh-wf-reviews-secondary')[0])).toBe(
+      'add-reviews-panel · Task review',
+    )
     const chips = byClass(tree, 'dsh-wf-reviews-chip')
     expect(chips[0]?.props['data-status']).toBe('running')
     expect(text(chips[1])).toContain('FINDINGS')
@@ -548,7 +559,8 @@ describe('review panel interaction', () => {
     ;(trigger()?.props.onClick as (() => void) | undefined)?.()
     tree = runtime.flush(render)
 
-    // A per-row dismiss hides only that review; the settled row stays.
+    // A per-row dismiss hides only that review; the retained settled row stays
+    // and keeps the seat's count.
     const dismiss = byClass(tree, 'dsh-wf-reviews-dismiss')
     expect(dismiss).toHaveLength(2)
     ;(dismiss[0]?.props.onClick as (() => void) | undefined)?.()
@@ -556,18 +568,23 @@ describe('review panel interaction', () => {
     expect(byClass(tree, 'dsh-wf-reviews-row')).toHaveLength(1)
     expect(text(trigger())).toBe('1 panel.review')
 
-    // Clear finished removes the retained settled row and reaches the empty state.
+    // Clear finished removes the last retained row; with nothing visible the
+    // seat unmounts instead of rendering `0 reviews`.
     ;(byClass(tree, 'dsh-wf-reviews-clear')[0]?.props.onClick as (() => void) | undefined)?.()
     tree = runtime.flush(render)
     expect(byClass(tree, 'dsh-wf-reviews-row')).toHaveLength(0)
-    expect(text(byClass(tree, 'dsh-wf-reviews-empty')[0])).toBe('panel.empty')
-    expect(text(trigger())).toBe('0 panel.reviews')
+    expect(byClass(tree, 'dsh-wf-reviews-trigger')).toHaveLength(0)
+    expect(hasPanel(tree)).toBe(false)
 
-    // New reviews appear at the top of the still-open list.
+    // A new review restores the closed seat; live work owns its count.
     entries = [
       review({ runId: 'run-newer', since: '2026-11-29T22:00:00.000Z' }),
       settled({ runId: 'run-settled-2', settledAt: '2026-11-29T21:02:00.000Z' }),
     ]
+    tree = runtime.flush(render)
+    expect(hasPanel(tree)).toBe(false)
+    expect(text(byClass(tree, 'dsh-wf-reviews-trigger')[0])).toBe('1 panel.review')
+    ;(byClass(tree, 'dsh-wf-reviews-trigger')[0]?.props.onClick as (() => void) | undefined)?.()
     tree = runtime.flush(render)
     const rows = byClass(tree, 'dsh-wf-reviews-row')
     expect(rows).toHaveLength(2)
@@ -575,7 +592,6 @@ describe('review panel interaction', () => {
       (element) => element.props['data-status'],
     )
     expect(chips).toEqual(['running', 'FINDINGS'])
-    expect(text(trigger())).toBe('2 panel.reviews')
   })
 
   it('uses the pending prompt message and no copy action for a waiting row', () => {
@@ -599,7 +615,7 @@ describe('review panel interaction', () => {
     expect(byClass(tree, 'dsh-wf-reviews-chip')[0]?.props['data-status']).toBe('waiting')
   })
 
-  it('moves and traps focus in the dialog, including an empty or cleared panel', async () => {
+  it('moves and traps focus in the dialog, including when its last row is cleared', async () => {
     const document = fakeDocument()
     ROOT.document = document
     const runtime = createRuntime(document)
@@ -613,30 +629,20 @@ describe('review panel interaction', () => {
       elements(tree).find((element) => element.props['data-workflows-reviews-panel'] !== undefined)
     const menuNode = (): FakeNode => menuElement()?.props.__menu as FakeNode
 
-    // Empty panel: opening focuses the dialog itself, not a missing row.
-    ;(trigger()?.props.onClick as (() => void) | undefined)?.()
-    tree = runtime.flush(render)
-    expect(document.activeElement).toBe(menuNode())
+    // Nothing visible: no seat, so no dialog to focus either.
+    expect(trigger()).toBeUndefined()
+    expect(menuElement()).toBeUndefined()
 
-    // No controls: Tab and Shift+Tab stay on the dialog.
-    for (const shiftKey of [false, true]) {
-      let prevented = false
-      ;(menuElement()?.props.onKeyDown as (event: Record<string, unknown>) => void)?.({
-        key: 'Tab',
-        shiftKey,
-        preventDefault: () => {
-          prevented = true
-        },
-      })
-      expect(prevented).toBe(true)
-      expect(document.activeElement).toBe(menuNode())
-    }
-
-    // With rows, Tab wraps from the last control to the first and Shift+Tab back.
+    // With rows, opening moves focus onto the first row button.
     entries = [review(), settled()]
+    tree = runtime.flush(render)
+    ;(trigger()?.props.onClick as (() => void) | undefined)?.()
     tree = runtime.flush(render)
     const controls = menuNode().querySelectorAll<FakeNode>('button:not(:disabled)')
     expect(controls.length).toBeGreaterThan(1)
+    expect(document.activeElement).toBe(controls[0])
+
+    // Tab wraps from the last control to the first and Shift+Tab back.
     const last = controls[controls.length - 1] as FakeNode
     last.focus()
     let tabPrevented = false
@@ -668,13 +674,14 @@ describe('review panel interaction', () => {
     expect(hasPanel(tree)).toBe(false)
     expect(document.activeElement?.className).toBe('dsh-wf-reviews-trigger')
 
-    // Clearing the last row moves focus back into the (now empty) dialog.
+    // Clearing the last visible row removes the seat and its dialog.
     entries = [settled()]
     tree = runtime.flush(render)
     ;(trigger()?.props.onClick as (() => void) | undefined)?.()
     tree = runtime.flush(render)
     ;(byClass(tree, 'dsh-wf-reviews-clear')[0]?.props.onClick as (() => void) | undefined)?.()
     tree = runtime.flush(render)
-    expect(document.activeElement).toBe(menuNode())
+    expect(trigger()).toBeUndefined()
+    expect(hasPanel(tree)).toBe(false)
   })
 })

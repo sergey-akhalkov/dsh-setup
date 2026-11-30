@@ -529,6 +529,21 @@ describe('Workflows Client half', () => {
         since: '2026-11-28T10:01:00.000Z',
       },
     ]
+    const finished = {
+      session: 'session-1',
+      runId: 'run-3',
+      change: 'quiet-review-subagents',
+      definition: 'spec-review',
+      unit: 'spec',
+      title: 'Spec review',
+      state: 'settled',
+      attempt: 1,
+      since: '2026-11-28T09:00:00.000Z',
+      verdict: 'PASS',
+      findings: 0,
+      classes: [],
+      settledAt: '2026-11-28T09:01:00.000Z',
+    }
     const triggerOf = (rendered: unknown): Element | undefined =>
       elements(rendered).find((element) => element.props.className === 'dsh-wf-reviews-trigger')
     const rendered = renderTree(module.ReviewsControl?.({ entries, t: translate }))
@@ -545,15 +560,29 @@ describe('Workflows Client half', () => {
         (element) => element.props['data-workflows-reviews-panel'] !== undefined,
       ),
     ).toBe(false)
-    // Singular, plural, and the empty state all keep the header item visible.
+    // Live work owns the count: a retained settled row never inflates it.
+    expect(
+      childText(
+        triggerOf(
+          renderTree(module.ReviewsControl?.({ entries: [...entries, finished], t: translate })),
+        ),
+      ),
+    ).toBe('2 panel.reviews')
+    // Singular live, and a settled-only tail that keeps the seat.
     expect(
       childText(
         triggerOf(renderTree(module.ReviewsControl?.({ entries: [entries[0]], t: translate }))),
       ),
     ).toBe('1 panel.review')
+    expect(
+      childText(
+        triggerOf(renderTree(module.ReviewsControl?.({ entries: [finished], t: translate }))),
+      ),
+    ).toBe('1 panel.review')
+    // Nothing visible: the header renders no seat instead of `0 reviews`.
     const empty = renderTree(module.ReviewsControl?.({ entries: [], t: translate }))
-    expect(childText(triggerOf(empty))).toBe('0 panel.reviews')
-    expect(elements(empty).some((element) => element.props.state === 'ongoing')).toBe(false)
+    expect(triggerOf(empty)).toBeUndefined()
+    expect(elements(empty)).toHaveLength(0)
     // The panel reuses the shared feed and starts no review or poll of its own.
     const source = readFileSync(join(packageDir, 'src', 'client', 'review-header.tsx'), 'utf8')
     expect(source).toContain('useReviewFeed')

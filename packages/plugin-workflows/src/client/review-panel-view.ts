@@ -17,9 +17,12 @@ export interface ReviewTriggerView {
   readonly text: string
   readonly label: string
   readonly spinner: boolean
+  /** The seat's count: live and waiting when any exist, else retained settlements. */
   readonly count: number
   readonly running: number
   readonly waiting: number
+  /** The visible retained settlements; they keep the seat until dismissed. */
+  readonly retained: number
 }
 
 /** The newest-first order; a new review is always the first row. */
@@ -84,7 +87,11 @@ export function reviewTriggerView(
   const live = visible.filter((entry) => entry.state !== 'settled')
   const waiting = live.filter((entry) => entry.state === 'waiting').length
   const running = live.length - waiting
-  const text = reviewTriggerText(visible.length, t)
+  const retained = visible.length - live.length
+  // Live work is what the seat counts while it exists; retained settlements
+  // keep the finished tail reachable after the last review ends.
+  const count = live.length > 0 ? live.length : retained
+  const text = reviewTriggerText(count, t)
   return {
     text,
     label: [
@@ -93,9 +100,10 @@ export function reviewTriggerView(
       ...(waiting > 0 ? [`${String(waiting)} ${t('panel.status.waiting')}`] : []),
     ].join('; '),
     spinner: running > 0,
-    count: visible.length,
+    count,
     running,
     waiting,
+    retained,
   }
 }
 
@@ -118,9 +126,9 @@ export interface ReviewRowView {
   readonly prompt?: string
 }
 
-/** The unit detail on a row's second line; the change name always leads it. */
+/** The change and the review type on a row's muted second line. */
 function secondaryLine(entry: ReviewEntry): string {
-  return entry.label === undefined ? entry.change : `${entry.change} · ${entry.label}`
+  return `${entry.change} · ${entry.title ?? entry.definition}`
 }
 
 /** The bounded finding-class summary for a settled row. */
@@ -147,9 +155,9 @@ function settledDetail(
   return { summary, ...(classes === '' ? {} : { classes }) }
 }
 
-/** One row: title, the change it reviews, the status chip, and the detail. */
+/** One row: the unit or task under review, the change, the status chip, and the detail. */
 export function reviewRowView(entry: ReviewEntry, t: (key: string) => string): ReviewRowView {
-  const title = entry.title ?? entry.definition
+  const title = entry.label ?? entry.title ?? entry.definition
   const secondary = secondaryLine(entry)
   if (entry.state === 'settled') {
     return {
