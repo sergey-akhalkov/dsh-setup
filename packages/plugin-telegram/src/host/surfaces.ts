@@ -278,16 +278,21 @@ export function assistantTextOfTurn(
   return assistantTextMessageOfTurn(events, turn)?.text
 }
 
-/** The highest turn that started and has not ended in a session log. */
-export function openTurnOf(events: readonly SessionEventLike[]): number | undefined {
+/** Every turn that started and has not ended in a session log. */
+export function openTurnsOf(events: readonly SessionEventLike[]): number[] {
   const open = new Set<number>()
   for (const event of events) {
     if (!isRecord(event.data) || typeof event.data.turn !== 'number') continue
     if (event.type === 'turn/start') open.add(event.data.turn)
     else if (event.type === 'turn/end') open.delete(event.data.turn)
   }
+  return [...open]
+}
+
+/** The highest turn that started and has not ended in a session log. */
+export function openTurnOf(events: readonly SessionEventLike[]): number | undefined {
   let highest: number | undefined
-  for (const turn of open) {
+  for (const turn of openTurnsOf(events)) {
     if (highest === undefined || turn > highest) highest = turn
   }
   return highest

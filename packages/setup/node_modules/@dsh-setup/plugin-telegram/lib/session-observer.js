@@ -1,4 +1,4 @@
-import { assistantTextMessageOf, assistantTextMessageOfTurn, errorMessageOf, isRootSession, openTurnOf, turnEndOf, } from './surfaces.js';
+import { assistantTextMessageOf, assistantTextMessageOfTurn, errorMessageOf, isRootSession, openTurnsOf, turnEndOf, } from './surfaces.js';
 import { TelegramError } from './telegram-client.js';
 import { displayTitle } from './title.js';
 /** Observes root sessions only; subagent and fork children stay silent. */
@@ -218,6 +218,9 @@ export class SessionObserver {
             return;
         const sessionId = session.id;
         const title = this.options.titleFor(sessionId);
+        // After a reload the local turn map is empty; restore every outstanding turn
+        // from history before a turn end can advance the closed-turn watermark.
+        this.recoverOutstandingTurns(session);
         const suspensionChanged = suspensionAtArrival !== undefined && this.options.suspension?.() !== suspensionAtArrival;
         const eventTurn = readTurn(event);
         if (eventTurn !== undefined && this.isStaleTurn(sessionId, eventTurn))
@@ -237,16 +240,7 @@ export class SessionObserver {
             // The unload may have happened while a cold topic lookup was in flight.
             if (this.stopped)
                 return;
-            // After a reload the local open-turn map is empty; recover every outstanding
-            // turn from the session history so markers and /stop stay accurate.
             const started = this.startedTurnsFor(sessionId);
-            if (event.type !== 'turn/start') {
-                const recovered = openTurnOf(session.snapshotEvents());
-                if (recovered !== undefined) {
-                    started.add(recovered);
-                    this.openTurns.set(sessionId, this.highestStarted(sessionId) ?? recovered);
-                }
-            }
             const openTurn = this.openTurns.get(sessionId);
             const marker = event.type === 'turn/start' ||
                 event.type === 'step/start' ||
@@ -300,46 +294,52 @@ export class SessionObserver {
         // Close the turn before any send so a duplicate end cannot run it twice.
         const closed = this.closedTurns.get(sessionId) ?? -1;
         this.closedTurns.set(sessionId, Math.max(closed, end.turn));
-        this.pruneErrorDecisions(sessionId, end.turn - 1);
-        // Only the turn-end arrival gate refuses the completion: a generation toggle
-        // with no refused identity still leaves the outbox gate to decide at dispatch.
-        const suspendedAtEnd = closedAtArrival;
-        if (end.kind === 'completed') {
-            const final = assistantTextMessageOfTurn(session.snapshotEvents(), end.turn);
-            const text = final?.text ?? '(the turn completed without assistant text)';
-            // A message this turn already delivered, refused, or left uncertain is
-            // never repeated by the completion.
-            if (final !== undefined &&
-                streamed?.turn === end.turn &&
-                handled(streamed, final.messageId)) {
+        // Retire this turn's claim only at its own close; an older overlapping turn
+        // keeps its decision until its paired end arrives.
+        try {
+            // Only the turn-end arrival gate refuses the completion: a generation toggle
+            // with no refused identity still leaves the outbox gate to decide at dispatch.
+            const suspendedAtEnd = closedAtArrival;
+            if (end.kind === 'completed') {
+                const final = assistantTextMessageOfTurn(session.snapshotEvents(), end.turn);
+                const text = final?.text ?? '(the turn completed without assistant text)';
+                // A message this turn already delivered, refused, or left uncertain is
+                // never repeated by the completion.
+                if (final !== undefined &&
+                    streamed?.turn === end.turn &&
+                    handled(streamed, final.messageId)) {
+                    return;
+                }
+                if (suspendedAtEnd) {
+                    this.options.warn?.(`completion refused for ${sessionId}: delivery is suspended`);
+                    return;
+                }
+                await this.sendCompletion(sessionId, end.turn, text, title, true);
                 return;
             }
+            if (end.kind !== 'error')
+                return;
+            // A paired `agent/error` and turn-end error produce exactly one message.
+            if (this.errorDecision(sessionId, end.turn) !== undefined)
+                return;
             if (suspendedAtEnd) {
-                this.options.warn?.(`completion refused for ${sessionId}: delivery is suspended`);
+                this.refuseErrorNotice(sessionId, end.turn);
                 return;
             }
-            await this.sendCompletion(sessionId, end.turn, text, title, true);
-            return;
+            const reason = end.errorText === undefined ? '' : `: ${end.errorText}`;
+            const text = `❌ Session error (${sessionName(title)})${reason}`;
+            if (!this.options.outbox.deliveryEnabled ||
+                this.options.topics.currentThreadId(sessionId) === undefined) {
+                this.decideError(sessionId, end.turn, 'retained');
+            }
+            else {
+                this.decideError(sessionId, end.turn, 'sent');
+            }
+            await this.sendCompletion(sessionId, end.turn, text, title);
         }
-        if (end.kind !== 'error')
-            return;
-        // A paired `agent/error` and turn-end error produce exactly one message.
-        if (this.errorDecision(sessionId, end.turn) !== undefined)
-            return;
-        if (suspendedAtEnd) {
-            this.refuseErrorNotice(sessionId, end.turn);
-            return;
+        finally {
+            this.retireErrorDecision(sessionId, end.turn);
         }
-        const reason = end.errorText === undefined ? '' : `: ${end.errorText}`;
-        const text = `❌ Session error (${sessionName(title)})${reason}`;
-        if (!this.options.outbox.deliveryEnabled ||
-            this.options.topics.currentThreadId(sessionId) === undefined) {
-            this.decideError(sessionId, end.turn, 'retained');
-        }
-        else {
-            this.decideError(sessionId, end.turn, 'sent');
-        }
-        await this.sendCompletion(sessionId, end.turn, text, title);
     }
     /** Send to the live thread now, or retain one completion until the topic activates. */
     async sendCompletion(sessionId, turn, text, title, format = false) {
@@ -352,7 +352,24 @@ export class SessionObserver {
             this.retainCompletion(sessionId, turn, text, title, format);
             return;
         }
-        await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), text, { maxChars: this.options.maxTextChars, ...(format ? { format: 'html' } : {}) });
+        try {
+            const sent = await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), text, { maxChars: this.options.maxTextChars, ...(format ? { format: 'html' } : {}) });
+            if (sent)
+                return;
+        }
+        catch (error) {
+            // A suspension, or a missing thread whose repair closed delivery, defers
+            // the text; an archived mapping and an unknown outcome are never retried.
+            if (!(error instanceof TelegramError) ||
+                (error.code !== 'suspended' && error.code !== 'thread-not-found')) {
+                throw error;
+            }
+        }
+        // A cancelled dispatch or a deferred send keeps the completion for the next
+        // activation or delivery resume.
+        if (this.stopped || this.options.topics.isArchived(sessionId))
+            return;
+        this.retainCompletion(sessionId, turn, text, title, format);
     }
     /** Forward one assistant text message, at most once per message identity. */
     async forwardAssistantText(sessionId, message) {
@@ -422,6 +439,17 @@ export class SessionObserver {
     streamedKey(sessionId, turn) {
         return `${sessionId}\u0000${String(turn)}`;
     }
+    /** Seed the open-turn state from history once per observer lifetime (a reload). */
+    recoverOutstandingTurns(session) {
+        if (this.startedTurns.has(session.id))
+            return;
+        const started = this.startedTurnsFor(session.id);
+        for (const turn of openTurnsOf(session.snapshotEvents()))
+            started.add(turn);
+        const highest = this.highestStarted(session.id);
+        if (highest !== undefined)
+            this.openTurns.set(session.id, highest);
+    }
     /** The started-turn set for one session. */
     startedTurnsFor(sessionId) {
         const current = this.startedTurns.get(sessionId);
@@ -465,14 +493,12 @@ export class SessionObserver {
         decisions.set(turn, decision);
         return true;
     }
-    pruneErrorDecisions(sessionId, belowTurn) {
+    /** Retire one turn's claim at its own close; older outstanding turns keep theirs. */
+    retireErrorDecision(sessionId, turn) {
         const decisions = this.errorDecisions.get(sessionId);
         if (decisions === undefined)
             return;
-        for (const turn of [...decisions.keys()]) {
-            if (turn <= belowTurn)
-                decisions.delete(turn);
-        }
+        decisions.delete(turn);
         if (decisions.size === 0)
             this.errorDecisions.delete(sessionId);
     }

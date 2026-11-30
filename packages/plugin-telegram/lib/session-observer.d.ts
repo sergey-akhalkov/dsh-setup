@@ -76,6 +76,8 @@ export declare class SessionObserver {
     /** The keyed handled-message state for one turn; another turn keeps its own. */
     private streamedTurn;
     private streamedKey;
+    /** Seed the open-turn state from history once per observer lifetime (a reload). */
+    private recoverOutstandingTurns;
     /** The started-turn set for one session. */
     private startedTurnsFor;
     /** The highest still-open turn for one session. */
@@ -85,7 +87,8 @@ export declare class SessionObserver {
     private errorDecision;
     /** Claim one turn's error decision; false when it was already decided. */
     private decideError;
-    private pruneErrorDecisions;
+    /** Retire one turn's claim at its own close; older outstanding turns keep theirs. */
+    private retireErrorDecision;
     /**
      * Keep the latest completion per turn and trigger the creation whose success
      * flushes it, so a mapping left `creating` by a reload or a failed retry still
