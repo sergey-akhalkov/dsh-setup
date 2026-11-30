@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -83,7 +83,7 @@ import {
   requestMainStep,
   type ToolRunner,
 } from './executors.js'
-import { type FsChangeWatcher, startFsChangeWatcher } from './fs-change.js'
+import { type FsChangeWatcher, isInside, startFsChangeWatcher } from './fs-change.js'
 import {
   authorizationWriteDecision,
   evaluateIntakeGate,
@@ -1918,12 +1918,24 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   const isDueRow = (value: unknown): value is ReviewDueEntry => {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
     const row = value as Record<string, unknown>
+    const optionalString = (input: unknown): boolean =>
+      input === undefined || typeof input === 'string'
+    const stringList = (input: unknown): boolean =>
+      input === undefined ||
+      (Array.isArray(input) && input.every((entry) => typeof entry === 'string'))
     return (
       typeof row.session === 'string' &&
       typeof row.change === 'string' &&
       typeof row.definition === 'string' &&
       (row.unit === 'spec' || row.unit === 'tasks' || row.unit === 'integration') &&
-      typeof row.command === 'string'
+      typeof row.command === 'string' &&
+      optionalString(row.label) &&
+      optionalString(row.unitKey) &&
+      optionalString(row.title) &&
+      optionalString(row.digest) &&
+      optionalString(row.since) &&
+      stringList(row.sessions) &&
+      stringList(row.covered)
     )
   }
   const persistDueReviews = (workspace: string): void => {
@@ -1932,12 +1944,21 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     const next = previous
       .catch(() => undefined)
       .then(async () => {
-        await mkdir(join(workspace, '.dsh', 'workflows'), { recursive: true }).catch(
+        const directory = join(workspace, '.dsh', 'workflows')
+        await mkdir(directory, { recursive: true }).catch(() => undefined)
+        // The cache is workspace state: never follow a linked parent or
+        // destination out of the workspace, and replace the file atomically.
+        const workspaceReal = await realpath(workspace).catch(() => undefined)
+        const directoryReal = await realpath(directory).catch(() => undefined)
+        if (workspaceReal === undefined || directoryReal === undefined) return
+        if (!isInside(workspaceReal, directoryReal)) return
+        const target = join(directoryReal, 'due.json')
+        if (!isInside(workspaceReal, target)) return
+        const temporary = `${target}.${String(process.pid)}.${String(Date.now())}.tmp`
+        await writeFile(temporary, `${JSON.stringify({ v: 1, rows })}\n`, 'utf8').catch(
           () => undefined,
         )
-        await writeFile(dueFile(workspace), `${JSON.stringify({ v: 1, rows })}\n`, 'utf8').catch(
-          () => undefined,
-        )
+        await rename(temporary, target).catch(() => undefined)
       })
     dueWrites.set(workspace, next)
   }
