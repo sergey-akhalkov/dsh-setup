@@ -11,27 +11,36 @@ finished work, and there is no way to inspect what a running reviewer was asked.
 ## What Changes
 
 - Replace the read-only `Reviews · N` seat with an interactive `N reviews` item (singular
-  `1 review`) matching the subagent/background-job trigger: the shell's 14px ongoing spinner while
-  a review starts or runs, a static review glyph otherwise, and the same 28px height, 12px
-  typography, spacing, hover, and narrow-width collapse. The item is always present; `0 reviews`
-  opens an empty panel.
+  `1 review`) matching the subagent/background-job trigger: the shell's 14px ongoing spinner only
+  while a review starts or runs, a static review glyph otherwise, and the same 28px height, 12px
+  typography, spacing, hover, and narrow-width collapse. The item shows the live and waiting count
+  when any review is open, otherwise the retained settled count, and it renders nothing — no
+  `0 reviews`, no space — when no visible review exists.
 - Clicking the item opens an anchored popover (the background-jobs pattern) that lists reviews
-  newest-first. Each row is two lines — the review title and the change/spec under review — with a
-  status chip (`running` with the spinner, `waiting`, `PASS`, `FINDINGS`, `ERROR`), a chevron, and a
-  per-row dismiss control. A row expands to the settled verdict summary (finding count and repeated
-  finding classes) or, while running or waiting, the bounded input prompt (monospace, scrollable,
-  with a copy action). "Clear finished" removes the retained settled rows. The panel has a focus
-  trap, Escape and outside-pointer dismissal, `aria-expanded`/`aria-controls`, row keyboard
-  movement, and reduced-motion handling.
+  newest-first by start time. Each row is two lines — the unit or task under review, then the change
+  and review type — with a status chip (`running` with the spinner, `waiting`, `PASS`, `FINDINGS`,
+  `ERROR`), a chevron, and a per-row dismiss control. A row expands to the settled verdict summary
+  (finding count and repeated finding classes) or, while running, the bounded assignment preview
+  (monospace, scrollable, with a copy action). A waiting row shows a pending message without a copy
+  action, and a settlement never carries the preview. "Clear finished" removes the retained settled
+  rows. The panel has a focus trap, Escape and outside-pointer dismissal, `aria-expanded`/
+  `aria-controls` (the first visible control on open), row keyboard movement, and reduced-motion
+  handling; clearing or dismissing the last visible row closes the panel and moves focus to the
+  nearest surviving header control.
 - Keep settled reviews in the panel instead of dropping them on settlement: the host retains a
-  bounded newest-first tail (20 per workspace) of recent settlements in memory, and the client
-  remembers dismissals by run id plus status in guarded local storage, so a cleared review that
-  settles again reappears. New reviews appear at the top.
+  bounded in-memory tail of recent settlements and merges it with the durable per-unit records into
+  a 200-entry feed selected by settlement time, newest first. The durable store keeps one latest
+  record per unit, so a restart restores that latest record, not every past run of the unit. The
+  client remembers dismissals by run id plus status in guarded local storage, one entry per
+  signature so concurrent tabs cannot overwrite each other's dismissal, capped at 200 and synced
+  across mounted controls; a cleared review that settles again reappears. New reviews appear at the
+  top.
 - Extend the review feed minimally: each live entry may carry the installed definition title and a
-  bounded, path/credential-redacted excerpt of the running attempt's rendered prompt; a new
+  bounded, path/credential-redacted excerpt of the running attempt's rendered assignment; a new
   `settled` array carries verdict, finding count, repeated class/count pairs, settlement time, and
-  title. The route stays the trust boundary and still exposes no workspace path, full prompt,
-  findings text, or diff.
+  title. Disk-derived run id, session, and definition are validated against their producer formats,
+  and one malformed record never hides the valid history. The route stays the trust boundary and
+  still exposes no workspace path, full prompt, findings text, or diff.
 - No review start, scheduling, record, verdict, gate, or archive behavior changes. The panel is
   read-only and reuses the existing shared poll.
 

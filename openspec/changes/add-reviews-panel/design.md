@@ -28,19 +28,27 @@ overriding its base sizing.
 
 ## Decision 2 — durable settlements, client-only dismissals
 
-The live route only knows pending runs, so the host feed merges three sources: the in-memory
-settlements reported by the scheduler (including every terminal ERROR written before admission), the
-terminal records under `.dsh/workflows/records/**`, and the durable scan's bound of 200 entries.
-Settlements are keyed by run id, ordered newest settlement first, and capped at 200; a discarded or
-fenced run is never treated as a PASS. The disk scan is bounded (1,000 files, depth 6), stays inside
-the workspace via `readWorkspaceFile`, and is cached briefly so a 4-second poll does not re-read the
-tail. A restart therefore keeps the owner's review history. The client remembers a dismissal as a
-run id plus status signature in guarded local storage
-(`dsh-setup-workflows-reviews-dismissed`, at most 200 entries); writes merge the latest persisted
-value and notify every mounted control, and a cross-tab storage event applies the same set. Because
-the signature includes the status, a live review dismissed while running reappears when it settles; a
-settled review that is dismissed stays hidden until a new settlement of that run id. "Clear finished"
-appends every visible settled row's signature.
+The live route only knows pending runs, so the host feed merges the in-memory settlements reported by
+the scheduler (including every terminal ERROR written before admission) with the terminal records
+under `.dsh/workflows/records/**`. The two sources are deduplicated by run id, selected by settlement
+time, and capped at 200. The durable store writes one latest record per unit (`<phase>.json` or
+`tasks/<taskId>.json`), so it can restore only the latest surviving settlement of each unit; the
+in-memory tail carries the current host session's recent settlements. A discarded or fenced run is
+removed from the tail and the disk cache as soon as the discard is observed, so a cached or in-flight
+scan started before the discard cannot serve its PASS. The disk scan reads the 1,000 most recently
+modified record files of up to 10,000 scanned files (depth 6), stays inside the workspace via
+`readWorkspaceFile`, and caches briefly so a 4-second poll does not re-read the tail; a malformed
+record is skipped and never fails the scan. A restart therefore keeps the latest surviving review per
+unit.
+
+The client remembers a dismissal as a run id plus status signature in guarded local storage, writing
+one storage entry per signature so two tabs dismissing different rows cannot overwrite each other;
+reads merge every entry, keep the newest 200, and a cross-tab storage event applies the same set. The
+settled signature is run id plus verdict, the identity the in-memory and the durable form share, so
+restoring a settlement from its record does not resurrect a dismissed row. Because the signature
+includes the status, a live review dismissed while running reappears when it settles, and a settled
+run that later settles with a different verdict reappears. "Clear finished" appends every visible
+settled row's signature.
 
 ## Decision 3 — one feed, bounded data, route remains the trust boundary
 
@@ -54,8 +62,11 @@ only until settlement, clears it when a retry has no new preview, and releases i
 settled entries never carry `prompt`. Titles, labels, and previews pass a workspace-aware,
 credential-aware redaction (the exact workspace is replaced first so a path adjacent to punctuation
 still matches, then the shared sanitizer redacts credentials and applies the length cap). The route
-re-applies the redaction at its boundary. No workspace path, full prompt, findings text, or diff is
-exposed.
+re-applies the redaction at its boundary. Disk-derived `runId`, `session`, and `definition` are
+validated against their producer formats before a row is built; a record whose identity looks like a
+path is skipped, and the route re-applies the check, so a malformed record cannot leak the workspace
+path. A file that fails to decode is skipped without failing the scan. No workspace path, full
+prompt, findings text, or diff is exposed.
 
 ## Decision 4 — a pure view model under a thin React shell
 
@@ -74,7 +85,7 @@ browser's local storage for this origin. Data loss is limited to the dismissal l
 re-read from durable records. The sensitive-data risk is bounded to the running reviewer preview and
 the definition title, both redacted and bounded by the workspace-aware sanitizer review records use.
 A failure in this chrome must not block the app: the panel renders from the existing poll, and an
-absent or malformed feed reads as `0 reviews`. Inside that posture, a mistake that exposes a
+absent or malformed feed renders no seat. Inside that posture, a mistake that exposes a
 workspace path or an unbounded prompt is still P0; a visual mismatch with the subagent/job control or
 a lost dismissal is P1.
 
@@ -84,9 +95,10 @@ a lost dismissal is P1.
   fixed containing block (`transform`, `filter`, `contain`, `will-change`), the panel can be clipped;
   the measured placement keeps normal headers usable, and the approved path is a primitive portal or
   a real `react-dom` dependency if the host ever needs one.
-- The durable scan is bounded (1,000 files, depth 6, 200 retained) and cached for five seconds. A
-  workspace with more than 1,000 terminal records reports the most recent files' settlements, not a
-  complete archive.
+- The durable scan reads the 1,000 most recently modified of up to 10,000 scanned record files, depth
+  6, and caches for five seconds. A workspace above the scanned bound reports the newest of what it
+  scanned, not a complete archive; the store's one-file-per-unit shape also limits a restart to the
+  latest settlement of each unit.
 - Rollback is restoring the read-only seat and dropping the `settled` array; the route addition and
   the record scan are additive.
 
