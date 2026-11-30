@@ -21,6 +21,7 @@ import {
   decideArchiveAuthorization,
   type WorkflowsArchiveGateService,
 } from './archive-authorization.js'
+import { createBatchClaims } from './batch-claims.js'
 import { CHANGE_NAME, isNonArchiveOpenSpecCommand, parseArchiveCommand } from './command-parse.js'
 import { runWorkflowCommand, type WorkflowCommandHost } from './commands.js'
 import { buildConditionContext, conditionNeedsWorktree, evaluateConditions } from './condition.js'
@@ -1021,6 +1022,70 @@ function sectionCommandFits(change: string, unit: ReviewUnit): boolean {
 }
 
 /**
+ * The due rows one change's evaluated lane units report, in the row shape the
+ * close advertises: a section row only when its explicit command fits, otherwise
+ * one row per missing task.
+ */
+function taskDueRowsOf(
+  sessionId: string,
+  change: string,
+  title: string,
+  units: readonly ReviewUnit[],
+): ReviewDueEntry[] {
+  const rows: ReviewDueEntry[] = []
+  const add = (
+    unitKey: string,
+    label: string,
+    covered: readonly string[],
+    selector: string,
+  ): void => {
+    rows.push({
+      session: sessionId,
+      change,
+      definition: 'task-review',
+      unit: 'tasks',
+      unitKey,
+      label,
+      covered,
+      title,
+      command: reviewStartCommand(change, 'task-review', selector),
+    })
+  }
+  for (const unit of units) {
+    if (unit.settled !== undefined) continue
+    const section = unit.section
+    if (section !== undefined && sectionCommandFits(change, unit)) {
+      add(
+        `section:${sectionRecordId(section.key)}`,
+        section.title,
+        unit.covered.map((task) => task.id),
+        `section: ${JSON.stringify(sectionRecordId(section.key))}`,
+      )
+    } else if (section !== undefined) {
+      for (const task of unit.missing) {
+        add(
+          `task:${task.id}`,
+          `${task.number} ${task.text}`,
+          [task.id],
+          `task: ${JSON.stringify(task.id)}`,
+        )
+      }
+    } else {
+      const task = unit.missing[0]
+      if (task !== undefined) {
+        add(
+          `task:${task.id}`,
+          `${task.number} ${task.text}`,
+          [task.id],
+          `task: ${JSON.stringify(task.id)}`,
+        )
+      }
+    }
+  }
+  return rows
+}
+
+/**
  * The live task-review runs that cover a unit as it is now. A normal section
  * identity dispatches one run over every checked task, so only a run covering
  * all of them (approved included) covers the lane. The oversized fallback and a
@@ -1822,48 +1887,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
    * one debounced scan select the unit once, while a later batch may start it
    * again. Keyed workspace\0definition\0unit; bounded by insertion order.
    */
-  const automaticBatchClaims = new Map<string, number>()
-  /** Queued watcher paths per workspace and batch; a batch's claims end when it drains. */
-  const batchPending = new Map<string, number>()
-  const batchSlot = (workspace: string, batch: number): string =>
-    `${workspace}\u0000${String(batch)}`
-
-  /** Count one watcher path queued for a batch before its evaluation starts. */
-  const beginBatchEvent = (workspace: string, batch: number | undefined): void => {
-    if (batch === undefined) return
-    const slot = batchSlot(workspace, batch)
-    batchPending.set(slot, (batchPending.get(slot) ?? 0) + 1)
-  }
-
-  /** Release a batch's claims once every queued path of that batch has run. */
-  const finishBatchEvent = (workspace: string, batch: number | undefined): void => {
-    if (batch === undefined) return
-    const slot = batchSlot(workspace, batch)
-    const left = (batchPending.get(slot) ?? 1) - 1
-    if (left > 0) {
-      batchPending.set(slot, left)
-      return
-    }
-    batchPending.delete(slot)
-    for (const [key, claimed] of automaticBatchClaims) {
-      if (claimed === batch && key.startsWith(`${workspace}\u0000`)) {
-        automaticBatchClaims.delete(key)
-      }
-    }
-  }
-
-  const claimBatchUnit = (
-    workspace: string,
-    definitionId: string,
-    unitKey: string,
-    batch: number | undefined,
-  ): boolean => {
-    if (batch === undefined) return true
-    const key = `${workspace}\u0000${definitionId}\u0000${unitKey}`
-    if (automaticBatchClaims.get(key) === batch) return false
-    automaticBatchClaims.set(key, batch)
-    return true
-  }
+  /**
+   * One automatic review start per unit per watcher batch: two distinct paths of
+   * one debounced scan select the unit once, while a later batch may start it
+   * again. The claim lives until every queued path of the scan has run.
+   */
+  const batchClaims = createBatchClaims()
   /**
    * Whole-scope units this turn's trigger evaluation skipped (autostart off).
    * The close steers only from this current evaluation, never from retained
@@ -3401,6 +3430,33 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         taskReviewTaskIds.length > 0 && changedName !== undefined
           ? await reviewUnits(workspace, changedName)
           : undefined
+      // A plan edit removes work as well as adds it: reconcile the change's task
+      // rows from the evaluated plan even when no task was newly checked.
+      if (
+        changedName !== undefined &&
+        /(?:^|\/)tasks\.md$/u.test(event.subject) &&
+        storedAuth !== undefined
+      ) {
+        const reconciledUnits =
+          taskReviewUnits ?? (await reviewUnits(workspace, changedName).catch(() => undefined))
+        if (reconciledUnits !== undefined) {
+          const title =
+            (definitionsByWorkspace.get(workspace) ?? []).find(
+              (entry) => entry.id === 'task-review',
+            )?.name ?? 'task-review'
+          dueReviewsByWorkspace.set(
+            workspace,
+            reconcileDueReviews(
+              dueReviewsByWorkspace.get(workspace) ?? [],
+              changedName,
+              'task-review',
+              'tasks',
+              taskDueRowsOf(input.session, changedName, title, reconciledUnits),
+            ),
+          )
+          persistDueReviews(workspace)
+        }
+      }
       const definitionRows: Array<{
         id: string
         matched: boolean
@@ -3525,6 +3581,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             if (definition.trigger.mode === 'shadow') continue
             const suppressedStep = wholeScopeReviewStepOf(definition)
             if (suppressedStep === undefined) continue
+            // A workflow that collects evidence before its review still starts;
+            // only a definition whose activated step is the review is suppressed.
+            if (definition.steps[0]?.executor !== 'review') continue
             if (!triggerEventMatches(definition, definitionEvent)) continue
             const suppressedChange =
               definitionEvent.name ??
@@ -3739,7 +3798,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     // claim lives until every queued path of that scan has run.
                     const claimed =
                       batchUnitKey !== undefined &&
-                      claimBatchUnit(workspace, definition.id, batchUnitKey, event.batch)
+                      batchClaims.claim(workspace, definition.id, batchUnitKey, event.batch)
                     if (batchUnitKey !== undefined && !claimed) {
                       return { ok: false, reason: 'the unit already started in this batch' }
                     }
@@ -3973,7 +4032,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   contextName !== undefined
                 if (
                   batchClaimed &&
-                  !claimBatchUnit(
+                  !batchClaims.claim(
                     workspace,
                     definition.id,
                     `change:${String(contextName)}`,
@@ -4167,7 +4226,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     event: ObservedEvent,
     cancelled?: () => boolean,
   ): Promise<void> => {
-    beginBatchEvent(workspace, event.batch)
+    batchClaims.begin(workspace, event.batch)
     const previous = recordQueues.get(input.session) ?? Promise.resolve()
     const next = previous
       // A stopped turn starts no review: the queued evaluation re-checks the
@@ -4177,7 +4236,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         await recordNow(workspace, input, event, cancelled)
       })
       .catch((error: unknown) => publishListenerError(workspace, error))
-      .finally(() => finishBatchEvent(workspace, event.batch))
+      .finally(() => batchClaims.finish(workspace, event.batch))
     recordQueues.set(input.session, next)
     return next
   }
