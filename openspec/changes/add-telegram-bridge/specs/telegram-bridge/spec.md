@@ -131,11 +131,16 @@ NOT open an inbound listener or a public URL. A `409 Conflict` MUST back off, a 
 
 ### Requirement: One topic per root session
 
-The bridge SHALL create at most one forum topic per root session, persisted as `creating` before the
-call and `active` with the thread id after it. A topic SHALL be created lazily, at the start of the
-session's first root turn, immediately before its first content send, or when the owner selects the
-session in `/sessions`; observing a session start, a title, or `step/start` MUST NOT create one. Live
-mappings MUST NOT be evicted, and a subagent session or fork child MUST get no topic.
+The bridge SHALL own exactly one authoritative forum topic per root session, persisted as `creating`
+before the call and `active` with the thread id after it. A topic SHALL be created lazily, at the
+start of the session's first root turn, immediately before its first content send, or when the owner
+selects the session in `/sessions`; observing a session start, a title, or `step/start` MUST NOT
+create one. Live mappings MUST NOT be evicted, and a subagent session or fork child MUST get no topic.
+
+#### Scenario: A lost creation response leaves the stored thread authoritative
+
+- **WHEN** the first creation created a topic but its response was lost and the recorded retry succeeds
+- **THEN** the stored thread stays the only routing destination and the duplicate is never used
 
 #### Scenario: A root session gets one topic on its first message
 
@@ -441,7 +446,8 @@ recorded turn is current.
 
 Before the first side effect of a fetched page, every authorized action on that page SHALL be staged
 durably. Every authorized prompt SHALL be journaled with exact text, resolved DSH session id, target
-thread, and request identity before admission, together with the next offset as uncommitted.
+thread, request identity, and the update stream that produced it before admission, together with the
+next offset as uncommitted.
 
 #### Scenario: Crash yields one prompt
 
@@ -455,7 +461,9 @@ thread, and request identity before admission, together with the next offset as 
 
 ### Requirement: Offset settlement
 
-The offset SHALL advance only across a contiguous prefix of settled updates, and an entry SHALL
+The offset SHALL advance only across a contiguous prefix of settled updates in the current update
+stream; an entry staged under an earlier stream SHALL be restored and replayed without moving the
+current stream's cursor. An entry SHALL
 retire only after the target session's flush resolves true. A permanently invalid request SHALL be
 consumed once without blocking the offset.
 

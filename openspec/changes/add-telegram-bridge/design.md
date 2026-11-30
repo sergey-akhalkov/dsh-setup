@@ -46,8 +46,9 @@ stop; one bot per machine; no inbound exposure; inert without configuration.
 A topic is the session's home: its name carries the title and state, notifications land there, and
 `message_thread_id` routes a reply to exactly that session. Topics give per-session mute and
 separate history. A topic is created lazily — at the start of the session's first root turn, on the
-owner's selection of a cold session in the panel, or immediately before the first assistant message
-is delivered when no turn start was observed — so a session that never runs a turn never leaves an
+owner's selection of a cold session in the panel, or immediately before the first outbound content
+when the session has no live topic — so a session that never runs a turn and never sends content
+leaves no
 empty topic in the group. Observing a session start, a title, or a `step/start` updates only an
 existing topic.
 
@@ -58,6 +59,12 @@ every authorized action on that page — prompt text and target, command, callba
 durably, so Telegram's 24-hour update retention cannot lose a command after a longer outage. The
 offset advances only across a contiguous prefix of settled updates, and the journal drain runs before
 polling.
+
+Telegram can restart its update numbering after a long quiet period, so the state records the update
+stream that produced each staged entry, receipt, cursor, and request identity. A reset opens a new
+stream at the first returned id; pending entries from every stream are restored and replayed, and the
+polling cursor advances only from the settled prefix of the current stream. The last received update
+time survives binding and rebinding, so a quiet week after `/start` is still detected as a reset.
 
 ### 3. Notifications are new messages; status edits are quiet
 
@@ -78,9 +85,11 @@ for the state marker and truncated to Telegram's 128-character limit. An unknown
 loss, host exit) is retried at most once, at the next start or after connectivity recovers in the
 same host, and the retry is recorded as consumed before it is issued, so a crash during the retry
 cannot produce a third automatic attempt; a second unknown outcome marks the session failed and the
-panel offers an explicit retry, so no automatic loop runs. Because Telegram offers no listing or idempotency key, a duplicate is possible,
-so the state records that and the documentation tells the owner to delete it while the stored topic
-stays authoritative. A subagent session or fork child never gets a topic.
+panel offers an explicit retry, so no automatic loop runs. Because Telegram offers no listing or
+idempotency key, a duplicate is possible. The guarantee is one authoritative routing destination per
+root session, not one physical topic: the state records the authoritative thread, and the
+documentation tells the owner to delete the duplicate. A subagent session or fork child never gets a
+topic.
 Live mappings are never evicted; only archived mappings may be retired at the cap. A missing thread
 (`400 message thread not found`) creates one replacement.
 
@@ -110,7 +119,10 @@ is required. A question whose `intent` is an approval presents its required scop
 action button and refuses free text. Multi-select and multi-question calls resolve on a complete
 batch. A form that exceeds
 both the keyboard and one message's text budget is split across messages with stable numbers and one
-call identity. A pending question is answered later only after a passive log check and
+call identity. When such a split form contains an approval-intent question, the approval keeps its
+button on the last part and the ordinary questions keep the numbered lines; the button decision and
+the numbered answers form one complete batch, and a numbered reply that leaves the approval unanswered
+is refused. A pending question is answered later only after a passive log check and
 `sessionController.resolveAgent`; a closed call leaves the session asleep.
 
 ### 8. Inbound routing classifies actionable replies first

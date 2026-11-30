@@ -292,6 +292,7 @@ describe('session observation and topics', () => {
       new Promise((resolve) => {
         release = resolve
       })
+    const sendResolved = vi.spyOn(harness.outbox, 'sendResolved')
     const message = assistant(1, 'arrived before the close')
     harness.observer.observe(session, message)
     await waitFor(() => release !== undefined)
@@ -299,8 +300,53 @@ describe('session observation and topics', () => {
     release?.({ message_thread_id: 7, name: 'late topic' })
     await harness.observer.idle()
     await harness.outbox.idle()
+    expect(sendResolved).not.toHaveBeenCalled()
     expect(harness.telegram.sent).toEqual([])
     expect(harness.warnings.some((line) => line.includes('suspended'))).toBe(true)
+  })
+
+  it('sends nothing when the same text was refused during its creation', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Repeated refusal')
+    let release: ((value: { message_thread_id: number; name: string }) => void) | undefined
+    harness.telegram.createForumTopic = () =>
+      new Promise((resolve) => {
+        release = resolve
+      })
+    const sendResolved = vi.spyOn(harness.outbox, 'sendResolved')
+    const message = assistant(1, 'refused twice', 15)
+    harness.observer.observe(session, message)
+    await waitFor(() => release !== undefined)
+    harness.state.setAudience(false, 'suspended')
+    harness.observer.observe(session, message)
+    harness.state.setAudience(true)
+    release?.({ message_thread_id: 7, name: 'late topic' })
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(sendResolved).not.toHaveBeenCalled()
+    expect(harness.telegram.sent).toEqual([])
+  })
+
+  it('sends nothing when the session is archived while first-text creation is pending', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Archived mid-creation')
+    let release: ((value: { message_thread_id: number; name: string }) => void) | undefined
+    harness.telegram.createForumTopic = () =>
+      new Promise((resolve) => {
+        release = resolve
+      })
+    const sendResolved = vi.spyOn(harness.outbox, 'sendResolved')
+    const message = assistant(1, 'archived while creating')
+    harness.observer.observe(session, message)
+    await waitFor(() => release !== undefined)
+    harness.observer.archive('session-a')
+    release?.({ message_thread_id: 7, name: 'late topic' })
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(sendResolved).not.toHaveBeenCalled()
+    expect(harness.telegram.sent).toEqual([])
   })
 
   it('starts typing on first-text activation for a turn that started while suspended', async () => {

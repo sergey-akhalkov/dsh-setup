@@ -443,6 +443,9 @@ export class SessionObserver {
                     return;
                 }
             }
+            // The creation awaited: the same identity may have been refused meanwhile.
+            if (handled(streamed, message.messageId))
+                return;
             // Queue through the live resolver so a topic that activates before the FIFO
             // slot is not lost; an undefined resolution cancels instead of misrouting.
             const sent = await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), message.text, { maxChars: this.options.maxTextChars, format: 'html' });
