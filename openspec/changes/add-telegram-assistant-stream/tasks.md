@@ -92,4 +92,6 @@ state field, so no shared contract is serialized before the lane starts.
 - [x] 11.8 Test that a retained newer error and an older fallback that overtakes it while its send is held each arrive exactly once ("keeps each notice when an older fallback overtakes a retained newer error").
 - [x] 11.9 Recover the open turn from session history before selecting the agent-error marker, and test an agent error arriving first after a reload sends the working marker with the new title ("keeps the working marker for an agent error arriving first after a reload").
 - [x] 11.10 Test that an older turn ending first after a reload adopts the new title with the working marker and leaves the later turn open ("keeps a later turn open when an older turn ends first after a reload").
-- [ ] 11.11 Run the final full handoff gate on the merged revision: `pnpm check` and `pnpm gen:check`.
+- [x] 11.11 Drive the normal topic-creation path from `flushCompletion` when a retained completion has no topic record after suspension, and test bridge recovery creates the topic and delivers the fallback exactly once ("creates a topic on recovery for a completion retained before creation").
+- [x] 11.12 Test the documented deferred-dispatch path through bridge recovery: a held outbox slot, the gate closing before dispatch, then recovery delivering the fallback exactly once ("defers a completion whose dispatch gate closes and delivers it on bridge recovery").
+- [ ] 11.13 Run the final full handoff gate on the merged revision: `pnpm check` and `pnpm gen:check`.

@@ -139,9 +139,26 @@ export class SessionObserver {
         const queue = this.pendingCompletions.get(sessionId);
         if (queue === undefined || queue.length === 0)
             return;
-        const target = threadId ?? this.options.topics.currentThreadId(sessionId);
-        if (target === undefined || !this.options.outbox.deliveryEnabled)
+        if (!this.options.outbox.deliveryEnabled)
             return;
+        const target = threadId ?? this.options.topics.currentThreadId(sessionId);
+        if (target === undefined) {
+            // Suspension can retain a completion before its topic record exists, so a
+            // recorded-retry pass never sees it; drive the normal creation path here.
+            if (this.options.topics.record(sessionId) === undefined) {
+                void this.options.topics
+                    .ensure(sessionId, this.options.titleFor(sessionId))
+                    .then((topic) => {
+                    const created = topic?.threadId;
+                    if (created !== undefined && created !== null)
+                        this.flushCompletion(sessionId, created);
+                })
+                    .catch((error) => {
+                    this.options.warn?.(`topic activation failed: ${errorMessageOf(error)}`);
+                });
+            }
+            return;
+        }
         this.flushing.add(sessionId);
         // A running newer turn keeps its working marker and typing on activation.
         const marker = this.openTurns.get(sessionId) !== undefined ? 'working' : 'idle';
