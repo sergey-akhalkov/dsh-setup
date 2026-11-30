@@ -876,8 +876,7 @@ it('does not authorize an assumption when redaction hides a consequence', async 
           options: [
             {
               label: DEFAULT_LABEL,
-              description:
-                'reads ' + String.fromCharCode(67) + ':\\secrets\\deploy.key before continuing',
+              description: `reads ${String.fromCharCode(67)}:\\secrets\\deploy.key before continuing`,
             },
             { label: 'Use the session context', description: 'slot' },
           ],

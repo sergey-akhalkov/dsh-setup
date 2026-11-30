@@ -809,8 +809,7 @@ export function parseReviewVerdict(
     if (!findings.every((finding) => finding.severity === 'P1')) {
       return {
         ok: false,
-        error:
-          'verdict PASS may carry only P1 findings; report a P0 as FINDINGS',
+        error: 'verdict PASS may carry only P1 findings; report a P0 as FINDINGS',
       }
     }
   }

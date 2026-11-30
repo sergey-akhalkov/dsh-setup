@@ -183,7 +183,7 @@ async function taskReviewRecord(workspace, change, taskId, verdicts) {
             time: record.time,
             verdict: record.verdict,
             findings: record.findings.length,
-            deferredOnly: record.findings.every((finding) => {
+            p1Only: record.findings.every((finding) => {
                 if (typeof finding !== 'object' || finding === null)
                     return false;
                 const entry = finding;
@@ -202,7 +202,7 @@ async function taskReviewRecord(workspace, change, taskId, verdicts) {
     const current = matches[0];
     if (!verdicts.includes(current.verdict))
         return false;
-    if (current.verdict === 'PASS' && current.findings !== 0 && !current.deferredOnly)
+    if (current.verdict === 'PASS' && current.findings !== 0 && !current.p1Only)
         return false;
     if (current.verdict === 'ERROR' &&
         (current.failureClass === 'reviewed-inputs-changed' ||

@@ -241,8 +241,8 @@ async function taskReviewRecord(
     time: string
     verdict: string
     findings: number
-    /** A PASS whose only findings are deferred prior P1 restatements. */
-    deferredOnly: boolean
+    /** A PASS whose only findings are P1 observations. */
+    p1Only: boolean
     failureClass?: string
   }> = []
   for (const name of entries.filter((entry) => entry.endsWith('.json'))) {
@@ -273,7 +273,7 @@ async function taskReviewRecord(
       time: record.time,
       verdict: record.verdict,
       findings: record.findings.length,
-      deferredOnly: record.findings.every((finding) => {
+      p1Only: record.findings.every((finding) => {
         if (typeof finding !== 'object' || finding === null) return false
         const entry = finding as { severity?: unknown }
         return entry.severity === 'P1'
@@ -288,7 +288,7 @@ async function taskReviewRecord(
   })
   const current = matches[0] as (typeof matches)[number]
   if (!verdicts.includes(current.verdict)) return false
-  if (current.verdict === 'PASS' && current.findings !== 0 && !current.deferredOnly) return false
+  if (current.verdict === 'PASS' && current.findings !== 0 && !current.p1Only) return false
   if (
     current.verdict === 'ERROR' &&
     (current.failureClass === 'reviewed-inputs-changed' ||

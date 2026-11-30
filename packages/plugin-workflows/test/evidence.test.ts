@@ -973,10 +973,10 @@ describe('path component normalization', () => {
 describe('record validation through the shared readers', () => {
   const target = { provider: 'codex-subagent', model: 'gpt-6-astra', reasoningEffort: 'xhigh' }
 
-  it('refuses a PASS record that still carries findings', async () => {
+  it('accepts a PASS record carrying only P1 observations and refuses a P0', async () => {
     const workspace = await tempWorkspace()
     const digest = await writeChangeArtifacts(workspace)
-    await writeJson(workspace, '.dsh/workflows/records/spec-review/auth/spec.json', {
+    const record = {
       rule: 'spec-review',
       change: 'auth',
       phase: 'spec',
@@ -986,20 +986,26 @@ describe('record validation through the shared readers', () => {
       findings: [{ severity: 'P1', title: 'x', evidence: 'x', fix: 'x' }],
       time: '2026-01-01T00:00:00.000Z',
       target,
+    }
+    const evidence = {
+      kind: 'record' as const,
+      rule: 'spec-review',
+      change: 'auth',
+      phase: 'spec',
+      scope: 'whole' as const,
+      verdict: 'PASS' as const,
+      digest: 'current',
+    }
+    const path = '.dsh/workflows/records/spec-review/auth/spec.json'
+    await writeJson(workspace, path, record)
+    const observed = await verifyEvidence(evidence, { workspace, values })
+    expect(observed.ok).toBe(true)
+    await writeJson(workspace, path, {
+      ...record,
+      findings: [{ severity: 'P0', title: 'x', evidence: 'x', fix: 'x' }],
     })
-    const result = await verifyEvidence(
-      {
-        kind: 'record',
-        rule: 'spec-review',
-        change: 'auth',
-        phase: 'spec',
-        scope: 'whole',
-        verdict: 'PASS',
-        digest: 'current',
-      },
-      { workspace, values },
-    )
-    expect(result).toMatchObject({ ok: false, failure: { reason: 'record-mismatch' } })
+    const blocked = await verifyEvidence(evidence, { workspace, values })
+    expect(blocked).toMatchObject({ ok: false, failure: { reason: 'record-mismatch' } })
   })
 
   it('refuses a malformed checkpoint record', async () => {

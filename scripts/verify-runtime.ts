@@ -23,10 +23,9 @@
  * outcomes otherwise match.
  *
  * Vitest 5's discovery slashes every discovered path, so a POSIX filename carrying a
- * literal backslash can never name the requested suite. The reporter measures a
- * hardlink (or copy) with a safe name in the same directory and maps the result back to
- * the requested file; a literal backslash in a directory is refused, because a safe-name
- * probe cannot preserve that directory's relative imports.
+ * literal backslash can never name the requested suite. Measuring a copy under a safe
+ * name would certify a different path, so the reporter refuses that selector with exit
+ * code 2 instead.
  *
  * The budget comes from those pairs: the slowest observed value (246 s) plus 25 %
  * gives 308 s, rounded up to 360 s for a busy host. That keeps 46 % headroom over
