@@ -199,6 +199,19 @@ identity set is used on release: a cancelled or failed run removes the scalar ke
 `triggerKeys` entry (`forgetSettledTriggerKey` and the supersede branch), so a later event is eligible
 in the same session without another restart.
 
+### D7 - Load-time adoption supersedes the deferred re-dispatch
+
+D1 assumed the next start path (the model, the close, or the watcher) supplies the resume trigger.
+A dev-host rebuild reloads the plugin while a review is live: the executor child dies, the run
+becomes `interrupted` with the host-ended reason, and the gate drops until some later start path
+fires — often only after the owner notices. The host therefore adopts the stranded run itself: the
+first event after a load scans the workspace's interrupted review runs once and re-dispatches each
+resumable, verdict-less one through the same resume seam under the run lock (same run id, selection
+rebound, live coverage rechecked). The pass is bounded to one attempt per run per load; the queue's
+retry and backoff still govern further attempts, an explicit round keeps its explicit semantics, and
+a user-stopped (`cancelled`) run is never adopted. This supersedes the part of D1 that left
+re-dispatch to a start path; the start-path resume and its fallback are unchanged.
+
 ## Risks / Trade-offs
 
 - A published PASS or FINDINGS misclassified → the class-based recovery and the split crash tests.

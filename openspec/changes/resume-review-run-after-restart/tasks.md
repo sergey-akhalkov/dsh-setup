@@ -44,6 +44,12 @@ the adapter forwarding (`review-snapshot.ts`, `review.ts`, `projection.ts`, `sub
 - [ ] 3.9 Acceptance in a temporary `DSH_HOME` under `%TEMP%`: start a task review on a fake change, kill the host while the review is live, restart, let the close dispatch the due unit, and assert the same run id, the same thread entry, a published verdict, and no supersede write; repeat with another session, another unit key, a published PASS and a published FINDINGS crash window (run settled blocked with the record, no approval), a provider-not-started ERROR (retry still allowed), an intake interrupted before review, a changed checked set, an explicit retry behind an older verdict, and a user stop while the start waits (zero starts). Verify the PASS gate still refuses a FINDINGS close.
 - [ ] 3.10 Run `openspec validate resume-review-run-after-restart --strict`; run `pnpm reviews:check --change resume-review-run-after-restart` before archiving; start the task-review gate for every checked task and archive only after the committed PASS records exist.
 
+## 4. Load-time adoption of a stranded review (lane 3) — `packages/plugin-workflows/src/host/index.ts`, `packages/plugin-workflows/test/review-resume.test.ts`, `docs/workflows.md`
+
+- [ ] 4.1 Adopt once per host load: on the first event for a workspace (after the due cache loads), scan the authenticated runs for `interrupted` review runs with the host-ended reason whose review step is pending, and re-dispatch each resumable, verdict-less one through the resume seam under the run lock (same run id; an explicit round stays explicit; a fallback that would create a fresh run is refused). Bound the pass to one adoption per run per load and leave further attempts to the queue's retry/backoff.
+- [ ] 4.2 Tests: a stranded task-review run resumes with the same run id and one reviewer activation, and no second run exists; a user-stopped (`cancelled`) run is untouched; a run whose coverage moved ends the attempt without creating a fresh run; `reviewAutostart: false` does not suppress an interrupted explicit round but never adopts an automatic one.
+- [ ] 4.3 Document the adoption in the restart paragraph of `docs/workflows.md`: first event after a load, once per run, bounded, explicit versus automatic, user stop untouched.
+
 ### Workflow follow-up
 
 - Run the task-review and spec-review gates for every checked task before archiving; the archive gate requires the committed PASS records.

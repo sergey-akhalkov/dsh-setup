@@ -2,6 +2,29 @@
 
 ## ADDED Requirements
 
+### Requirement: Load-time adoption of a stranded review
+
+On the first event after a host load, the host SHALL adopt each resumable, verdict-less `interrupted`
+review run of its workspace exactly once: it SHALL re-dispatch the run through the resume seam under
+the run lock, keep its run id, recheck the selection and live coverage, and MUST NOT create a second
+run for the unit. An explicit round SHALL stay explicit; a run the user stopped (`cancelled`) MUST
+never be adopted; the queue's retry and backoff SHALL govern further attempts.
+
+#### Scenario: A reloaded host adopts the stranded round
+
+- **WHEN** the host loads with an interrupted, verdict-less review run whose review step is pending
+- **THEN** its first event re-dispatches that run once, and the gate sees a live review without a user start
+
+#### Scenario: A user stop is final
+
+- **WHEN** the run was cancelled by the user before the load
+- **THEN** the load adopts nothing and starts no reviewer
+
+#### Scenario: Adoption refuses a fresh run
+
+- **WHEN** the stranded run no longer matches the current selection or live coverage
+- **THEN** the adoption attempt ends without creating a run, and the next start path decides
+
 ### Requirement: Interrupted review run resume
 
 A review start SHALL resume an interrupted run of the same session, definition, and stable review
