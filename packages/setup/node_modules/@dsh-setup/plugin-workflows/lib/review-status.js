@@ -86,11 +86,13 @@ export function liveReviewCovers(entry, row) {
     const covered = row.covered ?? [];
     if (covered.length === 0 || entry.covered === undefined)
         return false;
-    const live = entry.covered;
+    const live = new Set(entry.covered);
+    const due = new Set(covered);
     if (row.unitKey?.startsWith('section:') === true) {
-        return live.length === covered.length && covered.every((id) => live.includes(id));
+        // Distinct ids on both sides: repeated task text cannot inflate the count.
+        return live.size === due.size && [...due].every((id) => live.has(id));
     }
-    return covered.every((id) => live.includes(id));
+    return [...due].every((id) => live.has(id));
 }
 /**
  * Whether one settlement covers one due row at its obligation identity: the same
@@ -114,7 +116,8 @@ export function settledReviewCovers(entry, row) {
     }
     if (entry.covered !== undefined && row.covered !== undefined) {
         const covered = new Set(entry.covered);
-        return covered.size === row.covered.length && row.covered.every((id) => covered.has(id));
+        const due = new Set(row.covered);
+        return covered.size === due.size && [...due].every((id) => covered.has(id));
     }
     return false;
 }
