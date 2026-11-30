@@ -257,6 +257,11 @@ $SetupPackage = '@dsh-setup/setup'
 $SetupRowsMarker = 'dsh-setup-ponytail'
 $ToolVersion = '1.1.0'
 $ApiVersion = '1.1.0'
+# hindsight-api 1.1.0 hands openai 3.61 an httpx.Timeout, which httpx2 2.17
+# rejects while building the client, so the daemon cannot start. Install the
+# API into the tool environment and cap httpx2 below the type check. Bump this
+# with $ToolVersion: the tool install re-runs only on a version change.
+$ApiDependencyPin = 'httpx2<2.17'
 $TaskName = 'Hindsight embed daemon'
 
 function Write-Step([string]$Message) {
@@ -598,6 +603,18 @@ function Test-EmbedVersion([string]$ToolList, [string]$Version) {
   return $false
 }
 
+# The daemon resolves its own API from PyPI unless the tool environment ships
+# one; the installer-owned copy is what keeps $ApiDependencyPin in force.
+function Test-EmbedApiInstalled([string]$ToolRoot, [string]$Version) {
+  if ([string]::IsNullOrWhiteSpace($ToolRoot)) { return $false }
+  $root = Join-Path $ToolRoot 'hindsight-embed'
+  foreach ($lib in @('Lib', 'lib')) {
+    $dist = Join-Path (Join-Path (Join-Path $root $lib) 'site-packages') ('hindsight_api-' + $Version + '.dist-info')
+    if (Test-Path -LiteralPath $dist) { return $true }
+  }
+  return $false
+}
+
 function Get-EnvLines([string]$Path) {
   if (Test-Path -LiteralPath $Path) {
     return @(Get-Content -LiteralPath $Path)
@@ -716,22 +733,24 @@ function Get-EmbedCommand([string]$UvPath, [bool]$Install) {
   if ($list.ExitCode -ne 0) {
     throw 'uv tool list failed.'
   }
-  $installed = Test-EmbedVersion $list.Output $ToolVersion
-  if (-not $installed) {
-    if (-not $Install) {
-      return $null
-    }
-    Write-Step "Installing hindsight-embed $ToolVersion"
-    $installResult = Invoke-NativeCapture $UvPath @('tool', 'install', ('hindsight-embed==' + $ToolVersion))
-    if ($installResult.ExitCode -ne 0) {
-      throw "uv tool install hindsight-embed failed: $($installResult.Output)"
-    }
-  }
   $toolRoot = ''
   $binRoot = ''
   $toolDir = Invoke-NativeCapture $UvPath @('tool', 'dir')
   if ($toolDir.ExitCode -eq 0) {
     $toolRoot = $toolDir.Output.Trim()
+  }
+  $installed = (Test-EmbedVersion $list.Output $ToolVersion) -and (Test-EmbedApiInstalled $toolRoot $ApiVersion)
+  if (-not $installed) {
+    if (-not $Install) {
+      return $null
+    }
+    Write-Step "Installing hindsight-embed $ToolVersion"
+    $installArguments = @('tool', 'install', ('hindsight-embed==' + $ToolVersion))
+    $installArguments += @('--with', ('hindsight-api==' + $ApiVersion), '--with', $ApiDependencyPin)
+    $installResult = Invoke-NativeCapture $UvPath $installArguments
+    if ($installResult.ExitCode -ne 0) {
+      throw "uv tool install hindsight-embed failed: $($installResult.Output)"
+    }
   }
   $binDir = Invoke-NativeCapture $UvPath @('tool', 'dir', '--bin')
   if ($binDir.ExitCode -eq 0) {
@@ -1332,7 +1351,7 @@ function Test-HindsightReadyFacts($Facts) {
     DatabaseUrlPresent = 'the Hindsight profile has no database URL'
     ApiVersionMatches = 'the Hindsight profile API version differs from the pinned version'
     KeyAvailable = 'no DeepSeek key is available without prompting'
-    ToolPinned = 'hindsight-embed is not installed at the pinned version'
+    ToolPinned = 'hindsight-embed and hindsight-api are not installed at the pinned version'
     AgentConfigPresent = 'the coding-agent configuration is missing'
     CertBundlePresent = 'the TLS trust bundle is missing'
     Healthy = 'the Hindsight daemon is not healthy with a connected database'
@@ -1373,7 +1392,7 @@ function Invoke-HindsightGateSelfTest {
     @{ Name = 'database'; Field = 'DatabaseUrlPresent'; Expected = 'the Hindsight profile has no database URL' },
     @{ Name = 'api version'; Field = 'ApiVersionMatches'; Expected = 'the Hindsight profile API version differs from the pinned version' },
     @{ Name = 'key'; Field = 'KeyAvailable'; Expected = 'no DeepSeek key is available without prompting' },
-    @{ Name = 'tool'; Field = 'ToolPinned'; Expected = 'hindsight-embed is not installed at the pinned version' },
+    @{ Name = 'tool'; Field = 'ToolPinned'; Expected = 'hindsight-embed and hindsight-api are not installed at the pinned version' },
     @{ Name = 'coding agent'; Field = 'AgentConfigPresent'; Expected = 'the coding-agent configuration is missing' },
     @{ Name = 'cert bundle'; Field = 'CertBundlePresent'; Expected = 'the TLS trust bundle is missing' },
     @{ Name = 'health'; Field = 'Healthy'; Expected = 'the Hindsight daemon is not healthy with a connected database' }
@@ -1562,6 +1581,24 @@ function Invoke-HindsightSelfTest {
     }
   }
   Write-Ok 'Version self-test passed'
+  $apiProbe = Join-Path $env:TEMP ('hindsight-api-probe-' + [guid]::NewGuid().ToString('N'))
+  try {
+    $sitePackages = Join-Path (Join-Path (Join-Path $apiProbe 'hindsight-embed') 'Lib') 'site-packages'
+    if (Test-EmbedApiInstalled $apiProbe $ApiVersion) {
+      throw 'API installation self-test accepted a tool root without the API.'
+    }
+    New-Item -ItemType Directory -Force -Path (Join-Path $sitePackages ('hindsight_api-' + $ApiVersion + '.dist-info')) | Out-Null
+    if (-not (Test-EmbedApiInstalled $apiProbe $ApiVersion)) {
+      throw 'API installation self-test did not recognize the pinned hindsight-api.'
+    }
+    if (Test-EmbedApiInstalled $apiProbe '0.0.0-probe') {
+      throw 'API installation self-test accepted another hindsight-api version.'
+    }
+  }
+  finally {
+    Remove-Item -LiteralPath $apiProbe -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  Write-Ok 'API installation self-test passed'
   $duplicate = @(
     'HINDSIGHT_EMBED_API_DATABASE_URL=pg0://old-empty',
     'HINDSIGHT_EMBED_API_DATABASE_URL=pg0://current-populated'

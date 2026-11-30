@@ -71,7 +71,9 @@ The Hindsight phase, after the profile phase:
    and writes the ACL-restricted `%USERPROFILE%\.dsh\hindsight-export.json`; an empty remote keeps
    the export local, a non-empty plain directory is refused instead of being committed by accident,
    and a failed push check refuses the setup;
-3. installs the pinned `hindsight-embed==1.1.0` tool if it is missing or at another version;
+3. installs the pinned `hindsight-embed==1.1.0` tool with its `hindsight-api==1.1.0` runtime when
+   they are missing or at another version, capping `httpx2<2.17` until the API passes a timeout
+   type openai 3.61 accepts (2.17 rejects the `httpx.Timeout` the API builds);
 4. discovers an existing default-profile database, or uses `pg0://hindsight-embed-default` on a
    fresh machine;
 5. writes the default profile to `%USERPROFILE%\.hindsight\embed` with the DeepSeek provider,

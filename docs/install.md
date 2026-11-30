@@ -513,13 +513,14 @@ only mounts the row.
 Prerequisites: Windows PowerShell 5.1+, `uv` on `PATH`, network access, and a DeepSeek API key. The
 key comes from `-DeepSeekApiKey`, `DEEPSEEK_API_KEY`, `%USERPROFILE%\.hindsight\deepseek.key`, the
 existing Hindsight profile, or a secure prompt. The phase installs or updates the pinned
-`hindsight-embed`, configures the daemon and TLS trust, registers the logon start, writes the
-machine-local coding-agent configuration, and verifies a retain/recall round-trip.
+`hindsight-embed` and its `hindsight-api` runtime, configures the daemon and TLS trust, registers the
+logon start, writes the machine-local coding-agent configuration, and verifies a retain/recall
+round-trip.
 
 The phase runs only after the profile phase and its verification, so a plugin update never asks for
 the key or the export location before the plugins are installed. It is skipped, with no prompt and
 no write, when the runtime is already configured and healthy: the default profile and API version
-are current, the pinned tool is installed, a key resolves without prompting, the coding-agent
+are current, the pinned tool and API are installed, a key resolves without prompting, the coding-agent
 configuration and TLS bundle exist, and `/health` reports a healthy connected database. The logon
 task and the export configuration are optional for that decision.
 
