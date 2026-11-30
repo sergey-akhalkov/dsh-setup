@@ -34,7 +34,9 @@ export function orderReviews(entries: readonly ReviewEntry[]): ReviewEntry[] {
   return [...entries].sort((left, right) => {
     const delta = time(right) - time(left)
     if (delta !== 0) return delta
-    return (left.runId ?? '').localeCompare(right.runId ?? '')
+    const leftRun = 'runId' in left ? (left.runId ?? '') : ''
+    const rightRun = 'runId' in right ? (right.runId ?? '') : ''
+    return leftRun.localeCompare(rightRun)
   })
 }
 

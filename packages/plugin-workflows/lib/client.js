@@ -13855,7 +13855,9 @@ window.__ModuleLoader__.load({
       return [...entries].sort((left, right) => {
         const delta = time(right) - time(left);
         if (delta !== 0) return delta;
-        return (left.runId ?? "").localeCompare(right.runId ?? "");
+        const leftRun = "runId" in left ? left.runId ?? "" : "";
+        const rightRun = "runId" in right ? right.runId ?? "" : "";
+        return leftRun.localeCompare(rightRun);
       });
     }
     function reviewSignature(entry) {
@@ -14056,9 +14058,9 @@ window.__ModuleLoader__.load({
       if (entry.state === "due") {
         return other.state === "due" && entry.session === other.session && entry.change === other.change && entry.definition === other.definition && entry.unit === other.unit && entry.label === other.label && entry.title === other.title && entry.command === other.command && entry.since === other.since;
       }
-      const leftPrompt = entry.state === "settled" ? void 0 : entry.prompt;
-      const rightPrompt = other.state === "settled" ? void 0 : other.prompt;
-      return entry.session === other.session && entry.runId === other.runId && entry.change === other.change && entry.definition === other.definition && entry.unit === other.unit && entry.label === other.label && entry.state === other.state && entry.attempt === other.attempt && entry.since === other.since && entry.title === other.title && leftPrompt === rightPrompt && (entry.state !== "settled" || other.state === "settled" && entry.verdict === other.verdict && entry.findings === other.findings && entry.settledAt === other.settledAt && entry.classes.length === other.classes.length && entry.classes.every(
+      const leftPrompt = "prompt" in entry ? entry.prompt : void 0;
+      const rightPrompt = "prompt" in other ? other.prompt : void 0;
+      return entry.session === other.session && ("runId" in entry ? entry.runId : void 0) === ("runId" in other ? other.runId : void 0) && entry.change === other.change && entry.definition === other.definition && entry.unit === other.unit && entry.label === other.label && entry.state === other.state && entry.attempt === other.attempt && entry.since === other.since && entry.title === other.title && leftPrompt === rightPrompt && (entry.state !== "settled" || other.state === "settled" && entry.verdict === other.verdict && entry.findings === other.findings && entry.settledAt === other.settledAt && entry.classes.length === other.classes.length && entry.classes.every(
         (row, rowIndex) => row.class === other.classes[rowIndex]?.class && row.count === other.classes[rowIndex]?.count
       ));
     }

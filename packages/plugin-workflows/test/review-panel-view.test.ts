@@ -154,7 +154,9 @@ describe('review panel rows', () => {
     const oldest = settled()
     const newer = live()
     const newest = live({ runId: 'run-newest', since: '2026-11-29T21:00:00.000Z' })
-    expect(orderReviews([oldest, newer, newest]).map((entry) => entry.runId)).toEqual([
+    expect(
+      orderReviews([oldest, newer, newest]).map((entry) => ('runId' in entry ? entry.runId : '')),
+    ).toEqual([
       'run-newest',
       'run-live',
       'run-settled',

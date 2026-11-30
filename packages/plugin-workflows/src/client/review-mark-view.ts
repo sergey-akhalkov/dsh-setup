@@ -28,11 +28,11 @@ function sameEntry(entry: ReviewEntry, other: ReviewEntry | undefined): boolean 
       entry.since === other.since
     )
   }
-  const leftPrompt = entry.state === 'settled' ? undefined : entry.prompt
-  const rightPrompt = other.state === 'settled' ? undefined : other.prompt
+  const leftPrompt = 'prompt' in entry ? entry.prompt : undefined
+  const rightPrompt = 'prompt' in other ? other.prompt : undefined
   return (
     entry.session === other.session &&
-    entry.runId === other.runId &&
+    ('runId' in entry ? entry.runId : undefined) === ('runId' in other ? other.runId : undefined) &&
     entry.change === other.change &&
     entry.definition === other.definition &&
     entry.unit === other.unit &&
