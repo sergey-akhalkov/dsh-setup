@@ -29,21 +29,14 @@ create a second run for the unit.
 
 Adoption SHALL be bound to the run's owning session and a live turn of the owning agent, and, while
 that turn runs, its cancellation state. A watcher event carrying only an attributed session id SHALL
-leave the attempt available, and another session's event MUST NOT consume it. An ordinary same-unit
-start SHALL keep precedence over deferred adoption: its fallback and cleanup may cancel the
-interrupted predecessor, and adoption then proceeds only while the run is still resumable. A user
-stop during the lock wait MUST prevent the resume write and the dispatch and leave the authenticated
-run `interrupted`. The pass is bounded to one attempt per run per load.
+leave the attempt available, and another session's event MUST NOT consume it. A user stop during the
+lock wait MUST prevent the resume write and the dispatch and leave the authenticated run
+`interrupted`. The pass is bounded to one attempt per run per load.
 
 #### Scenario: Another session cannot adopt the round
 
 - **WHEN** session B emits the workspace's first event while the interrupted run belongs to session A
 - **THEN** B consumes no attempt, and A's later adoption succeeds only while its run is still resumable
-
-#### Scenario: An ordinary start wins over adoption
-
-- **WHEN** a same-unit start runs for the stranded unit before its owner's adoption event
-- **THEN** that start (with its fallback and cleanup) decides the unit, and adoption cancels nothing of its own
 
 #### Scenario: A watcher event alone does not adopt
 
@@ -54,6 +47,17 @@ run `interrupted`. The pass is bounded to one attempt per run per load.
 
 - **WHEN** the run was cancelled by the user before the load, or the owning turn stops while adoption waits for the run lock
 - **THEN** no resume write and no reviewer activation happen, and the authenticated run stays `interrupted`
+
+### Requirement: Ordinary starts outrank adoption
+
+An ordinary same-unit start SHALL keep precedence over deferred adoption: its fallback and cleanup
+may cancel the interrupted predecessor, and adoption then proceeds only while the run is still
+resumable.
+
+#### Scenario: An ordinary start wins over adoption
+
+- **WHEN** a same-unit start runs for the stranded unit before its owner's adoption event
+- **THEN** that start (with its fallback and cleanup) decides the unit, and adoption cancels nothing of its own
 
 ### Requirement: Interrupted review run resume
 
