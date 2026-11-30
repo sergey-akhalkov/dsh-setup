@@ -1674,6 +1674,30 @@ async function settleFromRecord(
       settlement: { verdict: 'PASS', findings: 0, classes: '' },
     })
   }
+  if (!samePublication) {
+    // Another run replaced the publication this attempt wrote: settle from the
+    // current record through the shared formatter, never from a stale candidate
+    // identity. An unreadable replacement leaves the attempt unsettled.
+    const recordId = input.prepared.section?.recordId ?? input.task?.id
+    const replacement = await readSettledReviewRound({
+      workspace: input.context.workspace,
+      definition: input.definition,
+      step: input.step,
+      change: record.change,
+      ...(recordId === undefined ? {} : { recordId }),
+      ...(input.prepared.section === undefined
+        ? {}
+        : { covered: input.prepared.section.covered.map((entry) => entry.id) }),
+      ...(input.step.review?.scope === 'task' ? {} : { digests: [record.digest] }),
+    }).catch(() => undefined)
+    if (replacement !== undefined && replacement.verdict !== 'PASS') {
+      return settleStoredReviewRound({ ...input, now, settled: replacement })
+    }
+    return settleStep(input.run, input.step.id, 'blocked', {
+      at: now,
+      reason: `the review record at ${recordPath} was replaced by another publication; this attempt stays unsettled`,
+    })
+  }
   // An ERROR that otherwise matches the step's record contract is provisional
   // turn-close evidence: only a PASS completes the step, so the close stays
   // allowed with the failure visible, approval and completion stay unavailable.

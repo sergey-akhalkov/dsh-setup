@@ -693,6 +693,45 @@ describe('runReviewStep', () => {
     expect(step?.reason).toContain('no automatic retry')
   })
 
+  it('settles from the publication that replaced this attempt, or leaves it unsettled', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const replacement = settledTaskRecord({
+      verdict: 'FINDINGS',
+      runId: 'other-run',
+      findings: [
+        testFinding({ class: 'security', title: 'one security gap' }),
+        testFinding({ class: 'security', title: 'two security gaps' }),
+        testFinding({ class: 'security', title: 'three security gaps' }),
+      ],
+    })
+    const result = await invoke(root, runnerFor(PASS_TEXT), {
+      writeLocal: async (workspace, record) => {
+        const written = await writeLocalReviewRecord(workspace, record)
+        if (written.ok) await writeRecordFile(workspace, taskRecordPath(), replacement)
+        return written
+      },
+    })
+    const step = result.run.steps[0]
+    expect(step?.state).toBe('blocked')
+    expect(step?.settlement).toMatchObject({ verdict: 'FINDINGS', findings: 3 })
+    expect(step?.reason).toContain('security')
+    expect(step?.reason).not.toContain('missing-test')
+    // A replaced publication that cannot be read leaves the candidate unsettled.
+    const second = await workspace()
+    roots.push(second)
+    const unsettled = await invoke(second, runnerFor(PASS_TEXT), {
+      writeLocal: async (workspace, record) => {
+        const written = await writeLocalReviewRecord(workspace, record)
+        if (written.ok) await rm(join(workspace, taskRecordPath()))
+        return written
+      },
+    })
+    const candidate = unsettled.run.steps[0]
+    expect(candidate?.state).toBe('blocked')
+    expect(candidate?.settlement).toBeUndefined()
+  })
+
   it('publishes no PASS when the committed approval cannot be written', async () => {
     const root = await workspace()
     roots.push(root)

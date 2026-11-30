@@ -2721,4 +2721,126 @@ describe('due review feed', () => {
       for (const release of host.releases) release()
     }
   }, 120_000)
+
+  it('refuses a fresh whole-scope review close with its explicit start when autostart is off', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    await recordInvolvement(workspace, 'session-1', 'auth')
+    const host = delayedReviewHost(workspace, 'PASS')
+    try {
+      apply(host.ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+        reviewAutostart: false,
+      })
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      // No reviewer starts, and the close names the explicit whole-spec start
+      // instead of closing with the unit unstarted.
+      expect(host.digests).toHaveLength(0)
+      const steers = host.steers.join('\n')
+      expect(steers).toContain('definitionId: "spec-review"')
+      expect(steers).toContain('is due and has not started')
+    } finally {
+      for (const release of host.releases) release()
+    }
+  }, 120_000)
+
+  it('reconciles a parked run from its matching stored verdict with autostart off', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    await recordInvolvement(workspace, 'session-1', 'auth')
+    const digest = await currentSpecDigest(workspace, 'auth')
+    if (digest === undefined) throw new Error('the spec digest is missing')
+    const recordPath = join(workspace, '.dsh', 'workflows', 'records', 'spec-review', 'auth')
+    await mkdir(recordPath, { recursive: true })
+    await writeFile(
+      join(recordPath, 'spec.json'),
+      `${JSON.stringify({
+        definition: 'spec-review',
+        rule: 'spec-review',
+        change: 'auth',
+        phase: 'spec',
+        scope: 'whole',
+        digest,
+        verdict: 'FINDINGS',
+        findings: [
+          {
+            severity: 'P1',
+            class: 'state-persistence',
+            title: 'stored finding',
+            evidence: 'the stored evidence',
+            fix: 'fix it',
+          },
+        ],
+        target: { provider: 'codex-subagent' },
+        time: '2026-11-30T10:00:00.000Z',
+      })}\n`,
+      'utf8',
+    )
+    const host = delayedReviewHost(workspace, 'PASS')
+    try {
+      apply(host.ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+        reviewAutostart: false,
+      })
+      const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      const run = createRun({
+        definition: 'spec-review',
+        trigger: 'turn.stopping',
+        session: 'session-1',
+        workspace,
+        context: { name: 'auth' },
+        steps: ['review'],
+        now: 1_000,
+      })
+      await writeRun(workspace, run, auth)
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      // The stored round is reconciled before the guard: the parked step settles
+      // from its matching FINDINGS record without any reviewer.
+      expect(host.digests).toHaveLength(0)
+      const stored = await readAuthenticatedRun(workspace, run.id, auth)
+      const review = stored?.steps[0]
+      expect(review?.state).toBe('blocked')
+      expect(review?.evidence).toMatchObject({ kind: 'record' })
+      expect(review?.settlement).toMatchObject({ verdict: 'FINDINGS', findings: 1 })
+    } finally {
+      for (const release of host.releases) release()
+    }
+  }, 120_000)
+
+  it('renders per-task due commands for an oversized section', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    const tasks = Array.from(
+      { length: 250 },
+      (_unused, index) => `- [x] 1.${String(index + 1)} Task ${String(index + 1)}`,
+    ).join('\n')
+    await writeFile(
+      join(workspace, 'openspec/changes/auth/tasks.md'),
+      `# Tasks\n\n## 1. Engine\n\n${tasks}\n`,
+      'utf8',
+    )
+    await recordInvolvement(workspace, 'session-1', 'auth')
+    const host = delayedReviewHost(workspace, 'PASS')
+    try {
+      apply(host.ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+        reviewAutostart: false,
+      })
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      const route = host.routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
+      if (route === undefined) throw new Error('the live review route is missing')
+      const feed = (await (
+        await route.fetch(new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?session=session-1`))
+      ).json()) as { due?: ReadonlyArray<Record<string, unknown>> }
+      const rows = (feed.due ?? []).filter((entry) => entry.definition === 'task-review')
+      // The oversized section falls back to per-task rows with task selectors.
+      expect(rows.length).toBeGreaterThan(1)
+      for (const row of rows) {
+        expect(String(row.command)).toContain('task: "')
+        expect(String(row.command)).not.toContain('section: "')
+      }
+    } finally {
+      for (const release of host.releases) release()
+    }
+  }, 120_000)
 })

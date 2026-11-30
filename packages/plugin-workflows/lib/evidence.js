@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseDocument } from 'yaml';
 import { CHANGE_NAME } from './command-parse.js';
 import { globMatches } from './evaluate.js';
@@ -1233,12 +1233,34 @@ export async function workspaceFilePresence(workspace, path) {
         return 'unreadable';
     try {
         const root = await realpath(workspace);
+        const candidate = join(root, path);
         let target;
         try {
-            target = await realpath(join(root, path));
+            target = await realpath(candidate);
         }
         catch (error) {
-            return error.code === 'ENOENT' ? 'absent' : 'unreadable';
+            if (error.code !== 'ENOENT')
+                return 'unreadable';
+            // A dangling link still names a local publication: only a genuinely
+            // missing entry under contained existing parents is confirmed absence.
+            let probe = candidate;
+            for (;;) {
+                const entry = await lstat(probe).catch(() => undefined);
+                if (entry !== undefined) {
+                    if (entry.isSymbolicLink())
+                        return 'present';
+                    if (!entry.isDirectory())
+                        return 'unreadable';
+                    const directory = await realpath(probe).catch(() => undefined);
+                    return directory !== undefined && (directory === root || isInside(root, directory))
+                        ? 'absent'
+                        : 'unreadable';
+                }
+                const parent = dirname(probe);
+                if (parent === probe)
+                    return 'unreadable';
+                probe = parent;
+            }
         }
         // A link that resolves outside the workspace still names a local entry: it is
         // present (never absence), and its unreadable publication blocks recovery.

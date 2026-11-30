@@ -2766,6 +2766,11 @@ export function apply(ctx, config = {}) {
                                             definition: definition.id,
                                             unit: 'tasks',
                                             ...(dueSection !== undefined
+                                                ? { unitKey: `section:${dueSection}` }
+                                                : dueTaskId === undefined
+                                                    ? {}
+                                                    : { unitKey: `task:${dueTaskId}` }),
+                                            ...(dueSection !== undefined
                                                 ? {
                                                     label: typeof context.sectionTitle === 'string'
                                                         ? context.sectionTitle
@@ -4732,13 +4737,6 @@ export function apply(ctx, config = {}) {
                 const spec = step.review;
                 if (spec === undefined)
                     return undefined;
-                // Automatic advances must not activate a review either: the shipped setup
-                // starts reviews only from an explicit call, including a parked intake's
-                // pending review step. An unconsumed explicit start's own run dispatches.
-                const explicitReview = reviewRun.context.explicitReview === true &&
-                    reviewRun.context.explicitReviewConsumed !== true;
-                if (!reviewAutostartAllows(explicitReview, config.reviewAutostart))
-                    return undefined;
                 // A review whose evidence declares the worktree digest binds its verdict
                 // to the current worktree as well as the change artifacts.
                 const bindsWorktree = step.evidence?.kind === 'record' && step.evidence.digest === 'current-worktree';
@@ -4901,6 +4899,13 @@ export function apply(ctx, config = {}) {
                         ...(sectionValue === undefined ? {} : { section: sectionValue }),
                     };
                 };
+                // The stored verdict above was reconciled first. Automatic advances must
+                // not go on to reviewer work when the shipped setup starts reviews only
+                // from an explicit call; an unconsumed explicit start's own run may.
+                const explicitReview = reviewRun.context.explicitReview === true &&
+                    reviewRun.context.explicitReviewConsumed !== true;
+                if (!reviewAutostartAllows(explicitReview, config.reviewAutostart))
+                    return undefined;
                 if (!resolved.ok) {
                     // A missing reviewer target is a review failure too: it writes an
                     // ERROR record with the target diagnostic instead of failing silently.
@@ -7343,6 +7348,24 @@ export function apply(ctx, config = {}) {
                          * section dispatches per task, so its due row names that task.
                          */
                         const recordTaskUnit = (change, unit, sectionRun) => {
+                            // An oversized section dispatches per task: one due row per
+                            // missing task with its own selector, never the rejected section
+                            // command or only the first task.
+                            if (unit.section !== undefined && !sectionRun) {
+                                for (const task of unit.missing) {
+                                    recordDueReview(workspace, {
+                                        session: sessionId,
+                                        change,
+                                        definition: taskReview.id,
+                                        unit: 'tasks',
+                                        unitKey: `task:${task.id}`,
+                                        label: `${task.number} ${task.text}`,
+                                        title: taskReview.name,
+                                        command: reviewStartCommand(change, taskReview.id, `task: "${task.id}"`),
+                                    });
+                                }
+                                return;
+                            }
                             const section = sectionRun ? unit.section : undefined;
                             const task = section === undefined ? unit.missing[0] : undefined;
                             if (task === undefined && unit.section === undefined)
@@ -7352,6 +7375,9 @@ export function apply(ctx, config = {}) {
                                 change,
                                 definition: taskReview.id,
                                 unit: 'tasks',
+                                ...(section === undefined
+                                    ? { unitKey: `task:${String(task?.id)}` }
+                                    : { unitKey: `section:${section.key}` }),
                                 ...(section !== undefined
                                     ? { label: section.title }
                                     : task !== undefined
@@ -7502,8 +7528,16 @@ export function apply(ctx, config = {}) {
                                     const handled = await dispatchOutcome(outcome);
                                     if (handled === 'stopped')
                                         return;
-                                    if (handled === 'skipped')
-                                        skippedDueUnits.add(dueUnitKey(change, unit));
+                                    if (handled === 'skipped') {
+                                        if (unit.section !== undefined && identity === undefined) {
+                                            for (const task of unit.missing) {
+                                                skippedDueUnits.add(`${change}\u0000task:${task.id}`);
+                                            }
+                                        }
+                                        else {
+                                            skippedDueUnits.add(dueUnitKey(change, unit));
+                                        }
+                                    }
                                     recordStartedCoverage(outcome);
                                     if (handled === 'overflow') {
                                         // Review the refreshed missing tasks individually, never a
@@ -7907,7 +7941,23 @@ export function apply(ctx, config = {}) {
                             continue;
                         }
                         const settled = await settledWholeScopeOf(workspace, definition, settledStep, name, reviewTimeoutMs());
-                        if (settled === undefined || settled.verdict === 'PASS')
+                        if (settled === undefined) {
+                            // No current record: a whole-scope unit the trigger left due
+                            // (autostart off or a skipped start) refuses with its explicit
+                            // start instead of closing unstarted.
+                            const phase = settledStep.review?.phase === 'integration' ? 'integration' : 'spec';
+                            const dueRow = (dueReviewsByWorkspace.get(workspace) ?? []).find((entry) => entry.change === name &&
+                                entry.definition === definition.id &&
+                                entry.unit === phase);
+                            // A failed start keeps its own bounded refusal below.
+                            if (dueRow === undefined || dispatchFailure !== undefined)
+                                continue;
+                            steer(`the close is refused: the ${definition.id} review for "${name}" is due and has not started; start it with ${dueRow.command}`);
+                            delivery.spend();
+                            refusedThisClose = true;
+                            break;
+                        }
+                        if (settled.verdict === 'PASS')
                             continue;
                         steer(`the close is refused: ${settledWholeScopeText(definition, name, settled)}`);
                         delivery.spend();
@@ -7947,14 +7997,33 @@ export function apply(ctx, config = {}) {
                         const units = (await reviewUnits(workspace, name, settledUnitOf)) ?? [];
                         // A live or waiting run is a waiting close instead. An unsettled
                         // unit refuses only when this close skipped its automatic start
-                        // (autostart off); a failed start keeps its own refusal.
-                        const dueUnit = units.find((entry) => {
-                            if (entry.settled === undefined && !skippedDueUnits.has(dueUnitKey(name, entry))) {
-                                return false;
+                        // (autostart off); a failed start keeps its own refusal. An
+                        // oversized section has no section identity: refuse per task.
+                        let dueUnit;
+                        for (const entry of units) {
+                            const identity = sectionUnitIdentity(name, entry);
+                            if (entry.section !== undefined && identity === undefined) {
+                                for (const task of entry.missing) {
+                                    if (!skippedDueUnits.has(`${name}\u0000task:${task.id}`))
+                                        continue;
+                                    const taskUnit = { covered: entry.covered, missing: [task] };
+                                    if (liveUnitRuns(name, taskUnit, taskOpenRuns, false).length > 0)
+                                        continue;
+                                    dueUnit = taskUnit;
+                                    break;
+                                }
+                                if (dueUnit !== undefined)
+                                    break;
+                                continue;
                             }
-                            const covered = liveUnitRuns(name, entry, taskOpenRuns, sectionUnitIdentity(name, entry) !== undefined);
-                            return covered.length === 0;
-                        });
+                            if (entry.settled === undefined && !skippedDueUnits.has(dueUnitKey(name, entry))) {
+                                continue;
+                            }
+                            if (liveUnitRuns(name, entry, taskOpenRuns, identity !== undefined).length === 0) {
+                                dueUnit = entry;
+                                break;
+                            }
+                        }
                         if (dueUnit === undefined)
                             continue;
                         steer(`the close is refused: rule "${rule ?? 'task-review'}": ${reviewUnitText(name, dueUnit, { ...(rule === undefined ? {} : { rule }) })}`);

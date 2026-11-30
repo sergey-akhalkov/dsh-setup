@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -690,6 +690,39 @@ describe('review recovery classes', () => {
       reviewers: { codex: { provider: 'codex-subagent' } },
     })
     const settled = await waitForRun(workspace, run.id, (current) => current.status !== 'running')
+    expect(settled.status).toBe('interrupted')
+    expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('open')
+  })
+
+  it('does not settle a portable PASS over a dangling local record link', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await approvedWorkspace()
+    const run = await crashedReview(workspace, { verdict: 'FINDINGS' })
+    const recordPath = join(
+      workspace,
+      '.dsh',
+      'workflows',
+      'records',
+      'task-review',
+      'auth',
+      'tasks',
+      `${sectionRecordId('1')}.json`,
+    )
+    await rm(recordPath)
+    try {
+      await symlink(join(workspace, 'missing-target.json'), recordPath, 'file')
+    } catch (error) {
+      // A file symlink needs developer mode on Windows; skip only that host.
+      if (['EPERM', 'EACCES', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+        return
+      }
+      throw error
+    }
+    apply(fakeHost(workspace).ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+    })
+    const settled = await waitForRun(workspace, run.id, (current) => current.status !== 'running')
+    // A dangling link is a present local publication, not confirmed absence.
     expect(settled.status).toBe('interrupted')
     expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('open')
   })

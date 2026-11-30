@@ -58,6 +58,8 @@ export interface ReviewLiveEntry {
   readonly definition: string
   /** `spec` for a whole spec phase, `tasks` for task scope, `integration` for integration. */
   readonly unit: 'spec' | 'tasks' | 'integration'
+  /** Stable unit identity (`task:<id>` or `section:<key>`); labels are display only. */
+  readonly unitKey?: string
   /** Bounded unit detail: a section title, a task number, or a phase. */
   readonly label?: string
   readonly state: 'starting' | 'live' | 'waiting'
@@ -100,6 +102,8 @@ export interface ReviewDueEntry {
   readonly change: string
   readonly definition: string
   readonly unit: 'spec' | 'tasks' | 'integration'
+  /** Stable unit identity (`task:<id>` or `section:<key>`); labels are display only. */
+  readonly unitKey?: string
   /** Bounded unit detail: a section title, a task number, or a phase. */
   readonly label?: string
   /** The installed definition's display name, when the workspace has it. */
@@ -137,11 +141,13 @@ export function reviewStartCommand(change: string, definition: string, selector?
 /** Most due units one workspace remembers; the panel lists only uncovered ones. */
 export const MAX_DUE_REVIEWS = 50
 
-/** One due unit's stable identity; its label separates sibling lanes. */
+/** One due unit's stable identity; labels only separate untagged units. */
 function dueReviewKey(
-  entry: Pick<ReviewDueEntry, 'change' | 'definition' | 'unit' | 'label'>,
+  entry: Pick<ReviewDueEntry, 'change' | 'definition' | 'unit' | 'unitKey' | 'label'>,
 ): string {
-  return [entry.change, entry.definition, entry.unit, entry.label ?? ''].join('\u0000')
+  return [entry.change, entry.definition, entry.unit, entry.unitKey ?? entry.label ?? ''].join(
+    '\u0000',
+  )
 }
 
 /** Replace one unit's due row in the bounded tail: the last evaluation wins. */
@@ -179,6 +185,7 @@ export function uncoveredDueReviews(
         change: entry.change,
         definition: entry.definition,
         unit: entry.unit,
+        ...(entry.unitKey === undefined ? {} : { unitKey: entry.unitKey }),
         label: entry.label,
       }),
     ),
@@ -469,6 +476,15 @@ export function sanitizeReviewTextForWorkspace(
   return sanitizeReviewText(safe, maximum)
 }
 
+/** The stable unit key a run's context names: a section key or one task id. */
+function unitKeyOf(context: Readonly<Record<string, unknown>>): string | undefined {
+  const section = context.section
+  if (typeof section === 'string' && section !== '') return `section:${section}`
+  const taskId = context.taskId
+  if (typeof taskId === 'string' && taskId !== '') return `task:${taskId}`
+  return undefined
+}
+
 /** The bounded unit label: a section title, or a task number and text for one task. */
 function labelOf(
   workspace: string,
@@ -505,6 +521,7 @@ export function live(workspace: string, source: ReviewLiveSource): ReviewLiveEnt
     const stored = step === undefined ? undefined : run.steps.find((entry) => entry.id === step.id)
     if (definition === undefined || step === undefined || stored === undefined) continue
     const label = labelOf(workspace, change, run.context)
+    const unitKey = unitKeyOf(run.context)
     const preview = source.previewFor?.(run.id)
     const entry: ReviewLiveEntry = {
       session: run.session,
@@ -512,6 +529,7 @@ export function live(workspace: string, source: ReviewLiveSource): ReviewLiveEnt
       change,
       definition: run.definition.id,
       unit: unitOf(step),
+      ...(unitKey === undefined ? {} : { unitKey }),
       ...(label === undefined ? {} : { label }),
       title: definition.name,
       ...(preview === undefined ? {} : { prompt: sanitizeReviewText(preview) }),
@@ -544,12 +562,14 @@ export function settled(
   const step = definition?.steps.find((entry) => entry.executor === 'review')
   if (definition === undefined || step === undefined) return undefined
   const label = labelOf(workspace, change, run.context)
+  const unitKey = unitKeyOf(run.context)
   return {
     session: run.session,
     runId: run.id,
     change,
     definition: run.definition.id,
     unit: unitOf(step),
+    ...(unitKey === undefined ? {} : { unitKey }),
     ...(label === undefined ? {} : { label }),
     title: definition.name,
     state: 'settled',
@@ -743,6 +763,12 @@ export async function settledFromRecords(
       const definition = recordDefinition(definitions, raw)
       const unit = scope === 'task' ? 'tasks' : phase === 'integration' ? 'integration' : 'spec'
       const label = nonEmpty(raw.sectionTitle) ?? taskId
+      const unitKey =
+        section !== undefined
+          ? `section:${section}`
+          : taskId !== undefined
+            ? `task:${taskId}`
+            : undefined
       const findings = Array.isArray(raw.findings) ? raw.findings : []
       // A finding that is not an object would throw the class summary; the
       // whole record is malformed rather than a partial row.
@@ -754,6 +780,7 @@ export async function settledFromRecords(
         change,
         definition: key,
         unit,
+        ...(unitKey === undefined ? {} : { unitKey }),
         ...(label === undefined ? {} : { label }),
         title: definition?.name ?? key,
         state: 'settled',

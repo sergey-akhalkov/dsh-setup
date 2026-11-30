@@ -1033,6 +1033,38 @@ describe('due review units', () => {
     ).toEqual([sectionDue])
   })
 
+  it('matches a due unit by stable key when the display label truncates', () => {
+    const longText = 'A task whose display label is far longer than the eighty character cap'
+    const due: ReviewDueEntry = {
+      session: 'session-1',
+      change: CHANGE,
+      definition: 'task-review',
+      unit: 'tasks',
+      unitKey: 'task:0123456789abcdef',
+      label: longText,
+      title: 'Task review',
+      command: reviewStartCommand(CHANGE, 'task-review', 'task: "0123456789abcdef"'),
+    }
+    const live: ReviewLiveEntry = {
+      session: 'session-1',
+      runId: 'run-1',
+      change: CHANGE,
+      definition: 'task-review',
+      unit: 'tasks',
+      unitKey: 'task:0123456789abcdef',
+      label: `${longText.slice(0, 79)}…`,
+      title: 'Task review',
+      state: 'live',
+      attempt: 1,
+      since: '2026-11-30T10:00:00.000Z',
+    }
+    expect(uncoveredDueReviews([due], [live], [])).toEqual([])
+    // The stable key, not the display label, is the identity.
+    expect(uncoveredDueReviews([due], [{ ...live, unitKey: 'task:fedcba9876543210' }], [])).toEqual(
+      [due],
+    )
+  })
+
   it('keeps a due unit an older settlement no longer covers', () => {
     const due: ReviewDueEntry = {
       session: 'session-1',

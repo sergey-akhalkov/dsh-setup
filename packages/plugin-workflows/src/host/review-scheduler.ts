@@ -732,17 +732,46 @@ export class ReviewScheduler {
       const run = accepted ? consumeReviewRequest(settledRun) : settledRun
       await this.host.persistRun(entry.workspace, run).catch(() => undefined)
       // Verification may reject a stored PASS (a section whose coverage does not
-      // match): report only what the step actually settled from, never a PASS the
-      // step contract refused.
-      const evidence = run.steps.find((step) => step.id === entry.request.step.id)?.evidence
+      // match, or a replacement publication): report the settlement the step
+      // actually carries, never the refused PASS candidate.
+      const step = run.steps.find((candidate) => candidate.id === entry.request.step.id)
+      const evidence = step?.evidence
+      const recordId = entry.request.prepared.section?.recordId ?? entry.taskId
+      const winner =
+        accepted || step?.settlement === undefined
+          ? undefined
+          : await readSettledReviewRound({
+              workspace: entry.workspace,
+              definition: entry.request.definition,
+              step: entry.request.step,
+              change: entry.change,
+              ...(recordId === undefined ? {} : { recordId }),
+              ...(entry.request.prepared.section === undefined
+                ? {}
+                : {
+                    covered: entry.request.prepared.section.covered.map((task) => task.id),
+                  }),
+              ...(entry.request.step.review?.scope === 'task' ? {} : { digests: [settled.digest] }),
+            }).catch(() => undefined)
+      const winnerVerdict = winner?.verdict ?? step?.settlement?.verdict
       this.lastSettled.set(entry.run.id, {
         state: accepted ? 'completed' : 'failed',
         ...(evidence?.kind === 'record' && evidence.path !== undefined
           ? { recordPath: evidence.path }
           : {}),
-        ...(accepted ? { verdict: 'PASS' as const } : {}),
-        findings: accepted ? 0 : settled.record.findings.length,
-        classes: accepted ? [] : concentratedFindingClasses(settled.record.findings).classes,
+        ...(accepted
+          ? { verdict: 'PASS' as const }
+          : winnerVerdict === undefined || winnerVerdict === 'PASS'
+            ? {}
+            : { verdict: winnerVerdict }),
+        findings: accepted
+          ? 0
+          : (winner?.record.findings.length ?? step?.settlement?.findings ?? 0),
+        classes: accepted
+          ? []
+          : winner === undefined
+            ? []
+            : concentratedFindingClasses(winner.record.findings).classes,
       })
       await this.queue.complete(entry, accepted ? 'completed' : 'failed')
       return true

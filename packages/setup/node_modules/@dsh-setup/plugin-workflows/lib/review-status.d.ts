@@ -40,6 +40,8 @@ export interface ReviewLiveEntry {
     readonly definition: string;
     /** `spec` for a whole spec phase, `tasks` for task scope, `integration` for integration. */
     readonly unit: 'spec' | 'tasks' | 'integration';
+    /** Stable unit identity (`task:<id>` or `section:<key>`); labels are display only. */
+    readonly unitKey?: string;
     /** Bounded unit detail: a section title, a task number, or a phase. */
     readonly label?: string;
     readonly state: 'starting' | 'live' | 'waiting';
@@ -79,6 +81,8 @@ export interface ReviewDueEntry {
     readonly change: string;
     readonly definition: string;
     readonly unit: 'spec' | 'tasks' | 'integration';
+    /** Stable unit identity (`task:<id>` or `section:<key>`); labels are display only. */
+    readonly unitKey?: string;
     /** Bounded unit detail: a section title, a task number, or a phase. */
     readonly label?: string;
     /** The installed definition's display name, when the workspace has it. */
