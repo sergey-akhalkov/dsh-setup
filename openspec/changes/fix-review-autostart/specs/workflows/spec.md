@@ -57,7 +57,8 @@ that record without starting a review. The unit SHALL be the lane unit of `Lane 
 per-task unit. It SHALL accept a matching `PASS` as intermediate turn-close evidence and SHALL refuse
 the close while the unit's latest record is `FINDINGS`, `ERROR`, or missing; a `FINDINGS` or `ERROR`
 record MUST leave the unit due and the next close SHALL advance or start the round on the same unit
-key. Before advancing any nonterminal task-review run it SHALL compare the run's checked task id with
+key only when the record does not match the unit's current reviewed inputs; a matching terminal
+record stays due with its explicit retry. Before advancing any nonterminal task-review run it SHALL compare the run's checked task id with
 `openspec/changes/<change>/tasks.md` and cancel the run as `superseded` when the id is absent, regardless
 of which step is pending, and MUST NOT start a second run for the same unit while a live-session run for
 that unit is open. A failed review start SHALL remain retryable across closes and MUST NOT become
@@ -70,7 +71,7 @@ When `reviewAutostart` is false, every automatic start above is skipped: the due
 the panel reports it without a run, and the close steer names the explicit `workflows` start.
 #### Scenario: Review is started
 
-- **WHEN** a unit has no current `PASS`, the workflow is `own`, and no live run covers it
+- **WHEN** a unit has no current `PASS`, the workflow is `own`, no live run covers it, and its latest terminal record does not match its current reviewed inputs
 - **THEN** the workflow starts the review through the review executor and records the run
 
 #### Scenario: Matching record settles the start step
@@ -130,8 +131,8 @@ the panel reports it without a run, and the close steer names the explicit `work
 
 #### Scenario: ERROR closes an intermediate turn but does not approve
 
-- **WHEN** the review returns `ERROR` and `reviewAutostart` is true
-- **THEN** the unit stays unapproved, the next close starts another round, and the turn may close only as a waiting close once that round is live; when `reviewAutostart` is false the unit stays due and the close names its explicit start
+- **WHEN** the review returns `ERROR` and `reviewAutostart` is true and the `ERROR` does not match a settled terminal record at the unit's current reviewed inputs
+- **THEN** the unit stays unapproved, the next close starts another round, and the turn may close only as a waiting close once that round is live; when `reviewAutostart` is false, or the `ERROR` matches a settled terminal record, the unit stays due and the close names its explicit retry
 
 #### Scenario: PASS approves
 
