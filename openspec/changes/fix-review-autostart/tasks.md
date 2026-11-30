@@ -1,5 +1,7 @@
 # Tasks
 
+> Review threshold: see design.md (Supported envelope) and issues.md; accepted out-of-envelope classes do not block.
+
 ## 1. Setting and dispatch — `packages/plugin-workflows/src/host/index.ts` (one lane: the schema and the dispatch share this file), `packages/setup/defaults.yml`
 
 - [x] 1.1 Add `reviewAutostart` (boolean) to the workflows config schema and the dispatch: plugin default `true`, shipped setup default `false` (restate it in `packages/setup/defaults.yml`, `pnpm gen` the setup patch). Document both defaults in `docs/workflows.md`.
@@ -32,3 +34,4 @@
 - [ ] 5.3 Whole-scope identity: carry the bound digest from admission through the live and settled projections and their merge; require a matching digest for whole-scope coverage; integration rows use the gate's worktree-scoped digest. Tests: a code-only edit keeps the new row visible while the old review is live and after it settles; a current PASS plus a restart serves no spurious row.
 - [x] 5.4 Restart recovery: intersect persisted involvement with the exact active listing and restore lane, spec and integration obligations before the first feed; a case-only rename never recreates a retired row. Tests: first-read recovery for a lane and a whole-spec review; two involved sessions where only one completed the plan.
 - [ ] 5.5 Remaining details: explicit sizing in both refusal paths so the advertised command executes; record-id selector resolution when a heading text equals another section's record id; unnumbered-rename doc and test; the parked intake panel command uses the retry definition; oversized task settlement in the active-run refusal; review settlement suppression only when the activated step is the review; feed validation of disk-derived task ids and digests; the watcher reconciles task rows from the evaluated plan and uses task ids alone for section coverage. Tests: the single-poll transition and the disabled-watcher dispatch.
+

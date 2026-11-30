@@ -77,3 +77,19 @@ adding another guard per path.
 - The selector is the section record id, so a numbered section keeps its identity when its
   heading text changes and a command never carries plan text. An unnumbered section's key is its
   normalized title, so renaming it replaces its due row and command.
+
+## Supported envelope and review threshold
+
+This change is reviewed against the happy path and acceptance scenario below; everything outside
+this envelope is informational, not a blocking finding.
+
+- One workspace and one host process per profile; session ids are single-tenant.
+- Plans within the 4 MiB read bound, with unique task text per section.
+- A monotonic wall clock, no duplicate task text, no filesystem junctions inside
+  `openspec/changes`, and no concurrent cold panel reads.
+- Happy path (acceptance task 4.1): an edit to `tasks.md` surfaces as a due unit on the next read;
+  an explicit start produces exactly one run; `reviewAutostart: true` produces one coalesced
+  automatic run per unit per batch; the close gate names the current unit's start command.
+
+Accepted out-of-envelope classes are recorded in `issues.md` and must not be re-opened by a review
+round. A new in-envelope P0 (happy path, acceptance scenario, data safety) still blocks.

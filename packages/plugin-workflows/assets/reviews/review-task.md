@@ -151,3 +151,22 @@ id; a finding with no `previousId` is a new finding from the diff:
 Missing, duplicate, or unknown confirmation ids are invalid output and reject the whole verdict.
 `severity` is `P0` or `P1`; `class` is one of the listed vocabulary; all text fields are
 non-empty. Only the one block is parsed.
+
+## Review threshold
+
+Judge the change against its stated happy path, its acceptance scenario, and the supported envelope
+its design declares. Inside that envelope:
+
+- P0: the happy path or acceptance scenario is broken, data can be lost or exposed, or a documented
+  safety rule is violated. A P0 must name a concrete reproduction inside the envelope.
+- P1: a real in-envelope defect outside the happy path. It is fixable later and does not block the
+  unit on its own.
+
+Outside the envelope (unusual filesystem shapes, repeated task text, clock collisions, concurrent
+cold reads, unusually large plans, platforms the change does not claim), an observation is not a
+finding: do not report it, or fold it into a related in-envelope finding only when it actually
+breaks the happy path. When the change records a class as accepted or deferred in its `issues.md`,
+do not re-report that class.
+
+Return `PASS` when the unit has no open P0 inside the envelope; a growing list of P1 observations
+does not keep it open.

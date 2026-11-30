@@ -179,3 +179,20 @@ A change created before the row was installed is adopted with `/workflows adopt 
 `workflows` is the only review and gate owner in the shipped setup. A profile that still carries an orphaned patch entry for the removed `dsh-setup-delegation-rules` row loads with that entry ignored and mounts no such row; move its intent to the workflows `reviewers` map and the shipped review definitions. `goal-continuity` and `verification-gate` keep their rows and legacy source references for the checkpoint and verification signals. No per-signal rollback switch remains: rollback is a version downgrade to the last Release A build, which restores the plugin, its row, its switches, and its rules.
 
 A local `.dsh/delegation/**` record is left on disk unread. It cannot become an approval: no command copies it into `openspec/changes/<change>/reviews/<taskId>.json`, so the audit reports the task as missing. Start the native task review with `workflows(action: "start", definitionId: "task-review", change: "<change>", task: "<taskId>")`, which writes the committed record directly, then run `pnpm reviews:check --change <name>` before archiving (or `--all` before release).
+
+## Review threshold
+
+A change declares its supported envelope and severity contract in its `design.md`: the happy path,
+the acceptance scenario, and what the change does not claim (single workspace, single host process,
+plan and clock bounds, unique task text, and so on). Reviewers judge the change against that
+envelope.
+
+- **P0** breaks the happy path, the acceptance scenario, or data safety inside the envelope, with a
+  concrete reproduction. It blocks the unit.
+- **P1** is a real in-envelope defect outside the happy path. It is scheduled and does not block.
+- An observation outside the envelope is informational, not a finding, unless it actually breaks the
+  happy path.
+
+A unit passes when it has no open in-envelope P0. After its third review round only a new
+in-envelope P0 blocks it; the remaining P1s are deferred to the change's `issues.md` by an owner
+decision, and a review round must not re-open a class recorded there.

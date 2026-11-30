@@ -90,14 +90,14 @@ change.
 
 When task review is owned, the unit is the lane: a `tasks.md` level-2 section with any checked task
 lacking a current `PASS` is one run over its checked tasks (a task outside a section is per-task),
-and every due lane starts at once. Only a current `PASS` ends a unit (no round cap); a spec review
-binds the plan, not the worktree, and `integration-review` is required for the agent archive. On a
-live worktree, restore snapshots or defer writes; no blocking sleep. A user stop wins over every gate
+and every due lane starts at once. Only a current `PASS` ends a unit at the threshold; a spec review
+binds the plan, and `integration-review` is required for the agent archive. On a
+live worktree, restore snapshots or defer writes; a user stop wins over every gate
 and revokes its gate messages. Stop mid-task with a `workflows` `note`, not a tick; a code-changing
 turn without the record is refused ([docs/workflows.md](docs/workflows.md)).
 
-- Review reads `## Risk posture` (in-posture P0, outside P1, absent conservative) and names a
-  repeated finding class in the refusal.
+**Review threshold.** A change declares its supported envelope and severity in `design.md`; after a
+unit's third round only a new in-envelope P0 blocks, and the rest is deferred to `issues.md`.
 
 **Review and gate ownership.** `workflows` owns every review and gate close; `goal-continuity` and
 `verification-gate` keep their rows and legacy sources, and a legacy behavior moves to `own` only
