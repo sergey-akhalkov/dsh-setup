@@ -6023,6 +6023,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
    * changes, so the panel shows the obligation before any close. It starts nothing.
    */
   const seededWholeScope = new Set<string>()
+  /** Saved lane rows are reconciled against the current plan once per read session. */
+  const reconciledRestored = new Set<string>()
   const seedOutstandingReviews = async (
     workspace: string,
     sessions: readonly string[],
@@ -6059,6 +6061,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           // the same row shape the close advertises (per task when the explicit
           // section command cannot fit).
           const units = await reviewUnits(workspace, change).catch(() => undefined)
+          // A failed evaluation is not an empty plan: leave recovery unmarked so
+          // the next feed read restores this session's lane and its command.
+          if (units === undefined) throw new Error('the current plan could not be evaluated')
           const taskReviewTitle =
             definitions.find((entry) => entry.id === 'task-review')?.name ?? 'task-review'
           for (const unit of units ?? []) {
@@ -6174,6 +6179,40 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           active.has(row.change),
         )
         dueReviewsByWorkspace.set(workspace, rows)
+      }
+      // Saved lane rows still belong to the current checked tasks: a task
+      // unchecked while the host was stopped retires its row before the feed.
+      for (const session of sessions) {
+        const key = `${workspace}\u0000${session}`
+        if (reconciledRestored.has(key)) continue
+        reconciledRestored.add(key)
+        const changes = await readInvolvement(workspace, session).catch(() => [] as string[])
+        for (const change of changes) {
+          if (!CHANGE_NAME.test(change)) continue
+          // Reconcile only obligations this session already observed: recovery
+          // never grants a session a row it had not seen before the restart.
+          const attributed = (dueReviewsByWorkspace.get(workspace) ?? []).some(
+            (row) => row.change === change && (row.sessions ?? [row.session]).includes(session),
+          )
+          if (!attributed) continue
+          const units = await reviewUnits(workspace, change).catch(() => undefined)
+          if (units === undefined) continue
+          const title =
+            (definitionsByWorkspace.get(workspace) ?? []).find(
+              (entry) => entry.id === 'task-review',
+            )?.name ?? 'task-review'
+          dueReviewsByWorkspace.set(
+            workspace,
+            reconcileDueReviews(
+              dueReviewsByWorkspace.get(workspace) ?? [],
+              change,
+              'task-review',
+              'tasks',
+              taskDueRowsOf(session, change, title, units),
+              new Date(journal.time()).toISOString(),
+            ),
+          )
+        }
       }
     }
     const runs = new Map<string, WorkflowRun>()
