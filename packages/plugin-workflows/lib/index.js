@@ -4776,7 +4776,52 @@ export function apply(ctx, config = {}) {
      * the same #7 rule, and the retained settlements from the live tail and the
      * durable records. It starts nothing, persists nothing, and writes no store.
      */
-    async function liveReviewsIn(workspace) {
+    /**
+     * Restore the outstanding integration rows a restart lost: the first feed read
+     * for a session re-derives them from its persisted involvement and the active
+     * changes, so the panel shows the obligation before any close. It starts nothing.
+     */
+    const seededWholeScope = new Set();
+    const seedOutstandingReviews = async (workspace, sessions) => {
+        const definitions = definitionsByWorkspace.get(workspace) ?? [];
+        const integration = definitions.filter((definition) => {
+            const step = definition.steps.find((entry) => entry.executor === 'review');
+            return definition.settings.gate === 'review' && step?.review?.phase === 'integration';
+        });
+        if (integration.length === 0)
+            return;
+        for (const session of sessions) {
+            const key = `${workspace}\u0000${session}`;
+            if (seededWholeScope.has(key))
+                continue;
+            seededWholeScope.add(key);
+            for (const change of await readInvolvement(workspace, session)) {
+                if (!CHANGE_NAME.test(change))
+                    continue;
+                const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`).catch(() => undefined);
+                if (plan === undefined)
+                    continue;
+                const tasks = numberedTasks(plan.text);
+                if (tasks.length === 0 || tasks.some((task) => !task.checked))
+                    continue;
+                const digest = await currentSpecDigest(workspace, change).catch(() => undefined);
+                for (const definition of integration) {
+                    recordDueReview(workspace, {
+                        session,
+                        change,
+                        definition: definition.id,
+                        unit: 'integration',
+                        title: definition.name,
+                        ...(digest === undefined ? {} : { digest }),
+                        command: reviewStartCommand(change, definition.id),
+                    });
+                }
+            }
+        }
+    };
+    async function liveReviewsIn(workspace, sessions = []) {
+        await loadDefinitions(workspace);
+        await seedOutstandingReviews(workspace, sessions);
         const runs = new Map();
         for (const run of promptRunsByWorkspace.get(workspace) ?? [])
             runs.set(run.id, run);
@@ -9026,7 +9071,7 @@ export function apply(ctx, config = {}) {
             const auth = storedAuth;
             return auth === undefined ? [] : listReceipts(workspace, auth);
         },
-        reviewFeedFor: (workspace) => liveReviewsIn(workspace),
+        reviewFeedFor: (workspace, sessions) => liveReviewsIn(workspace, sessions),
     });
     // The Design mode's write API shares the read API's carrier and host key, so a
     // saved definition is approved exactly as a `/workflows install` would be.

@@ -96,7 +96,7 @@ export interface WorkflowApiServices {
   /** The authenticated receipts of one workspace. */
   readonly receiptsFor?: (workspace: string) => Promise<readonly WorkflowReceipt[]>
   /** The live/waiting reviews and the settled tail of one workspace. */
-  readonly reviewFeedFor?: (workspace: string) => Promise<ReviewFeed>
+  readonly reviewFeedFor?: (workspace: string, sessions?: readonly string[]) => Promise<ReviewFeed>
 }
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
@@ -623,7 +623,10 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
       const due: ReviewDueEntry[] = []
       const liveIds = new Set<string>()
       for (const [workspace, sessions] of byWorkspace) {
-        const feed = (await services.reviewFeedFor?.(workspace)) ?? { live: [], settled: [] }
+        const feed = (await services.reviewFeedFor?.(
+          workspace,
+          single === undefined ? [...sessions] : [single],
+        )) ?? { live: [], settled: [] }
         for (const entry of feed.live) {
           // The workspace form reports every review in the workspace; the list
           // form stays session-attributed so a row never shows a foreign review.

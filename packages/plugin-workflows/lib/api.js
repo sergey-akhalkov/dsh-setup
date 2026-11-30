@@ -527,7 +527,7 @@ export function createWorkflowRoutes(services) {
             const due = [];
             const liveIds = new Set();
             for (const [workspace, sessions] of byWorkspace) {
-                const feed = (await services.reviewFeedFor?.(workspace)) ?? { live: [], settled: [] };
+                const feed = (await services.reviewFeedFor?.(workspace, single === undefined ? [...sessions] : [single])) ?? { live: [], settled: [] };
                 for (const entry of feed.live) {
                     // The workspace form reports every review in the workspace; the list
                     // form stays session-attributed so a row never shows a foreign review.

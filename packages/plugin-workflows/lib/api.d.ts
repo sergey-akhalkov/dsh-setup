@@ -79,7 +79,7 @@ export interface WorkflowApiServices {
     /** The authenticated receipts of one workspace. */
     readonly receiptsFor?: (workspace: string) => Promise<readonly WorkflowReceipt[]>;
     /** The live/waiting reviews and the settled tail of one workspace. */
-    readonly reviewFeedFor?: (workspace: string) => Promise<ReviewFeed>;
+    readonly reviewFeedFor?: (workspace: string, sessions?: readonly string[]) => Promise<ReviewFeed>;
 }
 /** Build the read-only routes. */
 export declare function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[];
