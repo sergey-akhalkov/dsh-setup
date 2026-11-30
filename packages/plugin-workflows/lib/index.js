@@ -7364,7 +7364,6 @@ export function apply(ctx, config = {}) {
                         // Scan first: a settlement that retires a row during the read must
                         // not be overwritten by the cached copy. A failed or empty listing
                         // keeps the rows instead of pruning them.
-                        const activeChanges = await activeChangeNames(workspace).catch(() => undefined);
                         let due = dueReviewsByWorkspace.get(workspace) ?? [];
                         for (const change of closeChanges) {
                             due = forgetDueReviews(due, change, 'tasks');
@@ -7391,10 +7390,16 @@ export function apply(ctx, config = {}) {
                             }
                         }
                         // A change that left the active set (archived or deleted) cannot be
-                        // reviewed: its cached obligation and start command retire here.
-                        if (activeChanges !== undefined && activeChanges.size > 0) {
-                            due = due.filter((row) => activeChanges.has(row.change));
+                        // reviewed: verify each cached change's directory directly, so a
+                        // successful empty listing (the sole change archived) prunes too,
+                        // while an unreadable path keeps its row.
+                        const present = new Set();
+                        for (const change of new Set(due.map((row) => row.change))) {
+                            const presence = await workspaceFilePresence(workspace, `openspec/changes/${change}`).catch(() => 'unreadable');
+                            if (presence !== 'absent')
+                                present.add(change);
                         }
+                        due = due.filter((row) => present.has(row.change));
                         dueReviewsByWorkspace.set(workspace, due);
                         const taskReview = definitions.find((entry) => entry.id === 'task-review');
                         if (taskReview === undefined)
