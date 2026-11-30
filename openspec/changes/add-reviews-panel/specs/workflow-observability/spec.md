@@ -7,18 +7,25 @@
 The plugin SHALL render one session-header item showing `N reviews` (singular `1 review`) with the
 engine's subagent and background-job geometry: a 28px trigger, 12px typography and spacing, a 14px
 ongoing spinner while a visible review is starting or running (kept at narrow width), a static review
-glyph otherwise, and the same narrow-width collapse. The item SHALL always be present; `0 reviews`
-opens an empty panel. Click, Enter, and ArrowDown SHALL open the panel.
+glyph otherwise, and the same narrow-width collapse. The item SHALL render nothing when no visible
+review exists: no starting, live, or waiting review and no retained settled row. `N` SHALL be the
+live and waiting count when any exists, otherwise the retained settled count. Retained settled rows
+SHALL stay visible until dismissed or cleared. Click, Enter, and ArrowDown SHALL open the panel.
 
 #### Scenario: Reviews render as the engine counters do
 
 - **WHEN** the session has two reviews, one running and one waiting
 - **THEN** the header shows `2 reviews` with the 14px ongoing spinner and the same geometry as the subagent and background-job items, and the accessible name names the running and waiting counts
 
-#### Scenario: Empty panel is reachable
+#### Scenario: Finished reviews keep the seat
 
-- **WHEN** the session has no live, waiting, or retained settled review
-- **THEN** the header still shows `0 reviews` without a spinner, and opening it shows `No reviews yet`
+- **WHEN** no review is live or waiting and one retained settled review is visible
+- **THEN** the header shows `1 review` without a spinner
+
+#### Scenario: No visible review hides the seat
+
+- **WHEN** the session has no starting, live, or waiting review and no retained settled row
+- **THEN** the header renders no review item and occupies no space
 
 ### Requirement: Review panel placement
 
@@ -33,10 +40,11 @@ max-height values and MUST NOT rely on CSS `anchor()` or `position-anchor`.
 
 ### Requirement: Review panel rows
 
-The popover SHALL list the visible reviews newest-first. Each row SHALL show the review title and
-the change/spec under review on a second muted line, plus a status chip for running, waiting,
-`PASS`, `FINDINGS`, or `ERROR`. Expanding a settled row SHALL show the verdict summary, finding
-count, and repeated finding classes.
+The popover SHALL list the visible reviews newest-first. Each row SHALL name the unit or task under
+review on its first line, falling back to the review type when that label is absent, and the change
+plus the review type on a second muted line, plus a status chip for running, waiting, `PASS`,
+`FINDINGS`, or `ERROR`. Expanding a settled row SHALL show the verdict summary, finding count, and
+repeated finding classes.
 
 #### Scenario: A settled review shows its verdict
 

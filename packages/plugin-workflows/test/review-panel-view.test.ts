@@ -84,7 +84,7 @@ function settled(overrides: Partial<ReviewEntry> = {}): ReviewEntry {
 }
 
 describe('review panel trigger', () => {
-  it('says one review, four reviews, and keeps the spinner only while live', () => {
+  it('counts live work first, keeps retained settlements, and hides at zero', () => {
     expect(reviewTriggerText(1, t)).toBe('1 review')
     expect(reviewTriggerText(4, t)).toBe('4 reviews')
     const open = reviewTriggerView(
@@ -93,13 +93,23 @@ describe('review panel trigger', () => {
       t,
     )
     expect(open.text).toBe('2 reviews')
+    expect(open.count).toBe(2)
+    expect(open.retained).toBe(0)
     expect(open.spinner).toBe(true)
     expect(open.running).toBe(1)
     expect(open.waiting).toBe(1)
     expect(open.label).toBe('2 reviews; 1 running; 1 waiting')
+    // A retained settlement keeps the seat after the review ends.
     const finished = reviewTriggerView([settled()], new Set(), t)
     expect(finished.text).toBe('1 review')
+    expect(finished.count).toBe(1)
+    expect(finished.retained).toBe(1)
     expect(finished.spinner).toBe(false)
+    // Live work owns the count while it exists; settlements never inflate it.
+    const mixed = reviewTriggerView([live(), settled()], new Set(), t)
+    expect(mixed.text).toBe('1 review')
+    expect(mixed.count).toBe(1)
+    expect(mixed.retained).toBe(1)
     // Waiting is visible but not running: the chip owns its dashed state, the
     // trigger shows the static glyph.
     const waitingOnly = reviewTriggerView(
@@ -109,7 +119,10 @@ describe('review panel trigger', () => {
     )
     expect(waitingOnly.spinner).toBe(false)
     expect(waitingOnly.waiting).toBe(1)
-    expect(reviewTriggerView([], new Set(), t).text).toBe('0 reviews')
+    // Nothing visible means no seat at all, so there is no `0 reviews` form.
+    const empty = reviewTriggerView([], new Set(), t)
+    expect(empty.count).toBe(0)
+    expect(empty.retained).toBe(0)
   })
 })
 
@@ -125,16 +138,28 @@ describe('review panel rows', () => {
     ])
   })
 
-  it('renders the title, the reviewed change, the status chip, and the verdict detail', () => {
+  it('names the unit under review, then the change and review type, plus the detail', () => {
     const running = reviewRowView(live(), t)
     expect(running).toMatchObject({
-      title: 'Task review',
-      secondary: 'add-reviews-panel · 1. Panel',
+      title: '1. Panel',
+      secondary: 'add-reviews-panel · Task review',
       status: 'running',
       statusLabel: 'running',
       spinner: true,
       prompt: 'Review the checked task.',
     })
+    // No unit label: the review type owns the first line, the change still leads
+    // the second line with its display name, or the definition id when unnamed.
+    const unlabeled = reviewRowView(live({ label: undefined }) as ReviewEntry, t)
+    expect(unlabeled.title).toBe('Task review')
+    expect(unlabeled.secondary).toBe('add-reviews-panel · Task review')
+    const unnamed = reviewRowView(live({ label: undefined, title: undefined }) as ReviewEntry, t)
+    expect(unnamed.title).toBe('task-review')
+    expect(unnamed.secondary).toBe('add-reviews-panel · task-review')
+    const settledRow = reviewRowView(settled() as ReviewEntry, t)
+    expect(settledRow.title).toBe('Whole-spec review')
+    expect(settledRow.secondary).toBe('add-reviews-panel · Whole-spec review')
+
     const waiting = reviewRowView(live({ state: 'waiting', prompt: undefined }) as ReviewEntry, t)
     expect(waiting).toMatchObject({ status: 'waiting', spinner: false })
     expect(waiting.prompt).toBeUndefined()

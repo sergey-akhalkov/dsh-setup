@@ -13885,7 +13885,9 @@ window.__ModuleLoader__.load({
       const live = visible.filter((entry) => entry.state !== "settled");
       const waiting = live.filter((entry) => entry.state === "waiting").length;
       const running = live.length - waiting;
-      const text3 = reviewTriggerText(visible.length, t);
+      const retained = visible.length - live.length;
+      const count = live.length > 0 ? live.length : retained;
+      const text3 = reviewTriggerText(count, t);
       return {
         text: text3,
         label: [
@@ -13894,13 +13896,14 @@ window.__ModuleLoader__.load({
           ...waiting > 0 ? [`${String(waiting)} ${t("panel.status.waiting")}`] : []
         ].join("; "),
         spinner: running > 0,
-        count: visible.length,
+        count,
         running,
-        waiting
+        waiting,
+        retained
       };
     }
     function secondaryLine(entry) {
-      return entry.label === void 0 ? entry.change : `${entry.change} \xB7 ${entry.label}`;
+      return `${entry.change} \xB7 ${entry.title ?? entry.definition}`;
     }
     function reviewClassText(classes) {
       return classes.map((row) => `${row.class} ${String(row.count)}`).join(" \xB7 ");
@@ -13912,7 +13915,7 @@ window.__ModuleLoader__.load({
       return { summary, ...classes === "" ? {} : { classes } };
     }
     function reviewRowView(entry, t) {
-      const title = entry.title ?? entry.definition;
+      const title = entry.label ?? entry.title ?? entry.definition;
       const secondary = secondaryLine(entry);
       if (entry.state === "settled") {
         return {
@@ -14403,6 +14406,9 @@ window.__ModuleLoader__.load({
           setExpandedKey(void 0);
         }
       }, [rows, expandedKey]);
+      (0, import_react9.useEffect)(() => {
+        if (view.count === 0 && open) changeOpen(false);
+      }, [view.count, open, changeOpen]);
       const dismiss = (entry) => {
         const next = new Set(dismissed);
         next.add(reviewSignature(entry));
@@ -14474,7 +14480,7 @@ window.__ModuleLoader__.load({
           /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: row.statusLabel })
         ] });
       };
-      return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews", ref: rootRef, children: [
+      return view.count === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews", ref: rootRef, children: [
         /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("style", { children: PANEL_CSS }),
         /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.Tooltip, { label: view.label, disabled: open, delayMs: 500, portal: true, side: "bottom", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
           import_dsh_client_ui_primitives11.Button,

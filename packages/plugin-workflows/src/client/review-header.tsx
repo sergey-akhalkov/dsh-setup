@@ -179,6 +179,12 @@ export function ReviewsControl(props: {
     }
   }, [rows, expandedKey])
 
+  // The seat hides with its last visible review; a stale open state must not
+  // pop the panel back when a new review arrives.
+  useEffect(() => {
+    if (view.count === 0 && open) changeOpen(false)
+  }, [view.count, open, changeOpen])
+
   const dismiss = (entry: ReviewEntry): void => {
     const next = new Set(dismissed)
     next.add(reviewSignature(entry))
@@ -267,7 +273,7 @@ export function ReviewsControl(props: {
     )
   }
 
-  return (
+  return view.count === 0 ? null : (
     <div className="dsh-wf-reviews" ref={rootRef}>
       <style>{PANEL_CSS}</style>
       <Tooltip label={view.label} disabled={open} delayMs={500} portal side="bottom">

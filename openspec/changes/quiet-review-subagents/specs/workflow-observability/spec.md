@@ -4,16 +4,21 @@
 
 ### Requirement: Live review header indicator
 
-The plugin SHALL contribute one read-only session-header indicator that shows an ongoing state and `Reviews · N` while at least one review the session owns is starting, live, or waiting, and SHALL render nothing when no review is live. The count SHALL appear in the indicator's accessible name and the live reviews in its tooltip.
+The plugin SHALL contribute one read-only session-header indicator that shows an ongoing state and `N reviews` (singular `1 review`) while at least one review the session owns is visible: starting, live, or waiting, or a retained settled row. It SHALL render nothing when no review is visible. `N` SHALL be the live and waiting count when any exists, otherwise the retained settled count. The count SHALL appear in the indicator's accessible name and the live reviews in its tooltip.
 
 #### Scenario: Live review shows the indicator
 
 - **WHEN** the session has at least one review that is starting, live, or waiting
-- **THEN** the header shows the ongoing state and `Reviews · N` with `N` the number of those reviews, and the accessible name names the states and the count
+- **THEN** the header shows the ongoing state and `N reviews` with `N` the number of those reviews, and the accessible name names the states and the count
 
-#### Scenario: No live review renders nothing
+#### Scenario: Retained settled rows keep the seat
 
-- **WHEN** the session has no review that is starting, live, or waiting
+- **WHEN** no review is live or waiting and one retained settled review is visible
+- **THEN** the header shows `1 review` without an ongoing state
+
+#### Scenario: No visible review renders nothing
+
+- **WHEN** the session has no starting, live, or waiting review and no retained settled row
 - **THEN** the header seat renders no element and occupies no space
 
 ### Requirement: Indicator read-only and shared
