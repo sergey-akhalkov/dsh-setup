@@ -1,6 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { mkdir, readdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -1920,7 +1930,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
    */
   const dueLoaded = new Set<string>()
   const dueRestored = new Set<string>()
-  const recoveringWorkspaces = new Set<string>()
   const dueWrites = new Map<string, Promise<void>>()
   const dueFile = (workspace: string): string => join(workspace, '.dsh', 'workflows', 'due.json')
   const isDueRow = (value: unknown): value is ReviewDueEntry => {
@@ -1947,9 +1956,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     )
   }
   const persistDueReviews = (workspace: string): void => {
-    // A read-only recovery pass reconstructs rows in memory only: a panel GET
-    // must not create directories or write workspace state.
-    if (recoveringWorkspaces.has(workspace)) return
     const rows = dueReviewsByWorkspace.get(workspace) ?? []
     const previous = dueWrites.get(workspace) ?? Promise.resolve()
     const next = previous
@@ -1966,10 +1972,18 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const target = join(directoryReal, 'due.json')
         if (!isInside(workspaceReal, target)) return
         const temporary = `${target}.${String(process.pid)}.${String(Date.now())}.tmp`
-        await writeFile(temporary, `${JSON.stringify({ v: 1, rows })}\n`, 'utf8').catch(
-          () => undefined,
-        )
-        await rename(temporary, target).catch(() => undefined)
+        // Exclusive creation: an existing link at the name is never followed, and
+        // a failed write leaves the previous cache in place.
+        const handle = await open(temporary, 'wx').catch(() => undefined)
+        if (handle === undefined) return
+        try {
+          await handle.writeFile(`${JSON.stringify({ v: 1, rows })}\n`, 'utf8')
+          await handle.close()
+          await rename(temporary, target).catch(() => undefined)
+        } catch {
+          await handle.close().catch(() => undefined)
+          await rm(temporary, { force: true }).catch(() => undefined)
+        }
       })
     dueWrites.set(workspace, next)
   }
@@ -2005,7 +2019,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     dueLoads.set(workspace, load)
     return load
   }
-  const recordDueReview = (workspace: string, entry: ReviewDueEntry): void => {
+  const recordDueReview = (workspace: string, entry: ReviewDueEntry, persist = true): void => {
     // Stamp the observation: a retained verdict older than it is history and
     // must not suppress the row the current evaluation found due.
     const stamped = { ...entry, since: new Date(journal.time()).toISOString() }
@@ -2013,7 +2027,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       workspace,
       retainDueReview(dueReviewsByWorkspace.get(workspace) ?? [], stamped),
     )
-    persistDueReviews(workspace)
+    if (persist) persistDueReviews(workspace)
   }
   /** Every change a session is involved in, for turn-close conditions. */
   const involvedChangesBySession = new Map<string, Set<string>>()
@@ -6124,17 +6138,21 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               })
             }
             for (const row of rows) {
-              recordDueReview(workspace, {
-                session,
-                change,
-                definition: 'task-review',
-                unit: 'tasks',
-                unitKey: row.unitKey,
-                label: row.label,
-                covered: row.covered,
-                title: taskReviewTitle,
-                command: reviewStartCommand(change, 'task-review', row.selector),
-              })
+              recordDueReview(
+                workspace,
+                {
+                  session,
+                  change,
+                  definition: 'task-review',
+                  unit: 'tasks',
+                  unitKey: row.unitKey,
+                  label: row.label,
+                  covered: row.covered,
+                  title: taskReviewTitle,
+                  command: reviewStartCommand(change, 'task-review', row.selector),
+                },
+                false,
+              )
             }
           }
           // Whole-scope obligations: no current PASS, and an integration phase
@@ -6155,15 +6173,19 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             const digest = await currentWholeScopeDigest(workspace, step, change, timeoutMs).catch(
               () => undefined,
             )
-            recordDueReview(workspace, {
-              session,
-              change,
-              definition: definition.id,
-              unit: integration ? 'integration' : 'spec',
-              title: definition.name,
-              ...(digest === undefined ? {} : { digest }),
-              command: reviewStartCommand(change, definition.id),
-            })
+            recordDueReview(
+              workspace,
+              {
+                session,
+                change,
+                definition: definition.id,
+                unit: integration ? 'integration' : 'spec',
+                title: definition.name,
+                ...(digest === undefined ? {} : { digest }),
+                command: reviewStartCommand(change, definition.id),
+              },
+              false,
+            )
           }
         }
         // Recovery of this session is complete only after every read succeeded.
@@ -6182,12 +6204,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     // without them falls back to reconstructing from persisted involvement.
     const restored = await ensureDueLoaded(workspace)
     if (!restored) {
-      recoveringWorkspaces.add(workspace)
-      try {
-        await seedOutstandingReviews(workspace, sessions)
-      } finally {
-        recoveringWorkspaces.delete(workspace)
-      }
+      await seedOutstandingReviews(workspace, sessions)
     } else {
       // Restored rows still obey the exact active-name listing: a rename or
       // archive made while the host was stopped retires its command.
@@ -7557,6 +7574,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     readonly change: string
     readonly reviewKey: string
     readonly ids: readonly string[]
+    /** A section request covers only its exact checked set; a task request is contained. */
+    readonly section: boolean
   }): Promise<{ complete?: WorkflowRun; partial?: WorkflowRun }> => {
     const resumedHere = resumedReviewUnits.get(
       `${input.workspace}\u0000${input.definition.id}\u0000${input.reviewKey}`,
@@ -7577,10 +7596,15 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       return complete === undefined ? {} : { complete }
     }
     const wanted = [...input.ids]
+    const exact = (covered: readonly string[]): boolean => {
+      const live = new Set(covered)
+      const due = new Set(wanted)
+      return live.size === due.size && wanted.every((id) => live.has(id))
+    }
     const complete = live.find((run) => {
       if (wanted.length === 0) return sameUnit(run)
       const covered = coveredIdsOf(run.context)
-      return wanted.every((id) => covered.includes(id))
+      return input.section ? exact(covered) : wanted.every((id) => covered.includes(id))
     })
     if (complete !== undefined) return { complete }
     // A cross-shape live run of this definition is a winner only when it covers
@@ -7593,7 +7617,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         : reviewScheduler.liveCovering(input.workspace, input.change, wanted, input.definition.id)
     if (cross !== undefined) {
       const covered = coveredIdsOf(cross.context)
-      const coversAll = wanted.length > 0 && wanted.every((id) => covered.includes(id))
+      const coversAll = input.section
+        ? exact(covered)
+        : wanted.length > 0 && wanted.every((id) => covered.includes(id))
       if (cross.definition.id === input.definition.id) {
         if (coversAll) return { complete: cross }
         if (covered.some((id) => wanted.includes(id))) return { partial: cross }
@@ -7855,6 +7881,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         change,
         reviewKey: reviewKeyOfContext(step, context) ?? reviewKey,
         ids,
+        section: context.section !== undefined,
       })
       if (coverage.complete !== undefined) return { kind: 'live', run: coverage.complete }
       if (coverage.partial !== undefined) {
@@ -7951,6 +7978,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         change,
         reviewKey,
         ids: refreshed.ids,
+        section: refreshed.context.section !== undefined,
       })
       if (coverage.complete !== undefined) {
         decision = { kind: 'live', run: coverage.complete }
@@ -8158,6 +8186,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       change,
       reviewKey,
       ids: refreshed.ids,
+      section: refreshed.context.section !== undefined,
     })
     if (coverage.complete !== undefined) return { kind: 'live', run: coverage.complete }
     if (coverage.partial !== undefined) {
@@ -9656,7 +9685,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     definition,
                     step: reviewStep,
                     context: explicit.context,
-                    explicit: false,
+                    explicit: true,
                     targetId: explicit.id,
                     signal: stopSignal,
                     create: createRunFor(definition),

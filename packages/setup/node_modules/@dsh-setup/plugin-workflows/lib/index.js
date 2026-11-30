@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, readdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile, } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import z from '@deepseek-ai/schemastery';
 import { adoptChange } from './adoption.js';
@@ -1363,7 +1363,6 @@ export function apply(ctx, config = {}) {
      */
     const dueLoaded = new Set();
     const dueRestored = new Set();
-    const recoveringWorkspaces = new Set();
     const dueWrites = new Map();
     const dueFile = (workspace) => join(workspace, '.dsh', 'workflows', 'due.json');
     const isDueRow = (value) => {
@@ -1387,10 +1386,6 @@ export function apply(ctx, config = {}) {
             stringList(row.covered));
     };
     const persistDueReviews = (workspace) => {
-        // A read-only recovery pass reconstructs rows in memory only: a panel GET
-        // must not create directories or write workspace state.
-        if (recoveringWorkspaces.has(workspace))
-            return;
         const rows = dueReviewsByWorkspace.get(workspace) ?? [];
         const previous = dueWrites.get(workspace) ?? Promise.resolve();
         const next = previous
@@ -1410,8 +1405,20 @@ export function apply(ctx, config = {}) {
             if (!isInside(workspaceReal, target))
                 return;
             const temporary = `${target}.${String(process.pid)}.${String(Date.now())}.tmp`;
-            await writeFile(temporary, `${JSON.stringify({ v: 1, rows })}\n`, 'utf8').catch(() => undefined);
-            await rename(temporary, target).catch(() => undefined);
+            // Exclusive creation: an existing link at the name is never followed, and
+            // a failed write leaves the previous cache in place.
+            const handle = await open(temporary, 'wx').catch(() => undefined);
+            if (handle === undefined)
+                return;
+            try {
+                await handle.writeFile(`${JSON.stringify({ v: 1, rows })}\n`, 'utf8');
+                await handle.close();
+                await rename(temporary, target).catch(() => undefined);
+            }
+            catch {
+                await handle.close().catch(() => undefined);
+                await rm(temporary, { force: true }).catch(() => undefined);
+            }
         });
         dueWrites.set(workspace, next);
     };
@@ -1449,12 +1456,13 @@ export function apply(ctx, config = {}) {
         dueLoads.set(workspace, load);
         return load;
     };
-    const recordDueReview = (workspace, entry) => {
+    const recordDueReview = (workspace, entry, persist = true) => {
         // Stamp the observation: a retained verdict older than it is history and
         // must not suppress the row the current evaluation found due.
         const stamped = { ...entry, since: new Date(journal.time()).toISOString() };
         dueReviewsByWorkspace.set(workspace, retainDueReview(dueReviewsByWorkspace.get(workspace) ?? [], stamped));
-        persistDueReviews(workspace);
+        if (persist)
+            persistDueReviews(workspace);
     };
     /** Every change a session is involved in, for turn-close conditions. */
     const involvedChangesBySession = new Map();
@@ -5046,7 +5054,7 @@ export function apply(ctx, config = {}) {
                                 covered: row.covered,
                                 title: taskReviewTitle,
                                 command: reviewStartCommand(change, 'task-review', row.selector),
-                            });
+                            }, false);
                         }
                     }
                     // Whole-scope obligations: no current PASS, and an integration phase
@@ -5070,7 +5078,7 @@ export function apply(ctx, config = {}) {
                             title: definition.name,
                             ...(digest === undefined ? {} : { digest }),
                             command: reviewStartCommand(change, definition.id),
-                        });
+                        }, false);
                     }
                 }
                 // Recovery of this session is complete only after every read succeeded.
@@ -5088,13 +5096,7 @@ export function apply(ctx, config = {}) {
         // without them falls back to reconstructing from persisted involvement.
         const restored = await ensureDueLoaded(workspace);
         if (!restored) {
-            recoveringWorkspaces.add(workspace);
-            try {
-                await seedOutstandingReviews(workspace, sessions);
-            }
-            finally {
-                recoveringWorkspaces.delete(workspace);
-            }
+            await seedOutstandingReviews(workspace, sessions);
         }
         else {
             // Restored rows still obey the exact active-name listing: a rename or
@@ -6255,11 +6257,16 @@ export function apply(ctx, config = {}) {
             return complete === undefined ? {} : { complete };
         }
         const wanted = [...input.ids];
+        const exact = (covered) => {
+            const live = new Set(covered);
+            const due = new Set(wanted);
+            return live.size === due.size && wanted.every((id) => live.has(id));
+        };
         const complete = live.find((run) => {
             if (wanted.length === 0)
                 return sameUnit(run);
             const covered = coveredIdsOf(run.context);
-            return wanted.every((id) => covered.includes(id));
+            return input.section ? exact(covered) : wanted.every((id) => covered.includes(id));
         });
         if (complete !== undefined)
             return { complete };
@@ -6272,7 +6279,9 @@ export function apply(ctx, config = {}) {
             : reviewScheduler.liveCovering(input.workspace, input.change, wanted, input.definition.id);
         if (cross !== undefined) {
             const covered = coveredIdsOf(cross.context);
-            const coversAll = wanted.length > 0 && wanted.every((id) => covered.includes(id));
+            const coversAll = input.section
+                ? exact(covered)
+                : wanted.length > 0 && wanted.every((id) => covered.includes(id));
             if (cross.definition.id === input.definition.id) {
                 if (coversAll)
                     return { complete: cross };
@@ -6481,6 +6490,7 @@ export function apply(ctx, config = {}) {
                 change,
                 reviewKey: reviewKeyOfContext(step, context) ?? reviewKey,
                 ids,
+                section: context.section !== undefined,
             });
             if (coverage.complete !== undefined)
                 return { kind: 'live', run: coverage.complete };
@@ -6575,6 +6585,7 @@ export function apply(ctx, config = {}) {
                 change,
                 reviewKey,
                 ids: refreshed.ids,
+                section: refreshed.context.section !== undefined,
             });
             if (coverage.complete !== undefined) {
                 decision = { kind: 'live', run: coverage.complete };
@@ -6755,6 +6766,7 @@ export function apply(ctx, config = {}) {
             change,
             reviewKey,
             ids: refreshed.ids,
+            section: refreshed.context.section !== undefined,
         });
         if (coverage.complete !== undefined)
             return { kind: 'live', run: coverage.complete };
@@ -8080,7 +8092,7 @@ export function apply(ctx, config = {}) {
                                     definition,
                                     step: reviewStep,
                                     context: explicit.context,
-                                    explicit: false,
+                                    explicit: true,
                                     targetId: explicit.id,
                                     signal: stopSignal,
                                     create: createRunFor(definition),
