@@ -117,8 +117,8 @@ On a focused re-review, add `previous` with exactly one entry per prior id liste
   "digest": "<the digest given in the task>",
   "verdict": "PASS",
   "previous": [
-    { "id": "f1", "status": "closed" },
-    { "id": "f2", "status": "closed" }
+    { "id": "f1", "status": "closed",`n      "severity": "P1" },
+    { "id": "f2", "status": "closed",`n      "severity": "P1" }
   ],
   "findings": []
 }
@@ -133,7 +133,7 @@ id; a finding with no `previousId` is a new finding from the diff:
   "verdict": "FINDINGS",
   "previous": [
     { "id": "f1", "status": "open" },
-    { "id": "f2", "status": "closed" }
+    { "id": "f2", "status": "closed",`n      "severity": "P1" }
   ],
   "findings": [
     {
@@ -168,5 +168,8 @@ finding: do not report it, or fold it into a related in-envelope finding only wh
 breaks the happy path. When the change records a class as accepted or deferred in its `issues.md`,
 do not re-report that class.
 
-Return `PASS` when the unit has no open P0 inside the envelope; a growing list of P1 observations
-does not keep it open.
+Return `PASS` when the unit has no open P0 inside the envelope; an open P1 is allowed on PASS and
+must be carried once as a finding with `previousId` and `severity` `P1`. A P1 list does not keep
+the unit open.
+
+

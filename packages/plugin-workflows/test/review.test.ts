@@ -1501,16 +1501,26 @@ describe('parseReviewVerdict focused confirmations', () => {
         digest: DIGEST,
         verdict: 'PASS',
         previous: [
-          { id: 'f1', status: 'open' },
+          { id: 'f1', status: 'open', severity: 'P0' },
           { id: 'f2', status: 'closed' },
         ],
-        findings: [],
+        findings: [
+          {
+            id: 'f3',
+            severity: 'P0',
+            class: 'api-contract',
+            title: 't',
+            evidence: 'e',
+            fix: 'f',
+            previousId: 'f1',
+          },
+        ],
       }),
       DIGEST,
       PRIOR_IDS,
     )
     expect(open.ok).toBe(false)
-    if (!open.ok) expect(open.error).toContain('every prior finding to be closed')
+    if (!open.ok) expect(open.error).toContain('severity "P1"')
   })
 
   it('accepts an open prior id repeated by exactly one finding with previousId', () => {
@@ -3783,5 +3793,34 @@ describe('thread evidence on publication failure', () => {
       threadId: 'thread-1',
       threadReuse: 'created',
     })
+  })
+})
+
+describe('focused re-review threshold', () => {
+  const digest = 'a'.repeat(64)
+  const verdict = (severity?: string): string =>
+    '```json\n' +
+    JSON.stringify({
+      digest,
+      verdict: 'PASS',
+      findings: [
+        {
+          id: 'f2',
+          severity: 'P1',
+          class: 'api-contract',
+          title: 'deferred observation',
+          evidence: 'file:line',
+          fix: 'schedule it',
+          previousId: 'f1',
+        },
+      ],
+      previous: [{ id: 'f1', status: 'open', ...(severity === undefined ? {} : { severity }) }],
+    }) +
+    '\n```'
+
+  it('accepts PASS with an open P1 and refuses an open P0 or an unclassified prior finding', () => {
+    expect(parseReviewVerdict(verdict('P1'), digest, ['f1']).ok).toBe(true)
+    expect(parseReviewVerdict(verdict('P0'), digest, ['f1']).ok).toBe(false)
+    expect(parseReviewVerdict(verdict(), digest, ['f1']).ok).toBe(false)
   })
 })

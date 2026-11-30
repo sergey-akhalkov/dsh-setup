@@ -486,6 +486,7 @@ export function parseReviewVerdict(text, expectedDigest, priorIds) {
         });
     }
     let previous;
+    let restatedFindings = 0;
     if (priorIds !== undefined) {
         const rawPrevious = value.previous;
         if (!Array.isArray(rawPrevious)) {
@@ -520,10 +521,17 @@ export function parseReviewVerdict(text, expectedDigest, priorIds) {
             if (raw.status !== 'closed' && raw.status !== 'open') {
                 return { ok: false, error: `${position}.status must be "closed" or "open"` };
             }
+            if (raw.severity !== undefined && raw.severity !== 'P0' && raw.severity !== 'P1') {
+                return { ok: false, error: `${position}.severity must be "P0" or "P1"` };
+            }
             seen.add(raw.id);
             if (raw.status === 'open')
                 open.add(raw.id);
-            previous.push({ id: raw.id, status: raw.status });
+            previous.push({
+                id: raw.id,
+                status: raw.status,
+                ...(raw.severity === undefined ? {} : { severity: raw.severity }),
+            });
         }
         const missing = priorIds.filter((id) => !seen.has(id));
         if (missing.length > 0) {
@@ -532,8 +540,15 @@ export function parseReviewVerdict(text, expectedDigest, priorIds) {
                 error: `the verdict omits prior finding id(s) ${missing.join(', ')}; exactly one confirmation per prior id is required`,
             };
         }
-        if (verdict === 'PASS' && open.size > 0) {
-            return { ok: false, error: 'verdict PASS requires every prior finding to be closed' };
+        // An open P1 does not block a PASS; an open P0 (or one without a declared
+        // severity) still does, so the review threshold and the validator agree.
+        const confirmed = previous ?? [];
+        const blockingOpen = [...open].filter((id) => (confirmed.find((entry) => entry.id === id)?.severity ?? 'P0') !== 'P1');
+        if (verdict === 'PASS' && blockingOpen.length > 0) {
+            return {
+                ok: false,
+                error: 'verdict PASS requires every open prior finding to be severity "P1"',
+            };
         }
         const named = new Map();
         for (const [index, raw] of rawFindings.entries()) {
@@ -569,9 +584,15 @@ export function parseReviewVerdict(text, expectedDigest, priorIds) {
                 };
             }
         }
+        restatedFindings = [...named.values()].reduce((total, count) => total + count, 0);
     }
-    if (verdict === 'PASS' && findings.length > 0) {
-        return { ok: false, error: 'verdict PASS requires zero P0/P1 findings' };
+    if (verdict === 'PASS' && findings.length > restatedFindings) {
+        // A PASS adds no new findings. It may restate deferred prior P1s so the
+        // focused re-review keeps their ids alive without turning into FINDINGS.
+        return {
+            ok: false,
+            error: 'verdict PASS requires zero new P0/P1 findings; only a deferred prior P1 may be restated',
+        };
     }
     if (verdict === 'FINDINGS' && findings.length === 0) {
         return { ok: false, error: 'verdict FINDINGS requires at least one P0/P1 finding' };

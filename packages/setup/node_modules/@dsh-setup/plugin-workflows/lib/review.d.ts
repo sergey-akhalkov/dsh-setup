@@ -79,6 +79,8 @@ export interface ReviewFinding {
 export interface ReviewConfirmation {
     readonly id: string;
     readonly status: 'closed' | 'open';
+    /** Severity of the prior finding: an open P1 may stay open on a PASS. */
+    readonly severity?: 'P0' | 'P1';
 }
 export type ReviewVerdict = 'PASS' | 'FINDINGS' | 'ERROR';
 /** Where a reviewer comes from: a profile target id, never a provider. */
