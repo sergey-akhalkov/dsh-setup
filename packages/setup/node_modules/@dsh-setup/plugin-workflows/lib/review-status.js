@@ -50,8 +50,15 @@ export function retainDueReview(previous, entry) {
  * row it still reports keeps its observation and sessions.
  */
 export function reconcileDueReviews(previous, change, definition, unit, rows) {
-    const kept = previous.filter((row) => !(row.change === change && row.definition === definition && row.unit === unit));
-    return rows.reduce((next, row) => retainDueReview(next, row), kept);
+    const inScope = (row) => row.change === change && row.definition === definition && row.unit === unit;
+    const stale = new Set(previous.filter(inScope).map((row) => dueReviewKey(row)));
+    let next = previous;
+    for (const row of rows) {
+        // Retain against the previous row, so its observation and sessions survive.
+        next = retainDueReview(next, row);
+        stale.delete(dueReviewKey(row));
+    }
+    return next.filter((row) => !(inScope(row) && stale.has(dueReviewKey(row))));
 }
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */
 export function forgetDueReviews(previous, change, unit) {

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -2903,6 +2903,84 @@ describe('due review feed', () => {
       expect(steers).toContain('1 due unit(s) remain')
       expect(String((await taskRow())?.command)).toContain('section: "1"')
       expect(host.digests).toHaveLength(0)
+    } finally {
+      for (const release of host.releases) release()
+    }
+  }, 120_000)
+
+  it('keeps a due lane observation across an unchanged close', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    await writeFile(
+      join(workspace, 'openspec/changes/auth/tasks.md'),
+      '## 1. Lane\n\n- [x] 1.1 Task\n- [ ] 1.2 Next\n',
+      'utf8',
+    )
+    await recordInvolvement(workspace, 'session-1', 'auth')
+    const host = delayedReviewHost(workspace, 'PASS')
+    try {
+      apply(host.ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+        reviewAutostart: false,
+      })
+      const route = host.routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
+      if (route === undefined) throw new Error('the live review route is missing')
+      const taskRow = async (): Promise<Record<string, unknown> | undefined> => {
+        const response = await route.fetch(
+          new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?session=session-1`),
+        )
+        const feed = (await response.json()) as { due?: ReadonlyArray<Record<string, unknown>> }
+        return feed.due?.find((entry) => entry.change === 'auth' && entry.unit === 'tasks')
+      }
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      const first = await taskRow()
+      expect(first?.since).toBeTypeOf('string')
+      // An unchanged obligation keeps its first observation, so the owner's
+      // dismissal signature survives the next close.
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+      const second = await taskRow()
+      expect(second?.since).toBe(first?.since)
+      expect(second?.command).toBe(first?.command)
+      expect(host.digests).toHaveLength(0)
+    } finally {
+      for (const release of host.releases) release()
+    }
+  }, 120_000)
+
+  it('retires a due row for a case-only renamed change', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    await writeFile(
+      join(workspace, 'openspec/changes/auth/tasks.md'),
+      '## 1. Lane\n\n- [x] 1.1 Task\n- [ ] 1.2 Next\n',
+      'utf8',
+    )
+    await recordInvolvement(workspace, 'session-1', 'auth')
+    const host = delayedReviewHost(workspace, 'PASS')
+    try {
+      apply(host.ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+        reviewAutostart: false,
+      })
+      const route = host.routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
+      if (route === undefined) throw new Error('the live review route is missing')
+      const authRow = async (): Promise<Record<string, unknown> | undefined> => {
+        const response = await route.fetch(
+          new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?session=session-1`),
+        )
+        const feed = (await response.json()) as { due?: ReadonlyArray<Record<string, unknown>> }
+        return feed.due?.find((entry) => entry.change === 'auth' && entry.unit === 'tasks')
+      }
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      expect(await authRow()).toBeDefined()
+      // A case-only rename is the same directory to the filesystem but a new
+      // exact name to the listing: the old name's obligation is retired, and the
+      // evaluation must not re-record it.
+      const changes = join(workspace, 'openspec', 'changes')
+      await rename(join(changes, 'auth'), join(changes, 'auth-renaming'))
+      await rename(join(changes, 'auth-renaming'), join(changes, 'AUTH'))
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+      expect(await authRow()).toBeUndefined()
     } finally {
       for (const release of host.releases) release()
     }

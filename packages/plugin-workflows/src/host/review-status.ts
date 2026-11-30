@@ -198,10 +198,16 @@ export function reconcileDueReviews(
   unit: ReviewDueEntry['unit'],
   rows: readonly ReviewDueEntry[],
 ): ReviewDueEntry[] {
-  const kept = previous.filter(
-    (row) => !(row.change === change && row.definition === definition && row.unit === unit),
-  )
-  return rows.reduce<ReviewDueEntry[]>((next, row) => retainDueReview(next, row), kept)
+  const inScope = (row: ReviewDueEntry): boolean =>
+    row.change === change && row.definition === definition && row.unit === unit
+  const stale = new Set(previous.filter(inScope).map((row) => dueReviewKey(row)))
+  let next = previous
+  for (const row of rows) {
+    // Retain against the previous row, so its observation and sessions survive.
+    next = retainDueReview(next, row)
+    stale.delete(dueReviewKey(row))
+  }
+  return next.filter((row) => !(inScope(row) && stale.has(dueReviewKey(row))))
 }
 
 /** Drop one change's due rows of one unit kind before that kind is re-evaluated. */

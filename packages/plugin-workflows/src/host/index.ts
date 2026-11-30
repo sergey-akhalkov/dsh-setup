@@ -8739,6 +8739,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         let dispatchFailure: string | undefined
         /** Lane units this close skipped (autostart off); they refuse as due. */
         const skippedDueUnits = new Set<string>()
+        /** The exact active change names from this close's listing, when readable. */
+        let closeActiveNames: ReadonlySet<string> | undefined
         const dueUnitKey = (change: string, unit: ReviewUnit): string =>
           unit.section !== undefined
             ? `${change}\u0000section:${unit.section.key}`
@@ -8800,6 +8802,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   : new Set(
                       activeNames.filter((name) => CHANGE_NAME.test(name) && name !== 'archive'),
                     )
+              closeActiveNames = active
+              // An evaluation must not re-record a row for a name the listing no
+              // longer has: a case-only rename retires the old name for good.
+              const dispatchChanges =
+                active === undefined
+                  ? closeChanges
+                  : closeChanges.filter((change) => active.has(change))
               // Re-read after the awaits, then apply only synchronous filters.
               let due = dueReviewsByWorkspace.get(workspace) ?? []
               for (const change of closeChanges) {
@@ -8927,6 +8936,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   definition: taskReview.id,
                   unit: 'tasks' as const,
                   sessions: [sessionId],
+                  // A new or expanded obligation is observed now; an unchanged
+                  // one keeps its first observation in `retainDueReview`.
+                  since: new Date(journal.time()).toISOString(),
                 }
                 // An oversized section dispatches per task: one due row per
                 // missing task with its own selector, never the rejected section
@@ -8976,7 +8988,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   },
                 ]
               }
-              for (const change of closeChanges) {
+              for (const change of dispatchChanges) {
                 // Task identity hashes only the text, so a sibling section of this
                 // change that shares the text must not start a second run. Coverage
                 // is per change: two changes with the same task text review apart.
@@ -9695,6 +9707,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             for (const name of [...involved].sort()) {
               if (delivery.remaining() <= 0) break
               if (!CHANGE_NAME.test(name) || archivedChanges.has(name)) continue
+              // A name the listing no longer holds is retired, not refused.
+              if (closeActiveNames !== undefined && !closeActiveNames.has(name)) continue
               const evaluated = await reviewUnits(workspace, name, settledUnitOf)
               if (evaluated === undefined) {
                 const cached = (dueReviewsByWorkspace.get(workspace) ?? []).filter(
