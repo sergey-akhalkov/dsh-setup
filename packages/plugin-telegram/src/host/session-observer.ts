@@ -68,6 +68,8 @@ export class SessionObserver {
   private readonly pendingCompletions = new Map<string, RetainedCompletion[]>()
   /** Sessions whose retained queue is currently draining. */
   private readonly flushing = new Set<string>()
+  /** Sessions whose activation arrived during a drain; replayed after it settles. */
+  private readonly drainRequested = new Set<string>()
   private stopped = false
 
   constructor(private readonly options: SessionObserverOptions) {}
@@ -76,6 +78,7 @@ export class SessionObserver {
   stop(): void {
     this.stopped = true
     this.pendingCompletions.clear()
+    this.drainRequested.clear()
   }
 
   /** The last turn still open for one session, if any. */
@@ -130,6 +133,8 @@ export class SessionObserver {
           this.refuseErrorNotice(sessionId, turn)
           return
         }
+        // A reloaded observer has no local turn map; history supplies the marker.
+        this.recoverOutstandingTurns(agent.session)
         const title = this.options.titleFor(sessionId)
         this.options.topics.syncTitle(
           sessionId,
@@ -140,7 +145,7 @@ export class SessionObserver {
           this.decideError(sessionId, turn, 'refused')
           return
         }
-        const text = `❌ Session error (${sessionName(title)}): ${errorMessageOf(error)}`
+        const text = `❌ Session error (${sessionName(title, sessionId)}): ${errorMessageOf(error)}`
         if (this.options.topics.currentThreadId(sessionId) === undefined) {
           this.decideError(sessionId, turn, 'retained')
           this.retainCompletion(sessionId, turn, text, title)
@@ -184,7 +189,12 @@ export class SessionObserver {
    * remaining queue for the next activation or delivery resume.
    */
   flushCompletion(sessionId: string, threadId?: number): void {
-    if (this.stopped || this.flushing.has(sessionId)) return
+    if (this.stopped) return
+    // An activation received while a drain is settling is replayed after it ends.
+    if (this.flushing.has(sessionId)) {
+      this.drainRequested.add(sessionId)
+      return
+    }
     const queue = this.pendingCompletions.get(sessionId)
     if (queue === undefined || queue.length === 0) return
     const target = threadId ?? this.options.topics.currentThreadId(sessionId)
@@ -240,6 +250,8 @@ export class SessionObserver {
       if (remaining !== undefined && remaining.length === 0) {
         this.pendingCompletions.delete(sessionId)
       }
+      // A cancelled or suspended pass keeps its head for this pending activation.
+      if (this.drainRequested.delete(sessionId)) this.flushCompletion(sessionId)
     })
   }
 
@@ -297,6 +309,8 @@ export class SessionObserver {
       // lookup, or one that toggled since arrival, must refuse even if it reopens
       // before the await resumes.
       if (message !== undefined && (!this.options.outbox.deliveryEnabled || suspensionChanged)) {
+        // The title on a refused event is still adopted for the next eligible one.
+        this.options.topics.syncTitle(sessionId, title, 'working')
         this.recordRefusal(
           sessionId,
           this.streamedTurn(sessionId, message.turn),
@@ -394,7 +408,7 @@ export class SessionObserver {
         return
       }
       const reason = end.errorText === undefined ? '' : `: ${end.errorText}`
-      const text = `❌ Session error (${sessionName(title)})${reason}`
+      const text = `❌ Session error (${sessionName(title, sessionId)})${reason}`
       if (
         !this.options.outbox.deliveryEnabled ||
         this.options.topics.currentThreadId(sessionId) === undefined
@@ -497,6 +511,8 @@ export class SessionObserver {
   /** Record a message observed while delivery is closed; true when it was refused. */
   private refuseSuspended(sessionId: string, message: AssistantTextMessage): boolean {
     if (this.options.outbox.deliveryEnabled) return false
+    // A title first visible on this refused event is still adopted for the retry.
+    this.options.topics.syncTitle(sessionId, this.options.titleFor(sessionId), 'working')
     this.recordRefusal(
       sessionId,
       this.streamedTurn(sessionId, message.turn),
@@ -655,6 +671,6 @@ function handled(streamed: StreamedTurn, messageId: string): boolean {
 }
 
 /** Name a session in an error notice by its title or short id. */
-function sessionName(title: string | undefined): string {
-  return displayTitle(title)
+function sessionName(title: string | undefined, sessionId: string): string {
+  return displayTitle(title, sessionId)
 }

@@ -1178,6 +1178,31 @@ window.__ModuleLoader__.load({
       const explicit = row.model.editable.filter((field) => field.explicit).length;
       return explicit > 0 ? t("rowExplicitHint", { count: explicit }) : t("rowInheritedOnly");
     }
+    function NoticeLine(props) {
+      const { t, notice } = props;
+      if (notice === void 0) return null;
+      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+        "p",
+        {
+          className: `dsh-setup-row-status dsh-setup-row-status-${notice.tone}`,
+          role: notice.tone === "error" ? "alert" : "status",
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: notice.text }),
+            notice.retry === void 0 && notice.recoverReset === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              import_dsh_client_ui_primitives.Button,
+              {
+                type: "button",
+                variant: "ghost",
+                size: "sm",
+                disabled: props.retryDisabled === true,
+                onClick: props.onRetry,
+                children: t("retry")
+              }
+            )
+          ]
+        }
+      );
+    }
     function RowCard(props) {
       const { t, row, draft, notice, saving, readOnly, importing } = props;
       const status = rowStatus(row, !readOnly);
@@ -1221,25 +1246,13 @@ window.__ModuleLoader__.load({
               ] }, pathKey(secret.path))) }),
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: t("formSecretHint") })
             ] }),
-            notice === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
-              "p",
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              NoticeLine,
               {
-                className: `dsh-setup-row-status dsh-setup-row-status-${notice.tone}`,
-                role: notice.tone === "error" ? "alert" : "status",
-                children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: notice.text }),
-                  notice.retry === void 0 && notice.recoverReset === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-                    import_dsh_client_ui_primitives.Button,
-                    {
-                      type: "button",
-                      variant: "ghost",
-                      size: "sm",
-                      disabled: notice.retry !== void 0 && controlsReadOnly,
-                      onClick: props.onRetry,
-                      children: t("retry")
-                    }
-                  )
-                ]
+                t,
+                ...notice === void 0 ? {} : { notice },
+                retryDisabled: notice?.retry !== void 0 && controlsReadOnly,
+                onRetry: props.onRetry
               }
             ),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup-card-footer", children: [
@@ -1291,6 +1304,14 @@ window.__ModuleLoader__.load({
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-setup-chips", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-setup-chip", "data-status": "file", children: t("statusFile") }) })
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "dsh-setup-hint", children: fileReason(t, row) }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              NoticeLine,
+              {
+                t,
+                ...props.notice === void 0 ? {} : { notice: props.notice },
+                onRetry: props.onRetry
+              }
+            ),
             nestedSecrets.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "dsh-setup-readonly", "data-kind": "secret", children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "dsh-setup-label", children: t("formNestedSecrets") }),
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: nestedSecrets.map((secret) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
@@ -1456,18 +1477,17 @@ window.__ModuleLoader__.load({
         }
         const snapshot2 = describe.getSnapshot();
         const fresh = read && snapshot2.error === null && snapshot2.view !== void 0 ? settingsView(snapshot2).knownRows.find((candidate) => candidate.id === row.id) : void 0;
-        const inherited = fresh !== void 0 && paths.every((path) => {
-          const field = findField(fresh.model.fields, pathKey(path));
-          return field !== void 0 && (field.kind === "boolean" || field.kind === "number" || field.kind === "string" || field.kind === "choice") && sameScalar(field, field.inherited);
+        const fields = fresh === void 0 ? void 0 : paths.map((path) => findField(fresh.model.fields, pathKey(path)));
+        const remainsEditable = (field) => field !== void 0 && !field.disabled && (field.kind === "boolean" || field.kind === "number" || field.kind === "string" || field.kind === "choice");
+        const inherited = fields?.every((field) => remainsEditable(field) && sameScalar(field, field.inherited)) === true;
+        const overridden = fields?.every(remainsEditable) === true;
+        setNotice(row.id, {
+          tone: inherited ? "success" : "warning",
+          text: t(
+            inherited ? "resetRecoveredDone" : overridden ? "resetRecoveredPending" : "resetRecoveredUnconfirmed"
+          ),
+          ...inherited ? {} : { recoverReset: paths }
         });
-        setNotice(
-          row.id,
-          inherited ? { tone: "success", text: t("resetRecoveredDone") } : {
-            tone: "warning",
-            text: t(fresh === void 0 ? "resetRecoveredUnconfirmed" : "resetRecoveredPending"),
-            recoverReset: paths
-          }
-        );
       };
       const retry = (row) => {
         const notice = notices[row.id];
@@ -1670,7 +1690,21 @@ window.__ModuleLoader__.load({
                 t,
                 count: filteredFile.length,
                 open: filteredFile.length > 0 && query.trim() !== "" ? true : void 0,
-                children: filteredFile.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-setup-file-list", children: filteredFile.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileRowCard, { t, row }, row.id)) })
+                children: filteredFile.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dsh-setup-file-list", children: filteredFile.map((row) => {
+                  const notice = notices[row.id];
+                  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                    FileRowCard,
+                    {
+                      t,
+                      row,
+                      ...notice?.recoverReset === void 0 ? {} : { notice },
+                      onRetry: () => {
+                        retry(row);
+                      }
+                    },
+                    row.id
+                  );
+                }) })
               }
             )
           ] })
