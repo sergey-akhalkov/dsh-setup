@@ -374,8 +374,8 @@ describe('session observation and topics', () => {
     const session = harness.sessions.add(new FakeSession('session-a'))
     harness.titles.titles.set('session-a', 'First message')
     const message = assistant(1, 'the first content')
-    session.push(turnStart(1), message)
-    harness.observer.observe(session, turnStart(1))
+    // No turn start observed: the first content alone creates the topic.
+    session.push(message)
     harness.observer.observe(session, message)
     await harness.observer.idle()
     await harness.outbox.idle()
