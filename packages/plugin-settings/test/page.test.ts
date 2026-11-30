@@ -1151,6 +1151,126 @@ describe('immediate writes', () => {
     expect(textOf(tree)).toContain(t('formResetConflict'))
     expect(loads).toBe(1)
   })
+
+  it('submits the revision captured on the first change, not the current one', async () => {
+    const writes: { revision?: number }[] = []
+    const forms = fakeForms(async (_ops, revision) => {
+      writes.push(revision === undefined ? {} : { revision })
+      return false
+    }, 4)
+    const advanced = namespaceView({
+      revision: 4,
+      user: { count: 9 },
+      value: { ...VALUE, count: 9 },
+    })
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    setInput(tree, countId, '7')
+    // Another writer advances the mirror while the field is still being typed.
+    tree = renderPage(mirrorOf([advanced]), forms)
+    blurInput(tree, countId, '7')
+    await flush()
+    tree = renderPage(mirrorOf([advanced]), forms)
+    expect(writes[0]?.revision).toBe(3)
+    expect(textOf(tree)).toContain(t('formConflict'))
+    // The local edit is dropped and the competing value survives.
+    expect(inputById(tree, countId)?.props.value).toBe('9')
+  })
+
+  it('does not write a field that was focused and blurred without a change', async () => {
+    const schema = {
+      uid: 100,
+      refs: {
+        '100': { type: 'object', meta: {}, dict: { note: 1000 } },
+        '1000': { type: 'string', meta: {} },
+      },
+    }
+    const writes: unknown[] = []
+    const forms = fakeForms(async (ops) => {
+      writes.push(ops)
+      return true
+    })
+    const snapshot = mirrorOf([
+      namespaceView({ schema, base: {}, user: undefined, value: {}, secrets: [] }),
+    ])
+    let tree = renderPage(snapshot, forms)
+    blurInput(tree, 'dsh-setup-dsh-setup-worktrees-note', '')
+    await flush()
+    expect(writes).toEqual([])
+    click(tree, t('exportButton'))
+    tree = renderPage(snapshot, forms)
+    // No absent string became an explicit empty value.
+    expect(textOf(tree)).toContain(t('exportEmpty'))
+  })
+
+  it('does not retry a refused write after the profile turns read-only', async () => {
+    let attempts = 0
+    const forms = fakeForms(async () => {
+      attempts += 1
+      return false
+    })
+    let tree = renderPage(mirrorOf([namespaceView()]), forms)
+    setInput(tree, countId, '9')
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    blurInput(tree, countId, '9')
+    await flush()
+    tree = renderPage(mirrorOf([namespaceView()]), forms)
+    expect(textOf(tree)).toContain(t('formRefused'))
+    expect(inputById(tree, countId)?.props.value).toBe('9')
+    expect(attempts).toBe(1)
+    // The profile turns read-only while the refused value is still visible.
+    tree = renderPage(mirrorOf([namespaceView()], false), forms)
+    expect(button(tree, t('retry'))?.props.disabled).toBe(true)
+    click(tree, t('retry'))
+    await flush()
+    expect(attempts).toBe(1)
+    tree = renderPage(mirrorOf([namespaceView()], false), forms)
+    expect(inputById(tree, countId)?.props.value).toBe('9')
+  })
+
+  it('recovers a reset whose acknowledgement was lost without another mutation', async () => {
+    let persisted = false
+    let calls = 0
+    const rowView = (withOverride: boolean) =>
+      namespaceView({
+        user: withOverride ? { count: 7 } : undefined,
+        value: withOverride ? { ...VALUE, count: 7 } : { ...VALUE, count: 3 },
+      })
+    const forms: ConfigFormsLike = {
+      get: () => ({
+        getSnapshot: () => ({ revision: 3, writable: true }),
+        async mutate() {
+          calls += 1
+          // The reset landed; only its acknowledgement was lost.
+          persisted = true
+          throw new Error('timeout')
+        },
+      }),
+      describe: () => ({
+        getSnapshot: () => ({
+          status: 'ready',
+          error: null,
+          view: { writable: true, hasDocument: true, namespaces: [rowView(!persisted)] },
+        }),
+        subscribe: () => () => undefined,
+        ensure: async () => undefined,
+        load: async () => {
+          persisted = true
+        },
+      }),
+    }
+    const initial = mirrorOf([rowView(true)])
+    let tree = renderPage(initial, forms)
+    click(tree, t('formReset'))
+    await flush()
+    tree = renderPage(initial, forms)
+    expect(textOf(tree)).toContain('timeout')
+    expect(button(tree, t('retry'))).toBeDefined()
+    click(tree, t('retry'))
+    await flush()
+    tree = renderPage(initial, forms)
+    expect(textOf(tree)).toContain(t('resetRecoveredDone'))
+    expect(calls).toBe(1)
+  })
 })
 
 describe('row card states', () => {

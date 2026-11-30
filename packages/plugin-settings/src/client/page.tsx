@@ -54,18 +54,22 @@ export interface FormNotice {
   readonly text: string
 }
 
-/** One locally typed value not yet written. */
+/** One locally typed value not yet written, with the revision the edit started from. */
 export interface FieldEdit {
   readonly key: string
   readonly value: unknown
+  /** The row revision read on the first local change; the write's fence. */
+  readonly revision: number
 }
 
 /** One row's inline write or reset status. */
 export interface RowNotice {
   readonly tone: 'saving' | 'success' | 'warning' | 'error'
   readonly text: string
-  /** A failed write that can be retried with the same value. */
+  /** A failed write that can be retried with the same value and revision. */
   readonly retry?: FieldEdit
+  /** A lost reset acknowledgement whose Retry re-reads the row, writing nothing. */
+  readonly recoverReset?: boolean
 }
 
 /** Props the renderer binds to the section: the section owner share plus this
@@ -309,6 +313,9 @@ export function FieldControl(props: {
             onStage(key, text === '' ? undefined : Number(text))
           }}
           onBlur={(event) => {
+            // Tabbing through an untouched field must not write the displayed
+            // empty string: only a field with a local edit commits.
+            if (!Object.hasOwn(draft, key)) return
             const text = event.target.value.trim()
             onCommit(key, text === '' ? undefined : Number(text))
           }}
@@ -338,6 +345,8 @@ export function FieldControl(props: {
             onStage(key, event.target.value)
           }}
           onBlur={(event) => {
+            // A blur without a change must not turn an absent value into ''.
+            if (!Object.hasOwn(draft, key)) return
             onCommit(key, event.target.value)
           }}
         />
@@ -517,8 +526,14 @@ export function RowCard(props: {
           role={notice.tone === 'error' ? 'alert' : 'status'}
         >
           <span>{notice.text}</span>
-          {notice.retry === undefined ? null : (
-            <Button type="button" variant="ghost" size="sm" onClick={props.onRetry}>
+          {notice.retry === undefined && notice.recoverReset !== true ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={notice.retry !== undefined && controlsReadOnly}
+              onClick={props.onRetry}
+            >
               {t('retry')}
             </Button>
           )}
@@ -728,7 +743,11 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     })
   }
   const stage = (row: SettingsRow, key: string, value: unknown): void => {
-    setEdit(row.id, { key, value })
+    // The first local change captures the revision the edit started from; a
+    // mirror advance while typing must not silently rebase the write.
+    const existing = edits[row.id]
+    const revision = existing?.key === key ? existing.revision : row.revision
+    setEdit(row.id, { key, value, revision })
   }
   /** Re-read the mirror after a conflict so the card shows the current values. */
   const refresh = async (): Promise<void> => {
@@ -745,7 +764,11 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
   const writeField = async (row: SettingsRow, edit: FieldEdit): Promise<void> => {
     setEdit(row.id, edit)
     setNotice(row.id, { tone: 'saving', text: t('formSaving') })
-    const outcome = await saveRow(configForms, row, { [edit.key]: edit.value })
+    // The edit's captured revision, not the one the current render happens to
+    // show, is the fence: a concurrent write since the first keystroke must
+    // produce a conflict instead of being overwritten.
+    const captured = { ...row, revision: edit.revision }
+    const outcome = await saveRow(configForms, captured, { [edit.key]: edit.value })
     if (outcome.kind === 'saved' || outcome.kind === 'noop') {
       setEdit(row.id, undefined)
       setNotice(row.id, {
@@ -784,7 +807,48 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
       return
     }
     if (!view.writable || importing) return
-    void writeField(row, { key, value })
+    const existing = edits[row.id]
+    const revision = existing?.key === key ? existing.revision : row.revision
+    void writeField(row, { key, value, revision })
+  }
+
+  /**
+   * A reset whose acknowledgement was lost may already be in effect. Re-read
+   * the row and report what the fresh effective values are; never issue another
+   * mutation or claim why the acknowledgement was lost.
+   */
+  const recoverReset = async (row: SettingsRow): Promise<void> => {
+    setNotice(row.id, { tone: 'saving', text: t('formRereading') })
+    const describe = configForms.describe()
+    try {
+      if (typeof describe.load === 'function') await describe.load.call(describe)
+      else await describe.ensure()
+    } catch {
+      // The snapshot stays stale; the report below says what it shows.
+    }
+    const snapshot = describe.getSnapshot()
+    const fresh =
+      snapshot.view === undefined
+        ? undefined
+        : settingsView(snapshot).knownRows.find((candidate) => candidate.id === row.id)
+    const inherited =
+      fresh?.model.editable.every((field) => sameScalar(field, field.inherited)) === true
+    setNotice(row.id, {
+      tone: inherited ? 'success' : 'warning',
+      text: t(inherited ? 'resetRecoveredDone' : 'resetRecoveredPending'),
+    })
+  }
+
+  /** Retry a failed write, or recover a reset whose acknowledgement was lost. */
+  const retry = (row: SettingsRow): void => {
+    const notice = notices[row.id]
+    if (notice?.recoverReset === true) {
+      void recoverReset(row)
+      return
+    }
+    if (notice?.retry === undefined) return
+    if (!view.writable || importing) return
+    void writeField(row, notice.retry)
   }
 
   /** Reset one row immediately to its inherited values. */
@@ -810,6 +874,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
     setNotice(row.id, {
       tone: notice?.tone ?? 'error',
       text: notice?.text ?? t('formResetRefused'),
+      ...(outcome.kind === 'unconfirmed' ? { recoverReset: true } : {}),
     })
   }
 
@@ -984,8 +1049,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
                           void reset(row)
                         }}
                         onRetry={() => {
-                          const retry = notices[row.id]?.retry
-                          if (retry !== undefined) void writeField(row, retry)
+                          retry(row)
                         }}
                       />
                     )
