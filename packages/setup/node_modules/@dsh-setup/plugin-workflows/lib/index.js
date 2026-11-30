@@ -4986,7 +4986,7 @@ export function apply(ctx, config = {}) {
                         continue;
                     if (active !== undefined && !active.has(change))
                         continue;
-                    const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`).catch(() => undefined);
+                    const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`, 4 * 1024 * 1024).catch(() => undefined);
                     const tasks = plan === undefined ? [] : numberedTasks(plan.text);
                     const complete = tasks.length > 0 && tasks.every((task) => task.checked);
                     // Lane obligations: every unresolved unit of the current plan, with
@@ -5131,7 +5131,7 @@ export function apply(ctx, config = {}) {
                     // A completion-triggered integration row is due only while the plan is
                     // complete: an offline reopen retires it before the first feed, while a
                     // failed plan read preserves the saved rows for a later retry.
-                    const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`).catch(() => undefined);
+                    const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`, 4 * 1024 * 1024).catch(() => undefined);
                     if (plan === undefined) {
                         failed = true;
                         continue;

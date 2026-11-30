@@ -6071,6 +6071,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           const plan = await readWorkspaceFile(
             workspace,
             `openspec/changes/${change}/tasks.md`,
+            4 * 1024 * 1024,
           ).catch(() => undefined)
           const tasks = plan === undefined ? [] : numberedTasks(plan.text)
           const complete = tasks.length > 0 && tasks.every((task) => task.checked)
@@ -6227,6 +6228,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           const plan = await readWorkspaceFile(
             workspace,
             `openspec/changes/${change}/tasks.md`,
+            4 * 1024 * 1024,
           ).catch(() => undefined)
           if (plan === undefined) {
             failed = true
