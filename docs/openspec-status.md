@@ -1327,3 +1327,11 @@ merged `quiet-review-subagents`, `add-telegram-bridge`, `add-dependencies-dashbo
 settings integration review found two P0 findings in the installed DSH 0.2.2-rc.5 settings
 projection/write behavior; the repository cannot fix that Host, the owner accepted the residual for
 this release, and it is tracked in issue #29.
+
+The `fix-decision-acknowledgment` spec review surfaced seven P0/P1 findings (alias interval for a
+replacement goal and a goal-less session, the arming order of the remaining-wait check, conflicting
+acknowledgment states in the second-ask scenario, replay evidence not bound to the acknowledged ask,
+a resume clearing a hold without a subject match, the bounded acknowledgment ledger, and the
+owner-entry naming). They are parked in issue #32 until `fix-review-autostart` is archived; no
+review rounds run on that change meanwhile.
+
