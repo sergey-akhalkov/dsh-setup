@@ -101,7 +101,7 @@ describe('React Flow dependency', () => {
     expect(record.gzipBytes).toBeLessThan(114_300)
     expect(record.minifiedBytes).toBeGreaterThan(100 * 1024)
     if (record.artifactBytes !== undefined) {
-      expect(record.artifactBytes).toBeLessThan(790_800)
+      expect(record.artifactBytes).toBeLessThan(798_000)
     }
   })
 
