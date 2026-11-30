@@ -1766,6 +1766,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
    * again. Keyed workspace\0definition\0unit; bounded by insertion order.
    */
   const automaticBatchClaims = new Map<string, number>()
+  /** Starts in flight per workspace and batch; a batch's claims end when it drains. */
+  const batchDispatches = new Map<string, number>()
+  const batchSlot = (workspace: string, batch: number): string =>
+    `${workspace}\u0000${String(batch)}`
 
   const claimBatchUnit = (
     workspace: string,
@@ -1777,16 +1781,26 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     const key = `${workspace}\u0000${definitionId}\u0000${unitKey}`
     if (automaticBatchClaims.get(key) === batch) return false
     automaticBatchClaims.set(key, batch)
-    // An older batch of the same workspace cannot dispatch another event: release
-    // it at once, so an active batch is never evicted. Batch numbers are per
-    // watcher, so another workspace's numbers never expire this one's claims.
-    const owner = key.slice(0, key.indexOf('\u0000'))
-    for (const [claimed, claimedBatch] of automaticBatchClaims) {
-      if (claimedBatch < batch && claimed.startsWith(`${owner}\u0000`)) {
-        automaticBatchClaims.delete(claimed)
+    const slot = batchSlot(workspace, batch)
+    batchDispatches.set(slot, (batchDispatches.get(slot) ?? 0) + 1)
+    return true
+  }
+
+  /** Release a batch's claims once every dispatch it claimed has finished. */
+  const finishBatchDispatch = (workspace: string, batch: number | undefined): void => {
+    if (batch === undefined) return
+    const slot = batchSlot(workspace, batch)
+    const left = (batchDispatches.get(slot) ?? 1) - 1
+    if (left > 0) {
+      batchDispatches.set(slot, left)
+      return
+    }
+    batchDispatches.delete(slot)
+    for (const [key, claimed] of automaticBatchClaims) {
+      if (claimed === batch && key.startsWith(`${workspace}\u0000`)) {
+        automaticBatchClaims.delete(key)
       }
     }
-    return true
   }
   /**
    * Whole-scope units this turn's trigger evaluation skipped (autostart off).
@@ -1796,10 +1810,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   const skippedWholeScope = new Set<string>()
   const skippedWholeScopeKey = (
     workspace: string,
+    session: string,
     turn: unknown,
     change: string,
     definition: string,
-  ): string => `${workspace}\u0000${String(turn)}\u0000${change}\u0000${definition}`
+  ): string => `${workspace}\u0000${session}\u0000${String(turn)}\u0000${change}\u0000${definition}`
   const recordDueReview = (workspace: string, entry: ReviewDueEntry): void => {
     // Stamp the observation: a retained verdict older than it is history and
     // must not suppress the row the current evaluation found due.
@@ -2972,12 +2987,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     session: string,
     change: string,
     path: string,
+    created: boolean,
   ): string[] => {
     try {
       const markdown = readFileSync(join(workspace, path), 'utf8')
       const ids = checkedTaskIds(markdown)
       const key = `${session}\u0000${change}`
-      const previous = checkedTasksSeen.get(key)
+      // A created plan has no baseline: every checked task in it is new work.
+      const previous = created ? new Set<string>() : checkedTasksSeen.get(key)
       checkedTasksSeen.set(key, new Set(ids))
       if (previous === undefined) return []
       return ids.filter((id) => !previous.has(id))
@@ -3245,7 +3262,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       // delivery time; it is content, not proof this session made the edit.
       const taskReviewTaskIds =
         changedName !== undefined && /(?:^|\/)tasks\.md$/u.test(event.subject)
-          ? checkedTaskDelta(workspace, input.session, changedName, event.subject)
+          ? checkedTaskDelta(
+              workspace,
+              input.session,
+              changedName,
+              event.subject,
+              event.change === 'created',
+            )
           : []
       // Lane-first selection over every checked task of the change: every
       // checked task of a resolvable section without a current PASS is one unit
@@ -3581,12 +3604,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                         : typeof context.taskId === 'string'
                           ? `${String(context.name ?? '')}\u0000task:${context.taskId}`
                           : undefined
-                    if (
-                      batchUnitKey !== undefined &&
-                      !claimBatchUnit(workspace, definition.id, batchUnitKey, event.batch)
-                    ) {
-                      return { ok: false, reason: 'the unit already started in this batch' }
-                    }
                     const auth = storedAuth
                     if (auth === undefined) {
                       return {
@@ -3594,25 +3611,38 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                         reason: 'the host key is unavailable; no run was created',
                       }
                     }
-                    const started = await startOrResumeReview({
-                      workspace,
-                      sessionId: input.session,
-                      auth,
-                      definition,
-                      step: reviewStepOf(definition),
-                      context,
-                      explicit: false,
-                      cancelled,
-                      dedupeKey: effectiveTriggerKey(
-                        obligationDedupeKey(
-                          definition.id,
-                          definition.trigger,
-                          matched,
-                          typeof context.name === 'string' ? context.name : undefined,
+                    // Claim only once the start is about to dispatch, so a
+                    // pre-flight return never retains the batch's claim forever.
+                    const claimed =
+                      batchUnitKey !== undefined &&
+                      claimBatchUnit(workspace, definition.id, batchUnitKey, event.batch)
+                    if (batchUnitKey !== undefined && !claimed) {
+                      return { ok: false, reason: 'the unit already started in this batch' }
+                    }
+                    let started: Awaited<ReturnType<typeof startOrResumeReview>>
+                    try {
+                      started = await startOrResumeReview({
+                        workspace,
+                        sessionId: input.session,
+                        auth,
+                        definition,
+                        step: reviewStepOf(definition),
+                        context,
+                        explicit: false,
+                        cancelled,
+                        dedupeKey: effectiveTriggerKey(
+                          obligationDedupeKey(
+                            definition.id,
+                            definition.trigger,
+                            matched,
+                            typeof context.name === 'string' ? context.name : undefined,
+                          ),
                         ),
-                      ),
-                      create: createRunFor,
-                    })
+                        create: createRunFor,
+                      })
+                    } finally {
+                      if (claimed) finishBatchDispatch(workspace, event.batch)
+                    }
                     const outcome = mapOutcome(started)
                     if (started.kind === 'started' && !started.resumed) startedThisEvent += 1
                     // A skipped automatic start leaves the checked unit due: the
@@ -3816,35 +3846,47 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 if (auth === undefined) {
                   return { ok: false, reason: 'the host key is unavailable; no run was created' }
                 }
-                if (
+                const batchClaimed =
                   event.batch !== undefined &&
                   definition.settings.gate === 'review' &&
                   reviewStepOf(definition)?.review?.scope !== 'task' &&
-                  contextName !== undefined &&
-                  !claimBatchUnit(workspace, definition.id, `change:${contextName}`, event.batch)
+                  contextName !== undefined
+                if (
+                  batchClaimed &&
+                  !claimBatchUnit(
+                    workspace,
+                    definition.id,
+                    `change:${String(contextName)}`,
+                    event.batch,
+                  )
                 ) {
                   return { ok: false, reason: 'the unit already started in this batch' }
                 }
-                const started = await startOrResumeReview({
-                  workspace,
-                  sessionId: input.session,
-                  auth,
-                  definition,
-                  step: reviewStepOf(definition),
-                  context,
-                  explicit: false,
-                  ...(() => {
-                    const target = explicitTargets.get(
-                      `${definition.id}\0${String((context as { name?: unknown }).name ?? '')}`,
-                    )
-                    return target === undefined ? {} : { targetId: target }
-                  })(),
-                  cancelled,
-                  dedupeKey: effectiveTriggerKey(
-                    obligationDedupeKey(definition.id, definition.trigger, matched, contextName),
-                  ),
-                  create: createRunFor,
-                })
+                let started: Awaited<ReturnType<typeof startOrResumeReview>>
+                try {
+                  started = await startOrResumeReview({
+                    workspace,
+                    sessionId: input.session,
+                    auth,
+                    definition,
+                    step: reviewStepOf(definition),
+                    context,
+                    explicit: false,
+                    ...(() => {
+                      const target = explicitTargets.get(
+                        `${definition.id}\0${String((context as { name?: unknown }).name ?? '')}`,
+                      )
+                      return target === undefined ? {} : { targetId: target }
+                    })(),
+                    cancelled,
+                    dedupeKey: effectiveTriggerKey(
+                      obligationDedupeKey(definition.id, definition.trigger, matched, contextName),
+                    ),
+                    create: createRunFor,
+                  })
+                } finally {
+                  if (batchClaimed) finishBatchDispatch(workspace, event.batch)
+                }
                 const outcome = mapOutcome(started)
                 if (started.kind === 'started' && !started.resumed) startedThisEvent += 1
                 // A whole-scope unit the start left due (autostart off, refused,
@@ -3874,7 +3916,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 }
                 if (started.kind === 'skipped' && contextName !== undefined) {
                   skippedWholeScope.add(
-                    skippedWholeScopeKey(workspace, input.turn, contextName, definition.id),
+                    skippedWholeScopeKey(
+                      workspace,
+                      input.session,
+                      input.turn,
+                      contextName,
+                      definition.id,
+                    ),
                   )
                 }
                 return outcome
@@ -8876,9 +8924,16 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 // never the still-due spec marker.
                 for (const key of [...skippedWholeScope]) {
                   const parts = key.split('\u0000')
-                  if (parts.length !== 4 || parts[0] !== workspace || parts[2] !== change) continue
+                  if (
+                    parts.length !== 5 ||
+                    parts[0] !== workspace ||
+                    parts[1] !== sessionId ||
+                    parts[3] !== change
+                  ) {
+                    continue
+                  }
                   const step = definitions
-                    .find((entry) => entry.id === parts[3])
+                    .find((entry) => entry.id === parts[4])
                     ?.steps.find((entry) => entry.executor === 'review')
                   if (step?.review?.phase === 'integration') skippedWholeScope.delete(key)
                 }
@@ -9709,7 +9764,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 // own bounded refusal below.
                 if (
                   !skippedWholeScope.has(
-                    skippedWholeScopeKey(workspace, payload.turn, name, definition.id),
+                    skippedWholeScopeKey(workspace, sessionId, payload.turn, name, definition.id),
                   ) ||
                   dispatchFailure !== undefined
                 ) {
