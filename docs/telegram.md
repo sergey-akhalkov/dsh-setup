@@ -54,8 +54,10 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
 
 ## Behavior
 
-- **Topics.** Every root session gets one forum topic, created lazily from the session title and
-  renamed with a state icon (`⏳` working, `💤` idle, `📦` archived). Telegram documents no
+- **Topics.** Every root session that delivers content gets one forum topic, created lazily
+  immediately before its first assistant message (or when the owner selects it in `/sessions`),
+  never on session start, a title, or a turn event, and renamed with a state icon (`⏳` working, `💤`
+  idle, `📦` archived). Telegram documents no
   notification for an edit, but the member-side quiet-rename observation is still unverified; see
   Live verification. Subagent sessions and fork children get no topic. The name is truncated to Telegram's 128-character limit. Archive
   renames the topic and stops routing; a text send still queued or waiting for a retry is cancelled

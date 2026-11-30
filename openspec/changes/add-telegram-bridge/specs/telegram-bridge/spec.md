@@ -131,14 +131,26 @@ NOT open an inbound listener or a public URL. A `409 Conflict` MUST back off, a 
 
 ### Requirement: One topic per root session
 
-The bridge SHALL create one forum topic per root session, persisted as `creating` before the call
-and `active` with the thread id after it. Live mappings MUST NOT be evicted, and a subagent session
-or fork child MUST get no topic.
+The bridge SHALL create at most one forum topic per root session, persisted as `creating` before the
+call and `active` with the thread id after it. A topic SHALL be created lazily, immediately before the
+first content send or when the owner selects the session in `/sessions`; observing a session start, a
+title, `turn/start`, or `step/start` MUST NOT create one. Live mappings MUST NOT be evicted, and a
+subagent session or fork child MUST get no topic.
 
-#### Scenario: A root session gets one topic
+#### Scenario: A root session gets one topic on its first message
 
-- **WHEN** a root session produces its first event
-- **THEN** one topic is created and its thread id is stored
+- **WHEN** a root session is observed and then delivers its first assistant message
+- **THEN** exactly one topic is created immediately before that send and its thread id is stored
+
+#### Scenario: Session start creates no topic
+
+- **WHEN** a root session emits title, turn-start, or step-start events before any assistant message
+- **THEN** no topic is created and no empty topic is left in the group
+
+#### Scenario: An existing topic is reused
+
+- **WHEN** a root session with an active topic delivers a message
+- **THEN** that topic receives the message and no second topic is created
 
 #### Scenario: Live mapping is never evicted
 
