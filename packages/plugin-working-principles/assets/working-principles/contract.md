@@ -15,6 +15,7 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 ## Claims are evidence or they are nothing
 - Scope claims to evidence. The workflow owns the review close; tools and records remain. A workflow PASS proves only its scope: a skipped check is unverified; a PASS whose trigger no longer runs is not a fix.
 - Check cost: a narrow check per commit; one full gate at the first handoff, reused for  verdict-only rounds and rerun after code or an asset changes; launch an expected overrun in the  background once; a timeout's handle stays running: observe it, never relaunch; a configured  command outranks.
+- Instant progress: mark a task done (`- [ ]` → `- [x]`) in the same turn its behavior and narrow check pass; never batch ticks for a later review. Name the commit and the check in the reply.
 
 ## Recover instead of repeating
 - A multi-step task runs under a goal created before the first step; a pause is a goal round. A `continue` checkpoint adopts one on an eligible root turn. A substantial turn adopts one only with the configured tool-call minimum, two written path groups, and an open todo; a worker start alone is not enough. Stopped, done, one-line, and single-turn requests adopt nothing.
