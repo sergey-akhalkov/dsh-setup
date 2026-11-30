@@ -11734,12 +11734,14 @@ window.__ModuleLoader__.load({
       "panel.reviews": "reviews",
       "panel.status.running": "running",
       "panel.status.waiting": "waiting",
+      "panel.status.due": "due, not started",
       "panel.finding": "finding",
       "panel.findings": "findings",
       "panel.verdict.pass": "No findings",
       "panel.verdict.error": "The review failed",
       "panel.prompt": "Input prompt",
       "panel.promptPending": "The input prompt appears when this review starts.",
+      "panel.startCommand": "Start command",
       "panel.copy": "Copy",
       "panel.copied": "Copied",
       "panel.dismiss": "Dismiss review",
@@ -13847,7 +13849,7 @@ window.__ModuleLoader__.load({
     }
     function orderReviews(entries) {
       const time = (entry) => {
-        const parsed = Date.parse(entry.since);
+        const parsed = Date.parse(entry.since ?? "");
         return Number.isFinite(parsed) ? parsed : 0;
       };
       return [...entries].sort((left, right) => {
@@ -13857,6 +13859,9 @@ window.__ModuleLoader__.load({
       });
     }
     function reviewSignature(entry) {
+      if (entry.state === "due") {
+        return `due|${entry.change}|${entry.definition}|${entry.unit}|${entry.label ?? ""}`;
+      }
       return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.state}|${String(entry.attempt)}`;
     }
     var MAX_DISMISSED = 200;
@@ -13881,7 +13886,9 @@ window.__ModuleLoader__.load({
       const visible = visibleReviews(entries, dismissed);
       const live = visible.filter((entry) => entry.state !== "settled");
       const waiting = live.filter((entry) => entry.state === "waiting").length;
-      const running = live.length - waiting;
+      const running = live.filter(
+        (entry) => entry.state === "starting" || entry.state === "live"
+      ).length;
       const retained = visible.length - live.length;
       const count = live.length > 0 ? live.length : retained;
       const text3 = reviewTriggerText(count, t);
@@ -13914,6 +13921,16 @@ window.__ModuleLoader__.load({
     function reviewRowView(entry, t) {
       const title = entry.label ?? entry.title ?? entry.definition;
       const secondary = secondaryLine(entry);
+      if (entry.state === "due") {
+        return {
+          title,
+          secondary,
+          status: "due",
+          statusLabel: t("panel.status.due"),
+          spinner: false,
+          command: entry.command
+        };
+      }
       if (entry.state === "settled") {
         return {
           title,
@@ -14032,21 +14049,27 @@ window.__ModuleLoader__.load({
     // packages/plugin-workflows/src/client/review-mark-view.ts
     function sameEntries(left, right) {
       if (left.length !== right.length) return false;
-      return left.every((entry, index2) => {
-        const other = right[index2];
-        const leftPrompt = entry.state === "settled" ? void 0 : entry.prompt;
-        const rightPrompt = other?.state === "settled" ? void 0 : other?.prompt;
-        return other !== void 0 && entry.session === other.session && entry.runId === other.runId && entry.change === other.change && entry.definition === other.definition && entry.unit === other.unit && entry.label === other.label && entry.state === other.state && entry.attempt === other.attempt && entry.since === other.since && entry.title === other.title && leftPrompt === rightPrompt && (entry.state !== "settled" || other.state === "settled" && entry.verdict === other.verdict && entry.findings === other.findings && entry.settledAt === other.settledAt && entry.classes.length === other.classes.length && entry.classes.every(
-          (row, rowIndex) => row.class === other.classes[rowIndex]?.class && row.count === other.classes[rowIndex]?.count
-        ));
-      });
+      return left.every((entry, index2) => sameEntry(entry, right[index2]));
+    }
+    function sameEntry(entry, other) {
+      if (other === void 0 || entry.state !== other.state) return false;
+      if (entry.state === "due") {
+        return other.state === "due" && entry.session === other.session && entry.change === other.change && entry.definition === other.definition && entry.unit === other.unit && entry.label === other.label && entry.title === other.title && entry.command === other.command && entry.since === other.since;
+      }
+      const leftPrompt = entry.state === "settled" ? void 0 : entry.prompt;
+      const rightPrompt = other.state === "settled" ? void 0 : other.prompt;
+      return entry.session === other.session && entry.runId === other.runId && entry.change === other.change && entry.definition === other.definition && entry.unit === other.unit && entry.label === other.label && entry.state === other.state && entry.attempt === other.attempt && entry.since === other.since && entry.title === other.title && leftPrompt === rightPrompt && (entry.state !== "settled" || other.state === "settled" && entry.verdict === other.verdict && entry.findings === other.findings && entry.settledAt === other.settledAt && entry.classes.length === other.classes.length && entry.classes.every(
+        (row, rowIndex) => row.class === other.classes[rowIndex]?.class && row.count === other.classes[rowIndex]?.count
+      ));
     }
     var NO_ENTRIES = [];
     function sessionEntries(state, sessionId) {
       return state !== void 0 && sessionId !== void 0 && state.session === sessionId ? state.entries : NO_ENTRIES;
     }
     function openReviewEntries(entries) {
-      return entries.filter((entry) => entry.state !== "settled");
+      return entries.filter(
+        (entry) => entry.state === "starting" || entry.state === "live" || entry.state === "waiting"
+      );
     }
     function markEntry(entries) {
       return entries.find((entry) => entry.state !== "waiting");
@@ -14165,9 +14188,49 @@ window.__ModuleLoader__.load({
       }
       return entries;
     }
+    function decodeDueEntry(value2) {
+      if (!isRecord(value2)) return void 0;
+      const session = nonEmpty(value2.session);
+      const change = nonEmpty(value2.change);
+      const definition = nonEmpty(value2.definition);
+      const unit = nonEmpty(value2.unit);
+      const command = nonEmpty(value2.command);
+      if (session === void 0 || change === void 0 || definition === void 0 || unit === void 0 || command === void 0) {
+        return void 0;
+      }
+      const label = nonEmpty(value2.label);
+      const title = nonEmpty(value2.title);
+      const since = nonEmpty(value2.since);
+      return {
+        state: "due",
+        session,
+        change,
+        definition,
+        unit,
+        ...label === void 0 ? {} : { label },
+        ...title === void 0 ? {} : { title },
+        command,
+        ...since === void 0 ? {} : { since }
+      };
+    }
+    function decodeDueReviews(body) {
+      if (!isRecord(body) || !Array.isArray(body.due)) return [];
+      const entries = [];
+      for (const value2 of body.due) {
+        const entry = decodeDueEntry(value2);
+        if (entry !== void 0) entries.push(entry);
+      }
+      return entries;
+    }
     function decodeReviewFeed(body) {
       const live = decodeLiveReviews(body);
-      if (!isRecord(body) || !Array.isArray(body.settled)) return live;
+      const liveUnits = new Set(
+        live.map((entry) => [entry.change, entry.definition, entry.unit, entry.label ?? ""].join("\0"))
+      );
+      const due = decodeDueReviews(body).filter(
+        (entry) => !liveUnits.has([entry.change, entry.definition, entry.unit, entry.label ?? ""].join("\0"))
+      );
+      if (!isRecord(body) || !Array.isArray(body.settled)) return [...live, ...due];
       const liveIds = new Set(live.map((entry) => entry.runId));
       const settled = [];
       for (const value2 of body.settled) {
@@ -14175,7 +14238,7 @@ window.__ModuleLoader__.load({
         if (entry === void 0 || liveIds.has(entry.runId)) continue;
         settled.push(entry);
       }
-      return [...live, ...settled];
+      return [...live, ...due, ...settled];
     }
     function liveReviewsUrl(sessions) {
       return `${LIVE_REVIEWS_PATH}?sessions=${sessions.map(encodeURIComponent).join(",")}`;
@@ -14655,7 +14718,21 @@ window.__ModuleLoader__.load({
                       children: [
                         row.summary === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("p", { className: "dsh-wf-reviews-summary", children: row.summary }),
                         row.classes === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("p", { className: "dsh-wf-reviews-classes", children: row.classes }),
-                        entry.state === "settled" ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_jsx_runtime13.Fragment, { children: [
+                        entry.state === "settled" ? null : entry.state === "due" ? /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_jsx_runtime13.Fragment, { children: [
+                          /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews-prompt-head", children: [
+                            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: t("panel.startCommand") }),
+                            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                              import_dsh_client_ui_primitives11.Button,
+                              {
+                                type: "button",
+                                className: "dsh-wf-reviews-copy",
+                                onClick: () => copyPrompt(row.command ?? "", key),
+                                children: copiedKey === key ? t("panel.copied") : t("panel.copy")
+                              }
+                            )
+                          ] }),
+                          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("pre", { className: "dsh-wf-reviews-prompt", children: row.command })
+                        ] }) : /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_jsx_runtime13.Fragment, { children: [
                           /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews-prompt-head", children: [
                             /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: t("panel.prompt") }),
                             row.prompt === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
@@ -14682,6 +14759,9 @@ window.__ModuleLoader__.load({
       ] });
     }
     function entryKey(entry) {
+      if (entry.state === "due") {
+        return `due:${entry.session}:${entry.change}:${entry.definition}:${entry.unit}:${entry.label ?? ""}`;
+      }
       return entry.runId ?? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}`;
     }
     function survivingHeaderControl(trigger, menu) {

@@ -425,7 +425,21 @@ export function ReviewsControl(props: {
                       {row.classes === undefined ? null : (
                         <p className="dsh-wf-reviews-classes">{row.classes}</p>
                       )}
-                      {entry.state === 'settled' ? null : (
+                      {entry.state === 'settled' ? null : entry.state === 'due' ? (
+                        <>
+                          <div className="dsh-wf-reviews-prompt-head">
+                            <span>{t('panel.startCommand')}</span>
+                            <Button
+                              type="button"
+                              className="dsh-wf-reviews-copy"
+                              onClick={() => copyPrompt(row.command ?? '', key)}
+                            >
+                              {copiedKey === key ? t('panel.copied') : t('panel.copy')}
+                            </Button>
+                          </div>
+                          <pre className="dsh-wf-reviews-prompt">{row.command}</pre>
+                        </>
+                      ) : (
                         <>
                           <div className="dsh-wf-reviews-prompt-head">
                             <span>{t('panel.prompt')}</span>
@@ -464,6 +478,9 @@ export function ReviewsControl(props: {
 }
 
 function entryKey(entry: ReviewEntry): string {
+  if (entry.state === 'due') {
+    return `due:${entry.session}:${entry.change}:${entry.definition}:${entry.unit}:${entry.label ?? ''}`
+  }
   return (
     entry.runId ?? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}`
   )

@@ -72,8 +72,28 @@ export interface SettledReviewEntry extends Omit<LiveReviewEntry, 'state' | 'pro
   readonly settledAt: string
 }
 
-/** Either half of the review feed the header panel renders. */
-export type ReviewEntry = LiveReviewEntry | SettledReviewEntry
+/**
+ * One due review unit no run has picked up: no run id and no verdict. The row
+ * renders `due, not started` and names the explicit start in `command`.
+ */
+export interface DueReviewEntry {
+  readonly state: 'due'
+  readonly session: string
+  readonly change: string
+  readonly definition: string
+  readonly unit: LiveReviewEntry['unit']
+  /** Bounded unit detail: a section title, a task number, or a phase. */
+  readonly label?: string
+  /** The installed definition's display name, when the host resolved it. */
+  readonly title?: string
+  /** The exact explicit start, e.g. `workflows(action: "start", ...)`. */
+  readonly command: string
+  /** A due unit has no start time; present only when the host reports one. */
+  readonly since?: string
+}
+
+/** Either half of the review feed plus the due units the header panel renders. */
+export type ReviewEntry = LiveReviewEntry | SettledReviewEntry | DueReviewEntry
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -182,14 +202,67 @@ export function decodeLiveReviews(body: unknown): LiveReviewEntry[] {
   return entries
 }
 
+/** Decode one due unit: no run id and no verdict, only the explicit start. */
+function decodeDueEntry(value: unknown): DueReviewEntry | undefined {
+  if (!isRecord(value)) return undefined
+  const session = nonEmpty(value.session)
+  const change = nonEmpty(value.change)
+  const definition = nonEmpty(value.definition)
+  const unit = nonEmpty(value.unit)
+  const command = nonEmpty(value.command)
+  if (
+    session === undefined ||
+    change === undefined ||
+    definition === undefined ||
+    unit === undefined ||
+    command === undefined
+  ) {
+    return undefined
+  }
+  const label = nonEmpty(value.label)
+  const title = nonEmpty(value.title)
+  const since = nonEmpty(value.since)
+  return {
+    state: 'due',
+    session,
+    change,
+    definition,
+    unit,
+    ...(label === undefined ? {} : { label }),
+    ...(title === undefined ? {} : { title }),
+    command,
+    ...(since === undefined ? {} : { since }),
+  }
+}
+
+/** Decode the due rows; a malformed entry is dropped and a malformed body reads empty. */
+export function decodeDueReviews(body: unknown): DueReviewEntry[] {
+  if (!isRecord(body) || !Array.isArray(body.due)) return []
+  const entries: DueReviewEntry[] = []
+  for (const value of body.due) {
+    const entry = decodeDueEntry(value)
+    if (entry !== undefined) entries.push(entry)
+  }
+  return entries
+}
+
 /**
- * Decode the full feed: open reviews plus the retained settled tail. A settled
- * run that still appears in `live` is kept once, in its live form, so a poll
- * between settlement and refresh never lists the same review twice.
+ * Decode the full feed: open reviews, the due units no run has picked up, and
+ * the retained settled tail. A due unit whose live row is already in the same
+ * batch is dropped, so an explicit start turns it into exactly one live row. A
+ * settled run that still appears in `live` is kept once, in its live form, so a
+ * poll between settlement and refresh never lists the same review twice.
  */
 export function decodeReviewFeed(body: unknown): ReviewEntry[] {
   const live = decodeLiveReviews(body)
-  if (!isRecord(body) || !Array.isArray(body.settled)) return live
+  const liveUnits = new Set(
+    live.map((entry) => [entry.change, entry.definition, entry.unit, entry.label ?? ''].join('\0')),
+  )
+  const due = decodeDueReviews(body).filter(
+    (entry) =>
+      !liveUnits.has([entry.change, entry.definition, entry.unit, entry.label ?? ''].join('\0')),
+  )
+  if (!isRecord(body) || !Array.isArray(body.settled)) return [...live, ...due]
   const liveIds = new Set(live.map((entry) => entry.runId))
   const settled: SettledReviewEntry[] = []
   for (const value of body.settled) {
@@ -197,7 +270,7 @@ export function decodeReviewFeed(body: unknown): ReviewEntry[] {
     if (entry === undefined || liveIds.has(entry.runId)) continue
     settled.push(entry)
   }
-  return [...live, ...settled]
+  return [...live, ...due, ...settled]
 }
 
 /** The batch read URL for the given sessions. */

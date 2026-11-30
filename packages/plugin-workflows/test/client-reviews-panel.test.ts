@@ -414,6 +414,20 @@ function settled(overrides: Record<string, unknown> = {}): Record<string, unknow
   })
 }
 
+function due(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    state: 'due',
+    session: 'session-1',
+    change: 'add-reviews-panel',
+    definition: 'integration-review',
+    unit: 'integration',
+    title: 'Integration review',
+    command:
+      'workflows(action: "start", definitionId: "integration-review", change: "add-reviews-panel")',
+    ...overrides,
+  }
+}
+
 describe('review panel interaction', () => {
   it('opens on click or ArrowDown and closes on Escape or an outside pointer', () => {
     const document = fakeDocument()
@@ -544,6 +558,36 @@ describe('review panel interaction', () => {
     tree = runtime.flush(render)
     expect(text(byClass(tree, 'dsh-wf-reviews-summary')[0])).toBe('2 panel.findings')
     expect(text(byClass(tree, 'dsh-wf-reviews-classes')[0])).toBe('state-persistence 2')
+  })
+
+  it('renders a due unit without a run as due, not started with its explicit start', () => {
+    const document = fakeDocument()
+    ROOT.document = document
+    const runtime = createRuntime(document)
+    const module = runtime.load()
+    const control = module.ReviewsControl as (props: Record<string, unknown>) => unknown
+    const entries = [due()]
+    const render = (): unknown => control({ entries, t })
+    let tree = runtime.flush(render)
+    // The seat appears although nothing runs: due work is open but not activity.
+    expect(text(byClass(tree, 'dsh-wf-reviews-trigger')[0])).toBe('1 panel.review')
+    expect(elements(tree).filter((element) => element.type === 'statedot')).toHaveLength(0)
+    ;(byClass(tree, 'dsh-wf-reviews-trigger')[0]?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    const chip = byClass(tree, 'dsh-wf-reviews-chip')[0]
+    expect(chip?.props['data-status']).toBe('due')
+    expect(text(chip)).toBe('panel.status.due')
+    const row = byClass(tree, 'dsh-wf-reviews-row')[0]
+    expect(text(byClass(row ?? {}, 'dsh-wf-reviews-title')[0])).toBe('Integration review')
+    expect(text(byClass(row ?? {}, 'dsh-wf-reviews-secondary')[0])).toBe(
+      'add-reviews-panel · Integration review',
+    )
+    // Expanding names the explicit start and offers the copy action.
+    ;(row?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    expect(text(byClass(tree, 'dsh-wf-reviews-prompt-head')[0])).toContain('panel.startCommand')
+    expect(text(byClass(tree, 'dsh-wf-reviews-prompt')[0])).toBe(entries[0]?.command as string)
+    expect(byClass(tree, 'dsh-wf-reviews-copy')).toHaveLength(1)
   })
 
   it('dismisses one row, clears the finished tail, and keeps a new review on top', () => {

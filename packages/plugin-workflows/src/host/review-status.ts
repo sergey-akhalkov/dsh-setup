@@ -90,10 +90,43 @@ export interface ReviewSettledEntry extends Omit<ReviewLiveEntry, 'state' | 'pro
   readonly settledAt: string
 }
 
-/** The review-liveness route's two arrays: open reviews and retained settlements. */
+/**
+ * One due review unit with no run: no run id and no verdict, so the panel can
+ * never mistake it for a live or settled review. `command` is the exact
+ * explicit start the owner runs; the feed only reports the obligation.
+ */
+export interface ReviewDueEntry {
+  readonly session: string
+  readonly change: string
+  readonly definition: string
+  readonly unit: 'spec' | 'tasks' | 'integration'
+  /** Bounded unit detail: a section title, a task number, or a phase. */
+  readonly label?: string
+  /** The installed definition's display name, when the workspace has it. */
+  readonly title?: string
+  /** The exact explicit start, e.g. `workflows(action: "start", ...)`. */
+  readonly command: string
+}
+
+/**
+ * The review-liveness route's arrays: open reviews, retained settlements, and
+ * the due units no run has picked up.
+ */
 export interface ReviewFeed {
   readonly live: readonly ReviewLiveEntry[]
   readonly settled: readonly ReviewSettledEntry[]
+  /** Absent when the host has no due unit to report. */
+  readonly due?: readonly ReviewDueEntry[]
+}
+
+/**
+ * The explicit start one due unit names, in the close gate's `reviewUnitText`
+ * action format so the panel and the refusal steer agree. `selector` is a
+ * section or task selector; a whole-scope unit carries none.
+ */
+export function reviewStartCommand(change: string, definition: string, selector?: string): string {
+  const target = `definitionId: "${definition}", change: "${change}"`
+  return `workflows(action: "start", ${target}${selector === undefined ? '' : `, ${selector}`})`
 }
 
 /** The settlement facts the scheduler hands the host for the retained panel. */

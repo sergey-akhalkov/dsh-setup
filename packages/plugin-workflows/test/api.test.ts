@@ -24,7 +24,12 @@ import { WorkflowHealth } from '../src/host/health.ts'
 import { Journal, type JournalInput } from '../src/host/journal.ts'
 import { hashSession } from '../src/host/projection.ts'
 import type { InstalledDefinition } from '../src/host/registry.ts'
-import type { ReviewFeed, ReviewLiveEntry, ReviewSettledEntry } from '../src/host/review-status.ts'
+import type {
+  ReviewDueEntry,
+  ReviewFeed,
+  ReviewLiveEntry,
+  ReviewSettledEntry,
+} from '../src/host/review-status.ts'
 import { loadCatalog } from '../src/host/triggers.ts'
 
 interface Setup {
@@ -1024,6 +1029,53 @@ describe('live review route', () => {
     })
     return { value, feeds, calls }
   }
+
+  it('forwards due rows to their session and redacts the start command', async () => {
+    const { value, feeds } = await liveSetup()
+    const due = (session: string, command: string): ReviewDueEntry => ({
+      session,
+      change: 'show-review-status',
+      definition: 'integration-review',
+      unit: 'integration',
+      title: 'Integration review',
+      command,
+    })
+    feeds.set(value.workspaceOne, {
+      live: [entry('s1')],
+      settled: [],
+      due: [
+        due(
+          's1',
+          'workflows(action: "start", definitionId: "integration-review", change: "show-review-status")',
+        ),
+        due(
+          's2',
+          'workflows(action: "start", definitionId: "spec-review", change: "show-review-status")',
+        ),
+        // A malformed identity never leaves the host.
+        { ...due('s1', 'workflows(action: "start")'), change: '../escape' },
+        due('s1', `workflows(action: "start", change: "${value.workspaceOne}/x")`),
+      ],
+    })
+    // The list form stays session-attributed, exactly like the live rows.
+    const list = await request(value, LIVE_REVIEWS_ROUTE, { query: 'sessions=s1' })
+    expect(list.status).toBe(200)
+    const listBody = list.body as ReviewFeed
+    expect(listBody.due?.map((row) => row.session)).toEqual(['s1', 's1'])
+    // The start command is user-facing text: the workspace path is redacted.
+    expect(listBody.due?.[1]?.command).toContain('[path]')
+    expect(JSON.stringify(list.body)).not.toContain(value.workspaceOne)
+    // The workspace form reports every due unit; an empty feed sends no key.
+    const workspaceForm = await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=s1' })
+    expect((workspaceForm.body as ReviewFeed).due?.map((row) => row.session)).toEqual([
+      's1',
+      's2',
+      's1',
+    ])
+    feeds.set(value.workspaceOne, { live: [], settled: [] })
+    const empty = await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=s1' })
+    expect('due' in (empty.body as object)).toBe(false)
+  })
 
   it('serves the workspace form across sessions and the session-attributed list form', async () => {
     const { value, feeds, calls } = await liveSetup()

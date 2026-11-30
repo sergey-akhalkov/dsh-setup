@@ -10,11 +10,14 @@ import {
   live,
   MAX_RETAINED_REVIEWS,
   mergeSettledReviews,
+  type ReviewDueEntry,
+  type ReviewFeed,
   type ReviewLiveCandidate,
   type ReviewLiveEntry,
   type ReviewLiveSource,
   type ReviewSettledEntry,
   retainSettledReview,
+  reviewStartCommand,
   reviewSummary,
   settled,
   settledFromRecords,
@@ -891,4 +894,35 @@ describe('retained review selection and disk safety', () => {
     const entries = await settledFromRecords(workspace, shipped)
     expect(entries[0]?.runId).toBe('run-newest')
   }, 180_000)
+})
+
+describe('due review units', () => {
+  it('names the explicit start in the close gate action format', () => {
+    expect(reviewStartCommand('auth', 'task-review', 'section: "2"')).toBe(
+      'workflows(action: "start", definitionId: "task-review", change: "auth", section: "2")',
+    )
+    expect(reviewStartCommand('auth', 'integration-review', 'task: "abc"')).toBe(
+      'workflows(action: "start", definitionId: "integration-review", change: "auth", task: "abc")',
+    )
+    expect(reviewStartCommand('auth', 'spec-review')).toBe(
+      'workflows(action: "start", definitionId: "spec-review", change: "auth")',
+    )
+  })
+
+  it('carries a due unit with no run id and no verdict beside the live and settled arrays', () => {
+    const due: ReviewDueEntry = {
+      session: 'session-1',
+      change: CHANGE,
+      definition: 'integration-review',
+      unit: 'integration',
+      title: 'Integration review',
+      command: reviewStartCommand(CHANGE, 'integration-review'),
+    }
+    const feed: ReviewFeed = { live: [], settled: [], due: [due] }
+    expect(feed.due).toEqual([due])
+    // A due unit is an obligation, never a review instance: a panel row must
+    // not find a run or verdict to render as live or settled.
+    expect('runId' in due).toBe(false)
+    expect('verdict' in due).toBe(false)
+  })
 })

@@ -131,6 +131,49 @@ describe('live review wire', () => {
     ).toEqual([running])
   })
 
+  it('decodes a due unit with no run or verdict and drops a malformed one', () => {
+    const due = {
+      session: 'session-a',
+      change: 'show-review-status',
+      definition: 'integration-review',
+      unit: 'integration',
+      title: 'Integration review',
+      command:
+        'workflows(action: "start", definitionId: "integration-review", change: "show-review-status")',
+    }
+    expect(
+      decodeReviewFeed({ live: [], settled: [], due: [due, { session: 'session-a' }, 'nope'] }),
+    ).toEqual([{ state: 'due', ...due }])
+    // An absent or malformed due array reads empty without failing the feed.
+    expect(decodeReviewFeed({ live: [], due: 'nope' })).toEqual([])
+    expect(decodeReviewFeed({ live: [], due: null })).toEqual([])
+  })
+
+  it('turns a due unit into its one live row after the explicit start', () => {
+    const due = {
+      session: 'session-a',
+      change: 'show-review-status',
+      definition: 'integration-review',
+      unit: 'integration',
+      command:
+        'workflows(action: "start", definitionId: "integration-review", change: "show-review-status")',
+    }
+    const started = entry('session-a', {
+      change: due.change,
+      definition: due.definition,
+      unit: 'integration',
+      label: undefined,
+    })
+    // The due row gives way to the live row for the same unit, never both.
+    expect(decodeReviewFeed({ live: [started], due: [due] })).toEqual([started])
+    // A different due unit stays visible beside the live row.
+    const spec = { ...due, definition: 'spec-review', unit: 'spec' }
+    expect(decodeReviewFeed({ live: [started], due: [spec] }).map((row) => row.state)).toEqual([
+      'live',
+      'due',
+    ])
+  })
+
   it('dedupes session ids, drops empties, and caps the list', () => {
     expect(liveSessions(['a', 'b', 'a', '', 'c'])).toEqual(['a', 'b', 'c'])
     const many = Array.from({ length: MAX_LIVE_SESSIONS + 5 }, (_, index) => `s-${index}`)
@@ -177,6 +220,35 @@ describe('live review store', () => {
     expect(urls[0]).toBe(`${LIVE_REVIEWS_PATH}?sessions=session-a,session-b`)
     expect(seenA.at(-1)?.map((value) => value.session)).toEqual(['session-a'])
     expect(seenB.at(-1)?.map((value) => value.session)).toEqual(['session-b'])
+    store.dispose()
+  })
+
+  it('publishes a due row to the session that owns it', async () => {
+    const manual = clock()
+    const store = createLiveReviewStore({
+      fetch: async () => ({
+        live: [],
+        due: [
+          {
+            session: 'session-a',
+            change: 'show-review-status',
+            definition: 'integration-review',
+            unit: 'integration',
+            command:
+              'workflows(action: "start", definitionId: "integration-review", change: "show-review-status")',
+          },
+        ],
+      }),
+      setTimer: manual.setTimer,
+      clearTimer: manual.clearTimer,
+    })
+    const seenA: ReviewEntry[][] = []
+    const seenB: ReviewEntry[][] = []
+    store.subscribe('session-a', (entries) => seenA.push([...entries]))
+    store.subscribe('session-b', (entries) => seenB.push([...entries]))
+    await flush()
+    expect(seenA.at(-1)?.map((entry) => entry.state)).toEqual(['due'])
+    expect(seenB.at(-1)).toEqual([])
     store.dispose()
   })
 

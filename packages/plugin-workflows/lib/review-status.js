@@ -7,6 +7,15 @@ import { checkedTaskLines, portableTaskReview, reviewerBinding, } from './parity
 import { localRecordError } from './projection.js';
 import { concentratedFindingClasses, sanitizeReviewText } from './review.js';
 import { taskOf } from './tasks.js';
+/**
+ * The explicit start one due unit names, in the close gate's `reviewUnitText`
+ * action format so the panel and the refusal steer agree. `selector` is a
+ * section or task selector; a whole-scope unit carries none.
+ */
+export function reviewStartCommand(change, definition, selector) {
+    const target = `definitionId: "${definition}", change: "${change}"`;
+    return `workflows(action: "start", ${target}${selector === undefined ? '' : `, ${selector}`})`;
+}
 /** Most missing checked tasks one summary names; the card's tooltip stays bounded. */
 const MAX_MISSING = 20;
 /** Longest raw checked line a task summary repeats. */

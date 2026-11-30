@@ -28,7 +28,7 @@ export interface ReviewTriggerView {
 /** The newest-first order; a new review is always the first row. */
 export function orderReviews(entries: readonly ReviewEntry[]): ReviewEntry[] {
   const time = (entry: ReviewEntry): number => {
-    const parsed = Date.parse(entry.since)
+    const parsed = Date.parse(entry.since ?? '')
     return Number.isFinite(parsed) ? parsed : 0
   }
   return [...entries].sort((left, right) => {
@@ -41,9 +41,13 @@ export function orderReviews(entries: readonly ReviewEntry[]): ReviewEntry[] {
 /**
  * Dismissal is bound to the row's status, so a settled successor reappears. A
  * settled row uses run id plus verdict, the identity its in-memory and durable
- * forms share, so a restart never changes a dismissed row's signature.
+ * forms share, so a restart never changes a dismissed row's signature. A due
+ * unit has no run id: its unit identity is the stable signature.
  */
 export function reviewSignature(entry: ReviewEntry): string {
+  if (entry.state === 'due') {
+    return `due|${entry.change}|${entry.definition}|${entry.unit}|${entry.label ?? ''}`
+  }
   return entry.state === 'settled'
     ? `${entry.runId ?? ''}|settled|${entry.verdict}`
     : `${entry.runId ?? ''}|${entry.state}|${String(entry.attempt)}`
@@ -90,7 +94,10 @@ export function reviewTriggerView(
   const visible = visibleReviews(entries, dismissed)
   const live = visible.filter((entry) => entry.state !== 'settled')
   const waiting = live.filter((entry) => entry.state === 'waiting').length
-  const running = live.length - waiting
+  // A due unit is open work but not running: it must not spin the seat.
+  const running = live.filter(
+    (entry) => entry.state === 'starting' || entry.state === 'live',
+  ).length
   const retained = visible.length - live.length
   // Live work is what the seat counts while it exists; retained settlements
   // keep the finished tail reachable after the last review ends.
@@ -112,7 +119,7 @@ export function reviewTriggerView(
 }
 
 /** The status a row's chip shows: live state while open, the verdict once settled. */
-export type ReviewRowStatus = 'running' | 'waiting' | 'PASS' | 'FINDINGS' | 'ERROR'
+export type ReviewRowStatus = 'running' | 'waiting' | 'due' | 'PASS' | 'FINDINGS' | 'ERROR'
 
 /** One row's rendered text and expansion detail. */
 export interface ReviewRowView {
@@ -128,6 +135,8 @@ export interface ReviewRowView {
   readonly classes?: string
   /** The input prompt the running attempt rendered. */
   readonly prompt?: string
+  /** The explicit start a due unit names. */
+  readonly command?: string
 }
 
 /** The change and the review type on a row's muted second line. */
@@ -163,6 +172,16 @@ function settledDetail(
 export function reviewRowView(entry: ReviewEntry, t: (key: string) => string): ReviewRowView {
   const title = entry.label ?? entry.title ?? entry.definition
   const secondary = secondaryLine(entry)
+  if (entry.state === 'due') {
+    return {
+      title,
+      secondary,
+      status: 'due',
+      statusLabel: t('panel.status.due'),
+      spinner: false,
+      command: entry.command,
+    }
+  }
   if (entry.state === 'settled') {
     return {
       title,

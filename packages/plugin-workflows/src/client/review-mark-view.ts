@@ -9,36 +9,51 @@ import type { LiveReviewEntry, ReviewEntry } from './review-store.ts'
 /** Entry identity for the hook: an unchanged batch must not re-render the row. */
 export function sameEntries(left: readonly ReviewEntry[], right: readonly ReviewEntry[]): boolean {
   if (left.length !== right.length) return false
-  return left.every((entry, index) => {
-    const other = right[index]
-    const leftPrompt = entry.state === 'settled' ? undefined : entry.prompt
-    const rightPrompt = other?.state === 'settled' ? undefined : other?.prompt
+  return left.every((entry, index) => sameEntry(entry, right[index]))
+}
+
+/** One entry's compared fields; a due unit carries no run or attempt. */
+function sameEntry(entry: ReviewEntry, other: ReviewEntry | undefined): boolean {
+  if (other === undefined || entry.state !== other.state) return false
+  if (entry.state === 'due') {
     return (
-      other !== undefined &&
+      other.state === 'due' &&
       entry.session === other.session &&
-      entry.runId === other.runId &&
       entry.change === other.change &&
       entry.definition === other.definition &&
       entry.unit === other.unit &&
       entry.label === other.label &&
-      entry.state === other.state &&
-      entry.attempt === other.attempt &&
-      entry.since === other.since &&
       entry.title === other.title &&
-      leftPrompt === rightPrompt &&
-      (entry.state !== 'settled' ||
-        (other.state === 'settled' &&
-          entry.verdict === other.verdict &&
-          entry.findings === other.findings &&
-          entry.settledAt === other.settledAt &&
-          entry.classes.length === other.classes.length &&
-          entry.classes.every(
-            (row, rowIndex) =>
-              row.class === other.classes[rowIndex]?.class &&
-              row.count === other.classes[rowIndex]?.count,
-          )))
+      entry.command === other.command &&
+      entry.since === other.since
     )
-  })
+  }
+  const leftPrompt = entry.state === 'settled' ? undefined : entry.prompt
+  const rightPrompt = other.state === 'settled' ? undefined : other.prompt
+  return (
+    entry.session === other.session &&
+    entry.runId === other.runId &&
+    entry.change === other.change &&
+    entry.definition === other.definition &&
+    entry.unit === other.unit &&
+    entry.label === other.label &&
+    entry.state === other.state &&
+    entry.attempt === other.attempt &&
+    entry.since === other.since &&
+    entry.title === other.title &&
+    leftPrompt === rightPrompt &&
+    (entry.state !== 'settled' ||
+      (other.state === 'settled' &&
+        entry.verdict === other.verdict &&
+        entry.findings === other.findings &&
+        entry.settledAt === other.settledAt &&
+        entry.classes.length === other.classes.length &&
+        entry.classes.every(
+          (row, rowIndex) =>
+            row.class === other.classes[rowIndex]?.class &&
+            row.count === other.classes[rowIndex]?.count,
+        )))
+  )
 }
 
 /** One hook state: the batch and the session it was read for. */
@@ -62,9 +77,12 @@ export function sessionEntries(
     : NO_ENTRIES
 }
 
-/** The sidebar/header-spinner view: settled reviews are absent, not stale activity. */
+/** The sidebar/header-spinner view: settled reviews and due units are not activity. */
 export function openReviewEntries(entries: readonly ReviewEntry[]): readonly LiveReviewEntry[] {
-  return entries.filter((entry): entry is LiveReviewEntry => entry.state !== 'settled')
+  return entries.filter(
+    (entry): entry is LiveReviewEntry =>
+      entry.state === 'starting' || entry.state === 'live' || entry.state === 'waiting',
+  )
 }
 
 /**

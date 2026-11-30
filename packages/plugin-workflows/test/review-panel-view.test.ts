@@ -32,6 +32,7 @@ const COPY: Record<string, string> = {
   'panel.reviews': 'reviews',
   'panel.status.running': 'running',
   'panel.status.waiting': 'waiting',
+  'panel.status.due': 'due, not started',
   'panel.finding': 'finding',
   'panel.findings': 'findings',
   'panel.verdict.pass': 'No findings',
@@ -87,6 +88,20 @@ function settled(overrides: Partial<ReviewEntry> = {}): ReviewEntry {
     findings: 3,
     classes: [{ class: 'state-persistence', count: 2 }],
     settledAt: '2026-11-29T19:01:00.000Z',
+    ...overrides,
+  } as ReviewEntry
+}
+
+function due(overrides: Partial<Record<string, unknown>> = {}): ReviewEntry {
+  return {
+    state: 'due',
+    session: 'session-1',
+    change: 'add-reviews-panel',
+    definition: 'integration-review',
+    unit: 'integration',
+    title: 'Integration review',
+    command:
+      'workflows(action: "start", definitionId: "integration-review", change: "add-reviews-panel")',
     ...overrides,
   } as ReviewEntry
 }
@@ -189,6 +204,49 @@ describe('review panel rows', () => {
     expect(
       reviewRowView(settled({ verdict: 'ERROR', findings: 0 }) as ReviewEntry, t).summary,
     ).toBe('The review failed')
+  })
+})
+
+describe('review panel due units', () => {
+  it('renders a due unit as due, not started with its explicit start command', () => {
+    const row = reviewRowView(due(), t)
+    expect(row).toMatchObject({
+      title: 'Integration review',
+      secondary: 'add-reviews-panel · Integration review',
+      status: 'due',
+      statusLabel: 'due, not started',
+      spinner: false,
+      command:
+        'workflows(action: "start", definitionId: "integration-review", change: "add-reviews-panel")',
+    })
+    // A due unit has no verdict summary and no running prompt.
+    expect(row.summary).toBeUndefined()
+    expect(row.prompt).toBeUndefined()
+    // The unit label, when the host names one, is the row's first line.
+    expect(reviewRowView(due({ label: '2. Integration' }), t).title).toBe('2. Integration')
+  })
+
+  it('counts a due unit as open work without a spinner and orders it after started rows', () => {
+    const view = reviewTriggerView([due()], new Set(), t)
+    expect(view.count).toBe(1)
+    expect(view.text).toBe('1 review')
+    expect(view.running).toBe(0)
+    expect(view.waiting).toBe(0)
+    expect(view.retained).toBe(0)
+    // Due work is an obligation, not activity: the seat does not spin.
+    expect(view.spinner).toBe(false)
+    expect(orderReviews([due(), live()]).map((entry) => entry.state)).toEqual(['live', 'due'])
+  })
+
+  it('keeps a due row dismissal bound to its unit identity', () => {
+    const entry = due()
+    expect(reviewSignature(entry)).toBe('due|add-reviews-panel|integration-review|integration|')
+    expect(visibleReviews([entry], new Set([reviewSignature(entry)]))).toEqual([])
+    // A different due unit of the same change stays visible.
+    const other = due({ definition: 'spec-review', unit: 'spec' })
+    expect(visibleReviews([entry, other], new Set([reviewSignature(entry)]))).toEqual([other])
+    // A started row is a different status; the due dismissal never hides it.
+    expect(reviewSignature(live())).not.toBe(reviewSignature(entry))
   })
 })
 

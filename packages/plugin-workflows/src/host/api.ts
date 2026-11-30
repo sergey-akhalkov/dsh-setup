@@ -9,6 +9,7 @@ import type { WorkflowReceipt } from './receipts.js'
 import { redactPayload, redactValue } from './redact.js'
 import type { InstalledDefinition, InstalledTrigger } from './registry.js'
 import {
+  type ReviewDueEntry,
   type ReviewFeed,
   type ReviewLiveEntry,
   type ReviewSettledEntry,
@@ -613,6 +614,7 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
       }
       const live: ReviewLiveEntry[] = []
       const settled: ReviewSettledEntry[] = []
+      const due: ReviewDueEntry[] = []
       const liveIds = new Set<string>()
       for (const [workspace, sessions] of byWorkspace) {
         const feed = (await services.reviewFeedFor?.(workspace)) ?? { live: [], settled: [] }
@@ -674,8 +676,37 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
             ...(title === undefined ? {} : { title }),
           })
         }
+        // A due unit is a workspace obligation like a live review: the list
+        // form stays session-attributed, and its start command is user-facing
+        // text that must not carry the workspace path off the host.
+        for (const entry of feed.due ?? []) {
+          if (single === undefined && !sessions.has(entry.session)) continue
+          if (
+            !validReviewIdentity(entry.change) ||
+            !validReviewIdentity(entry.definition) ||
+            (entry.session !== '' && !validReviewIdentity(entry.session))
+          ) {
+            continue
+          }
+          const label =
+            entry.label === undefined
+              ? undefined
+              : sanitizeReviewTextForWorkspace(entry.label, workspace, 80) || undefined
+          const title =
+            entry.title === undefined
+              ? undefined
+              : sanitizeReviewTextForWorkspace(entry.title, workspace, 80) || undefined
+          const command = sanitizeReviewTextForWorkspace(entry.command, workspace, 500)
+          if (command === '') continue
+          due.push({
+            ...entry,
+            ...(label === undefined ? {} : { label }),
+            ...(title === undefined ? {} : { title }),
+            command,
+          })
+        }
       }
-      return json(200, { live, settled })
+      return json(200, { live, settled, ...(due.length === 0 ? {} : { due }) })
     }),
   ]
 }
