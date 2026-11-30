@@ -167,6 +167,8 @@ export interface ReviewSettlementFacts {
     readonly stepId?: string;
     /** The reviewed-inputs digest the settled attempt bound, when known. */
     readonly digest?: string;
+    /** The engine's failure class on an ERROR settlement. */
+    readonly failureClass?: string;
     /** Epoch milliseconds when the settlement was observed. */
     readonly settledAt: number;
 }

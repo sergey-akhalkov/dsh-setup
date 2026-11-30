@@ -303,6 +303,8 @@ export interface ReviewSettlementFacts {
   readonly stepId?: string
   /** The reviewed-inputs digest the settled attempt bound, when known. */
   readonly digest?: string
+  /** The engine's failure class on an ERROR settlement. */
+  readonly failureClass?: string
   /** Epoch milliseconds when the settlement was observed. */
   readonly settledAt: number
 }
@@ -687,6 +689,7 @@ export function settled(
     title: definition.name,
     ...(covered.length === 0 ? {} : { covered }),
     ...(facts.digest === undefined ? {} : { digest: facts.digest }),
+    ...(facts.failureClass === undefined ? {} : { failureClass: facts.failureClass }),
     state: 'settled',
     attempt: Math.max(1, facts.attempt),
     since: new Date(run.createdAt).toISOString(),
@@ -917,10 +920,18 @@ export async function settledFromRecords(
       // Only published failure classes cross the wire: a malformed record must
       // not smuggle an arbitrary string (a path, for example) into the feed.
       const publishedFailureClasses = new Set([
+        'child-limit',
+        'config',
         'discarded-input',
         'invalid-output',
-        'provider-start',
-        'transport',
+        'permission',
+        'provider-not-started',
+        'queue-full',
+        'queue-internal-error',
+        'queue-timeout',
+        'reviewed-inputs-changed',
+        'timeout',
+        'unknown',
       ])
       const failureText = nonEmpty(raw.failureClass)
       const failureClass =

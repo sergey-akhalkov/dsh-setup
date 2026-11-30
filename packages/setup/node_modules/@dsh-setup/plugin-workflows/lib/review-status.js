@@ -445,6 +445,7 @@ export function settled(workspace, facts, definitions) {
         title: definition.name,
         ...(covered.length === 0 ? {} : { covered }),
         ...(facts.digest === undefined ? {} : { digest: facts.digest }),
+        ...(facts.failureClass === undefined ? {} : { failureClass: facts.failureClass }),
         state: 'settled',
         attempt: Math.max(1, facts.attempt),
         since: new Date(run.createdAt).toISOString(),
@@ -630,10 +631,18 @@ export async function settledFromRecords(workspace, definitions) {
             // Only published failure classes cross the wire: a malformed record must
             // not smuggle an arbitrary string (a path, for example) into the feed.
             const publishedFailureClasses = new Set([
+                'child-limit',
+                'config',
                 'discarded-input',
                 'invalid-output',
-                'provider-start',
-                'transport',
+                'permission',
+                'provider-not-started',
+                'queue-full',
+                'queue-internal-error',
+                'queue-timeout',
+                'reviewed-inputs-changed',
+                'timeout',
+                'unknown',
             ]);
             const failureText = nonEmpty(raw.failureClass);
             const failureClass = failureText !== undefined && publishedFailureClasses.has(failureText)

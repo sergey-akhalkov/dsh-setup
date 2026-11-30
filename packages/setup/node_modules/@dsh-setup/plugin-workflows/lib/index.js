@@ -1408,33 +1408,39 @@ export function apply(ctx, config = {}) {
         });
         dueWrites.set(workspace, next);
     };
+    const dueLoads = new Map();
     /** Load the persisted rows once; false means no usable file, so the seed runs. */
-    const ensureDueLoaded = async (workspace) => {
-        if (dueLoaded.has(workspace))
-            return dueRestored.has(workspace);
-        dueLoaded.add(workspace);
-        const text = await readFile(dueFile(workspace), 'utf8').catch(() => undefined);
-        if (text === undefined)
-            return false;
-        try {
-            const parsed = JSON.parse(text);
-            const rows = typeof parsed === 'object' &&
-                parsed !== null &&
-                Array.isArray(parsed.rows)
-                ? parsed.rows.filter(isDueRow)
-                : [];
-            if (rows.length > 0) {
-                dueReviewsByWorkspace.set(workspace, [
-                    ...rows,
-                    ...(dueReviewsByWorkspace.get(workspace) ?? []),
-                ]);
+    const ensureDueLoaded = (workspace) => {
+        const pending = dueLoads.get(workspace);
+        if (pending !== undefined)
+            return pending;
+        const load = (async () => {
+            const text = await readFile(dueFile(workspace), 'utf8').catch(() => undefined);
+            dueLoaded.add(workspace);
+            if (text === undefined)
+                return false;
+            try {
+                const parsed = JSON.parse(text);
+                const rows = typeof parsed === 'object' &&
+                    parsed !== null &&
+                    Array.isArray(parsed.rows)
+                    ? parsed.rows.filter(isDueRow)
+                    : [];
+                if (rows.length > 0) {
+                    dueReviewsByWorkspace.set(workspace, [
+                        ...rows,
+                        ...(dueReviewsByWorkspace.get(workspace) ?? []),
+                    ]);
+                }
+                dueRestored.add(workspace);
+                return true;
             }
-            dueRestored.add(workspace);
-            return true;
-        }
-        catch {
-            return false;
-        }
+            catch {
+                return false;
+            }
+        })();
+        dueLoads.set(workspace, load);
+        return load;
     };
     const recordDueReview = (workspace, entry) => {
         // Stamp the observation: a retained verdict older than it is history and
@@ -4772,6 +4778,7 @@ export function apply(ctx, config = {}) {
             // A whole-scope record binds the reviewed inputs; a task record's digest
             // is the unit digest and its coverage carries the identity instead.
             ...(record.scope === 'task' || record.digest === '' ? {} : { digest: record.digest }),
+            ...(record.failureClass === undefined ? {} : { failureClass: record.failureClass }),
             settledAt: Date.now(),
         });
     };
@@ -4957,10 +4964,15 @@ export function apply(ctx, config = {}) {
             ? undefined
             : new Set(listed.filter((name) => CHANGE_NAME.test(name) && name !== 'archive'));
         const timeoutMs = reviewTimeoutMs();
+        // Recovery only runs on a successful exact-name listing: a failed listing
+        // must not recreate a retired spelling from a case-insensitive filesystem.
+        if (listed === undefined)
+            return;
         for (const session of sessions) {
             const key = `${workspace}\u0000${session}`;
             if (seededWholeScope.has(key))
                 continue;
+            let failed = false;
             try {
                 for (const change of await readInvolvement(workspace, session)) {
                     if (!CHANGE_NAME.test(change))
@@ -4974,10 +4986,12 @@ export function apply(ctx, config = {}) {
                     // the same row shape the close advertises (per task when the explicit
                     // section command cannot fit).
                     const units = await reviewUnits(workspace, change).catch(() => undefined);
-                    // A failed evaluation is not an empty plan: leave recovery unmarked so
-                    // the next feed read restores this session's lane and its command.
-                    if (units === undefined)
-                        throw new Error('the current plan could not be evaluated');
+                    // A failed evaluation is not an empty plan: keep this change for a
+                    // later poll while the rest of the session's changes recover now.
+                    if (units === undefined) {
+                        failed = true;
+                        continue;
+                    }
                     const taskReviewTitle = definitions.find((entry) => entry.id === 'task-review')?.name ?? 'task-review';
                     for (const unit of units ?? []) {
                         if (unit.settled !== undefined)
@@ -5052,8 +5066,9 @@ export function apply(ctx, config = {}) {
                         });
                     }
                 }
-                // Recovery is complete only after every read of this session succeeded.
-                seededWholeScope.add(key);
+                // Recovery of this session is complete only after every read succeeded.
+                if (!failed)
+                    seededWholeScope.add(key);
             }
             catch {
                 // A failed read leaves recovery unmarked so the next feed read retries.
@@ -5102,6 +5117,22 @@ export function apply(ctx, config = {}) {
                     const units = await reviewUnits(workspace, change).catch(() => undefined);
                     if (units === undefined)
                         continue;
+                    // A completion-triggered integration row is due only while the plan is
+                    // complete: an offline reopen retires it before the first feed.
+                    const plan = await readWorkspaceFile(workspace, `openspec/changes/${change}/tasks.md`).catch(() => undefined);
+                    const planTasks = plan === undefined ? [] : numberedTasks(plan.text);
+                    const complete = planTasks.length > 0 && planTasks.every((task) => task.checked);
+                    if (!complete) {
+                        const all = definitionsByWorkspace.get(workspace) ?? [];
+                        dueReviewsByWorkspace.set(workspace, (dueReviewsByWorkspace.get(workspace) ?? []).filter((row) => {
+                            if (row.change !== change)
+                                return true;
+                            const definition = all.find((entry) => entry.id === row.definition);
+                            const step = definition?.steps.find((entry) => entry.executor === 'review');
+                            return !(definition?.trigger.kind === 'turn.stopping' &&
+                                step?.review?.phase === 'integration');
+                        }));
+                    }
                     const title = (definitionsByWorkspace.get(workspace) ?? []).find((entry) => entry.id === 'task-review')?.name ?? 'task-review';
                     dueReviewsByWorkspace.set(workspace, reconcileDueReviews(dueReviewsByWorkspace.get(workspace) ?? [], change, 'task-review', 'tasks', taskDueRowsOf(session, change, title, units), new Date(journal.time()).toISOString()));
                 }
@@ -8073,8 +8104,11 @@ export function apply(ctx, config = {}) {
                                 const identity = sectionUnitIdentity(change, unit);
                                 const covered = identity !== undefined
                                     ? openLiveRuns.some((run) => {
-                                        const ids = taskIdsOf(run.context);
-                                        return unit.covered.every((task) => ids.includes(task.id));
+                                        const ids = new Set(taskIdsOf(run.context));
+                                        const wanted = unit.covered.map((task) => task.id);
+                                        // A section is covered only at its current checked set:
+                                        // a run of A and B never covers the shrunk section [A].
+                                        return ids.size === wanted.length && wanted.every((id) => ids.has(id));
                                     })
                                     : unit.missing.every((task) => liveIds.has(task.id));
                                 if (covered)
@@ -8938,8 +8972,13 @@ export function apply(ctx, config = {}) {
                         const complete = live.find((candidate) => {
                             if (wanted.length === 0)
                                 return true;
-                            const ids = covered(candidate);
-                            return wanted.every((id) => ids.includes(id));
+                            const ids = new Set(covered(candidate));
+                            // A section start is reused only at its exact checked set; a task
+                            // start stays contained in a live section run.
+                            if (context.section !== undefined) {
+                                return ids.size === wanted.length && wanted.every((id) => ids.has(id));
+                            }
+                            return wanted.every((id) => ids.has(id));
                         });
                         if (complete !== undefined) {
                             run = complete;
