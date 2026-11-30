@@ -4,21 +4,36 @@
 
 ### Requirement: Load-time adoption of a stranded review
 
-On the first event after a host load, the host SHALL adopt each resumable, verdict-less `interrupted`
-review run of its workspace exactly once: it SHALL re-dispatch the run through the resume seam under
-the run lock, keep its run id, recheck the selection and live coverage, and MUST NOT create a second
-run for the unit. An explicit round SHALL stay explicit; a run the user stopped (`cancelled`) MUST
-never be adopted; the queue's retry and backoff SHALL govern further attempts.
+On the first event after a host load, the host SHALL adopt each stranded review run that is
+resumable, verdict-less, interrupted with the host-ended reason, and either an explicit round or an
+automatic round while `reviewAutostart` is enabled. It SHALL re-dispatch the run through the resume
+seam under the run lock, keep its run id, recheck the selection and live coverage, and MUST NOT
+create a second run for the unit. Adoption SHALL be bound to the run's owning session and, while the
+owning turn runs, its cancellation state: another session's event MUST NOT consume the attempt, the
+run stays eligible until its owner's agent is available, and a user stop during the lock wait MUST
+prevent the resume write and the dispatch. A session-ended interruption, an automatic round with
+autostart disabled, a user-stopped run, and a run whose selection no longer matches SHALL start zero
+reviewers.
 
 #### Scenario: A reloaded host adopts the stranded round
 
 - **WHEN** the host loads with an interrupted, verdict-less review run whose review step is pending
-- **THEN** its first event re-dispatches that run once, and the gate sees a live review without a user start
+- **THEN** its first event from the owning session re-dispatches that run once, and the gate sees a live review without a user start
+
+#### Scenario: Another session cannot adopt the round
+
+- **WHEN** session B emits the workspace's first event while the interrupted run belongs to session A
+- **THEN** B consumes no attempt, and A's later event adopts it exactly once
 
 #### Scenario: A user stop is final
 
-- **WHEN** the run was cancelled by the user before the load
-- **THEN** the load adopts nothing and starts no reviewer
+- **WHEN** the run was cancelled by the user before the load, or the owning turn stops while adoption waits for the run lock
+- **THEN** no resume write and no reviewer activation happen
+
+#### Scenario: Excluded interruptions start nothing
+
+- **WHEN** the run was interrupted because its session ended, or it is an automatic round while `reviewAutostart` is disabled
+- **THEN** the adoption starts zero reviewers
 
 #### Scenario: Adoption refuses a fresh run
 

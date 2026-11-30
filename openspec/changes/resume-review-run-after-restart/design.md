@@ -206,11 +206,25 @@ A dev-host rebuild reloads the plugin while a review is live: the executor child
 becomes `interrupted` with the host-ended reason, and the gate drops until some later start path
 fires — often only after the owner notices. The host therefore adopts the stranded run itself: the
 first event after a load scans the workspace's interrupted review runs once and re-dispatches each
-resumable, verdict-less one through the same resume seam under the run lock (same run id, selection
-rebound, live coverage rechecked). The pass is bounded to one attempt per run per load; the queue's
-retry and backoff still govern further attempts, an explicit round keeps its explicit semantics, and
-a user-stopped (`cancelled`) run is never adopted. This supersedes the part of D1 that left
-re-dispatch to a start path; the start-path resume and its fallback are unchanged.
+eligible one through the same resume seam under the run lock (same run id, selection rebound, live
+coverage rechecked).
+
+Eligibility is exactly: resumable, verdict-less, `interrupted` with the host-ended reason, and either
+an explicit round or an automatic round while `reviewAutostart` is enabled. `markSessionRunsInterrupted`
+writes `interrupted` for a session end too, and the shipped profile disables autostart, so both
+exclusions are required; a session-ended run and an automatic round with autostart off start nothing.
+
+The attempt is bound to the run's owning session and, while the owning turn runs, its cancellation
+state. Another session's event never consumes the attempt: the run stays eligible until its owner's
+agent is available. The owning turn's cancellation is rechecked after the run lock and before the
+resume write and dispatch, so a stop that lands during the wait starts no reviewer. The pass is
+bounded to one attempt per run per load; the queue's retry and backoff still govern further attempts,
+and a run whose selection no longer matches ends the attempt without creating a fresh one.
+
+The packaging gate (build, generation, drift) must run after this lane's source changes: the plugin
+loads `lib/index.js`, and the vendored setup copy ships the same build, so the earlier lane-3 gate
+cannot verify adoption. This supersedes the part of D1 that left re-dispatch to a start path; the
+start-path resume and its fallback are unchanged.
 
 ## Risks / Trade-offs
 
