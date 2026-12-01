@@ -44,4 +44,6 @@ Workflow follow-up (untracked):
 
 Prose notes, not tracked tasks: the supported risk envelope is declared in `design.md`; the
 task-reviews of sections 2-5 and the whole-spec scope are running; then `spec-review`, then
-`integration-review`, then the owner's adoption receipt before the change can be archived.
+`integration-review`, then the owner's adoption receipt before the change can be archived. The
+resolved review rounds are recorded in `issues.md` as each fix lands, so the reviewed digest moves
+with the evidence instead of the code commit alone.
