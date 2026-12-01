@@ -176,7 +176,7 @@ export function taskLanes(markdown: string): TaskLaneView[] {
       let ownsEnd = -1
       for (const group of title.matchAll(/\([^()]*\)/gu)) {
         const text = group[0]
-        const at = text.search(/\b(?:owns|owned|owning)\b/iu)
+        const at = text.search(/(?<![\w-])(?:owns|owned|owning)\b/iu)
         if (at < 0 || !outsideBackticks(text, at)) continue
         // A declaration needs a backticked filename after the keyword; a
         // parenthetical prose clause like (for our own releases) is not one.
@@ -186,7 +186,7 @@ export function taskLanes(markdown: string): TaskLaneView[] {
         break
       }
       if (ownsAt < 0) {
-        const bare = /\b(?:owns|owned|owning)\b(?=\s*`)/iu.exec(title)
+        const bare = /(?<![\w-])(?:owns|owned|owning)\b(?=\s*`)/iu.exec(title)
         if (bare !== null && outsideBackticks(title, bare.index)) {
           ownsAt = bare.index
           ownsEnd = title.indexOf(')', bare.index)
@@ -198,7 +198,13 @@ export function taskLanes(markdown: string): TaskLaneView[] {
         const declared = ownsAt >= 0 && at > ownsAt && at < ownsEnd
         const token = headingToken(match[1] ?? '', declared)
         if (token.path !== undefined) owned.push(token.path)
-        else if (token.resource !== undefined) resources.push(token.resource)
+        else if (token.resource !== undefined) {
+          // A path-valued resource would print a machine path in the steer; it
+          // is not a usable shared-resource identifier.
+          if (!/^resource:\\s*[A-Za-z]:[\\\\/]|^resource:\\s*[/\\\\]/iu.test(token.resource)) {
+            resources.push(token.resource)
+          }
+        }
         else if (token.mode !== undefined) mode = token.mode
       }
       current = {
