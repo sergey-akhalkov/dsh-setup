@@ -478,7 +478,7 @@ export class ReviewScheduler {
     // A replaced approval is restored byte-for-byte; only the approvals this
     // publication created are removed, so a failed section never loses prior
     // evidence.
-    const restored = new Set(restores.map((restore) => restore.path))
+    const restored = new Set<string>()
     for (const restore of restores) {
       if (!approvalPaths.includes(restore.path)) continue
       const target = await containedRecordTarget(entry.workspace, restore.path).catch(
@@ -493,8 +493,14 @@ export class ReviewScheduler {
       try {
         current = await readFile(target, 'utf8')
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') continue
-        current = undefined
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          // One retry: a transient EBUSY read must not strand the replacement.
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          current = await readFile(target, 'utf8').catch(() => undefined)
+          if (current === undefined) continue
+        } else {
+          current = undefined
+        }
       }
       if (current !== undefined) {
         let currentTime: string | undefined
@@ -521,10 +527,14 @@ export class ReviewScheduler {
       try {
         await writeFile(temporary, restore.content, 'utf8')
         await rename(temporary, target)
+        restored.add(restore.path)
       } catch {
         // Retry once: a transient full disk or lock must not drop the restore.
         await writeFile(temporary, restore.content, 'utf8')
           .then(() => rename(temporary, target))
+          .then(() => {
+            restored.add(restore.path)
+          })
           .catch(async () => {
             await unlink(temporary).catch(() => undefined)
           })
