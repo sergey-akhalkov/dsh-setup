@@ -262,6 +262,8 @@ interface PendingRestore {
   readonly content: string
   readonly approvalTime: string | undefined
   timer?: ReturnType<typeof setTimeout>
+  /** Retry count so a long-locked destination backs off instead of spinning. */
+  attempts?: number
 }
 
 /** One rollback's identity: the workspace and the approval path it restores. */
@@ -444,12 +446,15 @@ export class ReviewScheduler {
   private schedulePendingRestore(key: string): void {
     const pending = this.pendingRestores.get(key)
     if (pending === undefined || pending.timer !== undefined || this.disposed) return
+    // Never give up while the destination is unreadable: back off up to 8s.
+    const delay = PENDING_RESTORE_RETRY_MS * 2 ** Math.min(pending.attempts ?? 0, 4)
+    pending.attempts = (pending.attempts ?? 0) + 1
     const timer = setTimeout(() => {
       const current = this.pendingRestores.get(key)
       if (current === undefined) return
       current.timer = undefined
       void this.retryPendingRestore(key).catch(() => undefined)
-    }, PENDING_RESTORE_RETRY_MS)
+    }, delay)
     // A held rollback never keeps the host process alive.
     timer.unref?.()
     pending.timer = timer
