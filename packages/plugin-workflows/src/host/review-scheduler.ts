@@ -1151,6 +1151,11 @@ export class ReviewScheduler {
     // the settlement callback share the time the verdict actually landed.
     const publishedAt = Date.now()
     const result = await this.publish(entry, finalOutcome, publishedAt)
+    // A failed publication wrote no local record: roll back the approvals it
+    // did write so a failed review never satisfies the archive gate.
+    if (result.recordPath === undefined && (result.approvalPaths?.length ?? 0) > 0) {
+      await this.discardFencedRecord(entry, result.approvalPaths)
+    }
     // The fence can land while the record is being verified/written; remove
     // any surviving PASS for the settled run before reporting completion.
     if (this.fenced.has(entry.run.id)) {
