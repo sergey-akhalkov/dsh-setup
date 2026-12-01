@@ -273,6 +273,16 @@ function restoreKey(workspace: string, path: string): string {
   return `${workspace}\u0000${path}`
 }
 
+/** The run that produced a saved approval, when the bytes carry one. */
+function savedRunId(content: string): string | undefined {
+  try {
+    const parsed = JSON.parse(content) as { runId?: unknown }
+    return typeof parsed.runId === 'string' ? parsed.runId : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Keep a failure's diagnostic and say the slot stays held until teardown. */
 function withUnconfirmedTeardown(outcome: ReviewAttemptOutcome): ReviewAttemptOutcome {
   const result = outcome.result
@@ -328,6 +338,8 @@ export class ReviewScheduler {
   private readonly approvalLocks = new Map<string, Promise<void>>()
   /** Rollbacks held until the approval lock can confirm the destination. */
   private readonly pendingRestores = new Map<string, PendingRestore>()
+  /** Runs a fence discarded: their saved approvals must never be restored. */
+  private readonly fencedRuns = new Set<string>()
 
   /**
    * Fence a run that settled without its review (completed-soft): a queued
@@ -337,6 +349,7 @@ export class ReviewScheduler {
   fence(runId: string): void {
     if (this.disposed) return
     this.fenced.add(runId)
+    this.fencedRuns.add(runId)
     const entry = this.admitted.get(runId)
     if (entry === undefined) return
     const written = this.attemptApprovals.get(runId)
@@ -527,6 +540,13 @@ export class ReviewScheduler {
         } catch {
           this.schedulePendingRestore(key)
         }
+        return
+      }
+      // The saved bytes belong to a fenced run: never resurrect its PASS.
+      const saved = savedRunId(pending.content)
+      if (saved !== undefined && this.fencedRuns.has(saved)) {
+        this.pendingRestores.delete(key)
+        await this.dropStagedRestore(pending)
         return
       }
       if (await this.restorePendingBytes(pending, target)) {

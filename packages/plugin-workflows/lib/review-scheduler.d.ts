@@ -114,6 +114,8 @@ export declare class ReviewScheduler {
     private readonly approvalLocks;
     /** Rollbacks held until the approval lock can confirm the destination. */
     private readonly pendingRestores;
+    /** Runs a fence discarded: their saved approvals must never be restored. */
+    private readonly fencedRuns;
     /**
      * Fence a run that settled without its review (completed-soft): a queued
      * attempt is cancelled before it starts, and a late verdict is discarded
