@@ -106,6 +106,16 @@ bounded to 200.
 The durable store keeps one latest record per unit, so a restart restores the latest surviving
 settlement of each unit. A discarded or fenced run MUST NOT surface as PASS.
 
+#### Scenario: Rows are grouped by state
+
+- **WHEN** the panel lists live, due, and settled reviews together
+- **THEN** rows are grouped live, then due, then finished, and each group keeps newest-first order
+
+#### Scenario: The panel's one write action
+
+- **WHEN** the owner activates Stop on a live row
+- **THEN** the host fences that run through the session-scoped POST /api/workflows/reviews/cancel; every other panel action is read-only
+
 #### Scenario: Finished reviews stay until cleared
 
 - **WHEN** a review settles while the panel is closed and the owner reopens it
