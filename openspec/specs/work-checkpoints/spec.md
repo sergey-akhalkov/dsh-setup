@@ -291,79 +291,21 @@ when that signal aborts, so a queued gate message never resumes a stopped turn.
 - **WHEN** the close gate submitted its request and the turn's abort signal aborts before the request is claimed
 - **THEN** the request is removed from the inbox and no new turn starts from it
 
-### Requirement: Parallel-action gate
-
-When the plugin computes parallel remaining work from the checkpoint's lane plan, it SHALL require a
-successful worker start whose arguments contain the checkpoint id before the turn closes, or a later
-checkpoint in the same turn whose lane plan removes the parallel work. Two lanes are parallel when
-both are runnable, they have different owners, and their scopes do not overlap, compared by path
-components so `src` and `src2` are disjoint. A failed or untagged worker start MUST NOT satisfy the
-gate. When `checkpoint.automation` is false, the gate MUST report nothing and require no worker start.
-
-#### Scenario: Worker start satisfies
-
-- **WHEN** a worker start after the checkpoint contains the checkpoint id
-- **THEN** the gate passes
-
-#### Scenario: Plan amendment satisfies
-
-- **WHEN** a later checkpoint in the turn changes the plan so only one lane is runnable
-- **THEN** the gate passes
-
-#### Scenario: Serial amendment
-
-- **WHEN** a later checkpoint in the turn changes the plan so the remaining work is serial, through a
-  shared scope, a single owner, or a blocked lane
-- **THEN** the gate passes
-
-#### Scenario: Textual sibling is disjoint
-
-- **WHEN** two runnable lanes have scopes `src` and `src2`
-- **THEN** the plugin computes parallel work, because neither scope contains the other by path
-  component
-
-#### Scenario: Shared scope is serial
-
-- **WHEN** two runnable lanes share a scope entry
-- **THEN** the plugin does not compute parallel work
-
-#### Scenario: Same owner is serial
-
-- **WHEN** two runnable lanes have the same owner
-- **THEN** the plugin does not compute parallel work
-
-#### Scenario: Blocked lane is not runnable
-
-- **WHEN** a lane is blocked by a lane that is not `done`
-- **THEN** it does not count as runnable
-
-#### Scenario: Failed worker start
-
-- **WHEN** a worker start fails or does not contain the checkpoint id
-- **THEN** it does not satisfy the gate
-
-#### Scenario: Untagged worker
-
-- **WHEN** a worker start does not contain the checkpoint id
-- **THEN** it does not satisfy the gate
-
-#### Scenario: Automation off requires no worker
-
-- **WHEN** `automation` is false and the checkpoint computed parallel lanes
-- **THEN** the gate reports nothing and the turn may close
-
 ### Requirement: Parallel gate refusal and cap
 
-The plugin SHALL steer on each unsatisfied parallel-gate close with the checkpoint id, share the
-`maxBlocks` budget with the close gate, and after the cap allow the close with a visible UNCHECKED
-notice. When no worker-start tool is registered, `enforceParallel` is false, or the checkpoint
-outcome is `done`, the gate SHALL report nothing. When `checkpoint.automation` is false, the gate SHALL report nothing.
+The plugin SHALL steer on each unsatisfied parallel-gate close with the checkpoint id and every
+unassigned lane id, share the `maxBlocks` budget with the close gate, and after the cap allow the
+close with a visible UNCHECKED notice. When the full ids do not fit the message bound, the steer SHALL
+name every missing lane by its position in the named checkpoint. When no worker-start tool is
+registered, `enforceParallel` is false, or the checkpoint outcome is `done`, the gate SHALL report
+nothing. When `checkpoint.automation` is false, the gate SHALL report nothing.
 
 #### Scenario: Missing worker
 
-- **WHEN** the turn closes after a computed parallel plan with no tagged worker start and no plan
-  amendment
-- **THEN** the gate steers with the checkpoint id and the turn does not close for this gate
+- **WHEN** the turn closes after a computed parallel plan with a runnable lane that has no tagged
+  worker start and no plan amendment
+- **THEN** the gate steers with the checkpoint id and that lane id and the turn does not close for
+  this gate
 
 #### Scenario: Repeated close
 
@@ -374,6 +316,11 @@ outcome is `done`, the gate SHALL report nothing. When `checkpoint.automation` i
 
 - **WHEN** the parallel gate reaches `maxBlocks`
 - **THEN** the close is allowed with a visible UNCHECKED notice and no worker start is claimed
+
+#### Scenario: Overflow names lanes by position
+
+- **WHEN** eight missing lane ids exceed the message bound
+- **THEN** the steer names each missing lane by its position in the named checkpoint and still includes the checkpoint id
 
 #### Scenario: No worker tool
 
@@ -844,3 +791,147 @@ the questions tail SHALL survive.
 
 - **WHEN** the request with the suggestion would exceed `maxMessageChars`
 - **THEN** the suggestion is dropped first and the evidence and the questions tail fit the bound
+
+### Requirement: Lane ownership and serial resources
+
+A `continue` plan SHALL have at most one runnable lane owned by `lead`, even when two lead lanes share
+a resource. Every other runnable lane with a disjoint path scope SHALL have a non-lead owner, and a
+lane is serial only when its scope and another runnable lane's scope share a `resource:` entry.
+Overlapping path scopes are merged or ordered by `blockedBy`, not serialized; `src/**` contains
+`src/file.ts`, while `src/**` and `src2/file.ts` are disjoint.
+
+#### Scenario: One lead lane
+
+- **WHEN** a `continue` plan has one lead-owned lane and the other runnable lanes have non-lead owners
+- **THEN** the plan is accepted
+
+#### Scenario: Second lead lane is refused
+
+- **WHEN** two runnable lanes with disjoint path scopes are owned by `lead`
+- **THEN** the plan is refused and the steer asks for a non-lead owner or a `blockedBy` order
+
+#### Scenario: Second lead lane with a shared resource is still refused
+
+- **WHEN** two runnable lead-owned lanes have disjoint path scopes but both carry `resource:stand`
+- **THEN** the plan is refused because the one-lead limit applies before the resource grouping
+
+#### Scenario: Shared resource is serial
+
+- **WHEN** two runnable non-lead lanes both carry `resource:stand`
+- **THEN** the two lanes form a serial group and need no worker for that group
+
+#### Scenario: Path overlap is not serial
+
+- **WHEN** two runnable lanes write the same path, one scope contains the other, or a recursive `src/**` scope covers the other's `src/file.ts`
+- **THEN** the plan is refused and the steer asks for a merge or a `blockedBy` order; `src/**` and `src2/file.ts` remain disjoint
+
+### Requirement: Lane mode and worktree root
+
+A checkpoint lane SHALL carry `mode: read | write`, default write. For a plan-bound lane an omitted
+checkpoint mode inherits the heading mode; an explicit mismatch is rejected; an ad-hoc lane uses
+write. A write lane, including a new-file lane, uses a distinct Git worktree root; a read lane may
+share. The first valid **write** reservation retains the root; a later or concurrent write start
+reusing it MUST NOT assign; two read lanes may share the lead's root.
+
+#### Scenario: Code lane gets its own checkout
+
+- **WHEN** a runnable non-lead lane has `mode: write`
+- **THEN** its worker start carries a `cwd` that resolves to a distinct Git worktree root, not a subdirectory of the lead's tree and not a root assigned to another lane
+
+#### Scenario: New-file lane is write
+
+- **WHEN** a lane's only scope entry is a new file path, including a root-level filename, and no mode is declared
+- **THEN** the lane is write-scoped and needs its own worktree root
+
+#### Scenario: Omitted checkpoint mode inherits the heading
+
+- **WHEN** a plan heading declares `mode: read` and the matching checkpoint lane omits mode
+- **THEN** the checkpoint lane is read and may share the root; an explicit `write` mismatch is rejected
+
+#### Scenario: Read lane may share the root
+
+- **WHEN** a runnable lane declares `mode: read`
+- **THEN** its worker may use the lead's working directory, and two read lanes may share it
+
+#### Scenario: First writer retains the root
+
+- **WHEN** lane A is assigned a root and a later start for lane B reuses that root
+- **THEN** lane B is not assigned and lane A keeps its assignment
+
+#### Scenario: Reservation precedes launch
+
+- **WHEN** a write lane's tagged start targets a root already reserved by a live lane
+- **THEN** a pre-execute guard denies the start and no losing writer launches in that root; the reservation releases on failure or exit
+
+#### Scenario: Concurrent collision
+
+- **WHEN** two starts for two lanes race for the same root
+- **THEN** the first recorded start keeps the lane and the second is reported as unassigned
+
+### Requirement: Acyclic lane order
+
+A `continue` plan SHALL reject a self-dependency and a cycle in `blockedBy`; a one-way dependency
+SHALL leave its predecessor runnable and its dependent lane blocked until the predecessor is done.
+
+#### Scenario: Two-lane cycle is refused
+
+- **WHEN** lane A is blocked by B and lane B is blocked by A
+- **THEN** the plan is refused with a dependency-cycle diagnostic
+
+#### Scenario: One-way dependency is runnable first
+
+- **WHEN** lane B is blocked by A and A is running
+- **THEN** A is runnable and B stays blocked until A is done
+
+### Requirement: Per-lane parallel action gate
+
+The plugin SHALL require one tagged start for every runnable non-lead lane that is not
+resource-serial. A plan lane uses exactly one `lane-tag: <change>#<n>`; an ad-hoc lane uses
+`checkpoint-lane: <checkpointId>/<laneId>`. Two tags or a prompt-only mention assign nothing. A start
+before the checkpoint assigns the lane while the child is live and its fingerprint matches; a child
+that exits assigns nothing.
+
+#### Scenario: One plan tag satisfies both gates
+
+- **WHEN** a plan-bound lane's worker start carries the one `lane-tag` in its name or description, with the checkpoint recorded before or after the start
+- **THEN** both the plan-level and the checkpoint gate accept that start for the lane
+
+#### Scenario: Ad-hoc lane uses the checkpoint tag
+
+- **WHEN** a checkpoint lane has no `tasks.md` heading
+- **THEN** its start carries exactly one `checkpoint-lane: <checkpointId>/<laneId>` tag
+
+#### Scenario: Two tags assign nothing
+
+- **WHEN** a call's name or description carries two tags
+- **THEN** the call assigns no lane and the gate reports the unassigned lanes
+
+#### Scenario: Prompt mention does not assign
+
+- **WHEN** a worker prompt mentions a lane tag but the call's name and description carry no exact tag
+- **THEN** no lane is assigned
+
+#### Scenario: Earlier start assigns at the close
+
+- **WHEN** the tagged worker started before the checkpoint, is still live, and the lane fingerprint matches
+- **THEN** the checkpoint accepts it as the lane assignment; an outstanding `worker_start` remedy still requires its own start
+
+#### Scenario: Exited worker does not assign
+
+- **WHEN** the worker that carried the tag has exited before the close
+- **THEN** the lane is unassigned and the gate reports it
+
+#### Scenario: Ad-hoc fingerprint
+
+- **WHEN** an ad-hoc lane's scope or mode changes under the same lane id while its worker is live
+- **THEN** the fingerprint no longer matches and the lane is unassigned; an unchanged ad-hoc lane keeps its worker
+
+#### Scenario: Renamed heading does not reuse a start
+
+- **WHEN** a heading is renamed or replaced at the same position and the fingerprint differs
+- **THEN** the old start assigns no lane and the new heading is unassigned
+
+#### Scenario: Single remaining lane still needs its worker
+
+- **WHEN** exactly one runnable non-lead lane remains and it has no tagged worker
+- **THEN** the gate reports it, because the trigger is the lane, not a pair

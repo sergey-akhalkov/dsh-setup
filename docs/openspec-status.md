@@ -1357,3 +1357,16 @@ acknowledgment states in the second-ask scenario, replay evidence not bound to t
 a resume clearing a hold without a subject match, the bounded acknowledgment ledger, and the
 owner-entry naming). They are parked in issue #32 until `fix-review-autostart` is archived; no
 review rounds run on that change meanwhile.
+
+The `enforce-lane-parallelism` change (16 checked tasks, 16/16 portable approvals) makes lane fan-out
+unconditional: at most one runnable lead-owned lane, one tagged worker per other independent runnable
+lane, a serial tail only as the final `serial` heading naming a `resource:` entry, a positional
+`lane-tag: <change>#<n>` binding, and a write lane's own sibling worktree root reserved in the shared
+store. The portable approval marker now accepts a provider list, so the configured fallback reviewer's
+PASS (the `spawn` provider) counts next to `codex-subagent`; the section-2 and section-3 task approvals
+were published by that fallback after the Codex product limit. Review rounds fixed the two red
+host-wiring tests (positional-tag reorder and bound-start reservation), added the final bare-serial and
+peer-resource-drop tests, and restated the one-lead-lane rule in the user docs. Gate evidence:
+`openspec validate --strict`, `pnpm reviews:check --change` 16/16, `pnpm typecheck`, the host-wiring
+suite under its runtime budget, spec and integration PASS records from the fallback reviewer, and
+`pnpm build`/`pnpm gen` with no generated drift.
