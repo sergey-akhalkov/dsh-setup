@@ -4207,15 +4207,6 @@ export function apply(ctx, config = {}) {
                             void releaseLaneRoot(workspace, pending.callId, session, pending.store).catch(() => undefined);
                         }
                     }
-                    if (reserved !== undefined) {
-                        laneRootChildren.delete(handle);
-                        if (workspace !== undefined) {
-                            // Release the reservation this child held even when a
-                            // replacement worker has since overwritten the lane.
-                            void releaseLaneRoot(workspace, reserved.callId, reserved.session, reserved.store).catch(() => undefined);
-                            void releaseLaneRootByChild(workspace, handle, reserved.session).catch(() => undefined);
-                        }
-                    }
                     for (const [change, lanes] of [...(laneAssignments.get(session) ?? [])]) {
                         for (const [key, assignment] of [...lanes]) {
                             if (assignment.handle !== handle)
