@@ -180,10 +180,10 @@ export function taskLanes(markdown: string): TaskLaneView[] {
         // The declaration starts the group, optionally after lane metadata
         // ("lane 1,", "`mode: write`,", a resource token); backticked metadata
         // before the keyword must not hide the list.
-        // Recognized lane metadata (numbered or backticked) may repeat before the
-        // keyword; arbitrary prose with a comma must not hide the declaration.
+        // Only recognized lane metadata precedes the keyword; an arbitrary prose
+        // word ("previously,") must not hide the declaration that follows it.
         const clause =
-          /^\(\s*(?:(?:lane\s+\d+|[a-z][a-z-]*(?::\s*[a-z][a-z-]*)?|`[^`]+`)\s*,\s*)*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(
+          /^\(\s*(?:(?:lane\s+\d+|mode:\s*[a-z][a-z-]*|resource:[a-z0-9_-]+|write|read|`[^`]+`)\s*,\s*)*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(
             text,
           )
         if (clause === null || !outsideBackticks(text, clause.index)) continue
