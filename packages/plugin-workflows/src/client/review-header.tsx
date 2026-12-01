@@ -88,14 +88,20 @@ export function ReviewsControl(props: {
   const finished = rows.filter((entry) => entry.state === 'settled')
 
   const changeOpen = useCallback((next: boolean): void => {
+    if (!next) hoverOpenedRef.current = false
     setOpen(next)
     if (!next) setExpandedKey(undefined)
   }, [])
 
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  /** The pointer opened the panel, so the click that follows must not close it. */
+  const hoverOpenedRef = useRef(false)
   const hoverOpen = (): void => {
     clearTimeout(closeTimerRef.current)
-    if (!open) changeOpen(true)
+    if (!open) {
+      hoverOpenedRef.current = true
+      changeOpen(true)
+    }
   }
   const hoverClose = (): void => {
     clearTimeout(closeTimerRef.current)
@@ -368,7 +374,13 @@ export function ReviewsControl(props: {
           aria-controls={open ? panelId : undefined}
           aria-label={view.label}
           aria-describedby={view.spinner ? activityId : undefined}
-          onClick={() => changeOpen(!open)}
+          onClick={() => {
+            if (open && hoverOpenedRef.current) {
+              hoverOpenedRef.current = false
+              return
+            }
+            changeOpen(!open)
+          }}
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
               // Keyboard activation is handled here so the panel is guaranteed
@@ -738,7 +750,8 @@ const PANEL_CSS = `
   min-height: 0;
   margin: 0;
   padding: 4px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   list-style: none;
 }
 .dsh-wf-reviews-empty { padding: 16px 10px; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
@@ -793,19 +806,16 @@ const PANEL_CSS = `
   line-height: 16px;
   white-space: nowrap;
 }
-.dsh-wf-reviews-dot {
-  width: 10px;
-  height: 10px;
+ .dsh-wf-reviews-dot {
+  width: 8px;
+  height: 8px;
   flex: none;
-  box-sizing: border-box;
-  border-radius: 50%;
+  border-radius: 999px;
   background: currentColor;
   color: var(--dsw-alias-state-success-primary);
 }
-.dsh-wf-reviews-dot[data-status='running'],
+ .dsh-wf-reviews-dot[data-status='running'],
 .dsh-wf-reviews-dot[data-status='starting'] {
-  background: transparent;
-  border: 1.5px solid currentColor;
   color: var(--dsw-alias-state-business-primary);
 }
 .dsh-wf-reviews-dot[data-status='waiting'] {

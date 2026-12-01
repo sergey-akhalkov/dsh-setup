@@ -31,6 +31,11 @@ per-release edit. Its standalone copy of the engines range and bundle list is ch
 
 ## Procedure
 
+A release covers a batch. Implement and verify every planned change first; release once at the
+end, never once per change, so no time is spent waiting on a release that the next commit will
+replace. Run the test gate in a quiet window (or single-worker) when the host is loaded: the
+4-worker pool flakes on timing-sensitive suites and a red gate then costs more than the wait.
+
 1. Start from a clean, up-to-date `main`.
 2. Bump every package at once:
 

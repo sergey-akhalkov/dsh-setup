@@ -14545,13 +14545,18 @@ window.__ModuleLoader__.load({
       const rows = orderReviews(visibleReviews(props.entries, dismissed));
       const finished = rows.filter((entry) => entry.state === "settled");
       const changeOpen = (0, import_react9.useCallback)((next) => {
+        if (!next) hoverOpenedRef.current = false;
         setOpen(next);
         if (!next) setExpandedKey(void 0);
       }, []);
       const closeTimerRef = (0, import_react9.useRef)(void 0);
+      const hoverOpenedRef = (0, import_react9.useRef)(false);
       const hoverOpen = () => {
         clearTimeout(closeTimerRef.current);
-        if (!open) changeOpen(true);
+        if (!open) {
+          hoverOpenedRef.current = true;
+          changeOpen(true);
+        }
       };
       const hoverClose = () => {
         clearTimeout(closeTimerRef.current);
@@ -14769,7 +14774,13 @@ window.__ModuleLoader__.load({
                 "aria-controls": open ? panelId : void 0,
                 "aria-label": view.label,
                 "aria-describedby": view.spinner ? activityId : void 0,
-                onClick: () => changeOpen(!open),
+                onClick: () => {
+                  if (open && hoverOpenedRef.current) {
+                    hoverOpenedRef.current = false;
+                    return;
+                  }
+                  changeOpen(!open);
+                },
                 onKeyDown: (event) => {
                   if (event.key === "Enter") {
                     event.preventDefault();
@@ -15097,7 +15108,8 @@ window.__ModuleLoader__.load({
       min-height: 0;
       margin: 0;
       padding: 4px;
-      overflow: auto;
+      overflow-y: auto;
+      overflow-x: hidden;
       list-style: none;
     }
     .dsh-wf-reviews-empty { padding: 16px 10px; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
@@ -15152,19 +15164,16 @@ window.__ModuleLoader__.load({
       line-height: 16px;
       white-space: nowrap;
     }
-    .dsh-wf-reviews-dot {
-      width: 10px;
-      height: 10px;
+     .dsh-wf-reviews-dot {
+      width: 8px;
+      height: 8px;
       flex: none;
-      box-sizing: border-box;
-      border-radius: 50%;
+      border-radius: 999px;
       background: currentColor;
       color: var(--dsw-alias-state-success-primary);
     }
-    .dsh-wf-reviews-dot[data-status='running'],
+     .dsh-wf-reviews-dot[data-status='running'],
     .dsh-wf-reviews-dot[data-status='starting'] {
-      background: transparent;
-      border: 1.5px solid currentColor;
       color: var(--dsw-alias-state-business-primary);
     }
     .dsh-wf-reviews-dot[data-status='waiting'] {
