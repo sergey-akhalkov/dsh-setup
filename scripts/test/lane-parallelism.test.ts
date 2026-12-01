@@ -498,6 +498,38 @@ describe('session-1950ab52 replay', () => {
     git('worktree', 'add', path, '-b', branch)
     expect(existsSync(join(root, path))).toBe(true)
     expect(decision.steer).toContain(`cwd: "${path}"`)
+    // A second dispatch must give the replacement worker the revised plan.
+    const tasksPath = join(root, 'openspec', 'changes', 'replay', 'tasks.md')
+    await writeFile(
+      tasksPath,
+      '# Tasks\n\n## 1. Engine (owns `src/**`)\n\n- [ ] 1.2 Revised task\n',
+      'utf8',
+    )
+    const second = await evaluateOwnedLaneGate({
+      workspace: root,
+      change: 'replay',
+      calls: [],
+      turn: 2,
+      codeChanged: true,
+      session: 'session-1',
+    })
+    const checkout2 = /git worktree add (\S+) -b (\S+)/u.exec(second.steer ?? '')
+    const path2 = checkout2?.[1]
+    const branch2 = checkout2?.[2]
+    if (path2 === undefined || branch2 === undefined) {
+      throw new Error('the second steer has no checkout command')
+    }
+    git('add', '-A', ':/')
+    git('add', '-f', ':(top)openspec/changes/replay')
+    git('commit', '--allow-empty', '-m', 'lane checkpoint before fan-out')
+    git('worktree', 'add', path2, '-b', branch2)
+    expect(await readFile(join(root, path2, 'openspec', 'changes', 'replay', 'tasks.md'), 'utf8')).toContain(
+      '1.2 Revised task',
+    )
+    // The first sibling and branch keep the old plan.
+    expect(
+      await readFile(join(root, path, 'openspec', 'changes', 'replay', 'tasks.md'), 'utf8'),
+    ).not.toContain('1.2 Revised task')
   })
 
   it('restores a matching prompt-only start without assigning the lane', async () => {
