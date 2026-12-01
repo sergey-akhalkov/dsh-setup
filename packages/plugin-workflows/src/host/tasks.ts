@@ -165,14 +165,14 @@ export function taskLanes(markdown: string): TaskLaneView[] {
       const owned: string[] = []
       const resources: string[] = []
       let mode: TaskLaneMode = 'write'
-      // Only tokens inside the parentheses of an `owns ...` clause may be
-      // extensionless filenames; a symbol mentioned after the list is prose.
+      // Tokens after the `owns` keyword declare ownership until the clause's
+      // closing parenthesis (or the end); earlier prose is never a path.
       const ownsAt = title.search(/\bowns?\b/iu)
-      const ownsOpen = ownsAt >= 0 ? title.lastIndexOf('(', ownsAt) : -1
-      const ownsClose = ownsOpen >= 0 ? title.indexOf(')', ownsAt) : -1
+      const ownsClose = ownsAt >= 0 ? title.indexOf(')', ownsAt) : -1
+      const ownsEnd = ownsAt < 0 ? -1 : ownsClose >= 0 ? ownsClose : title.length
       for (const match of title.matchAll(/`([^`]+)`/gu)) {
         const at = match.index ?? 0
-        const declared = ownsOpen >= 0 && ownsClose > ownsOpen && at > ownsOpen && at < ownsClose
+        const declared = ownsAt >= 0 && at > ownsAt && at < ownsEnd
         const token = headingToken(match[1] ?? '', declared)
         if (token.path !== undefined) owned.push(token.path)
         else if (token.resource !== undefined) resources.push(token.resource)

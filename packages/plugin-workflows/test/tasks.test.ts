@@ -120,6 +120,10 @@ describe('task ids', () => {
   it('owns only paths inside an explicit ownership clause', () => {
     const version = taskLanes('# Tasks\n\n## 1. Version (owns `VERSION`)\n\n- [ ] 1.1 Bump it\n')
     expect(version[0]?.owned).toEqual(['VERSION'])
+    const prose = taskLanes(
+      '# Tasks\\n\\n## 1. Generate our own build ID (owns `BUILD_ID`, `src/build.ts`)\\n\\n- [ ] 1.1 Build\\n',
+    )
+    expect(prose[0]?.owned).toEqual(['BUILD_ID', 'src/build.ts'])
     const packet = taskLanes(
       '# Tasks\n\n## 1. Encode `Packet` (owns `src/encode.ts`) for `Packet`\n\n- [ ] 1.1 Encode\n',
     )
