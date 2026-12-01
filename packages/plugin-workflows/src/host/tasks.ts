@@ -165,9 +165,11 @@ export function taskLanes(markdown: string): TaskLaneView[] {
       const owned: string[] = []
       const resources: string[] = []
       let mode: TaskLaneMode = 'write'
-      // Tokens after the `owns` keyword declare ownership until the clause's
-      // closing parenthesis (or the end); earlier prose is never a path.
-      const ownsAt = title.search(/\bowns?\b/iu)
+      // Tokens after the ownership keyword declare ownership until the clause's
+      // closing parenthesis (or the end); earlier prose (even a word "own") is
+      // never a path. The last keyword is the clause, not a prose mention.
+      let ownsAt = -1
+      for (const keyword of title.matchAll(/\bowns?\b/giu)) ownsAt = keyword.index ?? ownsAt
       const ownsClose = ownsAt >= 0 ? title.indexOf(')', ownsAt) : -1
       const ownsEnd = ownsAt < 0 ? -1 : ownsClose >= 0 ? ownsClose : title.length
       for (const match of title.matchAll(/`([^`]+)`/gu)) {

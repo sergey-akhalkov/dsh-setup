@@ -121,12 +121,16 @@ describe('task ids', () => {
     const version = taskLanes('# Tasks\n\n## 1. Version (owns `VERSION`)\n\n- [ ] 1.1 Bump it\n')
     expect(version[0]?.owned).toEqual(['VERSION'])
     const prose = taskLanes(
-      '# Tasks\\n\\n## 1. Generate our own build ID (owns `BUILD_ID`, `src/build.ts`)\\n\\n- [ ] 1.1 Build\\n',
+      '# Tasks\n\n## 1. Generate our own build ID (owns `BUILD_ID`, `src/build.ts`)\n\n- [ ] 1.1 Build\n',
     )
     expect(prose[0]?.owned).toEqual(['BUILD_ID', 'src/build.ts'])
     const packet = taskLanes(
       '# Tasks\n\n## 1. Encode `Packet` (owns `src/encode.ts`) for `Packet`\n\n- [ ] 1.1 Encode\n',
     )
     expect(packet[0]?.owned).toEqual(['src/encode.ts'])
+    const disjoint = taskLanes(
+      '# Tasks\n\n## 1. Encode our own `Packet` (owns `src/a.ts`)\n\n- [ ] 1.1 A\n\n## 2. Decode our own `Packet` (owns `docs/a.md`)\n\n- [ ] 2.1 B\n',
+    )
+    expect(disjoint.map((lane) => lane.owned)).toEqual([['src/a.ts'], ['docs/a.md']])
   })
 })
