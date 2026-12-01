@@ -452,10 +452,15 @@ abort signal aborts, so it never resumes the stopped turn.
 When the checkpoint's lane plan computes parallel work and `enforceParallel` is true (the default),
 the turn may close only after one of these:
 
-- a successful worker start after the checkpoint whose serialized arguments contain the checkpoint
-  id (one of `subagent`, `subagent_fork`, `spawn_teammate`, `workflow`, `delegate`; a cached
-  `delegate` reuse does not count);
+- every runnable non-lead lane carries its own live worker start: the start's name or description
+  contains the lane tag (`<change>#<n>` for a plan-bound lane, `checkpoint-lane:
+  <checkpointId>/<laneId>` for an ad-hoc lane), one assignment per lane (a cached `delegate` reuse
+  does not count);
 - an amendment that replaces the checkpoint with a plan whose remaining work is serial.
+
+A live worker started before the close still satisfies its lane when its tag and fingerprint match;
+a worker-start remedy recorded as the checkpoint's bottleneck is separate and needs a later start
+whose serialized arguments contain the full checkpoint id.
 
 Two lanes are parallel when both are runnable, they have different owners, and their scopes do not
 overlap. A lane is runnable when its state is `running` and every lane in `blockedBy` is `done`. Scope
@@ -466,10 +471,11 @@ overlap is compared by path component, case-insensitively and with `\` and `/` u
 exactly, so two lanes sharing `resource:live-stand` are serial by construction. A shared scope or a
 single owner is the serial form; it is data, not a sentence.
 
-A failed worker start, an untagged worker start, and a worker start before the checkpoint do not
-satisfy the gate. Each unsatisfied close steers with the checkpoint id, shares the `maxBlocks` budget,
-and reaches the same `UNCHECKED` notice at the cap. The gate reports nothing when no worker-start tool
-is registered, when `enforceParallel` is false, or when the checkpoint outcome is `done`. The
+A failed worker start, an untagged worker start, and a start that matches neither a lane tag nor the
+bottleneck's checkpoint id do not satisfy the gate. Each unsatisfied close steers with the checkpoint
+id, shares the `maxBlocks` budget, and reaches the same `UNCHECKED` notice at the cap. The gate reports
+nothing when no worker-start tool is registered, when `enforceParallel` is false, or when the
+checkpoint outcome is `done`. The
 measurement (parallel share, blocked-lane rate) shows whether the plan is being used or restated.
 
 ### Bottleneck remedy
