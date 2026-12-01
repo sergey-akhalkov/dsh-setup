@@ -715,6 +715,10 @@ async function checkpointSuffix(leadRoot: string, runGit: GitRunner): Promise<st
 /** A steer never prints an absolute machine path: it becomes `[path]`. */
 function redactLanePaths(text: string): string {
   return text
+    // A backticked path with spaces must vanish whole, not leave its tail.
+    .replace(/`[^`]*`/gu, (span) =>
+      /^[A-Za-z]:[\\/]|^[/\\]/u.test(span.slice(1, -1).trim()) ? '[path]' : span,
+    )
     .replace(/\\\\[^\s'`)]+/gu, '[path]')
     .replace(/[A-Za-z]:[\\/][^\s'`)]+/gu, '[path]')
     .replace(/(^|[\s`'"(=])\/[^\s'`)]+/gu, '$1[path]')
@@ -1132,11 +1136,15 @@ async function laneAssignmentSteer(
     // Workspace-owned paths render relative so the lead can tell the scopes
     // apart; anything outside the workspace stays redacted.
     const leadRelative = (path: string): string => {
-      const root = options.leadRoot.replace(/[\\/]+$/u, '').replace(/\\/gu, '/')
-      const normalized = path.replace(/\\/gu, '/')
-      if (normalized === root) return '.'
-      if (normalized.startsWith(`${root}/`)) return normalized.slice(root.length + 1)
-      return workspaceRelative(path, options.leadRoot, options.sessionCwd)
+      const root = resolve(options.leadRoot)
+      const full = isAbsolute(path) ? resolve(path) : resolve(root, path)
+      const rel = relative(root, full).replaceAll('\\', '/')
+      const folded = process.platform === 'win32' ? rel.toLowerCase() : rel
+      // A scope outside the lead root is never printed: it could expose a
+      // sibling directory or a machine path.
+      if (rel === '') return '.'
+      if (folded.startsWith('..') || /^[A-Za-z]:/u.test(rel)) return '[path]'
+      return rel
     }
     const left = overlap.left.owned.map(leadRelative).join(', ')
     const right = overlap.right.owned.map(leadRelative).join(', ')
