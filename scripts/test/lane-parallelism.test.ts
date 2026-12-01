@@ -483,14 +483,21 @@ describe('session-1950ab52 replay', () => {
       session: 'session-1',
     })
     expect(decision.steer).toContain('git commit --allow-empty')
-    // Run the printed sequence: the clean adds leave nothing staged, the
-    // --allow-empty commit succeeds, and the checkout then exists.
+    // The steer names the checkout for the HEAD the printed commit extends, so
+    // that path is created from the post-commit HEAD and is the worker's cwd.
+    const checkout = /git worktree add (\S+) -b (\S+)/u.exec(decision.steer)
+    expect(checkout?.[1]).toMatch(/^\.\.\/wt-replay-1-[0-9a-f]{8}$/u)
+    const path = checkout?.[1]
+    const branch = checkout?.[2]
+    if (path === undefined || branch === undefined) {
+      throw new Error('the steer has no checkout command')
+    }
     git('add', '-A', ':/')
     git('add', '-f', ':(top)openspec/changes/replay')
     git('commit', '--allow-empty', '-m', 'lane checkpoint before fan-out')
-    git('worktree', 'add', '../wt-replay-1', '-b', 'lane-replay-1')
-    expect(existsSync(join(root, '..', 'wt-replay-1'))).toBe(true)
-    expect(decision.steer).toContain('cwd: "../wt-replay-1"')
+    git('worktree', 'add', path, '-b', branch)
+    expect(existsSync(join(root, path))).toBe(true)
+    expect(decision.steer).toContain(`cwd: "${path}"`)
   })
 
   it('restores a matching prompt-only start without assigning the lane', async () => {
