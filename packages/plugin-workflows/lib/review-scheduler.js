@@ -305,6 +305,7 @@ export class ReviewScheduler {
                     ...this.attemptRequest(entry),
                     error: error instanceof Error ? error.message : String(error),
                     failureClass,
+                    now: Date.now(),
                 }).catch(() => undefined);
                 if (failure === undefined) {
                     this.rememberSettled(entry, 'failed');
@@ -313,7 +314,7 @@ export class ReviewScheduler {
                 if (!this.disposed)
                     this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id);
                 await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
-                this.rememberSettled(entry, 'failed', failure);
+                this.rememberSettled(entry, 'failed', failure, failure.record?.settledAt);
             },
             settled: (entry, state, info) => {
                 // A fence that landed while the final publication was awaiting is
@@ -430,6 +431,7 @@ export class ReviewScheduler {
                     ...this.attemptRequest(entry),
                     error: 'provider activation timed out before the reviewer started; the reviewer could not be confirmed cancelled, so its review slot stays held until teardown completes',
                     failureClass: 'timeout',
+                    now: Date.now(),
                 }).catch(() => undefined);
                 if (failure !== undefined) {
                     if (!this.disposed)
@@ -437,7 +439,7 @@ export class ReviewScheduler {
                     await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
                 }
                 const state = failure?.discarded === true ? 'discarded' : 'failed';
-                this.rememberSettled(entry, state, failure);
+                this.rememberSettled(entry, state, failure, failure?.record?.settledAt);
                 this.quarantine(entry, state);
                 return;
             }
@@ -829,6 +831,7 @@ export class ReviewScheduler {
                     error: 'the reviewer teardown could not be confirmed, so its verdict is not published; the review slot stays held until teardown completes',
                     failureClass: 'timeout',
                     thread: outcome.thread,
+                    now: Date.now(),
                 }).catch(() => undefined);
                 if (failure !== undefined) {
                     if (!this.disposed)
@@ -836,7 +839,7 @@ export class ReviewScheduler {
                     await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
                 }
                 const state = failure?.discarded === true ? 'discarded' : 'failed';
-                this.rememberSettled(entry, state, failure);
+                this.rememberSettled(entry, state, failure, failure?.record?.settledAt);
                 this.quarantine(entry, state);
                 return;
             }
@@ -857,6 +860,7 @@ export class ReviewScheduler {
                     error: `reviewed inputs changed after the reviewer finished: ${reason}`,
                     failureClass: 'reviewed-inputs-changed',
                     thread: outcome.thread,
+                    now: Date.now(),
                 }).catch(() => undefined);
                 if (failure !== undefined) {
                     if (!this.disposed)
@@ -864,7 +868,7 @@ export class ReviewScheduler {
                     await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
                 }
                 const state = failure?.discarded === true ? 'discarded' : 'failed';
-                this.rememberSettled(entry, state, failure);
+                this.rememberSettled(entry, state, failure, failure?.record?.settledAt);
                 await this.queue.complete(entry, state);
                 return;
             }
@@ -950,7 +954,9 @@ export class ReviewScheduler {
             : {
                 state,
                 ...(result.recordPath === undefined ? {} : { recordPath: result.recordPath }),
-                ...(result.record?.verdict === undefined ? {} : { verdict: result.record.verdict }),
+                ...(result.recordPath === undefined || result.record?.verdict === undefined
+                    ? {}
+                    : { verdict: result.record.verdict }),
                 ...(settledAt === undefined ? {} : { settledAt }),
                 findings: result.record?.findings.length ?? 0,
                 classes: result.record === undefined
