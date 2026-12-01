@@ -7911,7 +7911,7 @@ window.__ModuleLoader__.load({
       const isDraggable = !!(node.draggable || nodesDraggable && typeof node.draggable === "undefined");
       const isSelectable = !!(node.selectable || elementsSelectable && typeof node.selectable === "undefined");
       const isConnectable = !!(node.connectable || nodesConnectable && typeof node.connectable === "undefined");
-      const isFocusable = !!(node.focusable || nodesFocusable && typeof node.focusable === "undefined");
+      const isFocusable2 = !!(node.focusable || nodesFocusable && typeof node.focusable === "undefined");
       const store2 = useStoreApi();
       const hasDimensions = nodeHasDimensions(node);
       const nodeRef = useNodeObserver({ node, nodeType, hasDimensions, resizeObserver });
@@ -8014,7 +8014,7 @@ window.__ModuleLoader__.load({
         visibility: hasDimensions ? "visible" : "hidden",
         ...node.style,
         ...inlineDimensions
-      }, "data-id": id2, "data-testid": `rf__node-${id2}`, onMouseEnter: onMouseEnterHandler, onMouseMove: onMouseMoveHandler, onMouseLeave: onMouseLeaveHandler, onContextMenu: onContextMenuHandler, onClick: onSelectNodeHandler, onDoubleClick: onDoubleClickHandler, onKeyDown: isFocusable ? onKeyDown : void 0, tabIndex: isFocusable ? 0 : void 0, onFocus: isFocusable ? onFocus : void 0, role: node.ariaRole ?? (isFocusable ? "group" : void 0), "aria-roledescription": "node", "aria-describedby": disableKeyboardA11y ? void 0 : `${ARIA_NODE_DESC_KEY}-${rfId}`, "aria-label": node.ariaLabel, ...node.domAttributes, children: (0, import_jsx_runtime.jsx)(Provider, { value: id2, children: (0, import_jsx_runtime.jsx)(NodeComponent, { id: id2, data: node.data, type: nodeType, positionAbsoluteX: internals.positionAbsolute.x, positionAbsoluteY: internals.positionAbsolute.y, selected: node.selected ?? false, selectable: isSelectable, draggable: isDraggable, deletable: node.deletable ?? true, isConnectable, sourcePosition: node.sourcePosition, targetPosition: node.targetPosition, dragging, dragHandle: node.dragHandle, zIndex: internals.z, parentId: node.parentId, ...nodeDimensions }) }) });
+      }, "data-id": id2, "data-testid": `rf__node-${id2}`, onMouseEnter: onMouseEnterHandler, onMouseMove: onMouseMoveHandler, onMouseLeave: onMouseLeaveHandler, onContextMenu: onContextMenuHandler, onClick: onSelectNodeHandler, onDoubleClick: onDoubleClickHandler, onKeyDown: isFocusable2 ? onKeyDown : void 0, tabIndex: isFocusable2 ? 0 : void 0, onFocus: isFocusable2 ? onFocus : void 0, role: node.ariaRole ?? (isFocusable2 ? "group" : void 0), "aria-roledescription": "node", "aria-describedby": disableKeyboardA11y ? void 0 : `${ARIA_NODE_DESC_KEY}-${rfId}`, "aria-label": node.ariaLabel, ...node.domAttributes, children: (0, import_jsx_runtime.jsx)(Provider, { value: id2, children: (0, import_jsx_runtime.jsx)(NodeComponent, { id: id2, data: node.data, type: nodeType, positionAbsoluteX: internals.positionAbsolute.x, positionAbsoluteY: internals.positionAbsolute.y, selected: node.selected ?? false, selectable: isSelectable, draggable: isDraggable, deletable: node.deletable ?? true, isConnectable, sourcePosition: node.sourcePosition, targetPosition: node.targetPosition, dragging, dragHandle: node.dragHandle, zIndex: internals.z, parentId: node.parentId, ...nodeDimensions }) }) });
     }
     var NodeWrapper$1 = (0, import_react2.memo)(NodeWrapper);
     var selector$a = (s) => ({
@@ -8379,7 +8379,7 @@ window.__ModuleLoader__.load({
         edgeType = "default";
         EdgeComponent = edgeTypes?.["default"] || builtinEdgeTypes.default;
       }
-      const isFocusable = !!(edge2.focusable || edgesFocusable && typeof edge2.focusable === "undefined");
+      const isFocusable2 = !!(edge2.focusable || edgesFocusable && typeof edge2.focusable === "undefined");
       const isReconnectable = typeof onReconnect !== "undefined" && (edge2.reconnectable || edgesReconnectable && typeof edge2.reconnectable === "undefined");
       const isSelectable = !!(edge2.selectable || elementsSelectable && typeof edge2.selectable === "undefined");
       const edgeRef = (0, import_react2.useRef)(null);
@@ -8473,7 +8473,7 @@ window.__ModuleLoader__.load({
           updating: updateHover,
           selectable: isSelectable
         }
-      ]), onClick: onEdgeClick, onDoubleClick: onEdgeDoubleClick, onContextMenu: onEdgeContextMenu, onMouseEnter: onEdgeMouseEnter, onMouseMove: onEdgeMouseMove, onMouseLeave: onEdgeMouseLeave, onKeyDown: isFocusable ? onKeyDown : void 0, tabIndex: isFocusable ? 0 : void 0, role: edge2.ariaRole ?? (isFocusable ? "group" : "img"), "aria-roledescription": "edge", "data-id": id2, "data-testid": `rf__edge-${id2}`, "aria-label": edge2.ariaLabel === null ? void 0 : edge2.ariaLabel || `Edge from ${edge2.source} to ${edge2.target}`, "aria-describedby": isFocusable ? `${ARIA_EDGE_DESC_KEY}-${rfId}` : void 0, ref: edgeRef, ...edge2.domAttributes, children: [!reconnecting && (0, import_jsx_runtime.jsx)(EdgeComponent, { id: id2, source: edge2.source, target: edge2.target, type: edge2.type, selected: edge2.selected, animated: edge2.animated, selectable: isSelectable, deletable: edge2.deletable ?? true, label: edge2.label, labelStyle: edge2.labelStyle, labelShowBg: edge2.labelShowBg, labelBgStyle: edge2.labelBgStyle, labelBgPadding: edge2.labelBgPadding, labelBgBorderRadius: edge2.labelBgBorderRadius, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data: edge2.data, style: edge2.style, sourceHandleId: edge2.sourceHandle, targetHandleId: edge2.targetHandle, markerStart: markerStartUrl, markerEnd: markerEndUrl, pathOptions: "pathOptions" in edge2 ? edge2.pathOptions : void 0, interactionWidth: edge2.interactionWidth }), isReconnectable && (0, import_jsx_runtime.jsx)(EdgeUpdateAnchors, { edge: edge2, isReconnectable, reconnectRadius, onReconnect, onReconnectStart, onReconnectEnd, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, setUpdateHover, setReconnecting })] }) });
+      ]), onClick: onEdgeClick, onDoubleClick: onEdgeDoubleClick, onContextMenu: onEdgeContextMenu, onMouseEnter: onEdgeMouseEnter, onMouseMove: onEdgeMouseMove, onMouseLeave: onEdgeMouseLeave, onKeyDown: isFocusable2 ? onKeyDown : void 0, tabIndex: isFocusable2 ? 0 : void 0, role: edge2.ariaRole ?? (isFocusable2 ? "group" : "img"), "aria-roledescription": "edge", "data-id": id2, "data-testid": `rf__edge-${id2}`, "aria-label": edge2.ariaLabel === null ? void 0 : edge2.ariaLabel || `Edge from ${edge2.source} to ${edge2.target}`, "aria-describedby": isFocusable2 ? `${ARIA_EDGE_DESC_KEY}-${rfId}` : void 0, ref: edgeRef, ...edge2.domAttributes, children: [!reconnecting && (0, import_jsx_runtime.jsx)(EdgeComponent, { id: id2, source: edge2.source, target: edge2.target, type: edge2.type, selected: edge2.selected, animated: edge2.animated, selectable: isSelectable, deletable: edge2.deletable ?? true, label: edge2.label, labelStyle: edge2.labelStyle, labelShowBg: edge2.labelShowBg, labelBgStyle: edge2.labelBgStyle, labelBgPadding: edge2.labelBgPadding, labelBgBorderRadius: edge2.labelBgBorderRadius, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data: edge2.data, style: edge2.style, sourceHandleId: edge2.sourceHandle, targetHandleId: edge2.targetHandle, markerStart: markerStartUrl, markerEnd: markerEndUrl, pathOptions: "pathOptions" in edge2 ? edge2.pathOptions : void 0, interactionWidth: edge2.interactionWidth }), isReconnectable && (0, import_jsx_runtime.jsx)(EdgeUpdateAnchors, { edge: edge2, isReconnectable, reconnectRadius, onReconnect, onReconnectStart, onReconnectEnd, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, setUpdateHover, setReconnecting })] }) });
     }
     var EdgeWrapper$1 = (0, import_react2.memo)(EdgeWrapper);
     var selector$9 = (s) => ({
@@ -14065,11 +14065,7 @@ window.__ModuleLoader__.load({
             for (const entry of group) store2.removeItem(entry.physical);
             continue;
           }
-          const survivor = group.reduce((best, entry) => entry.at > best.at ? entry : best);
-          store2.setItem(survivor.physical, String(survivor.at));
-          for (const entry of group) {
-            if (entry.physical !== survivor.physical) store2.removeItem(entry.physical);
-          }
+          for (const entry of group.slice(1)) store2.removeItem(entry.physical);
         }
         return keep.map((entry) => entry.signature).reverse();
       } catch {
@@ -14582,9 +14578,9 @@ window.__ModuleLoader__.load({
         const roomBelow = viewportHeight - below - margin;
         const roomAbove = above - margin;
         const menuHeight = Math.min(480, viewportHeight - margin * 2);
-        const placeBelow = roomBelow >= Math.min(240, roomAbove) || roomAbove < 160;
+        const placeBelow = roomBelow >= Math.min(240, roomAbove) ? true : roomBelow >= 160 ? true : roomAbove >= 160 ? false : roomBelow >= roomAbove;
         const maxHeight = Math.max(0, Math.min(menuHeight, placeBelow ? roomBelow : roomAbove));
-        const top = placeBelow ? below : Math.max(margin, above - maxHeight);
+        const top = placeBelow ? Math.max(margin, Math.min(below, viewportHeight - margin - maxHeight)) : Math.max(margin, Math.min(above - maxHeight, viewportHeight - margin - maxHeight));
         setPlacement({ top, left, width, maxHeight });
       }, []);
       (0, import_react9.useEffect)(() => {
@@ -14672,9 +14668,7 @@ window.__ModuleLoader__.load({
         } catch {
         }
       };
-      const focusableButtons = (menu) => [...menu.querySelectorAll("button:not(:disabled)")].filter(
-        (button) => button.offsetParent !== null || button.getClientRects().length > 0
-      );
+      const focusableButtons = (menu) => [...menu.querySelectorAll("button:not(:disabled)")].filter(isFocusable);
       const onMenuKeyDown = (event) => {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -14889,13 +14883,21 @@ window.__ModuleLoader__.load({
       }
       return entry.runId === void 0 ? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}` : `${entry.runId}:${entry.unit}`;
     }
+    function isFocusable(control) {
+      if (control.offsetParent === null && control.getClientRects().length === 0) return false;
+      try {
+        return getComputedStyle(control).visibility !== "hidden";
+      } catch {
+        return true;
+      }
+    }
     function survivingHeaderControl(trigger, menu) {
       let container = trigger?.parentElement ?? null;
       while (container !== null) {
         const controls = [...container.querySelectorAll("button:not(:disabled)")];
         const usable = new Set(
           controls.filter(
-            (control) => control !== trigger && menu?.contains(control) !== true && (control.offsetParent !== null || control.getClientRects().length > 0)
+            (control) => control !== trigger && menu?.contains(control) !== true && isFocusable(control)
           )
         );
         const index2 = trigger === null ? -1 : controls.indexOf(trigger);

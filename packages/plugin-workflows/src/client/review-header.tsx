@@ -146,9 +146,20 @@ export function ReviewsControl(props: {
     const roomBelow = viewportHeight - below - margin
     const roomAbove = above - margin
     const menuHeight = Math.min(480, viewportHeight - margin * 2)
-    const placeBelow = roomBelow >= Math.min(240, roomAbove) || roomAbove < 160
+    // Prefer the roomier side; a side under 160px only wins when the other side
+    // cannot fit either, so the panel never opens with zero height.
+    const placeBelow =
+      roomBelow >= Math.min(240, roomAbove)
+        ? true
+        : roomBelow >= 160
+          ? true
+          : roomAbove >= 160
+            ? false
+            : roomBelow >= roomAbove
     const maxHeight = Math.max(0, Math.min(menuHeight, placeBelow ? roomBelow : roomAbove))
-    const top = placeBelow ? below : Math.max(margin, above - maxHeight)
+    const top = placeBelow
+      ? Math.max(margin, Math.min(below, viewportHeight - margin - maxHeight))
+      : Math.max(margin, Math.min(above - maxHeight, viewportHeight - margin - maxHeight))
     setPlacement({ top, left, width, maxHeight })
   }, [])
 
@@ -263,9 +274,7 @@ export function ReviewsControl(props: {
 
   /** Buttons that can actually take focus: hidden detail controls are excluded. */
   const focusableButtons = (menu: HTMLElement): HTMLElement[] =>
-    [...menu.querySelectorAll<HTMLElement>('button:not(:disabled)')].filter(
-      (button) => button.offsetParent !== null || button.getClientRects().length > 0,
-    )
+    [...menu.querySelectorAll<HTMLElement>('button:not(:disabled)')].filter(isFocusable)
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === 'Escape') {
@@ -509,6 +518,16 @@ function entryKey(entry: ReviewEntry): string {
     : `${entry.runId}:${entry.unit}`
 }
 
+/** A control can take focus when it has a layout box and is not hidden by style. */
+function isFocusable(control: HTMLElement): boolean {
+  if (control.offsetParent === null && control.getClientRects().length === 0) return false
+  try {
+    return getComputedStyle(control).visibility !== 'hidden'
+  } catch {
+    return true
+  }
+}
+
 /**
  * The closest control the session header still renders when the seat unmounts:
  * the next control after the seat, else the previous one, skipping the open
@@ -524,9 +543,7 @@ function survivingHeaderControl(
     const usable = new Set(
       controls.filter(
         (control) =>
-          control !== trigger &&
-          menu?.contains(control) !== true &&
-          (control.offsetParent !== null || control.getClientRects().length > 0),
+          control !== trigger && menu?.contains(control) !== true && isFocusable(control),
       ),
     )
     const index = trigger === null ? -1 : controls.indexOf(trigger)

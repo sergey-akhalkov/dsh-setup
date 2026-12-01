@@ -898,6 +898,8 @@ export async function settledFromRecords(
     readonly createdAt?: string
     readonly stepAt?: ReadonlyMap<string, string>
     readonly definitionId?: string
+    /** A completed-soft run: its late PASS never becomes history. */
+    readonly fenced?: boolean
   }
   const runs = new Map<string, RunMeta | undefined>()
   const loadRun = async (runId: string): Promise<RunMeta | undefined> => {
@@ -938,12 +940,14 @@ export async function settledFromRecords(
           isRecord(parsed) && isRecord(parsed.definition)
             ? nonEmpty(parsed.definition.id)
             : undefined
-        if (createdAt !== undefined || latestStepAt !== undefined) {
+        const fenced = isRecord(parsed) && parsed.status === 'completed-soft'
+        if (createdAt !== undefined || latestStepAt !== undefined || fenced) {
           meta = {
             ...(createdAt === undefined ? {} : { createdAt }),
             ...(latestStepAt === undefined ? {} : { latestStepAt }),
             ...(stepAt.size === 0 ? {} : { stepAt }),
             ...(definitionId === undefined ? {} : { definitionId }),
+            ...(fenced ? { fenced: true } : {}),
           }
         }
       }
@@ -1023,6 +1027,9 @@ export async function settledFromRecords(
       // fallback exists only when the record omits the field.
       if (suppliedRunId !== undefined && !RUN_ID.test(suppliedRunId)) continue
       const meta = suppliedRunId === undefined ? undefined : await loadRun(suppliedRunId)
+      // A completed-soft run's late PASS never becomes history, even after
+      // restart when the in-memory discard filter is gone.
+      if (meta?.fenced === true && verdict === 'PASS') continue
       const runId =
         suppliedRunId ?? `record:${key}:${change}:${phase ?? ''}:${taskId ?? section ?? ''}`
       if (!validReviewIdentity(runId)) continue
@@ -1085,7 +1092,7 @@ export async function settledFromRecords(
         session,
         runId,
         change,
-        definition: key,
+        definition: producer?.id ?? key,
         unit,
         ...(unitKey === undefined ? {} : { unitKey }),
         ...(label === undefined ? {} : { label }),
@@ -1093,7 +1100,7 @@ export async function settledFromRecords(
         ...(digest === undefined ? {} : { digest }),
         ...(scopeDigest === undefined ? {} : { scopeDigest }),
         ...(failureClass === undefined ? {} : { failureClass }),
-        title: definition?.name ?? key,
+        title: producer?.name ?? definition?.name ?? key,
         state: 'settled',
         attempt,
         since: meta?.createdAt ?? settledAtFinal,

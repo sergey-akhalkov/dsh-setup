@@ -1123,6 +1123,7 @@ describe('retained review selection and disk safety', () => {
     )
     const intake = {
       id: 'change-intake',
+      name: 'Change intake',
       steps: [
         {
           id: 'spec-review',
@@ -1134,6 +1135,33 @@ describe('retained review selection and disk safety', () => {
     } as unknown as Definition
     const entries = await settledFromRecords(workspace, [...shipped, intake])
     expect(entries[0]?.settledAt).toBe('2026-11-18T23:00:00.000Z')
+    expect(entries[0]?.definition).toBe('change-intake')
+    expect(entries[0]?.title).toBe('Change intake')
+  })
+
+  it('suppresses a fenced run PASS on a fresh scan', async () => {
+    const workspace = await tempWorkspace()
+    const runId = 'run-fenced-00000001'
+    await writeJson(workspace, `.dsh/workflows/runs/${runId}.json`, {
+      v: 1,
+      id: runId,
+      status: 'completed-soft',
+      createdAt: Date.parse('2026-11-18T20:00:00.000Z'),
+    })
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/fenced-change/spec.json',
+      recordValue('a'.repeat(64), {
+        change: 'fenced-change',
+        runId,
+        phase: 'spec',
+        session: 'session-1',
+        verdict: 'PASS',
+        time: '2026-11-18T21:00:00.000Z',
+      }),
+    )
+    const entries = await settledFromRecords(workspace, shipped)
+    expect(entries).toEqual([])
   })
 
   it('orders the feed by the publication time, not the attempt start', async () => {

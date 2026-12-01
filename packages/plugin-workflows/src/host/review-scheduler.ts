@@ -675,7 +675,9 @@ export class ReviewScheduler {
       }
     } catch (error) {
       // The queue classifies this start failure and decides retry or terminal
-      // settlement; the background attempt publishes nothing.
+      // settlement; the background attempt publishes nothing. A rejected start
+      // must not offer its assignment during the retry delay.
+      this.previews.delete(entry.run.id)
       void attempt.result.catch(() => undefined)
       // The rejected start consumed no settlement: refresh an older baseline
       // before the retry, so its own settlement is not fenced out as stale by
