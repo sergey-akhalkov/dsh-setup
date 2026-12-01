@@ -135,6 +135,9 @@ export class ReviewScheduler {
         await this.withRecordLock(this.recordKey(entry), async () => {
             await this.discardFencedRecordUnlocked(entry, approvalPaths, approvalTime, onlyApprovals, restores);
         });
+        // A restoration is consumed once: a later cleanup must not recreate a
+        // fenced run's approval from the same saved bytes.
+        this.attemptApprovals.delete(entry.run.id);
     }
     async discardFencedRecordUnlocked(entry, approvalPaths = [], approvalTime, onlyApprovals = false, restores = []) {
         // The publisher may write a store that differs from the workflow id: a

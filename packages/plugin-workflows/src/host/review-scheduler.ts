@@ -362,6 +362,9 @@ export class ReviewScheduler {
         restores,
       )
     })
+    // A restoration is consumed once: a later cleanup must not recreate a
+    // fenced run's approval from the same saved bytes.
+    this.attemptApprovals.delete(entry.run.id)
   }
 
   private async discardFencedRecordUnlocked(
