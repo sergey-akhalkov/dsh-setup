@@ -9496,7 +9496,7 @@ export function apply(ctx, config = {}) {
         reviewFeedFor: (workspace, sessions) => liveReviewsIn(workspace, sessions),
         cancelReviewFor: async (workspace, session, runId) => {
             const feed = await liveReviewsIn(workspace, [session]);
-            if (!feed.live.some((entry) => entry.runId === runId))
+            if (!feed.live.some((entry) => entry.runId === runId && entry.session === session))
                 return false;
             reviewScheduler.fence(runId);
             return true;

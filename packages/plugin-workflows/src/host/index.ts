@@ -11373,7 +11373,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     reviewFeedFor: (workspace, sessions) => liveReviewsIn(workspace, sessions),
     cancelReviewFor: async (workspace, session, runId) => {
       const feed = await liveReviewsIn(workspace, [session])
-      if (!feed.live.some((entry) => entry.runId === runId)) return false
+      if (!feed.live.some((entry) => entry.runId === runId && entry.session === session))
+        return false
       reviewScheduler.fence(runId)
       return true
     },
