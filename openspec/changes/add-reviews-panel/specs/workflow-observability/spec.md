@@ -111,6 +111,11 @@ settlement of each unit. A discarded or fenced run MUST NOT surface as PASS.
 - **WHEN** a review settles while the panel is closed and the owner reopens it
 - **THEN** the settled review is still a row until the owner dismisses it or clears the finished tail
 
+#### Scenario: A failed publication rolls back its approvals
+
+- **WHEN** a task or section publication fails or is fenced after writing one portable approval
+- **THEN** an approval it created is removed, a replaced approval regains its exact previous bytes, the terminal ERROR record stays observable, and a successor's newer approval is never overwritten
+
 #### Scenario: A late settlement is retained
 
 - **WHEN** a review starts before more than 200 later-started reviews and settles after them
