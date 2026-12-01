@@ -264,11 +264,11 @@ describe('always-on contract budget', () => {
     expect(delegation).toContain('`lane-tag: <change>#<n>`')
     expect(delegation).toContain('`checkpoint-lane: <checkpointId>/<laneId>`')
     expect(delegation).toContain('in its name or description')
-    expect(delegation).toContain('final heading carries `serial` and a `resource:`')
+    expect(delegation).toContain('final heading carries `serial` and a `resource:` only when that resource serializes')
     expect(delegation).toContain('never an owner')
     expect(delegation).toContain('A `mode: write` lane')
     expect(delegation).toContain('default including a new file')
-    expect(delegation).toContain('gets a sibling outside the lead tree')
+    expect(delegation).toContain('sibling Git worktree root')
     expect(delegation).toContain('a `mode: read` lane may share the lead root')
   })
 
