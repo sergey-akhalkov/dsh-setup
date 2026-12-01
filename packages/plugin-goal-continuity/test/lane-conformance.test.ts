@@ -108,9 +108,9 @@ describe('the shared lane conformance fixture', () => {
       await expect(
         harness.checkpoint({
           outcome: 'continue',
-          // The fixture's owners are illustrative; the real tool enforces at most one
-          // runnable lead-owned lane, so the conformance pass gives every lane its own owner.
-          lanes: entry.lanes.map((lane) => ({ ...lane, owner: `owner-${lane.id}` })),
+          // Every fixture plan is valid for the real tool (at most one runnable
+          // lead-owned lane), so the lanes are submitted unchanged.
+          lanes: entry.lanes,
           bottleneck: { id: 'next', owner: 'lead', action: 'user_decision' },
           next: 'continue',
         }),
