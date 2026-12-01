@@ -145,6 +145,32 @@ function headingToken(
  * heading is a serial tail only when it is the last heading and names a shared
  * resource; a middle or bare `serial` heading stays ordinary work.
  */
+/**
+ * The unquoted `mode:` and `resource:` annotations a heading names. Backticked
+ * spans are blanked first, so the token scan reads them exactly once.
+ */
+function unquotedLaneMeta(title: string): {
+  readonly mode?: TaskLaneMode
+  readonly resources: readonly string[]
+} {
+  const plain = title.replace(/`[^`]*`/gu, ' ')
+  // A mode annotation sits at the heading start, after a dash, or anywhere in a
+  // parenthesized metadata list (comma-separated).
+  const grouped = /\([^()]*(?<![A-Za-z0-9_-])mode:\s*(read|write)(?=[\s,;)]|$)[^()]*\)/iu.exec(plain)?.[1]
+  const outside = /(^|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain.replace(/\([^()]*\)/gu, ' '))?.[2]
+  const mode = grouped ?? outside
+  const resources: string[] = []
+  for (const match of plain.matchAll(
+    /(?<![A-Za-z0-9_-])resource:([a-z0-9._-]+)(?=[\s,;)]|$)/giu,
+  )) {
+    resources.push(`resource:${match[1] ?? ''}`)
+  }
+  return {
+    ...(mode === undefined ? {} : { mode: mode.toLowerCase() as TaskLaneMode }),
+    resources,
+  }
+}
+
 export function taskLanes(markdown: string): TaskLaneView[] {
   const lanes: TaskLaneView[] = []
   let current:
@@ -162,9 +188,10 @@ export function taskLanes(markdown: string): TaskLaneView[] {
   for (const line of markdown.split(/\r?\n/u)) {
     if (line.startsWith('## ')) {
       const title = line.slice(3).trim()
+      const annotations = unquotedLaneMeta(title)
       const owned: string[] = []
-      const resources: string[] = []
-      let mode: TaskLaneMode = 'write'
+      const resources: string[] = [...annotations.resources]
+      let mode: TaskLaneMode = annotations.mode ?? 'write'
       // The ownership clause is the parenthesized group whose keyword sits
       // outside backticks and introduces the list (optional "files:" then a
       // backticked filename). Prose such as "formerly owned by X", a trailing

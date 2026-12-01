@@ -2570,7 +2570,10 @@ function planHeadings(workspace, change) {
         const owned = [];
         // The unquoted annotation is a lane position, not prose: workflows emits the
         // tagged read worker from it, so both gates must read the same mode.
-        let mode = 'write';
+        const plainTitle = title.replace(/`[^`]*`/gu, ' ');
+        const unquotedMode = /\([^()]*(?<![A-Za-z0-9_-])mode:\s*(read|write)(?=[\s,;)]|$)[^()]*\)/iu.exec(plainTitle)?.[1] ??
+            /(^|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plainTitle.replace(/\([^()]*\)/gu, ' '))?.[2];
+        let mode = unquotedMode?.toLowerCase() === 'read' ? 'read' : 'write';
         for (const match of title.matchAll(/`([^`]+)`/gu)) {
             const token = headingToken(match[1] ?? '');
             if (token.path !== undefined)
