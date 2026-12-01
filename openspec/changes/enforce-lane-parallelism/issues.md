@@ -42,8 +42,7 @@ Later task/spec rounds, filed for the fix pass:
   the printed checkpoint commit extends (`-<sha8>`) and creates them from the post-commit HEAD, so an
   occupied path is reused only when it proves that ancestry; the stale-branch re-add is gone. The
   integration test now executes the printed checkout and asserts the worker cwd (4c3ba4d).
-- Ownership clause detection: the clause must start its parenthetical group with the keyword, so a
-  prose group like "(the old service formerly owned X)" never hides the declaration; a colon
+- Ownership clause detection: the clause must start its parenthetical group with the keyword, so a  prose group like "(the old service formerly owned X)" never hides the declaration; a colon
   (`owns:`), `files:`, comma-separated lane metadata (including backticked `mode:`/`resource:` tokens),
   quoted keyword occurrences, and the `owns/owned/owning` forms all resolve to the real list; a bare
   declaration needs an explicit boundary (start, dash, colon, semicolon) and never matches prose like
@@ -61,3 +60,9 @@ Later task/spec rounds, filed for the fix pass:
   overlapping writes are refused instead of dispatched to two writers (9ba606f). A glob scope covers
   everything below its prefix, and two plain paths overlap only with identical segments, so the
   nested source file needs a merge while two distinct README files stay parallel (2c6d08d).
+- Unquoted lane metadata: a heading may spell `mode: read|write` and `resource:<id>` without
+  backticks; the lane parser reads those forms once (backticked spans are blanked first), so a read
+  lane gets the lead root and a serial tail with an unquoted resource is held (56cd0b6). A
+  parent-directory glob overlaps rather than dispatching two writers. Still open: goal-continuity's
+  own heading copy (`index.ts` checkpoint lanes) reads backticked annotations only, so an unquoted
+  mode is not yet reflected in the recorded lane.
