@@ -240,7 +240,7 @@ export const EN: Record<string, string> = {
   'gates.laneAssignment.evidence':
     'One live tagged worker start per lane, in the call name or description: lane-tag: <change>#<n> for a plan lane or checkpoint-lane: <checkpointId>/<laneId> for an ad-hoc lane; a mode: write lane needs a distinct linked worktree whose root the first pending write start reserves, so a competing write start is denied until the child exits or its start is confirmed failed; a mode: read lane may share the lead root. A serial note naming a resource: entry another runnable lane also names decides that middle lane. A prompt mention or an exited worker assigns nothing; two lane tags are denied before dispatch.',
   'gates.laneAssignment.record':
-    '.dsh/workflows/events/<session>.jsonl for the tagged start and its live child, <git-common-dir>/.dsh/lane-roots.json for the write root reservation, and .dsh/workflows/notes/{change}.json for a shared-resource serial note',
+    '.dsh/workflows/events/<session>.jsonl for the tagged start and its live child, <git-common-dir>/.dsh/lane-roots.json for the write root reservation, and .dsh/workflows/notes/{change}.json for a shared-resource serial note, with one decision per lane under .dsh/workflows/notes/serial/{change}/',
   'gates.laneAssignment.steer':
     "A root-anchored checkpoint commit, each write lane's sibling checkout, then one subagent call per lane carrying its tag and a cwd that exists (its own worktree for mode: write, the lead root for mode: read); the final serial heading with a shared resource: is the plan tail, held only while an earlier unfinished lane remains; once eligible, an unassigned tail can trigger the gate on its own.",
   'gates.goalComplete.title': 'Goal completion',

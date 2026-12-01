@@ -1050,6 +1050,21 @@ describe('the owned lane-assignment gate', () => {
     await note('2.1 Doc task')
     await note('3.1 Note task')
     expect(await lanes()).toEqual([1])
+    // Lane 2 completes: its decision expires, so reopening it needs a new note.
+    const tasks = join(root, 'openspec', 'changes', 'change-a', 'tasks.md')
+    await writeFile(tasks, plan.replace('- [ ] 2.1', '- [x] 2.1'), 'utf8')
+    await pruneLaneDecisions(root, 'change-a', new Map(), { session: 'session-1' })
+    await writeFile(tasks, plan.replace('- [ ] 2.1', '- [x] 2.1\n- [ ] 2.2 Doc follow-up'), 'utf8')
+    expect(await lanes()).toEqual([1, 2])
+
+    // No runnable peer shares the resource: lane 3's stored decision stops
+    // serializing once both other lanes complete.
+    await writeFile(
+      tasks,
+      plan.replace('- [ ] 1.1', '- [x] 1.1').replace('- [ ] 2.1', '- [x] 2.1'),
+      'utf8',
+    )
+    expect(await lanes()).toEqual([3])
   })
 
   it('revalidates a middle-lane serial note against its current peers', async () => {
