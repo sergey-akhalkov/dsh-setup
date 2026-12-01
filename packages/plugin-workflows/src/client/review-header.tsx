@@ -95,7 +95,7 @@ export function ReviewsControl(props: {
   const changeOpen = useCallback((next: boolean): void => {
     if (!next) {
       hoverOpenedRef.current = false
-      keyboardOpenRef.current = false
+      focusOnOpenRef.current = false
     }
     setOpen(next)
     if (!next) setExpandedKey(undefined)
@@ -105,7 +105,7 @@ export function ReviewsControl(props: {
   /** The pointer opened the panel, so the click that follows must not close it. */
   const hoverOpenedRef = useRef(false)
   /** A keyboard open moves focus to the first control; a pointer open keeps the dialog. */
-  const keyboardOpenRef = useRef(false)
+  const focusOnOpenRef = useRef(false)
   const hoverOpen = (): void => {
     clearTimeout(closeTimerRef.current)
     if (!open) {
@@ -238,7 +238,7 @@ export function ReviewsControl(props: {
     if (!open || typeof document === 'undefined') return
     const menu = menuRef.current
     if (menu === null) return
-    if (!keyboardOpenRef.current) return
+    if (!focusOnOpenRef.current) return
     const active = document.activeElement
     if (active !== null && menu.contains(active)) return
     const first = focusableButtons(menu)[0]
@@ -387,7 +387,7 @@ export function ReviewsControl(props: {
           aria-label={view.label}
           aria-describedby={view.spinner ? activityId : undefined}
           onClick={() => {
-            keyboardOpenRef.current = true
+            focusOnOpenRef.current = true
             if (open && hoverOpenedRef.current) {
               hoverOpenedRef.current = false
               return
@@ -399,7 +399,7 @@ export function ReviewsControl(props: {
               // Keyboard activation is handled here so the panel is guaranteed
               // to open instead of relying on the synthesized click.
               event.preventDefault()
-              keyboardOpenRef.current = true
+              focusOnOpenRef.current = true
               changeOpen(!open)
               return
             }

@@ -14550,14 +14550,14 @@ window.__ModuleLoader__.load({
       const changeOpen = (0, import_react9.useCallback)((next) => {
         if (!next) {
           hoverOpenedRef.current = false;
-          keyboardOpenRef.current = false;
+          focusOnOpenRef.current = false;
         }
         setOpen(next);
         if (!next) setExpandedKey(void 0);
       }, []);
       const closeTimerRef = (0, import_react9.useRef)(void 0);
       const hoverOpenedRef = (0, import_react9.useRef)(false);
-      const keyboardOpenRef = (0, import_react9.useRef)(false);
+      const focusOnOpenRef = (0, import_react9.useRef)(false);
       const hoverOpen = () => {
         clearTimeout(closeTimerRef.current);
         if (!open) {
@@ -14658,7 +14658,7 @@ window.__ModuleLoader__.load({
         if (!open || typeof document === "undefined") return;
         const menu = menuRef.current;
         if (menu === null) return;
-        if (!keyboardOpenRef.current) return;
+        if (!focusOnOpenRef.current) return;
         const active = document.activeElement;
         if (active !== null && menu.contains(active)) return;
         const first = focusableButtons(menu)[0];
@@ -14784,7 +14784,7 @@ window.__ModuleLoader__.load({
                 "aria-label": view.label,
                 "aria-describedby": view.spinner ? activityId : void 0,
                 onClick: () => {
-                  keyboardOpenRef.current = true;
+                  focusOnOpenRef.current = true;
                   if (open && hoverOpenedRef.current) {
                     hoverOpenedRef.current = false;
                     return;
@@ -14794,7 +14794,7 @@ window.__ModuleLoader__.load({
                 onKeyDown: (event) => {
                   if (event.key === "Enter") {
                     event.preventDefault();
-                    keyboardOpenRef.current = true;
+                    focusOnOpenRef.current = true;
                     changeOpen(!open);
                     return;
                   }
