@@ -469,10 +469,10 @@ overlap is compared by path component, case-insensitively and with `\` and `/` u
 `../..` still contains `src`. A relative scope is resolved against the workspace first, so `src` and
 `/ws/src` are the same location. A `resource:` entry matches
 exactly, so two lanes sharing `resource:live-stand` are serial by construction; a path-valued or
-redacted resource value is not an identifier and never serializes. The plan is serial only when it
-has at most one lead lane, when its disjoint worker lanes share a named resource, or when overlapping
-writes are merged into one lane or ordered with `blockedBy`. Disjoint runnable worker lanes are
-parallel even with one owner each.
+redacted resource value is not an identifier and never serializes. A shared named resource is the
+serial grouping; one lead lane is a limit, not a serial group, and every independent runnable worker
+lane still needs its own live assignment. Overlapping writes are merged into one lane or ordered with
+`blockedBy`, never dispatched as parallel work.
 
 A failed worker start, an untagged worker start, and a start that matches neither a lane tag nor the
 bottleneck's checkpoint id do not satisfy the gate. Each unsatisfied close steers with the checkpoint
