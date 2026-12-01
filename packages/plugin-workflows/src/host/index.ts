@@ -11376,6 +11376,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       if (!feed.live.some((entry) => entry.runId === runId && entry.session === session))
         return false
       reviewScheduler.fence(runId)
+      // A fenced run must not leave its earlier PASS readable before the discard
+      // callback arrives: mirror the soft-completion cleanup at the fence.
+      durableReviews.discard(runId)
+      const retained = settledReviewsByWorkspace.get(workspace) ?? []
+      const kept = discardSettledReview(retained, runId)
+      if (kept.length !== retained.length) settledReviewsByWorkspace.set(workspace, kept)
       return true
     },
   })
