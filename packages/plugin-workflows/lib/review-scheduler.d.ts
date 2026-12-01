@@ -120,6 +120,8 @@ export declare class ReviewScheduler {
     private readonly restoreWrites;
     /** Runs a fence discarded: their saved approvals must never be restored. */
     private readonly fencedRuns;
+    /** The run this process saw write each approval path, by workspace and path. */
+    private readonly approvalOwners;
     /**
      * Fence a run that settled without its review (completed-soft): a queued
      * attempt is cancelled before it starts, and a late verdict is discarded

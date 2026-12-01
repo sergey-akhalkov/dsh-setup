@@ -375,6 +375,8 @@ export class ReviewScheduler {
   private readonly restoreWrites = new Map<string, Promise<void>>()
   /** Runs a fence discarded: their saved approvals must never be restored. */
   private readonly fencedRuns = new Set<string>()
+  /** The run this process saw write each approval path, by workspace and path. */
+  private readonly approvalOwners = new Map<string, string>()
 
   /**
    * Fence a run that settled without its review (completed-soft): a queued
@@ -1814,11 +1816,23 @@ export class ReviewScheduler {
           : 'failed'
     this.rememberSettled(entry, state, result, new Date(now).toISOString())
     if (result.approvalPaths !== undefined) {
+      // The saved bytes' producer is host-local rollback metadata: read it
+      // before this run becomes the path's owner.
+      const restores =
+        result.approvalRestores === undefined
+          ? undefined
+          : result.approvalRestores.map((restore) => {
+              const owner = this.approvalOwners.get(restoreKey(entry.workspace, restore.path))
+              return owner === undefined ? restore : { ...restore, producingRunId: owner }
+            })
       this.attemptApprovals.set(entry.run.id, {
         paths: result.approvalPaths,
         ...(result.approvalTime === undefined ? {} : { time: result.approvalTime }),
-        ...(result.approvalRestores === undefined ? {} : { restores: result.approvalRestores }),
+        ...(restores === undefined ? {} : { restores }),
       })
+      for (const path of result.approvalPaths) {
+        this.approvalOwners.set(restoreKey(entry.workspace, path), entry.run.id)
+      }
     }
     return result
   }
