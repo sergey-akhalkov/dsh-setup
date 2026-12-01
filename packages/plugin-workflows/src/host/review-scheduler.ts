@@ -274,6 +274,8 @@ interface PendingRestore {
   readonly path: string
   readonly content: string
   readonly approvalTime: string | undefined
+  /** The host-local producer of the saved approval, when this process saw it. */
+  readonly producingRunId?: string
   /** The same-directory backup this attempt staged, workspace-relative. */
   readonly staged?: string
   timer?: ReturnType<typeof setTimeout>
@@ -362,7 +364,11 @@ export class ReviewScheduler {
     {
       readonly paths: readonly string[]
       readonly time?: string
-      readonly restores?: ReadonlyArray<{ readonly path: string; readonly content: string }>
+      readonly restores?: ReadonlyArray<{
+        readonly path: string
+        readonly content: string
+        readonly producingRunId?: string
+      }>
     }
   >()
   private readonly recordLocks = new Map<string, Promise<void>>()
@@ -445,7 +451,11 @@ export class ReviewScheduler {
     approvalPaths: readonly string[] = [],
     approvalTime?: string,
     onlyApprovals = false,
-    restores: ReadonlyArray<{ readonly path: string; readonly content: string }> = [],
+    restores: ReadonlyArray<{
+      readonly path: string
+      readonly content: string
+      readonly producingRunId?: string
+    }> = [],
   ): Promise<void> {
     // Publish and cleanup take the workspace approval lock before the record
     // lock, so a queued publication and its fence can never deadlock.
@@ -592,7 +602,7 @@ export class ReviewScheduler {
       // The saved bytes belong to a fenced run: never resurrect its PASS. The
       // set is process-local, so a reload keeps only the durable run's own
       // completed-soft state to suppress the row.
-      const saved = savedRunId(pending.content)
+      const saved = pending.producingRunId ?? savedRunId(pending.content)
       if (saved !== undefined && this.fencedRuns.has(saved)) {
         this.forgetPendingRestore(pending)
         await this.dropStagedRestore(pending)
@@ -771,7 +781,11 @@ export class ReviewScheduler {
     approvalPaths: readonly string[] = [],
     approvalTime?: string,
     onlyApprovals = false,
-    restores: ReadonlyArray<{ readonly path: string; readonly content: string }> = [],
+    restores: ReadonlyArray<{
+      readonly path: string
+      readonly content: string
+      readonly producingRunId?: string
+    }> = [],
   ): Promise<void> {
     // The publisher may write a store that differs from the workflow id: a
     // change-intake run publishes into the spec-review store.

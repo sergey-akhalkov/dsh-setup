@@ -337,7 +337,7 @@ export class ReviewScheduler {
             // The saved bytes belong to a fenced run: never resurrect its PASS. The
             // set is process-local, so a reload keeps only the durable run's own
             // completed-soft state to suppress the row.
-            const saved = savedRunId(pending.content);
+            const saved = pending.producingRunId ?? savedRunId(pending.content);
             if (saved !== undefined && this.fencedRuns.has(saved)) {
                 this.forgetPendingRestore(pending);
                 await this.dropStagedRestore(pending);
