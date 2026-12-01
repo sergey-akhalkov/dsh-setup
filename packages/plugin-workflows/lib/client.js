@@ -14364,7 +14364,9 @@ window.__ModuleLoader__.load({
       const query = new URLSearchParams({ runId });
       if (session !== void 0 && session !== "") query.set("session", session);
       const response = await fetch(`${REVIEW_CANCEL_PATH}?${query.toString()}`, { method: "POST" });
-      return response.ok;
+      if (!response.ok) return false;
+      const body = await response.json().catch(() => void 0);
+      return body?.stopped === true;
     }
     async function defaultFetch(url) {
       const response = await fetch(url, { headers: { accept: "application/json" } });

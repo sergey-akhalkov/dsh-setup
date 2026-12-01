@@ -592,7 +592,7 @@ export class ReviewScheduler {
                 // A read lock is not an absent file: hold the deletion and retry it
                 // under the approval lock so the failed PASS cannot survive the lock.
                 if (readError !== undefined && readError.code !== 'ENOENT') {
-                    this.holdPendingRestore(entry.workspace, { path: relative, content: '' }, expectedTime, true);
+                    this.holdPendingRestore(entry.workspace, { path: relative, content: '' }, expectedTime, true, entry.run.id);
                 }
                 return;
             }

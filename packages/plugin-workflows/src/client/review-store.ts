@@ -343,7 +343,10 @@ export async function cancelReview(runId: string, session?: string): Promise<boo
   const query = new URLSearchParams({ runId })
   if (session !== undefined && session !== '') query.set('session', session)
   const response = await fetch(`${REVIEW_CANCEL_PATH}?${query.toString()}`, { method: 'POST' })
-  return response.ok
+  if (!response.ok) return false
+  // An explicitly refused stop is a 200 with stopped=false: not success.
+  const body = (await response.json().catch(() => undefined)) as { stopped?: unknown } | undefined
+  return body?.stopped === true
 }
 
 /** One shared polling store; row occupants subscribe with their session id. */
