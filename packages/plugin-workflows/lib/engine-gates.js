@@ -697,15 +697,31 @@ function headingForLane(lane, change, headings) {
         const heading = headings.find((entry) => String(entry.n) === plan[2]);
         if (heading === undefined)
             return undefined;
-        const scopes = lane.scope.filter((entry) => !isResourceEntry(entry));
-        if (scopes.length === 0 || heading.owned.length === 0)
+        // Both sides may name one file differently ([workspace]/src/a.ts, an
+        // absolute path, or src/old/../a.ts): normalize before comparing.
+        const collapse = (value) => {
+            const parts = [];
+            for (const part of value.replace(/^\[workspace\][\\/]?/u, '').replaceAll('\\\\', '/').split('/')) {
+                if (part === '' || part === '.')
+                    continue;
+                if (part === '..') {
+                    parts.pop();
+                    continue;
+                }
+                parts.push(part);
+            }
+            return parts.join('/');
+        };
+        const scopes = lane.scope.filter((entry) => !isResourceEntry(entry)).map(collapse);
+        const ownedPaths = heading.owned.map(collapse);
+        if (scopes.length === 0 || ownedPaths.length === 0)
             return undefined;
         const normalize = (scope) => scope.replace(/\/\*\*$/u, '').replace(/\/+$/u, '');
         const equivalent = (scope, owned) => normalize(scope) === normalize(owned);
         // Coverage, not mere overlap: a one-file checkpoint lane must not make a
         // broader heading current, while a directory and its recursive form match.
-        const headingCovered = heading.owned.every((owned) => scopes.some((scope) => scopeCovers(scope, owned) || equivalent(scope, owned)));
-        const scopesCovered = scopes.every((scope) => heading.owned.some((owned) => scopeCovers(owned, scope) || equivalent(scope, owned)));
+        const headingCovered = ownedPaths.every((owned) => scopes.some((scope) => scopeCovers(scope, owned) || equivalent(scope, owned)));
+        const scopesCovered = scopes.every((scope) => ownedPaths.some((owned) => scopeCovers(owned, scope) || equivalent(scope, owned)));
         return headingCovered && scopesCovered ? heading : undefined;
     }
     // An ad-hoc checkpoint lane has no plan position; its scope names the heading.
