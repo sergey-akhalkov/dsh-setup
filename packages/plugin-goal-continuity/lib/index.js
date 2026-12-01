@@ -6308,6 +6308,7 @@ function installLaneLifecycle(ctx, stateFor) {
                 callId: pending.callId,
                 session: session(),
                 ...(pending.store === undefined ? {} : { store: pending.store }),
+                ...(pending.root === undefined ? {} : { root: pending.root }),
             });
             state.laneAssignments.set(pending.laneKey, assignmentOf(pending, handle));
             if (pending.mode === 'write') {
@@ -6366,6 +6367,11 @@ function installLaneLifecycle(ctx, stateFor) {
                 const state = stateFor(agent);
                 const handle = String(info.id);
                 const runId = String(info.runId ?? '');
+                // A writer's root survives its exit: a cold resume may not reopen a root
+                // another live writer now holds.
+                const reserved = state.laneRootChildren.get(handle);
+                if (reserved?.root !== undefined)
+                    state.retiredLaneRoots.set(handle, reserved.root);
                 state.retiredLaneChildren.add(handle);
                 if (runId !== '')
                     state.retiredLaneRuns.add(runId);
@@ -6381,7 +6387,6 @@ function installLaneLifecycle(ctx, stateFor) {
                 // A reloaded host has no in-memory map: the durable store still owns the
                 // reservation, so always release by the scoped child identity.
                 void releaseLaneRootByChild(workspace(), handle, session()).catch(() => undefined);
-                const reserved = state.laneRootChildren.get(handle);
                 if (reserved !== undefined) {
                     state.laneRootChildren.delete(handle);
                     void releaseLaneRoot(workspace(), reserved.callId, reserved.session, reserved.store).catch(() => undefined);
@@ -6477,6 +6482,7 @@ function installLaneLifecycle(ctx, stateFor) {
                     callId,
                     session: sessionId,
                     ...(pending.store === undefined ? {} : { store: pending.store }),
+                    ...(pending.root === undefined ? {} : { root: pending.root }),
                 });
                 state.laneAssignments.set(pending.laneKey, {
                     laneKey: pending.laneKey,
@@ -6559,6 +6565,34 @@ function installLaneRootGuard(ctx, stateFor) {
             const agent = exec.agent;
             if (agent === undefined)
                 return next();
+            // A send_message to a settled tagged writer cold-resumes it in its old
+            // checkout; deny it while another live worker owns that root.
+            if (exec.name === 'send_message') {
+                const state = stateFor(agent);
+                if (state.retiredLaneRoots.size > 0 && isRecord(exec.arguments)) {
+                    const name = exec.arguments.agent;
+                    let target;
+                    const subagents = optionalService(ctx, 'subagents');
+                    if (subagents !== undefined && typeof name === 'string' && name !== '') {
+                        try {
+                            target = String(await subagents.resolveName(agent, name, AbortSignal.timeout(1_000)));
+                        }
+                        catch {
+                            target = undefined;
+                        }
+                    }
+                    const root = target === undefined ? undefined : state.retiredLaneRoots.get(target);
+                    // shortcut: deny-only; an allowed resume is not re-reserved, so a later start can claim the root.
+                    if (root !== undefined &&
+                        [...state.laneRootChildren].some(([handle, entry]) => handle !== target && entry.root === root)) {
+                        return {
+                            kind: 'deny',
+                            reason: 'lane root guard: send_message would cold-resume a settled tagged writer whose worktree root another live worker now holds, so two writers would share one checkout. Nothing was sent; message the live worker or wait for its exit.',
+                        };
+                    }
+                }
+                return next();
+            }
             if (!WORKER_START_TOOLS.includes(exec.name) || !isRecord(exec.arguments))
                 return next();
             // Two tags assign nothing; deny before a writer can reach the lead root.
@@ -7011,6 +7045,7 @@ export function apply(ctx, config) {
                 laneStartResults: new Map(),
                 laneStartReceipts: new Map(),
                 retiredLaneChildren: new Set(),
+                retiredLaneRoots: new Map(),
                 retiredLaneRuns: new Set(),
                 laneAssignments: new Map(),
                 restartReviewed: new Set(),

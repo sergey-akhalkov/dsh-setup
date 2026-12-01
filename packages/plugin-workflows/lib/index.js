@@ -2306,6 +2306,8 @@ export function apply(ctx, config = {}) {
     /** Children that ended before their tagged call could be joined. */
     const retiredLaneChildren = new Set();
     const retiredLaneRuns = new Set();
+    /** The verified root each writer held when it ended, so a cold resume can be refused. */
+    const retiredLaneRoots = new Map();
     /** Bind one tagged call to its returned child handle and publish the assignment. */
     const completeLaneStart = (session, pending, handle, workspace) => {
         const queue = pendingLaneStarts.get(session) ?? [];
@@ -2321,6 +2323,7 @@ export function apply(ctx, config = {}) {
             callId: pending.callId,
             session,
             ...(pending.store === undefined ? {} : { store: pending.store }),
+            ...(pending.root === undefined ? {} : { root: pending.root }),
         });
         laneAssignmentsFor(session, pending.change).set(pending.planTag ?? pending.laneKey, {
             laneKey: pending.laneKey,
@@ -4115,6 +4118,11 @@ export function apply(ctx, config = {}) {
                     const session = String(agent.session.id);
                     const workspace = workspaceFor(services, agent.session);
                     const handle = String(info.id);
+                    // A writer's root survives its exit: a cold resume may not reopen a
+                    // root another live writer now holds.
+                    const reserved = laneRootChildren.get(handle);
+                    if (reserved?.root !== undefined)
+                        retiredLaneRoots.set(handle, reserved.root);
                     retiredLaneChildren.add(handle);
                     if (String(info.runId) !== '')
                         retiredLaneRuns.add(String(info.runId));
@@ -4141,7 +4149,6 @@ export function apply(ctx, config = {}) {
                             void releaseLaneRoot(workspace, pending.callId, session, pending.store).catch(() => undefined);
                         }
                     }
-                    const reserved = laneRootChildren.get(handle);
                     if (reserved !== undefined) {
                         laneRootChildren.delete(handle);
                         if (workspace !== undefined) {
@@ -7345,7 +7352,34 @@ export function apply(ctx, config = {}) {
     listenEngine(() => ctx.on('tools/pre-execute', async (exec, next) => {
         try {
             const agent = exec.agent;
-            if (agent === undefined || !WORKER_TOOL_NAMES.has(exec.name))
+            if (agent === undefined)
+                return await next();
+            // A send_message to a settled tagged writer cold-resumes it in its old
+            // checkout; deny it while another live worker owns that root.
+            if (exec.name === 'send_message' && retiredLaneRoots.size > 0 && isRecord(exec.arguments)) {
+                const name = exec.arguments.agent;
+                let target;
+                const subagents = optionalService('subagents');
+                if (subagents !== undefined && typeof name === 'string' && name !== '') {
+                    try {
+                        target = String(await subagents.resolveName(agent, name, AbortSignal.timeout(1_000)));
+                    }
+                    catch {
+                        // An unresolved name cannot resume either; the tool itself reports it.
+                        target = undefined;
+                    }
+                }
+                const root = target === undefined ? undefined : retiredLaneRoots.get(target);
+                // shortcut: deny-only; an allowed resume is not re-reserved, so a later start can claim the root.
+                if (root !== undefined &&
+                    [...laneRootChildren].some(([handle, entry]) => handle !== target && entry.root === root)) {
+                    return {
+                        kind: 'deny',
+                        reason: 'lane root guard: send_message would cold-resume a settled tagged writer whose worktree root another live worker now holds, so two writers would share one checkout. Nothing was sent; message the live worker or wait for its exit.',
+                    };
+                }
+            }
+            if (!WORKER_TOOL_NAMES.has(exec.name))
                 return await next();
             if (typeof exec.arguments !== 'object' || exec.arguments === null)
                 return await next();

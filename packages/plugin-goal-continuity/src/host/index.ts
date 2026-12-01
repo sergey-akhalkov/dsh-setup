@@ -830,6 +830,8 @@ interface AgentState {
   retiredLaneChildren: Set<string>
   /** Provider run ids of children that ended before joining. */
   retiredLaneRuns: Set<string>
+  /** The verified root each writer child held when it ended, by handle. */
+  retiredLaneRoots: Map<string, string>
   /** Live lane assignments, keyed by lane key; an exit removes its entry. */
   laneAssignments: Map<string, LaneAssignment>
   /** Restored pending asks this process already re-reviewed. */
@@ -843,7 +845,13 @@ interface AgentState {
   /** Reservation ownership by child handle, independent of the lane assignment. */
   laneRootChildren: Map<
     string,
-    { readonly callId: string; readonly session: string; readonly store?: string }
+    {
+      readonly callId: string
+      readonly session: string
+      readonly store?: string
+      /** The verified linked-worktree root a write lane held. */
+      readonly root?: string
+    }
   >
   /** Open `/goal` command runs, by id, so a resume can be correlated with its command. */
   ownerCommands: Map<string, number>
@@ -8295,6 +8303,7 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         callId: pending.callId,
         session: session(),
         ...(pending.store === undefined ? {} : { store: pending.store }),
+        ...(pending.root === undefined ? {} : { root: pending.root }),
       })
       state.laneAssignments.set(pending.laneKey, assignmentOf(pending, handle))
       if (pending.mode === 'write') {
@@ -8360,6 +8369,10 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         const state = stateFor(agent)
         const handle = String(info.id)
         const runId = String((info as { runId?: unknown }).runId ?? '')
+        // A writer's root survives its exit: a cold resume may not reopen a root
+        // another live writer now holds.
+        const reserved = state.laneRootChildren.get(handle)
+        if (reserved?.root !== undefined) state.retiredLaneRoots.set(handle, reserved.root)
         state.retiredLaneChildren.add(handle)
         if (runId !== '') state.retiredLaneRuns.add(runId)
         state.observedLaneChildren.delete(handle)
@@ -8373,7 +8386,6 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         // A reloaded host has no in-memory map: the durable store still owns the
         // reservation, so always release by the scoped child identity.
         void releaseLaneRootByChild(workspace(), handle, session()).catch(() => undefined)
-        const reserved = state.laneRootChildren.get(handle)
         if (reserved !== undefined) {
           state.laneRootChildren.delete(handle)
           void releaseLaneRoot(
@@ -8478,6 +8490,7 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
           callId,
           session: sessionId,
           ...(pending.store === undefined ? {} : { store: pending.store }),
+          ...(pending.root === undefined ? {} : { root: pending.root }),
         })
         state.laneAssignments.set(pending.laneKey, {
           laneKey: pending.laneKey,
@@ -8567,6 +8580,38 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
     try {
       const agent = exec.agent
       if (agent === undefined) return next()
+      // A send_message to a settled tagged writer cold-resumes it in its old
+      // checkout; deny it while another live worker owns that root.
+      if (exec.name === 'send_message') {
+        const state = stateFor(agent)
+        if (state.retiredLaneRoots.size > 0 && isRecord(exec.arguments)) {
+          const name = exec.arguments.agent
+          let target: string | undefined
+          const subagents = optionalService<SubagentRuntime>(ctx, 'subagents')
+          if (subagents !== undefined && typeof name === 'string' && name !== '') {
+            try {
+              target = String(await subagents.resolveName(agent, name, AbortSignal.timeout(1_000)))
+            } catch {
+              target = undefined
+            }
+          }
+          const root = target === undefined ? undefined : state.retiredLaneRoots.get(target)
+          // shortcut: deny-only; an allowed resume is not re-reserved, so a later start can claim the root.
+          if (
+            root !== undefined &&
+            [...state.laneRootChildren].some(
+              ([handle, entry]) => handle !== target && entry.root === root,
+            )
+          ) {
+            return {
+              kind: 'deny' as const,
+              reason:
+                'lane root guard: send_message would cold-resume a settled tagged writer whose worktree root another live worker now holds, so two writers would share one checkout. Nothing was sent; message the live worker or wait for its exit.',
+            }
+          }
+        }
+        return next()
+      }
       if (!WORKER_START_TOOLS.includes(exec.name) || !isRecord(exec.arguments)) return next()
       // Two tags assign nothing; deny before a writer can reach the lead root.
       if (startTagsOf(exec.arguments).length > 1) {
@@ -9158,6 +9203,7 @@ export function apply(ctx: Context, config?: Config): void {
         laneStartResults: new Map(),
         laneStartReceipts: new Map(),
         retiredLaneChildren: new Set(),
+        retiredLaneRoots: new Map(),
         retiredLaneRuns: new Set(),
         laneAssignments: new Map(),
         restartReviewed: new Set(),
