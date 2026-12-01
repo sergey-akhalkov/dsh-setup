@@ -881,7 +881,9 @@ export class ReviewScheduler {
             { path: relative, content: '' },
             expectedTime,
             true,
-            entry.run.id,
+            // A portable approval carries no runId; requiring one would drop its
+            // retry. Durable records do, and that is what gates a successor.
+            requireRunId ? entry.run.id : undefined,
           )
         }
         return

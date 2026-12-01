@@ -593,7 +593,10 @@ export class ReviewScheduler {
                 // A read lock is not an absent file: hold the deletion and retry it
                 // under the approval lock so the failed PASS cannot survive the lock.
                 if (readError !== undefined && readError.code !== 'ENOENT') {
-                    this.holdPendingRestore(entry.workspace, { path: relative, content: '' }, expectedTime, true, entry.run.id);
+                    this.holdPendingRestore(entry.workspace, { path: relative, content: '' }, expectedTime, true, 
+                    // A portable approval carries no runId; requiring one would drop its
+                    // retry. Durable records do, and that is what gates a successor.
+                    requireRunId ? entry.run.id : undefined);
                 }
                 return;
             }
