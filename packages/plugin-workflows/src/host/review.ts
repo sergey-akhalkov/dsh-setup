@@ -3074,11 +3074,6 @@ export async function publishReviewOutcome(
       ...(approvalRestores === undefined ? {} : { approvalRestores }),
     }
   }
-  // The local record committed: the replaced approvals are authoritative and
-  // their staged copies are no longer needed.
-  for (const backup of stagedBackups) {
-    await unlink(join(input.context.workspace, backup)).catch(() => undefined)
-  }
   const settled = await settleFromRecord(input, published, local.path, now)
   const run = consumeReviewRequest(settled.run)
   // The verified publication the step settled from — candidate or replacement.
