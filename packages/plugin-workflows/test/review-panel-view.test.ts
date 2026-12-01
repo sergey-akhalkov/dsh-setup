@@ -568,4 +568,61 @@ describe('review dismissal sync', () => {
     expect(read).toContain('run-first-tab|spec|settled|PASS')
     expect(read).toContain('run-second-tab|spec|settled|FINDINGS')
   })
+
+  it('keeps an evicted key evicted when a second tab writes after the ranking', () => {
+    const values = new Map<string, string>()
+    for (let index = 0; index < MAX_DISMISSED; index += 1) {
+      values.set(
+        `${REVIEW_DISMISSED_STORAGE_PREFIX}run-${String(index)}|spec|settled|PASS`,
+        String(index + 1),
+      )
+    }
+    let interleaved = false
+    ROOT.window = {
+      localStorage: {
+        get length() {
+          return values.size
+        },
+        key: (index: number) => [...values.keys()][index] ?? null,
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => {
+          // This tab's first eviction runs after its ranking: let the second tab
+          // publish and evict the next-oldest key, then resume.
+          if (!interleaved) {
+            interleaved = true
+            publishDismissed(new Set(['run-second-tab|spec|settled|FINDINGS']))
+          }
+          values.delete(key)
+        },
+        clear: () => values.clear(),
+      },
+    }
+    publishDismissed(new Set(['run-first-tab|spec|settled|PASS']))
+    expect(values.size).toBe(MAX_DISMISSED)
+    expect(values.has(`${REVIEW_DISMISSED_STORAGE_PREFIX}run-1|spec|settled|PASS`)).toBe(false)
+    expect(readDismissed()).toContain('run-first-tab|spec|settled|PASS')
+    expect(readDismissed()).toContain('run-second-tab|spec|settled|FINDINGS')
+  })
+
+  it('keeps the newest physical key for a duplicated signature', () => {
+    const values = new Map<string, string>()
+    values.set(`${REVIEW_DISMISSED_STORAGE_PREFIX}run-live|live|1`, '5')
+    values.set(`${REVIEW_DISMISSED_STORAGE_PREFIX}run-live|live`, '50')
+    ROOT.window = {
+      localStorage: {
+        get length() {
+          return values.size
+        },
+        key: (index: number) => [...values.keys()][index] ?? null,
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+        clear: () => values.clear(),
+      },
+    }
+    publishDismissed(new Set(['run-other|settled|PASS']))
+    expect(values.has(`${REVIEW_DISMISSED_STORAGE_PREFIX}run-live|live`)).toBe(true)
+    expect(values.has(`${REVIEW_DISMISSED_STORAGE_PREFIX}run-live|live|1`)).toBe(false)
+  })
 })
