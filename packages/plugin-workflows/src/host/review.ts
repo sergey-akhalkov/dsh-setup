@@ -2150,6 +2150,7 @@ async function writeErrorRecord(
   if (superseded !== undefined) return superseded
   const failed: ReviewRecord = {
     ...record,
+    time: new Date(now).toISOString(),
     verdict: 'ERROR',
     findings: [],
     failureClass,
@@ -2874,6 +2875,9 @@ export async function publishReviewOutcome(
   }
   const published: ReviewRecord = {
     ...recordWithThread,
+    // The base record's time is the attempt start; retention ranks by the
+    // actual publication time.
+    time: new Date(now).toISOString(),
     verdict: result.verdict,
     findings: result.findings,
     ...(result.previous === undefined ? {} : { previous: result.previous }),
@@ -2964,5 +2968,5 @@ export async function publishReviewOutcome(
  */
 export async function runReviewStep(input: ReviewRunInput): Promise<ReviewRunResult> {
   const attempt = await beginReviewAttempt(input)
-  return publishReviewOutcome(input, await attempt.result, attempt.now)
+  return publishReviewOutcome(input, await attempt.result, input.now ?? Date.now())
 }

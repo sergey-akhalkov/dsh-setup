@@ -269,7 +269,7 @@ describe('automatic push', () => {
       timeoutMs: 20_000,
       env: isolatedEnv,
     })
-    expect(result.pushed, result.reason ?? "no reason").toBe(true)
+    expect(result.pushed, result.reason ?? 'no reason').toBe(true)
     // Linear history above the other writer's commit: nothing was overwritten.
     expect(gitTry(bare, ['merge-base', '--is-ancestor', remoteHead, 'HEAD'])).not.toBeUndefined()
     expect(git(bare, ['show', 'HEAD:other.txt']).trim()).toBe('other')

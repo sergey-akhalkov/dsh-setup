@@ -918,7 +918,7 @@ export class ReviewScheduler {
         // A possibly-still-running child owns the key and snapshot.
         // Disposal during that await must not publish or restore the live key.
         if (this.disposed || !this.queue.owns(entry.file.id)) return
-        await this.publishAndQuarantine(entry, withUnconfirmedTeardown(outcome), attempt.now)
+        await this.publishAndQuarantine(entry, withUnconfirmedTeardown(outcome), Date.now())
         return
       }
       if (this.disposed || !this.queue.owns(entry.file.id)) return
@@ -935,7 +935,7 @@ export class ReviewScheduler {
       )
       return
     }
-    await this.publishAndSettle(entry, outcome, attempt.now)
+    await this.publishAndSettle(entry, outcome, Date.now())
   }
 
   /** The request stamped with the transport attempts this settlement used. */
