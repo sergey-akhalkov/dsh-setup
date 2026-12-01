@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildSync } from 'esbuild'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * The review panel's interaction shell: open/close (click, Escape, outside
@@ -751,5 +753,65 @@ describe('review panel interaction', () => {
     expect(trigger()).toBeUndefined()
     expect(hasPanel(tree)).toBe(false)
     expect(document.activeElement).toBe(sibling)
+  })
+})
+
+describe('mounted header against the shared review feed', () => {
+  it('keeps a live review through settlement and a failed read, then dismisses it', async () => {
+    vi.useFakeTimers()
+    const document = fakeDocument()
+    ROOT.document = document
+    let body: unknown = { live: [review()], settled: [] }
+    let failing = false
+    const original = globalThis.fetch
+    globalThis.fetch = (async () => {
+      if (failing) throw new Error('the live review read failed')
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof fetch
+    const settleMicrotasks = async (): Promise<void> => {
+      for (let index = 0; index < 8; index += 1) await Promise.resolve()
+    }
+    try {
+      const runtime = createRuntime(document)
+      const module = runtime.load()
+      const header = module.ReviewHeader as (props: Record<string, unknown>) => unknown
+      const render = (): unknown => header({ sessionId: 'session-1', t })
+      const trigger = (tree: unknown): Element | undefined =>
+        byClass(tree, 'dsh-wf-reviews-trigger')[0]
+      let tree = runtime.commit(render)
+      await settleMicrotasks()
+      tree = runtime.flush(render)
+      expect(trigger(tree)).toBeDefined()
+      expect(text(trigger(tree))).toBe('1 panel.review')
+      expect(String(trigger(tree)?.props['aria-label'])).toContain('1 panel.status.running')
+
+      // The review settles into the shared feed's retained tail.
+      body = { live: [], settled: [settled({ verdict: 'PASS', findings: 0, classes: [] })] }
+      await vi.advanceTimersByTimeAsync(4_000)
+      await settleMicrotasks()
+      tree = runtime.flush(render)
+      expect(trigger(tree)).toBeDefined()
+      expect(text(trigger(tree))).toBe('1 panel.review')
+      expect(String(trigger(tree)?.props['aria-label'])).toContain('1 panel.status.settled')
+      expect(elements(tree).some((element) => element.props.state === 'ongoing')).toBe(false)
+
+      // A failed read keeps the retained row; the trigger cannot blink off.
+      failing = true
+      await vi.advanceTimersByTimeAsync(4_000)
+      await settleMicrotasks()
+      tree = runtime.flush(render)
+      expect(trigger(tree)).toBeDefined()
+
+      // The header passes the shared feed through unchanged: no settled filter can hide it.
+      const source = readFileSync(join(packageDir, 'src', 'client', 'review-header.tsx'), 'utf8')
+      expect(source).toContain('const entries = useReviewFeed(props.sessionId, { active: true })')
+      expect(source).toContain('return <ReviewsControl entries={entries} t={props.t} />')
+    } finally {
+      globalThis.fetch = original
+      vi.useRealTimers()
+    }
   })
 })

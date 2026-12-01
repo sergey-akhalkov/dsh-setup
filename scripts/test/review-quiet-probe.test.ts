@@ -5,8 +5,8 @@ import {
   callerFailures,
   deliveryFailures,
   drainOutcome,
-  runProbe,
   type ProbeHost,
+  runProbe,
 } from '../lib/review-quiet-probe.ts'
 
 /**
@@ -113,9 +113,7 @@ describe('quiet review probe staged run', () => {
   })
 
   it('stops before the parent start when caller delivery creates a catalog row', async () => {
-    const run = await runProbe(
-      fakeHost({ callerRow: 'delegation:task-review', drainThrows: true }),
-    )
+    const run = await runProbe(fakeHost({ callerRow: 'delegation:task-review', drainThrows: true }))
     expect(run.stage).toBe('caller')
     expect(run.failures.join('\n')).toContain('caller delivery created')
     expect(run.parent).toBeUndefined()
@@ -161,9 +159,9 @@ describe('quiet review probe staged run', () => {
       idleNotice: true,
     }
     expect(deliveryFailures(base)).toEqual([])
-    expect(deliveryFailures({ ...base, parentCatalogLabels: ['delegation:'] }).join('\n')).toContain(
-      'expected "delegation:task-review"',
-    )
+    expect(
+      deliveryFailures({ ...base, parentCatalogLabels: ['delegation:'] }).join('\n'),
+    ).toContain('expected "delegation:task-review"')
     expect(
       deliveryFailures({ ...base, parentCatalogLabels: ['local-child'] }).join('\n'),
     ).toContain('expected "delegation:task-review"')
