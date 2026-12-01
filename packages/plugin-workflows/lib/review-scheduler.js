@@ -238,7 +238,9 @@ export class ReviewScheduler {
         // A replaced approval is restored byte-for-byte; only the approvals this
         // publication created are removed, so a failed section never loses prior
         // evidence.
-        const restored = new Set();
+        // A replaced approval is never deleted: its previous bytes live in the
+        // staged copy, so cleanup restores it or leaves it for recovery.
+        const restored = new Set(restores.map((restore) => restore.path));
         for (const restore of restores) {
             if (!approvalPaths.includes(restore.path))
                 continue;
