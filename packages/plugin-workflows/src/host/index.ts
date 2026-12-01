@@ -11371,7 +11371,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       return auth === undefined ? [] : listReceipts(workspace, auth)
     },
     reviewFeedFor: (workspace, sessions) => liveReviewsIn(workspace, sessions),
-    cancelReviewFor: async (_workspace, runId) => {
+    cancelReviewFor: async (workspace, runId) => {
+      const feed = await liveReviewsIn(workspace)
+      if (!feed.live.some((entry) => entry.runId === runId)) return false
       reviewScheduler.fence(runId)
       return true
     },

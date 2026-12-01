@@ -12,7 +12,7 @@ finished work, and there is no way to inspect what a running reviewer was asked.
 
 - Roll back the approvals a failed or fenced review publication wrote: approvals the attempt created are removed, replaced approvals are restored byte-for-byte, and the terminal ERROR record stays observable so a failed review cannot erase another reviewer's archive evidence.
 
-- Replace the read-only `Reviews · N` seat with an interactive `N reviews` item (singular
+- Replace the read-only `Reviews · N` seat; the panel stays read-only apart from one explicit action, Stop on a live review, which fences that session's run with an interactive `N reviews` item (singular
   `1 review`) matching the subagent/background-job trigger: the shell's 14px ongoing spinner only
   while a review starts or runs, a static review glyph otherwise, and the same 28px height, 12px
   typography, spacing, hover, and narrow-width collapse. The item shows the live and waiting count
