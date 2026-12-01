@@ -60,6 +60,12 @@ const START_FAILURE_NAMES = new Set([
     'InvalidOutputError',
     'InputMutationError',
 ]);
+/** How long a held rollback waits before retrying under the approval lock. */
+const PENDING_RESTORE_RETRY_MS = 500;
+/** One rollback's identity: the workspace and the approval path it restores. */
+function restoreKey(workspace, path) {
+    return `${workspace}\u0000${path}`;
+}
 /** Keep a failure's diagnostic and say the slot stays held until teardown. */
 function withUnconfirmedTeardown(outcome) {
     const result = outcome.result;
@@ -96,14 +102,8 @@ export class ReviewScheduler {
     attemptApprovals = new Map();
     recordLocks = new Map();
     approvalLocks = new Map();
-    /**
-     * Rollback restores a locked destination skipped, newest first per path. The
-     * staged copy stays on disk until one of them lands or a successor owns the
-     * path, so queue completion must never delete it early.
-     */
+    /** Rollbacks held until the approval lock can confirm the destination. */
     pendingRestores = new Map();
-    restoreRetries = new Map();
-    restoreRetryAttempts = new Map();
     /**
      * Fence a run that settled without its review (completed-soft): a queued
      * attempt is cancelled before it starts, and a late verdict is discarded
@@ -182,136 +182,121 @@ export class ReviewScheduler {
             }
         });
     }
-    /** Retry the restores this workspace's unreadable destinations held back. */
-    async retryPendingRestores(workspace) {
+    /**
+     * Keep a rollback whose destination stayed unreadable. Only the retry, under
+     * the workspace approval lock, may restore it or drop its staged copy, so a
+     * successor that publishes in between is never overwritten.
+     */
+    holdPendingRestore(workspace, restore, approvalTime) {
         if (this.disposed)
             return;
-        await this.withApprovalLock(workspace, () => this.retryPendingRestoresUnlocked(workspace));
+        const key = restoreKey(workspace, restore.path);
+        const pending = this.pendingRestores.get(key);
+        this.pendingRestores.set(key, {
+            workspace,
+            path: restore.path,
+            content: restore.content,
+            approvalTime,
+            ...(pending?.timer === undefined ? {} : { timer: pending.timer }),
+        });
+        this.schedulePendingRestore(key);
+    }
+    schedulePendingRestore(key) {
+        const pending = this.pendingRestores.get(key);
+        if (pending === undefined || pending.timer !== undefined || this.disposed)
+            return;
+        const timer = setTimeout(() => {
+            const current = this.pendingRestores.get(key);
+            if (current === undefined)
+                return;
+            current.timer = undefined;
+            void this.retryPendingRestore(key).catch(() => undefined);
+        }, PENDING_RESTORE_RETRY_MS);
+        // A held rollback never keeps the host process alive.
+        timer.unref?.();
+        pending.timer = timer;
+    }
+    /** Retry one held rollback under the workspace approval lock. */
+    async retryPendingRestore(key) {
         if (this.disposed)
             return;
-        if (this.hasPendingRestore(workspace))
-            this.schedulePendingRestore(workspace);
-        else
-            this.restoreRetryAttempts.delete(workspace);
-    }
-    /** Retry held-back restores; the caller holds the workspace's approval lock. */
-    async retryPendingRestoresUnlocked(workspace) {
-        const waiting = [...this.pendingRestores.values()]
-            .flat()
-            .filter((restore) => restore.workspace === workspace);
-        for (const restore of waiting) {
-            if (this.pendingRestoreFor(restore.workspace, restore.path)?.includes(restore) !== true) {
-                continue;
-            }
-            await this.restorePending(restore);
-        }
-    }
-    /** Restore one held-back approval; a still unreadable destination stays pending. */
-    async restorePending(restore) {
-        const target = await containedRecordTarget(restore.workspace, restore.path).catch(() => undefined);
-        if (target === undefined) {
-            // The path can no longer be resolved inside the workspace; leave the
-            // staged evidence on disk for recovery instead of guessing a target.
-            this.dropPendingRestore(restore);
+        const held = this.pendingRestores.get(key);
+        if (held === undefined)
             return;
-        }
-        let current;
-        try {
-            current = await readFile(target, 'utf8');
-        }
-        catch (error) {
-            if (error.code !== 'ENOENT')
+        await this.withApprovalLock(held.workspace, async () => {
+            const pending = this.pendingRestores.get(key);
+            if (pending === undefined || this.disposed)
                 return;
-            current = undefined;
-        }
-        if (current !== undefined) {
-            let currentTime;
+            const target = await containedRecordTarget(pending.workspace, pending.path).catch(() => undefined);
+            if (target === undefined) {
+                this.pendingRestores.delete(key);
+                return;
+            }
+            let current;
             try {
-                const parsed = JSON.parse(current);
-                currentTime = typeof parsed.time === 'string' ? parsed.time : undefined;
+                current = await readFile(target, 'utf8');
+            }
+            catch (error) {
+                // Still unreadable is not absent: keep the rollback and its backup.
+                if (error.code !== 'ENOENT') {
+                    this.schedulePendingRestore(key);
+                    return;
+                }
+                current = undefined;
+            }
+            if (current !== undefined) {
+                let currentTime;
+                try {
+                    const parsed = JSON.parse(current);
+                    currentTime = typeof parsed.time === 'string' ? parsed.time : undefined;
+                }
+                catch {
+                    // Unknown state is never ours to overwrite: keep waiting.
+                    this.schedulePendingRestore(key);
+                    return;
+                }
+                // A successor's newer approval owns the path; the saved bytes are dead.
+                if (pending.approvalTime !== undefined && currentTime !== pending.approvalTime) {
+                    this.pendingRestores.delete(key);
+                    await this.dropStagedRestore(pending);
+                    return;
+                }
+            }
+            if (await this.restorePendingBytes(pending, target)) {
+                this.pendingRestores.delete(key);
+                await this.dropStagedRestore(pending);
+                return;
+            }
+            this.schedulePendingRestore(key);
+        });
+    }
+    /** Restore the saved bytes by rename, then by an atomic temp write. */
+    async restorePendingBytes(pending, target) {
+        const stamp = (pending.approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '');
+        for (const staged of [`${pending.path}.${stamp}.orig`, `${pending.path}.orig`]) {
+            try {
+                await rename(join(pending.workspace, staged), target);
+                return true;
             }
             catch {
-                // Readable but unknown bytes: never overwrite another writer's state.
-                return;
-            }
-            // Never overwrite a successor's newer approval: its ownership is confirmed
-            // now, so the staged backup is no longer needed.
-            if (restore.approvalTime !== undefined && currentTime !== restore.approvalTime) {
-                this.dropPendingRestore(restore);
-                await unlink(join(restore.workspace, restore.staged)).catch(() => undefined);
-                return;
+                // No staged copy under this name.
             }
         }
-        for (const staged of [restore.staged, `${restore.path}.orig`]) {
-            try {
-                await rename(join(restore.workspace, staged), target);
-                this.dropPendingRestore(restore);
-                return;
-            }
-            catch {
-                // Try the next staged name.
-            }
-        }
-        // No staged copy: put the saved bytes back atomically, then drop the backup.
         const temporary = `${target}.restore`;
         try {
-            await writeFile(temporary, restore.content, 'utf8');
+            await writeFile(temporary, pending.content, 'utf8');
             await rename(temporary, target);
-            this.dropPendingRestore(restore);
-            await unlink(join(restore.workspace, restore.staged)).catch(() => undefined);
+            return true;
         }
         catch {
             await unlink(temporary).catch(() => undefined);
+            return false;
         }
     }
-    pendingRestoreFor(workspace, path) {
-        return this.pendingRestores.get(`${workspace}\u0000${path}`);
-    }
-    hasPendingRestore(workspace) {
-        for (const restores of this.pendingRestores.values()) {
-            if (restores.some((restore) => restore.workspace === workspace))
-                return true;
-        }
-        return false;
-    }
-    dropPendingRestore(restore) {
-        const key = `${restore.workspace}\u0000${restore.path}`;
-        const rest = this.pendingRestoreFor(restore.workspace, restore.path)?.filter((entry) => entry !== restore);
-        if (rest === undefined || rest.length === 0)
-            this.pendingRestores.delete(key);
-        else
-            this.pendingRestores.set(key, rest);
-    }
-    /** Register a skipped restore and retry it once the approval lock is free. */
-    deferPendingRestore(workspace, restore, approvalTime) {
-        const key = `${workspace}\u0000${restore.path}`;
-        const staged = `${restore.path}.${(approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '')}.orig`;
-        // Newest first: a later attempt's restore must land before an older one,
-        // each re-checking the time so only a successor's ownership ends it early.
-        this.pendingRestores.set(key, [
-            { workspace, path: restore.path, content: restore.content, approvalTime, staged },
-            ...(this.pendingRestores.get(key) ?? []),
-        ]);
-        // A new unresolved restore restarts the workspace's retry budget.
-        this.restoreRetryAttempts.delete(workspace);
-        this.schedulePendingRestore(workspace);
-    }
-    schedulePendingRestore(workspace) {
-        if (this.restoreRetries.has(workspace))
-            return;
-        const attempts = this.restoreRetryAttempts.get(workspace) ?? 0;
-        // A transient lock clears within a few ticks; a destination that never
-        // clears keeps its staged copy on disk for recovery.
-        // shortcut: a permanently locked destination is recovered by hand, upgrade when a recovery pass exists
-        if (attempts >= 5)
-            return;
-        this.restoreRetryAttempts.set(workspace, attempts + 1);
-        const timer = setTimeout(() => {
-            this.restoreRetries.delete(workspace);
-            void this.retryPendingRestores(workspace).catch(() => undefined);
-        }, 500);
-        timer.unref?.();
-        this.restoreRetries.set(workspace, timer);
+    /** Drop the failed attempt's staged copy once its rollback is settled. */
+    async dropStagedRestore(pending) {
+        const stamp = (pending.approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '');
+        await unlink(join(pending.workspace, `${pending.path}.${stamp}.orig`)).catch(() => undefined);
     }
     async discardFencedRecordUnlocked(entry, approvalPaths = [], approvalTime, onlyApprovals = false, restores = []) {
         // The publisher may write a store that differs from the workflow id: a
@@ -404,10 +389,10 @@ export class ReviewScheduler {
                     // One retry: a transient EBUSY read must not strand the replacement.
                     await new Promise((resolve) => setTimeout(resolve, 20));
                     current = await readFile(target, 'utf8').catch(() => undefined);
-                    // Still unreadable: keep the rollback pending and retry it under the
-                    // approval lock instead of dropping the restore on one locked moment.
+                    // Still unreadable: hold the rollback and its staged copy; a retry
+                    // under this same lock restores them once the destination is readable.
                     if (current === undefined) {
-                        this.deferPendingRestore(entry.workspace, restore, approvalTime);
+                        this.holdPendingRestore(entry.workspace, restore, approvalTime);
                         continue;
                     }
                 }
@@ -1207,13 +1192,10 @@ export class ReviewScheduler {
         if (!this.fenced.has(entry.run.id)) {
             const stamp = (result.approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '');
             for (const restore of result.approvalRestores ?? []) {
-                // A staged copy still backs a pending restore: it is deleted only once
-                // that restore lands or a successor's ownership is confirmed.
-                const staged = `${restore.path}.${stamp}.orig`;
-                const pending = this.pendingRestoreFor(entry.workspace, restore.path);
-                if (pending?.some((waiting) => waiting.staged === staged) === true)
+                // A held rollback owns its staged copy until its retry settles it.
+                if (this.pendingRestores.has(restoreKey(entry.workspace, restore.path)))
                     continue;
-                await unlink(join(entry.workspace, staged)).catch(() => undefined);
+                await unlink(join(entry.workspace, `${restore.path}.${stamp}.orig`)).catch(() => undefined);
             }
         }
     }
@@ -1375,12 +1357,11 @@ export class ReviewScheduler {
         if (this.disposed)
             return;
         this.disposed = true;
-        // A pending restore's staged copy stays on disk for recovery; the retry
-        // stops here so a shutting-down host never writes into a vanished tree.
-        for (const timer of this.restoreRetries.values())
-            clearTimeout(timer);
-        this.restoreRetries.clear();
-        this.restoreRetryAttempts.clear();
+        for (const pending of this.pendingRestores.values()) {
+            if (pending.timer !== undefined)
+                clearTimeout(pending.timer);
+        }
+        this.pendingRestores.clear();
         this.queue.dispose();
         const admitted = [...this.admitted.values()];
         this.admitted.clear();

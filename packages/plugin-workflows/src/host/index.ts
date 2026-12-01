@@ -203,6 +203,7 @@ import {
 } from './review-snapshot.js'
 import {
   createSettledReviewCache,
+  discardSettledReview,
   MAX_RETAINED_REVIEWS,
   mergeSettledReviews,
   type ReviewDueEntry,
@@ -5802,7 +5803,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     if (status.state === 'discarded') {
       durableReviews.discard(status.run.id)
       const previous = settledReviewsByWorkspace.get(status.workspace) ?? []
-      const next = previous.filter((row) => row.runId !== status.run.id || row.verdict === 'ERROR')
+      const next = discardSettledReview(previous, status.run.id)
       if (next.length !== previous.length) settledReviewsByWorkspace.set(status.workspace, next)
       return
     }
@@ -10251,11 +10252,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               // A fence is final now: drop the cached and retained PASS at the
               // fence itself, not only when the settlement callback arrives.
               durableReviews.discard(run.id)
-              const retained = settledReviewsByWorkspace.get(workspace) ?? []
               // A published terminal ERROR stays observable through the fence.
               settledReviewsByWorkspace.set(
                 workspace,
-                retained.filter((row) => row.runId !== run.id || row.verdict === 'ERROR'),
+                discardSettledReview(settledReviewsByWorkspace.get(workspace) ?? [], run.id),
               )
             }
             await persistRun(

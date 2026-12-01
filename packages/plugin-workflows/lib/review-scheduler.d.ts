@@ -112,14 +112,8 @@ export declare class ReviewScheduler {
     private readonly attemptApprovals;
     private readonly recordLocks;
     private readonly approvalLocks;
-    /**
-     * Rollback restores a locked destination skipped, newest first per path. The
-     * staged copy stays on disk until one of them lands or a successor owns the
-     * path, so queue completion must never delete it early.
-     */
+    /** Rollbacks held until the approval lock can confirm the destination. */
     private readonly pendingRestores;
-    private readonly restoreRetries;
-    private readonly restoreRetryAttempts;
     /**
      * Fence a run that settled without its review (completed-soft): a queued
      * attempt is cancelled before it starts, and a late verdict is discarded
@@ -132,18 +126,19 @@ export declare class ReviewScheduler {
     private withRecordLock;
     /** Remove a PASS record/approval a fenced settlement must not leave behind. */
     private discardFencedRecord;
-    /** Retry the restores this workspace's unreadable destinations held back. */
-    private retryPendingRestores;
-    /** Retry held-back restores; the caller holds the workspace's approval lock. */
-    private retryPendingRestoresUnlocked;
-    /** Restore one held-back approval; a still unreadable destination stays pending. */
-    private restorePending;
-    private pendingRestoreFor;
-    private hasPendingRestore;
-    private dropPendingRestore;
-    /** Register a skipped restore and retry it once the approval lock is free. */
-    private deferPendingRestore;
+    /**
+     * Keep a rollback whose destination stayed unreadable. Only the retry, under
+     * the workspace approval lock, may restore it or drop its staged copy, so a
+     * successor that publishes in between is never overwritten.
+     */
+    private holdPendingRestore;
     private schedulePendingRestore;
+    /** Retry one held rollback under the workspace approval lock. */
+    private retryPendingRestore;
+    /** Restore the saved bytes by rename, then by an atomic temp write. */
+    private restorePendingBytes;
+    /** Drop the failed attempt's staged copy once its rollback is settled. */
+    private dropStagedRestore;
     private discardFencedRecordUnlocked;
     /** The live review of this workflow run, regardless of current input changes. */
     liveRunById(runId: string): WorkflowRun | undefined;

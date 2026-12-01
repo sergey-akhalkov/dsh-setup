@@ -833,6 +833,17 @@ export function retainSettledReview(
     .slice(0, cap)
 }
 
+/**
+ * The host's discard of one run: a fenced or discarded review keeps no stale
+ * PASS, while an already published terminal ERROR stays observable.
+ */
+export function discardSettledReview(
+  previous: readonly ReviewSettledEntry[],
+  runId: string,
+): ReviewSettledEntry[] {
+  return previous.filter((row) => row.runId !== runId || row.verdict === 'ERROR')
+}
+
 /** The disk read a settled-review cache wraps; it may throw and cache nothing. */
 export interface SettledReviewCacheOptions {
   readonly read: (

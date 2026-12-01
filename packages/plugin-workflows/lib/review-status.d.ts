@@ -246,6 +246,11 @@ export declare function mergeSettledReviews(memory: readonly ReviewSettledEntry[
  * settlement time, so a review that started early and settled last stays.
  */
 export declare function retainSettledReview(previous: readonly ReviewSettledEntry[], entry: ReviewSettledEntry, cap?: number): ReviewSettledEntry[];
+/**
+ * The host's discard of one run: a fenced or discarded review keeps no stale
+ * PASS, while an already published terminal ERROR stays observable.
+ */
+export declare function discardSettledReview(previous: readonly ReviewSettledEntry[], runId: string): ReviewSettledEntry[];
 /** The disk read a settled-review cache wraps; it may throw and cache nothing. */
 export interface SettledReviewCacheOptions {
     readonly read: (workspace: string, definitions: readonly Definition[]) => Promise<readonly ReviewSettledEntry[]>;

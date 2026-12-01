@@ -37,7 +37,7 @@ import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js';
 import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler, } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, readReviewThreadSequenceStrict, reviewedInputs, reviewInputTree, scopedReviewTree, signatureHash, specInputs, } from './review-snapshot.js';
-import { createSettledReviewCache, MAX_RETAINED_REVIEWS, mergeSettledReviews, reconcileDueReviews, retainDueReview, retainSettledReview, reviewStartCommand, live as reviewStatusLive, settled as reviewStatusSettled, summaries as reviewStatusSummaries, settledFromRecords, settledReviewCovers, uncoveredDueReviews, } from './review-status.js';
+import { createSettledReviewCache, discardSettledReview, MAX_RETAINED_REVIEWS, mergeSettledReviews, reconcileDueReviews, retainDueReview, retainSettledReview, reviewStartCommand, live as reviewStatusLive, settled as reviewStatusSettled, summaries as reviewStatusSummaries, settledFromRecords, settledReviewCovers, uncoveredDueReviews, } from './review-status.js';
 import { addViolation, completeNotApplicable, createRun, DEFAULT_MAX_RUNS, incrementTurnBlocks, interruptEndedRun, isOpenRun, listAuthenticatedRuns, liveSlotCount, MAX_CONTEXT_BYTES, pruneRuns, readAuthenticatedRun, reviewContextWithinBound, runFailure, setRunStatus, settleStep, storedRuns, writeRun, writeRunSync, } from './runs.js';
 import { hostSubagentRunner as buildSubagentRunner } from './subagent-adapter.js';
 import { checkedTaskIds, findTaskOf, isTaskChecked, numberedTasks, resolveTaskSection, reviewOwnedPaths, sectionCoverage, sectionRecordId, sectionSelector, taskLanes, taskOf, taskSections, } from './tasks.js';
@@ -4755,7 +4755,7 @@ export function apply(ctx, config = {}) {
         if (status.state === 'discarded') {
             durableReviews.discard(status.run.id);
             const previous = settledReviewsByWorkspace.get(status.workspace) ?? [];
-            const next = previous.filter((row) => row.runId !== status.run.id || row.verdict === 'ERROR');
+            const next = discardSettledReview(previous, status.run.id);
             if (next.length !== previous.length)
                 settledReviewsByWorkspace.set(status.workspace, next);
             return;
@@ -8584,9 +8584,8 @@ export function apply(ctx, config = {}) {
                         // A fence is final now: drop the cached and retained PASS at the
                         // fence itself, not only when the settlement callback arrives.
                         durableReviews.discard(run.id);
-                        const retained = settledReviewsByWorkspace.get(workspace) ?? [];
                         // A published terminal ERROR stays observable through the fence.
-                        settledReviewsByWorkspace.set(workspace, retained.filter((row) => row.runId !== run.id || row.verdict === 'ERROR'));
+                        settledReviewsByWorkspace.set(workspace, discardSettledReview(settledReviewsByWorkspace.get(workspace) ?? [], run.id));
                     }
                     await persistRun(workspace, outcome.run, auth, advancedGenerations.get(run.id), sessionGenerationAtRead, current.updatedAt, stopped);
                 }

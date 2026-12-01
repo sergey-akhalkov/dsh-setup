@@ -572,6 +572,13 @@ export function retainSettledReview(previous, entry, cap = MAX_RETAINED_REVIEWS)
         .slice(0, cap);
 }
 /**
+ * The host's discard of one run: a fenced or discarded review keeps no stale
+ * PASS, while an already published terminal ERROR stays observable.
+ */
+export function discardSettledReview(previous, runId) {
+    return previous.filter((row) => row.runId !== runId || row.verdict === 'ERROR');
+}
+/**
  * Cache the disk-backed tail for a few seconds, but never serve a run a fence or
  * discard removed: the suppression set is applied to cached rows, a warm cache,
  * and a scan already in flight when the discard lands.

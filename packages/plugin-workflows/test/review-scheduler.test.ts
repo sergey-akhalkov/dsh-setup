@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type Definition, validateDefinition } from '../src/host/definitions.ts'
 import { currentSpecDigest } from '../src/host/evidence.ts'
 import type { SubagentRunner } from '../src/host/executors.ts'
@@ -30,11 +30,34 @@ import {
 } from '../src/host/review-snapshot.ts'
 import {
   createSettledReviewCache,
+  discardSettledReview,
+  mergeSettledReviews,
   type ReviewSettledEntry,
+  settled,
   settledFromRecords,
 } from '../src/host/review-status.ts'
 import { createRun, type WorkflowRun } from '../src/host/runs.ts'
 import { sectionRecordId } from '../src/host/tasks.ts'
+
+/** A test-only OS-lock fault on one approval path; `undefined` passes through. */
+const fsFaults = vi.hoisted(() => ({
+  lockedApproval: undefined as { readonly suffix: string; readonly until: number } | undefined,
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    readFile: (async (...args: Parameters<typeof actual.readFile>) => {
+      const locked = fsFaults.lockedApproval
+      const target = String(args[0]).replaceAll('\\', '/')
+      if (locked !== undefined && target.endsWith(locked.suffix) && Date.now() < locked.until) {
+        throw Object.assign(new Error('simulated approval lock'), { code: 'EBUSY' })
+      }
+      return actual.readFile(...args)
+    }) as typeof actual.readFile,
+  }
+})
 
 const roots: string[] = []
 
@@ -45,6 +68,7 @@ async function workspace(): Promise<string> {
 }
 
 afterEach(async () => {
+  fsFaults.lockedApproval = undefined
   for (const root of roots.splice(0))
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
@@ -1687,6 +1711,7 @@ describe('review scheduler retries and publication', () => {
     const digest = sectionReviewDigest(section, specDigest, undefined)
     const definition = focusedTaskDefinition()
     const statuses: ReviewSettlementStatus[] = []
+    const retained: ReviewSettledEntry[] = []
     let releasePersist: (() => void) | undefined
     const persistGate = new Promise<void>((resolve) => {
       releasePersist = resolve
@@ -1700,9 +1725,9 @@ describe('review scheduler retries and publication', () => {
     const scheduler = new ReviewScheduler(limitsFor({ maxAttempts: 1 }), {
       persistRun: async (_workspace, run) => run,
       discardSnapshot: async () => undefined,
-      // The published ERROR reaches the host before the queue write; the fence is
-      // armed from there so it lands inside the final persistence.
-      onRecordedReview: (_workspace, result) => {
+      // The published ERROR reaches the retained feed before the queue write; the
+      // fence is armed from there so it lands inside the final persistence.
+      onRecordedReview: (workspace, result, stepId) => {
         const record = result.record
         if (
           result.discarded === true ||
@@ -1711,6 +1736,21 @@ describe('review scheduler retries and publication', () => {
         ) {
           return
         }
+        const entry = settled(
+          workspace,
+          {
+            run: result.run,
+            verdict: 'ERROR',
+            findings: 0,
+            classes: [],
+            attempt: record.attempts ?? 1,
+            ...(stepId === undefined ? {} : { stepId }),
+            ...(record.failureClass === undefined ? {} : { failureClass: record.failureClass }),
+            settledAt: Date.parse(record.settledAt ?? record.time),
+          },
+          [definition],
+        )
+        if (entry !== undefined) retained.push(entry)
         pause = true
       },
       persistReviewAttempts: async () => {
@@ -1719,7 +1759,13 @@ describe('review scheduler retries and publication', () => {
         persistEntered?.()
         await persistGate
       },
-      onSettled: (status) => statuses.push(status),
+      onSettled: (status) => {
+        statuses.push(status)
+        // The production host's discard filter: a fenced PASS disappears, a
+        // published terminal ERROR stays observable.
+        if (status.state !== 'discarded') return
+        retained.splice(0, retained.length, ...discardSettledReview(retained, status.run.id))
+      },
     })
     const request = taskRequestFor(root, specDigest, {
       context: { workspace: root, values: { name: 'auth', taskId: section.recordId } },
@@ -1768,8 +1814,20 @@ describe('review scheduler retries and publication', () => {
     expect(errorRecord.verdict).toBe('ERROR')
     expect(errorRecord.error).toContain('could not be written')
     expect(errorRecord.taskIds).toEqual([firstTaskId, secondTaskId])
-    // The host-owned retained feed keeps it in production (review-host.test.ts
-    // drives that route); this unit test owns only the durable half below.
+    // The live feed keeps the published ERROR exactly once after the discard,
+    // through the production filter and feed merge (the durable source empty).
+    const liveRows = mergeSettledReviews(
+      retained.filter((row) => row.runId === request.run.id),
+      [],
+    )
+    expect(liveRows).toHaveLength(1)
+    expect(liveRows[0]).toMatchObject({
+      runId: request.run.id,
+      state: 'settled',
+      unit: 'tasks',
+      verdict: 'ERROR',
+      change: 'auth',
+    })
     // The durable feed keeps it through a warm cache, an in-flight scan, and a
     // fresh scan after the cache expires.
     const definitions = [definition]
@@ -1800,102 +1858,196 @@ describe('review scheduler retries and publication', () => {
     scheduler.dispose()
   })
 
-  it('holds a staged restore while the destination is unreadable, then lands it', async () => {
+  /** A section with a prior approval at both tasks, whose second write fails. */
+  async function heldRestoreFixture(): Promise<{
+    readonly root: string
+    readonly section: SectionReview
+    readonly digest: string
+    readonly prior: string
+  }> {
     const { root } = await reviewWorkspace()
     const specDigest = 'a'.repeat(64)
-    const firstTaskId = TASK_ID
-    const secondTaskId = 'abcdef0123456789'
+    const covered = [
+      { id: TASK_ID, number: '1.1', text: 'First task' },
+      { id: 'abcdef0123456789', number: '1.2', text: 'Second task' },
+    ]
     const section: SectionReview = {
       key: '1',
       title: '1. Engine',
       recordId: sectionRecordId('1'),
-      covered: [
-        { id: firstTaskId, number: '1.1', text: 'First task' },
-        { id: secondTaskId, number: '1.2', text: 'Second task' },
-      ],
+      covered,
       unchecked: [],
     }
-    const digest = sectionReviewDigest(section, specDigest, undefined)
-    const statuses: ReviewSettlementStatus[] = []
-    // A readable approval the section PASS replaces (its rule does not match):
-    // its bytes are what a failed publication has to put back.
-    const previous = `${JSON.stringify({
-      rule: 'another-rule',
-      change: 'auth',
-      scope: 'task',
-      taskId: firstTaskId,
-      digest: 'b'.repeat(64),
-      verdict: 'PASS',
-      findings: [],
-      target: { provider: 'codex-subagent' },
-      time: '2026-01-01T00:00:00.000Z',
-    })}\n`
-    const approvalPath = join(root, portableApprovalPath('auth', firstTaskId))
-    await mkdir(join(root, 'openspec', 'changes', 'auth', 'reviews'), { recursive: true })
-    await writeFile(approvalPath, previous, 'utf8')
-    let published: string | undefined
+    const priorOf = (taskId: string): string =>
+      `${JSON.stringify(
+        {
+          // A prior rule's approval: the publisher replaces it, then a failed
+          // section restores these exact bytes.
+          rule: 'legacy-task-review',
+          change: 'auth',
+          scope: 'task',
+          taskId,
+          digest: 'b'.repeat(64),
+          verdict: 'PASS',
+          findings: [],
+          target: { provider: 'codex-subagent' },
+          time: '2026-01-01T00:00:00.000Z',
+        },
+        null,
+        2,
+      )}\n`
+    await mkdir(join(root, 'openspec/changes/auth/reviews'), { recursive: true })
+    for (const task of covered) {
+      await writeFile(join(root, portableApprovalPath('auth', task.id)), priorOf(task.id), 'utf8')
+    }
+    return {
+      root,
+      section,
+      digest: sectionReviewDigest(section, specDigest, undefined),
+      prior: priorOf(TASK_ID),
+    }
+  }
+
+  /** The section publication whose first approval lands and whose second fails. */
+  function heldRestoreRequest(
+    root: string,
+    section: SectionReview,
+    digest: string,
+    lockForMs: number,
+    onReplaced: (path: string) => void,
+  ): ReviewRunInput {
     let portableWrites = 0
-    const scheduler = new ReviewScheduler(limitsFor({ maxAttempts: 1 }), {
-      persistRun: async (_workspace, run) => run,
-      discardSnapshot: async () => undefined,
-      // The rollback reads the replaced approval while it is a directory: that is
-      // the unreadable destination the pending restore has to survive.
-      onRecordedReview: (_workspace, result) => {
-        const record = result.record
-        if (
-          result.discarded === true ||
-          result.recordPath === undefined ||
-          record?.verdict !== 'ERROR'
-        ) {
-          return
-        }
-        published = readFileSync(approvalPath, 'utf8')
-        rmSync(approvalPath)
-        mkdirSync(approvalPath)
-      },
-      onSettled: (status) => statuses.push(status),
-    })
-    const request = taskRequestFor(root, specDigest, {
+    return taskRequestFor(root, 'a'.repeat(64), {
       context: { workspace: root, values: { name: 'auth', taskId: section.recordId } },
-      prepared: { specDigest, section },
+      prepared: { specDigest: 'a'.repeat(64), section },
       runner: {
         run: async () => ({ childId: 'child-1', completed: true, text: fencedPASS(digest) }),
       },
       writePortable: async (workspace, record) => {
         portableWrites += 1
-        if (portableWrites === 1) return writePortableApproval(workspace, record)
-        return { ok: false, error: 'the committed approval store is unavailable' }
+        // The first covered task commits its approval; the second fails, which
+        // publishes a terminal ERROR after the first approval was replaced.
+        if (portableWrites > 1) {
+          return { ok: false, error: 'the committed approval store is unavailable' }
+        }
+        const written = await writePortableApproval(workspace, record)
+        const first = portableApprovalPath('auth', record.taskId ?? '')
+        // Lock the replaced approval, past the first timed retry.
+        fsFaults.lockedApproval = { suffix: first, until: Date.now() + lockForMs }
+        onReplaced(first)
+        return written
       },
     })
-    await scheduler.enqueue({
-      workspace: root,
-      run: request.run,
-      request,
-      rule: 'task-review',
-      change: 'auth',
-      taskId: section.recordId,
-      digest,
+  }
+
+  const stagedCopies = async (root: string): Promise<string[]> =>
+    (await readdir(join(root, 'openspec/changes/auth/reviews'))).filter((name) =>
+      name.endsWith('.orig'),
+    )
+
+  it('holds a replaced section approval until a locked destination is readable', async () => {
+    const { root, section, digest, prior } = await heldRestoreFixture()
+    let firstApproval = ''
+    let replacedNow: (path: string) => void = () => undefined
+    const replaced = new Promise<void>((resolve) => {
+      replacedNow = (path) => {
+        firstApproval = path
+        resolve()
+      }
     })
-    await waitFor(async () => statuses.length === 1)
-    expect(statuses[0]).toMatchObject({ state: 'failed', verdict: 'ERROR' })
-    // The rollback could not read the destination: queue completion must keep
-    // the staged same-directory copy for the retry.
-    const stamp = (JSON.parse(published as string) as { time: string }).time.replace(
-      /[^0-9A-Za-z]/g,
-      '',
-    )
-    const staged = `${approvalPath}.${stamp}.orig`
-    expect(existsSync(staged)).toBe(true)
-    expect(() => readFileSync(approvalPath, 'utf8')).toThrow()
-    // Once the destination clears, the retry takes the approval lock and restores
-    // the previous bytes by rename.
-    rmSync(approvalPath, { recursive: true })
-    await waitFor(
-      async () => (await readFile(approvalPath, 'utf8').catch(() => undefined)) === previous,
-      10_000,
-    )
-    expect(existsSync(staged)).toBe(false)
-    scheduler.dispose()
+    const request = heldRestoreRequest(root, section, digest, 700, replacedNow)
+    const scheduler = new ReviewScheduler(limitsFor({ maxAttempts: 1 }), {
+      persistRun: async (_workspace, run) => run,
+      discardSnapshot: async () => undefined,
+    })
+    try {
+      await scheduler.enqueue({
+        workspace: root,
+        run: request.run,
+        request,
+        rule: 'task-review',
+        change: 'auth',
+        taskId: section.recordId,
+        digest,
+      })
+      await replaced
+      // The publication replaced the prior approval; the rollback is locked out.
+      await expect(readFile(join(root, firstApproval), 'utf8')).rejects.toMatchObject({
+        code: 'EBUSY',
+      })
+      expect(readFileSync(join(root, firstApproval), 'utf8')).not.toBe(prior)
+      // The held rollback retries across the first lock, then restores the bytes.
+      await waitFor(
+        async () =>
+          (await readFile(join(root, firstApproval), 'utf8').catch(() => undefined)) === prior,
+        10_000,
+      )
+      // The staged copy is released only after the restore is confirmed.
+      await waitFor(async () => (await stagedCopies(root)).length === 0, 10_000)
+    } finally {
+      fsFaults.lockedApproval = undefined
+      scheduler.dispose()
+    }
+  })
+
+  it('keeps a successor approval when a held rollback retries', async () => {
+    const { root, section, digest, prior } = await heldRestoreFixture()
+    let firstApproval = ''
+    let replacedNow: (path: string) => void = () => undefined
+    const replaced = new Promise<void>((resolve) => {
+      replacedNow = (path) => {
+        firstApproval = path
+        resolve()
+      }
+    })
+    const request = heldRestoreRequest(root, section, digest, 200, replacedNow)
+    let settleNow: () => void = () => undefined
+    const queueSettled = new Promise<void>((resolve) => {
+      settleNow = resolve
+    })
+    const scheduler = new ReviewScheduler(limitsFor({ maxAttempts: 1 }), {
+      persistRun: async (_workspace, run) => run,
+      discardSnapshot: async () => undefined,
+      onSettled: () => settleNow(),
+    })
+    try {
+      await scheduler.enqueue({
+        workspace: root,
+        run: request.run,
+        request,
+        rule: 'task-review',
+        change: 'auth',
+        taskId: section.recordId,
+        digest,
+      })
+      await replaced
+      // The failed cleanup held its rollback; a successor now owns the path
+      // with newer bytes and a later approval time.
+      await queueSettled
+      const successor = `${JSON.stringify(
+        {
+          rule: 'task-review',
+          change: 'auth',
+          scope: 'task',
+          taskId: TASK_ID,
+          digest: 'c'.repeat(64),
+          verdict: 'PASS',
+          findings: [],
+          target: { provider: 'codex-subagent' },
+          time: '2030-01-01T00:00:00.000Z',
+        },
+        null,
+        2,
+      )}\n`
+      await writeFile(join(root, firstApproval), successor, 'utf8')
+      // The retry confirms the successor's ownership and never overwrites it.
+      await waitFor(async () => (await stagedCopies(root)).length === 0, 10_000)
+      expect(await readFile(join(root, firstApproval), 'utf8')).toBe(successor)
+      expect(await readFile(join(root, firstApproval), 'utf8')).not.toBe(prior)
+    } finally {
+      fsFaults.lockedApproval = undefined
+      scheduler.dispose()
+    }
   })
 
   it('dispatches an explicit retry whose stored PASS the step contract rejects', async () => {
