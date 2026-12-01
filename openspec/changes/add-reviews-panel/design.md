@@ -33,7 +33,10 @@ under `.dsh/workflows/records/**`. The two sources are deduplicated by run id pl
 executing review step, so a spec and an integration review in one run stay distinct), selected by
 settlement time, and capped at 200. Each restored row keeps its original run start time from durable
 run metadata, with settlement time as the fallback, so the panel's newest-first order survives a
-restart. The durable store writes one latest record per unit (`<phase>.json` or
+restart. The durable record's `time` is the actual publication time (the attempt
+start stays in the run); the panel's `since` is the run creation time recovered
+from the bounded, workspace-contained run metadata, with the publication time as
+the fallback. The durable store writes one latest record per unit (`<phase>.json` or
 `tasks/<taskId>.json`), so it can restore only the latest surviving settlement of each unit; the
 in-memory tail carries the current host session's recent settlements. A discarded or fenced run is
 removed from the tail and the disk cache as soon as the discard is observed, so a cached or in-flight
