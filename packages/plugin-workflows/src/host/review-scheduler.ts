@@ -941,6 +941,28 @@ export class ReviewScheduler {
         }
         if (approvalTime !== undefined && currentTime !== approvalTime) continue
       }
+      // Never bring a fenced run's PASS back: remove this attempt's approval
+      // instead, holding the deletion when the file is temporarily locked.
+      const savedProducer = restore.producingRunId ?? savedRunId(restore.content)
+      if (savedProducer !== undefined && this.fencedRuns.has(savedProducer)) {
+        try {
+          await unlink(target)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            this.holdPendingRestore(
+              entry.workspace,
+              { path: restore.path, content: '' },
+              approvalTime,
+              true,
+            )
+          }
+        }
+        const stamp = (approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '')
+        for (const staged of [`${restore.path}.${stamp}.orig`, `${restore.path}.orig`]) {
+          await unlink(join(entry.workspace, staged)).catch(() => undefined)
+        }
+        continue
+      }
       // A staged same-directory copy restores by rename: no write is needed on
       // a full device. Try this attempt's time-named copy, then the legacy name.
       const stamp = (approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '')
