@@ -114,10 +114,9 @@ export function taskLanes(markdown) {
             let ownsEnd = -1;
             for (const group of title.matchAll(/\([^()]*\)/gu)) {
                 const text = group[0];
-                // The declaration starts the group: "(" then the keyword, an optional
-                // colon, and an optional "files:". A prose group like
-                // "(the old service formerly owned X)" is not a clause.
-                const clause = /^\(\s*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text);
+                // The declaration starts the group, optionally after one comma-separated
+                // lane-metadata word ("write, owns …"); a prose group is not a clause.
+                const clause = /^\(\s*(?:[a-z][a-z-]*,\s*)?(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text);
                 if (clause === null || !outsideBackticks(text, clause.index))
                     continue;
                 const keyword = /(?:owns|owned|owning)\b/iu.exec(clause[0]);
