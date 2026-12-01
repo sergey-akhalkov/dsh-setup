@@ -106,17 +106,18 @@ function writeDismissed(dismissed: ReadonlySet<string>): string[] {
     const store = storage()
     if (store === undefined) return [...dismissed].slice(-MAX_DISMISSED)
     const at = String(Date.now())
+    const known = new Set(readEntries(store).map((entry) => entry.signature))
+    for (const signature of dismissed) {
+      if (known.has(signature)) continue
+      store.setItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${signature}`, at)
+    }
+    // A concurrent tab's key can land between the snapshot and these writes, so
+    // the cap counts every persisted key, not just the pre-write snapshot.
     const groups = new Map<string, Array<{ physical: string; at: number }>>()
     for (const entry of readEntries(store)) {
       const group = groups.get(entry.signature) ?? []
       group.push({ physical: entry.physical, at: entry.at })
       groups.set(entry.signature, group)
-    }
-    for (const signature of dismissed) {
-      if (groups.has(signature)) continue
-      const physical = `${REVIEW_DISMISSED_STORAGE_PREFIX}${signature}`
-      store.setItem(physical, at)
-      groups.set(signature, [{ physical, at: Date.now() }])
     }
     // The cap counts distinct signatures by their newest timestamp; an upgraded
     // legacy key is the one physical entry for its signature and is never

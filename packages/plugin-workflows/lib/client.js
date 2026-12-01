@@ -14043,17 +14043,16 @@ window.__ModuleLoader__.load({
         const store2 = storage();
         if (store2 === void 0) return [...dismissed].slice(-MAX_DISMISSED);
         const at = String(Date.now());
+        const known = new Set(readEntries(store2).map((entry) => entry.signature));
+        for (const signature of dismissed) {
+          if (known.has(signature)) continue;
+          store2.setItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${signature}`, at);
+        }
         const groups = /* @__PURE__ */ new Map();
         for (const entry of readEntries(store2)) {
           const group = groups.get(entry.signature) ?? [];
           group.push({ physical: entry.physical, at: entry.at });
           groups.set(entry.signature, group);
-        }
-        for (const signature of dismissed) {
-          if (groups.has(signature)) continue;
-          const physical = `${REVIEW_DISMISSED_STORAGE_PREFIX}${signature}`;
-          store2.setItem(physical, at);
-          groups.set(signature, [{ physical, at: Date.now() }]);
         }
         const ranked = [...groups.entries()].map(([signature, group]) => ({
           signature,
@@ -14584,7 +14583,7 @@ window.__ModuleLoader__.load({
         const roomAbove = above - margin;
         const menuHeight = Math.min(480, viewportHeight - margin * 2);
         const placeBelow = roomBelow >= Math.min(240, roomAbove) || roomAbove < 160;
-        const maxHeight = Math.max(160, Math.min(menuHeight, placeBelow ? roomBelow : roomAbove));
+        const maxHeight = Math.max(0, Math.min(menuHeight, placeBelow ? roomBelow : roomAbove));
         const top = placeBelow ? below : Math.max(margin, above - maxHeight);
         setPlacement({ top, left, width, maxHeight });
       }, []);
@@ -14895,7 +14894,9 @@ window.__ModuleLoader__.load({
       while (container !== null) {
         const controls = [...container.querySelectorAll("button:not(:disabled)")];
         const usable = new Set(
-          controls.filter((control) => control !== trigger && menu?.contains(control) !== true)
+          controls.filter(
+            (control) => control !== trigger && menu?.contains(control) !== true && (control.offsetParent !== null || control.getClientRects().length > 0)
+          )
         );
         const index2 = trigger === null ? -1 : controls.indexOf(trigger);
         if (index2 >= 0) {

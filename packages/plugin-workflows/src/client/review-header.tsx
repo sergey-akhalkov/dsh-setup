@@ -147,7 +147,7 @@ export function ReviewsControl(props: {
     const roomAbove = above - margin
     const menuHeight = Math.min(480, viewportHeight - margin * 2)
     const placeBelow = roomBelow >= Math.min(240, roomAbove) || roomAbove < 160
-    const maxHeight = Math.max(160, Math.min(menuHeight, placeBelow ? roomBelow : roomAbove))
+    const maxHeight = Math.max(0, Math.min(menuHeight, placeBelow ? roomBelow : roomAbove))
     const top = placeBelow ? below : Math.max(margin, above - maxHeight)
     setPlacement({ top, left, width, maxHeight })
   }, [])
@@ -522,7 +522,12 @@ function survivingHeaderControl(
   while (container !== null) {
     const controls = [...container.querySelectorAll<HTMLElement>('button:not(:disabled)')]
     const usable = new Set(
-      controls.filter((control) => control !== trigger && menu?.contains(control) !== true),
+      controls.filter(
+        (control) =>
+          control !== trigger &&
+          menu?.contains(control) !== true &&
+          (control.offsetParent !== null || control.getClientRects().length > 0),
+      ),
     )
     const index = trigger === null ? -1 : controls.indexOf(trigger)
     if (index >= 0) {

@@ -706,6 +706,8 @@ export class ReviewScheduler {
                 ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: result.retryAfterMs }),
             };
             entry.waited = true;
+            // A stopped reviewer's assignment is not offered during backoff.
+            this.previews.delete(entry.run.id);
             await this.queue.scheduleRetry(entry, failure, result.error === undefined ? undefined : new Error(result.error));
             return;
         }
