@@ -336,6 +336,16 @@ export function liveReviewsUrl(sessions: readonly string[]): string {
   return `${LIVE_REVIEWS_PATH}?sessions=${sessions.map(encodeURIComponent).join(',')}`
 }
 
+export const REVIEW_CANCEL_PATH = '/api/workflows/reviews/cancel'
+
+/** Ask the host to stop one live review run; resolves whether it was accepted. */
+export async function cancelReview(runId: string): Promise<boolean> {
+  const response = await fetch(`${REVIEW_CANCEL_PATH}?runId=${encodeURIComponent(runId)}`, {
+    method: 'POST',
+  })
+  return response.ok
+}
+
 /** One shared polling store; row occupants subscribe with their session id. */
 export interface LiveReviewStore {
   /**

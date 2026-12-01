@@ -22,6 +22,8 @@ export const DEFINITIONS_ROUTE = '/api/workflows/definitions';
 export const TEMPLATES_ROUTE = '/api/workflows/templates';
 export const RECEIPTS_ROUTE = '/api/workflows/receipts';
 export const LIVE_REVIEWS_ROUTE = '/api/workflows/reviews/live';
+/** POST a live run id to stop that review; the workspace's run is fenced. */
+export const REVIEW_CANCEL_ROUTE = '/api/workflows/reviews/cancel';
 /** Default and maximum page sizes. */
 export const DEFAULT_LIMIT = 50;
 export const MAX_LIMIT = 200;
@@ -117,13 +119,13 @@ async function sessionHasMatched(services, workspace, session) {
         cursor = Number(page.next);
     }
 }
-function route(path, handler) {
+function route(path, handler, allowed = ['GET']) {
     return {
         path,
         methods: [...ROUTE_METHODS],
         requestBody: 'buffered',
         async fetch(request) {
-            if (request.method !== 'GET')
+            if (!allowed.includes(request.method))
                 return invalidMethod(request.method);
             try {
                 return await handler(request);
@@ -490,6 +492,20 @@ export function createWorkflowRoutes(services) {
                 ...(lastEventAt === undefined ? {} : { lastEventAt }),
             });
         }),
+        route(REVIEW_CANCEL_ROUTE, async (request) => {
+            if (request.method !== 'POST')
+                return json(405, { error: 'POST is required' });
+            const url = new URL(request.url);
+            const runId = (url.searchParams.get('runId') ?? '').trim();
+            if (!/^run-[A-Za-z0-9-]{1,64}$/u.test(runId)) {
+                return json(400, { error: 'a review run id is required' });
+            }
+            const resolved = resolveSession(services, request);
+            if ('response' in resolved)
+                return resolved.response;
+            const stopped = (await services.cancelReviewFor?.(resolved.workspace, runId)) ?? false;
+            return json(200, { stopped });
+        }, ['POST']),
         route(LIVE_REVIEWS_ROUTE, async (request) => {
             const url = new URL(request.url);
             const singleRaw = url.searchParams.get('session');

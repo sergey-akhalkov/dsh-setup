@@ -13,6 +13,7 @@ import {
   LIVE_REVIEWS_ROUTE,
   MAX_LIVE_SESSIONS,
   RECEIPTS_ROUTE,
+  REVIEW_CANCEL_ROUTE,
   RUNS_ROUTE,
   registerWorkflowRoutes,
   TEMPLATES_ROUTE,
@@ -208,6 +209,7 @@ describe('workflows read API', () => {
       TEMPLATES_ROUTE,
       RECEIPTS_ROUTE,
       HEALTH_ROUTE,
+      REVIEW_CANCEL_ROUTE,
       LIVE_REVIEWS_ROUTE,
     ])
     for (const route of value.routes) {

@@ -35,7 +35,7 @@ import {
   reviewTriggerView,
   visibleReviews,
 } from './review-panel-view.ts'
-import type { ReviewEntry } from './review-store.ts'
+import { cancelReview, type ReviewEntry } from './review-store.ts'
 
 /**
  * The session header's review panel, patterned on the shell's subagent count
@@ -345,14 +345,9 @@ export function ReviewsControl(props: {
     rowButtons[next]?.focus()
   }
 
-  const statusChip = (entry: ReviewEntry): ReactNode => {
+  const statusDot = (entry: ReviewEntry): ReactNode => {
     const row = reviewRowView(entry, t)
-    return (
-      <span className="dsh-wf-reviews-chip" data-status={row.status}>
-        <span className="dsh-wf-reviews-dot" data-status={row.status} aria-hidden="true" />
-        <span>{row.statusLabel}</span>
-      </span>
-    )
+    return <span className="dsh-wf-reviews-dot" data-status={row.status} aria-hidden="true" />
   }
 
   return view.count === 0 ? null : (
@@ -487,6 +482,7 @@ export function ReviewsControl(props: {
                             aria-controls={detailId}
                             onClick={() => setExpandedKey(expanded ? undefined : key)}
                           >
+                            {statusDot(entry)}
                             <span className="dsh-wf-reviews-main">
                               <span className="dsh-wf-reviews-title" title={row.title}>
                                 {row.title}
@@ -495,7 +491,6 @@ export function ReviewsControl(props: {
                                 {row.secondary}
                               </span>
                             </span>
-                            {statusChip(entry)}
                             <IconChevronDownOutlineRegular
                               size={12}
                               className={
@@ -505,6 +500,21 @@ export function ReviewsControl(props: {
                               }
                             />
                           </Button>
+                          {entry.state === 'settled' || entry.state === 'due' ? null : (
+                            <Button
+                              type="button"
+                              className="dsh-wf-reviews-stop"
+                              aria-label={`${t('panel.stop')}: ${row.title}`}
+                              title={t('panel.stop')}
+                              onClick={() => {
+                                const runId = entry.runId
+                                if (runId === undefined) return
+                                void cancelReview(runId).catch(() => undefined)
+                              }}
+                            >
+                              <span className="dsh-wf-reviews-stop-icon" aria-hidden="true" />
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             className="dsh-wf-reviews-dismiss"
@@ -758,38 +768,67 @@ const PANEL_CSS = `
   line-height: 16px;
   white-space: nowrap;
 }
-.dsh-wf-reviews-chip[data-status='PASS'] { color: var(--dsw-alias-state-success-primary); }
-.dsh-wf-reviews-chip[data-status='FINDINGS'] { color: var(--dsw-alias-state-warn-primary); }
-.dsh-wf-reviews-chip[data-status='ERROR'] { color: var(--dsw-alias-state-error-primary); }
-.dsh-wf-reviews-chip[data-status='running'],
-.dsh-wf-reviews-chip[data-status='starting'] { color: var(--dsw-alias-state-business-primary); }
-.dsh-wf-reviews-chip[data-status='waiting'] { color: var(--dsw-alias-label-tertiary); }
-.dsh-wf-reviews-chip[data-status='due'] { color: var(--dsw-alias-state-warn-primary); }
 .dsh-wf-reviews-dot {
-  width: 8px;
-  height: 8px;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  box-sizing: border-box;
   border-radius: 50%;
   background: currentColor;
-  flex: none;
+  color: var(--dsw-alias-state-success-primary);
+}
+.dsh-wf-reviews-dot[data-status='running'],
+.dsh-wf-reviews-dot[data-status='starting'] {
+  background: transparent;
+  border: 2px solid currentColor;
+  color: var(--dsw-alias-state-business-primary);
+}
+.dsh-wf-reviews-dot[data-status='waiting'] {
+  background: transparent;
+  border: 2px solid currentColor;
+  color: var(--dsw-alias-label-tertiary);
+}
+.dsh-wf-reviews-dot[data-status='due'] { color: var(--dsw-alias-state-warn-primary); }
+.dsh-wf-reviews-dot[data-status='FINDINGS'] { color: var(--dsw-alias-state-warn-primary); }
+.dsh-wf-reviews-dot[data-status='ERROR'] { color: var(--dsw-alias-state-error-primary); }
+.dsh-wf-reviews-row:focus-visible {
+  outline: none;
+  background: var(--dsw-alias-fill-l2);
 }
 .dsh-wf-reviews-group {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 6px 2px;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  padding: 8px 6px 3px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 16px;
 }
 .dsh-wf-reviews-group-count { color: var(--dsw-alias-label-tertiary); }
-.dsh-wf-reviews-group .dsh-wf-reviews-clear {
-  margin-left: auto;
-  letter-spacing: 0;
-  font-weight: 400;
-  text-transform: none;
+.dsh-wf-reviews-group .dsh-wf-reviews-clear { margin-left: auto; }
+.dsh-wf-reviews-stop {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
 }
+.dsh-wf-reviews-stop-icon {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.dsh-wf-reviews-stop:focus-visible { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-primary); }
+@media (hover: hover) { .dsh-wf-reviews-stop:hover { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-primary); } }
 .dsh-wf-reviews-chevron {
   flex: none;
   color: var(--dsw-alias-label-tertiary);

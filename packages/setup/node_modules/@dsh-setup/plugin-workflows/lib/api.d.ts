@@ -21,6 +21,8 @@ export declare const DEFINITIONS_ROUTE = "/api/workflows/definitions";
 export declare const TEMPLATES_ROUTE = "/api/workflows/templates";
 export declare const RECEIPTS_ROUTE = "/api/workflows/receipts";
 export declare const LIVE_REVIEWS_ROUTE = "/api/workflows/reviews/live";
+/** POST a live run id to stop that review; the workspace's run is fenced. */
+export declare const REVIEW_CANCEL_ROUTE = "/api/workflows/reviews/cancel";
 /** Default and maximum page sizes. */
 export declare const DEFAULT_LIMIT = 50;
 export declare const MAX_LIMIT = 200;
@@ -80,6 +82,8 @@ export interface WorkflowApiServices {
     readonly receiptsFor?: (workspace: string) => Promise<readonly WorkflowReceipt[]>;
     /** The live/waiting reviews and the settled tail of one workspace. */
     readonly reviewFeedFor?: (workspace: string, sessions?: readonly string[]) => Promise<ReviewFeed>;
+    /** Stop one admitted live review run of the workspace; false when it is not live. */
+    readonly cancelReviewFor?: (workspace: string, runId: string) => Promise<boolean>;
 }
 /** Build the read-only routes. */
 export declare function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[];

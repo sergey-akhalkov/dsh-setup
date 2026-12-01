@@ -11748,6 +11748,7 @@ window.__ModuleLoader__.load({
       "panel.copied": "Copied",
       "panel.dismiss": "Dismiss review",
       "panel.clear": "Clear finished",
+      "panel.stop": "Stop review",
       "panel.group.live": "Live",
       "panel.group.due": "Due",
       "panel.group.finished": "Finished",
@@ -14353,6 +14354,13 @@ window.__ModuleLoader__.load({
     function liveReviewsUrl(sessions) {
       return `${LIVE_REVIEWS_PATH}?sessions=${sessions.map(encodeURIComponent).join(",")}`;
     }
+    var REVIEW_CANCEL_PATH = "/api/workflows/reviews/cancel";
+    async function cancelReview(runId) {
+      const response = await fetch(`${REVIEW_CANCEL_PATH}?runId=${encodeURIComponent(runId)}`, {
+        method: "POST"
+      });
+      return response.ok;
+    }
     async function defaultFetch(url) {
       const response = await fetch(url, { headers: { accept: "application/json" } });
       if (!response.ok) {
@@ -14737,12 +14745,9 @@ window.__ModuleLoader__.load({
         event.preventDefault();
         rowButtons[next]?.focus();
       };
-      const statusChip = (entry) => {
+      const statusDot = (entry) => {
         const row = reviewRowView(entry, t);
-        return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "dsh-wf-reviews-chip", "data-status": row.status, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-dot", "data-status": row.status, "aria-hidden": "true" }),
-          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: row.statusLabel })
-        ] });
+        return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-dot", "data-status": row.status, "aria-hidden": "true" });
       };
       return view.count === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
         "div",
@@ -14857,11 +14862,11 @@ window.__ModuleLoader__.load({
                               "aria-controls": detailId,
                               onClick: () => setExpandedKey(expanded ? void 0 : key),
                               children: [
+                                statusDot(entry),
                                 /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "dsh-wf-reviews-main", children: [
                                   /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-title", title: row.title, children: row.title }),
                                   /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-secondary", title: row.secondary, children: row.secondary })
                                 ] }),
-                                statusChip(entry),
                                 /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
                                   import_dsh_client_ui_primitives11.IconChevronDownOutlineRegular,
                                   {
@@ -14870,6 +14875,21 @@ window.__ModuleLoader__.load({
                                   }
                                 )
                               ]
+                            }
+                          ),
+                          entry.state === "settled" || entry.state === "due" ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                            import_dsh_client_ui_primitives11.Button,
+                            {
+                              type: "button",
+                              className: "dsh-wf-reviews-stop",
+                              "aria-label": `${t("panel.stop")}: ${row.title}`,
+                              title: t("panel.stop"),
+                              onClick: () => {
+                                const runId = entry.runId;
+                                if (runId === void 0) return;
+                                void cancelReview(runId).catch(() => void 0);
+                              },
+                              children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-stop-icon", "aria-hidden": "true" })
                             }
                           ),
                           /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
@@ -15106,38 +15126,67 @@ window.__ModuleLoader__.load({
       line-height: 16px;
       white-space: nowrap;
     }
-    .dsh-wf-reviews-chip[data-status='PASS'] { color: var(--dsw-alias-state-success-primary); }
-    .dsh-wf-reviews-chip[data-status='FINDINGS'] { color: var(--dsw-alias-state-warn-primary); }
-    .dsh-wf-reviews-chip[data-status='ERROR'] { color: var(--dsw-alias-state-error-primary); }
-    .dsh-wf-reviews-chip[data-status='running'],
-    .dsh-wf-reviews-chip[data-status='starting'] { color: var(--dsw-alias-state-business-primary); }
-    .dsh-wf-reviews-chip[data-status='waiting'] { color: var(--dsw-alias-label-tertiary); }
-    .dsh-wf-reviews-chip[data-status='due'] { color: var(--dsw-alias-state-warn-primary); }
     .dsh-wf-reviews-dot {
-      width: 8px;
-      height: 8px;
+      width: 14px;
+      height: 14px;
+      flex: none;
+      box-sizing: border-box;
       border-radius: 50%;
       background: currentColor;
-      flex: none;
+      color: var(--dsw-alias-state-success-primary);
+    }
+    .dsh-wf-reviews-dot[data-status='running'],
+    .dsh-wf-reviews-dot[data-status='starting'] {
+      background: transparent;
+      border: 2px solid currentColor;
+      color: var(--dsw-alias-state-business-primary);
+    }
+    .dsh-wf-reviews-dot[data-status='waiting'] {
+      background: transparent;
+      border: 2px solid currentColor;
+      color: var(--dsw-alias-label-tertiary);
+    }
+    .dsh-wf-reviews-dot[data-status='due'] { color: var(--dsw-alias-state-warn-primary); }
+    .dsh-wf-reviews-dot[data-status='FINDINGS'] { color: var(--dsw-alias-state-warn-primary); }
+    .dsh-wf-reviews-dot[data-status='ERROR'] { color: var(--dsw-alias-state-error-primary); }
+    .dsh-wf-reviews-row:focus-visible {
+      outline: none;
+      background: var(--dsw-alias-fill-l2);
     }
     .dsh-wf-reviews-group {
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 6px 6px 2px;
-      color: var(--dsw-alias-label-tertiary);
-      font-size: 11px;
-      font-weight: 600;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
+      padding: 8px 6px 3px;
+      color: var(--dsw-alias-label-secondary);
+      font-size: 12px;
+      line-height: 16px;
     }
     .dsh-wf-reviews-group-count { color: var(--dsw-alias-label-tertiary); }
-    .dsh-wf-reviews-group .dsh-wf-reviews-clear {
-      margin-left: auto;
-      letter-spacing: 0;
-      font-weight: 400;
-      text-transform: none;
+    .dsh-wf-reviews-group .dsh-wf-reviews-clear { margin-left: auto; }
+    .dsh-wf-reviews-stop {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      align-self: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--dsw-radius-sm);
+      background: transparent;
+      color: var(--dsw-alias-label-tertiary);
+      cursor: pointer;
     }
+    .dsh-wf-reviews-stop-icon {
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      background: currentColor;
+    }
+    .dsh-wf-reviews-stop:focus-visible { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-primary); }
+    @media (hover: hover) { .dsh-wf-reviews-stop:hover { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-primary); } }
     .dsh-wf-reviews-chevron {
       flex: none;
       color: var(--dsw-alias-label-tertiary);

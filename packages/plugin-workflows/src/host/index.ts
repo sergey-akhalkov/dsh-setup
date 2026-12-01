@@ -11371,6 +11371,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       return auth === undefined ? [] : listReceipts(workspace, auth)
     },
     reviewFeedFor: (workspace, sessions) => liveReviewsIn(workspace, sessions),
+    cancelReviewFor: async (_workspace, runId) => {
+      reviewScheduler.fence(runId)
+      return true
+    },
   })
 
   // The Design mode's write API shares the read API's carrier and host key, so a

@@ -609,9 +609,9 @@ describe('review panel interaction', () => {
     expect(text(byClass(rows[1] ?? {}, 'dsh-wf-reviews-secondary')[0])).toBe(
       'add-reviews-panel · Task review',
     )
-    const chips = byClass(tree, 'dsh-wf-reviews-chip')
-    expect(chips[0]?.props['data-status']).toBe('running')
-    expect(text(chips[1])).toContain('FINDINGS')
+    const dots = byClass(tree, 'dsh-wf-reviews-dot')
+    expect(dots[0]?.props['data-status']).toBe('running')
+    expect(dots[1]?.props['data-status']).toBe('FINDINGS')
     expect(byClass(rows[0] ?? {}, 'dsh-wf-reviews-title')).toHaveLength(1)
     expect(byClass(rows[0] ?? {}, 'dsh-wf-reviews-secondary')).toHaveLength(1)
 
@@ -649,9 +649,8 @@ describe('review panel interaction', () => {
     expect(elements(tree).filter((element) => element.type === 'statedot')).toHaveLength(0)
     ;(byClass(tree, 'dsh-wf-reviews-trigger')[0]?.props.onClick as (() => void) | undefined)?.()
     tree = runtime.flush(render)
-    const chip = byClass(tree, 'dsh-wf-reviews-chip')[0]
-    expect(chip?.props['data-status']).toBe('due')
-    expect(text(chip)).toBe('panel.status.due')
+    const dot = byClass(tree, 'dsh-wf-reviews-dot')[0]
+    expect(dot?.props['data-status']).toBe('due')
     const row = byClass(tree, 'dsh-wf-reviews-row')[0]
     expect(text(byClass(row ?? {}, 'dsh-wf-reviews-title')[0])).toBe('Integration review')
     expect(text(byClass(row ?? {}, 'dsh-wf-reviews-secondary')[0])).toBe(
@@ -707,10 +706,8 @@ describe('review panel interaction', () => {
     tree = runtime.flush(render)
     const rows = byClass(tree, 'dsh-wf-reviews-row')
     expect(rows).toHaveLength(2)
-    const chips = byClass(tree, 'dsh-wf-reviews-chip').map(
-      (element) => element.props['data-status'],
-    )
-    expect(chips).toEqual(['running', 'FINDINGS'])
+    const dots = byClass(tree, 'dsh-wf-reviews-dot').map((element) => element.props['data-status'])
+    expect(dots).toEqual(['running', 'FINDINGS'])
   })
 
   it('uses the pending prompt message and no copy action for a waiting row', () => {
@@ -731,7 +728,7 @@ describe('review panel interaction', () => {
     tree = runtime.flush(render)
     expect(text(byClass(tree, 'dsh-wf-reviews-prompt')[0])).toBe('panel.promptPending')
     expect(byClass(tree, 'dsh-wf-reviews-copy')).toHaveLength(0)
-    expect(byClass(tree, 'dsh-wf-reviews-chip')[0]?.props['data-status']).toBe('waiting')
+    expect(byClass(tree, 'dsh-wf-reviews-dot')[0]?.props['data-status']).toBe('waiting')
   })
 
   it('moves and traps focus in the dialog, including when its last row is cleared', async () => {
