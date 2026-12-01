@@ -69,6 +69,8 @@ export function runsDirectory(workspace) {
 export function runPath(workspace, id) {
     return join(runsDirectory(workspace), `${id}.json`);
 }
+/** The producer's durable run id: `run-<base36 time>-<8 hex>`. */
+export const RUN_ID = /^run-[0-9a-z]+-[0-9a-f]{8}$/u;
 /** A fresh stable run id. */
 export function newRunId(now = Date.now()) {
     return `run-${now.toString(36)}-${randomBytes(4).toString('hex')}`;

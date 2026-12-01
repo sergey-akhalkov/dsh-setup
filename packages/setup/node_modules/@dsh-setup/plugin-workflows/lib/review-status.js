@@ -4,9 +4,11 @@ import { CHANGE_NAME } from './command-parse.js';
 import { DEFINITION_ID } from './definitions.js';
 import { currentSpecDigest, MAX_REVIEW_RECORD_BYTES, readWorkspaceFile } from './evidence.js';
 import { isInside } from './fs-change.js';
+import { SESSION_ID } from './involvement.js';
 import { checkedTaskLines, portableTaskReview, reviewerBinding, } from './parity.js';
 import { localRecordError } from './projection.js';
 import { concentratedFindingClasses, sanitizeReviewText } from './review.js';
+import { RUN_ID } from './runs.js';
 import { sectionRecordId, taskOf } from './tasks.js';
 /**
  * The explicit start one due unit names, in the close gate's `reviewUnitText`
@@ -666,7 +668,7 @@ export async function settledFromRecords(workspace, definitions) {
             if (!DEFINITION_ID.test(key))
                 continue;
             const session = nonEmpty(raw.session) ?? '';
-            if (session !== '' && !validReviewIdentity(session))
+            if (session !== '' && !SESSION_ID.test(session))
                 continue;
             const scope = raw.scope === 'task' ? 'task' : 'whole';
             const taskText = nonEmpty(raw.taskId);
@@ -685,14 +687,10 @@ export async function settledFromRecords(workspace, definitions) {
             if (raw.runId !== undefined && nonEmpty(raw.runId) === undefined)
                 continue;
             const suppliedRunId = nonEmpty(raw.runId);
-            // A supplied identity with whitespace, punctuation, or a path shape is
-            // malformed; the synthetic fallback applies only when it is omitted.
-            if (suppliedRunId !== undefined &&
-                (/\s/u.test(suppliedRunId) ||
-                    !/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/u.test(suppliedRunId) ||
-                    !validReviewIdentity(suppliedRunId))) {
+            // A supplied run id must be the producer's own format; the synthetic
+            // fallback exists only when the record omits the field.
+            if (suppliedRunId !== undefined && !RUN_ID.test(suppliedRunId))
                 continue;
-            }
             const meta = suppliedRunId === undefined ? undefined : await loadRun(suppliedRunId);
             // A record published before `settledAt` existed ranks by the run's latest
             // step event; the attempt start remains the last fallback.

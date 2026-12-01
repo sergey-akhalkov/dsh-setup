@@ -1,5 +1,5 @@
 import { type Definition } from './definitions.js';
-import type { WorkflowRun } from './runs.js';
+import { type WorkflowRun } from './runs.js';
 import type { ReviewLiveness } from './tools.js';
 /**
  * The review read model the change card and the session rows render: the static

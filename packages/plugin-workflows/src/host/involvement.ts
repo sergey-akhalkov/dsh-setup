@@ -9,7 +9,7 @@ import { CHANGE_NAME } from './command-parse.js'
  * before a turn closes, so the record is a set.
  */
 
-const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/u
+export const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/u
 
 export function involvementPath(workspace: string, session: string): string {
   return join(workspace, '.dsh', 'workflows', 'involvement', `${session}.json`)

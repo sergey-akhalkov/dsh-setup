@@ -106,6 +106,8 @@ export interface WorkflowRun {
 export declare function runsDirectory(workspace: string): string;
 /** The run file for one id. */
 export declare function runPath(workspace: string, id: string): string;
+/** The producer's durable run id: `run-<base36 time>-<8 hex>`. */
+export declare const RUN_ID: RegExp;
 /** A fresh stable run id. */
 export declare function newRunId(now?: number): string;
 export interface CreateRunInput {

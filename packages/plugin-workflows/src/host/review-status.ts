@@ -4,6 +4,7 @@ import { CHANGE_NAME } from './command-parse.js'
 import { DEFINITION_ID, type Definition, type Step } from './definitions.js'
 import { currentSpecDigest, MAX_REVIEW_RECORD_BYTES, readWorkspaceFile } from './evidence.js'
 import { isInside } from './fs-change.js'
+import { SESSION_ID } from './involvement.js'
 import {
   checkedTaskLines,
   portableTaskReview,
@@ -13,7 +14,7 @@ import {
 } from './parity.js'
 import { localRecordError } from './projection.js'
 import { concentratedFindingClasses, sanitizeReviewText } from './review.js'
-import type { WorkflowRun } from './runs.js'
+import { RUN_ID, type WorkflowRun } from './runs.js'
 import { sectionRecordId, taskOf } from './tasks.js'
 import type { ReviewLiveness } from './tools.js'
 
@@ -967,7 +968,7 @@ export async function settledFromRecords(
       const key = nonEmpty(raw.definition) ?? nonEmpty(raw.rule) ?? 'review'
       if (!DEFINITION_ID.test(key)) continue
       const session = nonEmpty(raw.session) ?? ''
-      if (session !== '' && !validReviewIdentity(session)) continue
+      if (session !== '' && !SESSION_ID.test(session)) continue
       const scope = raw.scope === 'task' ? 'task' : 'whole'
       const taskText = nonEmpty(raw.taskId)
       // A task record's id is the producer's 16-hex hash; anything else is
@@ -984,16 +985,9 @@ export async function settledFromRecords(
       // synthetic fallback applies only when the record has no runId.
       if (raw.runId !== undefined && nonEmpty(raw.runId) === undefined) continue
       const suppliedRunId = nonEmpty(raw.runId)
-      // A supplied identity with whitespace, punctuation, or a path shape is
-      // malformed; the synthetic fallback applies only when it is omitted.
-      if (
-        suppliedRunId !== undefined &&
-        (/\s/u.test(suppliedRunId) ||
-          !/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/u.test(suppliedRunId) ||
-          !validReviewIdentity(suppliedRunId))
-      ) {
-        continue
-      }
+      // A supplied run id must be the producer's own format; the synthetic
+      // fallback exists only when the record omits the field.
+      if (suppliedRunId !== undefined && !RUN_ID.test(suppliedRunId)) continue
       const meta = suppliedRunId === undefined ? undefined : await loadRun(suppliedRunId)
       // A record published before `settledAt` existed ranks by the run's latest
       // step event; the attempt start remains the last fallback.

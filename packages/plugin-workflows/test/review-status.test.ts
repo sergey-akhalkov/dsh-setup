@@ -89,6 +89,11 @@ async function writeApproval(workspace: string, text: string, time = '2026-11-18
 }
 
 /** One whole-spec record at the given digest. */
+/** The producer's run id shape, for fixtures that must survive the reader. */
+function runIdFor(index: number): string {
+  return `run-${index.toString(36)}-${index.toString(16).padStart(8, '0')}`
+}
+
 function recordValue(
   digest: string,
   overrides: Record<string, unknown> = {},
@@ -648,15 +653,15 @@ describe('durable settled reviews', () => {
               ],
         digest: 'd'.repeat(64),
         session: 'session-1',
-        runId: `run-${String(index)}`,
+        runId: runIdFor(index),
         time: new Date(1_762_500_000_000 + index * 1_000).toISOString(),
       })
     }
     await Promise.all(Array.from({ length: MAX_RETAINED_REVIEWS + 5 }, (_, index) => write(index)))
     const entries = await settledFromRecords(workspace, shipped)
     expect(entries).toHaveLength(MAX_RETAINED_REVIEWS)
-    expect(entries[0]?.runId).toBe(`run-${String(MAX_RETAINED_REVIEWS + 4)}`)
-    expect(entries.at(-1)?.runId).toBe('run-5')
+    expect(entries[0]?.runId).toBe(runIdFor(MAX_RETAINED_REVIEWS + 4))
+    expect(entries.at(-1)?.runId).toBe(runIdFor(5))
     expect(entries[0]).toMatchObject({
       session: 'session-1',
       definition: 'spec-review',
@@ -678,7 +683,7 @@ describe('durable settled reviews', () => {
       verdict: 'ERROR',
       findings: [],
       digest: 'e'.repeat(64),
-      runId: 'run-nameless',
+      runId: 'run-nameless-00000001',
       time: '2026-11-18T20:56:00.000Z',
       prompt: 'must not be retained',
     })
@@ -797,7 +802,7 @@ describe('retained review selection and disk safety', () => {
       findings: [{ severity: 'P1', class: 'missing-test', title: 't', evidence: 'e', fix: 'f' }],
       digest: 'a'.repeat(64),
       session: 'session-1',
-      runId: 'run-first',
+      runId: 'run-first-00000001',
       time: '2026-11-18T20:00:00.000Z',
     })
     await writeJson(workspace, path, {
@@ -810,11 +815,11 @@ describe('retained review selection and disk safety', () => {
       findings: [],
       digest: 'b'.repeat(64),
       session: 'session-1',
-      runId: 'run-second',
+      runId: 'run-second-00000002',
       time: '2026-11-18T21:00:00.000Z',
     })
     const entries = await settledFromRecords(workspace, shipped)
-    expect(entries.map((entry) => entry.runId)).toEqual(['run-second'])
+    expect(entries.map((entry) => entry.runId)).toEqual(['run-second-00000002'])
     expect(entries[0]?.verdict).toBe('PASS')
   })
 
@@ -825,14 +830,14 @@ describe('retained review selection and disk safety', () => {
       '.dsh/workflows/records/spec-review/valid/spec.json',
       recordValue('c'.repeat(64), {
         change: 'valid',
-        runId: 'run-valid',
+        runId: 'run-valid-00000001',
         session: 'session-1',
         time: '2026-11-18T21:00:00.000Z',
       }),
     )
     // A null finding would throw the class summary; the file is skipped.
     await writeJson(workspace, '.dsh/workflows/records/spec-review/bad/spec.json', {
-      ...recordValue('d'.repeat(64), { change: 'bad', runId: 'run-bad' }),
+      ...recordValue('d'.repeat(64), { change: 'bad', runId: 'run-bad-00000002' }),
       findings: [null],
     })
     await writeArtifact(workspace, '.dsh/workflows/records/spec-review/broken/spec.json', '{')
@@ -846,8 +851,29 @@ describe('retained review selection and disk safety', () => {
         session: 'session-1',
       }),
     )
+    // A single-word run id passes the old shape but is not the producer's.
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/word-run/spec.json',
+      recordValue('f'.repeat(64), {
+        change: 'word-run',
+        runId: 'run-badword',
+        session: 'session-1',
+      }),
+    )
+    // A session with punctuation passes the generic identity check but not the
+    // producer's session guard.
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/punct-session/spec.json',
+      recordValue('0'.repeat(64), {
+        change: 'punct-session',
+        runId: 'run-punct-00000001',
+        session: 'session:1',
+      }),
+    )
     const entries = await settledFromRecords(workspace, shipped)
-    expect(entries.map((entry) => entry.runId)).toEqual(['run-valid'])
+    expect(entries.map((entry) => entry.runId)).toEqual(['run-valid-00000001'])
   })
 
   it('skips a disk record whose identity looks like a path', async () => {
@@ -867,7 +893,7 @@ describe('retained review selection and disk safety', () => {
           Object.assign(
             {
               change,
-              runId: `run-${change}`,
+              runId: 'run-fixture-00000000',
               session: 'session-1',
               time: '2026-11-18T21:00:00.000Z',
             },
@@ -881,13 +907,13 @@ describe('retained review selection and disk safety', () => {
       '.dsh/workflows/records/spec-review/valid/spec.json',
       recordValue('f'.repeat(64), {
         change: 'valid',
-        runId: 'run-valid',
+        runId: 'run-valid-00000001',
         session: 'session-1',
         time: '2026-11-18T21:00:00.000Z',
       }),
     )
     const entries = await settledFromRecords(workspace, shipped)
-    expect(entries.map((entry) => entry.runId)).toEqual(['run-valid'])
+    expect(entries.map((entry) => entry.runId)).toEqual(['run-valid-00000001'])
     expect(JSON.stringify(entries)).not.toContain('secret')
   })
 
@@ -899,7 +925,7 @@ describe('retained review selection and disk safety', () => {
       '.dsh/workflows/records/task-review/path-task/tasks/bad.json',
       recordValue('a'.repeat(64), {
         change: 'path-task',
-        runId: 'run-task',
+        runId: 'run-task-00000001',
         session: 'session-1',
         scope: 'task',
         taskId: pathShaped,
@@ -911,7 +937,7 @@ describe('retained review selection and disk safety', () => {
       '.dsh/workflows/records/task-review/valid-task/tasks/good.json',
       recordValue('b'.repeat(64), {
         change: 'valid-task',
-        runId: 'run-valid-task',
+        runId: 'run-valid-00000001',
         session: 'session-1',
         scope: 'task',
         taskId: 'a'.repeat(16),
@@ -919,7 +945,7 @@ describe('retained review selection and disk safety', () => {
       }),
     )
     const entries = await settledFromRecords(workspace, shipped)
-    expect(entries.map((entry) => entry.runId)).toEqual(['run-valid-task'])
+    expect(entries.map((entry) => entry.runId)).toEqual(['run-valid-00000001'])
     expect(entries[0]?.unitKey).toBe(`task:${'a'.repeat(16)}`)
     expect(JSON.stringify(entries)).not.toContain('secret')
   })
@@ -932,7 +958,7 @@ describe('retained review selection and disk safety', () => {
       '.dsh/workflows/records/spec-review/date-path/spec.json',
       recordValue('c'.repeat(64), {
         change: 'date-path',
-        runId: 'run-date',
+        runId: 'run-date-00000001',
         session: 'session-1',
         time: `2026-11-18T21:00:00.000Z (${pathShaped})`,
       }),
@@ -989,6 +1015,93 @@ describe('retained review selection and disk safety', () => {
     ])
   })
 
+  it('restores both review phases of one run with their own unit and verdict', async () => {
+    const workspace = await tempWorkspace()
+    const runId = 'run-phases-0a1b2c0d'
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/change-a/spec.json',
+      recordValue('a'.repeat(64), {
+        change: 'change-a',
+        runId,
+        phase: 'spec',
+        verdict: 'PASS',
+        session: 'session-1',
+        settledAt: '2026-11-18T22:00:00.000Z',
+      }),
+    )
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/integration-review/change-a/integration.json',
+      recordValue('b'.repeat(64), {
+        definition: 'integration-review',
+        rule: 'integration-review',
+        change: 'change-a',
+        runId,
+        phase: 'integration',
+        verdict: 'FINDINGS',
+        session: 'session-1',
+        findings: [{ severity: 'P1', class: 'missing-test', title: 't', evidence: 'e', fix: 'f' }],
+        settledAt: '2026-11-18T21:00:00.000Z',
+      }),
+    )
+    const entries = await settledFromRecords(workspace, shipped)
+    expect(entries.map((entry) => [entry.runId, entry.unit, entry.verdict])).toEqual([
+      [runId, 'spec', 'PASS'],
+      [runId, 'integration', 'FINDINGS'],
+    ])
+    expect(entries[1]?.findings).toBe(1)
+  })
+
+  it('orders the feed by the publication time, not the attempt start', async () => {
+    const workspace = await tempWorkspace()
+    const finishedLast = 'run-early-00000001'
+    const finishedFirst = 'run-late-00000002'
+    for (const [change, runId, time, settledAt] of [
+      ['change-a', finishedLast, '2026-11-18T20:00:00.000Z', '2026-11-18T22:00:00.000Z'],
+      ['change-b', finishedFirst, '2026-11-18T21:00:00.000Z', '2026-11-18T21:30:00.000Z'],
+    ] as const) {
+      await writeJson(
+        workspace,
+        `.dsh/workflows/records/spec-review/${change}/spec.json`,
+        recordValue('c'.repeat(64), { change, runId, session: 'session-1', time, settledAt }),
+      )
+    }
+    const entries = await settledFromRecords(workspace, shipped)
+    expect(entries.map((entry) => [entry.runId, entry.settledAt])).toEqual([
+      [finishedLast, '2026-11-18T22:00:00.000Z'],
+      [finishedFirst, '2026-11-18T21:30:00.000Z'],
+    ])
+  })
+
+  it('skips a settledAt carrying arbitrary parenthesized text', async () => {
+    const workspace = await tempWorkspace()
+    const pathShaped = join(workspace, 'secret')
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/date-field/spec.json',
+      recordValue('d'.repeat(64), {
+        change: 'date-field',
+        runId: 'run-datefield-00000003',
+        session: 'session-1',
+        time: '2026-11-18T21:00:00.000Z',
+        settledAt: `2026-11-18T22:00:00.000Z (${pathShaped})`,
+      }),
+    )
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/date-valid/spec.json',
+      recordValue('e'.repeat(64), {
+        change: 'date-valid',
+        runId: 'run-datevalid-00000004',
+        session: 'session-1',
+      }),
+    )
+    const entries = await settledFromRecords(workspace, shipped)
+    expect(entries.map((entry) => entry.runId)).toEqual(['run-datevalid-00000004'])
+    expect(JSON.stringify(entries)).not.toContain('secret')
+  })
+
   it('reads the newest record beyond the first 1,000 traversal entries', async () => {
     const workspace = await tempWorkspace()
     const old = new Date('2026-11-18T20:00:00.000Z')
@@ -999,7 +1112,7 @@ describe('retained review selection and disk safety', () => {
       await writeJson(workspace, path, {
         ...recordValue('0'.repeat(64), {
           change,
-          runId: `run-${String(index)}`,
+          runId: runIdFor(index),
           session: 'session-1',
           time: old.toISOString(),
         }),
@@ -1014,14 +1127,14 @@ describe('retained review selection and disk safety', () => {
       path,
       recordValue('9'.repeat(64), {
         change: 'zzz-late',
-        runId: 'run-newest',
+        runId: 'run-newest-00000009',
         session: 'session-1',
         time: newest.toISOString(),
       }),
     )
     await utimes(join(workspace, path), newest, newest)
     const entries = await settledFromRecords(workspace, shipped)
-    expect(entries[0]?.runId).toBe('run-newest')
+    expect(entries[0]?.runId).toBe('run-newest-00000009')
   }, 180_000)
 })
 
