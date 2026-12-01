@@ -561,7 +561,7 @@ function redactLanePaths(text) {
     return text
         .replace(/\\\\[^\s'`)]+/gu, '[path]')
         .replace(/[A-Za-z]:[\\/][^\s'`)]+/gu, '[path]')
-        .replace(/(^|[\s`'"(])\/[^\s'`)]+/gu, '$1[path]');
+        .replace(/(^|[\s`'"(=])\/[^\s'`)]+/gu, '$1[path]');
 }
 /**
  * One ready-to-paste worker call for a lane. It carries exactly one plan tag in
@@ -583,9 +583,7 @@ async function laneWorkerCall(change, lane, sharedResources, options) {
     // The steer is a payload boundary: a workspace-owned absolute path becomes
     // relative, any other absolute path is redacted before it can be printed.
     const ownedPath = (path) => {
-        if (!/^[A-Za-z]:[\\/]/u.test(path) &&
-            !path.startsWith('/') &&
-            !path.startsWith('\\\\')) {
+        if (!/^[A-Za-z]:[\\/]/u.test(path) && !path.startsWith('/') && !path.startsWith('\\\\')) {
             return path;
         }
         const rel = relative(options.leadRoot, path).replaceAll('\\', '/');

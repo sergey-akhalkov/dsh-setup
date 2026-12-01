@@ -703,10 +703,7 @@ function quotedArg(text: string): string {
  * the previous tasks.md. Undefined when there is no sibling or its history is
  * unreadable; the printed add line covers both.
  */
-async function checkpointSuffix(
-  leadRoot: string,
-  runGit: GitRunner,
-): Promise<string | undefined> {
+async function checkpointSuffix(leadRoot: string, runGit: GitRunner): Promise<string | undefined> {
   try {
     const head = (await runGit(['rev-parse', 'HEAD'], leadRoot)).toString('utf8').trim()
     return head === '' ? undefined : head.slice(0, 8)
@@ -720,7 +717,7 @@ function redactLanePaths(text: string): string {
   return text
     .replace(/\\\\[^\s'`)]+/gu, '[path]')
     .replace(/[A-Za-z]:[\\/][^\s'`)]+/gu, '[path]')
-    .replace(/(^|[\s`'"(])\/[^\s'`)]+/gu, '$1[path]')
+    .replace(/(^|[\s`'"(=])\/[^\s'`)]+/gu, '$1[path]')
 }
 
 /**
@@ -749,11 +746,7 @@ async function laneWorkerCall(
   // The steer is a payload boundary: a workspace-owned absolute path becomes
   // relative, any other absolute path is redacted before it can be printed.
   const ownedPath = (path: string): string => {
-    if (
-      !/^[A-Za-z]:[\\/]/u.test(path) &&
-      !path.startsWith('/') &&
-      !path.startsWith('\\\\')
-    ) {
+    if (!/^[A-Za-z]:[\\/]/u.test(path) && !path.startsWith('/') && !path.startsWith('\\\\')) {
       return path
     }
     const rel = relative(options.leadRoot, path).replaceAll('\\', '/')
