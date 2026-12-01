@@ -98,7 +98,9 @@ function headingToken(token, ownedContext = false) {
  * spans are blanked first, so the token scan reads them exactly once.
  */
 function unquotedLaneMeta(title) {
-    const plain = title.replace(/`[^`]*`/gu, ' ');
+    // Quoted prose and code spans are text, not metadata: an error message that
+    // mentions `mode: read` must never make the lane read-only.
+    const plain = title.replace(/"[^"]*"/gu, ' ').replace(/`[^`]*`/gu, ' ');
     // A mode annotation sits at the heading start, after a dash, or anywhere in a
     // parenthesized metadata list (comma-separated).
     // A mode annotation is a whole metadata entry: inside parentheses the entry must
@@ -108,7 +110,9 @@ function unquotedLaneMeta(title) {
         .flatMap((group) => (group[1] ?? '').split(','))
         .map((entry) => /^mode:\s*(read|write)$/iu.exec(entry.trim())?.[1])
         .find((mode) => mode !== undefined);
-    const outside = /(^|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain.replace(/\([^()]*\)/gu, ' '))?.[2];
+    const outside = /(^|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain.replace(/\([^()]*\)/gu, ' '))?.[2] ??
+        // A trailing declaration after a backticked token is metadata, not prose.
+        /`[^`]*`\s*[,;]\s*mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(title)?.[1];
     const mode = grouped ?? outside;
     const resources = [];
     for (const match of plain.matchAll(/(?<![A-Za-z0-9_-])resource:([a-z0-9._-]+)(?=[\s,;)]|$)/giu)) {
