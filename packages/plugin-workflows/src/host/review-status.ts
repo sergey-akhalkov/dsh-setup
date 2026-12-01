@@ -968,21 +968,34 @@ export async function settledFromRecords(
       const verdict = raw.verdict
       if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR') continue
       const change = nonEmpty(raw.change)
-      const settledAt = nonEmpty(raw.settledAt) ?? nonEmpty(raw.time)
+      // A supplied settledAt must itself be canonical; the attempt start is only
+      // a fallback when the field is absent.
+      if (raw.settledAt !== undefined && canonicalTimestamp(raw.settledAt) === undefined) {
+        continue
+      }
+      const settledAt = canonicalTimestamp(raw.settledAt) ?? canonicalTimestamp(raw.time)
       // Only the producer's canonical ISO timestamp is an identity: Date.parse
       // also accepts dates with arbitrary parenthesized text, which could carry
       // a workspace path into the response.
+      if (change === undefined || !CHANGE_NAME.test(change) || settledAt === undefined) {
+        continue
+      }
+      // A supplied definition must be a producer id; the legacy rule fallback
+      // applies only when the field is absent.
       if (
-        change === undefined ||
-        !CHANGE_NAME.test(change) ||
-        settledAt === undefined ||
-        canonicalTimestamp(settledAt) === undefined
+        raw.definition !== undefined &&
+        (typeof raw.definition !== 'string' || raw.definition.trim() === '')
       ) {
         continue
       }
       const key = nonEmpty(raw.definition) ?? nonEmpty(raw.rule) ?? 'review'
       if (!DEFINITION_ID.test(key)) continue
-      if (raw.session !== undefined && typeof raw.session !== 'string') continue
+      if (
+        raw.session !== undefined &&
+        (typeof raw.session !== 'string' || raw.session.trim() === '')
+      ) {
+        continue
+      }
       const session = nonEmpty(raw.session) ?? ''
       if (session !== '' && !SESSION_ID.test(session)) continue
       const scope = raw.scope === 'task' ? 'task' : 'whole'

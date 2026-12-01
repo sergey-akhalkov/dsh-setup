@@ -882,6 +882,23 @@ describe('retained review selection and disk safety', () => {
         session: 42,
       }),
     )
+    // A supplied non-string definition, a blank session, and a non-string
+    // settledAt are invalid, not legacy omissions.
+    for (const [change, runId, values] of [
+      ['numeric-definition', 'run-numdef-00000001', { definition: 42 }],
+      ['blank-session', 'run-blanksess-00000002', { session: '  ' }],
+      [
+        'numeric-settled',
+        'run-numsettled-00000003',
+        { settledAt: 42, time: '2026-11-18T21:00:00.000Z' },
+      ],
+    ] as const) {
+      await writeJson(
+        workspace,
+        `.dsh/workflows/records/spec-review/${change}/spec.json`,
+        recordValue('2'.repeat(64), { change, runId, session: 'session-1', ...values }),
+      )
+    }
     const entries = await settledFromRecords(workspace, shipped)
     expect(entries.map((entry) => entry.runId)).toEqual(['run-valid-00000001'])
   })
